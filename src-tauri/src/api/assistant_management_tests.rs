@@ -58,8 +58,14 @@ fn fixture() -> (AssistantDatabase, LLMDatabase, i64, i64) {
     (db,llm,normal,codex)
 }
 
+fn system() -> SystemDatabase {
+    let db = SystemDatabase { conn: Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    db
+}
+
 fn create(db: &AssistantDatabase, llm: &LLMDatabase, provider: i64, kind: i64) -> i64 {
-    profile(db,llm,"create",&json!({"name":"助手","description":"简介","assistant_type":kind,"prompt":"system","provider_id":provider,"model_code":if kind==4{""}else{"mock-model"}}),&["agents:one".into(),"agents:two".into()],false).unwrap()["assistant_id"].as_i64().unwrap()
+    profile(db,llm,"create",&json!({"name":"助手","description":"简介","assistant_type":kind,"prompt":"system","provider_id":provider,"model_code":if kind==4{""}else{"mock-model"}}),&system(),false).unwrap()["assistant_id"].as_i64().unwrap()
 }
 
 fn copy_configuration_counts(db: &AssistantDatabase) -> Vec<i64> {
@@ -90,7 +96,7 @@ fn test_assistant_management_copy_preserves_plugin_configuration_and_isolates_ed
         INSERT INTO assistant_copy_plugins.PluginStatus VALUES(101,1),(102,0);
         CREATE TABLE assistant_copy_plugins.PluginData(data_value TEXT);
         INSERT INTO assistant_copy_plugins.PluginData VALUES('runtime-state');").unwrap();
-    let copied = profile(&db,&llm,"copy",&json!({"assistant_id":source,"name":"独立副本"}),&[],false).unwrap()["assistant_id"].as_i64().unwrap();
+    let copied = profile(&db,&llm,"copy",&json!({"assistant_id":source,"name":"独立副本"}),&system(),false).unwrap()["assistant_id"].as_i64().unwrap();
     assert_eq!(config_value(&db,copied,"legacyPluginContext").unwrap().as_deref(),Some("legacy context"));
     assert_eq!(db.conn.query_row("SELECT count(*) FROM assistant_copy_plugins.PluginConfigurations WHERE config_key='global' AND config_value='unchanged'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     assert_eq!(db.conn.query_row("SELECT count(*) FROM assistant_copy_plugins.PluginStatus WHERE (plugin_id=101 AND is_active=1) OR (plugin_id=102 AND is_active=0)",[],|r|r.get::<_,i64>(0)).unwrap(),2);
@@ -123,7 +129,7 @@ fn test_assistant_management_copy_plugin_preview_rolls_back_both_stores() {
     let source = create(&db,&llm,normal,0);
     db.conn.execute("INSERT INTO assistant_copy_plugins.PluginAssistantConfigurations(plugin_id,assistant_id,config_key,config_value) VALUES(101,?1,'content','preview-context')",[source]).unwrap();
     let before = copy_configuration_counts(&db);
-    let preview = profile(&db,&llm,"copy",&json!({"assistant_id":source}),&[],true).unwrap();
+    let preview = profile(&db,&llm,"copy",&json!({"assistant_id":source}),&system(),true).unwrap();
     assert_eq!(preview["saved"],false);
     assert_eq!(preview["dry_run"],true);
     assert_eq!(copy_configuration_counts(&db),before);
@@ -136,7 +142,7 @@ fn test_assistant_management_copy_plugin_failure_rolls_back_entire_assistant() {
     db.conn.execute("INSERT INTO assistant_copy_plugins.PluginAssistantConfigurations(plugin_id,assistant_id,config_key,config_value) VALUES(101,?1,'content','source-context')",[source]).unwrap();
     db.conn.execute_batch(&format!("CREATE TRIGGER assistant_copy_plugins.reject_plugin_copy BEFORE INSERT ON PluginAssistantConfigurations WHEN NEW.assistant_id<>{source} BEGIN SELECT RAISE(ABORT,'plugin copy rejected'); END;")).unwrap();
     let before = copy_configuration_counts(&db);
-    let error = profile(&db,&llm,"copy",&json!({"assistant_id":source}),&[],false).unwrap_err();
+    let error = profile(&db,&llm,"copy",&json!({"assistant_id":source}),&system(),false).unwrap_err();
     assert!(error.contains("复制插件助手配置失败"),"{error}");
     assert!(error.contains("plugin copy rejected"),"{error}");
     assert_eq!(copy_configuration_counts(&db),before);
@@ -148,7 +154,7 @@ fn test_assistant_management_copy_missing_plugin_store_fails_without_partial_cop
     let source = create(&db,&llm,normal,0);
     db.conn.execute_batch("DETACH DATABASE assistant_copy_plugins").unwrap();
     let before = db.get_assistants().unwrap().len();
-    let error = profile(&db,&llm,"copy",&json!({"assistant_id":source}),&[],false).unwrap_err();
+    let error = profile(&db,&llm,"copy",&json!({"assistant_id":source}),&system(),false).unwrap_err();
     assert!(error.contains("复制插件助手配置失败"),"{error}");
     assert_eq!(db.get_assistants().unwrap().len(),before);
 }
@@ -221,14 +227,32 @@ fn test_assistant_management_create_defaults_and_partial_update() {
     let (db,llm,normal,_) = fixture();
     let id = create(&db,&llm,normal,0);
     assert_eq!(config_value(&db,id,"dynamic_mcp_loading_enabled").unwrap().as_deref(),Some("true"));
-    assert_eq!(db.conn.query_row("SELECT count(*) FROM assistant_skill_config WHERE assistant_id=?1 AND is_enabled=1",[id],|r|r.get::<_,i64>(0)).unwrap(),2);
-    profile(&db,&llm,"update",&json!({"assistant_id":id,"name":"新名称"}),&["agents:new".into()],false).unwrap();
+    assert_eq!(config_value(&db,id,"max_tokens").unwrap().as_deref(),Some("32000"));
+    assert_eq!(config_value(&db,id,"tool_review_mode").unwrap(),None);
+    assert_eq!(db.conn.query_row("SELECT count(*) FROM assistant_skill_config WHERE assistant_id=?1 AND is_enabled=1",[id],|r|r.get::<_,i64>(0)).unwrap(),0);
+    profile(&db,&llm,"update",&json!({"assistant_id":id,"name":"新名称"}),&system(),false).unwrap();
     let assistant = db.get_assistant(id).unwrap();
     assert_eq!(assistant.name,"新名称");
     assert_eq!(assistant.description.as_deref(),Some("简介"));
     assert_eq!(db.get_assistant_prompt(id).unwrap()[0].prompt,"system");
     assert_eq!(db.get_assistant_model(id).unwrap()[0].provider_id,normal);
-    assert_eq!(db.conn.query_row("SELECT count(*) FROM assistant_skill_config WHERE assistant_id=?1",[id],|r|r.get::<_,i64>(0)).unwrap(),2);
+    assert_eq!(db.conn.query_row("SELECT count(*) FROM assistant_skill_config WHERE assistant_id=?1",[id],|r|r.get::<_,i64>(0)).unwrap(),0);
+}
+
+#[test]
+fn test_assistant_management_create_uses_selected_model_output_and_light_model_setting() {
+    let (db, llm, normal, _) = fixture();
+    let system = system();
+    let preset = json!({"preset":{"model_limits":{"openai/mock-model":{"context":200000,"output":64000}}}});
+    system.conn.execute("INSERT INTO system_config(key,value) VALUES('onboarding_preset_cache',?1)", [preset.to_string()]).unwrap();
+    system.conn.execute("INSERT INTO feature_config(feature_code,key,value,data_type) VALUES('conversation_summary','default_light_model',?1,'string')", [format!("mock-model%%{normal}")]).unwrap();
+    let args = json!({"name":"助手","provider_id":normal,"model_code":"mock-model"});
+    let id = profile(&db, &llm, "create", &args, &system, false).unwrap()["assistant_id"].as_i64().unwrap();
+    assert_eq!(config_value(&db,id,"max_tokens").unwrap().as_deref(),Some("64000"));
+    assert_eq!(config_value(&db,id,"tool_review_mode").unwrap().as_deref(),Some("auto_model"));
+    let unbound = profile(&db, &llm, "create", &json!({"name":"未绑定模型"}), &system, false).unwrap()["assistant_id"].as_i64().unwrap();
+    assert_eq!(config_value(&db,unbound,"max_tokens").unwrap().as_deref(),Some("32000"));
+    assert_eq!(db.get_assistant_model(unbound).unwrap()[0].provider_id,0);
 }
 
 #[test]
@@ -240,8 +264,8 @@ fn test_assistant_management_copy_preserves_configs_and_remaps_relations() {
     db.upsert_assistant_mcp_config(id,77,false).unwrap();
     db.upsert_assistant_mcp_tool_config(id,88,false,true).unwrap();
     db.add_assistant_workspace(id,"/project").unwrap();
-    db.conn.execute("UPDATE assistant_skill_config SET is_enabled=0,priority=9 WHERE assistant_id=?1",[id]).unwrap();
-    let copied = profile(&db,&llm,"copy",&json!({"assistant_id":id,"name":"副本","prompt":"override"}),&["agents:new".into()],false).unwrap()["assistant_id"].as_i64().unwrap();
+    db.conn.execute("INSERT INTO assistant_skill_config(assistant_id,skill_identifier,is_enabled,priority) VALUES(?1,'agents:one',0,9),(?1,'agents:two',0,9)",[id]).unwrap();
+    let copied = profile(&db,&llm,"copy",&json!({"assistant_id":id,"name":"副本","prompt":"override"}),&system(),false).unwrap()["assistant_id"].as_i64().unwrap();
     assert_ne!(id,copied);
     assert_eq!(db.get_assistant_prompt(id).unwrap()[0].prompt,"system");
     assert_eq!(db.get_assistant_prompt(copied).unwrap()[0].prompt,"override");
@@ -253,7 +277,7 @@ fn test_assistant_management_copy_preserves_configs_and_remaps_relations() {
     assert!(db.get_assistant_model_configs(copied).unwrap().iter().all(|c|c.assistant_model_id==db.get_assistant_model(copied).unwrap()[0].id));
     let disabled:i64 = db.conn.query_row("SELECT count(*) FROM assistant_skill_config WHERE assistant_id=?1 AND is_enabled=0 AND priority=9",[copied],|r|r.get(0)).unwrap();
     assert_eq!(disabled,2);
-    profile(&db,&llm,"update",&json!({"assistant_id":copied,"description":"独立"}),&[],false).unwrap();
+    profile(&db,&llm,"update",&json!({"assistant_id":copied,"description":"独立"}),&system(),false).unwrap();
     assert_eq!(db.get_assistant(id).unwrap().description.as_deref(),Some("简介"));
     // Only configuration tables are touched; there is no conversation/memory database in this fixture.
 }
@@ -267,11 +291,11 @@ fn test_assistant_management_rejects_invalid_profiles_without_partial_writes() {
         json!({"assistant_id":id,"provider_id":codex,"model_code":"x"}),
         json!({"assistant_id":id,"provider_id":normal,"model_code":"missing"}),
         json!({"assistant_id":id,"provider_id":-1,"model_code":"x"})] {
-        assert!(profile(&db,&llm,"update",&args,&[],false).is_err(),"{args}");
+        assert!(profile(&db,&llm,"update",&args,&system(),false).is_err(),"{args}");
         assert_eq!(db.get_assistant(id).unwrap().name,"助手");
         assert_eq!(db.get_assistant_model(id).unwrap()[0].provider_id,normal);
     }
-    assert!(profile(&db,&llm,"update",&json!({"assistant_id":1,"assistant_type":1}),&[],false).is_err());
+    assert!(profile(&db,&llm,"update",&json!({"assistant_id":1,"assistant_type":1}),&system(),false).is_err());
 }
 
 #[test]
@@ -279,10 +303,10 @@ fn test_assistant_management_dry_run_and_failure_roll_back_all_configuration() {
     let (db,llm,normal,_) = fixture();
     let before = db.get_assistants().unwrap().len();
     let args = json!({"name":"preview","provider_id":normal,"model_code":"mock-model"});
-    profile(&db,&llm,"create",&args,&["agents:one".into()],true).unwrap();
+    profile(&db,&llm,"create",&args,&system(),true).unwrap();
     assert_eq!(db.get_assistants().unwrap().len(),before);
-    db.conn.execute_batch("CREATE TRIGGER reject_skill BEFORE INSERT ON assistant_skill_config BEGIN SELECT RAISE(ABORT,'test skill failure'); END;").unwrap();
-    assert!(profile(&db,&llm,"create",&args,&["agents:one".into()],false).unwrap_err().contains("test skill failure"));
+    db.conn.execute_batch("CREATE TRIGGER reject_default BEFORE INSERT ON assistant_model_config BEGIN SELECT RAISE(ABORT,'test config failure'); END;").unwrap();
+    assert!(profile(&db,&llm,"create",&args,&system(),false).unwrap_err().contains("test config failure"));
     assert_eq!(db.get_assistants().unwrap().len(),before);
 }
 

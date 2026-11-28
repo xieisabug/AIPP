@@ -7,7 +7,11 @@ use crate::db::{assistant_db::AssistantDatabase, llm_db::LLMDatabase};
 use super::super::{registry::{ActionHandler, ActionRegistry}, types::*};
 
 pub(super) async fn profile_action(app: &AppHandle, op: &str, args: Value, dry_run: bool) -> Result<Value,String> {
-    let result = management::profile_in_app(app,op,&args,dry_run)?;
+    let result = if op == "create" {
+        management::create_in_app(app, &args, dry_run).await?
+    } else {
+        management::profile_in_app(app,op,&args,dry_run)?
+    };
     if !dry_run { management::changed(app,result["assistant_id"].as_i64().ok_or("操作未返回助手 ID")?).await; }
     Ok(result)
 }

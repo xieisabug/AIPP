@@ -15,10 +15,12 @@ fn test_onboarding_budget_uses_exact_catalog_limits_and_offline_flash_defaults()
     let (db, _) = super::super::state_tests::databases();
     let flash = selected_budget(&db, "deepseek", "deepseek-v4-flash").unwrap();
     assert_eq!((flash.context,flash.output), (512000,32000));
+    assert_eq!(assistant_output_limit(&db, "deepseek", "deepseek-v4-flash").unwrap(), 393216);
     let entry = serde_json::json!({"preset":{"model_limits":{"openai/small":{"context":16384,"output":2048}}}});
     db.conn.execute("INSERT INTO system_config(key,value) VALUES (?1,?2)", rusqlite::params![CACHE_KEY,entry.to_string()]).unwrap();
     let small = selected_budget(&db, "openai_api", "small").unwrap();
     assert_eq!((small.context, small.output), (8192, 2048));
+    assert_eq!(assistant_output_limit(&db, "openai_api", "small").unwrap(), 2048);
     let other = selected_budget(&db, "deepseek", "small").unwrap();
     assert_eq!((other.context, other.output), (128000, 32000));
 }

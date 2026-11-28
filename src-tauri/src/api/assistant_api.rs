@@ -840,7 +840,7 @@ mod assistant_creation_tests;
 
 #[tauri::command]
 #[instrument(skip(app_handle, name, description, prompt), fields(assistant_type))]
-pub fn add_assistant(
+pub async fn add_assistant(
     app_handle: tauri::AppHandle,
     name: String,
     description: String,
@@ -849,20 +849,19 @@ pub fn add_assistant(
     prompt: Option<String>,
 ) -> Result<AssistantDetail, String> {
     management::kind(&serde_json::json!(assistant_type))?;
-    let llm = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     let mut args = serde_json::json!({"name":name,"description":description,"assistant_type":assistant_type});
     // 未提供时由创建流程写入默认提示词
     if let Some(prompt) = prompt {
         args["prompt"] = serde_json::json!(prompt);
     }
     if let Some(selection) = model_selection {
+        let llm = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
         let models = llm.get_filtered_models_for_select(assistant_type)?;
         let (provider, code) = resolve_new_assistant_model(models, &selection, assistant_type)?;
         args["provider_id"] = serde_json::json!(provider);
         args["model_code"] = serde_json::json!(code);
     }
-    let db = AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-    let result = management::profile(&db,&llm,"create",&args,&management::agents_skills(&app_handle),false)?;
+    let result = management::create_in_app(&app_handle, &args, false).await?;
     let id = result["assistant_id"].as_i64().ok_or("创建助手未返回 ID")?;
     management::notify(&app_handle);
     get_assistant(app_handle,id)

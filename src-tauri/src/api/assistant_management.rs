@@ -2,7 +2,7 @@
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
-use crate::db::{assistant_db::AssistantDatabase, llm_db::LLMDatabase};
+use crate::db::{assistant_db::AssistantDatabase, llm_db::LLMDatabase, system_db::SystemDatabase};
 
 #[cfg(test)]
 #[path = "assistant_management_tests.rs"]
@@ -22,10 +22,13 @@ pub(crate) fn editable(db: &AssistantDatabase, id: i64) -> Result<crate::db::ass
     Ok(assistant)
 }
 
-pub(crate) fn agents_skills(app: &tauri::AppHandle) -> Vec<String> {
-    crate::api::skill_api::create_scanner(app).scan_all().into_iter()
-        .filter(|skill| skill.source_type == crate::skills::types::SkillSourceType::Agents)
-        .map(|skill| skill.identifier).collect()
+pub(crate) async fn create_in_app(app: &tauri::AppHandle, args: &Value, dry_run: bool) -> Result<Value,String> {
+    if !dry_run && args["model_code"].as_str().is_some_and(|code| !code.is_empty()) {
+        if let Err(error) = crate::onboarding::preset::ensure_model_limits(app).await {
+            tracing::warn!(%error, "Unable to refresh model limits for assistant creation");
+        }
+    }
+    profile_in_app(app, "create", args, dry_run)
 }
 
 /// Copy both configuration stores through the same SQLite connection/transaction.
@@ -38,8 +41,8 @@ pub(crate) fn profile_in_app(app: &tauri::AppHandle, op: &str, args: &Value, dry
         db.conn.execute("ATTACH DATABASE ?1 AS assistant_copy_plugins",[uri.as_str()])
             .map_err(|e|format!("复制助手：连接插件配置数据库失败：{e}"))?;
     }
-    let skills = if op=="create" {agents_skills(app)} else {Vec::new()};
-    profile(&db,&llm,op,args,&skills,dry_run)
+    let system = SystemDatabase::new(app).map_err(|e| e.to_string())?;
+    profile(&db,&llm,op,args,&system,dry_run)
 }
 
 fn plugin_database_uri(path: &std::path::Path) -> Result<String,String> {
@@ -97,20 +100,23 @@ pub(crate) fn validate_binding(llm: &LLMDatabase, assistant_type: i64, provider:
 }
 
 /// Only call on a newly created assistant, never on copies or existing rows.
-pub(crate) fn defaults(db: &AssistantDatabase, id: i64, model: i64, skills: &[String]) -> Result<(), String> {
-    for (name, value, ty) in [("max_tokens", "2000", "number"), ("temperature", "0.7", "float"),
+fn defaults(db: &AssistantDatabase, id: i64, model: i64, system: &SystemDatabase, api_type: &str, code: &str) -> Result<(), String> {
+    let limit = crate::onboarding::preset::assistant_output_limit(system, api_type, code)?.to_string();
+    for (name, value, ty) in [("max_tokens", limit.as_str(), "number"), ("temperature", "0.7", "float"),
         ("top_p", "1.0", "float"), ("stream", "true", "boolean"),
         ("dynamic_mcp_loading_enabled", "true", "boolean"), ("mcp_loading_mode_explicit", "true", "boolean")] {
         db.add_assistant_model_config(id, model, name, value, ty).map_err(|e| e.to_string())?;
     }
-    for skill in skills {
-        db.conn.execute("INSERT INTO assistant_skill_config(assistant_id,skill_identifier,is_enabled,priority) VALUES(?1,?2,1,0)", params![id,skill]).map_err(|e| e.to_string())?;
+    let light = system.get_feature_config("conversation_summary", crate::api::ai::config::DEFAULT_LIGHT_MODEL_KEY)
+        .map_err(|e| e.to_string())?;
+    if light.and_then(|setting| crate::api::ai::config::parse_combined_model_selection(&setting.value)).is_some() {
+        db.add_assistant_model_config(id, model, "tool_review_mode", "auto_model", "string").map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 /// Atomic profile creation/update/copy, including all configuration relations.
-pub(crate) fn profile(db: &AssistantDatabase, llm: &LLMDatabase, op: &str, args: &Value, skills: &[String], dry_run: bool) -> Result<Value, String> {
+pub(crate) fn profile(db: &AssistantDatabase, llm: &LLMDatabase, op: &str, args: &Value, system: &SystemDatabase, dry_run: bool) -> Result<Value, String> {
     let tx = db.conn.unchecked_transaction().map_err(|e|e.to_string())?;
     let source = if op == "create" { None } else {
         Some(editable(db, args["assistant_id"].as_i64().ok_or("需要 assistant_id")?)?)
@@ -159,7 +165,11 @@ pub(crate) fn profile(db: &AssistantDatabase, llm: &LLMDatabase, op: &str, args:
             let id = db.add_assistant(&name,&description,Some(new_kind),false).map_err(|e| e.to_string())?;
             let model = db.add_assistant_model(id,binding.map(|b|b.0).unwrap_or(0),binding.map(|b|b.1).unwrap_or(""),binding.map(|b|b.2).unwrap_or("")).map_err(|e|e.to_string())?;
             db.add_assistant_prompt(id,prompt.unwrap_or("You are a helpful assistant.")).map_err(|e|e.to_string())?;
-            defaults(db,id,model,skills)?;
+            let api_type = match binding {
+                Some((provider, _, _)) => llm.get_llm_provider(provider).map_err(|e| e.to_string())?.api_type,
+                None => String::new(),
+            };
+            defaults(db, id, model, system, &api_type, binding.map(|b| b.1).unwrap_or(""))?;
             id
         },
         _ => return Err(format!("不支持的助手操作：{op}")),

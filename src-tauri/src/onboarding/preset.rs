@@ -84,7 +84,7 @@ fn model_budget(limits: &Value) -> ModelBudget {
 }
 
 /// Read the exact provider/model that passed the probe, including when replaying an apply.
-pub(crate) fn selected_budget(db: &SystemDatabase, api_type: &str, code: &str) -> Result<ModelBudget, String> {
+fn selected_limits(db: &SystemDatabase, api_type: &str, code: &str) -> Result<Value, String> {
     let provider = match api_type {
         "openai_api" => "openai",
         "gemini" => "google",
@@ -99,10 +99,33 @@ pub(crate) fn selected_budget(db: &SystemDatabase, api_type: &str, code: &str) -
         rusqlite::params![CACHE_KEY,key], |row| row.get(0),
     ).optional().map_err(|e| e.to_string())?;
     if let Some(raw) = saved {
-        return Ok(model_budget(&serde_json::from_str(&raw).map_err(|e| format!("读取模型容量失败：{e}"))?));
+        return serde_json::from_str(&raw).map_err(|e| format!("读取模型容量失败：{e}"));
     }
     let packaged: Value = serde_json::from_str(PACKAGED).map_err(|e| e.to_string())?;
-    Ok(model_budget(&packaged["model_limits"][&key]))
+    Ok(packaged["model_limits"][&key].clone())
+}
+
+pub(crate) fn selected_budget(db: &SystemDatabase, api_type: &str, code: &str) -> Result<ModelBudget, String> {
+    Ok(model_budget(&selected_limits(db, api_type, code)?))
+}
+
+pub(crate) fn assistant_output_limit(db: &SystemDatabase, api_type: &str, code: &str) -> Result<u32, String> {
+    let limits = selected_limits(db, api_type, code)?;
+    let output = limits["output"].as_u64().filter(|n| *n > 0)
+        .unwrap_or_else(|| model_budget(&limits).output);
+    Ok(output.min(u32::MAX as u64) as u32)
+}
+
+/// Installations which skipped onboarding may not have downloaded the model limits yet.
+pub(crate) async fn ensure_model_limits(app: &AppHandle) -> Result<(), String> {
+    let cached: bool = SystemDatabase::new(app).map_err(super::err)?.conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM system_config WHERE key=?1 AND json_valid(value)
+         AND json_type(value,'$.preset.model_limits')='object')", [CACHE_KEY], |row| row.get(0),
+    ).map_err(super::err)?;
+    if !cached {
+        load_preset(app.clone(), true).await?;
+    }
+    Ok(())
 }
 
 /// Only expose connection locations for local price matching; no keys or query parameters.
