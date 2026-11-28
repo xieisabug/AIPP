@@ -404,7 +404,6 @@ const ProviderQuotaBadge: React.FC<ProviderQuotaBadgeProps> = React.memo(({
                     {reading && display && reading.windows.length > 0 ? (
                         <QuotaDetailsList
                             windows={reading.windows}
-                            colorByIndex={display.colorByIndex}
                             compact
                         />
                     ) : state.status === "loading" ? (

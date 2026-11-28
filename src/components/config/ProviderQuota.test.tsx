@@ -78,12 +78,15 @@ it("should wait for a click and skip expiry and failure retries for Antigravity"
 it("should render the show-in-chat toggle and ring preview when enabled", async () => {
     const onToggle = vi.fn();
     mockInvokeHandler("get_provider_quota", () => reading([
-        { label: "5 小时", remainingPercent: 65, resetsAt: null },
-        { label: "每周", remainingPercent: 40, resetsAt: null },
+        { label: "5 小时", remainingPercent: 19.99, resetsAt: null },
+        { label: "每周", remainingPercent: 20, resetsAt: null },
         { label: "每月", remainingPercent: 90, resetsAt: null },
     ]));
     render(<ProviderQuota providerId={42} showInChat={false} onShowInChatChange={onToggle} />);
-    expect(await screen.findByText("剩余 65%", {}, { timeout: 3000 })).toBeVisible();
+    const lowBar = await screen.findByRole("progressbar", { name: "5 小时" }, { timeout: 3000 });
+    expect(lowBar).toHaveClass("text-red-600", "dark:text-red-400");
+    expect(screen.getByRole("progressbar", { name: "每周" })).toHaveClass("text-primary");
+    expect(screen.getByRole("progressbar", { name: "每月" })).toHaveClass("text-primary");
     expect(screen.getAllByTestId("quota-ring")).toHaveLength(3);
     const toggle = screen.getByRole("switch", { name: "在聊天窗口展示订阅额度" });
     expect(toggle).not.toBeChecked();

@@ -148,7 +148,6 @@ export function ProviderQuota({
                     {reading && display && (
                         <QuotaDetailsList
                             windows={reading.windows}
-                            colorByIndex={display.colorByIndex}
                         />
                     )}
                 </div>

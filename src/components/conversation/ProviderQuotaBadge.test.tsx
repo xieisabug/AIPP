@@ -67,8 +67,8 @@ describe("ProviderQuotaBadge", () => {
         mockInvokeHandler("get_provider_quota", () =>
             makeReading([
                 { label: "5 小时", remainingPercent: 80, resetsAt: "2026-12-01T08:00:00Z" },
-                { label: "每周", remainingPercent: 55.5, resetsAt: null },
-                { label: "每月", remainingPercent: 92, resetsAt: null },
+                { label: "每周", remainingPercent: 19.99, resetsAt: null },
+                { label: "每月", remainingPercent: 20, resetsAt: null },
             ]),
         );
 
@@ -76,7 +76,11 @@ describe("ProviderQuotaBadge", () => {
         const badge = await screen.findByTestId("chat-provider-quota");
         expect(badge).toHaveAttribute("data-quota-mode", "rings");
         expect(screen.getAllByTestId("quota-ring-cluster")).toHaveLength(1);
-        expect(screen.getAllByTestId("quota-ring")).toHaveLength(3);
+        const rings = screen.getAllByTestId("quota-ring");
+        expect(rings).toHaveLength(3);
+        expect(rings[0]).toHaveClass("text-primary");
+        expect(rings[1]).toHaveClass("text-red-600", "dark:text-red-400");
+        expect(rings[2]).toHaveClass("text-primary");
 
         // Hover to open details card
         fireEvent.pointerEnter(badge, { pointerType: "mouse" });
@@ -85,9 +89,9 @@ describe("ProviderQuotaBadge", () => {
         expect(popover).toHaveTextContent("5 小时");
         expect(popover).toHaveTextContent("剩余 80%");
         expect(popover).toHaveTextContent("每周");
-        expect(popover).toHaveTextContent("剩余 55.5%");
+        expect(popover).toHaveTextContent("剩余 19.99%");
         expect(popover).toHaveTextContent("每月");
-        expect(popover).toHaveTextContent("剩余 92%");
+        expect(popover).toHaveTextContent("剩余 20%");
     });
 
     it("renders amount-only quota in DeepSeek-like pill mode", async () => {

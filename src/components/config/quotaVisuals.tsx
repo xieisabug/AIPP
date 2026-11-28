@@ -16,18 +16,9 @@ export interface QuotaReading {
     expiresAt: number;
 }
 
-/**
- * Distinct high-contrast ring palette (Apple Activity Rings inspired, legible in light & dark mode).
- * Order puts emerald first so a single-ring chart reads positively, while 3-ring charts form the
- * classic emerald / cyan / rose trio.
- */
-export const QUOTA_RING_COLORS = [
-    "#10B981", // Emerald
-    "#06B6D4", // Cyan
-    "#F43F5E", // Rose
-    "#F59E0B", // Amber
-    "#8B5CF6", // Violet
-] as const;
+function quotaColorClass(remainingPercent: number): string {
+    return remainingPercent < 20 ? "text-red-600 dark:text-red-400" : "text-primary";
+}
 
 const CURRENCY_SYMBOLS: Record<string, string> = { CNY: "¥", USD: "$" };
 
@@ -61,7 +52,6 @@ export interface QuotaRingItem {
     windowIndex: number;
     label: string;
     percent: number;
-    color: string;
 }
 
 export interface QuotaRingCluster {
@@ -73,24 +63,20 @@ export type QuotaDisplayModel =
     | {
         kind: "rings";
         clusters: QuotaRingCluster[];
-        colorByIndex: Map<number, string>;
         hasDepleted: boolean;
     }
     | {
         kind: "amount";
         primaryWindow: QuotaWindow;
         formattedAmount: string;
-        colorByIndex: Map<number, string>;
         hasDepleted: boolean;
     }
     | {
         kind: "empty";
-        colorByIndex: Map<number, string>;
         hasDepleted: boolean;
     };
 
 export function classifyQuotaDisplay(windows: QuotaWindow[]): QuotaDisplayModel {
-    const colorByIndex = new Map<number, string>();
     const percentEntries = windows
         .map((window, index) => ({ window, index }))
         .filter((entry) => entry.window.remainingPercent != null);
@@ -112,34 +98,16 @@ export function classifyQuotaDisplay(windows: QuotaWindow[]): QuotaDisplayModel 
                 else byGroup.set(key, [entry]);
             }
             for (const [group, entries] of byGroup) {
-                const rings = entries.map((entry, ringIdx) => {
-                    const color = QUOTA_RING_COLORS[ringIdx % QUOTA_RING_COLORS.length];
-                    colorByIndex.set(entry.index, color);
-                    return {
-                        windowIndex: entry.index,
-                        label: entry.window.label,
-                        percent: Math.max(0, Math.min(100, entry.window.remainingPercent ?? 0)),
-                        color,
-                    };
-                });
+                const rings = entries.map(toRing);
                 clusters.push({ group, rings });
             }
         } else {
-            const rings = percentEntries.map((entry, ringIdx) => {
-                const color = QUOTA_RING_COLORS[ringIdx % QUOTA_RING_COLORS.length];
-                colorByIndex.set(entry.index, color);
-                return {
-                    windowIndex: entry.index,
-                    label: entry.window.label,
-                    percent: Math.max(0, Math.min(100, entry.window.remainingPercent ?? 0)),
-                    color,
-                };
-            });
+            const rings = percentEntries.map(toRing);
             clusters.push({ group: percentEntries[0].window.group, rings });
         }
 
         const hasDepleted = percentEntries.some((entry) => (entry.window.remainingPercent ?? 0) <= 0);
-        return { kind: "rings", clusters, colorByIndex, hasDepleted };
+        return { kind: "rings", clusters, hasDepleted };
     }
 
     const amountEntry = windows.find((window) => window.remainingAmount != null);
@@ -148,12 +116,19 @@ export function classifyQuotaDisplay(windows: QuotaWindow[]): QuotaDisplayModel 
             kind: "amount",
             primaryWindow: amountEntry,
             formattedAmount: formatQuotaAmount(amountEntry.remainingAmount, amountEntry.currency),
-            colorByIndex,
             hasDepleted: amountEntry.remainingAmount <= 0,
         };
     }
 
-    return { kind: "empty", colorByIndex, hasDepleted: false };
+    return { kind: "empty", hasDepleted: false };
+}
+
+function toRing({ window, index }: { window: QuotaWindow; index: number }): QuotaRingItem {
+    return {
+        windowIndex: index,
+        label: window.label,
+        percent: Math.max(0, Math.min(100, window.remainingPercent ?? 0)),
+    };
 }
 
 const MAX_RINGS_PER_CLUSTER = 5;
@@ -216,13 +191,14 @@ export const QuotaRingsChart: React.FC<QuotaRingsChartProps> = ({
                                             data-testid="quota-ring"
                                             data-ring-label={ring.label}
                                             data-ring-percent={ring.percent}
+                                            className={quotaColorClass(ring.percent)}
+                                            stroke="currentColor"
                                         >
                                             <circle
                                                 cx={16}
                                                 cy={16}
                                                 r={r}
                                                 fill="none"
-                                                stroke={ring.color}
                                                 strokeOpacity={0.2}
                                                 strokeWidth={strokeWidth}
                                             />
@@ -232,7 +208,6 @@ export const QuotaRingsChart: React.FC<QuotaRingsChartProps> = ({
                                                     cy={16}
                                                     r={r}
                                                     fill="none"
-                                                    stroke={ring.color}
                                                     strokeWidth={strokeWidth}
                                                     strokeLinecap="round"
                                                     strokeDasharray={circumference}
@@ -259,11 +234,10 @@ export const QuotaRingsChart: React.FC<QuotaRingsChartProps> = ({
 
 interface QuotaWindowRowProps {
     window: QuotaWindow;
-    color?: string;
     compact?: boolean;
 }
 
-function QuotaWindowRow({ window, color, compact = false }: QuotaWindowRowProps) {
+function QuotaWindowRow({ window, compact = false }: QuotaWindowRowProps) {
     const percent = window.remainingPercent;
     const remaining = formatWindowRemaining(window);
     const depleted = (percent != null && percent <= 0) || (percent == null && window.remainingAmount != null && window.remainingAmount <= 0);
@@ -272,11 +246,10 @@ function QuotaWindowRow({ window, color, compact = false }: QuotaWindowRowProps)
         <div className={compact ? "space-y-1" : "space-y-1.5"}>
             <div className="flex items-center justify-between gap-3 text-xs sm:text-[13px]">
                 <span className="flex min-w-0 items-center gap-2 text-foreground">
-                    {color && (
+                    {percent != null && (
                         <span
                             aria-hidden="true"
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: color }}
+                            className={cn("h-2 w-2 shrink-0 rounded-full bg-current", quotaColorClass(percent))}
                         />
                     )}
                     <span className="truncate">{window.label}</span>
@@ -291,12 +264,16 @@ function QuotaWindowRow({ window, color, compact = false }: QuotaWindowRowProps)
                 </span>
             </div>
             {percent != null && (
-                <div className={cn("overflow-hidden rounded-full bg-muted/80", compact ? "h-1.5" : "h-1.5")}>
+                <div
+                    role="progressbar"
+                    aria-label={window.label}
+                    aria-valuenow={Math.max(0, Math.min(100, percent))}
+                    className={cn("h-1.5 overflow-hidden rounded-full bg-muted/80", quotaColorClass(percent))}
+                >
                     <div
-                        className="h-full rounded-full transition-[width] duration-300 ease-out"
+                        className="h-full rounded-full bg-current transition-[width] duration-300 ease-out"
                         style={{
                             width: `${Math.max(0, Math.min(100, percent))}%`,
-                            backgroundColor: color ?? "hsl(var(--primary))",
                         }}
                     />
                 </div>
@@ -316,13 +293,11 @@ function QuotaWindowRow({ window, color, compact = false }: QuotaWindowRowProps)
 
 export interface QuotaDetailsListProps {
     windows: QuotaWindow[];
-    colorByIndex: Map<number, string>;
     compact?: boolean;
 }
 
 export const QuotaDetailsList: React.FC<QuotaDetailsListProps> = ({
     windows,
-    colorByIndex,
     compact = false,
 }) => {
     const groups = new Map<string | undefined, Array<{ window: QuotaWindow; index: number }>>();
@@ -339,7 +314,6 @@ export const QuotaDetailsList: React.FC<QuotaDetailsListProps> = ({
                     <QuotaWindowRow
                         key={`${window.label}-${index}`}
                         window={window}
-                        color={colorByIndex.get(index)}
                         compact={compact}
                     />
                 ));
