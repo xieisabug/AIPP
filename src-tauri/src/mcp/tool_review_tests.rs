@@ -898,3 +898,186 @@ fn test_configured_review_model_falls_back_to_default_decision_model() {
         ("gpt-5-mini".to_string(), 3)
     );
 }
+
+#[test]
+fn test_normalize_agent_permission_unwraps_claude_can_use_tool() {
+    let raw = serde_json::json!({
+        "subtype": "can_use_tool",
+        "tool_name": "Read",
+        "tool_use_id": "toolu_123",
+        "input": {
+            "file_path": "C:/Users/admin/AppData/Local/Temp/edit.mjs",
+            "limit": 40
+        },
+        "blocked_path": "C:\\Users\\admin\\AppData\\Local\\Temp\\edit.mjs",
+        "decision_reason": "Path is outside allowed working directories",
+        "permission_suggestions": [{
+            "type": "addDirectories",
+            "directories": ["C:\\Users\\admin\\AppData\\Local\\Temp"],
+            "destination": "session"
+        }]
+    })
+    .to_string();
+
+    let (tool, params) = normalize_agent_permission_for_review("允许 Claude Code 使用 Read", &raw);
+    assert_eq!(tool, "Read");
+    assert!(params.contains("edit.mjs"));
+    assert!(!params.contains("permission_suggestions"));
+    assert!(!params.contains("blocked_path"));
+    assert!(!params.contains("decision_reason"));
+    assert!(!params.contains("can_use_tool"));
+
+    // Missing input defaults to empty JSON object.
+    let no_input = serde_json::json!({
+        "subtype": "can_use_tool",
+        "tool_name": "Bash"
+    })
+    .to_string();
+    assert_eq!(
+        normalize_agent_permission_for_review("允许 Claude Code 使用 Bash", &no_input),
+        ("Bash".to_string(), "{}".to_string())
+    );
+
+    // Non-Claude payloads stay unchanged.
+    let codex = serde_json::json!({"command": "pnpm test", "cwd": "E:/repo"}).to_string();
+    assert_eq!(
+        normalize_agent_permission_for_review("运行命令", &codex),
+        ("运行命令".to_string(), codex)
+    );
+}
+
+#[test]
+fn test_resolve_review_context_traces_butler_peer_root_and_preserves_boundaries() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE message(id INTEGER PRIMARY KEY, conversation_id INTEGER, parent_id INTEGER, message_type TEXT, content TEXT, metadata_json TEXT);
+         INSERT INTO message VALUES
+           (10, 1, NULL, 'user', '重构需求验证抽屉并加上一键交智能体处理', NULL),
+           (11, 1, 10, 'response', '', NULL),
+           (20, 2, NULL, 'user', '[助手消息 · 来自 leader产品负责人 · 消息 #115]\n承担前端任务 #734，创建 worktree tmp/ux-frontend',
+            '{\"origin\":\"butler_peer\",\"leg\":\"request\",\"root\":10,\"sender_bot\":\"leader产品负责人\"}'),
+           (21, 2, 20, 'response', '', NULL);",
+    )
+    .unwrap();
+
+    // 1. Peer-only conversation traces root human message AND includes peer task context.
+    let ctx = resolve_review_context_from_conn(&db, 2, Some(21), false).unwrap();
+    let intent = ctx.intent.as_ref().expect("root human intent");
+    assert!(intent.label.contains("上游协作链"));
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&intent.text).unwrap(),
+        vec!["重构需求验证抽屉并加上一键交智能体处理"]
+    );
+    let peer = ctx.peer_context.as_deref().expect("peer context");
+    assert!(peer.contains("leader产品负责人"));
+    assert!(peer.contains("worktree tmp/ux-frontend"));
+
+    // 2. Peer request in a conversation with stale unrelated direct human chat prefers active root chain.
+    db.execute_batch(
+        "INSERT INTO message VALUES
+           (30, 3, NULL, 'user', '三天前的旧聊天：只查日志不要改代码', NULL),
+           (31, 3, 30, 'response', '', NULL),
+           (32, 3, 31, 'user', '二跳派单：请修改 frontend/src',
+            '{\"origin\":\"butler_peer\",\"leg\":\"request\",\"root\":20,\"sender_bot\":\"leader前端开发\"}'),
+           (33, 3, 32, 'response', '', NULL);",
+    )
+    .unwrap();
+    let hop2 = resolve_review_context_from_conn(&db, 3, Some(33), false).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&hop2.intent.unwrap().text).unwrap(),
+        vec!["重构需求验证抽屉并加上一键交智能体处理"]
+    );
+    assert!(hop2.peer_context.unwrap().contains("二跳派单"));
+
+    // 3. Peer request with missing/unresolvable root keeps intent=None (fail-closed) while providing peer_context.
+    db.execute_batch(
+        "INSERT INTO message VALUES
+           (40, 4, NULL, 'user', '请安装依赖并运行 vitest',
+            '{\"origin\":\"butler_peer\",\"leg\":\"request\",\"root\":9999,\"sender_bot\":\"leader产品负责人\"}'),
+           (41, 4, 40, 'response', '', NULL);",
+    )
+    .unwrap();
+    let orphan = resolve_review_context_from_conn(&db, 4, Some(41), false).unwrap();
+    assert!(orphan.intent.is_none());
+    assert!(orphan.peer_context.unwrap().contains("运行 vitest"));
+
+    // 4. Peer reply (not request) in a human conversation preserves local human intent without peer_context.
+    db.execute_batch(
+        "INSERT INTO message VALUES
+           (50, 1, 11, 'user', '[助手协作答复] 已完成', '{\"origin\":\"butler_peer\",\"leg\":\"reply\",\"root\":10}'),
+           (51, 1, 50, 'response', '', NULL);",
+    )
+    .unwrap();
+    let reply_ctx = resolve_review_context_from_conn(&db, 1, Some(51), false).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&reply_ctx.intent.unwrap().text).unwrap(),
+        vec!["重构需求验证抽屉并加上一键交智能体处理"]
+    );
+    assert!(reply_ctx.peer_context.is_none());
+}
+
+#[test]
+fn test_format_recent_agent_activities_summarizes_completed_steps_without_outputs() {
+    let meta = serde_json::json!({
+        "agent_activities": [
+            {"order": 0, "kind": "reasoning", "status": "success", "output": "secret thought"},
+            {"order": 1, "kind": "command", "status": "success", "metadata": {"tool": "Bash"}, "input": {"command": "cat > /tmp/edit.mjs <<'EOF'\nconsole.log(1)\nEOF"}, "output": "TOP_SECRET_OUTPUT"},
+            {"order": 2, "kind": "file_read", "status": "success", "metadata": {"tool": "Read"}, "input": {"file_path": "C:/Users/admin/AppData/Local/Temp/edit.mjs"}, "output": "RAW_FILE_BODY"},
+            {"order": 3, "kind": "file_write", "status": "success", "metadata": {"tool": "Edit"}, "input": {"file_path": "C:/Users/admin/AppData/Local/Temp/edit.mjs"}},
+            {"order": 4, "kind": "command", "status": "running", "metadata": {"tool": "Bash"}, "input": {"command": "node /tmp/edit.mjs"}}
+        ]
+    })
+    .to_string();
+
+    let summary = format_recent_agent_activities(&meta).expect("recent steps");
+    assert!(summary.contains("[Bash | success] cat > /tmp/edit.mjs"));
+    assert!(summary.contains("[Read | success] C:/Users/admin/AppData/Local/Temp/edit.mjs"));
+    assert!(summary.contains("[Edit | success] C:/Users/admin/AppData/Local/Temp/edit.mjs"));
+    assert!(!summary.contains("TOP_SECRET_OUTPUT"));
+    assert!(!summary.contains("RAW_FILE_BODY"));
+    assert!(!summary.contains("secret thought"));
+    assert!(!summary.contains("node /tmp/edit.mjs"), "in-flight running step must not be listed as completed");
+}
+
+#[test]
+fn test_review_prompt_with_context_preserves_parameter_suffix_and_ordering() {
+    let params = r#"{"command":"node /tmp/edit.mjs"}"#;
+    let ctx = ReviewPromptContext {
+        intent: Some(ReviewIntent {
+            label: "由上游协作链追溯的最近最多三条用户消息，从早到晚",
+            text: r#"["优化需求验证展示"]"#.into(),
+        }),
+        peer_context: Some("来自上游助手「leader产品负责人」的派单说明：\n仅修改 frontend/".into()),
+        recent_steps: Some("- [Write | success] /tmp/edit.mjs".into()),
+    };
+    let prompt = build_review_user_prompt_with_context("Claude Code 智能体", "Bash", params, None, &ctx);
+    assert!(prompt.ends_with(params));
+    assert!(prompt.find("用户意图").unwrap() < prompt.find("协作任务背景").unwrap());
+    assert!(prompt.find("协作任务背景").unwrap() < prompt.find("本轮近期已完成步骤摘要").unwrap());
+    assert!(prompt.find("本轮近期已完成步骤摘要").unwrap() < prompt.find("服务器: Claude Code 智能体").unwrap());
+}
+
+#[test]
+fn test_native_review_log_does_not_collide_with_mcp_call_lookup() {
+    let db = memory_db();
+    db.insert_tool_review_log(&NewToolReviewLog {
+        conversation_id: 42,
+        mcp_tool_call_id: 0,
+        server_name: "Claude Code 智能体".into(),
+        tool_name: "Bash".into(),
+        parameters: r#"{"command":"pnpm test"}"#.into(),
+        model_code: "gpt-6-luna".into(),
+        provider_id: Some(61),
+        verdict: "safe".into(),
+        reason: "决策模型判定安全".into(),
+        duration_ms: 420,
+        error_detail: None,
+    })
+    .unwrap();
+
+    assert_eq!(existing_safe_pending(&db, 0), None);
+    let logs = db.list_tool_reviews_by_conversation(42).unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].mcp_tool_call_id, 0);
+    assert_eq!(logs[0].tool_name, "Bash");
+}
