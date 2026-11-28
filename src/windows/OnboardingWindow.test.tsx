@@ -511,7 +511,13 @@ describe("first-run window", () => {
         first.unmount();
         backend.balance(5);
         render(<OnboardingWindow />);
-        fireEvent.click(await screen.findByRole("button", { name: "我已充值，重新检查" }));
+        const check = await screen.findByRole("button", { name: "我已充值，重新检查" });
+        const savedProvider = screen.getByRole("combobox", { name: "已有提供商" });
+        expect(savedProvider).toHaveValue("44");
+        fireEvent.change(savedProvider, { target: { value: "none" } });
+        expect(check).toBeDisabled();
+        fireEvent.change(savedProvider, { target: { value: "44" } });
+        fireEvent.click(check);
         await selectRecommendedAndApply();
         await screen.findByRole("heading", { name: "好了，可以开始了" });
         expect(invoke.mock.calls.filter(([c]) => c === "add_llm_provider")).toHaveLength(1);

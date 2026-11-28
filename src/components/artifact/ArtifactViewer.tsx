@@ -19,6 +19,7 @@ import {
     Wand2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -668,18 +669,18 @@ export default function ArtifactViewer({
                         {projectFiles && (
                             <>
                                 <span>文件</span>
-                                <select
-                                    aria-label="工程文件"
-                                    className="h-7 max-w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
-                                    value={shownCodeFile ?? ""}
-                                    onChange={(event) => setCodeFile(event.target.value)}
-                                >
-                                    {projectFileNames.map((name) => (
-                                        <option key={name} value={name}>
-                                            {name === entryFile ? `${name}（入口）` : name}
-                                        </option>
-                                    ))}
-                                </select>
+                                <Select value={shownCodeFile ?? ""} onValueChange={setCodeFile}>
+                                    <SelectTrigger aria-label="工程文件" size="sm" className="min-w-0 max-w-full px-2 text-xs data-[size=sm]:h-7">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        {projectFileNames.map((name) => (
+                                            <SelectItem key={name} value={name}>
+                                                {name === entryFile ? `${name}（入口）` : name}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
                                 <span>共 {projectFileNames.length} 个</span>
                             </>
                         )}

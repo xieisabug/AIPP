@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import ArtifactViewer from "./ArtifactViewer";
@@ -306,7 +307,8 @@ describe("ArtifactViewer", () => {
         expect(screen.queryByRole("button", { name: /对比 v/ })).toBeNull();
     });
 
-    it("waits for project files before rendering a multi-file version", () => {
+    it("waits for project files and lets the user switch between their sources", async () => {
+        const user = userEvent.setup();
         const { container, rerender } = render(
             <ArtifactViewer type="project" code="import B from './B'" contentKey={1} buildLogs={[]} entryFile="App.tsx" projectFiles={null} />,
         );
@@ -327,6 +329,13 @@ describe("ArtifactViewer", () => {
         const frame = container.querySelector("iframe");
         expect(frame?.getAttribute("sandbox")).toBe("allow-scripts");
         expect(frame?.getAttribute("srcdoc")).toContain("__aippConsoleInstalled");
+        await user.click(screen.getByRole("tab", { name: "代码" }));
+        const files = screen.getByRole("combobox", { name: "工程文件" });
+        expect(files).toHaveTextContent("App.tsx（入口）");
+        await user.click(files);
+        await user.click(await screen.findByRole("option", { name: "B.tsx" }));
+        expect(files).toHaveTextContent("B.tsx");
+        expect(screen.getByTestId("code")).toHaveTextContent("export default 1");
     });
 
     it("uses the override instead of the default preview", () => {

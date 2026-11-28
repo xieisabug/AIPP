@@ -7,7 +7,6 @@ import {
     AlertCircle,
     ArrowRight,
     Check,
-    ChevronDown,
     ChevronRight,
     ExternalLink,
     Globe,
@@ -20,6 +19,7 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { PasswordInput } from "@/components/ui/password-input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import NewProviderWizard from "@/components/config/NewProviderWizard";
 import type { ModelSelectionResponse } from "@/components/config/llmModelTypes";
@@ -635,24 +635,24 @@ export function SourceForm({
                             selectSource(
                                 "existing",
                                 recharge ? "继续检查已保存的配置" : `你已经添加过 ${recommended.name}，直接用它？`,
-                                <div className="relative">
-                                    <select
-                                        aria-label="已有提供商"
-                                        className="h-9 w-full appearance-none rounded-md border border-input bg-background pl-3 pr-8 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-                                        value={existing ?? ""}
-                                        onChange={(e) => setExisting(Number(e.target.value))}
-                                    >
-                                        <option value="">选择提供商</option>
+                                <Select
+                                    value={existing === null ? "none" : String(existing)}
+                                    onValueChange={(value) => setExisting(value === "none" ? null : Number(value))}
+                                >
+                                    <SelectTrigger aria-label="已有提供商" className="w-full">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="none">选择提供商</SelectItem>
                                         {providers
                                             .filter((p) => p.id === recharge || reusable.some((r) => r.id === p.id))
                                             .map((p) => (
-                                                <option key={p.id} value={p.id}>
+                                                <SelectItem key={p.id} value={String(p.id)}>
                                                     {p.name}
-                                                </option>
+                                                </SelectItem>
                                             ))}
-                                    </select>
-                                    <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                                </div>,
+                                    </SelectContent>
+                                </Select>,
                                 {
                                     icon: <History className="h-4 w-4" />,
                                     subtitle: recharge ? "充值完成后点击下方重新检查" : "复用已填好 Key 的服务商配置",
