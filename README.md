@@ -176,6 +176,12 @@ cargo test --manifest-path src-tauri/Cargo.toml  # 运行后端测试
 
 [产品功能总览](docs/product/README.md) · [首次使用引导](docs/product/23-首次使用引导.md) · [Agent 与 ACP 集成](docs/product/11-ACP集成.md) · [AI 管家系统](docs/product/18-Butler任务系统.md) · [凭据保险箱](docs/product/22-凭据保险箱.md) · [定时任务](docs/product/09-定时任务.md) · [应用与 MCP](docs/product/04-MCP工具系统.md) · [GitHub 能力包](docs/product/21-GitHub插件包.md) · [插件系统](docs/product/10-插件系统.md) · [制品预览与执行](docs/product/06-制品预览与执行.md) · [数据与同步](docs/product/15-数据存储.md)
 
+## 致谢
+
+- 感谢 [Lobe Icons](https://github.com/lobehub/lobe-icons) 提供模型厂商与 Agent 产品的单色图标。ACP 标志来自[协议官方品牌包](https://cdn.agentclientprotocol.com/acp-brand.zip)。
+- 管家群聊功能的灵感来自 [DS Bot](https://github.com/Fei-Craft/DS-Bot)。
+- 原生 Agent 的通道适配与测试方法参考了 [T3 Code](https://github.com/pingdotgg/t3code)。
+
 ---
 
 <div align="center">

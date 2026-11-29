@@ -8,6 +8,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { PasswordInput } from "../ui/password-input";
 import { ProviderProxySwitch, useProviderProxyConfigured } from "./ProviderProxySwitch";
+import { ProviderLogo } from "./BrandLogo";
 import { Checkbox } from "../ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../ui/collapsible";
 import VaultRefField from "./vault/VaultRefField";
@@ -469,7 +470,10 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                                             onClick={() => void chooseType(type)}
                                             className="flex min-w-0 flex-col items-start gap-0.5 rounded-lg border border-border px-3 py-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 aria-[pressed=true]:border-foreground/60 aria-[pressed=true]:bg-muted/60"
                                         >
-                                            <span className="w-full truncate text-sm font-medium text-foreground">{type.label}</span>
+                                            <span className="flex w-full items-center gap-2 text-sm font-medium text-foreground">
+                                                <ProviderLogo apiType={type.value} />
+                                                <span className="min-w-0 truncate">{type.label}</span>
+                                            </span>
                                             <span className="w-full truncate text-xs text-muted-foreground">{type.description}</span>
                                             <TypeBadges installed={detection.statuses[type.value]} added={addedCounts.get(type.value) ?? 0} />
                                         </button>
@@ -483,7 +487,8 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                 {step === 2 && apiType && (
                     <div className="space-y-4">
                         <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/60 px-3 py-2">
-                            <div className="min-w-0">
+                            <ProviderLogo apiType={apiType.value} />
+                            <div className="min-w-0 flex-1">
                                 <div className="truncate text-sm font-medium">{apiType.label}</div>
                                 <div className="truncate text-xs text-muted-foreground">{apiType.description}</div>
                             </div>

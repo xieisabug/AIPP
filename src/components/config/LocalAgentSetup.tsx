@@ -2,6 +2,7 @@ import React from "react";
 import { AlertTriangle, Check, Loader2 } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import type { AcpCliStatus, LocalAgentStatus } from "./useLocalAgentDetection";
+import { ProviderLogo } from "./BrandLogo";
 import {
     CODEX_APPROVAL_OPTIONS,
     CODEX_SANDBOX_OPTIONS,
@@ -58,7 +59,7 @@ const SelectField: React.FC<{
     id: string;
     label: string;
     value: string;
-    options: ReadonlyArray<{ value: string; label: string }>;
+    options: ReadonlyArray<{ value: string; label: string; icon?: React.ReactNode }>;
     onChange: (value: string) => void;
     placeholder?: string;
 }> = ({ id, label, value, options, onChange, placeholder }) => (
@@ -70,7 +71,7 @@ const SelectField: React.FC<{
             </SelectTrigger>
             <SelectContent>
                 {options.map((option) => (
-                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                    <SelectItem key={option.value} value={option.value} textValue={option.label}>{option.icon}{option.label}</SelectItem>
                 ))}
             </SelectContent>
         </Select>
@@ -152,6 +153,7 @@ const LocalAgentSetup: React.FC<LocalAgentSetupProps> = ({ apiType, status, acpC
                             placeholder="选择 ACP CLI"
                             options={acpClis.map((cli) => ({
                                 value: cli.value,
+                                icon: <ProviderLogo apiType="acp" cli={cli.value} />,
                                 label: `${cli.label} · ${cli.installed ? `已安装${cli.version ? ` ${cli.version}` : ""}` : "未安装"}`,
                             }))}
                             onChange={(value) => onChange("acp_cli_command", value)}

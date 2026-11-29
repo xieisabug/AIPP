@@ -11,7 +11,6 @@ import {
     ExternalLink,
     Globe,
     History,
-    KeyRound,
     Plus,
     Share2,
     Terminal,
@@ -22,6 +21,7 @@ import { PasswordInput } from "@/components/ui/password-input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import NewProviderWizard from "@/components/config/NewProviderWizard";
+import { ProviderLogo } from "@/components/config/BrandLogo";
 import type { ModelSelectionResponse } from "@/components/config/llmModelTypes";
 import { PROVIDER_API_TYPES, suggestProviderName } from "@/components/config/providerApiTypes";
 import type { useLocalAgentDetection } from "@/components/config/useLocalAgentDetection";
@@ -403,6 +403,7 @@ export function SourceForm({
                                         return (
                                             <div className="flex items-center justify-between gap-2 py-2.5 text-sm" key={p.id}>
                                                 <div className="flex min-w-0 items-center gap-2">
+                                                    <ProviderLogo apiType={p.api_type} size={18} />
                                                     <span className="truncate font-medium">{p.name}</span>
                                                     <span
                                                         className={`rounded-full px-2 py-0.5 text-[11px] ${
@@ -551,6 +552,7 @@ export function SourceForm({
                                                             setAgent({ type: t.value, ...c });
                                                         }}
                                                     >
+                                                        <ProviderLogo apiType={t.value} cli={c.cli} />
                                                         <span>{c.name} · 已安装</span>
                                                     </Button>
                                                     {needsNode && (
@@ -618,7 +620,7 @@ export function SourceForm({
                                 </details>
                             </>,
                             {
-                                icon: <KeyRound className="h-4 w-4" />,
+                                icon: <ProviderLogo apiType={recommended.api_type} />,
                                 subtitle: recommended.price_hint || "自动配好主力、打杂与联网搜索",
                             }
                         )}
@@ -648,6 +650,7 @@ export function SourceForm({
                                             .filter((p) => p.id === recharge || reusable.some((r) => r.id === p.id))
                                             .map((p) => (
                                                 <SelectItem key={p.id} value={String(p.id)}>
+                                                    <ProviderLogo apiType={p.api_type} size={18} />
                                                     {p.name}
                                                 </SelectItem>
                                             ))}
@@ -667,7 +670,7 @@ export function SourceForm({
                                     更换提供商
                                 </Button>
                             </div>
-                        ), { icon: <Globe className="h-4 w-4" /> }) : <button
+                        ), { icon: <ProviderLogo apiType={otherSource.provider.api_type} /> }) : <button
                             type="button"
                             className="group flex w-full items-center gap-3 rounded-2xl bg-muted/45 px-4 py-3 text-left text-sm transition-colors hover:bg-muted/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-muted/25 dark:hover:bg-muted/45"
                             onClick={() => {

@@ -7,6 +7,7 @@ import ConfirmDialog from "../ConfirmDialog";
 import { importProvider, populateImported, detail, explain } from "@/components/onboarding/onboardingService";
 import type { OnboardingPreset } from "@/utils/modelRecommend";
 import NewProviderWizard from "./NewProviderWizard";
+import { ProviderLogo } from "./BrandLogo";
 import { PROVIDER_API_TYPES } from "./providerApiTypes";
 import ShareDialog from "../ShareDialog";
 import ImportDialog from "../ImportDialog";
@@ -268,7 +269,14 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
         LLMProviders.map(provider => ({
             id: provider.id,
             label: provider.name,
-            icon: <ProviderStatusDot enabled={provider.is_enabled} />
+            icon: (
+                <span className="relative inline-flex shrink-0">
+                    <ProviderLogo apiType={provider.api_type} size={18} />
+                    <span className="absolute -bottom-0.5 -right-0.5 flex rounded-full bg-background p-px">
+                        <ProviderStatusDot enabled={provider.is_enabled} />
+                    </span>
+                </span>
+            ),
         })), [LLMProviders]);
 
     // 下拉菜单选择回调
@@ -342,14 +350,11 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
             isSelected={selectedProvider?.id === provider.id}
             onClick={() => handleSelectProvider(provider)}
         >
-            <div className="flex items-center w-full">
-                <div className="flex-1 truncate">
-                    <div className="truncate">{provider.name}</div>
-                </div>
+            <div className="flex w-full items-center gap-2">
+                <ProviderLogo apiType={provider.api_type} size={18} />
+                <span className="min-w-0 flex-1 truncate">{provider.name}</span>
                 {provider.is_enabled && (
-                    <span className="ml-2 flex">
-                        <ProviderStatusDot enabled />
-                    </span>
+                    <ProviderStatusDot enabled />
                 )}
             </div>
         </ListItemButton>

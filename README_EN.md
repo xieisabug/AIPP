@@ -176,6 +176,12 @@ cargo test --manifest-path src-tauri/Cargo.toml  # Backend tests
 
 [Product Docs](docs/product/README.md) · [First-Run Onboarding](docs/product/23-首次使用引导.md) · [Agents & ACP](docs/product/11-ACP集成.md) · [Butler System](docs/product/18-Butler任务系统.md) · [Credential Vault](docs/product/22-凭据保险箱.md) · [Scheduled Tasks](docs/product/09-定时任务.md) · [Apps & MCP](docs/product/04-MCP工具系统.md) · [GitHub Bundles](docs/product/21-GitHub插件包.md) · [Plugins](docs/product/10-插件系统.md) · [Artifacts](docs/product/06-制品预览与执行.md) · [Storage & Sync](docs/product/15-数据存储.md)
 
+## Acknowledgments
+
+- Thanks to [Lobe Icons](https://github.com/lobehub/lobe-icons) for the monochrome model provider and agent logos. The ACP mark comes from the [official ACP brand kit](https://cdn.agentclientprotocol.com/acp-brand.zip).
+- [DS Bot](https://github.com/Fei-Craft/DS-Bot) inspired the Butler group chat feature.
+- [T3 Code](https://github.com/pingdotgg/t3code) informed the design and testing of AIPP’s native agent adapters.
+
 ---
 
 <div align="center">
