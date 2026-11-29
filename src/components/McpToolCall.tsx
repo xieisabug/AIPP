@@ -458,6 +458,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
             const result = await invoke<MCPToolCall>("execute_mcp_tool_call", {
                 callId: currentCallId,
                 triggerContinuation: true,
+                pendingOnly: !isFailed,
             });
 
             if (result.status === "success") {
@@ -484,7 +485,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
             setExecutionState("failed");
             setAutoExpanded(!continueOnToolErrorEnabled);
         }
-    }, [conversationId, messageId, serverName, toolName, parameters, effectiveCallId, isReviewing, continueOnToolErrorEnabled, setAutoExpanded]);
+    }, [conversationId, messageId, serverName, toolName, parameters, effectiveCallId, isFailed, isReviewing, continueOnToolErrorEnabled, setAutoExpanded]);
 
     const handleStop = useCallback(async () => {
         if (!effectiveCallId) {

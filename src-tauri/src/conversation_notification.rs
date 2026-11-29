@@ -1,4 +1,9 @@
 //! Bind the conversation ID to the native notification, then resolve its current view on click.
+pub(crate) mod approval;
+
+#[derive(Clone, serde::Serialize)]
+pub(super) struct NativeButton { key: String, label: String }
+
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -83,34 +88,48 @@ fn activate(app: &AppHandle, conversation: Option<i64>) {
 }
 
 pub(crate) fn show(app: &AppHandle, conversation: Option<i64>, title: String, body: String, reply_sound: bool) {
+    show_buttons(app, conversation, title, body, reply_sound, Vec::new());
+}
+
+fn show_buttons(app: &AppHandle, conversation: Option<i64>, title: String, body: String, reply_sound: bool, buttons: Vec<NativeButton>) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = show_native(&app, conversation, &title, &body, reply_sound) {
+        if let Err(error) = show_native(&app, conversation, &title, &body, reply_sound, &buttons) {
             tracing::warn!(?conversation, %error, "cannot show conversation notification");
         }
     });
 }
 
 #[cfg(target_os = "windows")]
-fn show_native(app: &AppHandle, conversation: Option<i64>, title: &str, body: &str, reply_sound: bool) -> anyhow::Result<()> {
+fn show_native(app: &AppHandle, conversation: Option<i64>, title: &str, body: &str, reply_sound: bool, buttons: &[NativeButton]) -> anyhow::Result<()> {
     use tauri_winrt_notification::{Sound, Toast};
     // Match the Tauri notification plugin's identity for unpackaged development builds.
     let exe = tauri::utils::platform::current_exe()?;
     let development = exe.parent().is_some_and(|p| p.ends_with("target/debug") || p.ends_with("target/release"));
     let app_id = if development { Toast::POWERSHELL_APP_ID } else { &app.config().identifier };
     let handle = app.clone();
-    Toast::new(app_id).title(title).text1(body).sound(reply_sound.then_some(Sound::Default))
-        .on_activated(move |_| { activate(&handle, conversation); Ok(()) })
+    let mut toast = Toast::new(app_id).title(title).text1(body).sound(reply_sound.then_some(Sound::Default));
+    for button in buttons {
+        // The WinRT crate escapes text nodes but interpolates button labels into XML attributes.
+        let label = button.label.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+            .replace('\'', "&apos;").replace('"', "&quot;");
+        toast = toast.add_button(&label, &button.key);
+    }
+    toast.on_activated(move |action| {
+        match action { Some(key) => approval::clicked(&handle, conversation, &key), None => activate(&handle, conversation) }
+        Ok(())
+    })
         .show().map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 #[cfg(target_os = "linux")]
-fn show_native(app: &AppHandle, conversation: Option<i64>, title: &str, body: &str, reply_sound: bool) -> anyhow::Result<()> {
+fn show_native(app: &AppHandle, conversation: Option<i64>, title: &str, body: &str, reply_sound: bool, buttons: &[NativeButton]) -> anyhow::Result<()> {
     let mut notification = notify_rust::Notification::new();
     notification.summary(title).body(body).auto_icon().action("default", "打开会话");
+    for button in buttons { notification.action(&button.key, &button.label); }
     if reply_sound { notification.sound_name("message-new-instant"); }
     notification.show()?.wait_for_action(|action| {
-        if action == "default" { activate(app, conversation); }
+        if action == "default" { activate(app, conversation); } else { approval::clicked(app, conversation, action); }
     });
     Ok(())
 }
@@ -123,7 +142,7 @@ use macos::show_native;
 pub(crate) use macos::initialize_macos;
 
 #[cfg(mobile)]
-fn show_native(app: &AppHandle, _conversation: Option<i64>, title: &str, body: &str, _reply_sound: bool) -> anyhow::Result<()> {
+fn show_native(app: &AppHandle, _conversation: Option<i64>, title: &str, body: &str, _reply_sound: bool, _buttons: &[NativeButton]) -> anyhow::Result<()> {
     use tauri_plugin_notification::NotificationExt;
     app.notification().builder().title(title).body(body).show()?;
     Ok(())

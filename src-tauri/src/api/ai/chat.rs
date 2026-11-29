@@ -1985,6 +1985,7 @@ async fn execute_and_continue_tool_calls(
             window.clone(),
             *call_id,
             false, // 不触发续写（由批量续写统一处理）
+            Some(true),
         );
         execute_futures.push(future);
     }
@@ -2053,6 +2054,7 @@ async fn handle_captured_tool_calls_concurrent(
                 window.clone(),
                 *call_id,
                 false,
+                Some(true),
             );
             execute_futures.push(future);
         }

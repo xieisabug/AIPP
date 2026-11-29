@@ -230,6 +230,7 @@ const LoadMcpCatalogToolCall: React.FC<LoadMcpCatalogToolCallProps> = (props) =>
             const result = await invoke<MCPToolCall>("execute_mcp_tool_call", {
                 callId: currentCallId,
                 triggerContinuation: true,
+                pendingOnly: state !== "failed",
             });
             setLocalState(result.status);
             setLocalError(result.error ?? null);
@@ -238,6 +239,7 @@ const LoadMcpCatalogToolCall: React.FC<LoadMcpCatalogToolCallProps> = (props) =>
             setLocalError(getErrorMessage(error) || "执行失败");
         }
     }, [
+        state,
         effectiveCallId,
         props.conversationId,
         props.messageId,

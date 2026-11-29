@@ -89,7 +89,7 @@ describe("ButlerHeldToolCalls", () => {
         render(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "pending"), call(2, "pending"))} />);
         settle();
         await act(async () => { fireEvent.click(screen.getAllByText("允许一次")[0]); });
-        expect(invoke).toHaveBeenCalledWith("execute_mcp_tool_call", { callId: 1, triggerContinuation: true });
+        expect(invoke).toHaveBeenCalledWith("execute_mcp_tool_call", { callId: 1, triggerContinuation: true, pendingOnly: true });
         await act(async () => { fireEvent.click(screen.getAllByText("拒绝")[1]); });
         expect(invoke).toHaveBeenCalledWith("reject_mcp_tool_call", { callId: 2 });
     });

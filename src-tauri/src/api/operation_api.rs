@@ -159,7 +159,7 @@ pub(crate) fn emit_permission_resolved_event(
     payload: &PermissionResolvedEvent,
 ) -> Result<(), String> {
     if crate::api::approval_attention::is_permission_resolved_event(event_name) {
-        crate::api::approval_attention::permission_resolved(app_handle, payload.conversation_id);
+        crate::api::approval_attention::permission_resolved(app_handle, payload.conversation_id, event_name, &payload.request_id);
     }
     app_handle.emit(event_name, payload).map_err(|error| error.to_string())
 }

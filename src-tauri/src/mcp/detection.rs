@@ -288,7 +288,7 @@ pub async fn detect_and_process_mcp_calls(
             let window = window.clone();
             let spawned = crate::utils::async_thread::spawn_async_thread("aipp-detected-tool-exec", move || async move {
                 if let Err(error) = crate::mcp::execution_api::execute_mcp_tool_call(
-                    app.clone(), window, tool_call_id, true,
+                    app.clone(), window, tool_call_id, true, Some(true),
                 ).await {
                     error!(call_id = tool_call_id, error = %error, "Auto-execute MCP tool failed");
                 }

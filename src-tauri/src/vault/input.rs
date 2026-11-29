@@ -6,6 +6,7 @@
 use super::placeholder::{self, UseError};
 use crate::sync::personal_vault::{self, CreateInput, ItemMeta, SecretValue};
 use serde::{Deserialize, Serialize};
+use crate::conversation_notification::approval::{Offer, Target};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex};
@@ -63,7 +64,7 @@ impl Drop for Cleanup {
         if let Err(error) = self.app.emit(RESOLVED_EVENT, &payload) {
             tracing::warn!(%error, "Failed to emit vault-input-resolved");
         }
-        crate::api::approval_attention::vault_use_resolved(&self.app, self.conversation_id);
+        crate::api::approval_attention::vault_use_resolved(&self.app, self.conversation_id, Target::Input(self.request_id.clone()));
     }
 }
 
@@ -141,7 +142,7 @@ async fn ask(app: &AppHandle, mut request: VaultInputRequest) -> Result<Answer, 
     let _cleanup = Cleanup { app: app.clone(), request_id, conversation_id };
     app.emit(REQUEST_EVENT, &request).map_err(|e| UseError::new("vault_error", format!("无法显示填写卡片: {e}")))?;
     let names = request.fields.iter().map(|f| format!("「{}」", f.name)).collect::<String>();
-    crate::api::approval_attention::vault_use_requested(app, conversation_id, format!("请你填写{names}"));
+    crate::api::approval_attention::vault_use_requested(app, conversation_id, format!("请你填写{names}"), Offer::input(request.request_id.clone()));
     match tokio::time::timeout(TIMEOUT, receiver).await {
         Ok(Ok(answer)) => Ok(answer),
         Ok(Err(_)) => Err(UseError::new("user_denied", "填写请求已被取消")),

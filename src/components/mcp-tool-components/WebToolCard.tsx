@@ -330,6 +330,7 @@ export function useWebToolCall(props: McpToolComponentProps, logTag: string) {
             const executed = await invoke<MCPToolCall>("execute_mcp_tool_call", {
                 callId: currentCallId,
                 triggerContinuation: true,
+                pendingOnly: state !== "failed",
             });
             setLocalState(executed.status);
             setLocalError(executed.error ?? null);
@@ -337,7 +338,7 @@ export function useWebToolCall(props: McpToolComponentProps, logTag: string) {
             setLocalState("failed");
             setLocalError(getErrorMessage(error) || "执行失败");
         }
-    }, [effectiveCallId, props.conversationId, props.messageId, props.serverName, props.toolName, props.parameters]);
+    }, [state, effectiveCallId, props.conversationId, props.messageId, props.serverName, props.toolName, props.parameters]);
 
     const handleStop = useCallback(async (event?: React.MouseEvent) => {
         event?.stopPropagation();

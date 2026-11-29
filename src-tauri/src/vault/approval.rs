@@ -4,6 +4,7 @@
 //! scopes are available for each pending request.
 use super::placeholder::Destination;
 use serde::{Deserialize, Serialize};
+use crate::conversation_notification::approval::{Offer, Target};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -67,7 +68,7 @@ impl Drop for Cleanup {
         if let Err(error) = self.app.emit(RESOLVED_EVENT, &payload) {
             tracing::warn!(%error, "Failed to emit vault-use-resolved");
         }
-        crate::api::approval_attention::vault_use_resolved(&self.app, self.conversation_id);
+        crate::api::approval_attention::vault_use_resolved(&self.app, self.conversation_id, Target::Vault(self.request_id.clone()));
     }
 }
 
@@ -88,7 +89,7 @@ pub(crate) async fn ask(app: &AppHandle, mut request: VaultUseRequest) -> Result
     let _cleanup = Cleanup { app: app.clone(), request_id, conversation_id };
     app.emit(REQUEST_EVENT, &request).map_err(|e| ("vault_error", format!("无法显示保险箱使用确认: {e}")))?;
     let names = request.entries.iter().map(|e| format!("「{}」", e.name)).collect::<String>();
-    crate::api::approval_attention::vault_use_requested(app, conversation_id, format!("在 {} 中使用{names}", request.destination.label));
+    crate::api::approval_attention::vault_use_requested(app, conversation_id, format!("在 {} 中使用{names}", request.destination.label), Offer::vault(&request));
     match tokio::time::timeout(TIMEOUT, receiver).await {
         Ok(Ok(decision)) => Ok(decision),
         Ok(Err(_)) => Err(("user_denied", "确认请求已被取消".into())),

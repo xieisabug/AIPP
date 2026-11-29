@@ -159,7 +159,7 @@ describe("McpToolCall call_id binding", () => {
         await flushEffects();
         await user.click(await screen.findByRole("button", { name: "允许一次" }));
         expect(invoke).toHaveBeenCalledWith("execute_mcp_tool_call", {
-            callId: 52, triggerContinuation: true,
+            callId: 52, triggerContinuation: true, pendingOnly: true,
         });
     });
 
@@ -716,7 +716,7 @@ describe("McpToolCall call_id binding", () => {
         await userEvent.setup().click(screen.getByRole("button", { name: "允许一次" }));
         expect(invoke).toHaveBeenCalledWith("execute_mcp_tool_call", {
             callId: 55,
-            triggerContinuation: true,
+            triggerContinuation: true, pendingOnly: true,
         });
         expect(screen.queryByText("自动审核中")).not.toBeInTheDocument();
     });

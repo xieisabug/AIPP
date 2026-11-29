@@ -429,6 +429,7 @@ fn spawn_task_conversation_mcp_tool_execution(
                 window.clone(),
                 pending_tool_call.id,
                 false,
+                Some(true),
             )
             .await
             {

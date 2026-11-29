@@ -2023,6 +2023,7 @@ pub async fn execute_mcp_tool_call(
     window: tauri::Window,
     call_id: i64,
     trigger_continuation: bool,
+    pending_only: Option<bool>,
 ) -> std::result::Result<MCPToolCall, String> {
     let locals = ToolTaskLocals::capture();
     crate::utils::async_thread::run_on_large_stack("aipp-tool-call", move || async move {
@@ -2036,6 +2037,7 @@ pub async fn execute_mcp_tool_call(
                 window,
                 call_id,
                 trigger_continuation,
+                pending_only.unwrap_or(false),
             ))
             .await
     })
@@ -2099,6 +2101,7 @@ async fn execute_mcp_tool_call_on_current_thread(
     window: tauri::Window,
     call_id: i64,
     trigger_continuation: bool,
+    pending_only: bool,
 ) -> std::result::Result<MCPToolCall, String> {
     let _local_activity = LocalToolActivity::enter(call_id);
     let db = MCPDatabase::new(&app_handle).map_err(|e| format!("初始化数据库失败: {}", e))?;
@@ -2121,12 +2124,14 @@ async fn execute_mcp_tool_call_on_current_thread(
 
     // 验证工具调用状态
     let is_retry = validate_tool_call_execution(&tool_call).map_err(|e| e.to_string())?;
+    if is_retry && pending_only { return Err("该工具审批已结束".into()); }
     debug!(retry=?is_retry, status=%tool_call.status, "validated tool call status");
 
     if !db
-        .mark_mcp_tool_call_executing_if_pending(call_id)
+        .claim_mcp_tool_call_execution(call_id, is_retry)
         .map_err(|e| format!("更新工具调用状态失败: {}", e))?
     {
+        if pending_only { return Err("该工具审批已结束".into()); }
         return db
             .get_mcp_tool_call(call_id)
             .map_err(|e| format!("获取当前工具调用状态失败: {}", e));
@@ -2556,9 +2561,6 @@ pub async fn reject_mcp_tool_call(
         return Err(format!("工具调用状态为 {} 时不能拒绝", tool_call.status));
     }
 
-    // 用户手动拒绝时，停止进行中的自动审核请求。
-    let _ = crate::mcp::tool_review::cancel_tool_review(call_id).await;
-
     let review_reason = db
         .get_tool_review_by_call_id(call_id)
         .ok()
@@ -2567,8 +2569,10 @@ pub async fn reject_mcp_tool_call(
         .filter(|reason| !reason.trim().is_empty())
         .unwrap_or_else(|| "用户拒绝执行".to_string());
     let error_message = format!("用户拒绝执行：{review_reason}");
-    db.update_mcp_tool_call_status(call_id, "failed", None, Some(&error_message))
-        .map_err(|error| error.to_string())?;
+    if !db.fail_pending_mcp_tool_call(call_id, &error_message).map_err(|error| error.to_string())? {
+        return Err("该工具审批已结束".into());
+    }
+    let _ = crate::mcp::tool_review::cancel_tool_review(call_id).await;
     if let Err(error) = db.set_tool_review_user_decision(call_id, "deny") {
         warn!(call_id, error = %error, "failed to record tool review deny");
     }

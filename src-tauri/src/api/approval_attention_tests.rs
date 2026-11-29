@@ -56,16 +56,6 @@ fn test_approval_surface_distinguishes_dialogs_and_tool_cards() {
 }
 
 #[test]
-fn test_approval_notify_cooldown_per_conversation() {
-    let mut book = AttentionBook::default();
-    let start = Instant::now();
-    assert!(book.take_notify_slot(1, start));
-    assert!(!book.take_notify_slot(1, start + Duration::from_secs(3)), "同一轮的多个审批只提醒一次");
-    assert!(book.take_notify_slot(2, start + Duration::from_secs(3)), "其他会话不受影响");
-    assert!(book.take_notify_slot(1, start + NOTIFY_COOLDOWN + Duration::from_secs(1)));
-}
-
-#[test]
 fn test_approval_permission_detail_formats_each_source() {
     let operation = serde_json::json!({"request_id":"r","operation":"write_file","path":"C:/work/a.txt","conversation_id":1});
     assert_eq!(permission_detail(OPERATION_PERMISSION_REQUEST_EVENT, &operation), "写入文件 C:/work/a.txt");

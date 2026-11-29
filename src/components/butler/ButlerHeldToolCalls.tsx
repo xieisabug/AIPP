@@ -163,7 +163,7 @@ function HeldToolCallCard({ call, review }: { call: MCPToolCallUpdateEvent; revi
         try {
             // 卡片在后端推送新状态后自然卸载；失败时卡片仍在，可直接重试。
             if (decision === "execute") {
-                await invoke("execute_mcp_tool_call", { callId: call.call_id, triggerContinuation: true });
+                await invoke("execute_mcp_tool_call", { callId: call.call_id, triggerContinuation: true, pendingOnly: true });
             } else {
                 await invoke("reject_mcp_tool_call", { callId: call.call_id });
             }

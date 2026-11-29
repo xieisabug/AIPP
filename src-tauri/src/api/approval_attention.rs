@@ -20,17 +20,16 @@ use crate::db::mcp_db::MCPDatabase;
 use crate::db::system_db::FeatureConfig;
 use crate::mcp::builtin_mcp::OperationState;
 use crate::FeatureConfigState;
+use crate::conversation_notification::approval::{self, Offer, Target, Ticket};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 use tracing::{debug, warn};
 
 /// 某个会话的待审批状态可能变化；前端收到后重新读取 `list_pending_approval_conversations`。
 pub const APPROVAL_ATTENTION_EVENT: &str = "approval_attention_changed";
-/// 同一会话短时间内连续出现多条审批（例如一轮里多个工具调用）只提醒一次。
-const NOTIFY_COOLDOWN: Duration = Duration::from_secs(10);
 const BODY_CHAR_LIMIT: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +69,6 @@ pub(crate) struct AttentionBook {
     held: HashMap<i64, i64>,
     /// 窗口 label -> 展示范围。
     surfaces: HashMap<String, ApprovalSurface>,
-    /// 会话最近一次发系统通知的时间。
-    notified: HashMap<i64, Instant>,
 }
 
 impl AttentionBook {
@@ -109,17 +106,6 @@ impl AttentionBook {
         labels
     }
 
-    /// 冷却期内同一会话不重复提醒；允许提醒时记下本次时间。
-    pub(crate) fn take_notify_slot(&mut self, conversation_id: i64, now: Instant) -> bool {
-        if let Some(last) = self.notified.get(&conversation_id) {
-            if now.saturating_duration_since(*last) < NOTIFY_COOLDOWN {
-                return false;
-            }
-        }
-        self.notified.retain(|_, last| now.saturating_duration_since(*last) < NOTIFY_COOLDOWN);
-        self.notified.insert(conversation_id, now);
-        true
-    }
 }
 
 fn book() -> MutexGuard<'static, AttentionBook> {
@@ -238,7 +224,7 @@ fn conversation_labels(app: &AppHandle, conversation_id: i64) -> ConversationLab
     ConversationLabels { assistant, conversation: title }
 }
 
-async fn notify(app: &AppHandle, kind: ApprovalKind, conversation_id: Option<i64>, detail: String) {
+async fn notify(app: &AppHandle, kind: ApprovalKind, conversation_id: Option<i64>, detail: String, ticket: Option<Arc<Ticket>>) {
     let enabled = match app.try_state::<FeatureConfigState>() {
         Some(state) => notification_enabled(&*state.config_feature_map.lock().await),
         None => false,
@@ -250,12 +236,6 @@ async fn notify(app: &AppHandle, kind: ApprovalKind, conversation_id: Option<i64
         debug!(?conversation_id, ?kind, "approval notification skipped: the window showing it is focused");
         return;
     }
-    if let Some(id) = conversation_id {
-        if !book().take_notify_slot(id, Instant::now()) {
-            debug!(conversation_id = id, "approval notification skipped: cooldown");
-            return;
-        }
-    }
     let labels = conversation_id.map(|id| conversation_labels(app, id));
     let title = match labels.as_ref().and_then(|labels| labels.assistant.as_deref()) {
         Some(name) => format!("等待审批 - {name}"),
@@ -266,7 +246,11 @@ async fn notify(app: &AppHandle, kind: ApprovalKind, conversation_id: Option<i64
         None => detail,
     };
     let body = truncate_chars(&body, BODY_CHAR_LIMIT);
-    crate::conversation_notification::show(app, conversation_id, title, body, false);
+    if let Some(ticket) = ticket {
+        ticket.show(app, title, body).await;
+    } else {
+        crate::conversation_notification::show(app, conversation_id, title, body, false);
+    }
 }
 
 fn emit_changed(app: &AppHandle, conversation_id: i64) {
@@ -285,32 +269,39 @@ pub(crate) fn permission_requested(
     if let Some(id) = conversation_id {
         emit_changed(app, id);
     }
+    let ticket = if let Some(offer) = Offer::permission(event_name, payload) {
+        let Some(ticket) = Ticket::register(conversation_id, offer) else { return; };
+        Some(ticket)
+    } else { None };
     let detail = permission_detail(event_name, payload);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        notify(&app, ApprovalKind::Permission, conversation_id, detail).await;
+        notify(&app, ApprovalKind::Permission, conversation_id, detail, ticket).await;
     });
 }
 
 /// 权限请求处理完毕（`emit_permission_resolved_event`）。
-pub(crate) fn permission_resolved(app: &AppHandle, conversation_id: Option<i64>) {
+pub(crate) fn permission_resolved(app: &AppHandle, conversation_id: Option<i64>, event: &str, request_id: &str) {
+    approval::forget(if event == ACP_PERMISSION_RESOLVED_EVENT { Target::Agent(request_id.into()) } else { Target::Operation(request_id.into()) });
     if let Some(id) = conversation_id {
         emit_changed(app, id);
     }
 }
 
 /// 保险箱的值等用户确认使用或填写（卡片在消息流里）。
-pub(crate) fn vault_use_requested(app: &AppHandle, conversation_id: Option<i64>, detail: String) {
+pub(crate) fn vault_use_requested(app: &AppHandle, conversation_id: Option<i64>, detail: String, offer: Offer) {
+    let Some(ticket) = Ticket::register(conversation_id, offer) else { return; };
     if let Some(id) = conversation_id {
         emit_changed(app, id);
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        notify(&app, ApprovalKind::ToolCall, conversation_id, detail).await;
+        notify(&app, ApprovalKind::ToolCall, conversation_id, detail, Some(ticket)).await;
     });
 }
 
-pub(crate) fn vault_use_resolved(app: &AppHandle, conversation_id: Option<i64>) {
+pub(crate) fn vault_use_resolved(app: &AppHandle, conversation_id: Option<i64>, target: Target) {
+    approval::forget(target);
     if let Some(id) = conversation_id {
         emit_changed(app, id);
     }
@@ -340,11 +331,14 @@ pub(crate) async fn tool_call_held(app: &AppHandle, call_id: i64) {
         &call.tool_name,
         review.as_ref().map(|review| (review.verdict.as_str(), review.reason.as_str())),
     );
-    notify(app, ApprovalKind::ToolCall, Some(call.conversation_id), detail).await;
+    if let Some(ticket) = Ticket::register(Some(call.conversation_id), Offer::tool(call_id)) {
+        notify(app, ApprovalKind::ToolCall, Some(call.conversation_id), detail, Some(ticket)).await;
+    }
 }
 
 /// 工具调用状态离开 pending（执行、拒绝、取消）。
 pub(crate) fn tool_call_settled(app: &AppHandle, call_id: i64) {
+    approval::forget(Target::Tool(call_id));
     if let Some(conversation_id) = book().release(call_id) {
         emit_changed(app, conversation_id);
     }

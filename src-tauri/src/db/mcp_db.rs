@@ -1573,16 +1573,28 @@ impl MCPDatabase {
     /// Returns true if the transition happened, false if another executor already took it.
     #[instrument(level = "trace", skip(self), fields(id))]
     pub fn mark_mcp_tool_call_executing_if_pending(&self, id: i64) -> Result<bool> {
+        self.claim_mcp_tool_call_execution(id, true)
+    }
+
+    pub fn claim_mcp_tool_call_execution(&self, id: i64, allow_retry: bool) -> Result<bool> {
         let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
         // A skipped call has already produced a terminal tool result and must not run later.
         let rows = self.retry_if_busy(|| {
             self.conn.execute(
                 "UPDATE mcp_tool_call SET status = 'executing', started_time = ? \
-                 WHERE id = ? AND status IN ('pending', 'failed') \
+                 WHERE id = ? AND (status = 'pending' OR (? AND status = 'failed')) \
                  AND (error IS NULL OR error != ?)",
-                params![now.clone(), id, UNSTARTED_TOOL_CALL_SKIP_REASON],
+                params![now.clone(), id, allow_retry, UNSTARTED_TOOL_CALL_SKIP_REASON],
             )
         })?;
+        Ok(rows > 0)
+    }
+
+    pub fn fail_pending_mcp_tool_call(&self, id: i64, reason: &str) -> Result<bool> {
+        let rows = self.retry_if_busy(|| self.conn.execute(
+            "UPDATE mcp_tool_call SET status='failed', error=?1, finished_time=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?2 AND status='pending'",
+            params![reason, id],
+        ))?;
         Ok(rows > 0)
     }
 

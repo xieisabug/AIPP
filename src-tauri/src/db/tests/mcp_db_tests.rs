@@ -645,6 +645,22 @@ fn test_mcp_tool_call_atomic_transition() {
 }
 
 #[test]
+fn test_notification_mcp_decision_only_claims_a_pending_call() {
+    let db = create_mcp_db();
+    let server = create_test_server(&db);
+    let create = || db.create_mcp_tool_call(1, None, server, "server", "tool", "{}").unwrap().id;
+    let denied = create();
+    assert!(db.fail_pending_mcp_tool_call(denied, "用户拒绝执行").unwrap());
+    assert!(!db.claim_mcp_tool_call_execution(denied, false).unwrap());
+    assert!(!db.fail_pending_mcp_tool_call(denied, "再次点击").unwrap());
+    assert_eq!(db.get_mcp_tool_call(denied).unwrap().error.as_deref(), Some("用户拒绝执行"));
+    assert!(db.claim_mcp_tool_call_execution(denied, true).unwrap(), "应用内显式重试");
+    let allowed = create();
+    assert!(db.claim_mcp_tool_call_execution(allowed, false).unwrap());
+    assert!(!db.fail_pending_mcp_tool_call(allowed, "迟到的拒绝").unwrap());
+}
+
+#[test]
 fn test_skip_unstarted_mcp_tool_call_does_not_override_execution() {
     let db = create_mcp_db();
     let server_id = create_test_server(&db);
