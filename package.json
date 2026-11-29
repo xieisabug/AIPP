@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri",
+    "tauri": "node scripts/tauri.mjs",
     "package": "tauri build",
     "android": "powershell -ExecutionPolicy Bypass -File ./scripts/android-dev.ps1",
     "test": "vitest run",

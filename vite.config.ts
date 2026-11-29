@@ -37,7 +37,7 @@ export default defineConfig(async () => ({
 		},
 		watch: {
 			// 3. tell vite to ignore backend, generated, and documentation folders
-			ignored: ["**/src-tauri/**", "**/target/**", "**/sync-server/**", "**/docs/**"],
+			ignored: ["**/src-tauri/**", "**/.aipp-desktop-dev/**", "**/target/**", "**/sync-server/**", "**/docs/**"],
 		},
 	},
 	resolve: {
