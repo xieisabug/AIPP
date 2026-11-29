@@ -996,7 +996,7 @@ async fn handle_permission(
         options: vec![
             AcpPermissionOptionPayload {
                 option_id: "allow".into(),
-                name: "本次允许".into(),
+                name: "允许一次".into(),
                 kind: "allow_once".into(),
             },
             AcpPermissionOptionPayload {

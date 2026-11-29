@@ -612,7 +612,7 @@ fn codex_permission_options(method: &str, params: &Value) -> Vec<AcpPermissionOp
         .map(|decision| AcpPermissionOptionPayload {
             option_id: decision.to_string(),
             name: match decision {
-                "accept" => "本次允许",
+                "accept" => "允许一次",
                 "acceptForSession" => "本会话允许",
                 "decline" => "拒绝并继续",
                 "cancel" => "拒绝并中止本轮",

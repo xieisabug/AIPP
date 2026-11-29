@@ -387,7 +387,7 @@ pub(super) fn parse_permission_reply_command(text: &str) -> Option<PermissionRep
                 decision: "allow",
             })
         }
-        ["本任务批准" | "本任务允许" | "对话批准" | "对话允许", review_code]
+        ["本会话允许" | "本任务批准" | "本任务允许" | "对话批准" | "对话允许", review_code]
             if review_code.starts_with("OP-") =>
         {
             Some(PermissionReplyCommand::Operation {
@@ -395,7 +395,7 @@ pub(super) fn parse_permission_reply_command(text: &str) -> Option<PermissionRep
                 decision: "allow_for_conversation",
             })
         }
-        ["助手批准" | "助手允许", review_code] if review_code.starts_with("OP-") => {
+        ["添加到助手工作区" | "助手批准" | "助手允许", review_code] if review_code.starts_with("OP-") => {
             Some(PermissionReplyCommand::Operation {
                 review_code: normalize_review_code(review_code),
                 decision: "allow_for_assistant",
@@ -458,7 +458,7 @@ pub(super) fn build_operation_permission_fallback_text(
     request: &crate::mcp::builtin_mcp::operation::state::PermissionRequestSnapshot,
 ) -> String {
     format!(
-        "权限审批 {review_code}\n操作：{operation}\n路径：{path}\n\n可回复：\n- 批准一次 {review_code}\n- 本任务批准 {review_code}\n- 助手批准 {review_code}\n- 拒绝 {review_code}",
+        "权限审批 {review_code}\n操作：{operation}\n路径：{path}\n\n可回复：\n- 允许一次 {review_code}\n- 本会话允许 {review_code}\n- 添加到助手工作区 {review_code}\n- 拒绝 {review_code}",
         review_code = request.review_code,
         operation = request.event.operation,
         path = truncate_text(&request.event.path, 220),

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Shield, ShieldAlert, ShieldCheck } from "lucide-react";
 import { RawRequestDetails, RawText, ToolCallDetails } from "./permission/ToolCallDetails";
 import { describeToolCall, isRecord, parseJson } from "./permission/toolCallView";
+import { approvalLabels } from "./permission/approvalLabels";
 
 // Re-export types from InlineInteractionCards for backward compatibility
 export type {
@@ -193,7 +194,7 @@ export function OperationPermissionDialog({
                         className={neutralActionClassName}
                     >
                         <ShieldAlert className="h-4 w-4 shrink-0" />
-                        拒绝
+                        {approvalLabels.deny}
                     </Button>
                     <Button
                         variant="outline"
@@ -202,7 +203,7 @@ export function OperationPermissionDialog({
                         className={neutralActionClassName}
                     >
                         <Shield className="h-4 w-4 shrink-0" />
-                        仅本次允许
+                        {approvalLabels.allowOnce}
                     </Button>
                     {!oneTimeOnly && <>
                     <Button
@@ -212,7 +213,7 @@ export function OperationPermissionDialog({
                         className={neutralActionClassName}
                     >
                         <Shield className="h-4 w-4 shrink-0" />
-                        对话期间信任
+                        {approvalLabels.allowSession}
                     </Button>
                     <Button
                         variant="outline"
@@ -230,7 +231,7 @@ export function OperationPermissionDialog({
                         className={`${neutralActionClassName} sm:col-span-2`}
                     >
                         <ShieldCheck className="h-4 w-4 shrink-0" />
-                        允许并加入全局白名单
+                        加入全局白名单
                     </Button>
                     </>}
                 </div>
@@ -250,7 +251,7 @@ export function OperationPermissionDialog({
                     </div>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                    {oneTimeOnly ? "批准只对上述具体参数和当前工作有效，5分钟后失效；目标或参数变化需重新批准。" : "该路径不在允许访问的目录白名单中，请选择是否授权此操作。"}
+                    {oneTimeOnly ? "批准只对上述具体参数和当前工作有效，5 分钟后失效。目标或参数变化时需重新批准。" : "选择「本会话允许」后，本会话可访问上述路径的上一级目录及其内容。"}
                 </p>
                 {errorMessage ? (
                     <p className="text-xs text-destructive">{errorMessage}</p>
@@ -266,11 +267,11 @@ const bridgeCancelOption = "__aipp_cancel_permission__";
 const acpOptionLabel = (option: AcpPermissionOption) => {
     switch (option.kind) {
         case "allow_once":
-            return "本次允许";
+            return approvalLabels.allowOnce;
         case "allow_always":
             return "始终允许";
         case "reject_once":
-            return "本次拒绝";
+            return approvalLabels.deny;
         case "reject_always":
             return "始终拒绝";
         default:
@@ -382,7 +383,10 @@ export function AcpPermissionDialog({
     const hasCancel = request.options.some(option => option.option_id === "cancel" || isBridgeCancel(option));
     function optionLabel(option: AcpPermissionOption) {
         if (isBridgeCancel(option)) return "取消请求";
-        if (request?.agent_kind === "codex_app_server") return option.name;
+        if (request?.agent_kind === "codex_app_server") {
+            return option.option_id === "accept" ? approvalLabels.allowOnce : option.name;
+        }
+        if (request?.agent_kind === "opencode" && option.option_id === "always") return approvalLabels.rememberRule;
         return acpOptionLabel(option);
     }
     return (

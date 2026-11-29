@@ -157,7 +157,7 @@ describe("McpToolCall call_id binding", () => {
         render(<McpToolCall conversationId={8} messageId={12} callId={52}
             serverName="demo-server" toolName="demo-tool" parameters="{}" isLastCall={false} />);
         await flushEffects();
-        await user.click(await screen.findByRole("button", { name: "执行" }));
+        await user.click(await screen.findByRole("button", { name: "允许一次" }));
         expect(invoke).toHaveBeenCalledWith("execute_mcp_tool_call", {
             callId: 52, triggerContinuation: true,
         });
@@ -617,7 +617,7 @@ describe("McpToolCall call_id binding", () => {
         expect(await screen.findByText("自动审核失败")).toBeInTheDocument();
         expect(screen.getByText(/自动审核模型超时（20秒）/)).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "确认执行" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
     });
 
     it("should show the approval reason when automatic review passes", async () => {
@@ -684,7 +684,7 @@ describe("McpToolCall call_id binding", () => {
         );
 
         expect(await screen.findByText("自动审核中")).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "执行" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
     });
 
@@ -713,7 +713,7 @@ describe("McpToolCall call_id binding", () => {
             />
         );
         expect(await screen.findByText("自动审核中")).toBeInTheDocument();
-        await userEvent.setup().click(screen.getByRole("button", { name: "执行" }));
+        await userEvent.setup().click(screen.getByRole("button", { name: "允许一次" }));
         expect(invoke).toHaveBeenCalledWith("execute_mcp_tool_call", {
             callId: 55,
             triggerContinuation: true,
@@ -732,14 +732,14 @@ describe("McpToolCall call_id binding", () => {
         await act(async () => {
             noteToolReview(56, { phase: "done", callId: 56, verdict, reason: "需要人工判断" });
         });
-        expect(screen.getByRole("button", { name: "确认执行" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
         await user.click(screen.getByTitle("收起详情"));
-        expect(screen.getByTitle("执行")).toBeInTheDocument();
-        await user.click(screen.getByRole("button", { name: "拒绝执行" }));
+        expect(screen.getByTitle("允许一次")).toBeInTheDocument();
+        await user.click(screen.getByRole("button", { name: "拒绝" }));
         expect(invoke).toHaveBeenCalledWith("reject_mcp_tool_call", { callId: 56 });
         expect(invoke).not.toHaveBeenCalledWith("execute_mcp_tool_call", expect.anything());
-        expect(screen.queryByRole("button", { name: "拒绝执行" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "拒绝" })).not.toBeInTheDocument();
     });
 
     it("should preserve a live decision when the earlier history request returns no review", async () => {
@@ -753,7 +753,7 @@ describe("McpToolCall call_id binding", () => {
         });
         await userEvent.setup().click(screen.getByTitle("展开详情"));
         expect(screen.getByText(/模型返回无效 JSON/)).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "确认执行" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
     });
 
@@ -764,10 +764,10 @@ describe("McpToolCall call_id binding", () => {
             render(<McpToolCall callId={59} conversationId={8} status="pending" />);
             const row = await screen.findByText("拒绝");
             expect(row.closest('[data-aipp-slot="mcp-tool-call-mobile-actions"]')).not.toBeNull();
-            expect(screen.getByRole("button", { name: "执行" })).toBeInTheDocument();
+            expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
             await userEvent.setup().click(screen.getByTitle("展开详情"));
-            expect(screen.getByRole("button", { name: "执行" })).toBeInTheDocument();
-            expect(screen.getAllByRole("button", { name: "拒绝执行" })).toHaveLength(1);
+            expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
+            expect(screen.getAllByRole("button", { name: "拒绝" })).toHaveLength(1);
         } finally {
             platformState.mobile = false;
         }
@@ -776,7 +776,7 @@ describe("McpToolCall call_id binding", () => {
     it("should allow rejection when a pending manual call has no review record", async () => {
         mockInvokeHandler("get_tool_review", () => null);
         render(<McpToolCall callId={58} conversationId={8} status="pending" />);
-        expect(screen.getByRole("button", { name: "拒绝执行" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
         await userEvent.setup().click(screen.getByTitle("展开详情"));
         expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
     });

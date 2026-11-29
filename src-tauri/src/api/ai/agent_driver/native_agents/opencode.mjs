@@ -118,8 +118,8 @@ export async function openOpenCode(config, emit, dependencies = {}) {
         } catch { /* Missing or unsupported evidence keeps the normal permission flow. */ }
       }
       if (current()) emit({ type: 'permission', turn, id: p.id, title: p.permission, input, toolMeta,
-        options: [{ id: 'once', name: '本次允许', kind: 'allow_once' },
-          { id: 'always', name: '会话内允许', kind: 'allow_always' }, { id: 'reject', name: '拒绝', kind: 'reject_once' }] });
+        options: [{ id: 'once', name: '允许一次', kind: 'allow_once' },
+          { id: 'always', name: '允许并记住规则', kind: 'allow_always' }, { id: 'reject', name: '拒绝', kind: 'reject_once' }] });
     };
     const startTurn = id => {
       turn = id; cancelling = false; errorMessage = undefined; sawActivity = false; pendingIdle = false;

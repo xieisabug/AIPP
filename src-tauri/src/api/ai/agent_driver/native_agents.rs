@@ -914,7 +914,7 @@ pub(crate) fn review_outcome(options: &[crate::api::ai::acp::AcpPermissionOption
             Some(option) if options.iter().filter(|other| other.option_id == option.option_id).count() == 1
                 && !option.option_id.is_empty() => ReviewOutcome::Allow(option.option_id.clone()),
             Some(_) => ReviewOutcome::Ask("智能体提供的一次性允许选项编号无效或重复，需要人工确认".into()),
-            None => ReviewOutcome::Ask(format!("自动审核判定安全（{reason}），但智能体没有提供「本次允许」选项，需要人工确认")),
+            None => ReviewOutcome::Ask(format!("自动审核判定安全（{reason}），但智能体没有提供「允许一次」选项，需要人工确认")),
         },
         "risky" => ReviewOutcome::Ask(format!("自动审核认为需要人工确认：{reason}")),
         _ => ReviewOutcome::Ask(format!("自动审核未完成，需要人工确认：{reason}")),

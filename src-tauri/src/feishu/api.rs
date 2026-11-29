@@ -556,7 +556,7 @@ pub(super) fn build_operation_permission_card(request: &PermissionRequestSnapsho
                 {
                     "tag": "markdown",
                     "content": format!(
-                        "总管家收到一个操作权限请求。\n\n**审批号**：`{review_code}`\n**操作**：{operation}\n**路径**：`{path}`\n\n如果卡片按钮不可用，也可以直接回复：`批准一次 {review_code}` / `本任务批准 {review_code}` / `助手批准 {review_code}` / `拒绝 {review_code}`",
+                        "总管家收到一个操作权限请求。\n\n**审批号**：`{review_code}`\n**操作**：{operation}\n**路径**：`{path}`\n\n如果卡片按钮不可用，也可以直接回复：`允许一次 {review_code}` / `本会话允许 {review_code}` / `添加到助手工作区 {review_code}` / `拒绝 {review_code}`",
                         review_code = review_code,
                         operation = request.event.operation,
                         path = truncate_text(&request.event.path, 220),
@@ -578,7 +578,7 @@ pub(super) fn build_operation_permission_card(request: &PermissionRequestSnapsho
                         },
                         {
                             "tag": "button",
-                            "text": { "tag": "plain_text", "content": "本任务信任" },
+                            "text": { "tag": "plain_text", "content": "本会话允许" },
                             "value": {
                                 "request_kind": "operation_permission",
                                 "request_id": request.event.request_id.clone(),
@@ -587,7 +587,7 @@ pub(super) fn build_operation_permission_card(request: &PermissionRequestSnapsho
                         },
                         {
                             "tag": "button",
-                            "text": { "tag": "plain_text", "content": "助手工作区信任" },
+                            "text": { "tag": "plain_text", "content": "添加到助手工作区" },
                             "value": {
                                 "request_kind": "operation_permission",
                                 "request_id": request.event.request_id.clone(),

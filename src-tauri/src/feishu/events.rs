@@ -522,8 +522,8 @@ async fn try_handle_pending_permission_reply(
                 )?;
             }
             let confirmation_text = match decision {
-                "allow_for_conversation" => format!("已按“本任务信任”处理审批单 {}", review_code),
-                "allow_for_assistant" => format!("已按“助手工作区信任”处理审批单 {}", review_code),
+                "allow_for_conversation" => format!("已按“本会话允许”处理审批单 {}", review_code),
+                "allow_for_assistant" => format!("已按“添加到助手工作区”处理审批单 {}", review_code),
                 "deny" => format!("已拒绝审批单 {}", review_code),
                 _ => format!("已允许一次审批单 {}", review_code),
             };

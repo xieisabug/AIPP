@@ -498,6 +498,16 @@ mod tests {
 
     #[test]
     fn parse_permission_reply_command_supports_operation_variants() {
+        for (label, previous) in [
+            ("允许一次", "批准一次"),
+            ("本会话允许", "本任务批准"),
+            ("添加到助手工作区", "助手允许"),
+        ] {
+            assert_eq!(
+                parse_permission_reply_command(&format!("{label} OP-ABC123")),
+                parse_permission_reply_command(&format!("{previous} OP-ABC123")),
+            );
+        }
         assert_eq!(
             parse_permission_reply_command("批准一次 OP-ABC123"),
             Some(PermissionReplyCommand::Operation {

@@ -1,6 +1,7 @@
 import React, { createContext, useState, useCallback, useMemo, useEffect, useRef, useLayoutEffect, useContext } from "react";
 import { Play, Loader2, CheckCircle, XCircle, Blocks, ChevronDown, ChevronUp, RotateCcw, Square, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { approvalLabels } from "./permission/approvalLabels";
 import { Badge } from "@/components/ui/badge";
 import { ShineBorder } from "@/components/magicui/shine-border";
 import { MotionMetaRow, MotionStatusSlot, MotionToolCard } from "@/components/mcp-tool-components/McpToolMotion";
@@ -388,9 +389,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
         });
     }, []);
 
-    const reviewNeedsConfirmation = toolReview?.phase === "done"
-        && (toolReview.verdict === "risky" || toolReview.verdict === "error")
-        && executionState === "pending";
+    const executeLabel = isFailed ? "重新执行" : executionState === "pending" ? approvalLabels.allowOnce : "执行";
     const reviewReason = toolReview?.phase === "done" ? toolReview.reason.trim() : "";
 
     const handleReject = useCallback(async () => {
@@ -592,7 +591,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                             size="sm"
                             variant="ghost"
                             className="h-11 w-11 min-h-11 min-w-11 p-0 flex-shrink-0"
-                            iconLabel={isFailed ? "重新执行" : "执行"}
+                            iconLabel={executeLabel}
                         >
                             {isExecuting ? (
                                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -621,7 +620,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                             size="sm"
                             variant="ghost"
                             className="h-11 w-11 min-h-11 min-w-11 p-0 flex-shrink-0"
-                            iconLabel="拒绝执行"
+                            iconLabel={approvalLabels.deny}
                         >
                             <XCircle className="h-4 w-4" />
                         </Button>
@@ -646,10 +645,9 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                             disabled={isRejecting}
                             size="sm"
                             className="flex min-h-11 items-center gap-1 px-4"
-                            aria-label={isFailed ? "重新执行" : reviewNeedsConfirmation ? "确认执行" : "执行"}
                         >
                             {isFailed ? <RotateCcw className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-                            {isFailed ? "重新执行" : reviewNeedsConfirmation ? "确认执行" : "执行"}
+                            {executeLabel}
                         </Button>
                     )}
                     {canContinueWithError && (
@@ -671,10 +669,9 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                             size="sm"
                             variant="outline"
                             className="flex min-h-11 items-center gap-1 px-4"
-                            aria-label="拒绝执行"
                         >
                             <XCircle className="h-4 w-4" />
-                            拒绝
+                            {approvalLabels.deny}
                         </Button>
                     )}
                 </div>
@@ -724,7 +721,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                                             ) : (
                                                 <Play className="h-3 w-3" />
                                             )}
-                                            {isFailed ? "重新执行" : reviewNeedsConfirmation ? "确认执行" : "执行"}
+                                            {executeLabel}
                                         </Button>
                                         {canReject && (
                                             <Button
@@ -735,7 +732,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                                                 className="flex min-h-11 items-center gap-1 px-3 text-xs"
                                             >
                                                 <XCircle className="h-3 w-3" />
-                                                拒绝
+                                                {approvalLabels.deny}
                                             </Button>
                                         )}
                                         {isFailed && !shouldHideFailedActions && (

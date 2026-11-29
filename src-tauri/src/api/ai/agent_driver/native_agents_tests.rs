@@ -254,7 +254,7 @@ fn test_native_agents_review_outcome_allows_once_and_explains_holds() {
     }
     let only_always = [permission_option("always", "allow_always"), permission_option("deny", "reject_once")];
     match review_outcome(&only_always, "safe", "安全") {
-        ReviewOutcome::Ask(reason) => assert!(reason.contains("没有提供「本次允许」")),
+        ReviewOutcome::Ask(reason) => assert!(reason.contains("没有提供「允许一次」")),
         other => panic!("a persistent allow is never chosen automatically: {other:?}"),
     }
 }

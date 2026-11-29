@@ -169,7 +169,7 @@ export default function VaultItemDetail({ item, usage, takenKeys, syncReady, ref
                 <Section slot="vault-section-sites" title="自动允许的网站" description="助手把这个值发往这些网站时不再询问。定时任务等无人值守的运行只能发往这里列出的网站。">
                     <ul className="divide-y divide-border rounded-lg border border-border">
                         {item.allowedSites.length === 0 && !addingSite && (
-                            <EmptyRow>还没有。审批时选「总是允许」，网站会自动加到这里。</EmptyRow>
+                            <EmptyRow>你在审批卡上始终允许使用此凭据的网站会显示在这里。</EmptyRow>
                         )}
                         {item.allowedSites.map((site) => (
                             <li key={site} className="flex min-h-11 items-center justify-between gap-2 py-1.5 pl-4 pr-2">

@@ -30,7 +30,7 @@ describe("AcpPermissionDialog", () => {
         expect(screen.getByRole("alertdialog")).toHaveTextContent("允许 Pi 使用 bash");
         rerender(view(1));
         expect(screen.queryByRole("alertdialog")).toBeNull();
-        fireEvent.click(screen.getByRole("button", { name: "本次允许" }));
+        fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
         expect(decide).toHaveBeenCalledWith(request.request_id, "allow", false);
         expect(decide).toHaveBeenCalledTimes(1);
     });
@@ -39,6 +39,31 @@ describe("AcpPermissionDialog", () => {
         render(<AcpPermissionDialog request={{ ...request, review: { verdict: "risky", reason: "自动审核认为需要人工确认：递归删除目录" } }} isOpen onDecision={vi.fn()} />);
         expect(screen.getByRole("status")).toHaveTextContent("递归删除目录");
         expect(screen.getByText("Pi 工具权限请求")).toBeInTheDocument();
+    });
+
+    it("should send the original OpenCode always option when remembering a rule", () => {
+        const decide = vi.fn();
+        render(<AcpPermissionDialog request={{ ...request, agent_kind: "opencode", options: [
+            { option_id: "always", name: "会话内允许", kind: "allow_always" },
+        ] }} isOpen onDecision={decide} />);
+        fireEvent.click(screen.getByRole("button", { name: "允许并记住规则" }));
+        expect(decide).toHaveBeenCalledWith(request.request_id, "always", false);
+    });
+
+    it("should distinguish Codex session approval, saved prefixes and both refusal outcomes", () => {
+        const decide = vi.fn();
+        const options = [
+            { option_id: "accept", name: "本次允许", kind: "allow_once" },
+            { option_id: "acceptForSession", name: "本会话允许", kind: "allow_always" },
+            { option_id: "execpolicy:4", name: "允许并记住命令前缀：git · status", kind: "allow_always" },
+            { option_id: "decline", name: "拒绝并继续", kind: "reject_once" },
+            { option_id: "cancel", name: "拒绝并中止本轮", kind: "reject_always" },
+        ];
+        render(<AcpPermissionDialog request={{ ...request, agent_kind: "codex_app_server", options }} isOpen onDecision={decide} />);
+        for (const [index, option] of options.entries()) {
+            fireEvent.click(screen.getByRole("button", { name: index === 0 ? "允许一次" : option.name }));
+            expect(decide).toHaveBeenLastCalledWith(request.request_id, option.option_id, false);
+        }
     });
 
     it("should show the command and purpose when Codex asks to start a local server", () => {
@@ -94,7 +119,7 @@ describe("AcpPermissionDialog", () => {
             expect(screen.getByText(label)).toBeVisible();
         }
         expect(screen.getAllByRole("button")).toHaveLength(3);
-        fireEvent.click(screen.getByRole("button", { name: "本次拒绝" }));
+        fireEvent.click(screen.getByRole("button", { name: "拒绝" }));
         fireEvent.click(screen.getByRole("button", { name: "取消请求" }));
         expect(decide.mock.calls).toEqual([[request.request_id, "deny", false], [request.request_id, cancel, false]]);
     });

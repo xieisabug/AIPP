@@ -52,7 +52,7 @@ describe("VaultUseCard", () => {
         expect(screen.getByText("网页请求 GET https://api.github.com/user/repos")).toBeInTheDocument();
         // Network destinations start collapsed.
         expect(screen.getByRole("button", { name: "调用详情" })).toHaveAttribute("aria-expanded", "false");
-        await user.click(screen.getByRole("button", { name: "总是允许用于 api.github.com" }));
+        await user.click(screen.getByRole("button", { name: "始终允许用于 api.github.com" }));
         expect(onRespond).toHaveBeenCalledWith("r1", "always");
     });
 
@@ -62,34 +62,34 @@ describe("VaultUseCard", () => {
         render(<VaultUseCard request={shellRequest} onRespond={onRespond} />);
         expect(screen.getByText("本机命令")).toBeInTheDocument();
         expect(screen.getByText(/本机程序能读到这个值/)).toBeInTheDocument();
-        expect(screen.queryByRole("button", { name: /总是允许/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: /始终允许/ })).not.toBeInTheDocument();
         // The command is visible right away, with the placeholder shown as the entry name.
         expect(screen.getByRole("button", { name: "调用详情" })).toHaveAttribute("aria-expanded", "true");
         expect(screen.getByText(/curl -H "Authorization: Bearer/)).toBeInTheDocument();
         expect(screen.getAllByText("GitHub 令牌")).toHaveLength(2);
         expect(screen.queryByText(/<vault:/)).not.toBeInTheDocument();
-        await user.click(screen.getByRole("button", { name: "允许这一次" }));
+        await user.click(screen.getByRole("button", { name: "允许一次" }));
         expect(onRespond).toHaveBeenCalledWith("r-shell", "once");
     });
 
     it("should send conversation approval when the shell request supports it", async () => {
         const onRespond = vi.fn(async () => {});
         render(<VaultUseCard request={shellRequest} onRespond={onRespond} />);
-        await userEvent.setup().click(screen.getByRole("button", { name: "本对话期间允许" }));
+        await userEvent.setup().click(screen.getByRole("button", { name: "本会话允许" }));
         expect(onRespond).toHaveBeenCalledWith("r-shell", "conversation");
     });
 
     it("should omit conversation approval when the backend offers only single use", () => {
         render(<VaultUseCard request={{ ...shellRequest, canAllowConversation: false }} onRespond={vi.fn()} />);
-        expect(screen.queryByRole("button", { name: "本对话期间允许" })).not.toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "允许这一次" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "本会话允许" })).not.toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
     });
 
     it("should warn about plain http", () => {
         const insecure = { ...request, destination: { ...request.destination, origin: "http://192.168.1.10:8123", insecure: true } };
         render(<VaultUseCard request={insecure} onRespond={vi.fn(async () => {})} />);
         expect(screen.getByText(/未加密的 http/)).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "总是允许用于 192.168.1.10:8123" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "始终允许用于 192.168.1.10:8123" })).toBeInTheDocument();
     });
 
     it("should attach the card to the message that made the call", () => {

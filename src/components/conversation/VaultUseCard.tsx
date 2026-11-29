@@ -1,6 +1,7 @@
 import { Fragment, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, KeyRound, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { approvalLabels } from "../permission/approvalLabels";
 import type { VaultEntryLabel, VaultUseDecision, VaultUseRequest } from "@/data/Vault";
 import type { InlineInteractionItem } from "@/components/ConversationUI";
 
@@ -91,7 +92,7 @@ export function VaultUseCard({ request, onRespond }: VaultUseCardProps) {
                     )}
                     {request.canAllowConversation && (
                         <p className="text-xs text-muted-foreground">
-                            选择“本对话期间允许”后，本对话的后续本机命令都可使用上述凭据。重启 AIPP 后需重新确认。
+                            选择「{approvalLabels.allowSession}」后，本会话的后续本机命令都可使用上述凭据。重启 AIPP 后需重新确认。
                         </p>
                     )}
                     <button
@@ -114,13 +115,13 @@ export function VaultUseCard({ request, onRespond }: VaultUseCardProps) {
                 </div>
             </div>
             <div className="mt-3 flex flex-wrap justify-end gap-2">
-                <Button variant="ghost" size="sm" disabled={busy} onClick={() => void decide("deny")}>拒绝</Button>
-                <Button variant={request.canAlways ? "outline" : "default"} size="sm" disabled={busy} onClick={() => void decide("once")}>允许这一次</Button>
+                <Button variant="ghost" size="sm" disabled={busy} onClick={() => void decide("deny")}>{approvalLabels.deny}</Button>
+                <Button variant={request.canAlways ? "outline" : "default"} size="sm" disabled={busy} onClick={() => void decide("once")}>{approvalLabels.allowOnce}</Button>
                 {request.canAllowConversation && (
-                    <Button variant="outline" size="sm" disabled={busy} onClick={() => void decide("conversation")}>本对话期间允许</Button>
+                    <Button variant="outline" size="sm" disabled={busy} onClick={() => void decide("conversation")}>{approvalLabels.allowSession}</Button>
                 )}
                 {request.canAlways && origin && (
-                    <Button size="sm" disabled={busy} onClick={() => void decide("always")}>总是允许用于 {hostOf(origin)}</Button>
+                    <Button size="sm" disabled={busy} onClick={() => void decide("always")}>始终允许用于 {hostOf(origin)}</Button>
                 )}
             </div>
         </div>
