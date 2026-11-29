@@ -445,7 +445,7 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
         use tauri::Manager;
         let config_map =
             app.state::<crate::FeatureConfigState>().config_feature_map.lock().await.clone();
-        crate::api::ai::agent_completion::notify_butler_reply(app, &name, &wording, &config_map);
+        crate::api::ai::agent_completion::notify_butler_reply(app, target, &name, &wording, &config_map);
         crate::sync::schedule_sync_after_local_change(app);
     }
     Ok(())

@@ -7,6 +7,12 @@ fn main() {
     // embed-resource 产出的 Windows COFF .lib 传给 Android 链接器，导致
     // "unknown file type" 链接失败。这里必须按目标平台（CARGO_CFG_TARGET_OS）判断。
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if target_os == "macos" {
+        let source = "src/conversation_notification/macos.m";
+        println!("cargo:rerun-if-changed={source}");
+        cc::Build::new().file(source).flag("-fobjc-arc").compile("conversation_notification");
+        println!("cargo:rustc-link-arg=-Wl,-weak_framework,UserNotifications");
+    }
     if target_os == "windows" {
         // tauri-build 默认把应用 manifest（含 common-controls v6 依赖）只链接进 bin
         // 目标，lib 的测试二进制没有 manifest，加载时 TaskDialogIndirect 解析失败

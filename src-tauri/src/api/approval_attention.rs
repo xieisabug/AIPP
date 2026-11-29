@@ -25,7 +25,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
 use tracing::{debug, warn};
 
 /// 某个会话的待审批状态可能变化；前端收到后重新读取 `list_pending_approval_conversations`。
@@ -267,9 +266,7 @@ async fn notify(app: &AppHandle, kind: ApprovalKind, conversation_id: Option<i64
         None => detail,
     };
     let body = truncate_chars(&body, BODY_CHAR_LIMIT);
-    if let Err(error) = app.notification().builder().title(&title).body(&body).show() {
-        warn!(?conversation_id, error = %error, "failed to send approval notification");
-    }
+    crate::conversation_notification::show(app, conversation_id, title, body, false);
 }
 
 fn emit_changed(app: &AppHandle, conversation_id: i64) {

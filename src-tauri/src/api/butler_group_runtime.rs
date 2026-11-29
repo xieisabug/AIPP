@@ -100,7 +100,7 @@ async fn settle(app: &AppHandle, state: &Shared, turn: group::Turn) -> anyhow::R
             use tauri::Manager;
             let state = app.state::<crate::FeatureConfigState>();
             let config = state.config_feature_map.lock().await;
-            super::ai::agent_completion::notify_butler_reply(app, &message.sender_name, &message.body, &config);
+            super::ai::agent_completion::notify_butler_reply(app, turn.group_id, &message.sender_name, &message.body, &config);
         }
     }
     Ok(())

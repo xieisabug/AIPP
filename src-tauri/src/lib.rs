@@ -25,6 +25,7 @@ mod utils;
 mod vault;
 mod webview_autofill;
 mod window;
+mod conversation_notification;
 mod onboarding;
 
 pub use crate::feishu::{
@@ -790,6 +791,8 @@ pub fn run() {
         })
         .setup(|app| {
             let app_handle = app.handle();
+            #[cfg(target_os = "macos")]
+            conversation_notification::initialize_macos(app_handle);
             #[cfg(windows)]
             utils::bun_utils::BunUtils::initialize_managed_bin(app_handle);
 
@@ -1325,6 +1328,7 @@ pub fn run() {
             search_butler_messages,
             crate::api::butler_contact_activity::list_butler_contact_activity,
             crate::api::approval_attention::list_pending_approval_conversations,
+            conversation_notification::take_notification_destination,
             crate::api::operation_api::list_presented_agent_permissions,
             crate::api::operation_api::list_pending_operation_permissions,
             crate::api::approval_attention::set_approval_surface,

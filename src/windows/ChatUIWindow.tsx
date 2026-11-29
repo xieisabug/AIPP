@@ -38,6 +38,7 @@ import {
     useOperationPermission,
 } from "../hooks/useOperationPermission";
 import { useApprovalSurface } from "../hooks/useApprovalAttention";
+import { useNotificationDestination } from "../hooks/useNotificationDestination";
 import { useAcpElicitation } from "../hooks/useAcpElicitation";
 import { useAskUserQuestion, usePreviewFile } from "../hooks/useInlineInteraction";
 import { useVaultUseRequests } from "../hooks/useVaultUseRequests";
@@ -417,6 +418,14 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
         },
         [isMobile]
     );
+
+    useNotificationDestination(!isMobilePlatform, target => {
+        if (target.kind !== "chat") return;
+        setSearchOpen(false);
+        setSidebarOpen(false);
+        setPendingScrollMessageId(null);
+        if (target.id !== null) handleSelectConversation(String(target.id));
+    });
 
     // 移动端新对话后自动关闭侧边栏
     const handleNewConversation = useCallback(() => {

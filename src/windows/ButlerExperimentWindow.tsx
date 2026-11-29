@@ -97,6 +97,7 @@ import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useTheme } from "@/hooks/useTheme";
 import { useAcpPermission, useOperationPermission } from "@/hooks/useOperationPermission";
 import { useApprovalSurface } from "@/hooks/useApprovalAttention";
+import { useNotificationDestination } from "@/hooks/useNotificationDestination";
 import { useAcpElicitation } from "@/hooks/useAcpElicitation";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
 import { pluginRuntime } from "@/services/PluginRuntime";
@@ -384,7 +385,7 @@ function ButlerExperimentWindow() {
             if (request === contactRequest.current) toast.error(`无法打开${assistant.name}的私聊：${error}`);
         }
     }, [loadPreviews]);
-    const selectGroup = useCallback((group: ButlerGroupSummary) => {
+    const selectGroup = useCallback((group: Pick<ButlerGroupSummary, "id">) => {
         restoreContact.current = false;
         ++contactRequest.current;
         setHistoryView(null);
@@ -495,6 +496,29 @@ function ButlerExperimentWindow() {
     const [scheduledTasks, setScheduledTasks] = useState<ButlerScheduledTask[]>([]);
     const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
     const onboardingAutoTriggeredRef = useRef(false);
+
+    useNotificationDestination(!!mainConversationId, target => {
+        if (target.kind === "chat") return;
+        setSearchOpen(false);
+        setProfileTarget(null);
+        setIsStatsDialogOpen(false);
+        setIsSettingsDialogOpen(false);
+        setProactiveCenterOpen(false);
+        setPendingScroll(null);
+        setDetailsConversation(null);
+        if (target.kind === "group") {
+            selectGroup(target);
+            return;
+        }
+        // Cancel any pending roster selection and prevent startup from restoring another chat.
+        void selectContact();
+        if (target.kind === "contact") {
+            localStorage.setItem("butler-last-contact", String(target.assistant));
+            setContact({ assistantId: target.assistant, conversationId: target.id });
+        } else if (target.kind === "history" || String(target.id) !== mainConversationId) {
+            setHistoryView({ conversationId: String(target.id), title: target.title });
+        }
+    });
 
     const conversationIdNumber = mainConversationId ? parseInt(mainConversationId, 10) : undefined;
     const chatConversationIds = useMemo(() => {

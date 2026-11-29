@@ -5,7 +5,6 @@ use crate::db::system_db::FeatureConfig;
 use crate::FeatureConfigState;
 use std::collections::HashMap;
 use tauri::{Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
 use tracing::warn;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +58,7 @@ fn butler_reply_notifications_enabled(config: &ConfigMap) -> bool {
         .is_none_or(|c| !matches!(c.value.as_str(), "false" | "0"))
 }
 
-pub(crate) fn notify_butler_reply(app: &tauri::AppHandle, name: &str, content: &str, config: &ConfigMap) {
+pub(crate) fn notify_butler_reply(app: &tauri::AppHandle, conversation_id: i64, name: &str, content: &str, config: &ConfigMap) {
     if !butler_reply_notifications_enabled(config) || matches!(content.trim(), "" | "[[NO_REPLY]]") {
         return;
     }
@@ -70,17 +69,7 @@ pub(crate) fn notify_butler_reply(app: &tauri::AppHandle, name: &str, content: &
         return;
     }
     let body = truncate_notification_body(crate::utils::reply_quote::strip(content));
-    let notification = app.notification().builder().title(format!("{name} 回复了消息")).body(body);
-    // WinRT treats a missing sound as an explicitly silent toast.
-    #[cfg(target_os = "windows")]
-    let notification = notification.sound("Default");
-    #[cfg(target_os = "macos")]
-    let notification = notification.sound("Ping");
-    #[cfg(target_os = "linux")]
-    let notification = notification.sound("message-new-instant");
-    if let Err(error) = notification.show() {
-        warn!(%error, "failed to send Butler reply notification");
-    }
+    crate::conversation_notification::show(app, Some(conversation_id), format!("{name} 回复了消息"), body, true);
 }
 
 pub(super) fn notify_completion(app: &tauri::AppHandle, conversation_id: i64, message_id: Option<i64>, content: &str, config: &ConfigMap, agent: Option<AgentKind>) {
@@ -107,13 +96,13 @@ pub(super) fn notify_completion(app: &tauri::AppHandle, conversation_id: i64, me
     if kind == "butler_main" {
         let name = config.get("experimental").and_then(|c| c.get("butler_display_name"))
             .map(|c| c.value.trim()).filter(|s| !s.is_empty()).unwrap_or("总管家");
-        notify_butler_reply(app, name, content, config);
+        notify_butler_reply(app, conversation_id, name, content, config);
         return;
     }
     let name = || conversation.assistant_id
         .and_then(|id| AssistantDatabase::new(app).ok()?.get_assistant(id).ok()).map(|a| a.name);
     if kind == "butler_contact" {
-        notify_butler_reply(app, &name().unwrap_or_else(|| "助手".into()), content, config);
+        notify_butler_reply(app, conversation_id, &name().unwrap_or_else(|| "助手".into()), content, config);
         return;
     }
     if !notification_enabled(config) || crate::utils::window_utils::is_chat_or_ask_window_focused(app) {
@@ -121,9 +110,7 @@ pub(super) fn notify_completion(app: &tauri::AppHandle, conversation_id: i64, me
     }
     let label = agent.map(|a| format!("{} 已完成", a.display_name())).unwrap_or_else(|| "AI 消息完成".into());
     let title = name().map(|n| format!("{label} - {n}")).unwrap_or(label);
-    if let Err(error) = app.notification().builder().title(title).body(truncate_notification_body(content)).show() {
-        warn!(conversation_id, %error, "failed to send completion notification");
-    }
+    crate::conversation_notification::show(app, Some(conversation_id), title, truncate_notification_body(content), false);
 }
 
 pub async fn handle_agent_success(

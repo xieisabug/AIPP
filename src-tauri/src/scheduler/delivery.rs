@@ -2,7 +2,6 @@
 //!
 //! 投递幂等：消息的 metadata 带 `scheduled_run_id`，崩溃恢复重放时不会重复发。
 use tauri::{Emitter, Manager};
-use tauri_plugin_notification::NotificationExt;
 
 use crate::api::ai::events::ConversationEvent;
 use crate::db::assistant_db::AssistantDatabase;
@@ -156,7 +155,7 @@ pub fn deliver(app: &tauri::AppHandle, task: &ScheduledTask, content: &DeliveryC
             "assistantId": task.assistant_id,
         }),
     );
-    notify(app, task, content.text);
+    notify(app, task, delivered.conversation_id, content.text);
     Ok(delivered)
 }
 
@@ -211,16 +210,14 @@ pub(crate) fn deliver_to_chat(
 }
 
 /// 窗口不在前台时发系统通知；在前台时由会话列表的未读提示承担。
-fn notify(app: &tauri::AppHandle, task: &ScheduledTask, text: &str) {
+fn notify(app: &tauri::AppHandle, task: &ScheduledTask, conversation_id: i64, text: &str) {
     use crate::utils::window_utils::{is_chat_or_ask_window_focused, is_window_focused};
     if is_chat_or_ask_window_focused(app) || is_window_focused(app, "butler_experiment") {
         return;
     }
     let body = crate::api::approval_attention::truncate_chars(text, NOTIFICATION_BODY_LIMIT);
     let title = format!("{} · 定时任务《{}》", assistant_name(app, task.assistant_id), task.name);
-    if let Err(error) = app.notification().builder().title(&title).body(&body).show() {
-        tracing::warn!(task_id = task.id, error = %error, "failed to send scheduled task notification");
-    }
+    crate::conversation_notification::show(app, Some(conversation_id), title, body, false);
 }
 
 #[cfg(test)]
