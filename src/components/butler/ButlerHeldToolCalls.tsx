@@ -2,22 +2,19 @@ import { ReviewModelHint } from "../mcp-tool-components/ReviewModelHint";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, ChevronRight, Loader2, ShieldAlert, X } from "lucide-react";
+import { ChevronRight, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 
-import { Button } from "@/components/ui/button";
+import { ApprovalActions } from "../permission/ApprovalActions";
 import { JsonDisplay } from "@/components/McpToolCall";
 import { useAntiLeakage } from "@/contexts/AntiLeakageContext";
 import type { MCPToolCallUpdateEvent } from "@/data/Conversation";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
-import { useToolReview, type ToolReviewView } from "@/hooks/toolReviewStore";
+import { HELD_TOOL_CALL_DELAY_MS, useToolReview, type ToolReviewView } from "@/hooks/toolReviewStore";
 import { useSettledFlag } from "@/hooks/useStablePresence";
 import { maskToolCall } from "@/utils/antiLeakage";
 import { getErrorMessage } from "@/utils/error";
 
-// 所有工具调用都以 pending 创建：免审核/审核通过的调用会很快转为 executing，
-// 只有持续停在 pending、且没有自动审核在进行的，才是真正等待用户确认的调用。
-export const HELD_TOOL_CALL_DELAY_MS = 1500;
 const INPUT_CAPSULE_SELECTOR = '[data-aipp-slot="chat-input-area-container"]';
 const DOCK_GAP_PX = 8;
 const SUMMARY_VALUE_MAX = 40;
@@ -179,7 +176,6 @@ function HeldToolCallCard({ call, review }: { call: MCPToolCallUpdateEvent; revi
         }
     }, [call.call_id, call.tool_name]);
 
-    const buttonSize = isMobile ? "min-h-11 px-4" : "h-8 px-3";
     return (
         <div data-aipp-slot="butler-held-tool-call" data-aipp-state="held" role="group"
             aria-label={`待确认的工具调用 ${display.toolName}`}
@@ -206,19 +202,13 @@ function HeldToolCallCard({ call, review }: { call: MCPToolCallUpdateEvent; revi
             </button>
             {expanded ? <JsonDisplay content={display.parameters} maxHeight="160px" className="mt-1" /> : null}
 
-            <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
-                <Button size="sm" variant="outline" className={buttonSize} disabled={deciding !== null}
-                    onClick={() => void decide("reject")}>
-                    {deciding === "reject" ? <Loader2 className="h-4 w-4 animate-spin" /> : <X className="h-4 w-4" />}
-                    拒绝
-                </Button>
-                <Button size="sm" variant="default" className={buttonSize} disabled={deciding !== null}
-                    onClick={() => void decide("execute")}>
-                    {deciding === "execute" ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                    允许执行
-                </Button>
-            </div>
             {review?.phase === "done" && review.verdict === "manual" && <ReviewModelHint />}
+            <div className="mt-2">
+                <ApprovalActions disabled={deciding !== null} actions={[
+                    { role: "deny", busy: deciding === "reject", onClick: () => void decide("reject") },
+                    { role: "allow", busy: deciding === "execute", onClick: () => void decide("execute") },
+                ]} />
+            </div>
         </div>
     );
 }

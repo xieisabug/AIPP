@@ -735,7 +735,7 @@ describe("McpToolCall call_id binding", () => {
         expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
         await user.click(screen.getByTitle("收起详情"));
-        expect(screen.getByTitle("允许一次")).toBeInTheDocument();
+        expect(screen.getByText("允许一次", { selector: "button" })).toBeVisible();
         await user.click(screen.getByRole("button", { name: "拒绝" }));
         expect(invoke).toHaveBeenCalledWith("reject_mcp_tool_call", { callId: 56 });
         expect(invoke).not.toHaveBeenCalledWith("execute_mcp_tool_call", expect.anything());
@@ -757,17 +757,17 @@ describe("McpToolCall call_id binding", () => {
         expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
     });
 
-    it("should keep text-labelled actions below the header when expanded on mobile", async () => {
+    it("should keep the same approval buttons visible when expanding on mobile", async () => {
         platformState.mobile = true;
         try {
             mockInvokeHandler("get_tool_review", () => null);
             render(<McpToolCall callId={59} conversationId={8} status="pending" />);
-            const row = await screen.findByText("拒绝");
-            expect(row.closest('[data-aipp-slot="mcp-tool-call-mobile-actions"]')).not.toBeNull();
+            const deny = await screen.findByRole("button", { name: "拒绝" });
+            expect(screen.getByRole("group", { name: "审批操作" })).toContainElement(deny);
             expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
             await userEvent.setup().click(screen.getByTitle("展开详情"));
             expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
-            expect(screen.getAllByRole("button", { name: "拒绝" })).toHaveLength(1);
+            expect(screen.getByRole("button", { name: "拒绝" })).toBe(deny);
         } finally {
             platformState.mobile = false;
         }

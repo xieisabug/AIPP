@@ -1,0 +1,56 @@
+import { Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { approvalLabels } from "./approvalLabels";
+
+const defaultLabels = {
+    cancel: "取消请求",
+    deny: approvalLabels.deny,
+    session: approvalLabels.allowSession,
+    allow: approvalLabels.allowOnce,
+};
+
+type ApprovalRole = keyof typeof defaultLabels | "scope" | "abort";
+export type ApprovalAction = {
+    id?: string;
+    disabled?: boolean;
+    busy?: boolean;
+    onClick?: () => void;
+    type?: "button" | "submit";
+} & ({ role: keyof typeof defaultLabels; label?: string } | { role: "scope" | "abort"; label: string });
+
+export function ApprovalActions({ actions, disabled = false }: {
+    actions: (ApprovalAction | false)[];
+    disabled?: boolean;
+}) {
+    const available = actions.filter((action): action is ApprovalAction => action !== false);
+    const buttons = (roles: ApprovalRole[]) => roles.flatMap(role => available
+        .filter(action => action.role === role)
+        .map(action => (
+            <Button
+                key={`${role}:${action.id ?? ""}`}
+                type={action.type ?? "button"}
+                size="sm"
+                variant={role === "allow" ? "default" : role === "cancel" ? "ghost" : "outline"}
+                disabled={disabled || action.disabled}
+                onClick={action.onClick}
+                className={`h-auto min-h-9 max-w-full whitespace-normal py-1.5 [overflow-wrap:anywhere] max-sm:min-h-11 pointer-coarse:min-h-11 ${role === "abort" ? "border-destructive/40 text-destructive hover:text-destructive" : ""}`}
+            >
+                {action.busy && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+                {action.role === "scope" || action.role === "abort" ? action.label : action.label ?? defaultLabels[action.role]}
+            </Button>
+        )));
+    const negative = buttons(["cancel", "deny"]);
+    const positive = buttons(["session", "allow"]);
+    const additional = buttons(["scope", "abort"]);
+    return (
+        <div role="group" aria-label="审批操作" className="grid w-full min-w-0 gap-2">
+            {(negative.length > 0 || positive.length > 0) && (
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    {negative.length > 0 && <div className="flex max-w-full flex-wrap gap-2">{negative}</div>}
+                    {positive.length > 0 && <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">{positive}</div>}
+                </div>
+            )}
+            {additional.length > 0 && <div className="flex min-w-0 flex-wrap justify-end gap-2">{additional}</div>}
+        </div>
+    );
+}

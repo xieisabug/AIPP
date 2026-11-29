@@ -1,7 +1,7 @@
 import React, { createContext, useState, useCallback, useMemo, useEffect, useRef, useLayoutEffect, useContext } from "react";
 import { Play, Loader2, CheckCircle, XCircle, Blocks, ChevronDown, ChevronUp, RotateCcw, Square, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { approvalLabels } from "./permission/approvalLabels";
+import { ApprovalActions } from "./permission/ApprovalActions";
 import { Badge } from "@/components/ui/badge";
 import { ShineBorder } from "@/components/magicui/shine-border";
 import { MotionMetaRow, MotionStatusSlot, MotionToolCard } from "@/components/mcp-tool-components/McpToolMotion";
@@ -268,10 +268,11 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
     const canExecute = executionState === "idle" || executionState === "pending" || executionState === "failed"; // idle/pending/failed 状态都可以执行
     const isProtocolFailureWithoutCall = !effectiveCallId && isFailed && (status === "failed" || Boolean(error));
     const shouldHideFailedActions = isFailed && continueOnToolErrorEnabled;
-    const canShowExecutionActions = canExecute && !shouldHideFailedActions && !isProtocolFailureWithoutCall;
-    const canReject = executionState === "pending" && Boolean(effectiveCallId);
+    const pendingApproval = executionState === "pending";
+    const canShowExecutionActions = !pendingApproval && canExecute && !shouldHideFailedActions && !isProtocolFailureWithoutCall;
+    const canReject = pendingApproval && Boolean(effectiveCallId);
     const canContinueWithError = isFailed && !shouldHideFailedActions;
-    // 移动端：执行/继续/拒绝不挤在头部图标里，而是在头部下方常驻一行带文字的 44px 按钮（展开/收起都可用）
+    // 移动端：执行/继续不挤在头部图标里，而是在头部下方常驻一行带文字的 44px 按钮（展开/收起都可用）
     const isMobilePlatform = useIsMobilePlatform();
     const showMobileActionRow = isMobilePlatform && !isExecuting && (canShowExecutionActions || canContinueWithError);
     const isRunning = effectiveCallId !== null && shiningMcpCallId === effectiveCallId; // 闪亮由全局 shine snapshot 决定
@@ -389,7 +390,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
         });
     }, []);
 
-    const executeLabel = isFailed ? "重新执行" : executionState === "pending" ? approvalLabels.allowOnce : "执行";
+    const executeLabel = isFailed ? "重新执行" : "执行";
     const reviewReason = toolReview?.phase === "done" ? toolReview.reason.trim() : "";
 
     const handleReject = useCallback(async () => {
@@ -613,18 +614,6 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                             <ArrowRight className="h-4 w-4" />
                         </Button>
                     )}
-                    {!isMobilePlatform && !isExpanded && canReject && (
-                        <Button
-                            onClick={handleReject}
-                            disabled={isRejecting}
-                            size="sm"
-                            variant="ghost"
-                            className="h-11 w-11 min-h-11 min-w-11 p-0 flex-shrink-0"
-                            iconLabel={approvalLabels.deny}
-                        >
-                            <XCircle className="h-4 w-4" />
-                        </Button>
-                    )}
                     <Button
                         onClick={handleToggleExpand}
                         size="sm"
@@ -660,18 +649,6 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                         >
                             <ArrowRight className="h-4 w-4" />
                             继续
-                        </Button>
-                    )}
-                    {canReject && (
-                        <Button
-                            onClick={handleReject}
-                            disabled={isRejecting}
-                            size="sm"
-                            variant="outline"
-                            className="flex min-h-11 items-center gap-1 px-4"
-                        >
-                            <XCircle className="h-4 w-4" />
-                            {approvalLabels.deny}
                         </Button>
                     )}
                 </div>
@@ -723,18 +700,6 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                                             )}
                                             {executeLabel}
                                         </Button>
-                                        {canReject && (
-                                            <Button
-                                                onClick={handleReject}
-                                                disabled={isRejecting}
-                                                size="sm"
-                                                variant="outline"
-                                                className="flex min-h-11 items-center gap-1 px-3 text-xs"
-                                            >
-                                                <XCircle className="h-3 w-3" />
-                                                {approvalLabels.deny}
-                                            </Button>
-                                        )}
                                         {isFailed && !shouldHideFailedActions && (
                                             <Button
                                                 onClick={handleContinueWithError}
@@ -754,6 +719,14 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                     </div>
                 ) : null}
             </div>
+            {pendingApproval && (
+                <div className="mt-2">
+                    <ApprovalActions disabled={isRejecting} actions={[
+                        canReject && { role: "deny", onClick: handleReject },
+                        { role: "allow", onClick: handleExecute },
+                    ]} />
+                </div>
+            )}
         </MotionToolCard>
     );
 };

@@ -21,6 +21,21 @@ describe("mobile task controls", () => {
             throw new Error(`unexpected command: ${command}`);
         });
     });
+    it.each([["允许一次", "allow"], ["拒绝", "deny"]])("should submit the local permission when clicking %s", async (label, decision) => {
+        const original = vi.mocked(invoke).getMockImplementation()!;
+        vi.mocked(invoke).mockImplementation(async (command, args) => {
+            if (command === "get_mobile_butler_overview") return {
+                main_conversation_id: 1, tasks: [],
+                local_permissions: [{ event: { request_id: "local-1", operation: "write_file", path: "/demo" } }],
+            };
+            if (command === "confirm_operation_permission") return;
+            return original(command, args);
+        });
+        render(<MobileTasksConfig />);
+        fireEvent.click(await screen.findByRole("button", { name: label }));
+        expect(invoke).toHaveBeenCalledWith("confirm_operation_permission", { requestId: "local-1", decision });
+    });
+
     it("should omit progress cards and their control queries when tasks are loaded", async () => {
         render(<MobileTasksConfig />);
         await screen.findByText("同步任务");

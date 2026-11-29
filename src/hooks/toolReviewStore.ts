@@ -1,6 +1,9 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
+// 工具均以 pending 创建，等调用持续停留后再显示人工审批。
+export const HELD_TOOL_CALL_DELAY_MS = 1500;
+
 export type ToolReviewView =
     | { phase: "reviewing"; callId: number }
     | { phase: "done"; callId: number; verdict: string; reason: string };

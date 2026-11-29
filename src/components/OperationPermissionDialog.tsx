@@ -7,11 +7,11 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { type ReactNode, useLayoutEffect } from "react";
+import { type ReactNode, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { usePermissionHost } from "./conversation/ComposerPermissionSlot";
-import { Button } from "@/components/ui/button";
-import { Shield, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ApprovalActions, type ApprovalAction } from "./permission/ApprovalActions";
+import { Shield } from "lucide-react";
 import { RawRequestDetails, RawText, ToolCallDetails } from "./permission/ToolCallDetails";
 import { describeToolCall, isRecord, parseJson } from "./permission/toolCallView";
 import { approvalLabels } from "./permission/approvalLabels";
@@ -91,8 +91,6 @@ const permissionDialogBodyClassName = "min-h-0 min-w-0 space-y-3 overflow-y-auto
 const permissionDetailPanelClassName = "min-w-0 space-y-2 overflow-hidden rounded-md bg-muted p-3";
 const permissionCodeBlockClassName =
     "mt-2 max-h-56 w-full max-w-full overflow-auto rounded-md bg-background p-2 font-mono text-xs whitespace-pre-wrap break-all";
-const neutralActionClassName =
-    "flex !h-auto min-h-9 w-full items-center !justify-start gap-2 !whitespace-normal !border-border !bg-background py-2 text-left !text-foreground hover:!bg-muted hover:!text-foreground";
 
 /** 标题前标明是哪个助手在请求，审批常来自用户没在看的其他助手。 */
 function PermissionTitle({ assistant, children }: { assistant?: string; children: ReactNode }) {
@@ -113,6 +111,7 @@ function PermissionSurface({ conversationId, open, width, title, actions, childr
     actions: ReactNode;
     children: ReactNode;
 }) {
+    const titleRef = useRef<HTMLHeadingElement>(null);
     const host = usePermissionHost(conversationId);
     useLayoutEffect(() => {
         if (!host || !open) return;
@@ -134,17 +133,23 @@ function PermissionSurface({ conversationId, open, width, title, actions, childr
     }, [host, open]);
     if (!open) return null;
     if (host) return createPortal(
-        <details open className="rounded-xl border bg-background px-3 py-2 text-sm shadow-lg">
-            <summary className="cursor-pointer font-semibold"><span className="inline-flex items-center gap-2 align-middle">{title}</span></summary>
-            <div className="mt-2 grid gap-2">{children}{actions}</div>
-        </details>, host);
+        <div className="grid min-w-0 gap-2 rounded-xl border bg-background px-3 py-2 text-sm shadow-lg">
+            <details open className="min-w-0">
+                <summary className="cursor-pointer font-semibold"><span className="inline-flex items-center gap-2 align-middle">{title}</span></summary>
+                <div className="mt-2">{children}</div>
+            </details>
+            {actions}
+        </div>, host);
     return <AlertDialog open>
-        <AlertDialogContent className={`${permissionDialogClassName} ${width}`}>
+        <AlertDialogContent className={`${permissionDialogClassName} ${width}`} onOpenAutoFocus={event => {
+            event.preventDefault();
+            titleRef.current?.focus();
+        }}>
             <AlertDialogHeader className={permissionDialogHeaderClassName}>
-                <AlertDialogTitle className="flex items-center gap-2">{title}</AlertDialogTitle>
+                <AlertDialogTitle ref={titleRef} tabIndex={-1} className="flex items-center gap-2">{title}</AlertDialogTitle>
                 <AlertDialogDescription asChild>{children}</AlertDialogDescription>
             </AlertDialogHeader>
-            <AlertDialogFooter className="min-w-0 overflow-hidden">{actions}</AlertDialogFooter>
+            <AlertDialogFooter className="block max-h-[50dvh] min-w-0 overflow-y-auto">{actions}</AlertDialogFooter>
         </AlertDialogContent>
     </AlertDialog>;
 }
@@ -161,81 +166,20 @@ export function OperationPermissionDialog({
     const operationLabel = operationLabels[request.operation] || request.operation;
     const oneTimeOnly = request.operation === "superadmin_execute";
 
-    const handleDeny = () => {
-        onDecision(request.request_id, 'deny');
-    };
-
-    const handleAllow = () => {
-        onDecision(request.request_id, 'allow');
-    };
-
-    const handleAllowForConversation = () => {
-        onDecision(request.request_id, 'allow_for_conversation');
-    };
-
-    const handleAllowForAssistant = () => {
-        onDecision(request.request_id, 'allow_for_assistant');
-    };
-
-    const handleAllowAndSave = () => {
-        onDecision(request.request_id, 'allow_and_save');
-    };
+    const decide = (decision: Parameters<OperationPermissionDialogProps["onDecision"]>[1]) =>
+        onDecision(request.request_id, decision);
 
     return (
         <PermissionSurface key={request.request_id} conversationId={request.conversation_id} open={isOpen}
             width="!max-w-lg"
             title={<PermissionTitle assistant={request.assistant_name}>操作权限请求</PermissionTitle>}
-            actions={
-                <div className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-                    <Button
-                        variant="outline"
-                        onClick={handleDeny}
-                        disabled={isSubmitting}
-                        className={neutralActionClassName}
-                    >
-                        <ShieldAlert className="h-4 w-4 shrink-0" />
-                        {approvalLabels.deny}
-                    </Button>
-                    <Button
-                        variant="outline"
-                        onClick={handleAllow}
-                        disabled={isSubmitting}
-                        className={neutralActionClassName}
-                    >
-                        <Shield className="h-4 w-4 shrink-0" />
-                        {approvalLabels.allowOnce}
-                    </Button>
-                    {!oneTimeOnly && <>
-                    <Button
-                        variant="outline"
-                        onClick={handleAllowForConversation}
-                        disabled={isSubmitting}
-                        className={neutralActionClassName}
-                    >
-                        <Shield className="h-4 w-4 shrink-0" />
-                        {approvalLabels.allowSession}
-                    </Button>
-                    <Button
-                        variant="outline"
-                        onClick={handleAllowForAssistant}
-                        disabled={isSubmitting}
-                        className={neutralActionClassName}
-                    >
-                        <ShieldCheck className="h-4 w-4 shrink-0" />
-                        添加到助手工作区
-                    </Button>
-                    <Button
-                        variant="outline"
-                        onClick={handleAllowAndSave}
-                        disabled={isSubmitting}
-                        className={`${neutralActionClassName} sm:col-span-2`}
-                    >
-                        <ShieldCheck className="h-4 w-4 shrink-0" />
-                        加入全局白名单
-                    </Button>
-                    </>}
-                </div>
-            }>
+            actions={<ApprovalActions disabled={isSubmitting} actions={[
+                { role: "deny", onClick: () => decide("deny") },
+                { role: "allow", onClick: () => decide("allow") },
+                !oneTimeOnly && { role: "session", onClick: () => decide("allow_for_conversation") },
+                !oneTimeOnly && { role: "scope", id: "assistant", label: "添加到助手工作区", onClick: () => decide("allow_for_assistant") },
+                !oneTimeOnly && { role: "scope", id: "global", label: "加入全局白名单", onClick: () => decide("allow_and_save") },
+            ]} />}>
             <div className={permissionDialogBodyClassName}>
                 <p>{request.assistant_name?.trim() || "AI 助手"} 请求执行以下操作：</p>
                 <div className={permissionDetailPanelClassName}>
@@ -264,20 +208,28 @@ export function OperationPermissionDialog({
 // The native ACP bridge maps this reserved choice to ACP's cancelled outcome.
 const bridgeCancelOption = "__aipp_cancel_permission__";
 
-const acpOptionLabel = (option: AcpPermissionOption) => {
-    switch (option.kind) {
-        case "allow_once":
-            return approvalLabels.allowOnce;
-        case "allow_always":
-            return "始终允许";
-        case "reject_once":
-            return approvalLabels.deny;
-        case "reject_always":
-            return "始终拒绝";
-        default:
-            return option.name || "未知选项";
+function agentAction(agent: string | undefined, option: AcpPermissionOption): ApprovalAction {
+    if (["antigravity", "kiro"].includes(agent ?? "") && option.option_id === bridgeCancelOption) return { role: "cancel" };
+    if (agent === "codex_app_server") {
+        switch (option.option_id) {
+            case "accept": return { role: "allow" };
+            case "acceptForSession": return { role: "session" };
+            case "decline": return { role: "deny", label: option.name };
+            case "cancel": return option.kind === "reject_always"
+                ? { role: "abort", label: option.name }
+                : { role: "cancel", label: option.name };
+            default: return { role: "scope", label: option.name };
+        }
     }
-};
+    switch (option.kind) {
+        case "allow_once": return { role: "allow" };
+        case "reject_once": return { role: "deny" };
+        case "allow_always": return { role: "scope", label: agent === "opencode" && option.option_id === "always"
+            ? approvalLabels.rememberRule : "始终允许" };
+        case "reject_always": return { role: "scope", label: "始终拒绝" };
+        default: return { role: "scope", label: option.name || "未知选项" };
+    }
+}
 
 function McpApprovalDetails({ server, meta, children }: { server: string; meta: Record<string, unknown>; children?: ReactNode }) {
     const name = typeof meta.tool_name === "string" ? meta.tool_name : "";
@@ -378,16 +330,13 @@ export function AcpPermissionDialog({
 }: AcpPermissionDialogProps) {
     if (!request) return null;
 
-    const nativeAcp = request.agent_kind === "antigravity" || request.agent_kind === "kiro";
-    const isBridgeCancel = (option: AcpPermissionOption) => nativeAcp && option.option_id === bridgeCancelOption;
-    const hasCancel = request.options.some(option => option.option_id === "cancel" || isBridgeCancel(option));
-    function optionLabel(option: AcpPermissionOption) {
-        if (isBridgeCancel(option)) return "取消请求";
-        if (request?.agent_kind === "codex_app_server") {
-            return option.option_id === "accept" ? approvalLabels.allowOnce : option.name;
-        }
-        if (request?.agent_kind === "opencode" && option.option_id === "always") return approvalLabels.rememberRule;
-        return acpOptionLabel(option);
+    const actions: ApprovalAction[] = request.options.map(option => ({
+        ...agentAction(request.agent_kind, option),
+        id: option.option_id,
+        onClick: () => onDecision(request.request_id, option.option_id, false),
+    }));
+    if (!actions.some(action => action.role === "cancel" || action.role === "abort")) {
+        actions.push({ role: "cancel", onClick: () => onDecision(request.request_id, undefined, true) });
     }
     return (
         <PermissionSurface key={request.request_id} conversationId={request.conversation_id} open={isOpen}
@@ -397,35 +346,7 @@ export function AcpPermissionDialog({
                     ? "Codex 执行权限请求"
                     : `${({ pi: "Pi", cursor: "Cursor", opencode: "OpenCode", kiro: "Kiro", antigravity: "Antigravity", claude_sdk: "Claude Code" } as Record<string, string>)[request.agent_kind ?? ""] ?? "ACP"} 工具权限请求`}
             </PermissionTitle>}
-            actions={
-                <div className={`grid min-w-0 w-full grid-cols-1 gap-2 ${nativeAcp && hasCancel && request.options.length === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
-                    {!hasCancel && <Button
-                        variant="outline"
-                        onClick={() => onDecision(request.request_id, undefined, true)}
-                        disabled={isSubmitting}
-                        className={neutralActionClassName}
-                    >
-                        <ShieldAlert className="h-4 w-4 shrink-0" />
-                        取消请求
-                    </Button>}
-                    {request.options.map((option) => (
-                        <Button
-                            key={option.option_id}
-                            variant="outline"
-                            onClick={() => onDecision(request.request_id, option.option_id, false)}
-                            disabled={isSubmitting}
-                            className={neutralActionClassName}
-                        >
-                            {option.kind.startsWith("allow") ? (
-                                <ShieldCheck className="h-4 w-4 shrink-0" />
-                            ) : (
-                                <ShieldAlert className="h-4 w-4 shrink-0" />
-                            )}
-                            {optionLabel(option)}
-                        </Button>
-                    ))}
-                </div>
-            }>
+            actions={<ApprovalActions disabled={isSubmitting} actions={actions} />}>
             <div className={permissionDialogBodyClassName}>
                 {request.agent_kind === "codex_app_server"
                     ? <CodexPermissionDetails request={request} />

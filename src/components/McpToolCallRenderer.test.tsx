@@ -66,6 +66,14 @@ describe("McpToolCallRenderer review controls", () => {
         expect(screen.getByText("专用工具卡片")).toBeInTheDocument();
     });
 
+    it("should show approval controls when a specialized call stays pending without a review", async () => {
+        mockInvokeHandler("get_tool_review", () => null);
+        const view = render(<McpToolCallRenderer callId={97} conversationId={8} status="pending" toolName="fetch_url" />);
+        expect(await screen.findByText("完整审核操作卡片", {}, { timeout: 3000 })).toBeVisible();
+        view.rerender(<McpToolCallRenderer callId={97} conversationId={8} status="success" toolName="fetch_url" />);
+        expect(screen.getByText("专用工具卡片")).toBeVisible();
+    });
+
     it("should use confirmation controls when a specialized tool receives a live review", async () => {
         mockInvokeHandler("get_tool_review", () => null);
         render(<McpToolCallRenderer callId={91} conversationId={8} status="pending" toolName="fetch_url" />);

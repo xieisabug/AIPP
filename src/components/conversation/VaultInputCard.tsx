@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { KeyRound } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
+import { ApprovalActions } from "../permission/ApprovalActions";
 import { Checkbox } from "@/components/ui/checkbox";
 import { PasswordInput } from "@/components/ui/password-input";
 import type { VaultInputRequest } from "@/data/Vault";
@@ -95,9 +95,11 @@ export function VaultInputCard({ request, onSubmit, onDecline }: VaultInputCardP
                     {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
                 </div>
             </div>
-            <div className="mt-3 flex justify-end gap-2">
-                <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => void decline()}>拒绝</Button>
-                <Button type="submit" size="sm" disabled={busy || !complete}>保存并继续</Button>
+            <div className="mt-3">
+                <ApprovalActions disabled={busy} actions={[
+                    { role: "deny", onClick: () => void decline() },
+                    { role: "allow", label: "保存并继续", type: "submit", disabled: !complete },
+                ]} />
             </div>
         </form>
     );

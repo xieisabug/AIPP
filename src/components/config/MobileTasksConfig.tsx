@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { useMobileResume } from "@/hooks/useMobileResume";
+import { ApprovalActions } from "../permission/ApprovalActions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -127,7 +128,19 @@ export default function MobileTasksConfig() {
                 {detail?.taskId === task.task_conversation_id && <div className="space-y-2 border-t pt-2"><h4 className="text-sm font-medium">{detail.data.task.title}</h4><p className="whitespace-pre-wrap break-words">{detail.data.definition.goal}</p><p className="whitespace-pre-wrap break-words">{detail.data.result?.summary ?? "暂无完成结果"}</p><Button className="min-h-11" variant="ghost" onClick={() => setDetail(undefined)}>关闭详情</Button></div>}
             </article>)}
             {overview && overview.main_conversation_id != null && overview.tasks.length === 0 && <p className="text-sm text-muted-foreground">暂无 Butler 任务</p>}
-            {overview?.local_permissions.map(({ event }) => <article className="border rounded p-3" key={event.request_id}><h3>本机待审批：{event.operation}</h3><p className="break-all">{event.path}</p><p className="text-xs break-all">请求 {event.request_id}</p>{(["allow", "deny"] as const).map(decision => <Button className="min-h-11" key={decision} variant="outline" onClick={() => void act("提交本机审批", () => invoke("confirm_operation_permission", { requestId: event.request_id, decision }), true)}>{decision === "allow" ? "允许一次" : "拒绝"}</Button>)}</article>)}
+            {overview?.local_permissions.map(({ event }) => {
+                const decide = (decision: "allow" | "deny") => act("提交本机审批", () =>
+                    invoke("confirm_operation_permission", { requestId: event.request_id, decision }), true);
+                return <article className="space-y-2 rounded border p-3" key={event.request_id}>
+                    <h3>本机待审批：{event.operation}</h3>
+                    <p className="break-all">{event.path}</p>
+                    <p className="break-all text-xs">请求 {event.request_id}</p>
+                    <ApprovalActions disabled={activeActions.current.has("提交本机审批")} actions={[
+                        { role: "deny", onClick: () => void decide("deny") },
+                        { role: "allow", onClick: () => void decide("allow") },
+                    ]} />
+                </article>;
+            })}
         </section>
         <section className="space-y-3"><h2 className="text-sm font-medium">定时任务</h2><p className="text-sm text-muted-foreground">自动触发依赖本机进程；应用启动前错过的触发只记录、不补跑；进程仍存活时由系统决定能否继续调度。手动运行会在本机执行所选任务，结果按任务设置发送。</p>
             {schedules.map(task => <article className="border rounded p-3 space-y-2" key={task.id}><h3>{task.name}</h3><p className="text-sm">{task.enabled ? "已启用" : task.pausedReason ?? "已停用"} · {task.scheduleText} · 下次：{task.enabled ? task.upcomingText[0] ?? "无" : "无"}</p><p className="whitespace-pre-wrap break-words">{task.prompt}</p>

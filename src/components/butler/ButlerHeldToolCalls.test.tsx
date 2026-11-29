@@ -5,7 +5,8 @@ import { toast } from "sonner";
 
 import type { MCPToolCallUpdateEvent } from "@/data/Conversation";
 import { noteToolReview, resetToolReviewsForTests } from "@/hooks/toolReviewStore";
-import ButlerHeldToolCalls, { HELD_TOOL_CALL_DELAY_MS, describeHold, summarizeParameters } from "./ButlerHeldToolCalls";
+import { HELD_TOOL_CALL_DELAY_MS } from "@/hooks/toolReviewStore";
+import ButlerHeldToolCalls, { describeHold, summarizeParameters } from "./ButlerHeldToolCalls";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve(null)) }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
@@ -17,7 +18,7 @@ const call = (call_id: number, status: MCPToolCallUpdateEvent["status"], convers
     call_id, conversation_id, status, server_name: "aipp-operation", tool_name: `tool_${call_id}`, parameters,
 });
 const states = (...calls: MCPToolCallUpdateEvent[]) => new Map(calls.map((c) => [c.call_id, c]));
-const heldNames = () => screen.queryAllByRole("group").map((el) => el.getAttribute("aria-label"));
+const heldNames = () => screen.queryAllByRole("group", { name: /^待确认的工具调用/ }).map((el) => el.getAttribute("aria-label"));
 const settle = () => act(() => { vi.advanceTimersByTime(HELD_TOOL_CALL_DELAY_MS); });
 
 describe("ButlerHeldToolCalls", () => {
@@ -59,7 +60,7 @@ describe("ButlerHeldToolCalls", () => {
         expect(heldNames()).toEqual(["待确认的工具调用 tool_1"]);
         expect(screen.getByText("自动审核失败，需要你确认")).toBeTruthy();
         expect(screen.getByText("参数")).toBeTruthy();
-        expect(screen.getByText("允许执行")).toBeTruthy();
+        expect(screen.getByText("允许一次")).toBeTruthy();
         rerender(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "executing"))} />);
         expect(heldNames()).toEqual([]);
     });
@@ -87,7 +88,7 @@ describe("ButlerHeldToolCalls", () => {
     it("should execute or reject the call when the user clicks the action buttons", async () => {
         render(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "pending"), call(2, "pending"))} />);
         settle();
-        await act(async () => { fireEvent.click(screen.getAllByText("允许执行")[0]); });
+        await act(async () => { fireEvent.click(screen.getAllByText("允许一次")[0]); });
         expect(invoke).toHaveBeenCalledWith("execute_mcp_tool_call", { callId: 1, triggerContinuation: true });
         await act(async () => { fireEvent.click(screen.getAllByText("拒绝")[1]); });
         expect(invoke).toHaveBeenCalledWith("reject_mcp_tool_call", { callId: 2 });
@@ -98,15 +99,15 @@ describe("ButlerHeldToolCalls", () => {
         vi.mocked(invoke).mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
         render(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "pending"))} />);
         settle();
-        fireEvent.click(screen.getByText("允许执行"));
-        const buttons = screen.getByRole("group").querySelectorAll<HTMLButtonElement>("button:disabled");
+        fireEvent.click(screen.getByText("允许一次"));
+        const buttons = screen.getByRole("group", { name: "审批操作" }).querySelectorAll<HTMLButtonElement>("button:disabled");
         expect(buttons.length).toBe(2);
         fireEvent.click(screen.getByText("拒绝"));
         const decisions = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd !== "get_tool_review");
         expect(decisions.map(([cmd]) => cmd)).toEqual(["execute_mcp_tool_call"]);
         await act(async () => { fail("MCP 服务未连接"); });
         expect(toast.error).toHaveBeenCalledWith("执行工具 tool_1 失败（调用 #1）：MCP 服务未连接");
-        expect(screen.getByText("允许执行").closest("button")!.disabled).toBe(false);
+        expect(screen.getByText("允许一次").closest("button")!.disabled).toBe(false);
     });
 
     it("should summarize parameters when collapsed and show full JSON when expanded", () => {

@@ -1,6 +1,6 @@
 import { Fragment, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, KeyRound, TriangleAlert } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ApprovalActions } from "../permission/ApprovalActions";
 import { approvalLabels } from "../permission/approvalLabels";
 import type { VaultEntryLabel, VaultUseDecision, VaultUseRequest } from "@/data/Vault";
 import type { InlineInteractionItem } from "@/components/ConversationUI";
@@ -114,15 +114,13 @@ export function VaultUseCard({ request, onRespond }: VaultUseCardProps) {
                     )}
                 </div>
             </div>
-            <div className="mt-3 flex flex-wrap justify-end gap-2">
-                <Button variant="ghost" size="sm" disabled={busy} onClick={() => void decide("deny")}>{approvalLabels.deny}</Button>
-                <Button variant={request.canAlways ? "outline" : "default"} size="sm" disabled={busy} onClick={() => void decide("once")}>{approvalLabels.allowOnce}</Button>
-                {request.canAllowConversation && (
-                    <Button variant="outline" size="sm" disabled={busy} onClick={() => void decide("conversation")}>{approvalLabels.allowSession}</Button>
-                )}
-                {request.canAlways && origin && (
-                    <Button size="sm" disabled={busy} onClick={() => void decide("always")}>始终允许用于 {hostOf(origin)}</Button>
-                )}
+            <div className="mt-3">
+                <ApprovalActions disabled={busy} actions={[
+                    { role: "deny", onClick: () => void decide("deny") },
+                    { role: "allow", onClick: () => void decide("once") },
+                    request.canAllowConversation === true && { role: "session", onClick: () => void decide("conversation") },
+                    request.canAlways && !!origin && { role: "scope", label: `始终允许用于 ${hostOf(origin)}`, onClick: () => void decide("always") },
+                ]} />
             </div>
         </div>
     );

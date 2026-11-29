@@ -26,6 +26,8 @@ describe("AcpPermissionDialog", () => {
         const summary = screen.getByText("Pi 工具权限请求").closest("summary")!;
         fireEvent.click(summary);
         expect(summary.parentElement).not.toHaveAttribute("open");
+        expect(screen.getByRole("button", { name: "取消请求" })).toBeVisible();
+        expect(screen.getByRole("button", { name: "允许一次" })).toBeVisible();
         rerender(view(2));
         expect(screen.getByRole("alertdialog")).toHaveTextContent("允许 Pi 使用 bash");
         rerender(view(1));
@@ -39,6 +41,23 @@ describe("AcpPermissionDialog", () => {
         render(<AcpPermissionDialog request={{ ...request, review: { verdict: "risky", reason: "自动审核认为需要人工确认：递归删除目录" } }} isOpen onDecision={vi.fn()} />);
         expect(screen.getByRole("status")).toHaveTextContent("递归删除目录");
         expect(screen.getByText("Pi 工具权限请求")).toBeInTheDocument();
+    });
+
+    it("should show every ACP scope and keep cancellation independent of opaque option IDs", () => {
+        const decide = vi.fn();
+        render(<AcpPermissionDialog request={{ ...request, agent_kind: "acp", options: [
+            { option_id: "long", name: "Always", kind: "allow_always" },
+            { option_id: "cancel", name: "Deny", kind: "reject_once" },
+            { option_id: "never", name: "Never", kind: "reject_always" },
+            { option_id: "short", name: "Once", kind: "allow_once" },
+        ] }} isOpen onDecision={decide} />);
+        const buttons = screen.getAllByRole("button");
+        expect(buttons.map(button => button.textContent)).toEqual(["取消请求", "拒绝", "允许一次", "始终允许", "始终拒绝"]);
+        buttons.forEach(button => fireEvent.click(button));
+        expect(decide.mock.calls).toEqual([
+            [request.request_id, undefined, true], [request.request_id, "cancel", false],
+            [request.request_id, "short", false], [request.request_id, "long", false], [request.request_id, "never", false],
+        ]);
     });
 
     it("should send the original OpenCode always option when remembering a rule", () => {
@@ -60,6 +79,10 @@ describe("AcpPermissionDialog", () => {
             { option_id: "cancel", name: "拒绝并中止本轮", kind: "reject_always" },
         ];
         render(<AcpPermissionDialog request={{ ...request, agent_kind: "codex_app_server", options }} isOpen onDecision={decide} />);
+        expect(screen.getByRole("group", { name: "审批操作" }).querySelectorAll("button")).toHaveLength(5);
+        expect(screen.getAllByRole("button").map(button => button.textContent)).toEqual([
+            "拒绝并继续", "本会话允许", "允许一次", "允许并记住命令前缀：git · status", "拒绝并中止本轮",
+        ]);
         for (const [index, option] of options.entries()) {
             fireEvent.click(screen.getByRole("button", { name: index === 0 ? "允许一次" : option.name }));
             expect(decide).toHaveBeenLastCalledWith(request.request_id, option.option_id, false);

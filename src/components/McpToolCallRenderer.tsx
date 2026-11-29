@@ -3,7 +3,8 @@ import React, { useContext } from "react";
 import { ButlerResultsOnlyContext, isButlerInteractionTool, isResultCardTool } from "./butler/ButlerPresentationContext";
 import McpToolCall from "@/components/McpToolCall";
 import { ToolReviewNotice } from "@/components/mcp-tool-components/ToolReviewNotice";
-import { useToolReview } from "@/hooks/toolReviewStore";
+import { useSettledFlag } from "@/hooks/useStablePresence";
+import { HELD_TOOL_CALL_DELAY_MS, useToolReview } from "@/hooks/toolReviewStore";
 import { useDisplayConfig } from "@/hooks/useDisplayConfig";
 import { ensureBuiltinMcpToolComponentsRegistered } from "@/services/builtinMcpToolComponents";
 import {
@@ -78,15 +79,15 @@ const resolveCurrentToolCall = (props: McpToolComponentProps): McpToolComponentT
 
 const renderDefaultMcpToolCall = (props: McpToolComponentProps) => (
     <McpToolCall
-        serverName={props.serverName}
-        toolName={props.toolName}
-        parameters={props.parameters}
+        serverName={props.currentToolCall?.server_name ?? props.serverName}
+        toolName={props.currentToolCall?.tool_name ?? props.toolName}
+        parameters={props.currentToolCall?.parameters ?? props.parameters}
         llmCallId={props.llmCallId}
-        status={props.status}
-        error={props.error}
-        conversationId={props.conversationId}
+        status={props.currentToolCall?.status ?? props.status}
+        error={props.currentToolCall?.error ?? props.error}
+        conversationId={props.currentToolCall?.conversation_id ?? props.conversationId}
         messageId={props.messageId}
-        callId={props.callId}
+        callId={props.currentToolCall?.call_id ?? props.currentToolCall?.id ?? props.callId}
         mcpToolCallStates={props.mcpToolCallStates}
         shiningMcpCallId={props.shiningMcpCallId}
         isLastCall={props.isLastCall}
@@ -98,10 +99,10 @@ const McpToolCallRenderer: React.FC<McpToolComponentProps> = (props) => {
     const resultsOnly = useContext(ButlerResultsOnlyContext);
     if (resultsOnly && isButlerInteractionTool(props.toolName)) return <ButlerInteractionResult {...props} />;
     if (resultsOnly && !isResultCardTool(props.toolName)) return null;
-    return <ExecutionToolCall {...props} />;
+    return <ExecutionToolCall {...props} resultsOnly={resultsOnly} />;
 };
 
-const ExecutionToolCall: React.FC<McpToolComponentProps> = (props) => {
+const ExecutionToolCall: React.FC<McpToolComponentProps & { resultsOnly: boolean }> = ({ resultsOnly, ...props }) => {
     useMcpToolComponentRegistrySnapshot();
     const { config } = useDisplayConfig();
     // 结果类工具的卡片就是内容本身，不受“统一使用默认工具卡片”的显示设置影响。
@@ -117,10 +118,14 @@ const ExecutionToolCall: React.FC<McpToolComponentProps> = (props) => {
     const review = useToolReview(effectiveCallId);
     const currentStatus = enhancedProps.currentToolCall?.status ?? props.status;
     const resolvedComponent = mcpToolComponentRegistry.resolve(enhancedProps, selectedComponentId);
+    const heldForManualApproval = useSettledFlag(
+        !resultsOnly && Boolean(resolvedComponent) && currentStatus === "pending" && !review,
+        HELD_TOOL_CALL_DELAY_MS,
+    );
     const fallback = renderDefaultMcpToolCall(enhancedProps);
 
     // Specialized cards do not implement the review confirmation controls.
-    if (!resolvedComponent || (currentStatus === "pending" && review)) {
+    if (!resolvedComponent || heldForManualApproval || (currentStatus === "pending" && review)) {
         return fallback;
     }
 
