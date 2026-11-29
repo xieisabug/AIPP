@@ -9,6 +9,7 @@ lerna-debug.log*
 stderr
 stdout
 
+/.aipp-desktop-dev/
 node_modules
 dist
 dist-ssr

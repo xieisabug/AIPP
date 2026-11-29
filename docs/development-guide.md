@@ -2,6 +2,10 @@
 
 本文档从根目录 `AGENTS.md` 提取，承载常见开发任务的操作步骤。架构明细见 [architecture.md](./architecture.md)，测试规范见 [testing-guidelines.md](./testing-guidelines.md)。
 
+## Windows 桌面开发
+
+运行 `pnpm run tauri dev` 时，桌面开发清单只生成 `rlib`，并为本次进程设置 `MBX_INCREMENTAL=1`，由 Cargo 维护开发增量状态。首次切换需要建立增量状态，之后继续使用 `src-tauri/target`。修改代码、依赖和 Tauri 配置时，编辑 `src-tauri` 中的原文件；同级的 `.aipp-desktop-dev` 是启动时生成的目录。Android、发布构建和直接调用 `pnpm exec tauri` 使用原清单。
+
 ## Adding a New API Endpoint
 
 1. Create Tauri command in `src-tauri/src/api/[module].rs`
