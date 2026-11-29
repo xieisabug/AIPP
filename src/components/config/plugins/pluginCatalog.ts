@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { LoadedPlugin } from '@/services/PluginRuntime';
 import type { DisplayStatus } from '../apps/appStatus';
 
@@ -40,37 +41,38 @@ export interface InstalledPlugin {
     preview?: string[];
 }
 
-export interface PluginInstallRecipeSource {
-    type: 'github' | 'zip' | 'localZip';
-    repo?: string | null;
-    ref?: string;
-    url?: string | null;
-    path?: string | null;
-}
+const recipeSource = z.object({
+    type: z.enum(['github', 'zip', 'localZip']),
+    repo: z.string().nullish(),
+    ref: z.string().optional(),
+    url: z.string().nullish(),
+    path: z.string().nullish(),
+});
+const recipeDir = z.object({ from: z.string(), to: z.string() });
+export type PluginInstallRecipeSource = z.infer<typeof recipeSource>;
+export type PluginInstallRecipeDir = z.infer<typeof recipeDir>;
 
-export interface PluginInstallRecipeDir { from: string; to: string }
-
-export interface OfficialPlugin {
-    id: string;
-    code: string;
-    name: string;
-    description: string;
-    version?: string | null;
-    author?: string | null;
-    tags?: string[];
-    pluginTypes: string[];
-    permissions: string[];
-    minAippVersion?: string | null;
-    isExperimental?: boolean;
-    source?: PluginInstallRecipeSource | null;
-    dirs?: PluginInstallRecipeDir[];
-    sourceUrl?: string | null;
-    sha256?: string | null;
-    isInstalled?: boolean;
-    installedVersion?: string | null;
-    isActive?: boolean;
-    previewImages?: string[];
-}
+// 目录只保留市场元数据。安装和启用状态以 list_plugins 的本机扫描为准。
+const officialPlugin = z.object({
+    id: z.string(),
+    code: z.string(),
+    name: z.string(),
+    description: z.string(),
+    version: z.string().nullish(),
+    author: z.string().nullish(),
+    tags: z.array(z.string()).optional(),
+    pluginTypes: z.array(z.string()),
+    permissions: z.array(z.string()),
+    minAippVersion: z.string().nullish(),
+    isExperimental: z.boolean().optional(),
+    source: recipeSource.nullish(),
+    dirs: z.array(recipeDir).optional(),
+    sourceUrl: z.string().nullish(),
+    sha256: z.string().nullish(),
+    previewImages: z.array(z.string()).optional(),
+});
+export type OfficialPlugin = z.infer<typeof officialPlugin>;
+export const officialCatalog = z.array(officialPlugin);
 
 /**
  * AIPP 允许的 9 种插件类型（与 plugin_api.rs normalize_plugin_type_name 一致），按「主分类」优先级排列：

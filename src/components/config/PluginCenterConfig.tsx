@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { openPath } from '@tauri-apps/plugin-opener';
@@ -20,9 +20,10 @@ import PluginCard, { OfficialBadge, PluginTypeIcon } from './plugins/PluginCard'
 import PluginDetailSheet, { type PluginDetailActions } from './plugins/PluginDetailSheet';
 import PluginSourceInstallDialog from './plugins/PluginSourceInstallDialog';
 import { contributionSummary } from './plugins/pluginDescribe';
+import { readOfficialCatalog, saveOfficialCatalog } from './plugins/officialCatalogCache';
 import {
     buildPluginEntries, matchesPluginQuery, pluginDisplayStatus, pluginTypeLabel, PLUGIN_TYPES, sourceLabel,
-    type InstalledPlugin, type OfficialPlugin, type PluginEntry, type PluginInstallState,
+    officialCatalog, type InstalledPlugin, type PluginEntry, type PluginInstallState,
 } from './plugins/pluginCatalog';
 
 const ALL = 'all';
@@ -44,7 +45,8 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
     const [installed, setInstalled] = useState<InstalledPlugin[]>([]);
     const [installedLoaded, setInstalledLoaded] = useState(false);
     const [scanError, setScanError] = useState('');
-    const [official, setOfficial] = useState<OfficialPlugin[]>([]);
+    const [official, setOfficial] = useState(readOfficialCatalog);
+    const officialRequest = useRef(0);
     const [officialState, setOfficialState] = useState<'loading' | 'ready' | 'error'>('loading');
     const [officialError, setOfficialError] = useState('');
     const [runtimePlugins, setRuntimePlugins] = useState<LoadedPlugin[]>(pluginList);
@@ -74,11 +76,17 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
     }, [syncRuntime]);
 
     const loadOfficial = useCallback(async (useProxy = false) => {
+        const request = ++officialRequest.current;
         setOfficialState('loading');
         try {
-            setOfficial(await invoke<OfficialPlugin[]>('fetch_official_plugins', { useProxy }));
+            const response = await invoke('fetch_official_plugins', { useProxy });
+            if (request !== officialRequest.current) return;
+            const plugins = officialCatalog.parse(response);
+            setOfficial(plugins);
+            saveOfficialCatalog(plugins);
             setOfficialState('ready'); setOfficialError('');
         } catch (error) {
+            if (request !== officialRequest.current) return;
             setOfficialError(String(error)); setOfficialState('error');
         }
     }, []);
@@ -87,11 +95,11 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
         void loadInstalled();
         void loadOfficial();
         const unlisten = listen('plugin_registry_changed', () => { void loadInstalled(); });
-        return () => { void unlisten.then(fn => fn()); };
+        return () => { officialRequest.current++; void unlisten.then(fn => fn()); };
     }, [loadInstalled, loadOfficial]);
 
     const loadedByCode = useMemo(() => new Map(runtimePlugins.map(item => [item.code, item])), [runtimePlugins]);
-    const entries = useMemo(() => buildPluginEntries(official, installed), [official, installed]);
+    const entries = useMemo(() => buildPluginEntries(official ?? [], installed), [official, installed]);
     const statusOf = useCallback((entry: PluginEntry) => pluginDisplayStatus(entry, { install: installs[entry.code], loaded: loadedByCode.get(entry.code), mobile }), [installs, loadedByCode, mobile]);
 
     // 市场 = 官方目录；我的插件 = 本机已安装（含第三方），出问题的排最前。
@@ -169,12 +177,8 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
     const switchPage = (next: string) => { setPage(next as Page); setType(ALL); };
     const refreshing = officialState === 'loading';
 
-    const marketBody = () => officialState === 'error' && !official.length
-        ? <Notice tone="warn" icon={<CloudOff />} title="无法获取插件市场" actions={<>
-            <Button size="sm" variant="outline" onClick={() => void loadOfficial()}>重试</Button>
-            <Button size="sm" variant="ghost" onClick={() => void loadOfficial(true)}>使用代理重试</Button>
-        </>}>{officialError}</Notice>
-        : officialState === 'loading' && !official.length
+    const marketBody = () => official === undefined && officialState === 'error' ? null
+        : officialState === 'loading' && official === undefined
             ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{[0, 1, 2, 3, 4, 5].map(i => <div key={i} className="h-[196px] animate-pulse rounded-xl bg-muted" />)}</div>
             : !visible.length ? <p className="rounded-xl border border-dashed py-12 text-center text-sm text-muted-foreground">没有匹配的插件。</p>
                 : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{visible.map(entry =>
@@ -250,6 +254,11 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
                 actions={<Button size="sm" variant="outline" onClick={() => void loadInstalled()}>重新扫描插件</Button>}>
                 <p className="whitespace-pre-wrap break-all">{scanError}</p></Notice>}
             {page === 'mine' && attentionCount > 0 && <p className="-mt-3 text-xs text-muted-foreground">{attentionCount} 个插件需要处理，已排在最前。</p>}
+            {page === 'market' && officialState === 'error' && <Notice tone="warn" icon={<CloudOff />}
+                title={official === undefined ? '无法获取插件市场' : '刷新失败，正在显示上次获取的插件目录'} actions={<>
+                    <Button size="sm" variant="outline" onClick={() => void loadOfficial()}>重试</Button>
+                    <Button size="sm" variant="ghost" onClick={() => void loadOfficial(true)}>使用代理重试</Button>
+                </>}>{officialError}</Notice>}
             {page === 'market' ? marketBody() : mineBody()}
         </div>
 

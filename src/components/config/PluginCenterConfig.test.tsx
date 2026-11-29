@@ -29,6 +29,11 @@ const openRow = async (name: string) => {
 
 describe("插件页", () => {
     beforeEach(() => {
+        const storage = new Map<string, string>();
+        vi.stubGlobal("localStorage", {
+            getItem: (key: string) => storage.get(key) ?? null,
+            setItem: (key: string, value: string) => storage.set(key, value),
+        });
         mockInvokeHandler("get_platform", () => "macos");
         mockInvokeHandler("list_plugins", () => [installed]);
         mockInvokeHandler("fetch_official_plugins", () => []);
@@ -37,7 +42,7 @@ describe("插件页", () => {
         for (const cmd of ["get_plugin_config", "get_plugin_hook_registrations", "list_plugin_hook_audit_logs"]) {
             mockInvokeHandler(cmd, () => []);
         }
-        vi.mocked(pluginRuntime.reloadPlugins).mockReset();
+        vi.mocked(pluginRuntime.reloadPlugins).mockReset().mockResolvedValue([]);
         vi.mocked(invoke).mockClear();
     });
 
@@ -119,6 +124,59 @@ describe("插件页", () => {
         await waitFor(() => expect(invoke).toHaveBeenCalledWith("install_plugin_archive_source", expect.objectContaining({
             officialId: "dir", expectedSha256: "abc", selections: [{ from: ".", to: "dir" }],
         })));
+    });
+
+    it("should show the saved catalog immediately and replace it when the background request completes", async () => {
+        mockInvokeHandler("fetch_official_plugins", () => [catalogEntry]);
+        const first = render(<PluginCenterConfig pluginList={[]} />);
+        await screen.findByRole("button", { name: /目录速查/ });
+        first.unmount();
+
+        let finish!: (items: typeof catalogEntry[]) => void;
+        mockInvokeHandler("fetch_official_plugins", () => new Promise(resolve => { finish = resolve; }));
+        const second = render(<PluginCenterConfig pluginList={[]} />);
+        expect(screen.getByRole("button", { name: /目录速查/ })).toBeVisible();
+        expect(screen.getByRole("button", { name: "刷新插件市场和已安装插件" })).toBeDisabled();
+        finish([{ ...catalogEntry, name: "新版目录速查" }]);
+        await screen.findByRole("button", { name: /新版目录速查/ });
+        second.unmount();
+
+        mockInvokeHandler("fetch_official_plugins", () => []);
+        render(<PluginCenterConfig pluginList={[]} />);
+        expect(screen.getByRole("button", { name: /新版目录速查/ })).toBeVisible();
+        expect(await screen.findByText("没有匹配的插件。")).toBeVisible();
+    });
+
+    it("should keep the cached list available after a refresh failure and allow a proxy retry", async () => {
+        mockInvokeHandler("fetch_official_plugins", () => [catalogEntry]);
+        const first = render(<PluginCenterConfig pluginList={[]} />);
+        await screen.findByRole("button", { name: /目录速查/ });
+        first.unmount();
+
+        mockInvokeHandler("fetch_official_plugins", args => {
+            if (args?.useProxy) return [{ ...catalogEntry, name: "更新后的插件" }];
+            throw new Error("网络连接失败");
+        });
+        render(<PluginCenterConfig pluginList={[]} />);
+        const warning = await screen.findByRole("alert");
+        expect(warning).toHaveTextContent("网络连接失败");
+        expect(warning).toHaveTextContent("正在显示上次获取的插件目录");
+        expect(screen.getByRole("button", { name: /目录速查/ })).toBeVisible();
+        fireEvent.click(within(warning).getByRole("button", { name: "使用代理重试" }));
+        expect(await screen.findByRole("button", { name: /更新后的插件/ })).toBeVisible();
+        expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("should recover from an unreadable cache through the normal market retry", async () => {
+        localStorage.setItem("aipp.officialPlugins.v1", "{");
+        mockInvokeHandler("fetch_official_plugins", () => { throw new Error("请求超时"); });
+        render(<PluginCenterConfig pluginList={[]} />);
+        const warning = await screen.findByRole("alert");
+        expect(warning).toHaveTextContent("无法获取插件市场");
+        expect(warning).toHaveTextContent("请求超时");
+        mockInvokeHandler("fetch_official_plugins", () => [catalogEntry]);
+        fireEvent.click(within(warning).getByRole("button", { name: "重试" }));
+        expect(await screen.findByRole("button", { name: /目录速查/ })).toBeVisible();
     });
 
     it("should label third-party installs as unofficial", async () => {
