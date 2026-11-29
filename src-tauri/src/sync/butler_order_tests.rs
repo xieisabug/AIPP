@@ -24,7 +24,7 @@ fn test_butler_contact_order_migrates_and_syncs_the_mixed_list_across_local_ids(
             .map(String::from);
     let portable = portable_order(&sync_a, &a, &a, &legacy).unwrap();
     assert_eq!(portable.len(), 3);
-    assert!(store(&mut a, &sync_a, &portable, true).unwrap());
+    assert!(store(&mut a, &sync_a, &portable, &[], true).unwrap());
     let spec = specs().into_iter().find(|s| s.object_type == "system.feature_config").unwrap();
     let (rows, _) = read_local_snapshots_from_db(
         &a,
@@ -57,20 +57,37 @@ fn test_butler_contact_order_migrates_and_syncs_the_mixed_list_across_local_ids(
         save_object_map(&sync_b, kind, kind, id, uid).unwrap();
     }
     assert_eq!(local_order(&sync_b, &merged).unwrap(), ["group:24", "assistant:56", "assistant:1"]);
-    assert!(!store(&mut b, &sync_b, &[portable[2].clone()], true).unwrap());
+    assert!(!store(&mut b, &sync_b, &[portable[2].clone()], &[], true).unwrap());
     // Reordering two visible rows keeps the absent assistant in its old slot.
     let reordered = [portable[2].clone(), portable[0].clone()];
-    assert!(store(&mut b, &sync_b, &reordered, false).unwrap());
+    assert!(store(&mut b, &sync_b, &reordered, &[], false).unwrap());
     assert_eq!(
         local_order(&sync_b, &setting(&b).unwrap().unwrap()).unwrap(),
         ["assistant:1", "assistant:56", "group:24"]
     );
-    assert!(!store(&mut b, &sync_b, &reordered, false).unwrap());
+    assert!(!store(&mut b, &sync_b, &reordered, &[], false).unwrap());
 
     // A previously downloaded order may still name an identity that has merged.
     remap_sync_object_map(&sync_b, "assistant", "assistant", 56, "replacement-id").unwrap();
     let renamed =
         ["assistant:replacement-id".to_string(), portable[2].clone(), portable[0].clone()];
-    assert!(store(&mut b, &sync_b, &renamed, false).unwrap());
+    assert!(store(&mut b, &sync_b, &renamed, &[], false).unwrap());
     assert_eq!(setting(&b).unwrap().unwrap(), renamed);
+}
+
+#[test]
+fn test_butler_contact_order_assistant_page_preserves_existing_and_new_group_slots() {
+    let (mut data, sync) = device();
+    let groups = ["group:X", "group:Y"].map(String::from);
+    let assistants = ["assistant:B", "assistant:A"].map(String::from);
+    store(&mut data, &sync, &assistants, &groups, false).unwrap();
+    assert_eq!(setting(&data).unwrap().unwrap(), ["group:X", "group:Y", "assistant:B", "assistant:A"]);
+
+    let mixed = ["assistant:B", "group:X", "assistant:A", "group:Y"].map(String::from);
+    store(&mut data, &sync, &mixed, &[], false).unwrap();
+    let groups = ["group:Z", "group:Y", "group:X"].map(String::from);
+    let assistants = ["assistant:C", "assistant:B", "assistant:A"].map(String::from);
+    store(&mut data, &sync, &assistants, &groups, false).unwrap();
+    assert_eq!(setting(&data).unwrap().unwrap(),
+        ["assistant:C", "group:X", "assistant:B", "group:Y", "group:Z", "assistant:A"]);
 }

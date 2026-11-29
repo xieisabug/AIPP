@@ -92,6 +92,7 @@ fn store(
     db: &mut Connection,
     sync: &Connection,
     visible: &[String],
+    groups_in_default_order: &[String],
     import_only: bool,
 ) -> Result<bool, String> {
     if visible.is_empty() {
@@ -123,6 +124,13 @@ fn store(
             canonical.push(key);
         }
     }
+    // The rail appends new groups before new assistants. When only assistants
+    // are shown, reserve those group slots even on the very first reorder.
+    for group in groups_in_default_order {
+        if seen.insert(group.clone()) {
+            canonical.push(group.clone());
+        }
+    }
     let merged = merge_visible(&canonical, visible);
     if previous.as_ref() == Some(&merged) {
         return Ok(false);
@@ -134,17 +142,33 @@ fn store(
     Ok(true)
 }
 
+#[derive(PartialEq)]
+enum OrderSource {
+    Legacy,
+    Contacts,
+    Assistants,
+}
+
 fn write(
     app: &AppHandle,
     system: &mut Connection,
     sync: &Connection,
     entries: &[String],
-    import_only: bool,
+    source: OrderSource,
 ) -> Result<bool, String> {
     let assistants = open_data_db(&get_db_path(app, "assistant.db")?)?;
     let groups = open_data_db(&get_db_path(app, "conversation.db")?)?;
     let portable = portable_order(sync, &assistants, &groups, entries)?;
-    store(system, sync, &portable, import_only)
+    let mut group_order = Vec::new();
+    if source == OrderSource::Assistants
+        && crate::db::butler_group::table_exists(&groups, "butler_chat_group").map_err(|e| e.to_string())?
+    {
+        let rows = crate::db::butler_group::list(&groups).map_err(|e| e.to_string())?;
+        for group in rows {
+            group_order.push(format!("group:{}", map_conversation_identity(&groups, sync, group.id)?));
+        }
+    }
+    store(system, sync, &portable, &group_order, source == OrderSource::Legacy)
 }
 
 async fn notify_change(app: &AppHandle) -> Result<(), String> {
@@ -180,7 +204,7 @@ pub async fn get_butler_contact_order(
         if let Some(order) = current {
             return Ok((local_order(&sync, &order)?, false));
         }
-        let changed = write(&app, &mut system, &sync, legacy.as_deref().unwrap_or_default(), true)?;
+        let changed = write(&app, &mut system, &sync, legacy.as_deref().unwrap_or_default(), OrderSource::Legacy)?;
         Ok((local_order(&sync, &setting(&system)?.unwrap_or_default())?, changed))
     })
     .await
@@ -195,11 +219,13 @@ pub async fn get_butler_contact_order(
 pub async fn save_butler_contact_order(
     app_handle: AppHandle,
     order: Vec<String>,
+    assistants_only: Option<bool>,
 ) -> Result<(), String> {
     let app = app_handle.clone();
     let changed = tokio::task::spawn_blocking(move || {
         let mut system = open_data_db(&get_db_path(&app, "system.db")?)?;
-        write(&app, &mut system, &order_sync_db(&app)?, &order, false)
+        let source = if assistants_only == Some(true) { OrderSource::Assistants } else { OrderSource::Contacts };
+        write(&app, &mut system, &order_sync_db(&app)?, &order, source)
     })
     .await
     .map_err(|e| format!("保存管家联系人顺序失败：{e}"))??;

@@ -1,6 +1,8 @@
 import { ConfigFooterLayout } from "@/components/common/ConfigSaveFooter";
 import React, { useState, useEffect, useMemo, memo } from 'react';
-import { ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { Button } from '../ui/button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select';
 import { Input } from '../ui/input';
 import { PinyinFilter, usePinyinReady } from '../../utils/pinyinFilter';
@@ -36,6 +38,8 @@ interface ConfigPageLayoutProps {
     listSearchable?: boolean;
     /** 递增即在移动端打开当前选中项的详情（用于跨页跳转到某一项）。 */
     mobileDetailRequest?: number;
+    /** 可排序等交互列表在中等宽度放入选择器，在窄屏作为详情的上一级。 */
+    sidebarSelection?: Pick<SelectOption, 'label' | 'icon'>;
 }
 
 const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
@@ -50,6 +54,7 @@ const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
     addButton,
     listSearchable = true,
     mobileDetailRequest,
+    sidebarSelection,
 }) => {
     const [windowWidth, setWindowWidth] = useState(window.innerWidth);
 
@@ -69,10 +74,12 @@ const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
     // 移动端（移动平台或 <768px）：列表 → 详情两级导航，替代下拉切换
     const isMobilePlatform = useIsMobilePlatform();
     const isNarrow = useIsMobile();
-    const useMasterDetail = (isMobilePlatform || isNarrow) && Boolean(selectOptions && selectOptions.length > 0);
     // 小屏幕时使用下拉菜单（宽度小于1200px）
     const isSmallScreen = windowWidth < 1200;
-    const shouldShowDropdown = !useMasterDetail && isSmallScreen && selectOptions && selectOptions.length > 0;
+    const hasList = Boolean(sidebarSelection || selectOptions?.length);
+    const useMasterDetail = (isMobilePlatform || isNarrow) && hasList;
+    const shouldShowDropdown = !useMasterDetail && isSmallScreen && hasList;
+    const [sidebarOpen, setSidebarOpen] = useState(false);
     const showDropdownSearch = Boolean(
         (shouldShowDropdown || (useMasterDetail && listSearchable))
         && selectOptions && selectOptions.length > DROPDOWN_SEARCH_THRESHOLD
@@ -89,10 +96,13 @@ const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
 
     const [mobileView, setMobileView] = useState<'list' | 'detail'>('list');
     const showDetail = useMasterDetail && mobileView === 'detail' && !showEmptyState;
-    const selectedLabel = selectOptions?.find(option => option.id === selectedOptionId)?.label ?? null;
+    const selectedLabel = sidebarSelection?.label || selectOptions?.find(option => option.id === selectedOptionId)?.label || null;
     const sectionId = useConfigSectionId();
     useEffect(() => {
-        if (mobileDetailRequest) setMobileView('detail');
+        if (mobileDetailRequest) {
+            setMobileView('detail');
+            setSidebarOpen(false);
+        }
     }, [mobileDetailRequest]);
     // 选中项被删除等情况：回到列表，避免停在空详情
     useEffect(() => {
@@ -174,6 +184,23 @@ const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
 
     const renderDropdownHeader = () => {
         if (!shouldShowDropdown) return null;
+        if (sidebarSelection) return (
+            <div className="config-page-top flex shrink-0 items-center gap-3 px-4 pt-6 pb-4">
+                <Popover open={sidebarOpen} onOpenChange={setSidebarOpen}>
+                    <PopoverTrigger asChild>
+                        <Button variant="outline" aria-label={`${selectPlaceholder}，${selectedLabel ?? ''}`}
+                            className="min-h-11 min-w-0 flex-1 justify-start">
+                            {sidebarSelection.icon}<span className="flex-1 truncate text-left">{selectedLabel || selectPlaceholder}</span>
+                            <ChevronDown className="size-4 shrink-0" />
+                        </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="w-[var(--radix-popover-trigger-width)] max-h-[var(--radix-popover-content-available-height)] overflow-hidden border-0 p-0">
+                        <div className="h-[min(24rem,var(--radix-popover-content-available-height))]">{sidebar}</div>
+                    </PopoverContent>
+                </Popover>
+                {addButton}
+            </div>
+        );
 
         const selectedOption = selectOptions?.find(option => option.id === selectedOptionId);
 
@@ -258,7 +285,7 @@ const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
                             </div>
                         </ConfigFooterLayout>
                     </div>
-                ) : renderMobileList()}
+                ) : sidebarSelection ? sidebar : renderMobileList()}
             </div>
         );
     }

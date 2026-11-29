@@ -6,7 +6,11 @@ import { toast } from "sonner";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { AssistantDetail, AssistantListItem } from "../../data/Assistant";
-import { Bot, Settings, User, ClipboardPaste, Plus } from "lucide-react";
+import { Bot, Settings, ClipboardPaste, Plus } from "lucide-react";
+import ButlerAvatar from "@/components/butler/ButlerAvatar";
+import ButlerSortableList from "@/components/butler/ButlerSortableList";
+import { ButlerAppearanceContext } from "@/components/butler/butlerAppearance";
+import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipTrigger, TooltipContent } from "../ui/tooltip";
 import { useForm } from "react-hook-form";
@@ -15,7 +19,7 @@ import { PinyinFilter, usePinyinReady } from "../../utils/pinyinFilter";
 import AddAssistantDialog from "./AddAssistantDialog";
 
 // 导入公共组件
-import { ConfigPageLayout, SidebarList, ListItemButton, EmptyState, ConfigPageLoading, SelectOption } from "../common";
+import { ConfigPageLayout, SidebarList, ListItemButton, EmptyState, ConfigPageLoading } from "../common";
 
 // 导入新的 hooks 和组件
 import { useAssistantTypePlugin } from "@/hooks/assistant/useAssistantTypePlugin";
@@ -67,6 +71,8 @@ const cloneFormSnapshot = <T extends Record<string, any>>(values: T): T =>
 
 const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateTo, subNav, onSubNavConsumed }) => {
     const form = useForm();
+    const { featureConfig } = useFeatureConfig();
+    const butlerEnabled = featureConfig.get("experimental")?.get("butler_experiment_enabled") === "true";
     const [leavePrompt, setLeavePromptState] = useState<null | { proceed: () => void }>(null);
     const leavePromptRef = useRef<typeof leavePrompt>(null);
     const setLeavePrompt = useCallback((prompt: typeof leavePrompt) => {
@@ -443,6 +449,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         const id = parseAssistantSubNav(subNav);
         if (id == null || !initialLoaded) return;
         if (Number(currentAssistant?.assistant.id) === id && formAssistantId === id) {
+            setMobileDetailRequest(value => value + 1);
             finishAssistantNavigation(id);
             return;
         }
@@ -678,30 +685,17 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         }
     }, [shareAssistant, openShareDialog]);
 
-    // 下拉菜单选项
-    const selectOptions: SelectOption[] = useMemo(
-        () =>
-            assistants.map((assistant) => ({
-                id: assistant.id.toString(),
-                label: assistant.name,
-                icon: <User className="h-4 w-4" />,
-            })),
-        [assistants]
-    );
-
-    // 下拉菜单选择回调
-    const handleSelectFromDropdown = useCallback(
-        (assistantId: string) => {
-            const assistant = assistants.find((a) => a.id.toString() === assistantId);
-            if (!assistant) return;
-            if (isFormDirtyNow() && currentAssistant && currentAssistant.assistant.id !== assistant.id) {
-                setLeavePrompt({ proceed: () => { void handleChooseAssistant(assistant); } });
-                return;
-            }
+    const openAssistant = (assistant: AssistantListItem) => {
+        const proceed = () => {
             void handleChooseAssistant(assistant);
-        },
-        [assistants, handleChooseAssistant, currentAssistant, isFormDirtyNow]
-    );
+            setMobileDetailRequest(value => value + 1);
+        };
+        if (isFormDirtyNow() && currentAssistant && currentAssistant.assistant.id !== assistant.id) {
+            setLeavePrompt({ proceed });
+            return;
+        }
+        proceed();
+    };
 
     const handleLeaveSave = useCallback(async () => {
         const prompt = leavePromptRef.current;
@@ -753,11 +747,14 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
     );
 
     // 按搜索词过滤助手（支持拼音）
-    const filteredAssistants = useMemo(() => {
-        if (!searchQuery.trim()) return assistants;
-        return assistants.filter(assistant =>
-            PinyinFilter.matches(assistant.name, searchQuery)
-        );
+    const hiddenAssistants = useMemo(() => {
+        const hidden = new Set<number>();
+        if (searchQuery.trim()) {
+            for (const assistant of assistants) {
+                if (!PinyinFilter.matches(assistant.name, searchQuery)) hidden.add(assistant.id);
+            }
+        }
+        return hidden;
     }, [assistants, searchQuery, pinyinReady]);
 
     const itemActions = useAssistantItemActions({
@@ -773,28 +770,24 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         proceed();
     };
 
-    // 侧边栏内容 - 使用 useMemo 避免重复创建
-    const sidebar = useMemo(() => (
+    const sidebar = (
         <SidebarList title="助手列表" description="选择助手进行配置" icon={<Bot className="h-5 w-5" />} addButton={addButton}
             searchValue={searchQuery} onSearchChange={setSearchQuery} searchPlaceholder="搜索助手...">
-            {filteredAssistants.map((assistant) => (
-                <AssistantItemContextMenu key={assistant.id} assistant={assistant} onAction={handleItemAction}>
-                <ListItemButton
-                    isSelected={currentAssistant?.assistant.id === assistant.id}
-                    onClick={() => {
-                        if (isFormDirtyNow() && currentAssistant && currentAssistant.assistant.id !== assistant.id) {
-                            setLeavePrompt({ proceed: () => { void handleChooseAssistant(assistant); } });
-                            return;
-                        }
-                        void handleChooseAssistant(assistant);
-                    }}
-                >
-                    <span className="truncate">{assistant.name}</span>
-                </ListItemButton>
-                </AssistantItemContextMenu>
-            ))}
+            <ButlerSortableList assistantsOnly rows={assistants.map(assistant => ({
+                id: `assistant:${assistant.id}`,
+                label: assistant.name,
+                hidden: hiddenAssistants.has(assistant.id),
+                content: <AssistantItemContextMenu assistant={assistant} onAction={handleItemAction}>
+                    <ListItemButton isSelected={currentAssistant?.assistant.id === assistant.id} onClick={() => openAssistant(assistant)}>
+                        <ButlerAvatar id={assistant.id} size={32} compact figure />
+                        <span className="truncate">{assistant.name}</span>
+                    </ListItemButton>
+                </AssistantItemContextMenu>,
+            }))} />
+            {assistants.length > 0 && hiddenAssistants.size === assistants.length &&
+                <p className="py-4 text-center text-sm text-muted-foreground">没有匹配的助手</p>}
         </SidebarList>
-    ), [filteredAssistants, currentAssistant?.assistant.id, handleChooseAssistant, addButton, searchQuery, isFormDirtyNow, handleItemAction]);
+    );
 
     const handleDiscardForm = useCallback(() => {
         form.reset(cloneFormSnapshot(loadedFormSnapshotRef.current));
@@ -804,6 +797,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
     // 右侧内容 - 使用 useMemo 避免重复创建（必须在条件返回之前）
     const content = useMemo(() => currentAssistant ? (
         <AssistantFormRenderer
+            butlerEnabled={butlerEnabled}
             currentAssistant={currentAssistant}
             formConfig={formConfig}
             form={form}
@@ -825,7 +819,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
             title="选择一个助手"
             description="从左侧列表中选择一个助手开始配置"
         />
-    ), [currentAssistant, formConfig, form, isDirty, isSaving, formAssistantId, assistantConfigApi, handleAssistantFormSave, handleDiscardForm, handleCopyAssistant, openConfirmDeleteDialog, openUpdateFormDialog, handleShareAssistant, navigateTo]);
+    ), [currentAssistant, formConfig, form, isDirty, isSaving, formAssistantId, assistantConfigApi, handleAssistantFormSave, handleDiscardForm, handleCopyAssistant, openConfirmDeleteDialog, openUpdateFormDialog, handleShareAssistant, navigateTo, butlerEnabled]);
 
     const leaveDialog = (
         <>{itemActions.dialogs}<AlertDialog open={!!leavePrompt} onOpenChange={(open) => { if (!open) setLeavePrompt(null); }}>
@@ -895,16 +889,19 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
 
     return (
         <>
-            <ConfigPageLayout
-                sidebar={sidebar}
-                content={content}
-                selectOptions={selectOptions}
-                selectedOptionId={currentAssistant?.assistant.id.toString()}
-                onSelectOption={handleSelectFromDropdown}
-                selectPlaceholder="选择助手"
-                addButton={addButton}
-                mobileDetailRequest={mobileDetailRequest}
-            />
+            <ButlerAppearanceContext.Provider value={featureConfig.get("butler_appearance") ?? new Map()}>
+                <ConfigPageLayout
+                    sidebar={sidebar}
+                    content={content}
+                    selectPlaceholder="选择助手"
+                    sidebarSelection={{
+                        label: currentAssistant?.assistant.name ?? "",
+                        icon: currentAssistant && <ButlerAvatar id={currentAssistant.assistant.id} size={28} compact figure />,
+                    }}
+                    addButton={addButton}
+                    mobileDetailRequest={mobileDetailRequest}
+                />
+            </ButlerAppearanceContext.Provider>
 
             <AssistantDialogs
                 dialogStates={dialogStates}

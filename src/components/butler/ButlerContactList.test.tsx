@@ -90,7 +90,7 @@ describe("ButlerContactList", () => {
         expect(onOpenSettings).toHaveBeenCalledOnce();
     });
 
-    it("should render chief, group, and contact avatars 50% larger in compact mode", () => {
+    it("should render compact contact and group avatars with a larger chief avatar", () => {
         const { container } = render(<ButlerContactList
             chief="总管家"
             contacts={[{ id: 8, name: "写作助手", assistant_type: 0 }]}
@@ -122,17 +122,17 @@ describe("ButlerContactList", () => {
 
         const chiefAvatar = container.querySelector('[data-avatar-shape="aipp"]') as HTMLElement;
         expect(chiefAvatar).toHaveAttribute("data-avatar-state", "alerting");
-        expect(chiefAvatar).toHaveStyle({ width: "66px", height: "66px" });
+        expect(chiefAvatar).toHaveStyle({ width: "50px", height: "50px" });
         expect(chiefAvatar.querySelector("svg")).toHaveAttribute("viewBox", "-12 -12 534 534");
 
         const groupAvatar = container.querySelector('[data-aipp-slot="butler-group-avatar"]') as HTMLElement;
-        expect(groupAvatar).toHaveStyle({ width: "48px", height: "48px" });
+        expect(groupAvatar).toHaveStyle({ width: "36px", height: "36px" });
 
         const contactButton = screen.getByRole("button", { name: /^写作助手/ });
         const contactAvatar = contactButton.querySelector('[data-avatar-shape="pebble"]') as HTMLElement;
         expect(contactButton.querySelectorAll('[aria-label="未读"]')).toHaveLength(1);
         expect(contactAvatar).toHaveAttribute("data-avatar-state", "alerting");
-        expect(contactAvatar).toHaveStyle({ width: "48px", height: "48px" });
+        expect(contactAvatar).toHaveStyle({ width: "36px", height: "36px" });
         expect(contactAvatar.querySelector("svg")).toHaveAttribute("viewBox", "-12 -12 534 534");
     });
 });

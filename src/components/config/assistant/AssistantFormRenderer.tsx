@@ -33,9 +33,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import ButlerAvatar from "@/components/butler/ButlerAvatar";
 import ButlerMemoryPanel from "@/components/butler/ButlerMemoryPanel";
-import { appearanceKey, defaultAppearance, parseAppearance } from "@/components/butler/butlerAppearance";
 import SettingsLink from "@/components/config/SettingsLink";
-import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useFilteredModels } from "@/hooks/useFilteredModels";
 import { useFilteredProviders } from "@/hooks/useFilteredProviders";
 import { useMcpServers } from "@/hooks/useMcpServers";
@@ -81,6 +79,7 @@ export function classifyAssistantFieldTab(item: AssistantFormConfig): Exclude<As
 }
 
 interface AssistantFormRendererProps {
+    butlerEnabled: boolean;
     currentAssistant: AssistantDetail | null;
     formConfig: AssistantFormConfig[];
     form: UseFormReturn<any>;
@@ -99,6 +98,7 @@ interface AssistantFormRendererProps {
 }
 
 export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
+    butlerEnabled,
     currentAssistant,
     formConfig,
     form,
@@ -115,7 +115,6 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
     navigateTo,
 }) => {
     const mobile = useIsMobilePlatform();
-    const { featureConfig } = useFeatureConfig();
     const [activeTab, setActiveTab] = useState<AssistantTabId>("role");
     const [compatibility, setCompatibility] = useState<{ id: number; reasons: string[] } | null>(null);
     const assistantId = currentAssistant?.assistant.id;
@@ -241,10 +240,6 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
         );
     }
 
-    const appearance =
-        parseAppearance(featureConfig.get("butler_appearance")?.get(appearanceKey(currentAssistant.assistant.id))) ??
-        defaultAppearance;
-    const butlerEnabled = featureConfig.get("experimental")?.get("butler_experiment_enabled") === "true";
     const typeLabel =
         formConfig.find((item) => item.key === "assistantType")?.config.value ??
         (assistantType === 4 ? "智能体助手" : "普通对话助手");
@@ -285,7 +280,7 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
                             title="编辑名字、描述与形象"
                             className="flex h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-muted/40 transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
                         >
-                            <ButlerAvatar id={currentAssistant.assistant.id} size={54} appearance={appearance} />
+                            <ButlerAvatar id={currentAssistant.assistant.id} size={54} figure />
                         </button>
                         <div className="min-w-0 space-y-1">
                             <div className="flex flex-wrap items-center gap-2">

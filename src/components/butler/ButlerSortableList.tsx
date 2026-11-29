@@ -4,7 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 
-interface Row { id: string; label: string; content: ReactNode }
+interface Row { id: string; label: string; content: ReactNode; hidden?: boolean }
 
 const legacyKey = "butler-contact-order";
 function readLegacy(): string[] {
@@ -14,7 +14,7 @@ function readLegacy(): string[] {
     } catch { return []; }
 }
 
-export default function ButlerSortableList({ rows }: { rows: Row[] }) {
+export default function ButlerSortableList({ rows, assistantsOnly = false }: { rows: Row[]; assistantsOnly?: boolean }) {
     const [saved, setSaved] = useState<string[]>(readLegacy);
     const [loaded, setLoaded] = useState(false);
     const writes = useRef(Promise.resolve());
@@ -35,7 +35,8 @@ export default function ButlerSortableList({ rows }: { rows: Row[] }) {
     });
     const [target, setTarget] = useState<{ id: string; after: boolean } | null>(null);
     const byId = new Map(rows.map(row => [row.id, row]));
-    const ordered = [...new Set([...saved.filter(id => byId.has(id)), ...byId.keys()])];
+    const all = [...new Set([...saved.filter(id => byId.has(id)), ...byId.keys()])];
+    const ordered = all.filter(id => !byId.get(id)?.hidden);
 
     function move(id: string, to: string, after: boolean) {
         if (id === to || !byId.has(id) || !byId.has(to)) return;
@@ -43,8 +44,12 @@ export default function ButlerSortableList({ rows }: { rows: Row[] }) {
         next.splice(next.indexOf(to) + Number(after), 0, id);
         if (next.every((key, index) => key === ordered[index])) return;
         const version = ++revision.current;
-        setSaved(next);
-        writes.current = writes.current.then(() => invoke<void>("save_butler_contact_order", { order: next }))
+        // 搜索结果只交换命中项的槽位，清除搜索后其余助手仍在原处。
+        let visibleIndex = 0;
+        const order = all.map(key => byId.get(key)?.hidden ? key : next[visibleIndex++]);
+        setSaved(order);
+        writes.current = writes.current.then(() => invoke<void>("save_butler_contact_order",
+            assistantsOnly ? { order, assistantsOnly: true } : { order }))
             .catch(error => toast.error(`保存联系人顺序失败：${String(error)}`))
             .then(() => { if (version === revision.current) refresh(); });
     }
@@ -66,11 +71,11 @@ export default function ButlerSortableList({ rows }: { rows: Row[] }) {
             {ordered.length > 1 &&
             <button type="button" disabled={!loaded} aria-label={`调整顺序：${row.label}`}
                 title="拖动排序，也可用上下方向键移动"
-                className="aipp-icon-button shrink-0 touch-none cursor-grab rounded px-0.5 py-2 text-muted-foreground opacity-0 hover:bg-muted group-hover/sort:opacity-100 focus-visible:opacity-100 active:cursor-grabbing [@media(hover:none)]:opacity-100"
+                className="aipp-icon-button shrink-0 touch-none cursor-grab rounded px-0.5 py-2 text-muted-foreground opacity-0 hover:bg-muted group-hover/sort:opacity-100 focus-visible:opacity-100 active:cursor-grabbing [@media(hover:none)]:size-11 [@media(hover:none)]:opacity-100"
                 onPointerDown={event => { if (event.button === 0 && event.isPrimary) event.currentTarget.setPointerCapture(event.pointerId); }}
                 onPointerMove={event => {
                     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-                    const nav = event.currentTarget.closest("nav");
+                    const nav = event.currentTarget.closest<HTMLElement>('[data-aipp-slot="config-list-items"], nav');
                     if (nav) {
                         const rect = nav.getBoundingClientRect();
                         if (event.clientY < rect.top + 24) nav.scrollTop -= 16;

@@ -5,9 +5,6 @@ import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri
 import { AssistantFormRenderer, classifyAssistantFieldTab } from "./AssistantFormRenderer";
 
 vi.mock("@/hooks/use-platform", () => ({ useIsMobilePlatform: () => true }));
-vi.mock("@/hooks/feature/useFeatureConfig", () => ({
-    useFeatureConfig: () => ({ featureConfig: new Map(), loading: false }),
-}));
 vi.mock("@/hooks/useFilteredModels", () => ({
     useFilteredModels: () => ({ models: [], loading: false, error: null }),
 }));
@@ -24,6 +21,7 @@ function Wrapper(props: Omit<React.ComponentProps<typeof AssistantFormRenderer>,
 }
 
 const baseProps = {
+    butlerEnabled: false,
     currentAssistant: {
         assistant: { id: 5, name: "Test assistant", description: "saved", assistant_type: 2 },
         model: [],
