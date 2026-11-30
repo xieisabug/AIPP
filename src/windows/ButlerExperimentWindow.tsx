@@ -28,7 +28,6 @@ import { toast } from "sonner";
 import { openScheduleTask } from "@/lib/scheduleTaskFocus";
 import type { ScheduledTask } from "@/components/schedule/scheduleTypes";
 import {
-    Check,
     ChevronLeft,
     ExternalLink,
     History,
@@ -37,7 +36,6 @@ import {
     Pencil,
     RefreshCw,
     ScrollText,
-    X,
 } from "lucide-react";
 
 import ConversationUI, {
@@ -125,61 +123,8 @@ function upsertTask(
     return sortTasks([...filtered, nextTask]);
 }
 
-interface FeishuRuntimeStatus {
-    butler_enabled: boolean;
-    enabled: boolean;
-    configured: boolean;
-    secret_configured: boolean;
-    running: boolean;
-    connected: boolean;
-    app_id?: string | null;
-    base_url?: string | null;
-    allow_p2p: boolean;
-    allow_group: boolean;
-    group_require_mention: boolean;
-    last_error?: string | null;
-    last_event_at?: string | null;
-    last_status_at?: string | null;
-    status_detail?: string | null;
-    status_text: string;
-}
-
 interface ButlerMainConversationEvent {
     conversation_id: number;
-}
-
-function getFeishuStatusVariant(
-    status?: FeishuRuntimeStatus | null
-): "default" | "destructive" | "secondary" | "outline" {
-    if (!status) {
-        return "secondary";
-    }
-    if (status.last_error) {
-        return "destructive";
-    }
-    if (status.connected) {
-        return "default";
-    }
-    if (status.running) {
-        return "outline";
-    }
-    return "secondary";
-}
-
-function getFeishuStatusIcon(
-    status?: FeishuRuntimeStatus | null,
-    loading?: boolean
-) {
-    if (loading || (!status && loading !== false)) {
-        return <Loader2 className="h-3 w-3 animate-spin" />;
-    }
-    if (status?.connected) {
-        return <Check className="h-3 w-3" />;
-    }
-    if (status?.running) {
-        return <Loader2 className="h-3 w-3 animate-spin" />;
-    }
-    return <X className="h-3 w-3" />;
 }
 
 /** 助手类型名称（与新增助手表单的内置类型一致；插件类型显示编号）。 */
@@ -201,7 +146,7 @@ function ButlerExperimentWindow() {
         getConfigValue("experimental", "butler_display_name", "总管家").trim() || "总管家"
     );
     const feishuEnabled = getConfigValue("experimental", "butler_feishu_enabled") === "true";
-    const showFeishuStatus = butlerExperimentEnabled && feishuEnabled;
+    const butlerFeishuEnabled = butlerExperimentEnabled && feishuEnabled;
 
     const conversationUIRef = useRef<ConversationUIRef>(null);
     const [conversationDrafts] = useState(createConversationDraftStore);
@@ -484,13 +429,11 @@ function ButlerExperimentWindow() {
     }, [assistants, mainConversationId, selectContact, groups, groupsLoaded, selectGroup]);
     const [loadingMain, setLoadingMain] = useState(true);
     const [resettingMainConversation, setResettingMainConversation] = useState(false);
-    const [loadingFeishuStatus, setLoadingFeishuStatus] = useState(false);
     const [isStatsDialogOpen, setIsStatsDialogOpen] = useState(false);
     const [isSettingsDialogOpen, setIsSettingsDialogOpen] = useState(false);
     const [proactiveCenterOpen, setProactiveCenterOpen] = useState(false);
     const proactive = useButlerProactiveConfig();
     const [loadError, setLoadError] = useState<string | null>(null);
-    const [feishuStatus, setFeishuStatus] = useState<FeishuRuntimeStatus | null>(null);
     const [isMainConversationFeishuBound, setIsMainConversationFeishuBound] =
         useState(false);
     const [scheduledTasks, setScheduledTasks] = useState<ButlerScheduledTask[]>([]);
@@ -799,66 +742,6 @@ function ButlerExperimentWindow() {
         mainConversationIdRef.current = mainConversationId;
     }, [mainConversationId]);
 
-    const loadFeishuStatus = useCallback(
-        async (options?: { silent?: boolean }) => {
-            if (!showFeishuStatus) {
-                setFeishuStatus(null);
-                return;
-            }
-            const silent = options?.silent ?? false;
-            if (!silent) {
-                setLoadingFeishuStatus(true);
-            }
-            try {
-                const status = await invoke<FeishuRuntimeStatus>(
-                    "get_butler_feishu_runtime_status"
-                );
-                setFeishuStatus(status);
-            } catch (error) {
-                console.error(
-                    "[ButlerExperimentWindow] Failed to load Feishu runtime status:",
-                    error
-                );
-                if (!silent) {
-                    toast.error("加载飞书连接状态失败");
-                }
-            } finally {
-                if (!silent) {
-                    setLoadingFeishuStatus(false);
-                }
-            }
-        },
-        [showFeishuStatus]
-    );
-
-    const loadMainConversationFeishuBinding = useCallback(
-        async (conversationId: number, options?: { silent?: boolean }) => {
-            if (!showFeishuStatus) {
-                setIsMainConversationFeishuBound(false);
-                return;
-            }
-
-            const silent = options?.silent ?? false;
-            try {
-                const isBound = await invoke<boolean>("conversation_has_feishu_target", {
-                    conversationId,
-                    conversation_id: conversationId,
-                });
-                setIsMainConversationFeishuBound(isBound);
-            } catch (error) {
-                console.error(
-                    "[ButlerExperimentWindow] Failed to load Feishu binding state:",
-                    error
-                );
-                setIsMainConversationFeishuBound(false);
-                if (!silent) {
-                    toast.error("加载总管家飞书绑定状态失败");
-                }
-            }
-        },
-        [showFeishuStatus]
-    );
-
     const loadButlerScheduledTasks = useCallback(async () => {
         if (!mainConversationId) return;
         try {
@@ -927,48 +810,31 @@ function ButlerExperimentWindow() {
     }, [loadFeatureConfig]);
 
     useEffect(() => {
-        if (!showFeishuStatus) {
-            setFeishuStatus(null);
-            setLoadingFeishuStatus(false);
+        if (!butlerFeishuEnabled || conversationIdNumber === undefined) {
             setIsMainConversationFeishuBound(false);
             return;
         }
 
-        if (conversationIdNumber === undefined) {
-            setIsMainConversationFeishuBound(false);
-        }
-
-        void loadFeishuStatus({ silent: true });
-        if (conversationIdNumber !== undefined) {
-            void loadMainConversationFeishuBinding(conversationIdNumber, {
-                silent: true,
-            });
-        }
-        const intervalId = window.setInterval(() => {
-            void loadFeishuStatus({ silent: true });
-            if (conversationIdNumber !== undefined) {
-                void loadMainConversationFeishuBinding(conversationIdNumber, {
-                    silent: true,
+        let active = true;
+        const refreshBinding = async () => {
+            try {
+                const isBound = await invoke<boolean>("conversation_has_feishu_target", {
+                    conversationId: conversationIdNumber,
+                    conversation_id: conversationIdNumber,
                 });
+                if (active) setIsMainConversationFeishuBound(isBound);
+            } catch (error) {
+                console.error("[ButlerExperimentWindow] Failed to load Feishu binding state:", error);
+                if (active) setIsMainConversationFeishuBound(false);
             }
-        }, 5000);
-        const statusListener = listen<FeishuRuntimeStatus>(
-            "butler_feishu_status_changed",
-            ({ payload }) => {
-                setFeishuStatus(payload);
-            }
-        );
-
-        return () => {
-            window.clearInterval(intervalId);
-            statusListener.then((unlisten) => unlisten()).catch(console.warn);
         };
-    }, [
-        conversationIdNumber,
-        loadFeishuStatus,
-        loadMainConversationFeishuBinding,
-        showFeishuStatus,
-    ]);
+        void refreshBinding();
+        const intervalId = window.setInterval(refreshBinding, 5000);
+        return () => {
+            active = false;
+            window.clearInterval(intervalId);
+        };
+    }, [butlerFeishuEnabled, conversationIdNumber]);
 
     useEffect(() => {
         let mounted = true;
@@ -1225,12 +1091,7 @@ function ButlerExperimentWindow() {
                                 {...drag}
                                 data-aipp-slot="butler-main-header"
                             >
-                                <div className="flex min-w-0 items-center self-stretch" {...drag}>
-                                    {showFeishuStatus && <Badge variant={getFeishuStatusVariant(feishuStatus)} {...drag}>
-                                        {getFeishuStatusIcon(feishuStatus, loadingFeishuStatus)} 飞书
-                                    </Badge>}
-                                </div>
-                                <button type="button" className="group flex min-w-0 max-w-[22rem] items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+                                <button type="button" className="group col-start-2 flex min-w-0 max-w-[22rem] items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
                                     aria-label="编辑助手"
                                     data-aipp-slot="butler-main-identity"
                                     onClick={() => void openProfile()}
@@ -1391,7 +1252,7 @@ function ButlerExperimentWindow() {
                                     inlineInteractionItems={historyView ? undefined : inlineInteractionItems}
                                     inlineInteractionVisible={!historyView && hasInlineInteraction}
                                     allowFeishuDebugResend={
-                                        !contact && !historyView && showFeishuStatus && isMainConversationFeishuBound
+                                        !contact && !historyView && butlerFeishuEnabled && isMainConversationFeishuBound
                                     }
                                     readOnly={!!historyView}
                                     showExecutionDetails={detailsConversation === activeConversationId}
