@@ -94,7 +94,7 @@ fn deserialize_string_array(index: usize, raw: String, column_name: &str) -> Res
     })
 }
 
-fn ensure_column_exists(
+pub(super) fn ensure_column_exists(
     conn: &Connection,
     table_name: &str,
     column_name: &str,
@@ -363,8 +363,8 @@ impl ConversationRepository {
             // The guarded INSERT is one SQLite write statement even across connections.
             conn.execute(
                 "INSERT INTO conversation (name, assistant_id, created_time, updated_time,
-                     conversation_kind, is_hidden_from_normal_chat_list)
-                 SELECT ?1, ?2, ?3, ?3, 'butler_contact', 1 WHERE NOT EXISTS
+                     conversation_kind, is_hidden_from_normal_chat_list, assistant_type_revision)
+                 SELECT ?1, ?2, ?3, ?3, 'butler_contact', 1, coalesce((SELECT revision FROM assistant_chat_revision WHERE assistant_id=?2),0) WHERE NOT EXISTS
                  (SELECT 1 FROM conversation WHERE assistant_id=?2 AND conversation_kind='butler_contact')",
                 rusqlite::params![name, assistant_id, Utc::now()],
             )?;
@@ -447,7 +447,7 @@ impl ConversationRepository {
                     c.butler_task_summary, c.butler_task_finalized_at
                FROM conversation c
                LEFT JOIN message m ON m.conversation_id = c.id
-              WHERE c.conversation_kind = ?1
+              WHERE (c.conversation_kind = ?1 OR (?1='normal' AND c.conversation_kind='normal_archive'))
                 AND (c.name LIKE ?2 COLLATE NOCASE OR {} LIKE ?2 COLLATE NOCASE)
               ORDER BY c.updated_time DESC
               LIMIT ?3 OFFSET ?4", crate::utils::turn_context::visible_sql("m.content"))
@@ -457,7 +457,7 @@ impl ConversationRepository {
                     is_hidden_from_normal_chat_list, channel_source, butler_task_status,
                     butler_task_summary, butler_task_finalized_at
                FROM conversation
-              WHERE conversation_kind = ?1
+              WHERE (conversation_kind = ?1 OR (?1='normal' AND conversation_kind='normal_archive'))
               ORDER BY updated_time DESC
               LIMIT ?3 OFFSET ?4".to_string()
         };
@@ -680,8 +680,9 @@ impl Repository<Conversation> for ConversationRepository {
                     channel_source,
                     butler_task_status,
                     butler_task_summary,
-                    butler_task_finalized_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    butler_task_finalized_at, assistant_type_revision
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                    coalesce((SELECT revision FROM assistant_chat_revision WHERE assistant_id=?2),0))",
                 (
                     &conversation.name,
                     &conversation.assistant_id,
@@ -805,6 +806,14 @@ pub fn archive_butler_contact_conversation(
     archived_name: &str,
 ) -> Result<(Vec<i64>, i64)> {
     let tx = conn.unchecked_transaction()?;
+    let result = archive_contact_in_transaction(&tx, assistant_id, name, archived_name)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn archive_contact_in_transaction(
+    tx: &Connection, assistant_id: i64, name: &str, archived_name: &str,
+) -> Result<(Vec<i64>, i64)> {
     let now = Utc::now();
     let archived: Vec<i64> = tx
         .prepare("SELECT id FROM conversation WHERE assistant_id=?1 AND conversation_kind='butler_contact' ORDER BY id")?
@@ -822,12 +831,11 @@ pub fn archive_butler_contact_conversation(
     }
     tx.execute(
         "INSERT INTO conversation (name, assistant_id, created_time, updated_time,
-             conversation_kind, is_hidden_from_normal_chat_list)
-         VALUES (?1, ?2, ?3, ?3, 'butler_contact', 1)",
+             conversation_kind, is_hidden_from_normal_chat_list, assistant_type_revision)
+         VALUES (?1, ?2, ?3, ?3, 'butler_contact', 1, coalesce((SELECT revision FROM assistant_chat_revision WHERE assistant_id=?2),0))",
         params![name, assistant_id, now],
     )?;
     let created = tx.last_insert_rowid();
-    tx.commit()?;
     Ok((archived, created))
 }
 
@@ -1870,6 +1878,14 @@ pub struct ConversationDatabase {
     write_lock: Arc<Mutex<()>>,
 }
 
+pub(crate) fn create_assistant_revision_schema(conn: &Connection) -> rusqlite::Result<()> {
+    ensure_column_exists(conn,"conversation","assistant_type_revision","INTEGER NOT NULL DEFAULT 0")?;
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS assistant_chat_revision (
+        assistant_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_chat_type_revision ON conversation(assistant_id,assistant_type_revision)
+        WHERE conversation_kind='normal';")
+}
+
 pub(crate) fn ensure_conversation_table(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute(
         "CREATE TABLE IF NOT EXISTS conversation (
@@ -1889,6 +1905,7 @@ pub(crate) fn ensure_conversation_table(conn: &Connection) -> rusqlite::Result<(
         )",
         [],
     )?;
+
     conn.execute("CREATE INDEX IF NOT EXISTS idx_conversation_name ON conversation(name)", [])?;
 
     let mut conversation_stmt = conn.prepare("PRAGMA table_info(conversation)")?;
@@ -1915,6 +1932,7 @@ pub(crate) fn ensure_conversation_table(conn: &Connection) -> rusqlite::Result<(
             [],
         )?;
     }
+    create_assistant_revision_schema(conn)?;
     conn.execute(
         "UPDATE conversation
          SET conversation_kind = 'butler_main'
@@ -3381,6 +3399,26 @@ impl ButlerRepository {
             tx.commit()?;
             Ok(saved)
         })
+    }
+
+    pub(crate) fn request_task_cancellation(&self, task: i64) -> Result<bool> {
+        self.with_serialized_write(|conn| Ok(conn.execute(
+            "UPDATE conversation SET butler_task_status='cancelled', butler_task_summary='任务取消请求已受理', updated_time=?2
+             WHERE id=?1 AND conversation_kind='butler_task' AND butler_task_finalized_at IS NULL
+               AND coalesce(butler_task_status,'') NOT IN ('succeeded','failed','interrupted')",
+            params![task, Utc::now()],
+        )? > 0))
+    }
+
+    /// Old or partially synced chats can retain a running task without its definition or result.
+    pub(crate) fn finish_cancelled_orphan_task(&self, task: i64) -> Result<bool> {
+        self.with_serialized_write(|conn| Ok(conn.execute(
+            "UPDATE conversation SET butler_task_finalized_at=?2, updated_time=?2, butler_task_summary='用户已停止此历史任务'
+             WHERE id=?1 AND conversation_kind='butler_task' AND butler_task_status='cancelled' AND butler_task_finalized_at IS NULL
+               AND NOT EXISTS(SELECT 1 FROM butler_task_definition WHERE task_conversation_id=?1)
+               AND NOT EXISTS(SELECT 1 FROM butler_task_result WHERE task_conversation_id=?1)",
+            params![task, Utc::now()],
+        )? > 0))
     }
 
     #[instrument(level = "debug", skip(self), fields(task_conversation_id = task_conversation_id, status = status))]

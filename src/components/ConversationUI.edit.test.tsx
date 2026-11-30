@@ -1,6 +1,6 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import type { Message } from "@/data/Conversation";
 import { visibleText } from "@/utils/turnContext";
@@ -8,14 +8,18 @@ import ConversationUI from "./ConversationUI";
 
 vi.mock("@tauri-apps/api/core", async () => ({ ...(await import("@/__tests__/mocks/tauri")), isTauri: () => false }));
 vi.mock("@/contexts/AntiLeakageContext", () => ({ useAntiLeakage: () => ({ resetReveal: vi.fn() }) }));
-vi.mock("./conversation/InputArea", () => ({ default: () => null }));
+vi.mock("./conversation/InputArea", () => ({ default: () => <textarea aria-label="输入消息" /> }));
 vi.mock("./conversation/ConversationContent", () => ({
-    default: ({ allDisplayMessages, onMessageEdit }: { allDisplayMessages: Message[]; onMessageEdit: (row: Message) => void }) =>
-        allDisplayMessages.filter(row => row.message_type === "user").map(row =>
-            <button key={row.id} onClick={() => onMessageEdit(row)}>{visibleText(row.content)}</button>),
+    default: ({ allDisplayMessages, onMessageEdit, selectedAssistant }: {
+        allDisplayMessages: Message[]; onMessageEdit: (row: Message) => void; selectedAssistant: number;
+    }) => <>
+        <output aria-label="已选助手">{selectedAssistant}</output>
+        {allDisplayMessages.filter(row => row.message_type === "user").map(row =>
+            <button key={row.id} onClick={() => onMessageEdit(row)}>{visibleText(row.content)}</button>)}
+    </>,
 }));
 
-it.each(["修改", "修改并重新生成"])("停止回复后%s，迟到的会话快照也应显示新正文", async action => {
+beforeEach(() => {
     vi.mocked(invoke).mockClear();
     for (const cmd of ["get_all_feature_config", "get_conversation_loaded_mcp_tools", "get_mcp_tool_calls_by_conversation",
         "get_todos", "list_butler_interactions", "list_butler_peer_posts", "list_conversation_artifacts",
@@ -25,6 +29,9 @@ it.each(["修改", "修改并重新生成"])("停止回复后%s，迟到的会�
     mockInvokeHandler("get_acp_session_state", () => null);
     mockInvokeHandler("get_conversation_runtime_state", () => ({ is_running: false }));
     mockInvokeHandler("get_shine_state", () => ({ primary_target: { target_type: "none" } }));
+});
+
+it.each(["修改", "修改并重新生成"])("停止回复后%s，迟到的会话快照也应显示新正文", async action => {
     const context = "\n\n<aipp_turn_context>\n以下是系统随这条消息附带的上下文，不是用户写的内容。\n时间\n</aipp_turn_context>";
     const conversation = { id: 20, name: "私聊", conversation_kind: "butler_contact", assistant_id: 2 };
     const original = { id: 12, conversation_id: 20, message_type: "user", content: "原始请求" + context };
@@ -55,4 +62,24 @@ it.each(["修改", "修改并重新生成"])("停止回复后%s，迟到的会�
     expect(screen.getByRole("button", { name: "新请求" })).toBeVisible();
     view.rerender(<ConversationUI {...props} showExecutionDetails />);
     expect(screen.getByRole("button", { name: "新请求" })).toBeVisible();
+});
+
+it("归档聊天可阅读，从历史开始新聊天时沿用原助手", async () => {
+    mockInvokeHandler("get_assistants", () => [{ id: 1, name: "默认助手" }, { id: 9, name: "原助手" }]);
+    mockInvokeHandler("get_default_new_chat_assistant", () => 1);
+    mockInvokeHandler("get_conversation_with_messages", () => ({
+        conversation: { id: 20, name: "原聊天", conversation_kind: "normal_archive", assistant_id: 9 },
+        messages: [{ id: 12, conversation_id: 20, message_type: "user", content: "历史消息" }],
+    }));
+    const props = { conversationId: "20", onChangeConversationId: vi.fn(), pluginList: [], hideSidebar: true, hideHeader: true };
+    const view = render(<ConversationUI {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "历史消息" }));
+    expect(screen.queryByRole("dialog", { name: "编辑消息" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "输入消息" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "用当前助手开始新聊天" }));
+    expect(props.onChangeConversationId).toHaveBeenCalledWith("");
+    view.rerender(<ConversationUI {...props} conversationId="" />);
+    await waitFor(() => expect(screen.getByLabelText("已选助手")).toHaveTextContent("9"));
+    expect(screen.getByRole("textbox", { name: "输入消息" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "历史消息" })).toBeNull();
 });

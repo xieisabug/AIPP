@@ -56,6 +56,9 @@ pub const CLAUDE_CODE_DEFAULT_MODEL: &str = "__claude_code_default__";
 #[path = "assistant_management.rs"]
 pub(crate) mod management;
 
+#[path = "assistant_type_switch.rs"]
+pub(crate) mod type_switch;
+
 fn add_agent_model_option(options: &mut Vec<AgentModelOption>, option: AgentModelOption) {
     if !options.iter().any(|existing| existing.code == option.code) {
         options.push(option);
@@ -512,6 +515,8 @@ mod tests {
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct AssistantDetail {
+    #[serde(default)]
+    pub type_revision: Option<i64>,
     pub assistant: Assistant,
     pub prompts: Vec<AssistantPrompt>,
     pub model: Vec<AssistantModel>,
@@ -613,7 +618,8 @@ pub fn get_assistant(
 ) -> Result<AssistantDetail, String> {
     let assistant_db = AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
 
-    // 获取 Assistant 基本信息
+    // Read one version of the assistant and its active channel configuration.
+    let _snapshot = assistant_db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let assistant = assistant_db.get_assistant(assistant_id).map_err(|e| e.to_string())?;
     info!(name = ?assistant.name, id = assistant.id, "loaded assistant");
 
@@ -626,8 +632,11 @@ pub fn get_assistant(
     debug!(model_count = model.len(), "assistant models loaded");
 
     // 获取相关的 model_config
-    let model_configs =
+    let mut model_configs =
         assistant_db.get_assistant_model_configs(assistant_id).map_err(|e| e.to_string())?;
+    if assistant.assistant_type != Some(4) {
+        model_configs.retain(|c| !type_switch::launch_setting(&c.name));
+    }
     debug!(model_config_count = model_configs.len(), "assistant model configs loaded");
 
     // 获取相关的 prompt_params
@@ -646,7 +655,11 @@ pub fn get_assistant(
     debug!(mcp_tool_config_count = mcp_tool_configs.len(), "assistant mcp tool configs loaded");
 
     // 构建 AssistantDetail 对象
+    let type_revision = assistant_db.conn.query_row(
+        "SELECT type_revision FROM assistant WHERE id=?1", [assistant_id], |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
     let assistant_detail = AssistantDetail {
+        type_revision: Some(type_revision),
         assistant,
         prompts,
         model,
@@ -667,6 +680,7 @@ pub async fn save_assistant(
     assistant_detail: AssistantDetail,
 ) -> Result<(), String> {
     let assistant_db = AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    let _admission = type_switch::admit(assistant_detail.assistant.id).map_err(|e|e.to_string())?;
     info!("save assistant start");
     debug!(?assistant_detail, "assistant detail incoming");
     reject_reserved_butler_assistant_name(&assistant_detail.assistant.name)?;
@@ -692,6 +706,13 @@ pub async fn save_assistant(
     if assistant_detail.assistant.id != 0 {
         let existing_assistant =
             assistant_db.get_assistant(assistant_detail.assistant.id).map_err(|e| e.to_string())?;
+        let current_revision: i64 = assistant_db.conn.query_row(
+            "SELECT type_revision FROM assistant WHERE id=?1", [assistant_id], |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if existing_assistant.assistant_type != assistant_detail.assistant.assistant_type
+            || assistant_detail.type_revision.is_some_and(|revision| revision != current_revision) {
+            return Err("助手类型已变化，请重新打开配置后保存".into());
+        }
         if is_butler_system_assistant(&existing_assistant) {
             return Err("系统保留的总管家助手不能修改".to_string());
         }
@@ -1079,6 +1100,9 @@ pub async fn ensure_acp_session_connected(
     assistant_id: i64,
 ) -> Result<Option<serde_json::Value>, String> {
     let _ = (&acp_session_state, &codex_session_state, &claude_session_state);
+    let _admission = type_switch::admit(assistant_id).map_err(|e|e.to_string())?;
+    let conn = crate::db::conversation_db::ConversationDatabase::new(&app_handle).and_then(|db|db.get_connection()).map_err(|e|e.to_string())?;
+    if type_switch::is_archived(&conn, conversation_id).map_err(|e|e.to_string())? { return Ok(None); }
     use crate::api::ai::agent_driver::{lifecycle, registry, AgentTurnRequest};
     let assistant = get_assistant(app_handle.clone(), assistant_id)?;
     if assistant.assistant.assistant_type != Some(4) { return Ok(None); }

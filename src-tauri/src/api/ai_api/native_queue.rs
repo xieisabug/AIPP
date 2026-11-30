@@ -19,7 +19,7 @@ struct Handoff {
 }
 static HANDOFFS: LazyLock<Mutex<HashMap<i64, Handoff>>> = LazyLock::new(Default::default);
 
-pub(super) fn stop(conversation: i64) {
+pub(crate) fn stop(conversation: i64) {
     if let Some(handoff) = HANDOFFS.lock().unwrap().get(&conversation) {
         handoff.stop.cancel();
     }

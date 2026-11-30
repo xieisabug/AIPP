@@ -18,6 +18,8 @@ async fn run(app_handle: &tauri::AppHandle, conversation_id: i64, command: &str)
     let conversation = db.conversation_repo()?.read(conversation_id)?
         .ok_or_else(|| AppError::UnknownError(format!("会话 {conversation_id} 不存在")))?;
     let assistant_id = conversation.assistant_id.ok_or_else(|| AppError::UnknownError(format!("会话 {conversation_id} 没有绑定助手")))?;
+    let _admission = crate::api::assistant_api::type_switch::admit(assistant_id)?;
+    crate::api::assistant_api::type_switch::ensure_writable(&db.get_connection()?, conversation_id)?;
     let assistant = current_assistant(app_handle, &conversation, assistant_id).await?;
     let butler = crate::mcp::builtin_mcp::templates::is_butler_conversation_kind(&conversation.conversation_kind);
     match command {

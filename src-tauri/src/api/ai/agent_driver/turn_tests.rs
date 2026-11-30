@@ -6,6 +6,7 @@ use std::cell::Cell;
 
 fn assistant() -> AssistantDetail {
     AssistantDetail {
+        type_revision: None,
         assistant: Assistant { id: 7, name: "test".into(), description: None, assistant_type: Some(4), is_addition: false, created_time: String::new() },
         model: vec![AssistantModel { id: 11, assistant_id: 7, provider_id: 1, model_code: "configured".into(), alias: String::new() }],
         model_configs: vec![], prompts: vec![], prompt_params: vec![], mcp_configs: vec![], mcp_tool_configs: vec![],

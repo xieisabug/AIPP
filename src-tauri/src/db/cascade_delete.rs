@@ -337,7 +337,7 @@ impl<'a> Tables<'a> {
         self.update("conversation", "assistant_id", if quick_exists { "1" } else { "NULL" }, "assistant_id=?1", id)?;
         self.update("artifacts_collection", "assistant_id", "NULL", "assistant_id=?1", id)?;
         self.remove("PluginAssistantConfigurations", "assistant_id=?1", id)?;
-        for table in ["assistant_prompt_param", "assistant_model_config", "assistant_model", "assistant_prompt",
+        for table in ["assistant_prompt_param", "assistant_type_profile", "assistant_model_config", "assistant_model", "assistant_prompt",
             "assistant_mcp_tool_config", "assistant_mcp_config", "assistant_skill_config", "assistant_workspace", "assistant_summary"] {
             self.remove(table, "assistant_id=?1", id)?;
         }
@@ -359,6 +359,7 @@ impl<'a> Tables<'a> {
     fn provider(&self, id: i64) -> Result<()> {
         // Preserve assistant model slots/configuration, with the existing
         // explicit unbound state. Never select a replacement provider/model.
+        self.update("assistant_type_profile", "provider_id", "NULL", "provider_id=?1", id)?;
         if let Some(models) = self.names.get("assistant_model") {
             self.conn.execute(&format!("UPDATE {models} SET provider_id=0, model_code='', alias='' WHERE provider_id=?1"), [id])?;
         }

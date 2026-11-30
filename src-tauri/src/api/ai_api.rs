@@ -440,7 +440,7 @@ fn emit_queued_message_payload(
     );
 }
 
-fn emit_queued_message_remove(
+pub(super) fn emit_queued_message_remove(
     app_handle: &tauri::AppHandle,
     conversation_id: i64,
     queue_id: i64,
@@ -788,6 +788,8 @@ pub async fn enqueue_conversation_message(
     };
     let assistants = get_assistants(app_handle.clone()).map_err(AppError::UnknownError)?;
     let (target_id, _) = extract_assistant_from_message(&assistants, &request.prompt, assistant_id).await?;
+    let _owner_admission = crate::api::assistant_api::type_switch::admit(conversation.assistant_id.unwrap_or(assistant_id))?;
+    let _target_admission = crate::api::assistant_api::type_switch::admit(target_id)?;
     for id in [conversation.assistant_id.unwrap_or(assistant_id), target_id] {
         let detail = get_assistant(app_handle.clone(), id).map_err(AppError::UnknownError)?;
         ensure_queue_supported(detail.assistant.assistant_type)?;
@@ -802,10 +804,12 @@ pub async fn enqueue_conversation_message(
         let mut conn = db.get_connection()?;
         crate::db::butler_goal::schema(&conn).map_err(|e| AppError::UnknownError(e.to_string()))?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::api::assistant_api::type_switch::ensure_writable(&tx, conversation_id)?;
         queued_request.butler_goal_revision = prepare_queued_goal(
             &tx, conversation_id, queued_request.butler_intent.as_deref(), &queued_request.prompt,
         )?;
         let mut payload = serde_json::to_value(&queued_request).map_err(|e| AppError::UnknownError(e.to_string()))?;
+        payload["queued_target_assistant_id"] = serde_json::json!(target_id);
         if let Some(config) = override_model_config {
             // Only native composer controls may be stored with a queued turn.
             let settings: serde_json::Map<_, _> = config.into_iter().filter(|(key, _)| matches!(key.as_str(),
@@ -1521,6 +1525,13 @@ pub async fn ask_ai(
     );
     let mut runtime_user_prompt_prefix = runtime_user_prompt_prefix;
     let mut request = request;
+    let _admission = crate::api::assistant_api::type_switch::admit(request.assistant_id)?;
+    let _conversation_admission = match request.conversation_id.parse::<i64>() {
+        Ok(id) if id > 0 => Some(crate::api::assistant_api::type_switch::admit_conversation(
+            &ConversationDatabase::new(&app_handle)?.get_connection()?, id,
+        )?),
+        _ => None,
+    };
     #[cfg(desktop)]
     let remote_chat = crate::host_bridge::chat::is_remote();
     #[cfg(not(desktop))]
@@ -1574,6 +1585,7 @@ pub async fn ask_ai(
     } else {
         extract_assistant_from_message(&assistants, &request.prompt, request.assistant_id).await?
     };
+    let _target_admission = crate::api::assistant_api::type_switch::admit(actual_assistant_id)?;
     crate::api::mobile_capability::ensure_assistant_execution(
         &app_handle, actual_assistant_id, "send_preflight", &request.conversation_id,
     ).await.map_err(AppError::UnknownError)?;
@@ -2411,6 +2423,8 @@ pub(crate) async fn tool_result_continue_ask_ai_impl(
     let db = ConversationDatabase::new(&app_handle).map_err(AppError::from)?;
     crate::db::butler_control::ensure_turn(&db.get_connection()?, conversation_id_i64)
         .map_err(|e| AppError::UnknownError(e.to_string()))?;
+    let _admission = crate::api::assistant_api::type_switch::admit(assistant_id)?;
+    crate::api::assistant_api::type_switch::ensure_writable(&db.get_connection()?, conversation_id_i64)?;
     validate_continuation_identity(&db.get_connection()?, conversation_id_i64, source_message_id)?;
 
 
@@ -2891,6 +2905,8 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
     let db = ConversationDatabase::new(&app_handle).map_err(AppError::from)?;
     crate::db::butler_control::ensure_turn(&db.get_connection()?, conversation_id)
         .map_err(|e| AppError::UnknownError(e.to_string()))?;
+    let _admission = crate::api::assistant_api::type_switch::admit(assistant_id)?;
+    crate::api::assistant_api::type_switch::ensure_writable(&db.get_connection()?, conversation_id)?;
     validate_continuation_identity(&db.get_connection()?, conversation_id, source_message_id)?;
 
 
@@ -3442,6 +3458,8 @@ pub async fn regenerate_ai(
     crate::api::mobile_capability::ensure_assistant_execution(
         &app_handle, execution_assistant_id, "regenerate_preflight", &conversation_id.to_string(),
     ).await.map_err(AppError::UnknownError)?;
+    let _admission = crate::api::assistant_api::type_switch::admit(execution_assistant_id)?;
+    crate::api::assistant_api::type_switch::ensure_writable(&db.get_connection()?, conversation_id)?;
     let assistant_id = execution_assistant_id;
     let assistant_detail = get_assistant(app_handle.clone(), assistant_id).map_err(|reason|
         AppError::UnknownError(format!("regenerate_preflight: conversation_id={conversation_id}; message_id={message_id}; {reason}")))?;

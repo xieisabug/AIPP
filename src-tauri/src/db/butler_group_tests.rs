@@ -10,6 +10,7 @@ fn setup() -> Connection {
             content TEXT NOT NULL,llm_model_id INTEGER,llm_model_name TEXT,created_time DATETIME,token_count INTEGER,
             input_token_count INTEGER,output_token_count INTEGER,parent_id INTEGER,finish_time DATETIME,
             tool_calls_json TEXT,metadata_json TEXT);").unwrap();
+    crate::db::conversation_db::create_assistant_revision_schema(&conn).unwrap();
     schema(&conn).unwrap();
     conn
 }

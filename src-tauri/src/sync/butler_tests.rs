@@ -96,6 +96,7 @@ impl Device {
         crate::db::butler_goal::schema(&db).unwrap();
         crate::db::butler_memory::schema(&db).unwrap();
         db.execute_batch(include_str!("../proactive/schema.sql")).unwrap();
+        crate::db::conversation_db::create_assistant_revision_schema(&db).unwrap();
         group::schema(&db).unwrap();
         let sync = Connection::open_in_memory().unwrap();
         sync.execute_batch(SYNC_SCHEMA_SQL).unwrap();

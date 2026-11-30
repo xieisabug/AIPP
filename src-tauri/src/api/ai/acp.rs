@@ -5819,6 +5819,16 @@ pub fn schedule_acp_session_delete(app_handle: &tauri::AppHandle, conversation_i
     tauri::async_runtime::spawn(prepare_session_cleanup(app_handle, conversation_id));
 }
 
+/// 只释放本地进程，切换助手类型后仍保留历史会话的协议标识。
+pub(crate) async fn release_live_conversation(app_handle: &tauri::AppHandle, conversation_id: i64) {
+    app_handle.state::<crate::AcpSessionState>().sessions.lock().await.remove(&conversation_id);
+    if let Some(entry) = app_handle.state::<crate::CodexSessionState>().sessions.lock().await.remove(&conversation_id) {
+        entry.handle.shutdown("释放已结束会话的本地 Codex 进程".into());
+    }
+    app_handle.state::<crate::ClaudeSessionState>().sessions.lock().await.remove(&conversation_id);
+    super::agent_driver::native_agents::release_conversation(conversation_id).await;
+}
+
 /// 删除事务前读取会话绑定，提交成功后再释放实例。
 pub(crate) fn prepare_session_cleanup(app_handle: &tauri::AppHandle, conversation_id: i64) -> impl std::future::Future<Output = ()> + Send + 'static {
     let stored_session_id = match ConversationDatabase::new(app_handle) {
@@ -5858,35 +5868,7 @@ pub(crate) fn prepare_session_cleanup(app_handle: &tauri::AppHandle, conversatio
 
     let app_handle = app_handle.clone();
     async move {
-        {
-            let session_state = app_handle.state::<crate::AcpSessionState>();
-            let mut sessions = session_state.sessions.lock().await;
-            if sessions.remove(&conversation_id).is_some() {
-                info!(
-                    conversation_id,
-                    "ACP: removed live session entry for deleted conversation"
-                );
-            }
-        }
-
-        {
-            let session_state = app_handle.state::<crate::CodexSessionState>();
-            let mut sessions = session_state.sessions.lock().await;
-            if let Some(entry) = sessions.remove(&conversation_id) {
-                entry.handle.shutdown("用户删除 AIPP 对话，释放本地 Codex app-server 进程".to_string());
-                info!(conversation_id, "Codex: removed live session entry for deleted conversation");
-            }
-        }
-
-        {
-            let session_state = app_handle.state::<crate::ClaudeSessionState>();
-            let mut sessions = session_state.sessions.lock().await;
-            if sessions.remove(&conversation_id).is_some() {
-                info!(conversation_id, "Claude Code: removed live session entry for deleted conversation");
-            }
-        }
-
-        crate::api::ai::agent_driver::native_agents::release_conversation(conversation_id).await;
+        release_live_conversation(&app_handle, conversation_id).await;
 
         if let (Some(session_id), Some(acp_config)) = (stored_session_id, acp_delete_config) {
             if let Err(error) = run_acp_session_delete(

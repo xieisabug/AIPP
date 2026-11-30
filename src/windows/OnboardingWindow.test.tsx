@@ -616,7 +616,7 @@ describe("first-run window", () => {
         fireEvent.click(await screen.findByRole("button", { name: "下一步" }));
         fireEvent.change(await screen.findByLabelText("新对话默认使用"), { target: { value: "acp%%5" } });
         fireEvent.change(screen.getByLabelText("轻量模型"), { target: { value: "quick%%6" } });
-        expect(screen.getByText(/Ask 弹窗.*未配置 API 模型/)).toBeInTheDocument();
+        expect(screen.getByText(/Ask 弹窗.*未配置模型或智能体/)).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
         fireEvent.click(await screen.findByRole("button", { name: "聊天" }));
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));

@@ -358,7 +358,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             windowLabel = "chat_ui",
             showExecutionDetails = false,
             busySendBehavior = "queue",
-            readOnly = false,
+            readOnly: externalReadOnly = false,
             onPreviewFileContextClick,
         },
         ref
@@ -372,6 +372,9 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
 
         // 当前对话信息和助手列表
         const [conversation, setConversation] = useState<Conversation>();
+        const typeArchived = conversation?.id === Number(conversationId) && conversation?.conversation_kind === "normal_archive";
+        const readOnly = externalReadOnly || typeArchived;
+        const newChatAssistant = useRef<number | null>(null);
         const [assistants, setAssistants] = useState<AssistantListItem[]>([]);
         const [selectedAssistant, setSelectedAssistant] = useState(-1);
         const [selectedAgentModel, setSelectedAgentModel] = useState("");
@@ -1593,7 +1596,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     if (loadRequestIdRef.current !== requestId) return;
                     setAssistants(assistantList);
                     if (assistantList.length > 0) {
-                        setSelectedAssistant(assistantList.find(a => a.id === defaultId)?.id ?? assistantList[0].id);
+                        setSelectedAssistant(assistantList.find(a => a.id === (newChatAssistant.current ?? defaultId))?.id ?? assistantList[0].id);
+                        newChatAssistant.current = null;
                     }
                 });
                 return;
@@ -1770,12 +1774,12 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
 
         // true/false：助手列表里查得到；null：助手列表未加载（如直接打开会话的窗口），无法判断
         const activeAssistantIsAgent = useMemo<boolean | null>(() => {
-            if (!activeAssistantId || activeAssistantId < 0) {
+            if (typeArchived || !activeAssistantId || activeAssistantId < 0) {
                 return false;
             }
             const assistant = assistants.find((item) => item.id === activeAssistantId);
             return assistant ? assistant.assistant_type === 4 : null;
-        }, [activeAssistantId, assistants]);
+        }, [activeAssistantId, assistants, typeArchived]);
         const isAcpAssistant = activeAssistantIsAgent === true;
         const configuredAgentKind = assistantRuntime?.kind ?? null;
 
@@ -2634,7 +2638,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 onCodeRun={handleArtifact}
                                 onMessageRegenerate={readOnly ? rejectReadOnlyAction : handleMessageRegenerate}
                                 onMessageEdit={readOnly ? rejectReadOnlyAction : handleMessageEdit}
-                                onMessageFork={handleMessageFork}
+                                onMessageFork={typeArchived ? rejectReadOnlyAction : handleMessageFork}
                                 onQueuedMessagePromote={readOnly ? undefined : handleQueuedMessagePromote}
                                 onQueuedMessageSendNow={readOnly ? undefined : handleQueuedMessageSendNow}
                                 onToggleReasoningExpand={toggleReasoningExpand}
@@ -2677,6 +2681,13 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             onClick={() => { smartScroll(true, "auto"); setShowBackToBottom(false); }}>
                             <ChevronDown className="h-4 w-4" />回到底部
                         </Button>}
+                        {typeArchived && <div className="flex items-center justify-center gap-3 p-3 text-sm text-muted-foreground">
+                            助手切换类型后，这段聊天已归档。
+                            <Button variant="outline" onClick={() => {
+                                newChatAssistant.current = conversation?.assistant_id ?? null;
+                                onChangeConversationId("");
+                            }}>用当前助手开始新聊天</Button>
+                        </div>}
                         {!readOnly && <InputArea
                             permissionConversationIds={Number(conversationId)}
                             ref={inputAreaRef}

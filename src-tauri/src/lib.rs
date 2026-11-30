@@ -55,6 +55,7 @@ use crate::api::assistant_api::{
     save_assistant, update_assistant_mcp_config, update_assistant_mcp_tool_config,
     update_assistant_model_config_value,
 };
+use crate::api::assistant_api::type_switch::{preview_assistant_type_switch, stop_assistant_type_switch_work, switch_assistant_type};
 use crate::api::attachment_api::{add_attachment, open_attachment_with_default_app};
 use crate::api::butler_api::{
     get_butler_task_detail, list_butler_tasks, list_butler_tasks_paginated,
@@ -897,6 +898,7 @@ pub fn run() {
             plugin_db.create_tables()?;
             mcp_db.create_tables()?;
             scheduled_task_db.create_tables()?;
+            api::assistant_api::type_switch::recover_revisions(&app_handle)?;
             artifacts_db.create_tables()?;
             skill_db.create_tables()?;
 
@@ -1261,6 +1263,9 @@ pub fn run() {
             set_acp_session_config_option,
             api::ai::acp::get_agent_next_permissions,
             save_assistant,
+            preview_assistant_type_switch,
+            stop_assistant_type_switch_work,
+            switch_assistant_type,
             add_assistant,
             delete_assistant,
             copy_assistant,

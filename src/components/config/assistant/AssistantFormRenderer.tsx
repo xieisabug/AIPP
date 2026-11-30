@@ -10,6 +10,7 @@ import {
     Pencil,
     Share,
     Shield,
+    Star,
     Sliders,
     Trash2,
     UserCog,
@@ -37,6 +38,7 @@ import SettingsLink from "@/components/config/SettingsLink";
 import { useFilteredModels } from "@/hooks/useFilteredModels";
 import { useFilteredProviders } from "@/hooks/useFilteredProviders";
 import { useMcpServers } from "@/hooks/useMcpServers";
+import { AssistantTypeSwitch } from "./AssistantTypeSwitch";
 
 type AssistantTabId = "role" | "tools" | "permissions" | "advanced" | "memory";
 
@@ -265,6 +267,11 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
 
     const roleNonPrompt = groupedFields.role.filter((item) => item.key !== "prompt" && item.key !== "assistantType");
     const promptItem = groupedFields.role.find((item) => item.key === "prompt");
+    let switchDisabledReason: string | undefined;
+    if (assistantType !== 0 && assistantType !== 4) switchDisabledReason = "目前仅支持普通对话助手与智能体助手互相切换";
+    else if (isSaving) switchDisabledReason = "正在保存配置，请稍后切换类型";
+    else if (isDirty) switchDisabledReason = "请先保存或放弃当前修改，再切换类型";
+    const isDefaultAssistant = defaultNewChatAssistantId === assistantId;
 
     return (
         <Card className="bottom-space border-border shadow-none" data-aipp-config-section>
@@ -311,7 +318,8 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
                                 type="button"
                                 variant="ghost"
                                 size="sm"
-                                disabled={defaultNewChatAssistantId === currentAssistant.assistant.id}
+                                iconLabel={isDefaultAssistant ? "当前新对话默认助手" : "设为新对话默认助手"}
+                                disabled={isDefaultAssistant}
                                 onClick={() => {
                                     void invoke("set_default_new_chat_assistant", { assistantId: currentAssistant.assistant.id })
                                         .then(() => {
@@ -321,13 +329,16 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
                                         .catch(error => toast.error(`保存新对话默认助手失败：${String(error)}`));
                                 }}
                             >
-                                {defaultNewChatAssistantId === currentAssistant.assistant.id ? "当前新对话默认" : "设为新对话默认"}
+                                <Star className={isDefaultAssistant ? "h-4 w-4 fill-current" : "h-4 w-4"} />
                             </Button>
                         )}
+                        {!mobile && assistantId != null && (
+                            <AssistantTypeSwitch key={`${assistantId}-${assistantType}`} assistantId={assistantId}
+                                currentType={assistantType} disabledReason={switchDisabledReason} />
+                        )}
                         {onEdit ? (
-                            <Button type="button" variant="outline" size="sm" onClick={onEdit} className="gap-1.5">
-                                <Pencil className="h-3.5 w-3.5" />
-                                编辑资料与形象
+                            <Button type="button" iconLabel="编辑资料与形象" variant="ghost" size="sm" onClick={onEdit}>
+                                <Pencil className="h-4 w-4" />
                             </Button>
                         ) : null}
                         {mobile && (onCopy || onDelete || onShare) ? (

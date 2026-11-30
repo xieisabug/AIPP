@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useForm } from "react-hook-form";
 import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { AssistantFormRenderer, classifyAssistantFieldTab } from "./AssistantFormRenderer";
 
-vi.mock("@/hooks/use-platform", () => ({ useIsMobilePlatform: () => true }));
+const isMobile = vi.hoisted(() => vi.fn(() => true));
+vi.mock("@/hooks/use-platform", () => ({ useIsMobilePlatform: isMobile }));
 vi.mock("@/hooks/useFilteredModels", () => ({
     useFilteredModels: () => ({ models: [], loading: false, error: null }),
 }));
@@ -35,7 +36,36 @@ const baseProps = {
 } as unknown as Omit<React.ComponentProps<typeof AssistantFormRenderer>, "form">;
 
 describe("AssistantFormRenderer 5-tab classification and mobile capability", () => {
-    beforeEach(() => clearAllMockHandlers());
+    beforeEach(() => {
+        clearAllMockHandlers();
+        isMobile.mockReturnValue(true);
+    });
+
+    it.each([
+        [1, 0, false, "切换为智能体助手", false],
+        [1, 4, false, "切换为普通对话助手", false],
+        [5, 2, false, "目前仅支持普通对话助手与智能体助手互相切换", true],
+        [5, 0, true, "请先保存或放弃当前修改，再切换类型", true],
+        [5, 0, false, "切换为智能体助手", false],
+        [5, 4, false, "切换为普通对话助手", false],
+    ] as const)("shows the desktop switch hint for assistant %s, type %s, dirty %s", async (id, type, dirty, hint, disabled) => {
+        isMobile.mockReturnValue(false);
+        mockInvokeHandler("get_default_new_chat_assistant", () => id);
+        const detail = baseProps.currentAssistant!;
+        const onEdit = vi.fn();
+        render(<Wrapper {...baseProps} currentAssistant={{ ...detail, assistant: { ...detail.assistant, id, assistant_type: type } }}
+            isDirty={dirty} onEdit={onEdit} />);
+        const trigger = screen.getByRole("button", { name: "切换类型" });
+        expect(trigger).toHaveAttribute("title", hint);
+        expect(trigger).toHaveTextContent(/^$/);
+        expect(trigger).toHaveProperty("disabled", disabled);
+        const edit = screen.getByRole("button", { name: "编辑资料与形象" });
+        expect(edit).toHaveAttribute("title", "编辑资料与形象");
+        expect(edit).toHaveTextContent(/^$/);
+        fireEvent.click(edit);
+        expect(onEdit).toHaveBeenCalledOnce();
+        expect(await screen.findByRole("button", { name: "当前新对话默认助手" })).toBeDisabled();
+    });
 
     it("should enable saving only when the assistant has unsaved changes and no save is pending", async () => {
         mockInvokeHandler("get_assistant_execution_capability", () => ({ available: true, issues: [] }));

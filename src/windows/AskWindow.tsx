@@ -50,6 +50,13 @@ function AskWindow() {
     const [selectedText, setSelectedText] = useState<string>("");
     // 当前对话 id，用于在 ChatUIWindow 中自动选中
     const [conversationId, setConversationId] = useState<string>("");
+    const activeRequestId = useRef<string | null>(null);
+    useEffect(() => {
+        const subscription = listen<{client_request_id: string; conversation_id: number}>("composer_conversation_created", ({payload}) => {
+            if (payload.client_request_id === activeRequestId.current) setConversationId(String(payload.conversation_id));
+        });
+        return () => { void subscription.then(stop => stop()); };
+    }, []);
     // 独立的错误状态管理
     const [errorMessage, setErrorMessage] = useState<string>("");
     // 闪亮边框状态管理
@@ -87,7 +94,7 @@ function AskWindow() {
             }
 
             // 更新正常响应内容
-            if (!streamEvent.is_done) {
+            if (!streamEvent.is_done || (streamEvent.message_type === "response" && streamEvent.content)) {
                 setResponse(streamEvent.content);
                 setMessageId(streamEvent.message_id);
             }
@@ -177,15 +184,19 @@ function AskWindow() {
         setResponse("");
         setErrorMessage(""); // 清除之前的错误信息
 
+        const requestId = crypto.randomUUID();
+        activeRequestId.current = requestId;
         invoke<AiResponse>("ask_ai", {
             request: {
                 prompt,
                 conversation_id: conversationId,
                 assistant_id: 1,
+                client_request_id: requestId,
                 attachment_list: fileInfoList?.map((i) => i.id),
             },
         })
             .then((res) => {
+                if (activeRequestId.current !== requestId) return;
                 // 记录新的 conversationId，便于后续在 ChatUIWindow 中定位
                 if (res.conversation_id !== undefined && res.conversation_id !== null) {
                     setConversationId(res.conversation_id.toString());
@@ -202,6 +213,7 @@ function AskWindow() {
                 // 事件处理现在由共享的 useConversationEvents hook 管理
             })
             .catch((error) => {
+                if (activeRequestId.current !== requestId) return;
                 console.error("Ask AI request failed:", error);
                 setAiIsResponsing(false);
                 setShouldShowShineBorder(false); // 请求失败时关闭边框
@@ -257,6 +269,7 @@ function AskWindow() {
 
         // 监听窗口隐藏事件，重置状态准备下次打开
         const unlistenHidden = listen("ask-window-hidden", () => {
+            activeRequestId.current = null;
             console.log("AskWindow hidden, resetting state");
             setQuery("");
             setResponse("");
@@ -313,6 +326,7 @@ function AskWindow() {
     }, []);
 
     const startNewConversation = () => {
+        activeRequestId.current = null;
         setQuery("");
         setResponse("");
         setMessageId(-1);
@@ -431,7 +445,7 @@ function AskWindow() {
                             </UnifiedMarkdown>
                         )
                     ) : (
-                        <><AskWindowPrepare selectedText={selectedText} />{missingModel && <p className="text-center text-sm text-muted-foreground">Ask 需要一个 API 模型，<button className="text-foreground underline" onClick={() => void openSettings("assistant-config","1")}>配置</button></p>}</>
+                        <><AskWindowPrepare selectedText={selectedText} />{missingModel && <p className="text-center text-sm text-muted-foreground">请为快速使用助手选择可用的模型或智能体提供商，<button className="text-foreground underline" onClick={() => void openSettings("assistant-config","1")}>前往配置</button></p>}</>
                     )}
                 </div>
                 <div

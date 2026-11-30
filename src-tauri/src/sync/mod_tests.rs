@@ -436,6 +436,21 @@ fn test_orphan_message_is_blocked_and_remote_error_names_missing_owner() {
 }
 
 #[test]
+fn test_type_switch_backup_resolves_provider_and_assistant_on_other_device() {
+    let spec=spec("assistant.type_profile");
+    let mut fields=json!({"assistant_id":7,"provider_id":13,"assistant_type":4,"model_code":"codex",
+        "settings":"[]"}).as_object().unwrap().clone();
+    let raw=fields.clone().into_iter().collect();
+    let refs=build_fk_refs(&spec,&raw,&mut fields,|kind,id| {
+        Ok(FkLookup::Resolved(format!("{kind}-{id}")))
+    },None).unwrap().unwrap();
+    assert_eq!(refs["provider_id"],"llm.provider-13");
+    resolve_remote_foreign_keys(&spec,&mut fields,&refs,|kind,_|Ok(Some(if kind=="llm.provider" {99} else {45}))).unwrap();
+    assert_eq!(fields["provider_id"],99);
+    assert_eq!(fields["assistant_id"],45);
+}
+
+#[test]
 fn test_unbound_assistant_model_config_keeps_sentinel() {
     for value in [json!(-1), JsonValue::Null] {
         let mut fields = json!({"assistant_id":1,"assistant_model_id":value,"name":"temperature"}).as_object().unwrap().clone();

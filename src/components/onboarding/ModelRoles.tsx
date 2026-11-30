@@ -161,7 +161,7 @@ export function ModelRoles({
 
                     <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                         <Zap className="h-3 w-3 shrink-0 opacity-70" />
-                        <span>Ask 弹窗 · 快速使用助手 · {ask || "未配置 API 模型"}</span>
+                        <span>Ask 弹窗 · 快速使用助手 · {ask || "未配置模型或智能体"}</span>
                     </div>
                 </div>
                 <div className="space-y-2 px-5 py-3.5">

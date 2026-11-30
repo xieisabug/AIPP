@@ -14,6 +14,7 @@ fn test_provider_switch_controls_bound_and_override_models() {
         db.add_llm_model("Model", id, "shared", "", false, false, false).unwrap();
     }
     let assistant = AssistantDetail {
+        type_revision: None,
         assistant: Assistant {
             id: 1, name: "助手".into(), description: None, assistant_type: Some(0),
             is_addition: false, created_time: String::new(),

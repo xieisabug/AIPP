@@ -518,8 +518,8 @@ fn insert_member(tx: &Connection, group: &Group, assistant: i64, name: &str) -> 
         params![group.id, assistant], |r| r.get(0))?;
     ensure!(!exists, "{name} 已经在群聊里");
     let stamp = Utc::now();
-    tx.execute("INSERT INTO conversation(name,assistant_id,created_time,updated_time,conversation_kind,parent_butler_conversation_id,is_hidden_from_normal_chat_list)
-        VALUES(?1,?2,?3,?3,?4,?5,1)", params![format!("{name} · {}", group.name), assistant, stamp, MEMBER_KIND, group.id])?;
+    tx.execute("INSERT INTO conversation(name,assistant_id,created_time,updated_time,conversation_kind,parent_butler_conversation_id,is_hidden_from_normal_chat_list,assistant_type_revision)
+        VALUES(?1,?2,?3,?3,?4,?5,1,coalesce((SELECT revision FROM assistant_chat_revision WHERE assistant_id=?2),0))", params![format!("{name} · {}", group.name), assistant, stamp, MEMBER_KIND, group.id])?;
     let conversation = tx.last_insert_rowid();
     tx.execute("INSERT INTO butler_chat_group_member(group_id,assistant_id,name,conversation_id,joined_after,delivered_through)
         VALUES(?1,?2,?3,?4,?5,?5)", params![group.id, assistant, name, conversation, group.seq])?;
@@ -662,7 +662,13 @@ pub struct ResetMemberContext {
 /// `delivered_through` 对齐当前群最新消息（后续新发言从新上下文开始）。
 pub fn reset_member_context(conn: &mut Connection, group: i64, assistant_id: i64) -> Result<ResetMemberContext> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let room = get(&tx, group)?;
+    let result = reset_member_in_transaction(&tx, group, assistant_id)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn reset_member_in_transaction(tx: &Connection, group: i64, assistant_id: i64) -> Result<ResetMemberContext> {
+    let room = get(tx, group)?;
     let old = tx.query_row(
         &format!("SELECT {MEMBER_COLUMNS} FROM butler_chat_group_member WHERE group_id=?1 AND assistant_id=?2 AND active=1"),
         params![group, assistant_id],
@@ -672,8 +678,8 @@ pub fn reset_member_context(conn: &mut Connection, group: i64, assistant_id: i64
     let running_turns = cancel_member_turns(&tx, old.id, "成员上下文已重开")?;
     let stamp = Utc::now();
     tx.execute(
-        "INSERT INTO conversation(name,assistant_id,created_time,updated_time,conversation_kind,parent_butler_conversation_id,is_hidden_from_normal_chat_list)
-         VALUES(?1,?2,?3,?3,?4,?5,1)",
+        "INSERT INTO conversation(name,assistant_id,created_time,updated_time,conversation_kind,parent_butler_conversation_id,is_hidden_from_normal_chat_list,assistant_type_revision)
+         VALUES(?1,?2,?3,?3,?4,?5,1,coalesce((SELECT revision FROM assistant_chat_revision WHERE assistant_id=?2),0))",
         params![format!("{} · {}", old.name, room.name), old.assistant_id, stamp, MEMBER_KIND, room.id],
     )?;
     let new_conversation_id = tx.last_insert_rowid();
@@ -685,7 +691,6 @@ pub fn reset_member_context(conn: &mut Connection, group: i64, assistant_id: i64
     let new_member_id = tx.last_insert_rowid();
     let old_member = member(&tx, old.id)?;
     let new_member = member(&tx, new_member_id)?;
-    tx.commit()?;
     Ok(ResetMemberContext { old_member, new_member, running_turns })
 }
 

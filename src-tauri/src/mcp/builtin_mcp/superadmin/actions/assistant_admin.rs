@@ -7,6 +7,14 @@ use crate::db::{assistant_db::AssistantDatabase, llm_db::LLMDatabase};
 use super::super::{registry::{ActionHandler, ActionRegistry}, types::*};
 
 pub(super) async fn profile_action(app: &AppHandle, op: &str, args: Value, dry_run: bool) -> Result<Value,String> {
+    if op == "update" {
+        if let (Some(id), Some(target)) = (args["assistant_id"].as_i64(), args["assistant_type"].as_i64()) {
+            let old = AssistantDatabase::new(app).and_then(|db| db.get_assistant(id)).map_err(|e| e.to_string())?;
+            if matches!((old.assistant_type.unwrap_or(0),target), (0,4)|(4,0)) {
+                return crate::api::assistant_api::type_switch::switch(app,&args,dry_run,true).await;
+            }
+        }
+    }
     let result = if op == "create" {
         management::create_in_app(app, &args, dry_run).await?
     } else {

@@ -47,6 +47,8 @@ pub fn create_test_db() -> Connection {
     )
     .unwrap();
 
+    crate::db::conversation_db::create_assistant_revision_schema(&conn).unwrap();
+
     // 创建消息表
     conn.execute(
         "CREATE TABLE message (

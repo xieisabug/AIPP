@@ -423,7 +423,7 @@ fn specs() -> Vec<SyncTableSpec> {
             db_name: "assistant.db",
             table: "assistant",
             object_type: "assistant",
-            columns: &["id", "name", "description", "assistant_type", "is_addition", "created_time"],
+            columns: &["id", "name", "description", "assistant_type", "is_addition", "created_time", "type_revision"],
             natural_key_columns: &[],
             unique_key_columns: &[],
             seed_official_ids: &[1],
@@ -452,6 +452,22 @@ fn specs() -> Vec<SyncTableSpec> {
             columns: &["id", "assistant_id", "provider_id", "model_code", "alias"],
             natural_key_columns: &[],
             unique_key_columns: &["assistant_id", "provider_id", "model_code"],
+            seed_official_ids: &[],
+            official_column: None,
+            foreign_keys: &[
+                ForeignKeySpec { column: "assistant_id", object_type: "assistant", kind: FkKind::Structural },
+                ForeignKeySpec { column: "provider_id", object_type: "llm.provider", kind: FkKind::Structural },
+            ],
+            where_clause: None,
+            order_by: "id",
+        },
+        SyncTableSpec {
+            db_name: "assistant.db",
+            table: "assistant_type_profile",
+            object_type: "assistant.type_profile",
+            columns: &["id", "assistant_id", "assistant_type", "provider_id", "model_code", "prompt", "settings"],
+            natural_key_columns: &[],
+            unique_key_columns: &["assistant_id", "assistant_type"],
             seed_official_ids: &[],
             official_column: None,
             foreign_keys: &[
@@ -586,7 +602,7 @@ fn specs() -> Vec<SyncTableSpec> {
             db_name: "conversation.db",
             table: "conversation",
             object_type: "conversation",
-            columns: &["id", "name", "assistant_id", "created_time", "updated_time", "conversation_kind", "parent_butler_conversation_id", "source_task_title", "is_hidden_from_normal_chat_list", "channel_source", "butler_task_status", "butler_task_summary", "butler_task_finalized_at"],
+            columns: &["id", "name", "assistant_id", "created_time", "updated_time", "conversation_kind", "parent_butler_conversation_id", "source_task_title", "is_hidden_from_normal_chat_list", "channel_source", "butler_task_status", "butler_task_summary", "butler_task_finalized_at", "assistant_type_revision"],
             natural_key_columns: &[],
             unique_key_columns: &[],
             seed_official_ids: &[],
@@ -1822,7 +1838,11 @@ impl SyncUiDomains {
 
 /// Update reader caches before broadcasting invalidations to every window.
 async fn emit_sync_domain_events(app_handle: &AppHandle, types: &HashSet<String>) -> Result<(), String> {
-    let domains = SyncUiDomains::from_types(types);
+    let mut domains = SyncUiDomains::from_types(types);
+    if types.contains("assistant") || types.contains("conversation") || types.contains("conversation.group_member") {
+        crate::api::assistant_api::type_switch::recover_revisions(app_handle).map_err(|e|e.to_string())?;
+        domains.conversation = true;
+    }
     let mut errors = Vec::new();
     let emit = |event: &str, result: tauri::Result<()>| {
         result.map_err(|error| format!("同步后广播 {event} 失败: {error}"))
@@ -2717,7 +2737,7 @@ fn orphan_cleanup_deletes_row(object_type: &str, column: &str) -> bool {
             | ("conversation.message_attachment", "message_id")
             | ("conversation.summary", "conversation_id")
             | ("conversation.todo", "conversation_id")
-            | ("assistant.model", "assistant_id")
+            | ("assistant.model" | "assistant.type_profile", "assistant_id")
             | ("assistant.model_config", "assistant_id")
             | ("assistant.model_config", "assistant_model_id")
             | ("assistant.prompt", "assistant_id")

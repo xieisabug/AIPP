@@ -69,6 +69,7 @@ export interface AssistantWorkspace {
 }
 
 export interface AssistantDetail {
+    type_revision?: number;
     assistant: Assistant;
     prompts: AssistantPrompt[];
     model: AssistantModel[];

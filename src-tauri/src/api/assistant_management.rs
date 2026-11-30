@@ -99,12 +99,19 @@ pub(crate) fn validate_binding(llm: &LLMDatabase, assistant_type: i64, provider:
     Ok(())
 }
 
-/// Only call on a newly created assistant, never on copies or existing rows.
-fn defaults(db: &AssistantDatabase, id: i64, model: i64, system: &SystemDatabase, api_type: &str, code: &str) -> Result<(), String> {
+pub(super) fn sampling_defaults(db: &AssistantDatabase, id: i64, model: i64, system: &SystemDatabase, api_type: &str, code: &str) -> Result<(), String> {
     let limit = crate::onboarding::preset::assistant_output_limit(system, api_type, code)?.to_string();
     for (name, value, ty) in [("max_tokens", limit.as_str(), "number"), ("temperature", "0.7", "float"),
-        ("top_p", "1.0", "float"), ("stream", "true", "boolean"),
-        ("dynamic_mcp_loading_enabled", "true", "boolean"), ("mcp_loading_mode_explicit", "true", "boolean")] {
+        ("top_p", "1.0", "float"), ("stream", "true", "boolean")] {
+        db.add_assistant_model_config(id, model, name, value, ty).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Only call on a newly created assistant, never on copies or existing rows.
+fn defaults(db: &AssistantDatabase, id: i64, model: i64, system: &SystemDatabase, api_type: &str, code: &str) -> Result<(), String> {
+    sampling_defaults(db, id, model, system, api_type, code)?;
+    for (name, value, ty) in [("dynamic_mcp_loading_enabled", "true", "boolean"), ("mcp_loading_mode_explicit", "true", "boolean")] {
         db.add_assistant_model_config(id, model, name, value, ty).map_err(|e| e.to_string())?;
     }
     let light = system.get_feature_config("conversation_summary", crate::api::ai::config::DEFAULT_LIGHT_MODEL_KEY)
@@ -118,6 +125,12 @@ fn defaults(db: &AssistantDatabase, id: i64, model: i64, system: &SystemDatabase
 /// Atomic profile creation/update/copy, including all configuration relations.
 pub(crate) fn profile(db: &AssistantDatabase, llm: &LLMDatabase, op: &str, args: &Value, system: &SystemDatabase, dry_run: bool) -> Result<Value, String> {
     let tx = db.conn.unchecked_transaction().map_err(|e|e.to_string())?;
+    let result = profile_in_transaction(db, llm, op, args, system, dry_run, false)?;
+    if !dry_run { tx.commit().map_err(|e| e.to_string())?; }
+    Ok(result)
+}
+
+pub(super) fn profile_in_transaction(db: &AssistantDatabase, llm: &LLMDatabase, op: &str, args: &Value, system: &SystemDatabase, dry_run: bool, switching: bool) -> Result<Value, String> {
     let source = if op == "create" { None } else {
         Some(editable(db, args["assistant_id"].as_i64().ok_or("需要 assistant_id")?)?)
     };
@@ -142,8 +155,13 @@ pub(crate) fn profile(db: &AssistantDatabase, llm: &LLMDatabase, op: &str, args:
         validate_binding(llm,new_kind,provider,code)?;
         Some((provider,code,text(args,"alias")?.unwrap_or(code)))
     } else { None };
+    if op == "update" && matches!((old_kind, new_kind), (0, 4) | (4, 0)) && !switching {
+        return Err("请通过助手类型切换入口更新模型及会话".into());
+    }
     if source.is_some() && old_kind != new_kind {
-        if source.as_ref().is_some_and(|s| s.id == 1) { return Err("快速使用助手不能变更类型".into()); }
+        if source.as_ref().is_some_and(|s| s.id == 1) && !switching {
+            return Err("快速使用助手仅支持在普通对话和智能体之间切换".into());
+        }
         // Workflow/display payloads have no generic type migration contract.
         if matches!(old_kind,2|3) || matches!(new_kind,2|3) {
             return Err("工作流/展示助手不支持直接变更类型，请新建对应类型助手".into());
@@ -152,7 +170,7 @@ pub(crate) fn profile(db: &AssistantDatabase, llm: &LLMDatabase, op: &str, args:
             let models = db.get_assistant_model(source.id).map_err(|e| e.to_string())?;
             if binding.is_some() && models.len() > 1 { return Err("多模型助手变更类型前须先明确处理全部模型绑定".into()); }
             if binding.is_none() { for m in models { validate_binding(llm,new_kind,m.provider_id,&m.model_code)?; } }
-            if old_kind == 4 && new_kind != 4 && db.get_assistant_model_configs(source.id).map_err(|e| e.to_string())?
+            if !switching && old_kind == 4 && new_kind != 4 && db.get_assistant_model_configs(source.id).map_err(|e| e.to_string())?
                 .iter().any(|c| c.name.starts_with("acp_") || c.name.starts_with("codex_") || c.name.starts_with("claude_")) {
                 return Err("助手仍有 Agent 专属配置，请先清除不兼容覆盖值再变更类型".into());
             }
@@ -190,7 +208,6 @@ pub(crate) fn profile(db: &AssistantDatabase, llm: &LLMDatabase, op: &str, args:
     }
     let result = json!({"assistant_id":id,"name":name,"assistant_type":new_kind,"saved":!dry_run,"dry_run":dry_run,
         "effective_when":"后续请求使用新配置；运行中的工作不变，未执行真实试运行"});
-    if !dry_run { tx.commit().map_err(|e|e.to_string())?; }
     Ok(result)
 }
 
@@ -201,6 +218,9 @@ fn copy_config(db: &AssistantDatabase, source: i64, name: &str, description: &st
         let new_prompt = db.add_assistant_prompt(id,&prompt.prompt).map_err(|e|e.to_string())?;
         db.conn.execute("INSERT INTO assistant_prompt_param(assistant_id,assistant_prompt_id,param_name,param_type,param_value) SELECT ?1,?2,param_name,param_type,param_value FROM assistant_prompt_param WHERE assistant_id=?3 AND assistant_prompt_id=?4",params![id,new_prompt,source,prompt.id]).map_err(|e|e.to_string())?;
     }
+    db.conn.execute("INSERT INTO assistant_type_profile(assistant_id,assistant_type,provider_id,model_code,prompt,settings)
+        SELECT ?1,assistant_type,provider_id,model_code,prompt,settings FROM assistant_type_profile WHERE assistant_id=?2",
+        params![id,source]).map_err(|e|e.to_string())?;
     let mut model_ids = std::collections::HashMap::new();
     for model in db.get_assistant_model(source).map_err(|e|e.to_string())? {
         let new_model = db.add_assistant_model(id,model.provider_id,&model.model_code,&model.alias).map_err(|e|e.to_string())?;

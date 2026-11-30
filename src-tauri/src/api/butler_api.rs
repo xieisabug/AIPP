@@ -1190,7 +1190,7 @@ fn build_butler_conversation(
     }
 }
 
-fn build_butler_archive_conversation_name(
+pub(crate) fn build_butler_archive_conversation_name(
     current_name: &str,
     archived_at: &DateTime<Utc>,
 ) -> String {
@@ -2938,6 +2938,19 @@ pub(crate) async fn finalize_butler_task_if_ready(
         return Ok(None);
     }
 
+    if conversation.butler_task_status.as_deref() == Some(STATUS_CANCELLED) {
+        if conversation.butler_task_finalized_at.is_some()
+            && butler_repo.get_task_definition_by_task_conversation_id(task_conversation_id).map_err(|e| e.to_string())?.is_none()
+        {
+            // Finalized above when a result exists. Historical orphan tasks have no result to deliver.
+            return Ok(None);
+        }
+        if butler_repo.finish_cancelled_orphan_task(task_conversation_id).map_err(|e| e.to_string())? {
+            let _ = app_handle.emit("conversation_data_changed", ());
+            cleanup_butler_task_finalization_lock(task_conversation_id).await;
+            return Ok(None);
+        }
+    }
     let cancel_requested = is_cancel_requested_status(conversation.butler_task_status.as_deref());
     // 任务发起的协作尚未闭环：等答复送回、续跑出最终交付后再收尾。
     if !cancel_requested
@@ -3535,19 +3548,18 @@ pub(crate) async fn mark_butler_task_cancelled(
     if conversation.conversation_kind != BUTLER_KIND_TASK {
         return Ok(None);
     }
+    // A task can finish while the stop dialog is open or the runtime is winding down.
+    {
+        let lock = get_butler_task_finalization_lock(task_conversation_id).await;
+        let _guard = lock.lock().await;
+        if !butler_repo.request_task_cancellation(task_conversation_id).map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+    }
     // 整项停止：任务发起的协作及其下级分工一起停止并实际打断，各给发起方一次回执；不影响该助手的其他会话。
     if let Err(error) = super::butler_peer::stop_task_work(app_handle, task_conversation_id).await {
         warn!(task_conversation_id, error = %format!("{error:#}"), "failed to stop butler task peer exchanges");
     }
-    // 只标记取消请求；finalized_at 留给终态决策写入，避免半截输出被盖戳后误标 succeeded。
-    butler_repo
-        .update_task_conversation_state(
-            task_conversation_id,
-            STATUS_CANCELLED,
-            Some("任务取消请求已受理"),
-            None,
-        )
-        .map_err(|e| e.to_string())?;
     finalize_butler_task_if_ready(app_handle, task_conversation_id).await
 }
 

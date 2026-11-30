@@ -142,15 +142,21 @@ export async function providerList() {
     return list.map((p) => ({ ...p, id: Number(p.id), endpoint: endpoints?.[p.id] ?? "" }));
 }
 export async function askModel() {
-    const [assistant, models, providers] = await Promise.all([
-        invoke<{ model: { provider_id: number; model_code: string }[] }>("get_assistant", { assistantId: 1 }),
-        invoke<ModelForSelect[]>("get_filtered_models_for_select", { assistantType: 0 }),
+    const [assistant, providers] = await Promise.all([
+        invoke<{ assistant: { assistant_type: number }; model: { provider_id: number; model_code: string }[] }>("get_assistant", { assistantId: 1 }),
         providerList(),
     ]);
     const binding = assistant.model?.[0];
-    const match = models.find((m) => m.llm_provider_id === binding?.provider_id && m.code === binding?.model_code);
-    const provider = match && providers.find((p) => p.id === match.llm_provider_id && p.is_enabled);
-    if (!provider || !match || local(provider.api_type)) return null;
+    if (!binding) return null;
+    const provider = providers.find((p) => p.id === binding.provider_id && p.is_enabled);
+    if (!provider || local(provider.api_type) !== (assistant.assistant.assistant_type === 4)) return null;
+    if (local(provider.api_type)) {
+        // Native channels may discover model codes which have no entry in the API model catalog.
+        return binding.model_code ? `${provider.name} / ${binding.model_code}` : provider.name;
+    }
+    const models = await invoke<ModelForSelect[]>("get_filtered_models_for_select", { assistantType: 0 });
+    const match = models.find((m) => m.llm_provider_id === binding.provider_id && m.code === binding.model_code);
+    if (!match) return null;
     if (requiresKey(provider.api_type) && !(await providerSettings(provider.id)).api_key?.trim()) return null;
     return `${provider.name} / ${match.code}`;
 }

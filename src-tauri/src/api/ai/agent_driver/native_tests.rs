@@ -17,6 +17,7 @@ impl Fixture {
     fn new() -> Self {
         Self {
             assistant: AssistantDetail {
+                type_revision: None,
                 assistant: Assistant {
                     id: 7, name: "test agent".into(), description: None,
                     assistant_type: Some(4), is_addition: false, created_time: String::new(),

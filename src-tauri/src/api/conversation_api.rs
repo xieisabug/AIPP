@@ -343,6 +343,7 @@ pub async fn create_conversation_with_messages(
     user_message: Option<String>,
     conversation_name: Option<String>,
 ) -> Result<CreateConversationResponse, AppError> {
+    let _admission = crate::api::assistant_api::type_switch::admit(assistant_id)?;
     // 验证 assistant 是否存在
     let assistant_db =
         crate::db::assistant_db::AssistantDatabase::new(&app_handle).map_err(AppError::from)?;
@@ -643,7 +644,11 @@ pub fn update_message_content(
     content: String,
 ) -> Result<(), String> {
     let db = ConversationDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-    db.message_repo().unwrap().update_content(message_id, &content).map_err(|e| e.to_string())?;
+    let conn = db.get_connection().map_err(|e|e.to_string())?;
+    let conversation = conn.query_row("SELECT conversation_id FROM message WHERE id=?1",
+        [message_id], |row| row.get(0)).map_err(|e|e.to_string())?;
+    let _admission = crate::api::assistant_api::type_switch::admit_conversation(&conn, conversation).map_err(|e|e.to_string())?;
+    db.message_repo().map_err(|e|e.to_string())?.update_content(message_id, &content).map_err(|e| e.to_string())?;
     crate::sync::schedule_sync_after_local_change(&app_handle);
     Ok(())
 }
@@ -822,6 +827,8 @@ pub async fn fork_conversation(
     conversation_id: i64,
     message_id: i64,
 ) -> Result<i64, String> {
+    let conn = ConversationDatabase::new(&app_handle).and_then(|db|db.get_connection()).map_err(|e|e.to_string())?;
+    let _admission = crate::api::assistant_api::type_switch::admit_conversation(&conn, conversation_id).map_err(|e|e.to_string())?;
     fork_conversation_internal(
         &app_handle,
         conversation_id,
@@ -843,6 +850,8 @@ pub async fn create_message(
     let db = ConversationDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     let repo = db.message_repo().map_err(|e| e.to_string())?;
 
+    let conn = db.get_connection().map_err(|e|e.to_string())?;
+    let _admission = crate::api::assistant_api::type_switch::admit_conversation(&conn, conversation_id).map_err(|e|e.to_string())?;
     let current_time = Utc::now();
 
     // Create new assistant message (not user message)
@@ -889,6 +898,8 @@ pub async fn update_assistant_message(
 
     match existing_message {
         Some(message) => {
+            let conn = db.get_connection().map_err(|e|e.to_string())?;
+            let _admission = crate::api::assistant_api::type_switch::admit_conversation(&conn, message.conversation_id).map_err(|e|e.to_string())?;
             // Only allow updating assistant messages
             if message.message_type != "assistant" {
                 return Err(format!(

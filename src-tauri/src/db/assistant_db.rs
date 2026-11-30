@@ -186,6 +186,16 @@ impl AssistantDatabase {
             [],
         )?;
 
+        super::conversation_db::ensure_column_exists(&self.conn, "assistant", "type_revision", "INTEGER NOT NULL DEFAULT 0")?;
+        super::conversation_db::ensure_column_exists(&self.conn, "assistant", "local_type_revision", "INTEGER NOT NULL DEFAULT 0")?;
+        self.conn.execute_batch("CREATE TABLE IF NOT EXISTS assistant_type_profile (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            assistant_id INTEGER NOT NULL REFERENCES assistant(id) ON DELETE CASCADE,
+            assistant_type INTEGER NOT NULL, provider_id INTEGER, model_code TEXT NOT NULL,
+            prompt TEXT, settings TEXT NOT NULL, UNIQUE(assistant_id,assistant_type));
+            CREATE TRIGGER IF NOT EXISTS assistant_type_profile_cleanup AFTER DELETE ON assistant BEGIN
+                DELETE FROM assistant_type_profile WHERE assistant_id=OLD.id; END;")?;
+
         // Create assistant MCP configuration table
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS assistant_mcp_config (
@@ -349,6 +359,7 @@ impl AssistantDatabase {
 
     /// Clear model bindings that point at a provider being deleted.
     pub fn clear_provider_references(&self, provider_id: i64) -> Result<()> {
+        self.conn.execute("UPDATE assistant_type_profile SET provider_id=NULL WHERE provider_id=?1",[provider_id])?;
         self.conn.execute(
             "UPDATE assistant_model SET provider_id = 0, model_code = '', alias = '' WHERE provider_id = ?",
             params![provider_id],
@@ -651,6 +662,10 @@ impl AssistantDatabase {
         }
         let model_id = models[0].id;
 
+        // Sampling defaults belong to the quick assistant's API profile only.
+        if self.get_assistant(1)?.assistant_type == Some(4) {
+            return Ok(());
+        }
         // 4) 默认配置：仅当同名配置不存在时插入（按助手维度去重）
         let existing_configs = self.get_assistant_model_configs(1)?;
         let mut existing_names: std::collections::HashSet<String> =

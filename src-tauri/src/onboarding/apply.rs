@@ -358,7 +358,9 @@ fn prepare_providers(
 
 fn bind_chat(app: &AppHandle, llm: &LLMDatabase, c: &Config) -> Result<i64, String> {
     let p = llm.get_llm_provider(c.chat.provider_id).map_err(err)?;
-    if !is_local_agent_api_type(&p.api_type) {
+    let adb = AssistantDatabase::new(app).map_err(err)?;
+    let kind = if is_local_agent_api_type(&p.api_type) { 4 } else { 0 };
+    if kind == 0 && adb.get_assistant(1).map_err(err)?.assistant_type.unwrap_or(0) == 0 {
         management::profile_in_app(
             app,
             "update",
@@ -367,16 +369,15 @@ fn bind_chat(app: &AppHandle, llm: &LLMDatabase, c: &Config) -> Result<i64, Stri
         )?;
         return Ok(1);
     }
-    let choices = llm.get_filtered_models_for_select(4)?;
+    let choices = llm.get_filtered_models_for_select(kind)?;
     let (_, _, model_id, _) = choices
         .iter()
         .find(|(_, code, _, id)| *id == p.id && code == &c.chat.code)
-        .ok_or("所选智能体模型不在本机提供商模型列表中")?;
-    let code = if *model_id == 0 { "" } else { &c.chat.code };
-    let adb = AssistantDatabase::new(app).map_err(err)?;
+        .ok_or("所选模型不在本机提供商模型列表中")?;
+    let code = if kind == 4 && *model_id == 0 { "" } else { &c.chat.code };
     let ids = adb.get_assistants().map_err(err)?;
     for assistant in ids {
-        if assistant.assistant_type != Some(4) || butler_api::is_butler_system_assistant(&assistant)
+        if assistant.assistant_type.unwrap_or(0) != kind || butler_api::is_butler_system_assistant(&assistant)
         {
             continue;
         }
@@ -392,10 +393,10 @@ fn bind_chat(app: &AppHandle, llm: &LLMDatabase, c: &Config) -> Result<i64, Stri
     let result = management::profile_in_app(
         app,
         "create",
-        &serde_json::json!({"name":p.name,"assistant_type":4,"provider_id":p.id,"model_code":code}),
+        &serde_json::json!({"name":p.name,"assistant_type":kind,"provider_id":p.id,"model_code":code}),
         false,
     )?;
-    result["assistant_id"].as_i64().ok_or_else(|| "创建智能体助手未返回编号".into())
+    result["assistant_id"].as_i64().ok_or_else(|| "创建聊天助手未返回编号".into())
 }
 
 fn apply_chat_defaults(db: &AssistantDatabase, assistant: i64, output: u64) -> Result<(), String> {
@@ -640,7 +641,7 @@ pub async fn apply_onboarding_config(
             let db = AssistantDatabase::new(&app).map_err(err)?;
             apply_chat_defaults(&db, assistant_id, budget.output)?;
             apply_quick_appearance(&sys, &db)?;
-            if assistant_id != 1 {
+            if assistant_id != 1 && db.get_assistant(1).map_err(err)?.assistant_type != Some(4) {
                 // Ask continues to use the quick assistant when the main chat uses a native agent.
                 let quick = db.get_assistant_model(1).map_err(err)?.into_iter().next().ok_or("快速使用助手缺少模型绑定")?;
                 let quick_type = if quick.provider_id > 0 {
