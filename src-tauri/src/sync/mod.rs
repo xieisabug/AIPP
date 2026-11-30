@@ -5629,6 +5629,9 @@ pub(crate) async fn proactive_owner(app: &AppHandle, enable: bool) -> Result<(),
     let req = if enable { client.put(url) } else { client.delete(url) };
     let response = req.header("X-AIPP-Device-ID",device).bearer_auth(token)
         .send().await.map_err(|e|format!("主动整理设备登记失败：{}",sync_http_error(e)))?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Err("当前同步服务未提供主动整理设备接口（HTTP 404）。请确认同步服务地址，并更新自建 AIPP Sync Server 后重新保存。".into());
+    }
     if !response.status().is_success() {
         return Err(format!("主动整理设备登记失败：HTTP {} {}",response.status(),response.text().await.unwrap_or_default()));
     }

@@ -11,6 +11,7 @@ AIPP Sync Server 是面向 AIPP 桌面端数据的**业务级同步服务**（Fa
 | 推送本地变更 | `POST /v1/sync/push` |
 | 拉取远端变更 | `GET /v1/sync/pull` |
 | 实时通知（SSE） | `GET /v1/sync/notify` |
+| 登记或释放主动整理执行设备 | `PUT /v1/sync/proactive/owner`、`DELETE /v1/sync/proactive/owner` |
 
 服务端保存同步对象快照、变更日志、设备与基于 Token 的账号隔离。
 
@@ -108,6 +109,8 @@ Compose 默认环境变量：
 ```bash
 docker compose down
 ```
+
+如果桌面端保存主动整理设置时提示设备接口返回 404，请核对所连接服务的 `/openapi.json` 是否列出了上表中的设备登记接口。使用本仓库 Compose 部署时，在服务主机更新 `sync-server` 源码，沿用原 Compose 项目、配置和数据卷，运行 `docker compose up -d --build`。容器启动时会自动执行数据库迁移。接口可用后，在桌面端重新保存主动整理设置。
 
 ---
 
