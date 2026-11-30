@@ -206,12 +206,19 @@ export default function AssistantProfileEditor({ name, appearance, onAppearanceC
         </fieldset>;
     };
 
+    const colorsForShape = (shape: AvatarDefinition) => {
+        if (shape.id === appearance.shape || (!shape.colorPresets && !definition.colorPresets)) return appearance.colors;
+        const currentDefault = definition.defaultColors ?? defaultAppearance.colors;
+        if (appearance.colors.primary.toUpperCase() !== currentDefault.primary?.toUpperCase() ||
+            appearance.colors.secondary.toUpperCase() !== currentDefault.secondary?.toUpperCase()) return appearance.colors;
+        return { ...defaultAppearance.colors, ...shape.defaultColors };
+    };
     const renderShapeButton = (shape: AvatarDefinition) => (
         <button key={shape.id} type="button" aria-label={shape.label} title={shape.label}
             aria-pressed={appearance.shape === shape.id}
-            onClick={() => update(previous => ({ ...previous, shape: shape.id }))}
+            onClick={() => update(previous => ({ ...previous, shape: shape.id, colors: colorsForShape(shape) }))}
             className="flex items-center justify-center rounded-lg border p-2 aria-pressed:border-primary aria-pressed:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring">
-            <ButlerAvatar id={0} chief size={40} appearance={{ ...appearance, shape: shape.id, accessories: { eyes: null, head: null } }} />
+            <ButlerAvatar id={0} chief size={40} appearance={{ ...appearance, shape: shape.id, colors: colorsForShape(shape), accessories: { eyes: null, head: null } }} />
         </button>
     );
 
@@ -275,6 +282,22 @@ export default function AssistantProfileEditor({ name, appearance, onAppearanceC
                         </div>
                     ))}
                 </fieldset>
+                {definition.colorPresets && <fieldset className="space-y-2">
+                    <legend className="text-sm font-medium">组合配色</legend>
+                    <div className="flex flex-wrap gap-2">
+                        {definition.colorPresets.map(({ label, primary, secondary }) => <Button key={label}
+                            type="button" size="sm" variant="outline"
+                            aria-pressed={appearance.colors.primary.toUpperCase() === primary && appearance.colors.secondary.toUpperCase() === secondary}
+                            className="gap-2 aria-pressed:border-primary"
+                            onClick={() => update(previous => ({ ...previous, colors: { primary, secondary } }))}>
+                            <span aria-hidden="true" className="inline-flex overflow-hidden rounded-full border border-black/15">
+                                <span className="size-2.5" style={{ backgroundColor: primary }} />
+                                <span className="size-2.5" style={{ backgroundColor: secondary }} />
+                            </span>
+                            {label}
+                        </Button>)}
+                    </div>
+                </fieldset>}
                 {definition.colorLabels.primary && palette("primary", definition.colorLabels.primary, lightColors)}
                 {palette("secondary", definition.colorLabels.secondary, darkColors)}
                 {accessorySlots.map(([slot, label]) => {

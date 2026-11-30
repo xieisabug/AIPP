@@ -1,4 +1,5 @@
 import { avatarRecipes } from "./avatarRecipes";
+import { companionAvatars } from "./companionAvatars";
 import type { VectorLayer } from "./DeclarativeArtwork";
 
 export type { AvatarState } from "./avatarRecipes";
@@ -19,7 +20,7 @@ export type AvatarAction =
     | "sprout-sway"
     | "doze";
 
-export type BuiltinAvatarShape = "aipp" | "pebble" | "pixel" | "whale" | "blossom";
+export type BuiltinAvatarShape = "aipp" | "pebble" | "pixel" | "whale" | "blossom" | "mochi" | "lop" | "chick";
 export type PluginAssetId = `${string}:${string}`;
 export type AvatarShape = BuiltinAvatarShape | PluginAssetId;
 
@@ -54,6 +55,7 @@ export interface AvatarDefinition {
     faceColorSlot?: "primary" | "secondary" | "white";
     /** 插件形象可附带推荐配色。 */
     defaultColors?: { primary?: string; secondary?: string };
+    colorPresets?: readonly { label: string; primary: string; secondary: string }[];
     face: AvatarAnchor;
     crown: AvatarAnchor;
     headphones: AvatarAnchor & { scaleY?: number };
@@ -178,6 +180,7 @@ export const avatarDefinitions: Record<BuiltinAvatarShape, AvatarDefinition> = {
         colorLabels: { primary: "内圈", secondary: "外圈" },
         capabilities: ["eyes", "headwear"],
     },
+    ...companionAvatars,
 };
 
 export const accessoryDefinitions = {

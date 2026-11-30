@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 510 510" role="img" aria-labelledby="title">
+  <title id="title">米AIPP</title>
+  <g id="body">
+    <path d="M250 76C295 62 351 66 400 86C457 109 484 151 487 232C492 324 453 386 378 401C339 409 283 409 240 400C205 355 192 148 250 76Z" fill="#303040" stroke="#303040" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M256 72C164 51 84 77 48 141C16 197 12 279 43 334C58 360 77 374 104 384L94 421Q88 449 114 436L173 404C207 410 237 408 255 399C269 384 255 336 260 305Q263 281 283 286C312 297 347 282 353 251C360 218 334 193 304 195C283 195 275 213 261 201C249 188 265 100 256 72Z" fill="#FFF1D6" stroke="#303040" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M76 157Q89 129 115 118" fill="none" stroke="#FFFDFA" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M382 120l9 7m10 15 3 7" fill="none" stroke="#FFFFFF" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/>
+  </g>
+  <g id="face" transform="translate(166 246) scale(1.03)">
+    <g id="eye-left" transform="translate(-44 0) scale(0.84)"><path d="M-26.5 0C-26.5 -26.5 -12 -26.5 0 -26.5C12 -26.5 26.5 -26.5 26.5 0C26.5 26.5 12 26.5 0 26.5C-12 26.5 -26.5 26.5 -26.5 0Z" fill="#111A2D" stroke="#FFF1D6"/></g>
+    <g id="eye-right" transform="translate(44 0) scale(0.84)"><path d="M-26.5 0C-26.5 -26.5 -12 -26.5 0 -26.5C12 -26.5 26.5 -26.5 26.5 0C26.5 26.5 12 26.5 0 26.5C-12 26.5 -26.5 26.5 -26.5 0Z" fill="#111A2D" stroke="#FFF1D6"/></g>
+  </g>
+</svg>

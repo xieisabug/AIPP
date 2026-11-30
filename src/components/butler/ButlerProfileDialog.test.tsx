@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import ButlerProfileDialog from "./ButlerProfileDialog";
+import { parseAppearance } from "./butlerAppearance";
 
 const memoryApi = vi.hoisted(() => ({
     listButlerMemories: vi.fn(), updateButlerMemory: vi.fn(), deleteButlerMemory: vi.fn(),
@@ -23,6 +24,20 @@ describe("Butler profile editor", () => {
         memoryApi.onButlerMemoryChanged.mockReset();
     });
     afterEach(cleanup);
+
+    it.each([["米AIPP", "mochi"], ["兔AIPP", "lop"], ["鸟AIPP", "chick"]])(
+        "should save %s as an optional shape and keep its palette on reload", async (label, id) => {
+            const onSave = vi.fn().mockResolvedValue(undefined);
+            render(<ButlerProfileDialog appearanceOnly name="小A" onClose={vi.fn()} onSave={onSave} />);
+            expect(screen.getByRole("button", { name: "AIPP" })).toHaveAttribute("aria-pressed", "true");
+            fireEvent.click(screen.getByRole("button", { name: label }));
+            fireEvent.click(screen.getByRole("button", { name: "海盐" }));
+            fireEvent.click(screen.getByRole("button", { name: "保存" }));
+            await waitFor(() => expect(onSave).toHaveBeenCalled());
+            const saved = parseAppearance(JSON.stringify(onSave.mock.calls[0][1]));
+            expect(saved).toMatchObject({ shape: id, colors: { primary: "#EAF6FF", secondary: "#86AED4" }, accessories: { eyes: null, head: null } });
+        },
+    );
 
     it("should edit description and model like the add form while keeping the type read-only", async () => {
         const user = userEvent.setup();
