@@ -3,36 +3,120 @@
 //! 取代旧版写死的 5 种 JSON `findings` 协议与硬编码只读工具表：
 //! AI 在主动整理会话中可自由组合这些工具与全局 MCP / Skills / 文件工具，
 //! 同时保留防幻觉原话校验、作用域隔离、记忆一键撤销与跨设备同步表结构兼容性。
-use super::{config, connection, delivery, delta, memory, runner, topics, Config};
+use super::{config, connection, delivery, delta, memory, runner, topics, watch, Config};
 use crate::db::butler_memory::Viewer;
 use crate::mcp::builtin_mcp::templates::BuiltinToolInfo;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::{Duration, Local};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use tauri::{AppHandle, Emitter};
 
 pub const PROACTIVE_RUN_KIND: &str = "butler_proactive_run";
 
+pub const TOOL_LIST_CONVERSATIONS: &str = "proactive_list_conversations";
+pub const TOOL_READ_THREAD: &str = "proactive_read_thread";
+pub const TOOL_LIST_ASSISTANTS: &str = "proactive_list_assistants";
 pub const TOOL_SEARCH_HISTORY: &str = "proactive_search_history";
+pub const TOOL_WATCH: &str = "proactive_watch";
 pub const TOOL_MEMORY: &str = "proactive_memory";
 pub const TOOL_TRACK: &str = "proactive_track";
 pub const TOOL_NOTIFY: &str = "proactive_notify";
 pub const TOOL_PROPOSE: &str = "proactive_propose";
 pub const TOOL_NOTE: &str = "proactive_note";
+pub const TOOL_ESCALATE: &str = "proactive_escalate";
+
+#[cfg(test)]
+#[path = "tools_tests.rs"]
+mod tests;
 
 pub fn is_proactive_tool(name: &str) -> bool {
     matches!(
         name,
-        TOOL_SEARCH_HISTORY | TOOL_MEMORY | TOOL_TRACK | TOOL_NOTIFY | TOOL_PROPOSE | TOOL_NOTE
+        TOOL_LIST_CONVERSATIONS
+            | TOOL_READ_THREAD
+            | TOOL_LIST_ASSISTANTS
+            | TOOL_SEARCH_HISTORY
+            | TOOL_WATCH
+            | TOOL_MEMORY
+            | TOOL_TRACK
+            | TOOL_NOTIFY
+            | TOOL_PROPOSE
+            | TOOL_NOTE
+            | TOOL_ESCALATE
     )
 }
 
 pub fn definitions() -> Vec<BuiltinToolInfo> {
     vec![
         BuiltinToolInfo {
+            name: TOOL_LIST_CONVERSATIONS.into(),
+            description: "按最近活跃时间列出授权范围内的会话、群聊与独立任务（含标题、所属助手、消息数与最新用户/助手摘要），供主动整理像人一样决定先翻看哪些记录。".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["butler_main", "butler_contact", "butler_task", "butler_group", "normal"],
+                        "description": "可选：按会话类型过滤；留空返回全部授权会话"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 50,
+                        "description": "返回条数，默认 20"
+                    }
+                }
+            }),
+        },
+        BuiltinToolInfo {
+            name: TOOL_READ_THREAD.into(),
+            description: "翻看指定会话或独立任务的完整对话上下文（同时包含用户发言、助手回复及工具调用摘要，自动脱敏）。当活动摘要信息不足、需要查明助手提到的 PR/MR 链接、仓库路径、报错或任务结论时务必调用。".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["conversation_id"],
+                "properties": {
+                    "conversation_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "目标会话 ID"
+                    },
+                    "around_position": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：围绕指定消息 ID（群聊为 seq）查看前后上下文"
+                    },
+                    "before_position": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：向前翻页，读取早于该位置的消息"
+                    },
+                    "after_position": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：向后翻页，读取晚于该位置的消息"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 40,
+                        "description": "返回消息条数，默认 16"
+                    }
+                }
+            }),
+        },
+        BuiltinToolInfo {
+            name: TOOL_LIST_ASSISTANTS.into(),
+            description: "列出管家模式下的所有助手、简介、已授权工作区路径与 Agent 默认工作目录，以及总管家可信工作区列表。用于快速识别用户正在开发的代码仓库、项目目录及对应负责人助手。".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        BuiltinToolInfo {
             name: TOOL_SEARCH_HISTORY.into(),
-            description: "在用户授权的主动整理范围内按关键词检索历史用户发言（自动过滤敏感信息）。返回命中的会话编号、消息位置、会话类型与原话片段，供深入核实上下文或作为记忆/事项的来源证据。".into(),
+            description: "在用户授权的主动整理范围内按关键词检索历史对话（同时搜索用户发言、助手回复、独立任务与群聊消息，大小写不敏感，自动过滤敏感信息）。适合追查 PR/MR 链接、仓库名、Issue 或历史决定。".into(),
             input_schema: json!({
                 "type": "object",
                 "required": ["query"],
@@ -42,6 +126,111 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "minLength": 2,
                         "maxLength": 80,
                         "description": "具体检索关键词（2-80字）"
+                    },
+                    "assistant_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：仅检索指定助手相关会话"
+                    },
+                    "conversation_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：仅检索指定会话"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 24,
+                        "description": "返回条数，默认 12"
+                    }
+                }
+            }),
+        },
+        BuiltinToolInfo {
+            name: TOOL_WATCH.into(),
+            description: "管理「持续关注清单（Watchlist）」：追踪需要周期性核查外部真实状态的对象（如未合并的 MR/PR、活跃代码仓库的新 PR/CI、持续推进的项目、等待回复的外部线索）。每个关注对象保存 last_state_json 快照与巡检间隔，到点自动唤醒后台巡检，仅在发现实质变化或风险时打扰用户，目标闭环（如 PR 已合并）后标为 resolved。".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "upsert", "update", "pause", "resume", "resolve", "remove"],
+                        "description": "list 列出关注对象；upsert 新增或按(watch_kind,target_ref)更新关注对象；update 刷新巡检快照/摘要/周期；pause 暂停；resume 恢复；resolve 标为已闭环；remove 删除"
+                    },
+                    "include_closed": {
+                        "type": "boolean",
+                        "description": "list 时可选：是否包含已暂停/已闭环对象，默认 false"
+                    },
+                    "id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "update/pause/resume/resolve/remove 必填：关注对象 ID"
+                    },
+                    "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "update/pause/resume/resolve/remove 必填：当前 revision"
+                    },
+                    "watch_kind": {
+                        "type": "string",
+                        "enum": ["pr_mr", "repo", "project", "external_thread", "custom"],
+                        "description": "upsert 必填：pr_mr 跟踪单个 PR/MR；repo 监控仓库新 PR/主干动态；project 跟踪持续项目；external_thread 跟踪外部审批/消息/工单；custom 其他"
+                    },
+                    "title": {
+                        "type": "string",
+                        "maxLength": 300,
+                        "description": "upsert 必填 / update 可选：简明标题（如「PR #142 修复登录态」或「监控仓库 aipp 的新 PR」）"
+                    },
+                    "target_ref": {
+                        "type": "string",
+                        "maxLength": 500,
+                        "description": "upsert 必填：唯一目标标识（如 PR URL、owner/repo#142、仓库绝对路径或 owner/repo）"
+                    },
+                    "check_instruction": {
+                        "type": "string",
+                        "maxLength": 2000,
+                        "description": "下次巡检如何核查及关注哪些风险（如「用 gh pr view/checks 检查合并状态、CI、评论与冲突，审视 diff 潜在问题」）"
+                    },
+                    "check_interval_hours": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 168,
+                        "description": "巡检间隔小时数（1-168，默认 6；活跃 PR 建议 4-6，仓库巡检建议 12-24）"
+                    },
+                    "last_state_json": {
+                        "type": "string",
+                        "maxLength": 16000,
+                        "description": "结构化 JSON 状态快照（如 {\"state\":\"open\",\"head_sha\":\"abc\",\"ci\":\"pass\",\"seen_prs\":[140,141]}），供下次对比变化"
+                    },
+                    "last_summary": {
+                        "type": "string",
+                        "maxLength": 1000,
+                        "description": "最近一次检查的人类可读结论摘要"
+                    },
+                    "source_conversation_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "upsert 可选：发现该线索的来源会话 ID"
+                    },
+                    "source_message_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "upsert 可选：来源消息 ID"
+                    },
+                    "owner_assistant_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "upsert 可选：关联负责人助手 ID"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["active", "paused", "resolved"],
+                        "description": "update 时可选：更新状态"
+                    },
+                    "check_immediately": {
+                        "type": "boolean",
+                        "description": "upsert 时可选：是否立即到期等待巡检，默认 false（若本轮刚核查过并写入了 last_state_json 请保持 false）"
                     }
                 }
             }),
@@ -172,24 +361,34 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                     "source_conversation_id": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "create 必填（update 追加跨会话证据时可选）：来源会话 ID"
+                        "description": "create 必填（或改传 watch_id）：来源会话 ID（支持私聊、群聊、独立任务）"
                     },
                     "source_position": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "create 必填（update 追加跨会话证据时可选）：来源消息 ID / 群 seq"
+                        "description": "使用对话来源时必填：来源消息 ID / 群 seq（可引用用户发言或助手回复）"
                     },
                     "quote": {
                         "type": "string",
                         "maxLength": 1000,
-                        "description": "create 必填（update 追加跨会话证据时可选）：来源逐字原话片段"
+                        "description": "使用对话来源时必填：来源消息中的逐字原话片段"
+                    },
+                    "watch_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：来自关注对象巡检的新发现时传入对应 watch_id（此时可不传 source_position/quote）"
+                    },
+                    "evidence_note": {
+                        "type": "string",
+                        "maxLength": 500,
+                        "description": "配合 watch_id 使用：本次工具核查到的外部证据摘要（如 PR URL、commit SHA、CI 状态）"
                     }
                 }
             }),
         },
         BuiltinToolInfo {
             name: TOOL_NOTIFY.into(),
-            description: "向用户安排或送达一条主动提醒、简报或纪念日祝福（自动遵守免打扰时段、夜间合并、每日配额、未读退避，高优先级会由总管家自动同步到已开启的飞书通道）。只有在确实值得打扰用户时才调用。".into(),
+            description: "向用户安排或送达一条主动提醒、巡检简报或纪念日祝福（自动遵守免打扰时段、夜间合并、每日配额、未读退避，高优先级会由总管家自动同步到已开启的飞书通道）。只有在确实有实质变化、风险或重要事项时才调用。".into(),
             input_schema: json!({
                 "type": "object",
                 "required": ["summary"],
@@ -198,6 +397,16 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "type": "integer",
                         "minimum": 1,
                         "description": "可选：关联已有的跟进事项 ID（如刚通过 proactive_track 创建或已唤醒的事项）"
+                    },
+                    "watch_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：来自关注对象巡检的变化/风险通知时传入对应 watch_id（此时无需提供用户原话 quote）"
+                    },
+                    "evidence_note": {
+                        "type": "string",
+                        "maxLength": 500,
+                        "description": "配合 watch_id 使用：本次外部核查证据（如 PR 链接、新评论数、失败 job）"
                     },
                     "title": {
                         "type": "string",
@@ -212,7 +421,7 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                     "brief": {
                         "type": "string",
                         "maxLength": 16000,
-                        "description": "可选：详细调研简报或背景正文，用户可在卡片中展开阅读"
+                        "description": "可选：详细调研/审查简报正文（如 PR 变更分析、潜在 bug 与风险点），用户可在卡片中展开阅读"
                     },
                     "high_priority": {
                         "type": "boolean",
@@ -226,27 +435,27 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                     "source_conversation_id": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "未传 item_id 时必填：来源会话 ID"
+                        "description": "未传 item_id 且未传 watch_id 时必填：来源会话 ID"
                     },
                     "source_position": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "未传 item_id 时必填：来源消息 ID / 群 seq"
+                        "description": "未传 item_id 且未传 watch_id 时必填：来源消息 ID / 群 seq（可引用用户或助手回复）"
                     },
                     "quote": {
                         "type": "string",
                         "maxLength": 1000,
-                        "description": "未传 item_id 时必填：来源逐字原话片段"
+                        "description": "未传 item_id 且未传 watch_id 时必填：来源消息逐字片段"
                     }
                 }
             }),
         },
         BuiltinToolInfo {
             name: TOOL_PROPOSE.into(),
-            description: "当某个动作有明显外部副作用、或被安全审核拒绝、需要用户亲自确认后再执行时，生成一张「主动建议」卡片交由用户拍板。用户点击「采纳并执行」后会以普通对话形式派发给对应助手执行。".into(),
+            description: "当某个动作有明显外部副作用（如发表 PR 评论、修改并推送代码、合并 PR、发外部消息）、或被安全审核拒绝、需要用户亲自确认后再执行时，生成一张「主动建议」卡片交由用户拍板。用户点击「采纳并执行」后会以普通对话形式派发给对应助手执行。".into(),
             input_schema: json!({
                 "type": "object",
-                "required": ["title", "instruction", "source_conversation_id", "source_position", "quote"],
+                "required": ["title", "instruction"],
                 "properties": {
                     "title": {
                         "type": "string",
@@ -256,32 +465,42 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                     "instruction": {
                         "type": "string",
                         "maxLength": 4000,
-                        "description": "用户确认后将发给目标助手的完整、自包含执行指令"
+                        "description": "用户确认后将发给目标助手的完整、自包含执行指令（含仓库路径、PR 编号、建议内容或修复方案）"
                     },
                     "reason": {
                         "type": "string",
                         "maxLength": 1000,
-                        "description": "为什么建议执行此事的简短说明"
+                        "description": "为什么建议执行此事的简短说明（含核查到的风险或依据）"
                     },
                     "owner_assistant_id": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "可选：建议由哪位联系人助手执行；留空则沿用来源私聊联系人或总管家"
+                        "description": "可选：建议由哪位联系人助手执行；留空则沿用来源私聊/关注对象负责人或总管家"
+                    },
+                    "watch_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：来自关注对象巡检发现的建议时传入对应 watch_id（此时无需提供用户原话 quote）"
+                    },
+                    "evidence_note": {
+                        "type": "string",
+                        "maxLength": 500,
+                        "description": "配合 watch_id 使用：本次外部核查证据（如 PR 链接、diff 风险位置）"
                     },
                     "source_conversation_id": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "来源会话 ID"
+                        "description": "未传 watch_id 时必填：来源会话 ID"
                     },
                     "source_position": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "来源消息 ID / 群 seq"
+                        "description": "未传 watch_id 时必填：来源消息 ID / 群 seq（可引用用户或助手回复）"
                     },
                     "quote": {
                         "type": "string",
                         "maxLength": 1000,
-                        "description": "支持该建议的用户逐字原话片段"
+                        "description": "未传 watch_id 时必填：支持该建议的消息逐字片段"
                     }
                 }
             }),
@@ -297,6 +516,36 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "type": "string",
                         "maxLength": 1000,
                         "description": "本轮整理做了什么、或为何决定静默不打扰的简短记录"
+                    }
+                }
+            }),
+        },
+        BuiltinToolInfo {
+            name: TOOL_ESCALATE.into(),
+            description: "（仅轻量侦察阶段可用）当你通过翻看会话或调用工具核查后，发现某项线索存在复杂变化、潜在风险、需要强模型做深度阅读/综合分析/撰写长篇简报或拟定复杂执行方案时，调用此工具把已查到的事实底稿无缝移交给主力「整理执行者」接力深挖。若常规事项你已自行处理完毕或无需介入，不要调用此工具。".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["reason", "findings_brief"],
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "maxLength": 400,
+                        "description": "为何需要升级给主力整理执行者的简明理由"
+                    },
+                    "focus_conversations": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 1 },
+                        "description": "建议主力重点翻看的会话 ID 列表"
+                    },
+                    "focus_watches": {
+                        "type": "array",
+                        "items": { "type": "integer", "minimum": 1 },
+                        "description": "建议主力重点深挖的关注对象 ID 列表"
+                    },
+                    "findings_brief": {
+                        "type": "string",
+                        "maxLength": 8000,
+                        "description": "你已翻看会话和调用外部工具核查到的关键事实底稿、链接与待深挖问题，避免主力重复查询"
                     }
                 }
             }),
@@ -329,6 +578,20 @@ fn chief_assistant_id(app: &AppHandle, conn: &Connection, fallback: i64) -> Resu
     Ok(fallback)
 }
 
+pub(super) fn load_assistant_names(app: &AppHandle) -> HashMap<i64, String> {
+    let mut names = HashMap::new();
+    let Ok(db) = crate::db::assistant_db::AssistantDatabase::new(app) else {
+        return names;
+    };
+    let Ok(assistants) = db.get_assistants() else {
+        return names;
+    };
+    for a in assistants {
+        names.insert(a.id, a.name);
+    }
+    names
+}
+
 fn verify_source_from_args(conn: &Connection, cfg: &Config, args: &Value) -> Result<delta::Source> {
     let conversation_id = args["source_conversation_id"]
         .as_i64()
@@ -341,6 +604,97 @@ fn verify_source_from_args(conn: &Connection, cfg: &Config, args: &Value) -> Res
     Ok(source)
 }
 
+enum ResolvedEvidence {
+    Conversation(delta::Source),
+    Watch {
+        conversation_id: i64,
+        owner_assistant_id: Option<i64>,
+        evidence_key: String,
+    },
+}
+
+impl ResolvedEvidence {
+    fn conversation_id(&self) -> i64 {
+        match self {
+            Self::Conversation(s) => s.conversation,
+            Self::Watch { conversation_id, .. } => *conversation_id,
+        }
+    }
+    fn position(&self) -> i64 {
+        match self {
+            Self::Conversation(s) => s.position,
+            Self::Watch { .. } => 0,
+        }
+    }
+    fn owner(&self) -> Option<i64> {
+        match self {
+            Self::Conversation(s) => if s.kind == "butler_contact" { s.assistant } else { None },
+            Self::Watch { owner_assistant_id, .. } => *owner_assistant_id,
+        }
+    }
+    fn source_kind(&self) -> &str {
+        match self {
+            Self::Conversation(s) => &s.kind,
+            Self::Watch { .. } => "watch",
+        }
+    }
+    fn evidence_quote(&self) -> &str {
+        match self {
+            Self::Conversation(s) => &s.text,
+            Self::Watch { evidence_key, .. } => evidence_key,
+        }
+    }
+    fn conversation_source(&self) -> Option<&delta::Source> {
+        match self {
+            Self::Conversation(s) => Some(s),
+            Self::Watch { .. } => None,
+        }
+    }
+}
+
+/// 统一证据溯源：优先验证对话原话（支持用户发言与助手回复），也支持以已登记的 `watch_id` + 外部实测证据作为来源。
+fn resolve_evidence(
+    app: &AppHandle,
+    conn: &Connection,
+    cfg: &Config,
+    args: &Value,
+) -> Result<ResolvedEvidence> {
+    if let (Some(conversation_id), Some(position), Some(quote)) = (
+        args["source_conversation_id"].as_i64(),
+        args["source_position"].as_i64(),
+        args["quote"].as_str().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        let source = delta::quote(conn, cfg, conversation_id, position, quote)?
+            .or(delta::quote_any(conn, cfg, conversation_id, position, quote)?)
+            .context("来源原话不在授权扫描范围内、已变化或与原文不符")?;
+        return Ok(ResolvedEvidence::Conversation(source));
+    }
+    if let Some(watch_id) = args["watch_id"].as_i64() {
+        let w = watch::get(conn, watch_id)?
+            .with_context(|| format!("关注对象 #{watch_id} 不存在"))?;
+        let note = args["evidence_note"].as_str().map(str::trim).unwrap_or("");
+        ensure!(!delta::sensitive(note), "外部证据说明含疑似敏感信息");
+        let main_cid = crate::api::butler_api::active_butler_main_conversation_id(app)
+            .ok()
+            .flatten();
+        let conversation_id = w
+            .source_conversation_id
+            .or(main_cid)
+            .context("无法解析关注对象关联会话（请先配置总管家主会话）")?;
+        let evidence_key = if note.is_empty() {
+            format!("watch:{}:{}", w.id, w.target_ref)
+        } else {
+            format!("watch:{}:{}", w.id, note.chars().take(300).collect::<String>())
+        };
+        return Ok(ResolvedEvidence::Watch {
+            conversation_id,
+            owner_assistant_id: w.owner_assistant_id,
+            evidence_key,
+        });
+    }
+    bail!("缺少来源证据：请提供 (source_conversation_id, source_position, quote) 或 watch_id")
+}
+
 pub async fn dispatch(app: &AppHandle, conversation_id: i64, tool_name: &str, args: &Value) -> Result<Value> {
     let cfg = config(app)?;
     let mut conn = connection(app)?;
@@ -348,17 +702,267 @@ pub async fn dispatch(app: &AppHandle, conversation_id: i64, tool_name: &str, ar
     let chief = chief_assistant_id(app, &conn, fallback_chief)?;
 
     match tool_name {
+        TOOL_LIST_CONVERSATIONS => handle_list_conversations(app, &conn, &cfg, args),
+        TOOL_READ_THREAD => handle_read_thread(app, &mut conn, &cfg, conversation_id, args),
+        TOOL_LIST_ASSISTANTS => handle_list_assistants(app).await,
         TOOL_SEARCH_HISTORY => {
             let query = args["query"].as_str().context("缺少 query")?.trim();
-            let hits = delta::search(&conn, &cfg, query)?;
+            let assistant_filter = args["assistant_id"].as_i64().filter(|&v| v > 0);
+            let conv_filter = args["conversation_id"].as_i64().filter(|&v| v > 0);
+            let limit = args["limit"].as_u64().unwrap_or(12) as usize;
+            let names = load_assistant_names(app);
+            let hits = delta::search_all(&conn, &cfg, &names, query, assistant_filter, conv_filter, limit)?;
             Ok(json!({ "hits": hits, "count": hits.len() }))
         }
+        TOOL_WATCH => handle_watch(app, &mut conn, conversation_id, args),
         TOOL_MEMORY => handle_memory(app, &mut conn, &cfg, chief, args),
         TOOL_TRACK => handle_track(app, &mut conn, &cfg, conversation_id, args),
         TOOL_NOTIFY => handle_notify(app, &mut conn, &cfg, conversation_id, args),
         TOOL_PROPOSE => handle_propose(app, &mut conn, &cfg, chief, args),
         TOOL_NOTE => handle_note(&mut conn, conversation_id, args),
+        TOOL_ESCALATE => handle_escalate(&mut conn, conversation_id, args),
         _ => bail!("未知的主动整理工具：{tool_name}"),
+    }
+}
+
+fn update_run_trace<F>(conn: &Connection, session: i64, mutate: F)
+where
+    F: FnOnce(&mut Value),
+{
+    let raw: String = conn
+        .query_row(
+            "SELECT trace_json FROM butler_proactive_run WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
+            [session],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| "{}".into());
+    let mut doc = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
+    if !doc.is_object() {
+        doc = json!({});
+    }
+    mutate(&mut doc);
+    if let Ok(encoded) = serde_json::to_string(&doc) {
+        let _ = conn.execute(
+            "UPDATE butler_proactive_run SET trace_json=?2 WHERE conversation_id=?1",
+            params![session, encoded],
+        );
+    }
+}
+
+pub(super) fn read_escalation_handoff(conn: &Connection, session: i64) -> Option<Value> {
+    let raw: String = conn
+        .query_row(
+            "SELECT trace_json FROM butler_proactive_run WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
+            [session],
+            |r| r.get(0),
+        )
+        .ok()?;
+    let doc: Value = serde_json::from_str(&raw).ok()?;
+    let esc = doc.get("escalation")?;
+    esc.is_object().then(|| esc.clone())
+}
+
+fn push_unique_labeled(arr: &mut Vec<Value>, id: i64, label: &str) {
+    if arr.iter().any(|v| v["id"].as_i64() == Some(id)) {
+        return;
+    }
+    if arr.len() < 24 {
+        arr.push(json!({ "id": id, "label": label }));
+    }
+}
+
+fn handle_list_conversations(app: &AppHandle, conn: &Connection, cfg: &Config, args: &Value) -> Result<Value> {
+    let kind_filter = args["kind"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let limit = args["limit"].as_u64().unwrap_or(20) as usize;
+    let names = load_assistant_names(app);
+    let conversations = delta::list_conversations(conn, cfg, &names, kind_filter, limit)?;
+    Ok(json!({ "conversations": conversations, "count": conversations.len() }))
+}
+
+fn handle_read_thread(
+    app: &AppHandle,
+    conn: &mut Connection,
+    cfg: &Config,
+    session: i64,
+    args: &Value,
+) -> Result<Value> {
+    let cid = args["conversation_id"].as_i64().context("缺少 conversation_id")?;
+    let before = args["before_position"].as_i64().filter(|&v| v > 0);
+    let after = args["after_position"].as_i64().filter(|&v| v > 0);
+    let around = args["around_position"].as_i64().filter(|&v| v > 0);
+    let limit = args["limit"].as_u64().unwrap_or(16) as usize;
+    let names = load_assistant_names(app);
+    let page = delta::read_thread(conn, cfg, &names, cid, before, after, around, limit)?;
+    let display = if !page.name.trim().is_empty() {
+        page.name.clone()
+    } else if !page.assistant_name.trim().is_empty() {
+        page.assistant_name.clone()
+    } else {
+        format!("会话 #{cid}")
+    };
+    update_run_trace(conn, session, |doc| {
+        let list = doc
+            .as_object_mut()
+            .unwrap()
+            .entry("read_conversations")
+            .or_insert_with(|| json!([]));
+        if let Some(arr) = list.as_array_mut() {
+            push_unique_labeled(arr, cid, &display);
+        }
+    });
+    Ok(serde_json::to_value(page)?)
+}
+
+async fn handle_list_assistants(app: &AppHandle) -> Result<Value> {
+    let assistant_db = crate::db::assistant_db::AssistantDatabase::new(app)?;
+    let llm_db = crate::db::llm_db::LLMDatabase::new(app).ok();
+    let assistants = assistant_db.get_assistants()?;
+    let mut items = Vec::with_capacity(assistants.len());
+    for a in assistants {
+        let mut workspaces: Vec<String> = assistant_db
+            .get_assistant_workspaces(a.id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|w| w.path)
+            .collect();
+        if let Some(ref ldb) = llm_db {
+            if let Ok(Some(cwd)) = crate::api::assistant_api::configured_agent_workspace(&assistant_db, ldb, a.id) {
+                let cwd_str = cwd.to_string_lossy().to_string();
+                if !cwd_str.is_empty() && !workspaces.iter().any(|w| w == &cwd_str) {
+                    workspaces.push(cwd_str);
+                }
+            }
+        }
+        let desc = a.description.as_deref().unwrap_or_default();
+        let safe_desc: String = if delta::sensitive(desc) {
+            String::new()
+        } else {
+            desc.chars().take(240).collect()
+        };
+        items.push(json!({
+            "assistant_id": a.id,
+            "name": a.name,
+            "description": safe_desc,
+            "assistant_type": a.assistant_type,
+            "is_chief": crate::api::butler_api::is_butler_system_assistant(&a),
+            "workspaces": workspaces,
+        }));
+    }
+    let trusted_raw = crate::db::system_db::SystemDatabase::new(app)
+        .ok()
+        .and_then(|db| db.get_feature_config("experimental", "butler_trusted_workspaces").ok().flatten())
+        .map(|c| c.value)
+        .unwrap_or_default();
+    let butler_workspaces: Vec<Value> = crate::api::butler_api::parse_trusted_workspaces(&trusted_raw)
+        .into_iter()
+        .map(|w| json!({ "path": w.path, "description": w.description }))
+        .collect();
+    Ok(json!({
+        "assistants": items,
+        "butler_trusted_workspaces": butler_workspaces,
+    }))
+}
+
+fn handle_watch(app: &AppHandle, conn: &mut Connection, session: i64, args: &Value) -> Result<Value> {
+    let action = args["action"].as_str().context("缺少 action")?;
+    let now_ts = Local::now().timestamp();
+    match action {
+        "list" => {
+            let include_closed = args["include_closed"].as_bool().unwrap_or(false);
+            let watches = watch::list(conn, include_closed)?;
+            Ok(json!({ "watches": watches, "count": watches.len() }))
+        }
+        "upsert" => {
+            let watch_kind = args["watch_kind"].as_str().context("upsert 缺少 watch_kind")?;
+            let title = args["title"].as_str().context("upsert 缺少 title")?;
+            let target_ref = args["target_ref"].as_str().context("upsert 缺少 target_ref")?;
+            let check_instruction = args["check_instruction"].as_str().unwrap_or("");
+            let check_interval_hours = args["check_interval_hours"]
+                .as_u64()
+                .map(|v| v as u32)
+                .unwrap_or(watch::DEFAULT_INTERVAL_HOURS);
+            let last_state_json = args["last_state_json"].as_str();
+            let last_summary = args["last_summary"].as_str();
+            let source_conversation_id = args["source_conversation_id"].as_i64().filter(|&v| v > 0);
+            let source_message_id = args["source_message_id"].as_i64().filter(|&v| v > 0);
+            let owner_assistant_id = args["owner_assistant_id"].as_i64().filter(|&v| v > 0);
+            let check_immediately = args["check_immediately"].as_bool().unwrap_or(false);
+            let (w, created) = watch::upsert(
+                conn,
+                now_ts,
+                watch::UpsertWatchInput {
+                    watch_kind,
+                    title,
+                    target_ref,
+                    check_instruction,
+                    check_interval_hours,
+                    last_state_json,
+                    last_summary,
+                    source_conversation_id,
+                    source_message_id,
+                    owner_assistant_id,
+                    check_immediately,
+                },
+            )?;
+            update_run_trace(conn, session, |doc| {
+                let list = doc
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("checked_watches")
+                    .or_insert_with(|| json!([]));
+                if let Some(arr) = list.as_array_mut() {
+                    push_unique_labeled(arr, w.id, &w.title);
+                }
+            });
+            let _ = app.emit("butler_proactive_changed", ());
+            Ok(json!({ "watch": w, "created": created }))
+        }
+        "update" => {
+            let id = args["id"].as_i64().context("update 缺少 id")?;
+            let revision = args["revision"].as_i64().context("update 缺少 revision")?;
+            let updated = watch::update(
+                conn,
+                now_ts,
+                watch::UpdateWatchInput {
+                    id,
+                    revision,
+                    title: args["title"].as_str(),
+                    check_instruction: args["check_instruction"].as_str(),
+                    check_interval_hours: args["check_interval_hours"].as_u64().map(|v| v as u32),
+                    last_state_json: args["last_state_json"].as_str(),
+                    last_summary: args["last_summary"].as_str(),
+                    status: args["status"].as_str(),
+                    mark_checked: true,
+                },
+            )?;
+            update_run_trace(conn, session, |doc| {
+                let list = doc
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("checked_watches")
+                    .or_insert_with(|| json!([]));
+                if let Some(arr) = list.as_array_mut() {
+                    push_unique_labeled(arr, updated.id, &updated.title);
+                }
+            });
+            let _ = app.emit("butler_proactive_changed", ());
+            Ok(json!({ "watch": updated, "updated": true }))
+        }
+        "pause" | "resume" | "resolve" => {
+            let id = args["id"].as_i64().context("缺少 id")?;
+            let revision = args["revision"].as_i64().context("缺少 revision")?;
+            watch::apply_action(conn, now_ts, id, revision, action)?;
+            let _ = app.emit("butler_proactive_changed", ());
+            Ok(json!({ "id": id, "action": action, "ok": true }))
+        }
+        "remove" => {
+            let id = args["id"].as_i64().context("remove 缺少 id")?;
+            let revision = args["revision"].as_i64().context("remove 缺少 revision")?;
+            watch::apply_action(conn, now_ts, id, revision, "delete")?;
+            let _ = app.emit("butler_proactive_changed", ());
+            Ok(json!({ "id": id, "removed": true }))
+        }
+        other => bail!("不支持的 proactive_watch action: {other}"),
     }
 }
 
@@ -496,13 +1100,17 @@ fn handle_track(
                 None => today,
             };
             let next_check = occurrence - Duration::days(lead_days.into());
-            let source = verify_source_from_args(conn, cfg, args)?;
-            let owner = if source.kind == "butler_contact" { source.assistant } else { None };
+            let evidence = resolve_evidence(app, conn, cfg, args)?;
+            let owner = evidence.owner();
+            let src_conv = evidence.conversation_id();
+            let src_pos = evidence.position();
+            let src_kind = evidence.source_kind().to_owned();
+            let src_quote = evidence.evidence_quote().to_owned();
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let evidence_kind = serde_json::to_string(&(kind, title, date, yearly, lunar, ""))?;
             let _ = tx.execute(
                 "INSERT OR IGNORE INTO butler_proactive_evidence VALUES(?1,?2,?3,?4)",
-                params![source.conversation, source.position, evidence_kind, source.text],
+                params![src_conv, src_pos, evidence_kind, src_quote],
             )?;
             let mut final_title = title.to_owned();
             let mut ordinal = 1usize;
@@ -513,7 +1121,7 @@ fn handle_track(
                          FROM butler_proactive_item WHERE source_conversation_id=?1 AND
                          coalesce(source_message_id,(SELECT seq FROM butler_chat_group_message WHERE id=source_group_post_id),source_position)=?2
                          AND kind=?3 AND title=?4",
-                        params![source.conversation, source.position, kind, final_title, date, yearly, lunar],
+                        params![src_conv, src_pos, kind, final_title, date, yearly, lunar],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
                     .optional()?;
@@ -537,17 +1145,19 @@ fn handle_track(
                 "INSERT INTO butler_proactive_item(uuid,kind,title,detail,tracking_summary,source_conversation_id,source_position,owner_assistant_id,
                  event_date,yearly,calendar_type,lead_days,next_check_at,action_prompt,updated_at,source_message_id,source_group_post_id,high_priority)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'',unixepoch(),
-                    CASE WHEN ?14!='butler_group' THEN ?7 END,
+                    CASE WHEN ?14!='butler_group' AND ?14!='watch' AND ?7>0 THEN ?7 END,
                     CASE WHEN ?14='butler_group' THEN (SELECT id FROM butler_chat_group_message WHERE group_id=?6 AND seq=?7) END,?15)",
                 params![
                     item_uuid, kind, final_title, detail, tracking_summary,
-                    source.conversation, source.position, owner,
+                    src_conv, src_pos, owner,
                     date, yearly, if lunar { "lunar" } else { "solar" },
-                    lead_days, next_check.to_string(), source.kind, high_priority
+                    lead_days, next_check.to_string(), src_kind, high_priority
                 ],
             )?;
             let item_id = tx.last_insert_rowid();
-            topics::link(&tx, item_id, &source, &source.text)?;
+            if let Some(conv_source) = evidence.conversation_source() {
+                topics::link(&tx, item_id, conv_source, &conv_source.text)?;
+            }
             if !detail.is_empty() && kind == "prep_topic" {
                 tx.execute(
                     "INSERT INTO message(conversation_id,message_type,content,metadata_json,token_count)
@@ -570,7 +1180,10 @@ fn handle_track(
             let id = args["id"].as_i64().context("update 缺少 id")?;
             let revision = args["revision"].as_i64().context("update 缺少 revision")?;
             let extra_source = if args.get("source_conversation_id").and_then(Value::as_i64).is_some() {
-                Some(verify_source_from_args(conn, cfg, args)?)
+                match resolve_evidence(app, conn, cfg, args)? {
+                    ResolvedEvidence::Conversation(src) => Some(src),
+                    ResolvedEvidence::Watch { .. } => None,
+                }
             } else {
                 None
             };
@@ -750,14 +1363,11 @@ fn handle_notify(
     } else {
         let title = args["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).context("未传 item_id 时缺少 title")?;
         ensure!(title.chars().count() <= 300 && !delta::sensitive(title), "标题无效或含敏感信息");
-        let source = verify_source_from_args(conn, cfg, args)?;
-        let owner = if force_butler {
-            None
-        } else if source.kind == "butler_contact" {
-            source.assistant
-        } else {
-            None
-        };
+        let evidence = resolve_evidence(app, conn, cfg, args)?;
+        let owner = if force_butler { None } else { evidence.owner() };
+        let src_conv = evidence.conversation_id();
+        let src_pos = evidence.position();
+        let src_kind = evidence.source_kind().to_owned();
         let kind = if !brief.is_empty() { "prep_topic" } else { "open_loop" };
         let item_uuid = uuid::Uuid::new_v4().to_string();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -765,15 +1375,17 @@ fn handle_notify(
             "INSERT INTO butler_proactive_item(uuid,kind,title,detail,source_conversation_id,source_position,owner_assistant_id,
              event_date,yearly,calendar_type,lead_days,next_check_at,action_prompt,updated_at,source_message_id,source_group_post_id,high_priority)
              VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,'solar',0,NULL,'',unixepoch(),
-                CASE WHEN ?9!='butler_group' THEN ?6 END,
+                CASE WHEN ?9!='butler_group' AND ?9!='watch' AND ?6>0 THEN ?6 END,
                 CASE WHEN ?9='butler_group' THEN (SELECT id FROM butler_chat_group_message WHERE group_id=?5 AND seq=?6) END,?10)",
             params![
-                item_uuid, kind, title, brief, source.conversation, source.position, owner,
-                today.to_string(), source.kind, high_priority
+                item_uuid, kind, title, brief, src_conv, src_pos, owner,
+                today.to_string(), src_kind, high_priority
             ],
         )?;
         let new_id = tx.last_insert_rowid();
-        topics::link(&tx, new_id, &source, &source.text)?;
+        if let Some(conv_source) = evidence.conversation_source() {
+            topics::link(&tx, new_id, conv_source, &conv_source.text)?;
+        }
         if !brief.is_empty() {
             tx.execute(
                 "INSERT INTO message(conversation_id,message_type,content,metadata_json,token_count)
@@ -819,11 +1431,15 @@ fn handle_propose(
     ensure!(reason.chars().count() <= 1000, "理由过长");
     ensure!(![title, instruction, reason].iter().any(|s| delta::sensitive(s)), "建议内容含疑似敏感信息");
 
-    let source = verify_source_from_args(conn, cfg, args)?;
+    let evidence = resolve_evidence(app, conn, cfg, args)?;
     let owner = args["owner_assistant_id"]
         .as_i64()
         .filter(|id| *id > 0)
-        .or_else(|| if source.kind == "butler_contact" { source.assistant } else { None });
+        .or_else(|| evidence.owner());
+    let src_conv = evidence.conversation_id();
+    let src_pos = evidence.position();
+    let src_kind = evidence.source_kind().to_owned();
+    let src_quote = evidence.evidence_quote().to_owned();
     let check_assistant = owner.unwrap_or(chief);
     let covered: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM scheduled_task WHERE is_enabled=1 AND assistant_id=?1
@@ -840,7 +1456,7 @@ fn handle_propose(
     let evidence_kind = serde_json::to_string(&("proposal", title, None::<&str>, false, false, instruction))?;
     if tx.execute(
         "INSERT OR IGNORE INTO butler_proactive_evidence VALUES(?1,?2,?3,?4)",
-        params![source.conversation, source.position, evidence_kind, source.text],
+        params![src_conv, src_pos, evidence_kind, src_quote],
     )? == 0
     {
         return Ok(json!({ "created": false, "reason": "相同建议已生成过" }));
@@ -850,15 +1466,17 @@ fn handle_propose(
         "INSERT INTO butler_proactive_item(uuid,kind,title,detail,source_conversation_id,source_position,owner_assistant_id,
          event_date,yearly,calendar_type,lead_days,next_check_at,action_prompt,updated_at,source_message_id,source_group_post_id,high_priority)
          VALUES(?1,'proposal',?2,?3,?4,?5,?6,NULL,0,'solar',0,?7,?8,unixepoch(),
-            CASE WHEN ?9!='butler_group' THEN ?5 END,
+            CASE WHEN ?9!='butler_group' AND ?9!='watch' AND ?5>0 THEN ?5 END,
             CASE WHEN ?9='butler_group' THEN (SELECT id FROM butler_chat_group_message WHERE group_id=?4 AND seq=?5) END,0)",
         params![
-            item_uuid, title, reason, source.conversation, source.position, owner,
-            today.to_string(), instruction, source.kind
+            item_uuid, title, reason, src_conv, src_pos, owner,
+            today.to_string(), instruction, src_kind
         ],
     )?;
     let item_id = tx.last_insert_rowid();
-    topics::link(&tx, item_id, &source, &source.text)?;
+    if let Some(conv_source) = evidence.conversation_source() {
+        topics::link(&tx, item_id, conv_source, &conv_source.text)?;
+    }
     if cfg.allow_notifications {
         delivery::schedule(&tx, Local::now(), cfg)?;
     }
@@ -880,4 +1498,42 @@ fn handle_note(conn: &mut Connection, session: i64, args: &Value) -> Result<Valu
         return Err(anyhow!("未找到会话 #{session} 对应的主动整理运行记录"));
     }
     Ok(json!({ "recorded": true }))
+}
+
+fn handle_escalate(conn: &mut Connection, session: i64, args: &Value) -> Result<Value> {
+    let reason = args["reason"].as_str().map(str::trim).filter(|s| !s.is_empty()).context("缺少 reason")?;
+    let findings_brief = args["findings_brief"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .context("缺少 findings_brief")?;
+    ensure!(reason.chars().count() <= 400, "升级理由超过 400 字上限");
+    ensure!(findings_brief.chars().count() <= 8000, "侦察底稿超过 8000 字上限");
+    ensure!(
+        !delta::sensitive(reason) && !delta::sensitive(findings_brief),
+        "升级内容含疑似敏感信息"
+    );
+    let focus_conversations: Vec<i64> = args["focus_conversations"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_i64).filter(|&v| v > 0).take(16).collect())
+        .unwrap_or_default();
+    let focus_watches: Vec<i64> = args["focus_watches"]
+        .as_array()
+        .map(|arr| arr.iter().filter_map(Value::as_i64).filter(|&v| v > 0).take(16).collect())
+        .unwrap_or_default();
+    let payload = json!({
+        "reason": reason,
+        "focus_conversations": focus_conversations,
+        "focus_watches": focus_watches,
+        "findings_brief": findings_brief,
+    });
+    update_run_trace(conn, session, |doc| {
+        if let Some(obj) = doc.as_object_mut() {
+            obj.insert("escalation".to_string(), payload.clone());
+        }
+    });
+    Ok(json!({
+        "escalated": true,
+        "message": "已登记升级移交，主力整理执行者将带着你的侦察底稿接力深挖；请结束本轮并可简短记录手记。"
+    }))
 }

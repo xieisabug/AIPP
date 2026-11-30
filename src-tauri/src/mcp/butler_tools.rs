@@ -228,30 +228,49 @@ pub fn prepare_scheduled_run_tools(app: &tauri::AppHandle, servers: &mut Vec<MCP
     Ok(())
 }
 
-/// 主动整理运行的工具：使用管家全局 MCP 基线 + 主动整理专用工具（`proactive_*`）+ `load_skill` + `schedule_task`（查看）。
-/// 静默模式（`!allow_notifications`）不注入 `proactive_notify`；去掉需要人在线作答的交互工具、超管写操作和普通会话记忆/派工工具。
+/// 主动整理运行的工具：使用管家全局 MCP 基线 + 主动整理专用工具（`proactive_*`）+ 动态 MCP 加载工具
+/// （`load_mcp_server` / `load_mcp_tool` / `call_mcp_tool`）+ `load_skill` + `schedule_task`（查看）。
+/// 静默模式（`!allow_notifications`）不注入 `proactive_notify`；仅轻量侦察阶段注入 `proactive_escalate`；
+/// 去掉需要人在线作答的交互工具、超管写操作和普通会话记忆/派工工具。
 pub fn prepare_proactive_run_tools(
     app: &tauri::AppHandle,
     servers: &mut Vec<MCPServerWithTools>,
     allow_notifications: bool,
+    include_escalate: bool,
 ) -> Result<(), AppError> {
     let db = MCPDatabase::new(app)?;
     add_baseline(servers, globally_enabled_servers(&db)?);
     let stored = db.get_mcp_servers()?;
     if let Some(server) = stored.iter().find(|s| s.is_builtin && s.command.as_deref() == Some("aipp:agent")) {
-        let tools = db.get_mcp_server_tools(server.id)?;
+        let mut tools = db.get_mcp_server_tools(server.id)?;
         let definitions = get_builtin_tools_for_command("aipp:agent");
         let mut wanted: Vec<&str> = vec![
+            crate::proactive::tools::TOOL_LIST_CONVERSATIONS,
+            crate::proactive::tools::TOOL_READ_THREAD,
+            crate::proactive::tools::TOOL_LIST_ASSISTANTS,
             crate::proactive::tools::TOOL_SEARCH_HISTORY,
+            crate::proactive::tools::TOOL_WATCH,
             crate::proactive::tools::TOOL_MEMORY,
             crate::proactive::tools::TOOL_TRACK,
             crate::proactive::tools::TOOL_PROPOSE,
             crate::proactive::tools::TOOL_NOTE,
+            "load_mcp_server",
+            "load_mcp_tool",
+            "call_mcp_tool",
             "load_skill",
             "schedule_task",
         ];
         if allow_notifications {
             wanted.push(crate::proactive::tools::TOOL_NOTIFY);
+        }
+        if include_escalate {
+            wanted.push(crate::proactive::tools::TOOL_ESCALATE);
+        }
+        if wanted.iter().any(|name| !tools.iter().any(|t| t.tool_name == *name)) {
+            register_builtin_tools(&db, server.id, &definitions)
+                .map_err(|e| AppError::DatabaseError(format!("主动整理补全内置工具失败：{e:#}")))?;
+            tools = db.get_mcp_server_tools(server.id)?;
+            let _ = db.rebuild_dynamic_mcp_catalog_force();
         }
         let direct: Vec<MCPToolInfo> = definitions
             .iter()
@@ -288,6 +307,9 @@ pub fn prepare_proactive_run_tools(
             Some("aipp:agent") => server.tools.retain(|t| {
                 if t.name == crate::proactive::tools::TOOL_NOTIFY {
                     return allow_notifications;
+                }
+                if t.name == crate::proactive::tools::TOOL_ESCALATE {
+                    return include_escalate;
                 }
                 !super::builtin_mcp::templates::is_butler_main_only_agent_tool(&t.name)
                     && !crate::api::butler_peer::is_peer_tool(&t.name)

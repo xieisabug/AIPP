@@ -9,6 +9,7 @@ pub(crate) mod proposal;
 mod runner;
 pub(crate) mod tools;
 mod topics;
+mod watch;
 #[cfg(test)]
 #[path = "proactive_tests.rs"]
 mod tests;
@@ -208,9 +209,14 @@ pub async fn get_butler_proactive_center(app: AppHandle) -> Result<Value, String
             "uuid":r.get::<_,String>(7)?,"revision":r.get::<_,i64>(8)?,"owner":r.get::<_,Option<i64>>(9)?,"instruction":r.get::<_,String>(10)?,
             "source":r.get::<_,i64>(11)?,"position":r.get::<_,i64>(12)?,"yearly":r.get::<_,bool>(13)?,
             "calendar":r.get::<_,String>(14)?,"lead":r.get::<_,u32>(15)?,"tracking":r.get::<_,String>(16)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut runs=conn.prepare("SELECT id,trigger_kind,status,summary,scanned,started_at,conversation_id FROM butler_proactive_run ORDER BY started_at DESC LIMIT 30")?;
-        let runs=runs.query_map([],|r|Ok(json!({"id":r.get::<_,String>(0)?,"trigger":r.get::<_,String>(1)?,"status":r.get::<_,String>(2)?,
-            "summary":r.get::<_,String>(3)?,"scanned":r.get::<_,i64>(4)?,"time":r.get::<_,i64>(5)?,"conversation":r.get::<_,Option<i64>>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut runs=conn.prepare("SELECT id,trigger_kind,status,summary,scanned,started_at,conversation_id,trace_json FROM butler_proactive_run ORDER BY started_at DESC LIMIT 30")?;
+        let runs=runs.query_map([],|r|{
+            let trace_raw: String = r.get::<_, Option<String>>(7)?.unwrap_or_else(|| "{}".into());
+            let trace: Value = serde_json::from_str(&trace_raw).unwrap_or_else(|_| json!({}));
+            Ok(json!({"id":r.get::<_,String>(0)?,"trigger":r.get::<_,String>(1)?,"status":r.get::<_,String>(2)?,
+                "summary":r.get::<_,String>(3)?,"scanned":r.get::<_,i64>(4)?,"time":r.get::<_,i64>(5)?,
+                "conversation":r.get::<_,Option<i64>>(6)?,"trace":trace}))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
         let window=activity_window(&conn,&config(&app)?)?;
         let mut log=conn.prepare("SELECT i.title,q.status,q.occurrence,q.stage,q.fallback_reason,q.external_status,q.external_error
             FROM butler_proactive_delivery_queue q JOIN butler_proactive_item i ON i.id=q.item_id
@@ -218,7 +224,8 @@ pub async fn get_butler_proactive_center(app: AppHandle) -> Result<Value, String
         let deliveries=log.query_map([],|r|Ok(json!({"title":r.get::<_,String>(0)?,"status":r.get::<_,String>(1)?,
             "date":r.get::<_,String>(2)?,"stage":r.get::<_,String>(3)?,"fallback":r.get::<_,Option<String>>(4)?,
             "external":r.get::<_,Option<String>>(5)?,"error":r.get::<_,Option<String>>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(json!({"items":items,"runs":runs,"window":window,"deliveries":deliveries}))
+        let watches = watch::list(&conn, true)?;
+        Ok(json!({"items":items,"watches":watches,"runs":runs,"window":window,"deliveries":deliveries}))
     })().map_err(error)
 }
 
@@ -349,4 +356,60 @@ pub async fn undo_butler_proactive_memory(
         Ok(())
     })()
     .map_err(error)
+}
+
+#[tauri::command]
+pub async fn upsert_butler_proactive_watch(
+    app: AppHandle,
+    watch_kind: String,
+    title: String,
+    target_ref: String,
+    check_instruction: Option<String>,
+    check_interval_hours: Option<u32>,
+) -> Result<Value, String> {
+    (|| -> Result<Value> {
+        let mut conn = connection(&app)?;
+        let now_ts = Local::now().timestamp();
+        let (w, created) = watch::upsert(
+            &mut conn,
+            now_ts,
+            watch::UpsertWatchInput {
+                watch_kind: &watch_kind,
+                title: &title,
+                target_ref: &target_ref,
+                check_instruction: check_instruction.as_deref().unwrap_or(""),
+                check_interval_hours: check_interval_hours.unwrap_or(watch::DEFAULT_INTERVAL_HOURS),
+                last_state_json: None,
+                last_summary: None,
+                source_conversation_id: None,
+                source_message_id: None,
+                owner_assistant_id: None,
+                check_immediately: true,
+            },
+        )?;
+        let _ = app.emit("butler_proactive_changed", ());
+        Ok(json!({ "watch": w, "created": created }))
+    })()
+    .map_err(error)
+}
+
+#[tauri::command]
+pub async fn update_butler_proactive_watch(
+    app: AppHandle,
+    id: i64,
+    revision: i64,
+    action: String,
+) -> Result<(), String> {
+    (|| -> Result<()> {
+        let mut conn = connection(&app)?;
+        watch::apply_action(&mut conn, Local::now().timestamp(), id, revision, &action)?;
+        let _ = app.emit("butler_proactive_changed", ());
+        Ok(())
+    })()
+    .map_err(error)
+}
+
+#[tauri::command]
+pub async fn run_butler_proactive_watch_now(app: AppHandle, id: i64) -> Result<String, String> {
+    runner::run_for_watch(&app, id).await.map_err(error)
 }

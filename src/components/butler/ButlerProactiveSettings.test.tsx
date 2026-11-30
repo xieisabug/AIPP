@@ -46,10 +46,11 @@ describe("ButlerProactiveSettings", () => {
         expect(screen.queryByRole("button", { name: /跟进事项与整理手记/ })).not.toBeInTheDocument();
     });
 
-    it("should not render fixed ability checkboxes or separate feishu recipient input", () => {
+    it("should not render fixed ability checkboxes, standalone small_model select, or separate feishu recipient input", () => {
         render(<ButlerProactiveSettings value={base} onChange={vi.fn()} onOpenCenter={vi.fn()} />);
         expect(screen.queryByText("可以做的事")).not.toBeInTheDocument();
         expect(screen.queryByLabelText("飞书提醒接收人")).not.toBeInTheDocument();
+        expect(screen.queryByRole("combobox", { name: "初筛模型" })).not.toBeInTheDocument();
         expect(screen.getByRole("switch", { name: "主动提醒与推送" })).toBeInTheDocument();
         expect(screen.getByRole("textbox", { name: "整理偏好与关注重点" })).toBeInTheDocument();
     });

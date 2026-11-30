@@ -63,7 +63,7 @@ export default function ProactiveCard({ data, conversation, message, grouped }: 
         {grouped && item?.title && <p>{item.title}</p>}
         <div className="flex items-center gap-3 text-muted-foreground">
             <span>{data.kind === "proposal" ? "主动建议" : data.kind === "milestone" ? "纪念日关怀" : data.brief ? "提前准备" : "管家整理"}</span>
-            {local && <button type="button" className="underline" onClick={() => showConversation(data.source, data.position)}>查看原话</button>}
+            {local && data.position > 0 && <button type="button" className="underline" onClick={() => showConversation(data.source, data.position)}>查看原话</button>}
             {local && data.brief && <button type="button" className="underline" onClick={() => setShowBrief(!showBrief)}>{showBrief ? "收起简报" : "查看简报"}</button>}
         </div>
         {showBrief && data.brief && <MessagePreviewToolCall conversationId={conversation} parameters={JSON.stringify({ message_id: data.brief, title: "预研简报" })} />}

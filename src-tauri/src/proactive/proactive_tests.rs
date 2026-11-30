@@ -271,3 +271,125 @@ fn test_proactive_retention_keeps_only_final_brief_at_original_message_id() {
         "butler_proactive_brief"
     );
 }
+
+#[test]
+fn test_proactive_watch_lifecycle_and_due_advancement() {
+    let mut db = db();
+    let now = 1_750_000_000i64;
+    let (w, created) = watch::upsert(
+        &mut db,
+        now,
+        watch::UpsertWatchInput {
+            watch_kind: "pr_mr",
+            title: "PR #142 修复同步锁",
+            target_ref: "https://github.com/org/aipp/pull/142",
+            check_instruction: "检查合并状态、CI 和 review 意见",
+            check_interval_hours: 4,
+            last_state_json: Some(r#"{"state":"open","ci":"running"}"#),
+            last_summary: Some("刚创建，CI 运行中"),
+            source_conversation_id: Some(10),
+            source_message_id: Some(3),
+            owner_assistant_id: Some(8),
+            check_immediately: false,
+        },
+    )
+    .unwrap();
+    assert!(created);
+    assert_eq!(w.status, "active");
+    assert_eq!(w.next_check_at, now + 4 * 3600);
+    assert!(!watch::has_due(&db, now + 3600).unwrap());
+    assert!(watch::has_due(&db, now + 4 * 3600).unwrap());
+
+    // 同一 (watch_kind, target_ref) upsert 应幂等更新而不是重复建行
+    let (w2, created2) = watch::upsert(
+        &mut db,
+        now + 60,
+        watch::UpsertWatchInput {
+            watch_kind: "pr_mr",
+            title: "PR #142 修复同步锁（更新）",
+            target_ref: "https://github.com/org/aipp/pull/142",
+            check_instruction: "",
+            check_interval_hours: 4,
+            last_state_json: None,
+            last_summary: None,
+            source_conversation_id: None,
+            source_message_id: None,
+            owner_assistant_id: None,
+            check_immediately: true,
+        },
+    )
+    .unwrap();
+    assert!(!created2);
+    assert_eq!(w2.id, w.id);
+    assert_eq!(w2.revision, 2);
+    assert_eq!(watch::due(&db, now + 60, 10).unwrap().len(), 1);
+
+    // 未显式更新的到期 watch 结束后自动推后一个周期
+    watch::advance_unmodified_due(&db, &[(w2.id, w2.revision)], now + 120).unwrap();
+    assert!(!watch::has_due(&db, now + 120).unwrap());
+
+    // 显式 update 刷新状态并标为 resolved 闭环
+    let resolved = watch::update(
+        &mut db,
+        now + 200,
+        watch::UpdateWatchInput {
+            id: w2.id,
+            revision: w2.revision,
+            title: None,
+            check_instruction: None,
+            check_interval_hours: None,
+            last_state_json: Some(r#"{"state":"merged"}"#),
+            last_summary: Some("已合并"),
+            status: Some("resolved"),
+            mark_checked: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(resolved.status, "resolved");
+    assert!(watch::list(&db, false).unwrap().is_empty());
+    assert_eq!(watch::list(&db, true).unwrap().len(), 1);
+}
+
+#[test]
+fn test_proactive_browsing_sees_assistant_replies_and_tasks() {
+    let db = db();
+    db.execute(
+        "INSERT INTO conversation(id,name,assistant_id,conversation_kind,is_hidden_from_normal_chat_list)
+         VALUES(20,'独立编码任务',8,'butler_task',1)",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO message(id,conversation_id,message_type,content)
+         VALUES(10,20,'user','帮我提交 PR'),(11,20,'response','已提交 https://github.com/org/aipp/pull/999 请关注')",
+        [],
+    )
+    .unwrap();
+    let cfg = Config::default();
+    let mut names = std::collections::HashMap::new();
+    names.insert(8, "代码助手".to_string());
+
+    let convs = delta::list_conversations(&db, &cfg, &names, None, 20).unwrap();
+    assert!(convs.iter().any(|c| c.conversation_id == 20 && c.last_assistant_preview.contains("pull/999")));
+
+    let thread = delta::read_thread(&db, &cfg, &names, 20, None, None, None, 10).unwrap();
+    assert_eq!(thread.messages.len(), 2);
+    assert_eq!(thread.messages[1].role, "assistant");
+    assert!(thread.messages[1].text.contains("pull/999"));
+
+    let hits = delta::search_all(&db, &cfg, &names, "pull/999", None, None, 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].role, "assistant");
+    assert_eq!(hits[0].conversation_id, 20);
+
+    // 助手回复中的原话可以通过 quote_any 验证
+    let cited = delta::quote_any(&db, &cfg, 20, 11, "https://github.com/org/aipp/pull/999").unwrap();
+    assert!(cited.is_some());
+
+    // 增量 enrich_sources 应把紧随其后的助手回复拼出来
+    let rows = delta::read(&db, &cfg, true).unwrap();
+    let enriched = delta::enrich_sources(&db, &rows, &names);
+    let tea = enriched.iter().find(|t| t.conversation == 10 && t.user_text.contains("喝茶")).unwrap();
+    assert_eq!(tea.assistant_name, "代码助手");
+    assert!(tea.assistant_reply_preview.contains("我的推断"));
+}

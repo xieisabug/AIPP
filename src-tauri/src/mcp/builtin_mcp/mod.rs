@@ -1725,12 +1725,12 @@ pub async fn execute_aipp_builtin_tool(
             };
             use crate::api::operation_api::{confirm_acp_permission, confirm_operation_permission};
             use crate::mcp::builtin_mcp::templates::{
-                is_butler_conversation_kind, is_butler_only_agent_tool,
+                is_butler_conversation_kind, requires_butler_chat,
             };
             use agent::types::*;
 
-            // Runtime guard: butler-only agent tools require butler conversation
-            if is_butler_only_agent_tool(&tool_name) {
+            // Proactive tools validate their own execution session in proactive::tools::dispatch.
+            if requires_butler_chat(&tool_name) {
                 let is_butler_conv = conversation_id
                     .and_then(|cid| get_conversation_kind(&app_handle, cid))
                     .map(|kind| is_butler_conversation_kind(&kind))

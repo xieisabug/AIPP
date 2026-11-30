@@ -44,7 +44,12 @@ pub(super) fn sources(db: &Connection, cfg: &Config, item: i64) -> Result<Vec<So
     let mut records = stmt.query([item])?;
     let mut out = Vec::new();
     while let Some(r) = records.next()? {
-        if let Some(s) = delta::quote(db, cfg, r.get(0)?, r.get(1)?, &r.get::<_, String>(2)?)? {
+        let cid: i64 = r.get(0)?;
+        let pos: i64 = r.get(1)?;
+        let quote_text: String = r.get(2)?;
+        if let Some(s) = delta::quote(db, cfg, cid, pos, &quote_text)?
+            .or(delta::quote_any(db, cfg, cid, pos, &quote_text)?)
+        {
             out.push(s);
         }
     }
@@ -89,7 +94,7 @@ pub(super) fn local_brief(db: &Connection, item: i64) -> Result<Option<i64>> {
     Ok(Some(id))
 }
 
-const SCOPE: &str = "((?1 AND (c.conversation_kind='butler_contact' OR (c.conversation_kind='butler_main'
+const SCOPE: &str = "((?1 AND (c.conversation_kind IN ('butler_contact','butler_task') OR (c.conversation_kind='butler_main'
     AND c.id IN (SELECT butler_conversation_id FROM butler_main_state)))) OR (?2 AND c.conversation_kind='normal'
     AND c.is_hidden_from_normal_chat_list=0) OR (?3 AND c.conversation_kind='butler_group'))";
 

@@ -126,11 +126,17 @@ impl PermissionManager {
         butler_trust_applies(kind.as_deref())
     }
 
-    fn is_scheduled_run_conversation(&self, conversation_id: i64) -> bool {
+    fn is_unattended_admitted_conversation(&self, conversation_id: i64) -> bool {
         ConversationDatabase::new(&self.app_handle)
             .ok()
             .and_then(|db| db.conversation_repo().ok()?.read(conversation_id).ok()?)
-            .is_some_and(|conversation| conversation.conversation_kind == crate::db::message_preview::SCHEDULED_RUN_KIND)
+            .is_some_and(|conversation| {
+                matches!(
+                    conversation.conversation_kind.as_str(),
+                    crate::db::message_preview::SCHEDULED_RUN_KIND
+                        | crate::proactive::tools::PROACTIVE_RUN_KIND
+                )
+            })
     }
 
     fn get_assistant_id_from_conversation(&self, conversation_id: i64) -> Option<i64> {
@@ -662,10 +668,10 @@ impl PermissionManager {
             return Ok(true);
         }
 
-        // 7. 定时任务运行：这次调用已通过无人值守准入（审核或总管家裁决），不再弹窗等人
+        // 7. 定时任务或主动整理运行：这次调用已通过无人值守准入（审核或总管家裁决），不再弹窗等人
         if let Some(conv_id) = conversation_id {
-            if self.is_scheduled_run_conversation(conv_id) {
-                debug!(path = %path, conversation_id = conv_id, "Path allowed for admitted scheduled run call");
+            if self.is_unattended_admitted_conversation(conv_id) {
+                debug!(path = %path, conversation_id = conv_id, "Path allowed for admitted unattended run call");
                 return Ok(true);
             }
         }
@@ -715,9 +721,12 @@ impl PermissionManager {
     }
 }
 
-/// 管家可信工作区只授予管家会话；无会话或普通聊天不继承。
+/// 管家可信工作区只授予管家会话与后台主动整理会话；无会话或普通聊天不继承。
 pub(crate) fn butler_trust_applies(conversation_kind: Option<&str>) -> bool {
-    conversation_kind.is_some_and(crate::mcp::builtin_mcp::templates::is_butler_conversation_kind)
+    conversation_kind.is_some_and(|kind| {
+        crate::mcp::builtin_mcp::templates::is_butler_conversation_kind(kind)
+            || kind == crate::proactive::tools::PROACTIVE_RUN_KIND
+    })
 }
 
 #[cfg(test)]

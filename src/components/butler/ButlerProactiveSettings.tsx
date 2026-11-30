@@ -108,16 +108,16 @@ export default function ButlerProactiveSettings({ value, error, onChange, onOpen
     const adoptable = !value.adaptive_window && suggestion
         && (suggestion.release !== value.release || suggestion.digest !== value.digest) ? suggestion : undefined;
 
-    const apiModelValues = new Set(models.map(m => `${m.code}%%${m.llm_provider_id}`));
-    const lightPatrolChain = [
-        value.small_model,
-        getConfigValue("experimental", "butler_helper_model_id"),
-        getConfigValue("conversation_summary", "default_light_model"),
-        getConfigValue("experimental", "butler_model_id"),
-    ];
+    const apiModelMap = new Map(models.map(m => [`${m.code}%%${m.llm_provider_id}`, m.name]));
+    const agentModelMap = new Map(agentModels.filter(m => m.id > 0).map(m => [`${m.code}%%${m.llm_provider_id}`, m.name]));
+    const helperLight = getConfigValue("experimental", "butler_helper_model_id");
     const defaultLight = getConfigValue("conversation_summary", "default_light_model");
-    const nativeLight = agentModels.some(m => m.id > 0 && `${m.code}%%${m.llm_provider_id}` === defaultLight);
-    const lightPatrolPaused = !modelsLoading && !agentsLoading && !nativeLight && !lightPatrolChain.some(candidate => candidate && apiModelValues.has(candidate));
+    const activeLightModelName =
+        (helperLight && apiModelMap.get(helperLight))
+        || (defaultLight && (apiModelMap.get(defaultLight) || agentModelMap.get(defaultLight)))
+        || (value.small_model && apiModelMap.get(value.small_model))
+        || undefined;
+    const lightPatrolPaused = !modelsLoading && !agentsLoading && !activeLightModelName;
 
     return <>
         <SettingsGroup
@@ -163,22 +163,13 @@ export default function ButlerProactiveSettings({ value, error, onChange, onOpen
                     />
                 </div>
                 <Row
-                    label="初筛模型"
+                    label="整理执行者"
                     description={
                         lightPatrolPaused
-                            ? "未配置可用的初筛、辅助、轻量或总管家模型，轻巡检已暂停（不记失败）。配置轻量模型或初筛模型后自动恢复。"
-                            : "聊后与定期巡检使用配置的模型初筛。未配置可用的初筛、辅助、轻量或总管家模型时，暂停轻巡检。"
+                            ? "负责深度复盘、手动整理与复杂研判。当前未配置管家辅助模型或全局轻量模型，聊后与定期轻巡检已暂停（不会静默消耗主力模型额度）。"
+                            : `负责深度复盘、手动整理与复杂研判；聊后、定期与常规关注巡检会自动复用轻量模型${activeLightModelName ? `（${activeLightModelName}）` : ""}带动态 MCP 与全量 Skills 多轮侦察，遇到复杂线索再升级移交。`
                     }
                 >
-                    <Select value={value.small_model || INHERIT} onValueChange={v => set("small_model", v === INHERIT ? "" : v)}>
-                        <SelectTrigger aria-label="初筛模型" className="w-64"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                            <SelectItem value={INHERIT}>沿用管家辅助模型</SelectItem>
-                            {models.map(m => <SelectItem key={m.id} value={`${m.code}%%${m.llm_provider_id}`}>{m.name}</SelectItem>)}
-                        </SelectContent>
-                    </Select>
-                </Row>
-                <Row label="整理执行者" description="负责深度复盘、资料调研、整理工作区与撰写提醒。支持普通模型或原生 Agent 助手。">
                     <Select value={value.deep_model || INHERIT} onValueChange={v => set("deep_model", v === INHERIT ? "" : v)}>
                         <SelectTrigger aria-label="整理执行者" className="w-64"><SelectValue /></SelectTrigger>
                         <SelectContent>

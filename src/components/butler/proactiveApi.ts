@@ -12,11 +12,41 @@ export interface ProactiveItem {
     next?: string; revision: number; owner?: number; instruction: string; source: number; position: number;
     yearly: boolean; calendar: string; lead: number;
 }
+export interface ProactiveWatch {
+    id: number;
+    uuid: string;
+    watch_kind: "pr_mr" | "repo" | "project" | "external_thread" | "custom" | string;
+    title: string;
+    target_ref: string;
+    check_instruction: string;
+    check_interval_hours: number;
+    next_check_at: number;
+    last_checked_at?: number | null;
+    last_state_json: string;
+    last_summary: string;
+    status: "active" | "paused" | "resolved" | string;
+    source_conversation_id?: number | null;
+    source_message_id?: number | null;
+    owner_assistant_id?: number | null;
+    revision: number;
+    created_at: number;
+    updated_at: number;
+}
+export interface ProactiveRunTrace {
+    tier?: "light_only" | "escalated" | "deep_only" | string;
+    tool_calls_total?: number;
+    read_conversations?: { id: number; label: string }[];
+    checked_watches?: { id: number; label: string }[];
+    mcp_servers?: string[];
+    skills?: string[];
+    escalation?: { reason?: string };
+}
 export interface Center {
     deliveries: {title:string;status:string;date:string;stage:string;fallback?:string;external?:string;error?:string}[];
     window?: { release: string; digest: string; days: number };
     items: ProactiveItem[];
-    runs: { id: string; trigger: string; status: string; summary: string; scanned: number; time: number; conversation?: number }[];
+    watches?: ProactiveWatch[];
+    runs: { id: string; trigger: string; status: string; summary: string; scanned: number; time: number; conversation?: number; trace?: ProactiveRunTrace }[];
 }
 export interface Delivery {
     origin: "butler_proactive"; role: "result"; uuid: string; item: number; delivery: number; source: number;
@@ -37,6 +67,16 @@ export const center = () => invoke<Center>("get_butler_proactive_center");
 export const changeItem = (id: number, revision: number, action: string, deliveryId?: number, title?: string,
     timing?: {date:string;yearly:boolean;calendar:string;lead:number}) =>
     invoke<void>("update_butler_proactive_item", { id, revision, action, deliveryId, title, timing });
+export const upsertWatch = (payload: {
+    watchKind: string;
+    title: string;
+    targetRef: string;
+    checkInstruction?: string;
+    checkIntervalHours?: number;
+}) => invoke<{ watch: ProactiveWatch; created: boolean }>("upsert_butler_proactive_watch", payload);
+export const changeWatch = (id: number, revision: number, action: "pause" | "resume" | "resolve" | "check_now" | "delete") =>
+    invoke<void>("update_butler_proactive_watch", { id, revision, action });
+export const runWatchNow = (id: number) => invoke<string>("run_butler_proactive_watch_now", { id });
 export const undoProactiveMemory = (id: number, revision: number) => invoke<void>("undo_butler_proactive_memory", { id, revision });
 
 export interface Confirmation {

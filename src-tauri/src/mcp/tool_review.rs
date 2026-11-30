@@ -733,6 +733,60 @@ fn resolve_review_context_from_conn(
     })
 }
 
+fn build_proactive_review_intent(
+    app_handle: &tauri::AppHandle,
+    conn: &rusqlite::Connection,
+    conversation_id: i64,
+) -> ReviewPromptContext {
+    let trigger: String = conn
+        .query_row(
+            "SELECT trigger_kind FROM butler_proactive_run WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
+            [conversation_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| "proactive".into());
+    let mut lines = vec![format!(
+        "触发方式：{trigger}。用户已启用 AIPP 后台主动整理与持续巡检，授权管家以只读方式翻看历史、检查已授权工作区仓库状态、拉取 MR/PR/Issue/CI/外部应用只读状态并分析潜在问题。"
+    )];
+    if let Ok(sys_db) = crate::db::system_db::SystemDatabase::new(app_handle) {
+        if let Ok(Some(cfg_row)) = sys_db.get_feature_config("butler_proactive", "settings") {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&cfg_row.value) {
+                if let Some(custom) = val["custom_instructions"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    lines.push(format!("用户明确配置的整理偏好与关注重点：{custom}"));
+                }
+            }
+        }
+    }
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT watch_kind, title, target_ref FROM butler_proactive_watch WHERE status='active' ORDER BY updated_at DESC LIMIT 15",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok(format!(
+                "- [{}] {} ({})",
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?
+            ))
+        }) {
+            let watches: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+            if !watches.is_empty() {
+                lines.push(format!("当前持续关注清单（Watchlist）：\n{}", watches.join("\n")));
+            }
+        }
+    }
+    lines.push(
+        "放行边界：允许针对关注目标与已授权工作区的只读探测、本地 git/gh/glab/只读 MCP 状态查询与只读文件分析；拦截任何远端写入（发表评论、合并、推送、发外部消息）、修改/删除代码与文件、或凭据外泄操作。".into(),
+    );
+    ReviewPromptContext {
+        intent: Some(ReviewIntent {
+            label: "后台主动整理与巡检任务（无人值守，已授权只读调研与状态核查，禁止未确认写操作）",
+            text: lines.join("\n\n"),
+        }),
+        peer_context: None,
+        recent_steps: None,
+    }
+}
+
 fn load_review_context(
     app_handle: &tauri::AppHandle,
     conversation_id: i64,
@@ -744,6 +798,9 @@ fn load_review_context(
     let kind: String = conn.query_row(
         "SELECT conversation_kind FROM conversation WHERE id = ?1", [conversation_id], |row| row.get(0),
     ).map_err(|e| e.to_string())?;
+    if kind == crate::proactive::tools::PROACTIVE_RUN_KIND {
+        return Ok(build_proactive_review_intent(app_handle, &conn, conversation_id));
+    }
     let scheduled = kind == crate::db::message_preview::SCHEDULED_RUN_KIND;
     resolve_review_context_from_conn(&conn, conversation_id, message_id, scheduled).map_err(|e| e.to_string())
 }

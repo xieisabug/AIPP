@@ -17,7 +17,41 @@ const content = {
         item({ id: 1, title: "妈妈生日", status: "active", date: "03-14", yearly: true, calendar: "lunar", lead: 3, revision: 2 }),
         item({ id: 2, title: "整理季度报销单", status: "dismissed" }),
     ],
-    runs: [{ id: "r1", trigger: "manual", status: "failed", summary: "初筛模型调用失败：HTTP 429", scanned: 1, time: 1_700_000_000 }],
+    watches: [
+        {
+            id: 7,
+            uuid: "w-7",
+            watch_kind: "pr_mr",
+            title: "PR #142 修复同步锁",
+            target_ref: "https://github.com/org/aipp/pull/142",
+            check_instruction: "检查合并状态和 CI",
+            check_interval_hours: 6,
+            next_check_at: 1_700_020_000,
+            last_checked_at: 1_700_000_000,
+            last_state_json: "{}",
+            last_summary: "CI 通过，等待 Review",
+            status: "active",
+            revision: 3,
+            created_at: 1_699_990_000,
+            updated_at: 1_700_000_000,
+        },
+    ],
+    runs: [{
+        id: "r1",
+        trigger: "patrol",
+        status: "acted",
+        summary: "巡检并确认无异常",
+        scanned: 2,
+        time: 1_700_000_000,
+        trace: {
+            tier: "escalated",
+            tool_calls_total: 5,
+            read_conversations: [{ id: 10, label: "项目讨论" }],
+            checked_watches: [{ id: 7, label: "PR #142 修复同步锁" }],
+            mcp_servers: ["github"],
+            skills: ["lark-im"],
+        },
+    }],
     deliveries: [],
 };
 
@@ -52,4 +86,24 @@ it("should show the load failure reason", async () => {
     invoke.mockRejectedValue("database is locked");
     render(<ButlerProactiveCenter open onOpenChange={vi.fn()} enabled />);
     expect(await screen.findByRole("alert")).toHaveTextContent("读取主动整理内容失败：database is locked");
+});
+
+it("should display active watches tab and trigger immediate watch patrol", async () => {
+    render(<ButlerProactiveCenter open onOpenChange={vi.fn()} enabled />);
+    const watchTab = await screen.findByRole("tab", { name: "持续关注 1" });
+    fireEvent.mouseDown(watchTab);
+    fireEvent.click(watchTab);
+    expect(await screen.findByText("PR #142 修复同步锁")).toBeInTheDocument();
+    expect(screen.getByText("CI 通过，等待 Review")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "立即巡检" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("run_butler_proactive_watch_now", { id: 7 }));
+
+    const runsTab = screen.getByRole("tab", { name: "整理手记" });
+    fireEvent.mouseDown(runsTab);
+    fireEvent.click(runsTab);
+    expect(await screen.findByText("轻量侦察 → 主力深挖")).toBeInTheDocument();
+    expect(screen.getByText("翻看：项目讨论")).toBeInTheDocument();
+    expect(screen.getByText("巡检：PR #142 修复同步锁")).toBeInTheDocument();
+    expect(screen.getByText("MCP：github")).toBeInTheDocument();
+    expect(screen.getByText("Skill：lark-im")).toBeInTheDocument();
 });

@@ -13,7 +13,8 @@ CREATE TABLE IF NOT EXISTS butler_proactive_run (
     scanned INTEGER NOT NULL DEFAULT 0,
     conversation_id INTEGER,
     started_at INTEGER NOT NULL,
-    finished_at INTEGER
+    finished_at INTEGER,
+    trace_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_proactive_run_time ON butler_proactive_run(started_at);
 CREATE TABLE IF NOT EXISTS butler_proactive_item (
@@ -96,3 +97,25 @@ CREATE TABLE IF NOT EXISTS butler_proactive_source (
     UNIQUE(item_id,message_id,quote),
     UNIQUE(item_id,group_post_id,quote)
 );
+CREATE TABLE IF NOT EXISTS butler_proactive_watch (
+    id INTEGER PRIMARY KEY,
+    uuid TEXT NOT NULL UNIQUE,
+    watch_kind TEXT NOT NULL CHECK(watch_kind IN ('pr_mr','repo','project','external_thread','custom')),
+    title TEXT NOT NULL,
+    target_ref TEXT NOT NULL,
+    check_instruction TEXT NOT NULL DEFAULT '',
+    check_interval_hours INTEGER NOT NULL DEFAULT 6,
+    next_check_at INTEGER NOT NULL,
+    last_checked_at INTEGER,
+    last_state_json TEXT NOT NULL DEFAULT '{}',
+    last_summary TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','resolved')),
+    source_conversation_id INTEGER,
+    source_message_id INTEGER,
+    owner_assistant_id INTEGER,
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(watch_kind, target_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_watch_due ON butler_proactive_watch(status, next_check_at);

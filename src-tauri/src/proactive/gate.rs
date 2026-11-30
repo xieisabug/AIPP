@@ -24,6 +24,207 @@ fn refuse_with_proposal_hint(reason: &str) -> Admission {
     ))
 }
 
+/// 严格判定单条只读探测命令（禁止任何 shell 元字符、管道、重定向、命令替换与写子命令），
+/// 允许主动整理在后台顺畅执行只读 `git` / `gh` / `glab` 状态核查，无需被审核误拦。
+pub(crate) fn is_safe_readonly_proactive_command(raw_cmd: &str) -> bool {
+    let cmd = raw_cmd.trim();
+    if cmd.is_empty() || cmd.len() > 1000 || delta::sensitive(cmd) {
+        return false;
+    }
+    if cmd.chars().any(|c| matches!(c, ';' | '|' | '&' | '`' | '$' | '>' | '<' | '\n' | '\r' | '(' | ')')) {
+        return false;
+    }
+    let Some(tokens) = split_simple_shell_args(cmd) else {
+        return false;
+    };
+    if tokens.is_empty() {
+        return false;
+    }
+    let bin = tokens[0]
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(&tokens[0])
+        .trim_end_matches(".exe")
+        .to_ascii_lowercase();
+    let args = &tokens[1..];
+    match bin.as_str() {
+        "git" => is_readonly_git(args),
+        "gh" => is_readonly_gh(args),
+        "glab" => is_readonly_glab(args),
+        _ => false,
+    }
+}
+
+fn split_simple_shell_args(input: &str) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in input.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '\'' || ch == '"' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if quote.is_some() {
+        return None;
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    Some(out)
+}
+
+fn is_readonly_git(args: &[String]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "-C" || a == "--git-dir" || a == "--work-tree" {
+            if i + 1 >= args.len() {
+                return false;
+            }
+            i += 2;
+        } else if a == "--no-pager" {
+            i += 1;
+        } else if a.starts_with('-') {
+            // 禁止 -c（可覆盖 core.fsmonitor/sshCommand 等任意命令配置）及其他未知全局参数
+            return false;
+        } else {
+            break;
+        }
+    }
+    let Some(sub) = args.get(i).map(String::as_str) else {
+        return false;
+    };
+    let rest = &args[i + 1..];
+    if rest.iter().any(|a| {
+        let lc = a.to_ascii_lowercase();
+        lc.starts_with("--exec")
+            || lc.starts_with("--upload-pack")
+            || lc.starts_with("--receive-pack")
+            || lc.starts_with("--output")
+            || lc == "-o"
+            || lc == "-c"
+    }) {
+        return false;
+    }
+    match sub {
+        "status" | "log" | "diff" | "show" | "rev-parse" | "ls-files" | "describe" | "shortlog" | "merge-base" | "rev-list" | "ls-remote" => true,
+        "branch" => rest.iter().all(|a| {
+            matches!(
+                a.as_str(),
+                "-a" | "--all" | "-r" | "--remotes" | "-v" | "-vv" | "--list" | "--show-current" | "--merged" | "--no-merged"
+            )
+        }),
+        "remote" => rest.is_empty() || rest.iter().all(|a| matches!(a.as_str(), "-v" | "--verbose" | "show") || !a.starts_with('-')) && !rest.iter().any(|a| matches!(a.as_str(), "add" | "remove" | "rm" | "rename" | "set-url" | "prune" | "set-head" | "set-branches")),
+        _ => false,
+    }
+}
+
+fn is_readonly_gh(args: &[String]) -> bool {
+    if args.len() < 2 {
+        return args.first().map(String::as_str) == Some("status");
+    }
+    if args.iter().any(|a| matches!(a.as_str(), "-w" | "--web")) {
+        return false;
+    }
+    match (args[0].as_str(), args[1].as_str()) {
+        ("pr", "list" | "view" | "status" | "checks" | "diff") => true,
+        ("issue", "list" | "view" | "status") => true,
+        ("run", "list" | "view") => true,
+        ("repo", "list" | "view") => true,
+        ("release", "list" | "view") => true,
+        _ => false,
+    }
+}
+
+fn is_readonly_glab(args: &[String]) -> bool {
+    if args.len() < 2 {
+        return false;
+    }
+    if args.iter().any(|a| matches!(a.as_str(), "-w" | "--web")) {
+        return false;
+    }
+    match (args[0].as_str(), args[1].as_str()) {
+        ("mr", "list" | "view" | "diff") => true,
+        ("issue", "list" | "view") => true,
+        ("ci", "status" | "list" | "view" | "get") => true,
+        _ => false,
+    }
+}
+
+fn is_readonly_proactive_operation(
+    app: &tauri::AppHandle,
+    tool_name: &str,
+    parameters: &str,
+) -> Option<&'static str> {
+    let args: serde_json::Value = serde_json::from_str(parameters).ok()?;
+    match tool_name {
+        "execute_bash" => {
+            let cmd = args["command"].as_str()?;
+            is_safe_readonly_proactive_command(cmd).then_some("主动整理只读命令（git/gh/glab）")
+        }
+        "read_file" | "list_directory" => {
+            let path = args["file_path"]
+                .as_str()
+                .or_else(|| args["path"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            if is_path_in_any_authorized_workspace(app, path) {
+                Some("主动整理读取已授权工作区文件")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn is_path_in_any_authorized_workspace(app: &tauri::AppHandle, path: &str) -> bool {
+    use std::path::Path;
+    let target = Path::new(path);
+    if !target.is_absolute() {
+        return false;
+    }
+    if let Ok(assistant_db) = crate::db::assistant_db::AssistantDatabase::new(app) {
+        let llm_db = crate::db::llm_db::LLMDatabase::new(app).ok();
+        if let Ok(assistants) = assistant_db.get_assistants() {
+            for a in assistants {
+                if assistant_db.is_path_in_assistant_workspace(a.id, path).unwrap_or(false) {
+                    return true;
+                }
+                if let Some(ref ldb) = llm_db {
+                    if let Ok(Some(cwd)) = crate::api::assistant_api::configured_agent_workspace(&assistant_db, ldb, a.id) {
+                        if crate::api::ai::working_directory::contains_file_path(&cwd, target) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(sys_db) = crate::db::system_db::SystemDatabase::new(app) {
+        if let Ok(Some(cfg)) = sys_db.get_feature_config("experimental", "butler_trusted_workspaces") {
+            let dirs: Vec<String> = crate::api::butler_api::parse_trusted_workspaces(&cfg.value)
+                .into_iter()
+                .map(|w| w.path)
+                .collect();
+            for dir in dirs {
+                if crate::api::ai::working_directory::contains_file_path(Path::new(&dir), target) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// 主动整理工具调用前置硬约束。
 pub(crate) fn proactive_tool_restriction(
     is_builtin: bool,
@@ -68,6 +269,11 @@ pub async fn admit_call(app: &tauri::AppHandle, conversation_id: i64, call_id: i
     }
     if let Some(reason) = proactive_tool_restriction(server.is_builtin, command, &call.tool_name, &call.parameters) {
         return refuse_with_proposal_hint(&reason);
+    }
+    if server.is_builtin && command == Some("aipp:operation") {
+        if let Some(reason) = is_readonly_proactive_operation(app, &call.tool_name, &call.parameters) {
+            return Admission::Run(reason.to_string());
+        }
     }
     match tool_review::review_unattended(app, conversation_id, call_id).await {
         UnattendedReview::Exempt => Admission::Run("免审核工具".to_string()),
@@ -140,6 +346,25 @@ pub(crate) async fn review_native_permission(
         || crate::mcp::builtin_mcp::contains_manual_review_command_keyword(title)
     {
         return Err((select_reject_option(&event.options), "包含 rm/删除类高危命令，后台主动整理拒绝执行".into()));
+    }
+    if let Some(allow_once) = event
+        .options
+        .iter()
+        .find(|o| o.kind == "allow_once" && !o.option_id.is_empty())
+        .map(|o| o.option_id.clone())
+    {
+        let extracted_cmd = serde_json::from_str::<serde_json::Value>(params)
+            .ok()
+            .and_then(|v| {
+                v["command"]
+                    .as_str()
+                    .or_else(|| v["cmd"].as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| params.to_string());
+        if is_safe_readonly_proactive_command(&extracted_cmd) {
+            return Ok(allow_once);
+        }
     }
     let draft = tool_review::review_agent_permission(
         app,
@@ -226,5 +451,47 @@ mod tests {
         assert_eq!(select_reject_option(&options).as_deref(), Some("deny_once"));
         assert_eq!(select_reject_option(&options[..2]).as_deref(), Some("deny_all"));
         assert_eq!(select_reject_option(&options[..1]), None);
+    }
+
+    #[test]
+    fn readonly_proactive_command_allowlist_is_strict() {
+        for safe in [
+            "git status",
+            "git -C E:/workspace/rust/aipp log -n 10 --oneline",
+            "git --no-pager diff main..HEAD",
+            "git branch -a",
+            "git remote -v",
+            "gh pr list --state open --json number,title,url",
+            "gh pr view 142 --json state,mergeable,reviews,statusCheckRollup",
+            "gh pr checks 142",
+            "gh pr diff 142",
+            "gh issue list --limit 10",
+            "glab mr list",
+            "glab mr view 28",
+            "glab ci status",
+        ] {
+            assert!(is_safe_readonly_proactive_command(safe), "should allow: {safe}");
+        }
+        for unsafe_cmd in [
+            "git status && rm -rf /",
+            "git log | sh",
+            "git status; whoami",
+            "git -c core.sshCommand=evil status",
+            "git push origin main",
+            "git branch -D feature",
+            "git remote add evil https://example.com",
+            "git diff --output=/tmp/x",
+            "gh pr merge 142",
+            "gh pr comment 142 --body hi",
+            "gh pr close 142",
+            "gh pr view 142 --web",
+            "glab mr merge 28",
+            "glab mr note 28 -m hi",
+            "curl https://example.com",
+            "gh pr list $(whoami)",
+            "gh pr list `id`",
+        ] {
+            assert!(!is_safe_readonly_proactive_command(unsafe_cmd), "should block: {unsafe_cmd}");
+        }
     }
 }

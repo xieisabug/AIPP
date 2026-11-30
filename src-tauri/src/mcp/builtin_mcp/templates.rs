@@ -86,12 +86,16 @@ pub fn is_proactive_only_agent_tool(tool_name: &str) -> bool {
     crate::proactive::tools::is_proactive_tool(tool_name)
 }
 
-/// Returns true if the given tool from `aipp:agent` is butler-only.
-pub fn is_butler_only_agent_tool(tool_name: &str) -> bool {
+/// Tools whose dispatcher requires a Butler chat (main, contact, task or group member).
+pub(crate) fn requires_butler_chat(tool_name: &str) -> bool {
     BUTLER_ONLY_AGENT_TOOLS.contains(&tool_name)
         || crate::api::butler_peer::is_peer_tool(tool_name)
         || crate::api::butler_memory::is_tool(tool_name)
-        || is_proactive_only_agent_tool(tool_name)
+}
+
+/// Both Butler chat tools and proactive-run tools are hidden from ordinary chats.
+pub fn is_butler_only_agent_tool(tool_name: &str) -> bool {
+    requires_butler_chat(tool_name) || is_proactive_only_agent_tool(tool_name)
 }
 
 /// 只在总管家主会话可用的工具：派发/操作独立任务。独立任务的结果回流、卡住提醒与代批都以总管家主会话为中心，

@@ -23,9 +23,13 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 
-const PROACTIVE_MAX_ROUNDS: usize = 24;
-const PROACTIVE_PER_TOOL_TIMEOUT_SECS: u64 = 90;
-const PROACTIVE_TOTAL_TIMEOUT_SECS: u64 = 300;
+const PROACTIVE_MAX_ROUNDS: usize = 40;
+const PROACTIVE_PER_TOOL_TIMEOUT_SECS: u64 = 120;
+const PROACTIVE_TOTAL_TIMEOUT_SECS: u64 = 600;
+const LIGHT_SCOUT_MAX_ROUNDS: usize = 16;
+const LIGHT_SCOUT_PER_TOOL_TIMEOUT_SECS: u64 = 90;
+const LIGHT_SCOUT_TOTAL_TIMEOUT_SECS: u64 = 300;
+const PROACTIVE_MIN_MAX_TOKENS: u32 = 8192;
 const PROACTIVE_RETRY_DELAYS_SECS: [u64; 2] = [5, 15];
 
 pub(super) const NATIVE_ASSISTANT_PREFIX: &str = "assistant:";
@@ -95,7 +99,44 @@ pub(super) fn parse_native_assistant_id(selection: &str) -> Option<i64> {
         .filter(|id| *id > 0)
 }
 
-/// 统一执行入口：根据 `cfg.deep_model` 自动路由到原生 Agent 或普通 LLM 无头循环。
+/// 轻量侦察多轮执行入口：使用全局轻量/管家辅助模型运行完整多轮循环（动态 MCP + 全量 Skills + 充足 max_tokens），
+/// 注入 `proactive_escalate` 以便遇到复杂/高风险线索时无缝交接给主力整理执行者。
+/// 若所选轻量模型属于本机智能体（无直接无头 API 通道），自动平滑退化为单轮文本判断。
+pub(super) async fn execute_light_scout(
+    app: &AppHandle,
+    session: i64,
+    selection: &str,
+    cfg: &Config,
+    chief: i64,
+    system: &str,
+    user_input: &str,
+) -> Result<ExecutionOutput> {
+    let (_, provider_id) = resolve_llm_selection(app, selection).await?;
+    let provider = LLMDatabase::new(app)?.get_llm_provider(provider_id)?;
+    if crate::db::llm_db::is_local_agent_api_type(&provider.api_type) {
+        let text = chat_simple(app, session, selection, system, user_input).await?;
+        return Ok(ExecutionOutput { final_text: text, tool_calls_total: 0 });
+    }
+    execute_llm_loop_with_selection(
+        app,
+        session,
+        selection,
+        cfg,
+        chief,
+        system,
+        user_input,
+        true,
+        LoopLimits {
+            max_rounds: LIGHT_SCOUT_MAX_ROUNDS,
+            per_tool_timeout_secs: LIGHT_SCOUT_PER_TOOL_TIMEOUT_SECS,
+            total_timeout_secs: LIGHT_SCOUT_TOTAL_TIMEOUT_SECS,
+            retry_delays_secs: &PROACTIVE_RETRY_DELAYS_SECS,
+        },
+    )
+    .await
+}
+
+/// 统一深度执行入口：根据 `cfg.deep_model` 自动路由到原生 Agent 或普通 LLM 无头循环。
 pub(super) async fn execute(
     app: &AppHandle,
     session: i64,
@@ -113,7 +154,23 @@ pub(super) async fn execute(
     if let Some(assistant_id) = native {
         execute_native_agent(app, session, assistant_id, system, user_input).await
     } else {
-        execute_llm_loop(app, session, cfg, chief, system, user_input).await
+        execute_llm_loop_with_selection(
+            app,
+            session,
+            &cfg.deep_model,
+            cfg,
+            chief,
+            system,
+            user_input,
+            false,
+            LoopLimits {
+                max_rounds: PROACTIVE_MAX_ROUNDS,
+                per_tool_timeout_secs: PROACTIVE_PER_TOOL_TIMEOUT_SECS,
+                total_timeout_secs: PROACTIVE_TOTAL_TIMEOUT_SECS,
+                retry_delays_secs: &PROACTIVE_RETRY_DELAYS_SECS,
+            },
+        )
+        .await
     }
 }
 
@@ -130,15 +187,19 @@ impl UnattendedLoopObserver for UsageObserver<'_> {
     }
 }
 
-async fn execute_llm_loop(
+#[allow(clippy::too_many_arguments)]
+async fn execute_llm_loop_with_selection(
     app: &AppHandle,
     session: i64,
+    selection: &str,
     cfg: &Config,
     chief: i64,
     system: &str,
     user_input: &str,
+    include_escalate: bool,
+    limits: LoopLimits,
 ) -> Result<ExecutionOutput> {
-    let (code, provider_id) = resolve_llm_selection(app, &cfg.deep_model).await?;
+    let (code, provider_id) = resolve_llm_selection(app, selection).await?;
     let feature_config_map = app.state::<crate::FeatureConfigState>().config_feature_map.lock().await.clone();
     let model_detail = LLMDatabase::new(app)?
         .get_model_for_request(&provider_id, &code)
@@ -147,14 +208,19 @@ async fn execute_llm_loop(
     let mut mcp_info = collect_mcp_info_for_assistant(app, chief, None, None)
         .await
         .map_err(|e| anyhow!("加载主动整理工具失败：{e}"))?;
+    // 主动整理始终使用动态 MCP 目录加载：固定保留核心整理/加载工具，其余全局 MCP 按需 load_mcp_server / load_mcp_tool / call_mcp_tool。
+    mcp_info.dynamic_loading_enabled = true;
     crate::mcp::butler_tools::prepare_proactive_run_tools(
         app,
         &mut mcp_info.enabled_servers,
         cfg.allow_notifications,
+        include_escalate,
     )
     .map_err(|e| anyhow!("准备主动整理工具失败：{e}"))?;
 
-    let mut full_system = if !mcp_info.enabled_servers.is_empty() && !mcp_info.use_native_toolcall {
+    let mut full_system = if !mcp_info.enabled_servers.is_empty()
+        && (mcp_info.dynamic_loading_enabled || !mcp_info.use_native_toolcall)
+    {
         format_mcp_prompt(system.to_string(), &mcp_info).await
     } else {
         system.to_string()
@@ -197,10 +263,17 @@ async fn execute_llm_loop(
     .map_err(|e| anyhow!("创建整理模型客户端失败：{e}"))?;
 
     let merged_configs = ConfigBuilder::merge_model_configs(Vec::new(), &model_detail, None);
-    let config_map: HashMap<String, String> = merged_configs
+    let mut config_map: HashMap<String, String> = merged_configs
         .iter()
         .filter_map(|c| c.value.as_ref().map(|v| (c.name.clone(), v.clone())))
         .collect();
+    // 保证主动整理（含轻量多轮侦察）有足够的 max_tokens 空间，不截断复杂工具参数或调研简报。
+    let effective_max_tokens = config_map
+        .get("max_tokens")
+        .and_then(|v| v.parse::<u32>().ok())
+        .map(|v| v.max(PROACTIVE_MIN_MAX_TOKENS))
+        .unwrap_or(PROACTIVE_MIN_MAX_TOKENS);
+    config_map.insert("max_tokens".to_string(), effective_max_tokens.to_string());
     let model_name = config_map.get("model").cloned().unwrap_or_else(|| model_detail.model.code.clone());
     let provider_api_type_lc = model_detail.provider.api_type.to_lowercase();
     let is_openai_like = provider_api_type_lc == "openai" || provider_api_type_lc == "openai_api";
@@ -269,12 +342,7 @@ async fn execute_llm_loop(
         llm_model_id: model_detail.model.id,
         llm_model_code: model_detail.model.code.clone(),
         run_label: &run_label,
-        limits: LoopLimits {
-            max_rounds: PROACTIVE_MAX_ROUNDS,
-            per_tool_timeout_secs: PROACTIVE_PER_TOOL_TIMEOUT_SECS,
-            total_timeout_secs: PROACTIVE_TOTAL_TIMEOUT_SECS,
-            retry_delays_secs: &PROACTIVE_RETRY_DELAYS_SECS,
-        },
+        limits,
         cancel_token,
         gate: &gate,
         observer: &observer,
@@ -289,7 +357,7 @@ async fn execute_llm_loop(
             final_text: loop_result.final_text,
             tool_calls_total: loop_result.tool_calls_total,
         }),
-        AgenticLoopStatus::Timeout => Err(anyhow!("主动整理超过 {PROACTIVE_TOTAL_TIMEOUT_SECS} 秒")),
+        AgenticLoopStatus::Timeout => Err(anyhow!("主动整理超过 {} 秒", limits.total_timeout_secs)),
         AgenticLoopStatus::Cancelled => Err(anyhow!("主动整理被取消")),
         AgenticLoopStatus::Error(err) => Err(anyhow!("{err}")),
     }

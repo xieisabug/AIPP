@@ -2442,6 +2442,7 @@ impl ConversationDatabase {
         ensure_column_exists(&conn, "butler_proactive_delivery_queue", "researched", "INTEGER NOT NULL DEFAULT 0")?;
         ensure_column_exists(&conn, "butler_proactive_delivery_queue", "summary", "TEXT NOT NULL DEFAULT ''")?;
         ensure_column_exists(&conn, "butler_proactive_delivery_queue", "brief_message_id", "INTEGER")?;
+        ensure_column_exists(&conn, "butler_proactive_run", "trace_json", "TEXT NOT NULL DEFAULT '{}'")?;
         super::butler_goal::initialize_sync_schema(&conn)?;
 
         Ok(())
