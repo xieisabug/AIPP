@@ -100,13 +100,19 @@ async fn pending_native_permission(
 async fn test_codex_pending_card_recovery_only_returns_presented_unresolved_requests_in_scope() {
     let state = AcpPermissionState::new();
     let _receiver = pending_native_permission(&state, "req", 42).await;
+    let _auto = pending_native_permission(&state, "auto", 42).await;
+    assert!(state.presented_permission_conversation_ids().await.is_empty());
     assert!(state.presented_permissions(&[42]).await.is_empty());
     let card = json!({"request_id":"req","conversation_id":42,"review":{"reason":"人工确认"}});
     state.mark_presented("req", card.clone()).await;
+    assert_eq!(state.presented_permission_conversation_ids().await, vec![42]);
     assert!(state.presented_permissions(&[43]).await.is_empty());
     assert_eq!(state.presented_permissions(&[42]).await, vec![card]);
     state.resolve_request("req", AcpPermissionDecision::Cancelled).await.unwrap();
     assert!(state.presented_permissions(&[42]).await.is_empty());
+    assert!(state.presented_permission_conversation_ids().await.is_empty());
+    state.resolve_request("auto", AcpPermissionDecision::Selected("accept".into())).await.unwrap();
+    assert!(state.presented_permission_conversation_ids().await.is_empty());
 }
 
 /// Uses the unified facade and the same pending-decision wait as the native actor.

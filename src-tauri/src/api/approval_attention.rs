@@ -1,8 +1,8 @@
 //! 等待用户审批的提醒：系统通知、会话/助手列表的待审批黄点、助手头像的“待审批”动画共用这里的判断。
 //!
 //! 需要用户亲自审批的来源：
-//! - 操作权限与管理操作批准（`OperationState`）、Agent/ACP 权限请求（`AcpPermissionState`）：
-//!   这两类请求一出现就已经轮到用户（Codex 自带的自动审批只把升级的请求转给用户）；
+//! - 操作权限与管理操作批准（`OperationState`）；
+//! - Agent/ACP 权限请求（`AcpPermissionState`）：只统计已经转交用户的审批卡；
 //! - MCP 工具调用：未开启自动审核，或自动审核判定有风险/审核失败而停在 pending 的调用。
 //!   自动审核进行中、免审核、审核通过直接执行的调用都不算。
 //!
@@ -378,7 +378,7 @@ pub(crate) async fn pending_approval_conversation_ids(app: &AppHandle) -> BTreeS
         ids.extend(state.pending_permission_conversation_ids().await);
     }
     if let Some(state) = app.try_state::<AcpPermissionState>() {
-        ids.extend(state.pending_permission_conversation_ids().await);
+        ids.extend(state.presented_permission_conversation_ids().await);
     }
     ids.extend(crate::vault::approval::pending_conversation_ids());
     ids
