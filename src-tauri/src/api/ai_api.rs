@@ -4095,6 +4095,19 @@ async fn initialize_conversation(
             attachment.attachment_url = Some(path.to_string_lossy().into_owned());
         }
     }
+    if !message_attachment_list.is_empty() && origin.is_some_and(|s| s.starts_with("butler_group/")) {
+        if !agent {
+            if let Some(image) = message_attachment_list.iter().find(|f| f.attachment_type == AttachmentType::Image) {
+                let model = resolve_ask_model_detail(&LLMDatabase::new(app_handle)?, request.override_model_id.as_deref(), assistant_detail)
+                    .map_err(AppError::ProviderError)?;
+                if !model.model.vision_support {
+                    return Err(AppError::ProviderError(format!("模型 {} 未启用图片输入，无法读取 {}",
+                        model.model.code, image.attachment_url.as_deref().unwrap_or("图片附件"))));
+                }
+            }
+        }
+        message_attachment_list = super::attachment_api::prepare_group_files(app_handle, message_attachment_list, agent).await?;
+    }
     message_attachment_list = super::attachment_api::resolve_received_files(app_handle, message_attachment_list, agent).await?;
     if !agent && message_attachment_list.iter().any(|file| !matches!(file.attachment_type,
         AttachmentType::Image | AttachmentType::Skill) && (file.attachment_type != AttachmentType::Text || super::attachment_api::needs_text_reader(file))) {
@@ -4270,7 +4283,7 @@ async fn initialize_conversation(
             let turn = turn.parse::<i64>().map_err(|e| AppError::UnknownError(format!("群聊回复来源无效：{turn}；{e}")))?;
             // 写入前再确认这次回复仍在进行：用户已停止或成员已移出时，不把消息送进成员会话。
             let input = crate::db::butler_group::write_turn_input(&mut db.get_connection()?, turn, conversation_id,
-                &display_user_prompt_with_context, Some(assistant_detail.model[0].id), Some(&assistant_detail.model[0].model_code))
+                &display_user_prompt_with_context, Some(assistant_detail.model[0].id), Some(&assistant_detail.model[0].model_code), &mut message_attachment_list)
                 .map_err(|e| AppError::UnknownError(format!("群聊回复 #{turn} 写入成员会话 #{conversation_id} 失败：{e:#}")))?;
             db.message_repo()?.read(input)?.ok_or_else(|| AppError::UnknownError(format!("群聊消息 {input} 写入后丢失")))?
         } else if let Some(peer) = origin.and_then(|s| s.strip_prefix("butler_peer/")) {
@@ -4305,10 +4318,12 @@ async fn initialize_conversation(
 
         // 更新 attachment 的 message_id，关联到新创建的用户消息
         // 这确保后续查询时能正确获取 attachment（通过 LEFT JOIN message.id = ma.message_id）
-        let repo = db.attachment_repo()?;
-        for row in &mut message_attachment_list {
-            row.id = repo.bind_to_message(row, user_message.id)?;
-            row.message_id = user_message.id;
+        if message_attachment_list.iter().any(|row| row.message_id != user_message.id) {
+            let repo = db.attachment_repo()?;
+            for row in &mut message_attachment_list {
+                row.id = repo.bind_to_message(row, user_message.id)?;
+                row.message_id = user_message.id;
+            }
         }
 
         // 发送消息添加事件

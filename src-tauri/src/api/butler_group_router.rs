@@ -87,13 +87,13 @@ pub(super) fn build_prompt(group: &str, candidates: &[Candidate<'_>], recent: &[
         }
     }).collect::<Vec<_>>().join("\n");
     let history = recent.iter().filter(|m| m.seq < latest.seq).rev().take(RECENT_MESSAGES).collect::<Vec<_>>()
-        .into_iter().rev().map(|m| format!("{}：{}", speaker(m), excerpt(&m.body, RECENT_EXCERPT_CHARS)))
+        .into_iter().rev().map(|m| format!("{}：{}", speaker(m), excerpt(&m.body_with_files(), RECENT_EXCERPT_CHARS)))
         .collect::<Vec<_>>().join("\n");
     let quoted = latest.reply_to.and_then(|seq| recent.iter().find(|m| m.seq == seq))
-        .map(|m| format!("（引用了 {}：「{}」）\n", speaker(m), excerpt(&m.body, 120))).unwrap_or_default();
+        .map(|m| format!("（引用了 {}：「{}」）\n", speaker(m), excerpt(&m.body_with_files(), 120))).unwrap_or_default();
     let user = format!("群聊：{group}\n成员：\n{members}\n\n最近的聊天：\n{}\n\n用户的最新消息：\n{quoted}{}",
         if history.is_empty() { "（无）".into() } else { history },
-        latest.body.chars().take(LATEST_CHARS).collect::<String>());
+        latest.body_with_files().chars().take(LATEST_CHARS).collect::<String>());
     (system, user)
 }
 
@@ -173,13 +173,13 @@ pub(super) fn build_decision_dispatch_request(
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
-        .map(|m| format!("{}：{}", speaker(m), excerpt(&m.body, RECENT_EXCERPT_CHARS)))
+        .map(|m| format!("{}：{}", speaker(m), excerpt(&m.body_with_files(), RECENT_EXCERPT_CHARS)))
         .collect::<Vec<_>>()
         .join("\n");
     let quoted = latest
         .reply_to
         .and_then(|seq| recent.iter().find(|m| m.seq == seq))
-        .map(|m| format!("（引用了 {}：「{}」）\n", speaker(m), excerpt(&m.body, 120)))
+        .map(|m| format!("（引用了 {}：「{}」）\n", speaker(m), excerpt(&m.body_with_files(), 120)))
         .unwrap_or_default();
     let fixed_note = match fixed {
         Some(ids) => format!("\n已点名发言成员：{}\n", names(candidates, ids)),
@@ -189,7 +189,7 @@ pub(super) fn build_decision_dispatch_request(
     let state = format!(
         "群聊：{group}\n成员：\n{members_text}{fixed_note}\n最近的聊天：\n{}\n\n用户的最新消息：\n{quoted}{}",
         if history.is_empty() { "（无）".into() } else { history },
-        latest.body.chars().take(LATEST_CHARS).collect::<String>()
+        latest.body_with_files().chars().take(LATEST_CHARS).collect::<String>()
     );
 
     let mut questions = Vec::new();

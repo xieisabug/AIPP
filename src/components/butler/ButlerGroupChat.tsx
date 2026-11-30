@@ -4,6 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Eraser, Loader2, Trash2, UserMinus, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
 import IconButton from "@/components/IconButton";
+import useFileManagement from "@/hooks/useFileManagement";
+import useFileDropHandler from "@/hooks/useFileDropHandler";
+import FileDropArea from "@/components/FileDropArea";
+import { AttachmentType } from "@/data/Conversation";
 import InputArea from "@/components/conversation/InputArea";
 import type { MentionCandidate } from "@/components/conversation/AssistantCompletionList";
 import { Button } from "@/components/ui/button";
@@ -46,6 +50,8 @@ const HISTORY_PAGE_SIZE = 200;
 export default function ButlerGroupChat({ groupId, chiefName, assistants, onDeleted, sourceSeq, onSourceLocated }: Props) {
     const [detail, setDetail] = useState<ButlerGroupDetail | null>(null);
     const [loadError, setLoadError] = useState("");
+    const { fileInfoList, clearFileInfoList, returnFiles, handleChooseFile, handlePaste, handleDeleteFile, handleDropFiles, addLocalPaths } = useFileManagement();
+    const { isDragging, setIsDragging, dropRef } = useFileDropHandler(handleDropFiles, addLocalPaths, !!detail);
     const [draft, setDraft] = useState("");
     // 引用与私聊共用同一套组件：悬浮条/右键菜单的“引用回复”写入这里，输入框上方显示引用标签。id 是群消息序号。
     const [quote, setQuote] = useState<ButlerQuoteTarget | null>(null);
@@ -165,10 +171,12 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
     })), [members]);
 
     const send = async (body: string) => {
-        if (!body || sending || clearing) return;
+        const files = fileInfoList ?? [];
+        if ((!body && !files.length) || sending || clearing) return;
+        const ids = files.map(file => file.id);
         const epoch = historyEpoch.current;
         const replyTo = quote?.id ?? null;
-        const signature = JSON.stringify([body, replyTo]);
+        const signature = JSON.stringify([body, replyTo, ids]);
         if (pendingPost.current?.signature !== signature) {
             pendingPost.current = { signature, key: crypto.randomUUID() };
         }
@@ -176,12 +184,14 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
         setLocalPost({
             group_id: groupId, seq: Number.MAX_SAFE_INTEGER, request_key: requestKey, sendStatus: "sending",
             sender_member: null, sender_assistant: null, sender_name: "", kind: "message", body,
+            attachment_list: files.map(file => ({ id: file.id, attachment_url: file.path, attachment_type: AttachmentType[file.type], attachment_content: file.thumbnail })),
             reply_to: replyTo, created_at: new Date().toISOString(), source_conversation_id: null, source_message_id: null,
         });
         setSending(true);
         setDraft("");
+        clearFileInfoList();
         try {
-            const message = await groups.postButlerGroupMessage(groupId, requestKey, body, replyTo);
+            const message = await groups.postButlerGroupMessage(groupId, requestKey, body, replyTo, ids);
             if (epoch !== historyEpoch.current) return;
             pendingPost.current = null;
             setQuote(current => current === quote ? null : current);
@@ -196,6 +206,7 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
             if (epoch !== historyEpoch.current) return;
             setLocalPost(current => current && { ...current, sendStatus: "failed", sendError: String(error) });
             setDraft(current => current || body);
+            returnFiles(files);
             // 草稿保留，重试时沿用同一个 request key，后端不会重复入群
             toast.error(`发送群消息失败：${error}`);
         } finally {
@@ -218,8 +229,9 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
 
     // 与私聊同一套发送键语义：有内容就发送（成员回复中也可以插话）；输入为空且有人在回复时，按钮/回车是停止。
     const handleSend = (emptyPrompt?: string) => {
-        const body = draft.trim() || (!replying && emptyPrompt);
-        if (body) void send(body);
+        const body = draft.trim();
+        if (body || fileInfoList?.length) void send(body);
+        else if (!replying && emptyPrompt) void send(emptyPrompt);
         else if (replying && !stopping) void stop();
     };
 
@@ -281,7 +293,8 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
         ? [`讨论中 · 第 ${discussion.round}/${discussion.rounds} 轮`, typing].filter(Boolean).join(" · ")
         : typing || `${members.length} 位成员`;
 
-    return <div className="flex h-full min-h-0 flex-col" data-aipp-slot="butler-group-chat">
+    return <div ref={dropRef} className="relative flex h-full min-h-0 flex-col" data-aipp-slot="butler-group-chat">
+        {isDragging && <FileDropArea onDragChange={setIsDragging} onFilesSelect={handleDropFiles} />}
         <div className="grid flex-none select-none grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-border px-3" style={{ height: WINDOW_HEADER_HEIGHT }}
             {...drag} data-aipp-slot="butler-group-header">
             <div className="self-stretch" {...drag} />
@@ -309,9 +322,13 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
             sourceSeq={sourceSeq} onSourceLocated={onSourceLocated}
             messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} />
 
-        {/* 群聊消息只有正文和引用，暂不支持附件，所以不传附件能力。 */}
         <InputArea
             permissionConversationIds={members.map(member => member.conversation_id)}
+            allowAttachmentOnlySend
+            fileInfoList={fileInfoList}
+            handleChooseFile={handleChooseFile}
+            handlePaste={handlePaste}
+            handleDeleteFile={handleDeleteFile}
             inputText={draft}
             setInputText={setDraft}
             handleSend={handleSend}

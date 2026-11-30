@@ -283,9 +283,9 @@ pub async fn create_butler_group(app_handle: AppHandle, name: Option<String>, as
 }
 
 #[tauri::command]
-pub async fn post_butler_group_message(app_handle: AppHandle, group_id: i64, request_key: String, body: String, reply_to: Option<i64>) -> Result<group::Message, String> {
+pub async fn post_butler_group_message(app_handle: AppHandle, group_id: i64, request_key: String, body: String, reply_to: Option<i64>, attachment_ids: Option<Vec<i64>>) -> Result<group::Message, String> {
     enabled(&app_handle).await?;
-    let message = database(&app_handle, "发送消息", move |conn| group::post_user(conn, group_id, &request_key, &body, reply_to)).await?;
+    let message = database(&app_handle, "发送消息", move |conn| group::post_user_files(conn, group_id, &request_key, &body, reply_to, attachment_ids.as_deref().unwrap_or_default())).await?;
     changed(&app_handle, group_id);
     Ok(message)
 }

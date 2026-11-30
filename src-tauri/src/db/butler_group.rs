@@ -10,6 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use serde::Serialize;
 
 use crate::utils::reply_quote;
+use super::conversation_db::{bind_message_attachment, AttachmentType, MessageAttachment};
 
 pub const GROUP_KIND: &str = "butler_group";
 pub const MEMBER_KIND: &str = "butler_group_member";
@@ -198,6 +199,9 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     // 成员发言对应它执行会话里的那条最终回复，界面据此复用私聊的消息信息、代码预览与附件。
     ensure_column(conn, "butler_chat_group_message", "source_conversation_id", "INTEGER")?;
     ensure_column(conn, "butler_chat_group_message", "source_message_id", "INTEGER")?;
+    if table_exists(conn, "message_attachment")? {
+        ensure_column(conn, "message_attachment", "group_file_order", "INTEGER")?;
+    }
     install_sync_schema(conn)?;
     if !table_exists(conn, "butler_group_event")? {
         return Ok(());
@@ -246,9 +250,20 @@ pub struct Member {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct GroupFile {
+    pub id: i64,
+    pub attachment_type: AttachmentType,
+    pub attachment_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_key: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachment_list: Vec<GroupFile>,
     pub group_id: i64,
     pub seq: i64,
     pub sender_member: Option<i64>,
@@ -259,12 +274,32 @@ pub struct Message {
     pub body: String,
     pub reply_to: Option<i64>,
     pub created_at: String,
-    /// 成员发言来自哪个执行会话的哪条回复；用户发言和系统提示为空。
+    /// 成员回复指向执行会话记录，带附件的用户发言指向群父会话中的附件所属消息。
     pub source_conversation_id: Option<i64>,
     pub source_message_id: Option<i64>,
 }
 
 impl Message {
+    pub fn body_with_files(&self) -> String {
+        let mut text = self.body.clone();
+        for file in &self.attachment_list {
+            let name = file.attachment_url.rsplit(['/', '\\']).next().unwrap_or("附件");
+            let label = match file.attachment_type {
+                AttachmentType::Image => "图片",
+                AttachmentType::Text => "文本",
+                AttachmentType::File => "文件",
+                AttachmentType::PDF => "PDF",
+                AttachmentType::Word => "Word",
+                AttachmentType::PowerPoint => "PowerPoint",
+                AttachmentType::Excel => "Excel",
+                _ => "附件",
+            };
+            if !text.is_empty() { text.push(' '); }
+            text.push_str(&format!("[{label}：{name}]"));
+        }
+        text
+    }
+
     pub fn from_user(&self) -> bool {
         self.kind == "message" && self.sender_member.is_none()
     }
@@ -328,7 +363,7 @@ fn message_row(r: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
         group_id: r.get(0)?, seq: r.get(1)?, sender_member: r.get(2)?, sender_assistant: r.get(3)?,
         sender_name: r.get(4)?, kind: r.get(5)?, body: r.get(6)?, reply_to: r.get(7)?, created_at: r.get(8)?,
-        source_conversation_id: r.get(9)?, source_message_id: r.get(10)?, request_key: r.get(11)?,
+        source_conversation_id: r.get(9)?, source_message_id: r.get(10)?, request_key: r.get(11)?, attachment_list: Vec::new(),
     })
 }
 fn turn_row(r: &Row<'_>) -> rusqlite::Result<Turn> {
@@ -339,7 +374,7 @@ fn turn_row(r: &Row<'_>) -> rusqlite::Result<Turn> {
     })
 }
 
-fn collect<T>(conn: &Connection, sql: &str, args: impl rusqlite::Params, map: fn(&Row<'_>) -> rusqlite::Result<T>) -> Result<Vec<T>> {
+fn collect<T>(conn: &Connection, sql: &str, args: impl rusqlite::Params, map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>) -> Result<Vec<T>> {
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(args, map)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
@@ -380,21 +415,21 @@ pub fn read_history(conn: &Connection, conversation: i64, request: HistoryReques
     }
     let needle = query.map(str::to_lowercase);
     let mut stmt = conn.prepare(&format!("{} WHERE group_id=?1 AND seq>?2 AND seq<?3 AND kind='message' ORDER BY seq DESC", public_messages_sql()))?;
-    let rows = stmt.query_map(params![group, joined_after, before], public_message_row)?;
+    let rows = stmt.query_map(params![group, joined_after, before], |r| load_files(conn, public_message_row(r)?, false))?;
     let mut messages = Vec::new();
     let mut chars = 0;
     let mut oldest = None;
     let mut next = None;
     for row in rows {
         let row = row?;
-        if needle.as_ref().is_some_and(|needle| !row.body.to_lowercase().contains(needle)) { continue; }
+        if needle.as_ref().is_some_and(|needle| !row.body_with_files().to_lowercase().contains(needle)) { continue; }
         chars += row.body.chars().count();
         if messages.len() == limit || (!messages.is_empty() && chars > INPUT_CHAR_LIMIT) {
             next = oldest;
             break;
         }
         oldest = Some(row.seq);
-        messages.push(serde_json::json!({"seq":row.seq,"speaker":speaker(&row),"body":row.body,
+        messages.push(serde_json::json!({"seq":row.seq,"speaker":speaker(&row),"body":row.body_with_files(),
             "reply_to":row.reply_to,"created_at":row.created_at}));
     }
     messages.reverse();
@@ -419,6 +454,21 @@ fn public_messages_sql() -> String {
         LEFT JOIN message source ON source.id=source_message_id AND source.conversation_id=source_conversation_id")
 }
 
+/// Only the user post's source message in this group owns its public attachments.
+fn load_files(conn: &Connection, mut row: Message, previews: bool) -> rusqlite::Result<Message> {
+    if let Some(owner) = row.source_message_id.filter(|_| row.from_user() && row.source_conversation_id == Some(row.group_id)) {
+        let mut stmt = conn.prepare_cached("SELECT a.id,a.attachment_type,a.attachment_url,
+            CASE WHEN ?3 AND a.attachment_type=1 THEN a.attachment_content END
+            FROM message_attachment a JOIN message m ON m.id=a.message_id
+            WHERE m.id=?1 AND m.conversation_id=?2 ORDER BY a.group_file_order,a.id")?;
+        row.attachment_list = stmt.query_map(params![owner, row.group_id, previews], |r| Ok(GroupFile {
+            id: r.get(0)?, attachment_type: AttachmentType::try_from(r.get::<_,i64>(1)?)?,
+            attachment_url: r.get(2)?, attachment_content: r.get(3)?,
+        }))?.collect::<rusqlite::Result<_>>()?;
+    }
+    Ok(row)
+}
+
 fn public_message_row(r: &Row<'_>) -> rusqlite::Result<Message> {
     let mut row = message_row(r)?;
     if let (Some(body), Some(meta)) = (r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?) {
@@ -433,9 +483,13 @@ fn public_message_row(r: &Row<'_>) -> rusqlite::Result<Message> {
 
 /// 按时间正序返回最新一页；`before` 用于向上翻页。
 pub fn messages(conn: &Connection, group: i64, before: Option<i64>, limit: usize) -> Result<Vec<Message>> {
+    message_page(conn, group, before, limit, true)
+}
+
+pub fn message_page(conn: &Connection, group: i64, before: Option<i64>, limit: usize, previews: bool) -> Result<Vec<Message>> {
     ensure!((1..=200).contains(&limit), "群消息分页参数无效：limit={limit}");
     let mut rows = collect(conn, &format!("{} WHERE group_id=?1 AND seq<?2 ORDER BY seq DESC LIMIT ?3", public_messages_sql()),
-        params![group, before.unwrap_or(i64::MAX), limit as i64], public_message_row)?;
+        params![group, before.unwrap_or(i64::MAX), limit as i64], |r| load_files(conn, public_message_row(r)?, previews))?;
     rows.reverse();
     Ok(rows)
 }
@@ -458,13 +512,13 @@ pub fn interaction_turns(conn: &Connection, group: i64) -> Result<Vec<Interactio
 
 fn messages_between(conn: &Connection, group: i64, after: i64, through: i64) -> Result<Vec<Message>> {
     collect(conn, &format!("{} WHERE group_id=?1 AND seq>?2 AND seq<=?3 ORDER BY seq", public_messages_sql()),
-        params![group, after, through], public_message_row)
+        params![group, after, through], |r| load_files(conn, public_message_row(r)?, false))
 }
 
 /// 联系人列表用的最后一条可见消息。
 pub fn last_message(conn: &Connection, group: i64) -> Result<Option<Message>> {
     Ok(conn.query_row(&format!("SELECT {MESSAGE_COLUMNS} FROM butler_chat_group_message WHERE group_id=?1 ORDER BY seq DESC LIMIT 1"),
-        [group], message_row).optional()?)
+        [group], |r| load_files(conn, message_row(r)?, false)).optional()?)
 }
 
 pub fn turn(conn: &Connection, id: i64) -> Result<Turn> {
@@ -499,7 +553,7 @@ pub fn has_pending_route(conn: &Connection, group: i64) -> Result<bool> {
 }
 
 pub fn pending_routes(conn: &Connection) -> Result<Vec<Message>> {
-    collect(conn, &format!("SELECT {MESSAGE_COLUMNS} FROM butler_chat_group_message WHERE route_state='pending' ORDER BY group_id,seq"), [], message_row)
+    collect(conn, &format!("SELECT {MESSAGE_COLUMNS} FROM butler_chat_group_message WHERE route_state='pending' ORDER BY group_id,seq"), [], |r| load_files(conn, message_row(r)?, false))
 }
 
 pub(crate) fn validate_name(name: &str) -> Result<String> {
@@ -707,11 +761,16 @@ pub fn sync_member_names(conn: &Connection, group: i64, names: &std::collections
 }
 
 /// 用户发言。相同 request_key 的重试返回同一条消息，不重复派发。
+#[cfg(test)]
 pub fn post_user(conn: &mut Connection, group: i64, request_key: &str, body: &str, reply_to: Option<i64>) -> Result<Message> {
+    post_user_files(conn, group, request_key, body, reply_to, &[])
+}
+
+pub fn post_user_files(conn: &mut Connection, group: i64, request_key: &str, body: &str, reply_to: Option<i64>, files: &[i64]) -> Result<Message> {
     let key = request_key.trim();
     ensure!(!key.is_empty() && key.len() <= 128, "需要稳定的消息请求标识（1–128 字节）");
     let body = body.trim();
-    ensure!(!body.is_empty(), "消息不能为空");
+    ensure!(!body.is_empty() || !files.is_empty(), "消息不能为空");
     ensure!(body.chars().count() <= MAX_BODY_CHARS, "消息过长，最多 {MAX_BODY_CHARS} 个字符");
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     get(&tx, group)?;
@@ -719,8 +778,8 @@ pub fn post_user(conn: &mut Connection, group: i64, request_key: &str, body: &st
         params![group, key], |r| r.get(0)).optional()?;
     if let Some(seq) = previous {
         let existing = message(&tx, group, seq)?;
-        ensure!(existing.body == body && existing.reply_to == reply_to, "消息请求标识已用于另一条消息，请重新发送");
-        return Ok(existing);
+        ensure!(existing.body == body && existing.reply_to == reply_to && existing.attachment_list.iter().map(|f| f.id).eq(files.iter().copied()), "消息请求标识已用于另一条消息，请重新发送");
+        return Ok(load_files(&tx, existing, true)?);
     }
     ensure!(!active_members(&tx, group)?.is_empty(), "群里没有成员，请先邀请助手");
     if let Some(seq) = reply_to {
@@ -733,14 +792,29 @@ pub fn post_user(conn: &mut Connection, group: i64, request_key: &str, body: &st
         "停止" | "不继续" => Some("skipped"),
         _ => None,
     };
-    let answered = if let Some(state) = reply {
+    let answered = if let Some(state) = reply.filter(|_| files.is_empty()) {
         let seq = reply_to.or(last_message(&tx, group)?.map(|m| m.seq));
         tx.execute("UPDATE butler_chat_group_turn SET relay_confirmation_seq=NULL,state=?3,relay_confirmed=(?3='queued'),updated_at=CURRENT_TIMESTAMP
             WHERE group_id=?1 AND relay_confirmation_seq=?2 AND state='queued'
             AND EXISTS(SELECT 1 FROM butler_chat_group_member m WHERE m.id=member_id AND m.active=1)",
             params![group, seq, state])? == 1
     } else { false };
-    let result = append(&tx, group, Sender::User, "message", body, reply_to, Some(key), !answered)?;
+    let mut result = append(&tx, group, Sender::User, "message", body, reply_to, Some(key), !answered)?;
+    if !files.is_empty() {
+        tx.execute("INSERT INTO message(conversation_id,message_type,content,created_time,token_count,input_token_count,output_token_count)
+            VALUES(?1,'user',?2,?3,0,0,0)", params![group,body,Utc::now()])?;
+        let owner = tx.last_insert_rowid();
+        for (position, id) in files.iter().enumerate() {
+            let bound = tx.execute("UPDATE message_attachment SET message_id=?1,group_file_order=?2
+                WHERE id=?3 AND message_id=-1 AND attachment_type IN (1,2,3,4,5,6,9)", params![owner,position as i64,id])?;
+            ensure!(bound == 1, "附件 #{id} 不存在、已使用或类型不支持，请重新选择");
+        }
+        tx.execute("UPDATE butler_chat_group_message SET source_conversation_id=?1,source_message_id=?3 WHERE group_id=?1 AND seq=?2",
+            params![group,result.seq,owner])?;
+        result.source_conversation_id = Some(group);
+        result.source_message_id = Some(owner);
+        result = load_files(&tx, result, true)?;
+    }
     tx.commit()?;
     Ok(result)
 }
@@ -819,7 +893,7 @@ pub fn fail_route(conn: &mut Connection, group: i64, seq: i64, reason: &str) -> 
 
 pub enum Start {
     /// `peers` 是同一轮里同时回复的其他成员。
-    Run { turn: Turn, member: Member, group: Group, input: String, peers: Vec<String> },
+    Run { turn: Turn, member: Member, group: Group, input: String, attachment_ids: Vec<i64>, peers: Vec<String> },
     Review(RelayReview),
     Skipped,
 }
@@ -933,7 +1007,7 @@ pub fn start_turn(conn: &mut Connection, id: i64) -> Result<Start> {
         tx.commit()?;
         return Ok(Start::Skipped);
     }
-    let input = format_input(&tx, &room, &delta, t.trigger_seq, background_through)?;
+    let (input, attachment_ids) = format_input(&tx, &room, &delta, t.trigger_seq, background_through, m.joined_after)?;
     tx.execute("UPDATE butler_chat_group_turn SET state='running', input_through=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1",
         params![id, room.seq])?;
     let started = turn(&tx, id)?;
@@ -945,11 +1019,11 @@ pub fn start_turn(conn: &mut Connection, id: i64) -> Result<Start> {
         Vec::new()
     };
     tx.commit()?;
-    Ok(Start::Run { turn: started, member: m, group: room, input, peers })
+    Ok(Start::Run { turn: started, member: m, group: room, input, attachment_ids, peers })
 }
 
 /// 写入本地执行记录。原生会话此时可能还没启动，读取位置须等实际输出确认。
-pub fn write_turn_input(conn: &mut Connection, id: i64, conversation: i64, text: &str, model_id: Option<i64>, model: Option<&str>) -> Result<i64> {
+pub fn write_turn_input(conn: &mut Connection, id: i64, conversation: i64, text: &str, model_id: Option<i64>, model: Option<&str>, files: &mut [MessageAttachment]) -> Result<i64> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let t = turn(&tx, id)?;
     ensure!(t.state == "running", "群回复 #{id} 已{}，未发送给成员", state_label(&t.state));
@@ -962,6 +1036,10 @@ pub fn write_turn_input(conn: &mut Connection, id: i64, conversation: i64, text:
     tx.execute("INSERT INTO message(conversation_id,message_type,content,created_time,llm_model_id,llm_model_name,token_count,input_token_count,output_token_count,metadata_json)
         VALUES(?1,'user',?2,?3,?4,?5,0,0,0,?6)", params![conversation, text, stamp, model_id, model, metadata.to_string()])?;
     let input = tx.last_insert_rowid();
+    for file in files {
+        file.id = bind_message_attachment(&tx, file, input)?;
+        file.message_id = input;
+    }
     tx.execute("UPDATE butler_chat_group_turn SET input_message_id=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1", params![id, input])?;
     tx.execute("UPDATE conversation SET updated_time=?1 WHERE id=?2", params![stamp, conversation])?;
     tx.commit()?;
@@ -1215,6 +1293,7 @@ pub fn clear_history(conn: &Connection, group: i64, expected_conversations: &[i6
     ensure!(open_turns(&tx, group)?.is_empty() && !has_pending_route(&tx, group)?, "群聊 #{group} 仍有待处理的回复，请停止后重试");
     tx.execute("DELETE FROM butler_chat_group_turn WHERE group_id=?1", [group])?;
     tx.execute("DELETE FROM butler_chat_group_message WHERE group_id=?1", [group])?;
+    super::cascade_delete::delete_by_owner(&tx, "message", "conversation_id", group)?;
     for member in &previous {
         super::conversation_db::cascade_delete_conversation(&tx, member.conversation_id)
             .with_context(|| format!("清理群成员会话 #{}", member.conversation_id))?;
@@ -1303,19 +1382,24 @@ fn clip_body(body: &str) -> String {
 }
 
 /// 成员看到的是一段普通的聊天记录：谁说了什么、回复了谁。不包含任何调度字段。
-fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq: i64, background_through: Option<i64>) -> Result<String> {
+fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq: i64, background_through: Option<i64>, joined_after: i64) -> Result<(String, Vec<i64>)> {
     let mut blocks = Vec::new();
     let mut size = 0usize;
     for message in delta.iter().rev() {
+        let mut files = Vec::new();
         let block = if message.kind == "message" {
-            let quote = match message.reply_to {
+            let quote = match message.reply_to.filter(|seq| *seq > joined_after) {
                 Some(seq) => match message_or_none(conn, group.id, seq)? {
-                    Some(quoted) => format!("（回复 {}：「{}」）", speaker(&quoted), quoted.body),
+                    Some(quoted) => {
+                        files.extend(quoted.attachment_list.iter().map(|f| f.id));
+                        format!("（回复 {}：「{}」）", speaker(&quoted), quoted.body_with_files())
+                    },
                     None => String::new(),
                 },
                 None => String::new(),
             };
-            format!("{}{quote}：{}", speaker(message), clip_body(&message.body))
+            files.extend(message.attachment_list.iter().map(|f| f.id));
+            format!("{}{quote}：{}", speaker(message), clip_body(&message.body_with_files()))
         } else {
             // 系统提示是写给用户看的（“你邀请…”）；成员读到的“你”应当指用户，而不是它自己。
             let body = message.body.strip_prefix('你').map(|rest| format!("用户{rest}")).unwrap_or_else(|| message.body.clone());
@@ -1327,7 +1411,7 @@ fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq
             continue;
         }
         size += chars;
-        blocks.push((message.seq, block));
+        blocks.push((message.seq, block, files));
     }
     let omitted = delta.len() - blocks.len();
     blocks.reverse();
@@ -1335,19 +1419,22 @@ fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq
     if omitted > 0 {
         text.push_str(&format!("（更早的 {omitted} 条群消息未展开）\n\n"));
     }
-    for (i, (seq, block)) in blocks.into_iter().enumerate() {
+    let mut attachment_ids = Vec::new();
+    for (i, (seq, block, files)) in blocks.into_iter().enumerate() {
         if i > 0 { text.push_str("\n\n"); }
         if background_through.is_some_and(|through| seq <= through && seq < trigger_seq) {
             text.push_str("〔此前群聊背景，不重新执行旧请求〕");
+        } else {
+            for id in files { push_unique(&mut attachment_ids, id); }
         }
         text.push_str(&block);
     }
-    Ok(text)
+    Ok((text, attachment_ids))
 }
 
 fn message_or_none(conn: &Connection, group: i64, seq: i64) -> Result<Option<Message>> {
     Ok(conn.query_row(&format!("{} WHERE group_id=?1 AND seq=?2", public_messages_sql()),
-        params![group, seq], public_message_row).optional()?)
+        params![group, seq], |r| load_files(conn, public_message_row(r)?, false)).optional()?)
 }
 
 #[cfg(test)]

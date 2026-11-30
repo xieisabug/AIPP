@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import MessageItem from "@/components/MessageItem";
 import type { Message } from "@/data/Conversation";
 import { isUserGroupMessage, parseGroupTime, type ButlerGroupMember, type ButlerGroupMessage } from "@/data/ButlerGroup";
+import { groupMessageExcerpt } from "./butlerGroupModel";
 import ButlerAvatar from "./ButlerAvatar";
 import { ButlerQuoteButton, quoteExcerpt } from "./ButlerQuote";
 
@@ -32,7 +33,7 @@ export function toChatMessage(groupId: number, message: ButlerGroupMessage, quot
     const time = parseGroupTime(message.created_at);
     const fromUser = isUserGroupMessage(message);
     const quote = message.reply_to === null ? null : {
-        label: quoted ? `${groupSpeaker(quoted)}：${quoteExcerpt(quoted.body, 40)}` : "引用的消息",
+        label: quoted ? `${groupSpeaker(quoted)}：${quoteExcerpt(groupMessageExcerpt(quoted), 40)}` : "引用的消息",
         target: quoted ? quoted.seq : undefined,
     };
     return {
@@ -51,7 +52,7 @@ export function toChatMessage(groupId: number, message: ButlerGroupMessage, quot
         input_token_count: 0,
         output_token_count: 0,
         regenerate: null,
-        attachment_list: [],
+        attachment_list: message.attachment_list ?? [],
         metadata_json: fromUser && quote
             ? JSON.stringify({ quote: quote.target === undefined ? { label: quote.label } : { label: quote.label, kind: "message", id: quote.target } })
             : null,
@@ -71,7 +72,7 @@ interface Props {
 function ButlerGroupMessageRow({ groupId, message, quoted, sender, highlighted = false }: Props) {
     const chatMessage = useMemo(() => toChatMessage(groupId, message, quoted), [groupId, message, quoted]);
     const quoteAction = useMemo(() => <ButlerQuoteButton variant="toolbar" target={{
-        kind: "message", id: message.seq, label: groupSpeaker(message), excerpt: quoteExcerpt(message.body),
+        kind: "message", id: message.seq, label: groupSpeaker(message), excerpt: quoteExcerpt(groupMessageExcerpt(message)),
     }} />, [message]);
     // 和私聊一样运行/预览代码；成员发言在它自己的执行会话里运行，产物归属不变。
     const runCode = useCallback((lang: string, code: string) => {

@@ -86,7 +86,9 @@ impl Device {
             CREATE TABLE assistant_appearance(id INTEGER PRIMARY KEY,assistant_id INTEGER UNIQUE,value TEXT);
             CREATE TABLE conversation(id INTEGER PRIMARY KEY,name TEXT,assistant_id INTEGER,created_time TEXT,updated_time TEXT,
                 conversation_kind TEXT,parent_butler_conversation_id INTEGER,is_hidden_from_normal_chat_list INTEGER);
-            CREATE TABLE message(id INTEGER PRIMARY KEY, conversation_id INTEGER,message_type TEXT,content TEXT,finish_time TEXT,metadata_json TEXT);
+            CREATE TABLE message(id INTEGER PRIMARY KEY, conversation_id INTEGER,message_type TEXT,content TEXT,finish_time TEXT,metadata_json TEXT,
+                created_time TEXT,token_count INTEGER,input_token_count INTEGER,output_token_count INTEGER);
+            CREATE TABLE message_attachment(id INTEGER PRIMARY KEY,message_id INTEGER,attachment_type INTEGER,attachment_url TEXT,attachment_content TEXT,attachment_hash TEXT);
             ").unwrap();
         db.execute_batch("CREATE TABLE assistant_skill_config(id INTEGER PRIMARY KEY, assistant_id INTEGER,skill_identifier TEXT,is_enabled INTEGER,priority INTEGER,created_time TEXT,UNIQUE(assistant_id,skill_identifier));
             CREATE TABLE assistant_prompt(id INTEGER PRIMARY KEY, assistant_id INTEGER,prompt TEXT);
@@ -121,6 +123,7 @@ impl Device {
                     | "conversation.proactive_source"
                     | "conversation"
                     | "conversation.message"
+                    | "conversation.message_attachment"
                     | "conversation.group_member"
                     | "conversation.group_message"
                     | "conversation.group_turn"
@@ -549,4 +552,27 @@ fn test_settings_memory_current_main_and_goal_follow_portable_parents() {
     tombstone.deleted_at = Some(event.created_at);
     b.receive(&[tombstone]);
     assert_eq!(memory::all_by_recency(&b.db, viewer).unwrap().len(), 1);
+}
+
+/// 乱序同步后群消息仍引用接收端的附件，接收历史不会触发成员执行。
+#[test]
+fn test_group_attachment_sync_restores_order_and_local_identity() {
+    let mut source = Device::new();
+    source.db.execute("INSERT INTO assistant VALUES(17,'Writer')",[]).unwrap();
+    let room = group::create(&mut source.db,"设计",&[(17,"Writer".into())]).unwrap();
+    source.db.execute_batch("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url,attachment_content)
+        VALUES(8,-1,1,'/tmp/pic.png','data:image/png;base64,AA=='),(9,-1,2,'/tmp/note.txt','notes')").unwrap();
+    group::post_user_files(&mut source.db,room.id,"files","",None,&[9,8]).unwrap();
+    let receiver = Device::new();
+    receiver.db.execute_batch("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url) VALUES(8,-1,1,'private.png')").unwrap();
+    let mut changes = source.changes();
+    changes.reverse();
+    receiver.receive(&changes);
+    let local = group::list(&receiver.db).unwrap().remove(0);
+    let rows = group::messages(&receiver.db,local.id,None,20).unwrap();
+    let files = &rows.iter().find(|m|m.from_user()).unwrap().attachment_list;
+    assert_eq!(files.iter().map(|f|f.attachment_url.as_str()).collect::<Vec<_>>(),["aipp-remote:/note.txt","aipp-remote:/pic.png"]);
+    assert_ne!(files[1].id,8);
+    assert_eq!(files[1].attachment_content.as_deref(),Some("data:image/png;base64,AA=="));
+    assert!(group::pending_routes(&receiver.db).unwrap().is_empty());
 }

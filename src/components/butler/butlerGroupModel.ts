@@ -54,12 +54,18 @@ export function excerpt(text: string, limit = 60) {
     return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
 }
 
+/** 仅附件消息在引用条与联系人列表中也要有可辨认的标题。 */
+export function groupMessageExcerpt(message: ButlerGroupMessage) {
+    return message.body || (message.attachment_list ?? []).map(file =>
+        file.attachment_url.split(/[\\/]/).pop() || "附件").join("、");
+}
+
 /** 联系人列表里的群消息摘要。 */
 export function groupPreview(message: ButlerGroupMessage | null) {
     if (!message) return "";
     if (message.kind !== "message") return excerpt(message.body, 40);
     const speaker = message.sender_member === null ? "我" : message.sender_name;
-    return `${speaker}：${excerpt(message.body, 40)}`;
+    return `${speaker}：${excerpt(groupMessageExcerpt(message), 40)}`;
 }
 
 export const groupReadKey = (groupId: number) => `butler-group-read-${groupId}`;

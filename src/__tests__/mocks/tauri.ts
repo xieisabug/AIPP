@@ -59,6 +59,7 @@ export function getMockedCommands(): string[] {
 }
 
 // 导出其他可能需要的 Tauri API mock
+export const isTauri = () => false;
 export const convertFileSrc = vi.fn((path: string) => `asset://${path}`);
 export const transformCallback = vi.fn();
 

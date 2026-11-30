@@ -528,7 +528,7 @@ pub(crate) fn resolve_authorized_office_path(
         let db = ConversationDatabase::new(app_handle).map_err(|e| {
             OfficePreviewError::new("read_error", format!("打开会话数据库失败：{}", e))
         })?;
-        let attachment = db
+        let mut attachment = db
             .attachment_repo()
             .map_err(|e| OfficePreviewError::new("read_error", e.to_string()))?
             .read(attachment_id)
@@ -540,12 +540,16 @@ pub(crate) fn resolve_authorized_office_path(
                 )
             })?;
 
+        if attachment.attachment_url.as_deref().is_some_and(|url| url.starts_with("aipp-remote:/")) {
+            let root = app_handle.path().app_data_dir()
+                .map_err(|e| OfficePreviewError::new("read_error", e.to_string()))?
+                .join(if cfg!(mobile) { "files/mobile-files/imports" } else { "chat_attachments" });
+            super::attachment_api::resolve_received_file(&root, &mut attachment)
+                .map_err(|e| OfficePreviewError::new("file_not_found", e.to_string()))?;
+        }
         let raw_url = attachment.attachment_url.ok_or_else(|| {
             OfficePreviewError::new("file_not_found", "附件记录缺少文件路径")
         })?;
-        if raw_url.starts_with("aipp-remote:/") {
-            return Err(OfficePreviewError::new("file_not_found", "原 Office 文件未传到本设备，请重新选择文件"));
-        }
         let candidate = PathBuf::from(&raw_url);
         let resolved = if candidate.is_file() {
             candidate

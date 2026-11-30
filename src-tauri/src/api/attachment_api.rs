@@ -295,7 +295,7 @@ pub async fn resolve_received_files(app: &tauri::AppHandle, files: Vec<MessageAt
     }).await.map_err(|e| AppError::Anyhow(format!("恢复附件任务失败：{e}")))?
 }
 
-fn resolve_received_file(root: &Path, file: &mut MessageAttachment) -> Result<(), AppError> {
+pub(super) fn resolve_received_file(root: &Path, file: &mut MessageAttachment) -> Result<(), AppError> {
     let Some(name) = file.attachment_url.as_deref().and_then(|p| p.strip_prefix("aipp-remote:/")) else { return Ok(()); };
     validate_attachment_name(name)?;
     let missing = || AppError::ProviderError(format!("附件 {name} 的原文件未传到本设备，请重新选择文件"));
@@ -321,6 +321,54 @@ fn resolve_received_file(root: &Path, file: &mut MessageAttachment) -> Result<()
     tmp.persist(&path).map_err(|e| AppError::Anyhow(format!("保存附件 {name} 失败：{e}")))?;
     file.attachment_url = Some(path.to_string_lossy().into_owned());
     Ok(())
+}
+
+/// Members may run at different times and may delegate reading to a local tool.
+/// Publish a verified copy before passing a path to that tool.
+pub(super) async fn prepare_group_files(app: &tauri::AppHandle, mut files: Vec<MessageAttachment>, agent: bool) -> Result<Vec<MessageAttachment>, AppError> {
+    let root = app.path().app_data_dir()?.join("chat_attachments").join("group-files");
+    tokio::task::spawn_blocking(move || {
+        for file in &mut files {
+            let path = Path::new(file.attachment_url.as_deref().unwrap_or_default());
+            if agent && file.attachment_type == AttachmentType::Image && path.is_absolute() {
+                // The registered image contains the normalized bytes, and a path-based
+                // driver must see those same bytes even if the source has since changed.
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("image.png");
+                file.attachment_url = Some(format!("aipp-remote:/{name}"));
+                resolve_received_file(&root, file)?;
+                continue;
+            }
+            if file.attachment_type == AttachmentType::Image || (!agent && file.attachment_type == AttachmentType::Text && !needs_text_reader(file)) {
+                // Images and inline text already contain the exact material selected at import.
+                continue;
+            }
+            if !path.is_absolute() { continue; } // Received files are resolved by resolve_received_files.
+            let snapshot = snapshot_group_file(&root, path, file.attachment_hash.as_deref())
+                .with_context(|| format!("准备群附件 {} 失败", path.display()))
+                .map_err(|e| AppError::ProviderError(format!("{e:#}")))?;
+            file.attachment_url = Some(snapshot.to_string_lossy().into_owned());
+        }
+        Ok(files)
+    }).await.map_err(|e| AppError::ProviderError(format!("准备群附件失败：{e}")))?
+}
+
+fn snapshot_group_file(root: &Path, path: &Path, expected: Option<&str>) -> anyhow::Result<std::path::PathBuf> {
+    let name = path.file_name().context("缺少文件名")?;
+    let mut source = File::open(path).context("原文件不可读取，请重新选择文件")?;
+    std::fs::create_dir_all(root)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(root)?;
+    std::io::copy(&mut source, &mut tmp)?;
+    use std::io::Seek;
+    tmp.rewind()?;
+    let mut digest = Sha256::new();
+    std::io::copy(&mut tmp, &mut digest)?;
+    let hash = hex::encode(digest.finalize());
+    anyhow::ensure!(Some(hash.as_str()) == expected, "文件内容已变化，请重新选择文件");
+    let dir = root.join(hash);
+    std::fs::create_dir_all(&dir)?;
+    let target = dir.join(name);
+    tmp.persist(&target)?;
+    Ok(target)
 }
 
 pub(super) fn needs_text_reader(file: &MessageAttachment) -> bool {
@@ -383,11 +431,19 @@ pub async fn prepare_chat_files(mut files: Vec<MessageAttachment>, pdf_input: bo
 #[tauri::command]
 pub async fn open_attachment_with_default_app(
     id: i64,
+    reveal: Option<bool>,
     app_handle: tauri::AppHandle,
 ) -> Result<(), AppError> {
     let db = ConversationDatabase::new(&app_handle).map_err(AppError::from)?;
     let attachment = db.attachment_repo().unwrap().read(id)?
         .ok_or_else(|| AppError::Anyhow(format!("Attachment {id} not found")))?;
+
+    #[cfg(desktop)]
+    let attachment = if attachment.attachment_url.as_deref().is_some_and(|url| url.starts_with("aipp-remote:/")) {
+        resolve_received_files(&app_handle, vec![attachment], true).await?.remove(0)
+    } else {
+        attachment
+    };
 
     #[cfg(target_os = "android")]
     {
@@ -460,6 +516,11 @@ pub async fn open_attachment_with_default_app(
     debug!(file_path, "opening attachment with default app");
 
     let opener = app_handle.opener();
+    #[cfg(desktop)]
+    if reveal == Some(true) {
+        opener.reveal_item_in_dir(file_path)?;
+        return Ok(());
+    }
     opener.open_path(file_path, None::<&str>)?;
     Ok(())
 }

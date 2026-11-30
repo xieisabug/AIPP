@@ -100,13 +100,15 @@ interface InputAreaProps {
     inputText: string;
     setInputText: React.Dispatch<React.SetStateAction<string>>;
     /**
-     * 附件能力：不传 handleChooseFile 表示这个聊天不支持附件（如管家群聊），
+     * 附件能力：不传 handleChooseFile 表示这个聊天不支持附件，
      * 不显示“添加附件”按钮，粘贴也按纯文本处理。
      */
     fileInfoList?: FileInfo[] | null;
     handleChooseFile?: () => void;
     handlePaste?: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
     handleDeleteFile?: (fileId: number) => void;
+    /** 允许当前场景以纯附件发起一轮，包括回复中的插话。 */
+    allowAttachmentOnlySend?: boolean;
     handleSend: (emptyPrompt?: string, busyOverride?: "queue" | "interrupt") => void;
     busySendBehavior?: "queue" | "interrupt";
     aiIsResponsing: boolean;
@@ -166,6 +168,7 @@ const InputArea = React.memo(
                 handlePaste,
                 handleDeleteFile = NO_FILE_DELETE,
                 handleSend,
+                allowAttachmentOnlySend = false,
                 busySendBehavior,
                 aiIsResponsing,
                 placement = "bottom",
@@ -327,7 +330,7 @@ const InputArea = React.memo(
                     });
                     return;
                 }
-                invoke("open_attachment_with_default_app", { id: fileId });
+                void invoke("open_attachment_with_default_app", { id: fileId }).catch(error => toast.error(String(error)));
             };
             const { renderFiles } = useFileList(fileInfoList, handleDeleteFile, handleOpenFile);
 
@@ -1488,7 +1491,8 @@ const InputArea = React.memo(
             const addButtonRight = sidebarVisible ? 142 : 182;
             const sendButtonRight = sidebarVisible ? 62 : 99;
             const baseRight = sidebarVisible ? 130 : 170;
-            const defaultSendButtonIcon = aiIsResponsing && !inputText.trim() ? (
+            const hasInput = Boolean(inputText.trim() || (allowAttachmentOnlySend && fileInfoList?.length));
+            const defaultSendButtonIcon = aiIsResponsing && !hasInput ? (
                 <Square size={20} className="text-action-foreground" />
             ) : (
                 <ArrowUp size={20} className="text-action-foreground" />
@@ -1632,7 +1636,7 @@ const InputArea = React.memo(
                     ) : null}
                     <CircleButton
                         size={isMobile ? "medium" : placement === "bottom" ? "large" : "medium"}
-                        onClick={event => submit(!aiIsResponsing && !inputText.trim() ? "继续你的工作" : undefined, event.ctrlKey || event.metaKey)}
+                        onClick={event => submit(!aiIsResponsing && !hasInput ? "继续你的工作" : undefined, event.ctrlKey || event.metaKey)}
                         title={busySendBehavior && aiIsResponsing && inputText.trim() ? (
                             busySendBehavior === "queue" ? "排队发送（Ctrl/⌘ + Enter 插队）" : "插队发送（Ctrl/⌘ + Enter 排队）"
                         ) : undefined}
@@ -1641,7 +1645,7 @@ const InputArea = React.memo(
                         className={`input-area-send-button ${placement} ${sendButtonVisual ? "has-custom-visual" : ""}`}
                         dataThemeSlot="input-area-send-button"
                         dataAippSlot="chat-input-send-button"
-                        aria-label={aiIsResponsing && !inputText.trim() ? "停止" : "发送"}
+                        aria-label={aiIsResponsing && !hasInput ? "停止" : "发送"}
                         dataState={aiIsResponsing ? "responding" : "idle"}
                         customVisual={Boolean(sendButtonVisual)}
                         style={

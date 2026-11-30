@@ -1477,6 +1477,17 @@ pub fn delete_attachments_for_message(conn: &Connection, message_id: i64) -> Res
     Ok(())
 }
 
+pub(super) fn bind_message_attachment(conn: &Connection, attachment: &MessageAttachment, message_id: i64) -> Result<i64> {
+    let changed = conn.execute("UPDATE message_attachment SET message_id=?1, attachment_content=?2, attachment_url=?4
+        WHERE id=?3 AND (message_id=-1 OR message_id=?1)", params![message_id, attachment.attachment_content, attachment.id, attachment.attachment_url])?;
+    if changed == 1 { return Ok(attachment.id); }
+    let copied = conn.execute("INSERT INTO message_attachment(message_id,attachment_type,attachment_url,attachment_content,attachment_hash,use_vector,token_count)
+        SELECT ?1,attachment_type,?4,?2,attachment_hash,use_vector,token_count FROM message_attachment WHERE id=?3",
+        params![message_id, attachment.attachment_content, attachment.id, attachment.attachment_url])?;
+    if copied == 0 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    Ok(conn.last_insert_rowid())
+}
+
 pub struct MessageAttachmentRepository {
     conn: Connection,
     write_lock: Arc<Mutex<()>>,
@@ -1507,16 +1518,7 @@ impl MessageAttachmentRepository {
 
     /// A saved draft, resend or concurrent sender can reuse an attachment ID. Keep both messages' rows.
     pub fn bind_to_message(&self, attachment: &MessageAttachment, message_id: i64) -> Result<i64> {
-        self.with_serialized_write(|conn| {
-            let changed = conn.execute("UPDATE message_attachment SET message_id=?1, attachment_content=?2, attachment_url=?4
-                WHERE id=?3 AND (message_id=-1 OR message_id=?1)", params![message_id, attachment.attachment_content, attachment.id, attachment.attachment_url])?;
-            if changed == 1 { return Ok(attachment.id); }
-            let copied = conn.execute("INSERT INTO message_attachment(message_id,attachment_type,attachment_url,attachment_content,attachment_hash,use_vector,token_count)
-                SELECT ?1,attachment_type,?4,?2,attachment_hash,use_vector,token_count FROM message_attachment WHERE id=?3",
-                params![message_id, attachment.attachment_content, attachment.id, attachment.attachment_url])?;
-            if copied == 0 { return Err(rusqlite::Error::QueryReturnedNoRows); }
-            Ok(conn.last_insert_rowid())
-        })
+        self.with_serialized_write(|conn| bind_message_attachment(conn, attachment, message_id))
     }
 
     #[instrument(level = "debug", skip(self, id_list), fields(id_count = id_list.len()))]

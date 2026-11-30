@@ -114,3 +114,21 @@ fn test_attachment_bytes_are_saved_intact_and_failed_registration_cleans_up() {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     assert_eq!(std::fs::read(saved).unwrap(), bytes);
 }
+
+/// 原路径变更或消失时说明原因，已投递的本机副本仍保持登记时的内容。
+#[test]
+fn test_group_attachment_snapshot_rejects_changed_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("资料.csv");
+    let cache = dir.path().join("copies");
+    let original = b"a,1";
+    std::fs::write(&source, original).unwrap();
+    let hash = hex::encode(Sha256::digest(original));
+    let saved = snapshot_group_file(&cache, &source, Some(&hash)).unwrap();
+    assert_eq!(snapshot_group_file(&cache, &source, Some(&hash)).unwrap(), saved);
+    std::fs::write(&source, b"a,2").unwrap();
+    assert!(snapshot_group_file(&cache, &source, Some(&hash)).unwrap_err().to_string().contains("变化"));
+    std::fs::remove_file(source.clone()).unwrap();
+    assert!(snapshot_group_file(&cache, &source, Some(&hash)).is_err());
+    assert_eq!(std::fs::read(saved).unwrap(), original);
+}

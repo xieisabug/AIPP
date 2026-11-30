@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ButlerGroupDetail } from "@/data/ButlerGroup";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
-import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
+import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ButlerGroupChat from "./ButlerGroupChat";
 
 // 群聊用的是通用输入框 InputArea：光标坐标依赖真实排版，测试环境里固定掉。
@@ -152,7 +152,7 @@ describe("ButlerGroupChat", () => {
         const input = await screen.findByLabelText("群聊消息");
         fireEvent.change(input, { target: { value: "再精简一点" } });
         fireEvent.keyDown(input, { key: "Enter" });
-        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "再精简一点", null));
+        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "再精简一点", null, []));
         expect(await screen.findByText("再精简一点")).toBeInTheDocument();
         await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe(""));
     });
@@ -241,7 +241,7 @@ describe("ButlerGroupChat", () => {
         renderChat();
         await screen.findByText("初稿如下");
         fireEvent.click(screen.getByLabelText("发送"));
-        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "继续你的工作", null));
+        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "继续你的工作", null, []));
     });
 
     it("should page past 200 older messages and keep the loaded history when the group refreshes", async () => {
@@ -268,7 +268,7 @@ describe("ButlerGroupChat", () => {
         expect(document.querySelector('[data-aipp-slot="butler-quote-chip"]')).toHaveTextContent("写作助手初稿如下");
         fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "第二段改短" } });
         fireEvent.click(screen.getByLabelText("发送"));
-        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "第二段改短", 3));
+        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "第二段改短", 3, []));
         // 发出去的消息带着私聊同款的引用标签
         await waitFor(() => expect(document.querySelector('[data-aipp-slot="butler-message-quote"]')).toHaveTextContent("写作助手：初稿如下"));
         expect(document.querySelector('[data-aipp-slot="butler-quote-chip"]')).toBeNull();
@@ -295,10 +295,49 @@ describe("ButlerGroupChat", () => {
         expect(names).toEqual(["总管家", "写作助手", "所有人"]);
     });
 
-    it("should not offer attachments when chatting in a group", async () => {
+    it("should paste, remove and retry an attachment-only post while members are replying", async () => {
+        api.getButlerGroup.mockResolvedValue(detail({ turns: [{ member_id: 2, state: "running", round: 1, rounds: 1 }] }));
+        mockInvokeHandler("get_platform", () => "windows");
+        mockInvokeHandler("add_attachment", () => ({
+            attachment_id: 41, attachment_type: 1, path: "shot.png", thumbnail: "data:image/png;base64,AA==",
+        }));
         renderChat();
-        await screen.findByLabelText("群聊消息");
-        expect(screen.queryByLabelText("添加附件")).toBeNull();
+        const input = await screen.findByLabelText("群聊消息");
+        expect(screen.getByLabelText("添加附件")).toBeInTheDocument();
+        const paste = () => fireEvent.paste(input, { clipboardData: { files: [new File(["image"], "shot.png", { type: "image/png" })] } });
+        paste();
+        fireEvent.click(await screen.findByLabelText("移除 shot.png"));
+        expect(screen.getByLabelText("停止")).toBeInTheDocument();
+        paste();
+        await screen.findByLabelText("移除 shot.png");
+        api.postButlerGroupMessage.mockRejectedValueOnce(new Error("连接中断"));
+        fireEvent.click(screen.getByLabelText("发送"));
+        await screen.findByLabelText("移除 shot.png");
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledTimes(2));
+        const [first, retry] = api.postButlerGroupMessage.mock.calls;
+        expect(first).toEqual([7, expect.any(String), "", null, [41]]);
+        expect(retry).toEqual(first);
+        expect(api.stopButlerGroupReplies).not.toHaveBeenCalled();
+    });
+
+    it("should open a saved screenshot and show a file card after reopening group history", async () => {
+        const screenshot = "data:image/png;base64,AA==";
+        const stored = detail();
+        stored.messages.push({ ...stored.messages[1], seq: 6, body: "", attachment_list: [
+            { id: 73, attachment_type: "Image", attachment_url: "/screens/shot.png", attachment_content: screenshot },
+            { id: 74, attachment_type: "PDF", attachment_url: "/files/report.pdf" },
+        ] });
+        api.getButlerGroup.mockResolvedValue(stored);
+        const first = renderChat();
+        await screen.findByRole("link", { name: "report.pdf" });
+        first.unmount();
+        renderChat();
+        fireEvent.click(await screen.findByRole("button", { name: "点击使用系统默认程序打开图片" }));
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_image", {
+            imageData: screenshot, conversationId: "7", messageId: "73",
+        }));
+        expect(screen.getByRole("link", { name: "report.pdf" })).toBeInTheDocument();
     });
 
     it("should show who is typing and offer stop when members are replying", async () => {
@@ -322,7 +361,7 @@ describe("ButlerGroupChat", () => {
         await screen.findByRole("status", { name: "写作助手 正在输入" });
         fireEvent.change(input, { target: { value: "先停一下，改成三段" } });
         fireEvent.keyDown(input, { key: "Enter" });
-        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "先停一下，改成三段", null));
+        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "先停一下，改成三段", null, []));
         expect(api.stopButlerGroupReplies).not.toHaveBeenCalled();
     });
 

@@ -639,7 +639,7 @@ fn specs() -> Vec<SyncTableSpec> {
             db_name: "conversation.db",
             table: "message_attachment",
             object_type: "conversation.message_attachment",
-            columns: &["id", "message_id", "attachment_type", "attachment_url", "attachment_hash", "attachment_content", "use_vector", "token_count"],
+            columns: &["id", "message_id", "attachment_type", "attachment_url", "attachment_hash", "attachment_content", "use_vector", "token_count", "group_file_order"],
             natural_key_columns: &[],
             unique_key_columns: &[],
             seed_official_ids: &[],

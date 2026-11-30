@@ -6,6 +6,7 @@ fn setup() -> Connection {
         CREATE TABLE conversation(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,assistant_id INTEGER,
             created_time DATETIME,updated_time DATETIME,conversation_kind TEXT NOT NULL DEFAULT 'normal',
             parent_butler_conversation_id INTEGER,is_hidden_from_normal_chat_list INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE message_attachment(id INTEGER PRIMARY KEY, message_id INTEGER, attachment_type INTEGER, attachment_url TEXT, attachment_content TEXT, attachment_hash TEXT, use_vector INTEGER DEFAULT 0, token_count INTEGER);
         CREATE TABLE message(id INTEGER PRIMARY KEY AUTOINCREMENT,conversation_id INTEGER NOT NULL,message_type TEXT NOT NULL,
             content TEXT NOT NULL,llm_model_id INTEGER,llm_model_name TEXT,created_time DATETIME,token_count INTEGER,
             input_token_count INTEGER,output_token_count INTEGER,parent_id INTEGER,finish_time DATETIME,
@@ -31,7 +32,7 @@ fn reply(conn: &Connection, conversation: i64, body: &str) -> i64 {
 fn run(conn: &mut Connection, id: i64) -> (Turn, Member, String) {
     match start_turn(conn, id).unwrap() {
         Start::Run { turn, member, input, .. } => {
-            write_turn_input(conn, turn.id, member.conversation_id, &input, None, None).unwrap();
+            write_turn_input(conn, turn.id, member.conversation_id, &input, None, None, &mut []).unwrap();
             (super::turn(conn, turn.id).unwrap(), member, input)
         }
         Start::Skipped => panic!("turn {id} unexpectedly skipped"),
@@ -155,7 +156,7 @@ fn test_group_multiple_responders_reply_concurrently_and_catch_up_later() {
     assert_eq!(runnable_turns(&conn).unwrap().iter().map(|t| t.id).collect::<Vec<_>>(), turns);
     let Start::Run { turn: first, member: zhang, input, peers, .. } = start_turn(&mut conn, turns[0]).unwrap() else { panic!() };
     assert_eq!(peers, vec!["李四".to_string()]);
-    write_turn_input(&mut conn, first.id, zhang.conversation_id, &input, None, None).unwrap();
+    write_turn_input(&mut conn, first.id, zhang.conversation_id, &input, None, None, &mut []).unwrap();
     let first = super::turn(&conn, first.id).unwrap();
     let (second, _, second_input) = run(&mut conn, turns[1]);
     assert_eq!(input, "群聊「产品讨论」的新消息：\n\n〔系统〕用户邀请 张三、李四 加入了群聊\n\n用户：@所有人 这个方案可行吗？");
@@ -189,7 +190,7 @@ fn finish_round(conn: &mut Connection, turns: &[i64], replies: &[Option<&str>]) 
     let mut running = Vec::new();
     for (id, reply) in turns.iter().zip(replies) {
         if let Start::Run { turn, member, input, .. } = start_turn(conn, *id).unwrap() {
-            write_turn_input(conn, turn.id, member.conversation_id, &input, None, None).unwrap();
+            write_turn_input(conn, turn.id, member.conversation_id, &input, None, None, &mut []).unwrap();
             running.push((turn.id, *reply));
         }
     }
@@ -253,7 +254,7 @@ fn test_group_turn_input_is_written_only_while_running_and_advances_cursor() {
     let Start::Run { turn: started, member, input, .. } = start_turn(&mut conn, turns[0]).unwrap() else { panic!() };
     // 用户在写入前停止：成员不会收到消息，读取位置也不前进
     stop(&mut conn, group.id).unwrap();
-    assert!(write_turn_input(&mut conn, started.id, member.conversation_id, &input, None, None).is_err());
+    assert!(write_turn_input(&mut conn, started.id, member.conversation_id, &input, None, None, &mut []).is_err());
     assert_eq!(super::member(&conn, member.id).unwrap().delivered_through, 0);
     let stopped = last_message(&conn, group.id).unwrap().unwrap();
     assert_eq!(stopped.body, "你停止了当前的回复");
@@ -714,4 +715,96 @@ fn test_reset_member_context_opens_fresh_session_and_preserves_history() {
 
     // 非本群成员报错
     assert!(reset_member_context(&mut conn, group.id, 99999).is_err());
+}
+
+/// 附件与公开消息一起提交，按选择顺序回放。相同请求不能改变附件或重复派发。
+#[test]
+fn test_group_attachment_atomic_post_retry_and_clear() {
+    let mut conn = setup();
+    let (group, roster) = group_with(&mut conn, &["甲"]);
+    conn.execute_batch("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url,attachment_content,group_file_order) VALUES(1,-1,1,'shot.png','data:image/png;base64,AA==',NULL),
+        (2,-1,2,'note.txt','sample',NULL), (3,99,2,'private.txt','private',NULL)").unwrap();
+    assert!(post_user_files(&mut conn,group.id,"key","",None,&[2,3]).is_err());
+    assert_eq!(conn.query_row("SELECT message_id FROM message_attachment WHERE id=2",[],|r|r.get::<_,i64>(0)).unwrap(),-1);
+    let post = post_user_files(&mut conn,group.id,"key","",None,&[2,1]).unwrap();
+    assert_eq!(post.attachment_list.iter().map(|f|f.id).collect::<Vec<_>>(),[2,1]);
+    assert_eq!(post_user_files(&mut conn,group.id,"key","",None,&[2,1]).unwrap(),post);
+    assert!(post_user_files(&mut conn,group.id,"key","",None,&[1,2]).is_err());
+    assert_eq!(messages(&conn,group.id,None,10).unwrap().last(),Some(&post));
+    let queued = pending_routes(&conn).unwrap();
+    assert_eq!(queued.len(),1);
+    assert!(queued[0].body_with_files().contains("[图片：shot.png]"));
+    assert!(queued[0].attachment_list.iter().all(|f|f.attachment_content.is_none()));
+    stop(&mut conn,group.id).unwrap();
+    clear_history(&conn,group.id,&[roster[0].conversation_id],get(&conn,group.id).unwrap().seq).unwrap();
+    assert_eq!(conn.query_row("SELECT count(*) FROM message_attachment",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+}
+
+/// 多人点名、稍后补读、显式引用与入群界限都按当前成员的本群输入判定。
+#[test]
+fn test_group_attachment_member_delivery_and_isolation() {
+    let mut conn = setup();
+    let (group, roster) = group_with(&mut conn, &["甲","乙","丙"]);
+    let (other, different) = group_with(&mut conn, &["甲"]);
+    conn.execute_batch("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url,attachment_content,group_file_order) VALUES(1,-1,1,'shot.png','data:image/png;base64,AA==',NULL)").unwrap();
+    let post = post_user_files(&mut conn,group.id,"picture","@甲 @乙",None,&[1]).unwrap();
+    let turns = route(&mut conn,group.id,post.seq,&[roster[0].id,roster[1].id],1).unwrap();
+    for id in turns {
+        let Start::Run { member, attachment_ids, input, .. } = start_turn(&mut conn,id).unwrap() else { panic!() };
+        assert_eq!(attachment_ids,[1]);
+        assert!(input.contains("shot.png"));
+        let mut material = attachment_ids.iter().map(|id| conn.query_row(
+            "SELECT id,message_id,attachment_type,attachment_url,attachment_content FROM message_attachment WHERE id=?1",
+            [id], |r| Ok(MessageAttachment {
+                id: r.get(0)?, message_id: r.get(1)?, attachment_type: AttachmentType::try_from(r.get::<_,i64>(2)?)?,
+                attachment_url: r.get(3)?, attachment_content: r.get(4)?, attachment_hash: None, use_vector: false, token_count: None,
+            })).unwrap()).collect::<Vec<_>>();
+        let written = write_turn_input(&mut conn,id,member.conversation_id,&input,None,None, &mut material).unwrap();
+        assert_ne!(material[0].id, 1);
+        assert_eq!(conn.query_row("SELECT attachment_content FROM message_attachment WHERE message_id=?1",[written],|r|r.get::<_,String>(0)).unwrap(),"data:image/png;base64,AA==");
+        let request = crate::api::ai::conversation::build_chat_messages(&[("user".into(), input, material)]);
+        assert!(request[0].content.parts().iter().any(|part| matches!(part,
+            genai::chat::ContentPart::Binary(binary) if binary.content_type == "image/png")));
+        finish_turn(&mut conn,id,Outcome::Silent).unwrap();
+    }
+    let later = post_user(&mut conn,group.id,"later","继续讨论",None).unwrap();
+    for id in route(&mut conn,group.id,later.seq,&[roster[0].id,roster[2].id],1).unwrap() {
+        let Start::Run { member, attachment_ids, input, .. } = start_turn(&mut conn,id).unwrap() else { panic!() };
+        if member.id == roster[2].id { assert_eq!(attachment_ids,[1]); } else { assert!(attachment_ids.is_empty()); }
+        write_turn_input(&mut conn,id,member.conversation_id,&input,None,None, &mut []).unwrap();
+        finish_turn(&mut conn,id,Outcome::Silent).unwrap();
+    }
+    let members = add_members(&mut conn,group.id,&[(77,"丁".into())]).unwrap();
+    let new_member = members.iter().find(|m|m.assistant_id==77).unwrap();
+    let quote = post_user(&mut conn,group.id,"quote","看引用",Some(post.seq)).unwrap();
+    for id in route(&mut conn,group.id,quote.seq,&[new_member.id,roster[1].id],1).unwrap() {
+        let Start::Run { member, attachment_ids, input, .. } = start_turn(&mut conn,id).unwrap() else { panic!() };
+        if member.id == new_member.id {
+            assert!(attachment_ids.is_empty() && !input.contains("shot.png"));
+        } else { assert_eq!(attachment_ids,[1]); }
+    }
+    let foreign = post_user(&mut conn,other.id,"other","继续",None).unwrap();
+    let id = route(&mut conn,other.id,foreign.seq,&[different[0].id],1).unwrap()[0];
+    let Start::Run { attachment_ids, input, .. } = start_turn(&mut conn,id).unwrap() else { panic!() };
+    assert!(attachment_ids.is_empty() && !input.contains("shot.png"));
+}
+
+/// 某个成员读图失败只结束自己的轮次；下一条普通消息仍可回复，明确引用时可重试读取。
+#[test]
+fn test_group_attachment_failed_member_can_continue_without_replaying_image() {
+    let mut conn = setup();
+    let (group, roster) = group_with(&mut conn, &["甲", "乙"]);
+    conn.execute_batch("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url) VALUES(1,-1,1,'shot.png')").unwrap();
+    let post = post_user_files(&mut conn, group.id, "shot", "", None, &[1]).unwrap();
+    let turns = route(&mut conn, group.id, post.seq, &[roster[0].id, roster[1].id], 1).unwrap();
+    start_turn(&mut conn, turns[0]).unwrap();
+    finish_turn(&mut conn, turns[0], Outcome::Failed("当前模型不支持图片 shot.png".into())).unwrap();
+    let last = last_message(&conn, group.id).unwrap().unwrap();
+    assert!(last.kind == "error" && last.body.contains("甲") && last.body.contains("shot.png"));
+    let Start::Run { attachment_ids, .. } = start_turn(&mut conn, turns[1]).unwrap() else { panic!() };
+    assert_eq!(attachment_ids,[1]);
+    let text = post_user(&mut conn, group.id, "text", "@甲 另一个问题", None).unwrap();
+    let next = route(&mut conn, group.id, text.seq, &[roster[0].id], 1).unwrap()[0];
+    let Start::Run { attachment_ids, .. } = start_turn(&mut conn, next).unwrap() else { panic!() };
+    assert!(attachment_ids.is_empty());
 }

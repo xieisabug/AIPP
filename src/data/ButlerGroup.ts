@@ -10,6 +10,12 @@ export interface ButlerGroupMember {
 
 export interface ButlerGroupMessage {
     request_key?: string;
+    attachment_list?: {
+        id: number;
+        attachment_type: string;
+        attachment_url: string;
+        attachment_content?: string;
+    }[];
     sendStatus?: "sending" | "failed";
     sendError?: string;
     group_id: number;
@@ -22,7 +28,7 @@ export interface ButlerGroupMessage {
     body: string;
     reply_to: number | null;
     created_at: string;
-    /** 成员发言来自哪个执行会话的哪条回复；用户发言、系统提示和迁移前的旧消息为空。 */
+    /** 成员发言来自哪个执行会话的哪条回复；带附件的用户发言指向群父会话，其他用户发言和系统提示为空。 */
     source_conversation_id: number | null;
     source_message_id: number | null;
 }

@@ -3,7 +3,7 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
-const useFileDropHandler = (onFilesSelect: (files: File[]) => void, onPathsSelect: (paths: string[]) => void) => {
+const useFileDropHandler = (onFilesSelect: (files: File[]) => void, onPathsSelect: (paths: string[]) => void, enabled = true) => {
     const [isDragging, setIsDragging] = useState<boolean>(false);
     const dragCounter = useRef<number>(0);
 
@@ -42,7 +42,7 @@ const useFileDropHandler = (onFilesSelect: (files: File[]) => void, onPathsSelec
 
     const dropRef = useRef<HTMLDivElement | null>(null);
     useEffect(() => {
-        if (!isTauri()) return;
+        if (!enabled || !isTauri()) return;
         let active = true;
         const subscription = getCurrentWebview().onDragDropEvent(({ payload }) => {
             if (!active) return;
@@ -58,9 +58,10 @@ const useFileDropHandler = (onFilesSelect: (files: File[]) => void, onPathsSelec
             return () => {};
         });
         return () => { active = false; void subscription.then(unlisten => unlisten()); };
-    }, [onPathsSelect]);
+    }, [enabled, onPathsSelect]);
 
     useEffect(() => {
+        if (!enabled) return;
         const div = dropRef.current;
         if (div) {
             div.addEventListener('dragenter', handleDragEnter as any);
@@ -77,7 +78,7 @@ const useFileDropHandler = (onFilesSelect: (files: File[]) => void, onPathsSelec
                 div.removeEventListener('drop', handleDrop as any);
             }
         };
-    }, [handleDragEnter, handleDragLeave, handleDragOver, handleDrop]);
+    }, [enabled, handleDragEnter, handleDragLeave, handleDragOver, handleDrop]);
 
     return { isDragging, setIsDragging, dropRef, handleDragEnter, handleDragLeave, handleDragOver, handleDrop };
 };

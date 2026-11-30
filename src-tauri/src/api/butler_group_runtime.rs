@@ -140,7 +140,7 @@ async fn decide(app: &AppHandle, message: &group::Message) -> Result<Plan, Strin
     let (group_id, seq, reply_to) = (message.group_id, message.seq, message.reply_to);
     let (room, members, recent, quoted) = database(app, "读取调度资料", move |conn| {
         Ok((group::get(conn, group_id)?, group::active_members(conn, group_id)?,
-            group::messages(conn, group_id, Some(seq + 1), 30)?,
+            group::message_page(conn, group_id, Some(seq + 1), 30, false)?,
             reply_to.map(|s| group::message(conn, group_id, s)).transpose()?))
     }).await?;
     if members.is_empty() {
@@ -216,7 +216,7 @@ fn context_prefix(room: &group::Group, me: &group::Member, members: &[group::Mem
     format!("<group_chat name=\"{}\" you=\"{}\">\n当前成员：{names}\n{situation}{STYLE_REMINDER}\n{QUOTE_REMINDER}\n</group_chat>", room.name, me.name)
 }
 
-async fn dispatch(app: &AppHandle, turn: &group::Turn, member: &group::Member, room: &group::Group, input: String, peers: Vec<String>) -> Result<(), String> {
+async fn dispatch(app: &AppHandle, turn: &group::Turn, member: &group::Member, room: &group::Group, input: String, attachment_ids: Vec<i64>, peers: Vec<String>) -> Result<(), String> {
     let roster = roster(app).await?;
     let group_id = room.id;
     let members = database(app, "读取成员", move |conn| group::active_members(conn, group_id)).await?;
@@ -226,7 +226,7 @@ async fn dispatch(app: &AppHandle, turn: &group::Turn, member: &group::Member, r
         super::ai::types::AiRequest {
             conversation_id: member.conversation_id.to_string(), assistant_id: member.assistant_id, prompt: input,
             model: None, override_model_id: None, temperature: None, top_p: None, max_tokens: None, stream: Some(true),
-            attachment_list: None, quote: None, butler_intent: None, client_request_id: None, butler_goal_revision: None,
+            attachment_list: Some(attachment_ids), quote: None, butler_intent: None, client_request_id: None, butler_goal_revision: None,
         },
         None, None, None, Some(prefix), Some(format!("butler_group/{}", turn.id))).await
         .map_err(|e| format!("{e}"))?;
@@ -249,8 +249,8 @@ async fn start(app: &AppHandle, state: &Shared, turn: group::Turn) -> anyhow::Re
     }
     let id = turn.id;
     let started = database(app, "开始回复", move |conn| group::start_turn(conn, id)).await.map_err(anyhow::Error::msg)?;
-    let (turn, member, room, input, peers) = match started {
-        group::Start::Run { turn, member, group, input, peers } => (turn, member, group, input, peers),
+    let (turn, member, room, input, attachment_ids, peers) = match started {
+        group::Start::Run { turn, member, group, input, attachment_ids, peers } => (turn, member, group, input, attachment_ids, peers),
         group::Start::Review(review) => {
             let worker = app.clone();
             let group_id = turn.group_id;
@@ -280,7 +280,7 @@ async fn start(app: &AppHandle, state: &Shared, turn: group::Turn) -> anyhow::Re
     // debug 构建下这些 future 很深，tokio 工作线程默认 2MB 栈会溢出。
     let spawned = crate::utils::async_thread::spawn_async_thread("aipp-group-turn", move || async move {
         let _release = release;
-        if let Err(error) = dispatch(&worker, &turn, &member, &room, input, peers).await {
+        if let Err(error) = dispatch(&worker, &turn, &member, &room, input, attachment_ids, peers).await {
             record_failure(&worker, id, room.id, format!("{error}（会话 #{}，回复 #{id}）", member.conversation_id)).await;
         }
     });

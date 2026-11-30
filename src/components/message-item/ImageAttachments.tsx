@@ -5,6 +5,8 @@ import { toast } from 'sonner';
 import { useIsMobilePlatform } from '@/hooks/use-platform';
 import { fileErrorMessage, outputMobileFile } from '@/services/mobileFileService';
 import { detectOfficeExtension, isOfficeFileName, officeFormatLabel, openOfficePreviewModal } from '@/utils/officeFile';
+import { MarkdownLink } from "@/components/conversation/MarkdownLink";
+import { parseLocalFileLink } from "@/react-markdown/localFileLink";
 import { OfficeFormatIcon } from '@/components/office/OfficePreviewPane';
 
 const MOBILE_IMAGE_EXTENSIONS: Record<string, string> = {
@@ -167,11 +169,23 @@ const ImageAttachments: React.FC<ImageAttachmentsProps> = ({
                     })}
                 </div>
             )}
-            {fileAttachments.map((a, index) => (
-                <span key={a.id ?? index} className="w-fit max-w-full truncate rounded-md border px-2 py-1 text-sm" title={a.attachment_url}>
-                    {a.attachment_url?.split(/[\\\\/]/).pop() || '文件附件'}
-                </span>
-            ))}
+            {fileAttachments.map((file, index) => {
+                const path = file.attachment_url ?? '';
+                const name = path.split(/[\\/]/).pop() || '文件附件';
+                const style = 'w-fit max-w-full truncate rounded-md border px-2 py-1 text-sm';
+                const key = file.id ?? index;
+                const href = encodeURIComponent(path);
+                if (!isMobilePlatform && file.id && parseLocalFileLink(href) && !path.startsWith('aipp-remote:/')) {
+                    return <MarkdownLink key={key} href={href} conversationId={conversationId ?? undefined}
+                        title={name} className={style}>{name}</MarkdownLink>;
+                }
+                if (!isMobilePlatform && file.id && path.startsWith('aipp-remote:/')) {
+                    return <button key={key} type="button" title={name} className={style}
+                        onClick={() => invoke('open_attachment_with_default_app', { id: file.id, reveal: true })
+                            .catch(error => toast.error(fileErrorMessage(error)))}>{name}</button>;
+                }
+                return <span key={key} className={style} title={path}>{name}</span>;
+            })}
             {officeAttachments.length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-2">
                     {officeAttachments.map((attachment, index) => {

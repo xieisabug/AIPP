@@ -32,8 +32,8 @@ export const createButlerGroup = (name: string, assistantIds: number[], includeC
     invoke<ButlerGroupSummary>("create_butler_group", { name: name.trim() || null, assistantIds, includeChief });
 
 /** 相同 requestKey 的重试不会重复发送。 */
-export const postButlerGroupMessage = (groupId: number, requestKey: string, body: string, replyTo: number | null) =>
-    invoke<ButlerGroupMessage>("post_butler_group_message", { groupId, requestKey, body, replyTo });
+export const postButlerGroupMessage = (groupId: number, requestKey: string, body: string, replyTo: number | null, attachmentIds: number[] = []) =>
+    invoke<ButlerGroupMessage>("post_butler_group_message", { groupId, requestKey, body, replyTo, attachmentIds });
 
 export const stopButlerGroupReplies = (groupId: number) =>
     invoke<ButlerGroupStopSummary>("stop_butler_group_replies", { groupId });
