@@ -23,7 +23,9 @@ export function useClaudeComposerPermissions(
     const baseMode = current === "plan" ? (configuredMode === "plan" ? "default" : configuredMode) : current;
     const mode = option && !plan ? current : draft?.mode ?? baseMode;
     const choose = useCallback(async (mode: string, plan: boolean) => {
-        if (option && !await save(option, plan ? "plan" : mode)) return false;
+        // 规划中改「方案确认后的审核方式」时会话值仍是 plan，只记下草稿，关闭规划时再写入会话
+        const target = plan ? "plan" : mode;
+        if (option && option.current_value !== target && !await save(option, target)) return false;
         setDraft({ scope, mode, plan, awaitingSession: !option });
         return true;
     }, [option, save, scope]);

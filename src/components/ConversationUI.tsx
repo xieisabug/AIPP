@@ -1,4 +1,4 @@
-import { claudePermissionModes } from "@/data/claudePermissionModes";
+import { claudePermissionModeDetails, claudePermissionModes } from "@/data/claudePermissionModes";
 import { useClaudeComposerPermissions } from "@/hooks/useClaudeComposerPermissions";
 import { useNextAgentPermissions } from "@/hooks/useNextAgentPermissions";
 import { composerKey, upsertPersistedRow, type ComposerReceipt } from "@/utils/composerMessage";
@@ -106,8 +106,8 @@ import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Bot, Check, ChevronDown, LoaderCircle, X } from "lucide-react";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger } from "@/components/ui/select";
+import { Bot, Check, ChevronDown, LoaderCircle, ShieldCheck, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/utils/utils";
 
@@ -2655,15 +2655,45 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             }}
                             acpAvailableCommands={acpSessionState?.available_commands ?? []}
                             permissionControl={isClaudeComposer && !isMobilePlatform ? (
-                                <Select disabled={claudePlan || Boolean(acpMutationKey)} value={claudeMode} onValueChange={value => chooseClaudeMode(value, claudePlan)}>
-                                    <SelectTrigger className="input-area-plan-mode border-0 shadow-none [&_svg]:size-3" aria-label="Claude Code 权限模式"
-                                        title={claudePlan ? "关闭 Plan 模式后可选择权限" : "切换后，本会话后续工具调用使用所选权限模式"}>
-                                        {acpMutationKey === "config:permission_mode" ? "正在切换…" : <SelectValue />}
+                                // 与 Plan 互不影响：规划中选的是方案确认后执行时的审核方式
+                                <Select disabled={Boolean(acpMutationKey)} value={claudeMode} onValueChange={value => chooseClaudeMode(value, claudePlan)}>
+                                    <SelectTrigger
+                                        className="input-area-mode-pill"
+                                        data-theme-slot="input-area-permission-mode"
+                                        data-aipp-slot="chat-input-permission-mode"
+                                        data-risk={claudeMode === "bypassPermissions" ? "high" : undefined}
+                                        aria-label="Claude Code 审核方式"
+                                        title={claudePlan ? "方案确认后，按所选方式审核工具调用" : "本会话后续工具调用使用所选审核方式"}
+                                    >
+                                        {claudePlan ? <span className="input-area-mode-pill-prefix">确认后</span> : null}
+                                        <ShieldCheck aria-hidden="true" />
+                                        <span>
+                                            {acpMutationKey === "config:permission_mode"
+                                                ? "正在切换…"
+                                                : claudePermissionModeDetails[claudeMode]?.short ?? claudeMode}
+                                        </span>
+                                        {claudeMode === "bypassPermissions" ? <span className="input-area-mode-pill-dot" aria-hidden="true" /> : null}
                                     </SelectTrigger>
-                                    <SelectContent>
-                                        {claudePermissionModes.map(choice => (
-                                            <SelectItem key={choice.value} value={choice.value}>{choice.label}</SelectItem>
-                                        ))}
+                                    <SelectContent side="top" align="start" className="w-64">
+                                        <SelectGroup>
+                                            <SelectLabel>执行时的审核方式</SelectLabel>
+                                            {claudePlan ? (
+                                                <p className="mx-2 mb-1 rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground">
+                                                    规划阶段只读。方案确认后，按这里选的方式执行。
+                                                </p>
+                                            ) : null}
+                                            {claudePermissionModes.map(choice => {
+                                                const detail = claudePermissionModeDetails[choice.value];
+                                                return (
+                                                    <SelectItem key={choice.value} value={choice.value} className="items-start">
+                                                        <span className="flex min-w-0 flex-col gap-0.5">
+                                                            <span>{detail?.short ?? choice.label}</span>
+                                                            {detail ? <span className="text-xs text-muted-foreground">{detail.description}</span> : null}
+                                                        </span>
+                                                    </SelectItem>
+                                                );
+                                            })}
+                                        </SelectGroup>
                                     </SelectContent>
                                 </Select>
                             ) : undefined}

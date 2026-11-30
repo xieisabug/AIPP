@@ -37,3 +37,23 @@ it("should carry the first selection until the session can save it", async () =>
     await waitFor(() => expect(save).toHaveBeenCalledWith(option, "acceptEdits"));
     expect(result.current.initialOverride).toBeUndefined();
 });
+
+it("should remember the execution mode chosen while planning and apply it when Plan is turned off", async () => {
+    const save = vi.fn().mockResolvedValue(true);
+    const planning = { ...session, config_options: [{ ...option, current_value: "plan" }] };
+    const { result, rerender } = renderHook((s: AcpConversationSessionState) =>
+        useClaudeComposerPermissions("7", "default", s, save), { initialProps: planning });
+    expect(result.current.plan).toBe(true);
+
+    await act(async () => { await result.current.choose("acceptEdits", true); });
+    // 会话仍在规划，不重复写入 plan
+    expect(save).not.toHaveBeenCalled();
+    expect(result.current.plan).toBe(true);
+    expect(result.current.mode).toBe("acceptEdits");
+
+    await act(async () => { await result.current.choose(result.current.mode, false); });
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "permission_mode" }), "acceptEdits");
+    rerender({ ...session, config_options: [{ ...option, current_value: "acceptEdits" }] });
+    expect(result.current.plan).toBe(false);
+    expect(result.current.mode).toBe("acceptEdits");
+});

@@ -28,7 +28,11 @@ function InputAreaHarness({
     commandMode,
     onContextCommand,
     busySendBehavior,
+    permissionControl,
+    topChip,
 }: {
+    permissionControl?: import("react").ReactNode;
+    topChip?: import("react").ReactNode;
     busySendBehavior?: "queue" | "interrupt";
     commandMode?: "chat" | "butler";
     onContextCommand?: (command: "compact" | "reload") => Promise<void>;
@@ -65,6 +69,8 @@ function InputAreaHarness({
             planMode={planMode}
             planModeSwitching={planModeSwitching}
             onPlanModeToggle={onPlanModeToggle}
+            permissionControl={permissionControl}
+            topChip={topChip}
         />
     );
 }
@@ -297,73 +303,111 @@ describe("InputArea Plan mode", () => {
         mockInvokeHandler("get_skills_for_slash_completion", () => []);
     });
 
-    it("should render the Plan switch below the input when the assistant supports Plan", async () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it("should render the Plan pill on the capsule border when the assistant supports Plan", async () => {
         const onPlanModeToggle = vi.fn();
         const user = userEvent.setup();
         const { container } = render(<InputAreaHarness onPlanModeToggle={onPlanModeToggle} />);
 
-        const toggle = screen.getByRole("switch", { name: "Plan 模式" });
-        expect(toggle).toHaveAttribute("aria-checked", "false");
-        expect(toggle.closest('[data-aipp-slot="chat-input-plan-mode"]')).toHaveAttribute("data-state", "off");
-        expect(toggle.closest('[data-aipp-slot="chat-input-footer"]')).not.toBeNull();
-        // 开关不在输入胶囊里，而是独立的输入框下方控制行
+        const toggle = screen.getByRole("button", { name: "Plan 模式" });
+        expect(toggle).toHaveAttribute("aria-pressed", "false");
+        expect(toggle).toHaveAttribute("data-state", "off");
+        expect(toggle).toHaveTextContent(/^先规划$/);
+        expect(toggle.closest('[data-aipp-slot="chat-input-footer"]')).toHaveAttribute("data-layout", "legend");
+        // 胶囊是输入框的兄弟节点：不被输入框的 overflow 裁掉，也不跟着静止透明度变淡
         expect(container.querySelector(".input-area-textarea-container")?.contains(toggle)).toBe(false);
-        expect(container.querySelector(".input-area")).toHaveClass("has-footer");
+        expect(container.querySelector(".input-area")).toHaveClass("has-footer", "has-mode-legend");
 
         await user.click(toggle);
         expect(onPlanModeToggle).toHaveBeenCalledOnce();
     });
 
-    it("should toggle Plan when the label is clicked", async () => {
-        const onPlanModeToggle = vi.fn();
-        const user = userEvent.setup();
-        render(<InputAreaHarness onPlanModeToggle={onPlanModeToggle} />);
-
-        await user.click(screen.getByText("Plan 模式"));
-        expect(onPlanModeToggle).toHaveBeenCalledOnce();
-    });
-
-    it("should show the checked state without extra text when Plan is on", () => {
+    it("should show the planning state when Plan is on", () => {
         render(<InputAreaHarness planMode onPlanModeToggle={() => {}} />);
 
-        const toggle = screen.getByRole("switch", { name: "Plan 模式" });
-        expect(toggle).toHaveAttribute("aria-checked", "true");
-        expect(toggle.closest('[data-aipp-slot="chat-input-plan-mode"]')).toHaveAttribute("data-state", "on");
-        expect(toggle.closest('[data-aipp-slot="chat-input-plan-mode"]')).toHaveTextContent(/^Plan 模式$/);
+        const toggle = screen.getByRole("button", { name: "Plan 模式" });
+        expect(toggle).toHaveAttribute("aria-pressed", "true");
+        expect(toggle).toHaveAttribute("data-state", "on");
+        expect(toggle).toHaveTextContent(/^规划$/);
     });
 
-    it("should disable the switch and show progress when Plan is switching", () => {
+    it("should put Plan before the permission control on the border", () => {
+        render(<InputAreaHarness onPlanModeToggle={() => {}} permissionControl={<button type="button">每次询问</button>} />);
+
+        const footer = screen.getByRole("button", { name: "Plan 模式" }).closest('[data-aipp-slot="chat-input-footer"]');
+        expect(Array.from(footer!.querySelectorAll("button")).map(button => button.textContent)).toEqual(["先规划", "每次询问"]);
+    });
+
+    it("should disable the pill and show progress when Plan is switching", () => {
         render(<InputAreaHarness planMode planModeSwitching onPlanModeToggle={() => {}} />);
 
-        const toggle = screen.getByRole("switch", { name: "Plan 模式" });
+        const toggle = screen.getByRole("button", { name: "Plan 模式" });
         expect(toggle).toBeDisabled();
         expect(screen.getByLabelText("正在切换")).toBeInTheDocument();
     });
 
-    it("should disable the switch when the AI is responding", () => {
+    it("should disable the pill when the AI is responding", () => {
         render(<InputAreaHarness aiIsResponsing onPlanModeToggle={() => {}} />);
 
-        const toggle = screen.getByRole("switch", { name: "Plan 模式" });
+        const toggle = screen.getByRole("button", { name: "Plan 模式" });
         expect(toggle).toBeDisabled();
-        expect(toggle.closest('[data-aipp-slot="chat-input-plan-mode"]')).toHaveAttribute(
-            "title",
-            "回复进行中，结束后可切换",
-        );
+        expect(toggle).toHaveAttribute("title", "回复进行中，结束后可切换");
     });
 
-    it("should not render the Plan row when the assistant has no Plan mode", () => {
+    it("should not render the Plan pill when the assistant has no Plan mode", () => {
         const { container } = render(<InputAreaHarness />);
 
-        expect(screen.queryByRole("switch", { name: "Plan 模式" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Plan 模式" })).not.toBeInTheDocument();
         expect(container.querySelector('[data-aipp-slot="chat-input-footer"]')).toBeNull();
         expect(container.querySelector(".input-area")).not.toHaveClass("has-footer");
+        expect(container.querySelector(".input-area")).not.toHaveClass("has-mode-legend");
     });
 
-    it("should keep the Plan row in the mobile layout", () => {
+    it("should keep the Plan row below the input in the mobile layout", () => {
         const { container } = render(<InputAreaHarness isMobile onPlanModeToggle={() => {}} />);
 
-        expect(screen.getByRole("switch", { name: "Plan 模式" })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Plan 模式" }).closest('[data-aipp-slot="chat-input-footer"]'))
+            .toHaveAttribute("data-layout", "row");
         expect(container.querySelector(".input-area")).toHaveClass("mobile", "has-footer");
+        expect(container.querySelector(".input-area")).not.toHaveClass("has-mode-legend");
+    });
+
+    it("should center the pills on the capsule top border and follow capsule resizes", () => {
+        const observers: Array<() => void> = [];
+        vi.stubGlobal("ResizeObserver", class {
+            constructor(callback: () => void) { observers.push(callback); }
+            observe() {}
+            disconnect() {}
+        });
+        const { container } = render(<InputAreaHarness onPlanModeToggle={() => {}} />);
+        const root = container.querySelector(".input-area") as HTMLElement;
+        const capsule = container.querySelector(".input-area-textarea-container") as HTMLElement;
+        let capsuleTop = 40;
+        Object.defineProperty(root, "clientHeight", { get: () => 125, configurable: true });
+        Object.defineProperty(capsule, "offsetTop", { get: () => capsuleTop, configurable: true });
+        Object.defineProperty(capsule, "offsetLeft", { get: () => 100, configurable: true });
+        Object.defineProperty(capsule, "clientTop", { get: () => 2, configurable: true });
+
+        act(() => observers.forEach(sync => sync()));
+        // 125 - 40 - 11 - 1：22px 胶囊的中线压在 2px 边框的中线上
+        expect(root.style.getPropertyValue("--aipp-composer-legend-bottom")).toBe("73px");
+        expect(root.style.getPropertyValue("--aipp-composer-legend-left")).toBe("118px");
+
+        // 多行输入时胶囊向上长高，胶囊跟着顶边走
+        capsuleTop = 10;
+        act(() => observers.forEach(sync => sync()));
+        expect(root.style.getPropertyValue("--aipp-composer-legend-bottom")).toBe("103px");
+    });
+
+    it("should leave room for the border pills above the top chip", () => {
+        const { container, rerender } = render(<InputAreaHarness onPlanModeToggle={() => {}} topChip={<span>引用</span>} />);
+        expect(container.querySelector('[data-aipp-slot="chat-input-top-chip"]')).toHaveStyle({ height: "36px" });
+
+        rerender(<InputAreaHarness topChip={<span>引用</span>} />);
+        expect(container.querySelector('[data-aipp-slot="chat-input-top-chip"]')).toHaveStyle({ height: "30px" });
     });
 });
 

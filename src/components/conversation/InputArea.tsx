@@ -49,12 +49,11 @@
  * - 此解决方案参考了业界最佳实践（Cherry Studio 等项目的处理方式）
  */
 
-import React, { useRef, useEffect, useState, useCallback, useId, forwardRef, useImperativeHandle, type ReactNode } from "react";
+import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import "../../styles/InputArea.css";
 import { ComposerPermissionSlot } from "./ComposerPermissionSlot";
 import CircleButton from "../CircleButton";
-import { Switch } from "@/components/ui/switch";
-import { Plus, Square, ArrowUp, Loader2 } from "lucide-react";
+import { Plus, Square, ArrowUp, Loader2, ListChecks } from "lucide-react";
 import { AcpAvailableCommand, AttachmentType, FileInfo } from "../../data/Conversation";
 import {
     detectOfficeExtension,
@@ -121,8 +120,9 @@ interface InputAreaProps {
     onContextCommand?: (command: ContextCommand) => Promise<void>;
     acpAvailableCommands?: AcpAvailableCommand[];
     /**
-     * Plan 模式开关：只有支持 Plan 的 Agent 助手才传 onPlanModeToggle，
-     * 开关显示在输入框下方（仅底部输入框布局）。
+     * Plan 模式开关：只有支持 Plan 的 Agent 助手才传 onPlanModeToggle。
+     * 桌面端与 permissionControl 一起作为小胶囊嵌在输入框上边框；窄窗/移动端放在输入框下方一行。
+     * 两者互不影响：规划期间仍可选择方案确认后的执行审核方式。
      */
     permissionControl?: ReactNode;
     planMode?: boolean;
@@ -142,7 +142,14 @@ interface InputAreaProps {
 // 桌面胶囊内附件行的高度，必须与 InputArea.css 里附件行的 height 一致
 const IMAGE_AREA_HEIGHT = 62;
 const TOP_CHIP_HEIGHT = 30;
+// 上边框嵌着模式胶囊时，引用条整体下移，避开胶囊伸进输入框的那一半
+const TOP_CHIP_HEIGHT_WITH_LEGEND = 36;
 export const COMPOSER_GROW_VAR = "--aipp-composer-grow";
+// 模式胶囊骑在输入框上边框：由实际测量的胶囊位置写入，主题改了输入框几何也能对齐
+export const COMPOSER_LEGEND_LEFT_VAR = "--aipp-composer-legend-left";
+export const COMPOSER_LEGEND_BOTTOM_VAR = "--aipp-composer-legend-bottom";
+const LEGEND_INSET_LEFT = 18;
+const LEGEND_HALF_HEIGHT = 11;
 // 稳定的空数组引用，避免 prop 缺省时 useCallback/useEffect 依赖每轮渲染都变化
 const EMPTY_ACP_COMMANDS: AcpAvailableCommand[] = [];
 const NO_FILE_DELETE = () => {};
@@ -184,7 +191,35 @@ const InputArea = React.memo(
             // 图片区域的高度
             const textareaRef = useRef<HTMLTextAreaElement>(null);
             const rootRef = useRef<HTMLDivElement>(null);
-            const planSwitchId = useId();
+            const capsuleRef = useRef<HTMLDivElement>(null);
+            const showPlanModeToggle = Boolean(onPlanModeToggle) && placement === "bottom";
+            const showFooter = placement === "bottom" && (showPlanModeToggle || Boolean(permissionControl));
+            // 桌面端嵌在上边框；窄窗/移动端保留输入框下方一行
+            const showModeLegend = showFooter && !isMobile;
+            const topChipHeight = showModeLegend ? TOP_CHIP_HEIGHT_WITH_LEGEND : TOP_CHIP_HEIGHT;
+
+            useLayoutEffect(() => {
+                const root = rootRef.current;
+                const capsule = capsuleRef.current;
+                if (!showModeLegend || !root || !capsule) return;
+                const sync = () => {
+                    // 胶囊中线对齐边框中线；胶囊高度随输入内容变化，底边锚定、顶边上移
+                    root.style.setProperty(COMPOSER_LEGEND_LEFT_VAR, `${capsule.offsetLeft + LEGEND_INSET_LEFT}px`);
+                    root.style.setProperty(
+                        COMPOSER_LEGEND_BOTTOM_VAR,
+                        `${root.clientHeight - capsule.offsetTop - LEGEND_HALF_HEIGHT - capsule.clientTop / 2}px`,
+                    );
+                };
+                sync();
+                const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
+                observer?.observe(capsule);
+                observer?.observe(root);
+                return () => {
+                    observer?.disconnect();
+                    root.style.removeProperty(COMPOSER_LEGEND_LEFT_VAR);
+                    root.style.removeProperty(COMPOSER_LEGEND_BOTTOM_VAR);
+                };
+            }, [showModeLegend]);
 
             // 暴露给外部的方法
             useImperativeHandle(
@@ -586,7 +621,7 @@ const InputArea = React.memo(
                     restoreInitialHeight();
                 }
                 // eslint-disable-next-line react-hooks/exhaustive-deps
-            }, [inputText, initialHeight, fileInfoList, hasTopChip, isFocused, isMobile]);
+            }, [inputText, initialHeight, fileInfoList, hasTopChip, topChipHeight, isFocused, isMobile]);
 
             useEffect(() => {
                 if (!isMobile || !window.visualViewport) return;
@@ -941,7 +976,7 @@ const InputArea = React.memo(
                     const maxHeight = document.documentElement.clientHeight * 0.35;
                     const newHeight = Math.min(Math.max(textarea.scrollHeight, initialHeight), maxHeight);
                     textarea.style.height = `${newHeight}px`;
-                    const filePad = (fileInfoList?.length ? IMAGE_AREA_HEIGHT : 0) + (topChip ? TOP_CHIP_HEIGHT : 0);
+                    const filePad = (fileInfoList?.length ? IMAGE_AREA_HEIGHT : 0) + (topChip ? topChipHeight : 0);
                     textarea.parentElement!.style.height = `${newHeight + filePad}px`;
                 }
             };
@@ -955,7 +990,7 @@ const InputArea = React.memo(
                 const textarea = textareaRef.current;
                 if (textarea && initialHeight) {
                     textarea.style.height = `${initialHeight}px`;
-                    const filePad = (fileInfoList?.length ? IMAGE_AREA_HEIGHT : 0) + (topChip ? TOP_CHIP_HEIGHT : 0);
+                    const filePad = (fileInfoList?.length ? IMAGE_AREA_HEIGHT : 0) + (topChip ? topChipHeight : 0);
                     textarea.parentElement!.style.height = `${initialHeight + filePad}px`;
                 }
             };
@@ -1443,14 +1478,12 @@ const InputArea = React.memo(
                 row.scrollLeft += event.deltaY;
             }, []);
 
-            const showPlanModeToggle = Boolean(onPlanModeToggle) && placement === "bottom";
-            const showFooter = placement === "bottom" && (showPlanModeToggle || Boolean(permissionControl));
             const planToggleDisabled = planModeSwitching || aiIsResponsing;
             const planToggleTitle = aiIsResponsing
                 ? "回复进行中，结束后可切换"
                 : planMode
-                    ? "已开启：Agent 先出方案，你确认后再执行。点击关闭"
-                    : "开启后 Agent 先出方案，你确认后再执行";
+                    ? "规划中：Agent 先出方案，你确认后再执行。点击关闭"
+                    : "先规划：Agent 先出方案，你确认后再执行";
             // 三者都相对 .input-area 定位（会话列右缘），详情栏在列外，不再需要加它的宽度
             const addButtonRight = sidebarVisible ? 142 : 182;
             const sendButtonRight = sidebarVisible ? 62 : 99;
@@ -1467,7 +1500,7 @@ const InputArea = React.memo(
             return (
                 <div
                     ref={rootRef}
-                    className={`input-area ${placement} ${isMobile ? 'mobile' : ''} ${showFooter ? 'has-footer' : ''} ${isMobile && hasAttachments ? 'has-attachments' : ''}`}
+                    className={`input-area ${placement} ${isMobile ? 'mobile' : ''} ${showFooter ? 'has-footer' : ''} ${showModeLegend ? 'has-mode-legend' : ''} ${isMobile && hasAttachments ? 'has-attachments' : ''}`}
                     data-theme-slot="input-area"
                     data-aipp-slot="chat-input-area"
                     data-attachment-count={attachmentCount}
@@ -1490,13 +1523,18 @@ const InputArea = React.memo(
                         </div>
                     ) : null}
                     <div
+                        ref={capsuleRef}
                         className="input-area-textarea-container"
                         style={isMobile ? undefined : { right: baseRight }}
                         data-theme-slot="input-area-container"
                         data-aipp-slot="chat-input-area-container"
                     >
                         {!isMobile && topChip ? (
-                            <div className="flex min-w-0 items-center pt-1.5" style={{ height: TOP_CHIP_HEIGHT }} data-aipp-slot="chat-input-top-chip">
+                            <div
+                                className={`flex min-w-0 items-center ${showModeLegend ? "pt-3" : "pt-1.5"}`}
+                                style={{ height: topChipHeight }}
+                                data-aipp-slot="chat-input-top-chip"
+                            >
                                 {topChip}
                             </div>
                         ) : null}
@@ -1552,29 +1590,28 @@ const InputArea = React.memo(
                             className="input-area-footer"
                             data-theme-slot="input-area-footer"
                             data-aipp-slot="chat-input-footer"
+                            data-layout={showModeLegend ? "legend" : "row"}
                         >
-                            {permissionControl}
-                            {showPlanModeToggle && <div
+                            {showPlanModeToggle && <button
+                                type="button"
                                 className="input-area-plan-mode"
                                 data-theme-slot="input-area-plan-mode"
                                 data-aipp-slot="chat-input-plan-mode"
                                 data-state={planMode ? "on" : "off"}
+                                aria-pressed={planMode}
+                                aria-label="Plan 模式"
                                 title={planToggleTitle}
+                                disabled={planToggleDisabled}
+                                onClick={() => onPlanModeToggle?.()}
                             >
-                                <Switch
-                                    id={planSwitchId}
-                                    checked={planMode}
-                                    onCheckedChange={() => onPlanModeToggle?.()}
-                                    disabled={planToggleDisabled}
-                                    aria-label="Plan 模式"
-                                />
-                                <label htmlFor={planSwitchId} className="input-area-plan-mode-label">
-                                    Plan 模式
-                                </label>
                                 {planModeSwitching ? (
-                                    <Loader2 className="input-area-plan-mode-spinner animate-spin" aria-label="正在切换" />
-                                ) : null}
-                            </div>}
+                                    <Loader2 className="input-area-plan-mode-icon animate-spin" aria-label="正在切换" />
+                                ) : (
+                                    <ListChecks className="input-area-plan-mode-icon" aria-hidden="true" />
+                                )}
+                                <span>{planMode ? "规划" : "先规划"}</span>
+                            </button>}
+                            {permissionControl}
                         </div>
                     ) : null}
 

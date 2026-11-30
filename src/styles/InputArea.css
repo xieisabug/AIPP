@@ -592,16 +592,18 @@ button.input-area-attachment-name {
 }
 
 /*
- * 输入框下方的控制行（目前只有 Agent 的 Plan 模式开关）。
- * 桌面：胶囊 bottom 30px（相对 .input-area），控制行贴在胶囊下方 6px，左侧与输入文字对齐；
- * 消息会滚到输入框下面，所以开关本身带底色，外层不拦截滚动/点击。
+ * Agent 的模式胶囊：Plan（虚线 = 未开启，实心 = 规划中）+ 执行时的审核方式。
+ * 桌面：两颗小胶囊「串珠」般骑在输入框上边框左侧，中间露出边框线。位置由 InputArea 测量胶囊后写入
+ * --aipp-composer-legend-left/bottom（胶囊中线对齐边框中线）；它是胶囊的兄弟节点，不受胶囊的
+ * overflow 裁切和静止时 0.4 透明度影响，规划中的状态始终清楚。
+ * 窄窗/移动端：仍是胶囊下方一行。外层不拦截滚动/点击，胶囊自带底色挡住边框线。
  */
 .input-area-footer {
     position: absolute;
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 24px;
+    height: 22px;
     z-index: 11;
     pointer-events: none;
 }
@@ -610,9 +612,9 @@ button.input-area-attachment-name {
     pointer-events: auto;
 }
 
-.bottom .input-area-footer {
-    left: 112px;
-    bottom: 0;
+.input-area.bottom:not(.mobile) .input-area-footer {
+    left: var(--aipp-composer-legend-left, 118px);
+    bottom: var(--aipp-composer-legend-bottom, 73px);
 }
 
 /* 移动端/窄窗：底部栏整体加高一行，胶囊与按钮随 --aipp-composer-footer 上移，控制行在胶囊下方。 */
@@ -625,60 +627,107 @@ button.input-area-attachment-name {
     bottom: calc(6px + env(safe-area-inset-bottom, 0px));
 }
 
-.input-area-plan-mode {
+.input-area-plan-mode,
+.input-area-footer .input-area-mode-pill {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     height: 22px;
-    padding: 0 8px 0 5px;
+    box-sizing: border-box;
     border-radius: 999px;
     background-color: hsl(var(--background));
     font-size: 12px;
+    font-weight: 400;
     line-height: 1;
     color: hsl(var(--muted-foreground));
     white-space: nowrap;
     user-select: none;
-    transition: color 0.15s ease, background-color 0.15s ease;
-}
-
-.input-area-plan-mode:hover:not(:has(button:disabled)) {
-    background-color: hsl(var(--muted));
-}
-
-.input-area-plan-mode[data-state="on"] {
-    color: hsl(var(--foreground));
-}
-
-/* 迷你开关：与 12px 文字等高，避免默认 32×18 开关在输入框下方显得笨重 */
-.input-area-plan-mode [data-slot="switch"] {
-    width: 26px;
-    height: 16px;
     box-shadow: none;
+    transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
 }
 
-.input-area-plan-mode [data-slot="switch-thumb"] {
-    width: 12px;
-    height: 12px;
-    margin-left: 1px;
-}
-
-.input-area-plan-mode [data-slot="switch-thumb"][data-state="checked"] {
-    translate: 10px 0;
-}
-
-.input-area-plan-mode-label {
+.input-area-plan-mode {
+    padding: 0 9px;
+    border: 1px dashed hsl(var(--muted-foreground) / 0.7);
     cursor: pointer;
 }
 
-.input-area-plan-mode:has(button:disabled) .input-area-plan-mode-label {
+.input-area-plan-mode:hover:not(:disabled) {
+    border-color: hsl(var(--foreground));
+    color: hsl(var(--foreground));
+}
+
+.input-area-plan-mode[data-state="on"] {
+    border-style: solid;
+    border-color: hsl(var(--primary));
+    background-color: hsl(var(--primary));
+    color: hsl(var(--primary-foreground));
+}
+
+.input-area-plan-mode:disabled {
     cursor: not-allowed;
+    opacity: 0.55;
+}
+
+.input-area-plan-mode:focus-visible,
+.input-area-footer .input-area-mode-pill:focus-visible {
+    outline: 2px solid hsl(var(--ring));
+    outline-offset: 1px;
+}
+
+.input-area-plan-mode-icon {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+}
+
+/* 审核方式：细实线胶囊（Radix Select 触发器），覆盖 SelectTrigger 默认的高度/圆角/内边距 */
+.input-area-footer .input-area-mode-pill {
+    width: auto;
+    padding: 0 8px 0 9px;
+    border: 1px solid hsl(var(--border));
+    cursor: pointer;
+}
+
+.input-area-footer .input-area-mode-pill:hover:not(:disabled) {
+    border-color: hsl(var(--foreground));
+    color: hsl(var(--foreground));
+}
+
+.input-area-footer .input-area-mode-pill:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+}
+
+.input-area-footer .input-area-mode-pill svg {
+    width: 13px;
+    height: 13px;
+    color: currentColor;
+}
+
+/* SelectTrigger 末尾的下拉箭头 */
+.input-area-footer .input-area-mode-pill > svg:last-child {
+    width: 11px;
+    height: 11px;
     opacity: 0.6;
 }
 
-.input-area-plan-mode-spinner {
-    width: 12px;
-    height: 12px;
-    color: hsl(var(--muted-foreground));
+.input-area-mode-pill-prefix {
+    color: hsl(var(--muted-foreground) / 0.75);
+}
+
+/* 跳过审核：不加颜色，用加深文字 + 实心小圆点提醒 */
+.input-area-footer .input-area-mode-pill[data-risk="high"] {
+    color: hsl(var(--foreground));
+    font-weight: 500;
+}
+
+.input-area-mode-pill-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background-color: currentColor;
+    flex-shrink: 0;
 }
 
 .top .input-area-send-button {

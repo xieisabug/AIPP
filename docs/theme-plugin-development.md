@@ -226,8 +226,9 @@ windowCss: {
 - `data-theme-slot="input-area-textarea"`
 - `data-theme-slot="input-area-add-button"`
 - `data-theme-slot="input-area-send-button"`
-- `data-theme-slot="input-area-footer"`（输入框下方控制行，仅支持 Plan 的 Agent 助手出现）
-- `data-theme-slot="input-area-plan-mode"`（Plan 模式开关，`data-state="on" | "off"`）
+- `data-theme-slot="input-area-footer"`（Agent 模式胶囊组，仅支持 Plan 或审核方式的 Agent 助手出现；`data-layout="legend"` 时骑在输入框上边框左侧，`data-layout="row"` 时在窄窗/移动端输入框下方一行）
+- `data-theme-slot="input-area-plan-mode"`（Plan 模式胶囊按钮，`data-state="on" | "off"`；未开启为虚线「先规划」，开启后为实心「规划」）
+- `data-theme-slot="input-area-permission-mode"`（Claude Code 执行时的审核方式胶囊；选择「跳过审核」时带 `data-risk="high"`）
 
 ### 9.2 Settings 菜单容器（`ConfigWindow`）
 - `data-theme-slot="settings-menu-container"`（移动端 + 桌面端均有）
