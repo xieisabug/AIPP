@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import React from "react";
+import { useFeishuRuntimeStatus } from "@/hooks/useFeishuRuntimeStatus";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,19 +13,6 @@ import {
     RefreshCw,
     XCircle,
 } from "lucide-react";
-
-interface FeishuRuntimeStatus {
-    butler_enabled: boolean;
-    enabled: boolean;
-    configured: boolean;
-    secret_configured: boolean;
-    running: boolean;
-    connected: boolean;
-    app_id?: string | null;
-    base_url?: string | null;
-    last_error?: string | null;
-    status_text: string;
-}
 
 interface StepFeishuGuideProps {
     feishuEnabled: boolean;
@@ -77,33 +63,7 @@ const StepFeishuGuide: React.FC<StepFeishuGuideProps> = ({
     onAppSecretChange,
     onBaseUrlChange,
 }) => {
-    const [feishuStatus, setFeishuStatus] = useState<FeishuRuntimeStatus | null>(null);
-    const [loadingStatus, setLoadingStatus] = useState(false);
-
-    const fetchFeishuStatus = useCallback(async () => {
-        setLoadingStatus(true);
-        try {
-            const status = await invoke<FeishuRuntimeStatus>("get_butler_feishu_runtime_status");
-            setFeishuStatus(status);
-        } catch {
-            // Feishu not configured yet
-        } finally {
-            setLoadingStatus(false);
-        }
-    }, []);
-
-    useEffect(() => {
-        void fetchFeishuStatus();
-    }, [fetchFeishuStatus]);
-
-    useEffect(() => {
-        const unlisten = listen<FeishuRuntimeStatus>("butler_feishu_status_changed", (event) => {
-            setFeishuStatus(event.payload);
-        });
-        return () => {
-            unlisten.then((f) => f());
-        };
-    }, []);
+    const { status: feishuStatus, loading: loadingStatus, refresh: fetchFeishuStatus, readError } = useFeishuRuntimeStatus();
 
     return (
         <div className="space-y-6">
@@ -212,6 +172,11 @@ const StepFeishuGuide: React.FC<StepFeishuGuideProps> = ({
                         </div>
 
                         {/* Connection status */}
+                        {(readError || feishuStatus?.last_error) && (
+                            <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">
+                                {readError || feishuStatus?.last_error}
+                            </p>
+                        )}
                         {feishuStatus && (
                             <div className="flex items-center justify-between pt-2 border-t border-border/40">
                                 <div className="flex items-center gap-2 text-sm">

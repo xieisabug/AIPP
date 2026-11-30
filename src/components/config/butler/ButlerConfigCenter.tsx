@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { useFeishuRuntimeStatus, type FeishuRuntimeStatus } from "@/hooks/useFeishuRuntimeStatus";
 import {
     AlertTriangle,
     Brain,
@@ -61,25 +61,6 @@ import { getErrorMessage } from "@/utils/error";
 
 const HELPER_MODEL_NONE = "__none__";
 
-interface FeishuRuntimeStatus {
-    butler_enabled: boolean;
-    enabled: boolean;
-    configured: boolean;
-    secret_configured: boolean;
-    running: boolean;
-    connected: boolean;
-    app_id?: string | null;
-    base_url?: string | null;
-    allow_p2p: boolean;
-    allow_group: boolean;
-    group_require_mention: boolean;
-    last_error?: string | null;
-    last_event_at?: string | null;
-    last_status_at?: string | null;
-    status_detail?: string | null;
-    status_text: string;
-}
-
 type ButlerTabId = "basic" | "workspaces" | "proactive" | "feishu" | "advanced" | "memory";
 
 interface ButlerConfigCenterProps {
@@ -117,7 +98,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
     const [isAvatarDialogOpen, setIsAvatarDialogOpen] = useState(false);
     const [localProactiveCenterOpen, setLocalProactiveCenterOpen] = useState(false);
-    const [feishuStatus, setFeishuStatus] = useState<FeishuRuntimeStatus | null>(null);
+    const { status: feishuStatus, applyStatus: setFeishuStatus, readError } = useFeishuRuntimeStatus();
     const [newTrustedPath, setNewTrustedPath] = useState("");
     const [newTrustedDesc, setNewTrustedDesc] = useState("");
 
@@ -156,25 +137,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         form.reset(values);
         setInitialLoaded(true);
     }, [loading, featureConfig, form]);
-
-    const loadFeishuStatus = useCallback(async () => {
-        try {
-            const status = await invoke<FeishuRuntimeStatus>("get_butler_feishu_runtime_status");
-            setFeishuStatus(status);
-        } catch {
-            // ignore when backend not ready
-        }
-    }, []);
-
-    useEffect(() => {
-        void loadFeishuStatus();
-        const unlistenPromise = listen<FeishuRuntimeStatus>("butler_feishu_status_changed", (event) => {
-            setFeishuStatus(event.payload);
-        });
-        return () => {
-            void unlistenPromise.then((unlisten) => unlisten());
-        };
-    }, [loadFeishuStatus]);
 
     const watched = form.watch();
     const butlerEnabled = isEnabledValue(watched.butler_experiment_enabled);
@@ -349,6 +311,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         feishuAppId,
         feishuAppSecret,
         feishuStatus?.secret_configured,
+        setFeishuStatus,
         form,
         saveFeatureConfig,
         featureConfig,
@@ -884,7 +847,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                                             连接状态
                                                             <span
                                                                 className={`inline-block h-2 w-2 rounded-full ${
-                                                                    feishuStatus?.connected ? "bg-emerald-500" : "bg-amber-500"
+                                                                    feishuStatus?.connected ? "bg-emerald-500" : feishuStatus?.last_error ? "bg-destructive" : "bg-amber-500"
                                                                 }`}
                                                             />
                                                         </span>
@@ -917,8 +880,9 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                                 <div>Secret：{feishuStatus?.secret_configured ? "已加密保存" : "未保存"}</div>
                                                 <div>最近事件：{feishuStatus?.last_event_at || "暂无"}</div>
                                                 <div>更新时间：{feishuStatus?.last_status_at || "暂无"}</div>
+                                                {readError && <div role="alert" className="md:col-span-2 text-destructive">{readError}</div>}
                                                 {feishuStatus?.last_error ? (
-                                                    <div className="md:col-span-2 text-destructive">
+                                                    <div role="alert" className="md:col-span-2 whitespace-pre-wrap break-words text-destructive">
                                                         最近错误：{feishuStatus.last_error}
                                                     </div>
                                                 ) : null}

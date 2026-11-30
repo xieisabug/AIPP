@@ -26,7 +26,7 @@ use super::relay::{
     get_latest_message_id, insert_external_link, linked_to_outbound_message,
     spawn_feishu_relay_scope_worker, update_external_link_local_message,
 };
-use super::runtime::{mutate_status, set_feishu_runtime_ready_status};
+use super::runtime::mutate_status;
 use super::types::*;
 
 // ── Payload dispatch ───────────────────────────────────────────────
@@ -156,8 +156,6 @@ async fn handle_bot_menu_event(
     }
 
     mutate_status(app_handle, |status| {
-        status.running = true;
-        status.connected = true;
         status.status_text = "正在处理飞书菜单事件".to_string();
         status.status_detail = Some("收到“新建会话”菜单点击，正在重置总管家上下文".to_string());
     })
@@ -174,8 +172,6 @@ async fn handle_bot_menu_event(
                 "failed to reset Butler context from Feishu bot menu event"
             );
             mutate_status(app_handle, |status| {
-                status.running = true;
-                status.connected = true;
                 status.last_error = Some(error.clone());
                 status.status_text = "处理飞书菜单事件失败".to_string();
                 status.status_detail = Some("总管家主会话重置失败".to_string());
@@ -239,8 +235,10 @@ async fn handle_bot_menu_event(
         },
     )?;
 
-    set_feishu_runtime_ready_status(app_handle, "已处理飞书“新建会话”菜单事件，总管家上下文已重置")
-        .await;
+    mutate_status(app_handle, |status| {
+        status.status_text = "飞书机器人已连接，等待消息".into();
+        status.status_detail = Some("已处理飞书“新建会话”菜单事件，总管家上下文已重置".into());
+    }).await;
     Ok(())
 }
 
@@ -687,8 +685,6 @@ async fn process_incoming_text_message(
     let _ingress_guard = state.ingress_lock.lock().await;
 
     mutate_status(app_handle, |status| {
-        status.running = true;
-        status.connected = true;
         status.status_text = "总管家正在处理飞书消息".to_string();
         status.status_detail =
             Some(format!("收到飞书消息，正在总管家主会话中处理（chat_type={}）", event.chat_type));
@@ -785,8 +781,6 @@ async fn process_incoming_text_message(
 
     spawn_feishu_relay_scope_worker(app_handle, relay_scope_id, butler_conversation.id).await;
     mutate_status(app_handle, |status| {
-        status.running = true;
-        status.connected = true;
         status.status_text = "飞书消息已受理，正在持续回发".to_string();
         status.status_detail =
             Some("总管家会继续处理本轮消息，并把后续输出持续回发到飞书".to_string());

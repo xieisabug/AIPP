@@ -7,6 +7,7 @@ mod journal;
 mod relay;
 mod runtime;
 mod types;
+mod websocket;
 
 // ── Public re-exports ──────────────────────────────────────────────
 

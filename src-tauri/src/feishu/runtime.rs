@@ -1,7 +1,4 @@
-use std::sync::Arc;
-
 use futures::FutureExt;
-use openlark_client::ws_client::{EventDispatcherHandler, LarkWsClient};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 use tokio::time::sleep;
@@ -51,20 +48,6 @@ where
     let snapshot = status.clone();
     drop(status);
     let _ = app_handle.emit("butler_feishu_status_changed", snapshot);
-}
-
-pub(super) async fn set_feishu_runtime_ready_status(
-    app_handle: &AppHandle,
-    detail: impl Into<String>,
-) {
-    let detail = detail.into();
-    mutate_status(app_handle, |status| {
-        status.running = true;
-        status.connected = true;
-        status.status_text = "飞书机器人已连接，等待消息".to_string();
-        status.status_detail = Some(detail);
-    })
-    .await;
 }
 
 pub(super) fn format_panic_payload(payload: Box<dyn std::any::Any + Send>) -> String {
@@ -120,7 +103,17 @@ pub(crate) async fn refresh_runtime(app_handle: &AppHandle) -> Result<FeishuRunt
     crate::ensure_rustls_crypto_provider();
     let state = app_handle.state::<FeishuButlerState>();
     let _control = state.runtime_control.lock().await;
-    let config = load_runtime_config(app_handle).await?;
+    let config = match load_runtime_config(app_handle).await {
+        Ok(config) => config,
+        Err(error) => {
+            let detail = format!("读取飞书连接配置失败：{error}");
+            // Configuration is read before stopping any existing connection.
+            mutate_status(app_handle, |status| {
+                status.last_error = Some(detail.clone());
+            }).await;
+            return Err(detail);
+        }
+    };
     *state.relay_enabled.write().await = false;
 
     let previous_handle = {
@@ -131,9 +124,14 @@ pub(crate) async fn refresh_runtime(app_handle: &AppHandle) -> Result<FeishuRunt
         handle.abort();
         let _ = handle.await;
     }
-    super::journal::recover_interrupted(app_handle)?;
-
     let mut status = build_status(&config);
+    if let Err(error) = super::journal::recover_interrupted(app_handle) {
+        let detail = format!("恢复飞书事件记录失败：{error}");
+        status.status_text = "飞书连接启动失败".into();
+        status.last_error = Some(detail.clone());
+        replace_status(app_handle, status).await;
+        return Err(detail);
+    }
     if !config.butler_enabled {
         status.status_text = "总管家模式未启用，飞书机器人不会启动".to_string();
         replace_status(app_handle, status.clone()).await;
@@ -205,90 +203,61 @@ pub(crate) async fn stop_runtime(app_handle: &AppHandle) -> Result<FeishuRuntime
 }
 
 async fn run_runtime_loop(app_handle: AppHandle, config: FeishuRuntimeConfig) {
+    let ws_config = match openlark_client::Config::builder()
+        .app_id(config.app_id.clone())
+        .app_secret(config.app_secret.clone())
+        .base_url(config.base_url.clone())
+        .timeout(FEISHU_HTTP_TIMEOUT)
+        .build()
+    {
+        Ok(config_value) => config_value,
+        Err(error) => {
+            mutate_status(&app_handle, |status| {
+                status.running = false;
+                status.connected = false;
+                status.last_error = Some(error.to_string());
+                status.status_text = "飞书配置无效".to_string();
+                status.status_detail =
+                    Some("连接配置构建失败，请检查 App ID、Secret 和域名".to_string());
+            })
+            .await;
+            return;
+        }
+    };
+    let client = super::api::feishu_http_client(&app_handle);
     loop {
         mutate_status(&app_handle, |status| {
             status.running = true;
             status.connected = false;
-            status.status_text = "正在连接飞书长连接".to_string();
-            status.status_detail = Some("正在构建飞书连接配置".to_string());
-        })
-        .await;
+            status.status_text = "正在连接飞书长连接".into();
+            status.status_detail = Some("正在获取飞书长连接地址并建立 WebSocket 连接".into());
+        }).await;
 
-        let ws_config = match openlark_client::Config::builder()
-            .app_id(config.app_id.clone())
-            .app_secret(config.app_secret.clone())
-            .base_url(config.base_url.clone())
-            .timeout(FEISHU_HTTP_TIMEOUT)
-            .build()
-        {
-            Ok(config_value) => config_value,
-            Err(error) => {
-                mutate_status(&app_handle, |status| {
-                    status.running = false;
-                    status.connected = false;
-                    status.last_error = Some(error.to_string());
-                    status.status_text = "飞书配置无效".to_string();
-                    status.status_detail =
-                        Some("连接配置构建失败，请检查 App ID、Secret 和域名".to_string());
-                })
-                .await;
-                return;
-            }
-        };
-
-        let (payload_tx, payload_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let mut pending = PendingPayloads { app: app_handle.clone(), receiver: payload_rx };
-        let event_handler = EventDispatcherHandler::builder().payload_sender(payload_tx).build();
-
-        mutate_status(&app_handle, |status| {
-            status.running = true;
-            status.connected = false;
-            status.status_text = "正在连接飞书长连接".to_string();
-            status.status_detail = Some("连接配置已生成，正在启动 WebSocket 客户端".to_string());
-        })
-        .await;
-
-        // Both futures belong to this connection; stopping it must not leave an event processor behind.
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let mut pending = PendingPayloads { app: app_handle.clone(), receiver };
+        let connected = mutate_status(&app_handle, mark_connected);
         let result = tokio::select! {
-            result = LarkWsClient::open(Arc::new(ws_config), event_handler) => result,
+            result = super::websocket::listen(&client, &ws_config, sender, connected) => result,
             _ = process_payload_loop(app_handle.clone(), &mut pending.receiver) => {
-                mutate_status(&app_handle, |status| {
-                    status.connected = false;
-                    status.last_error = Some("飞书事件处理通道已结束，等待重新连接".to_string());
-                }).await;
-                sleep(FEISHU_RUNTIME_RETRY_INTERVAL).await;
-                continue;
+                Err("飞书事件处理通道已结束".into())
             }
         };
-
-        match result {
-            Ok(_) => {
-                mutate_status(&app_handle, |status| {
-                    status.connected = false;
-                    status.status_text = "飞书长连接已断开，准备重连".to_string();
-                    status.status_detail = Some(
-                        "长连接会话正常退出，飞书 SDK 会先内部重连，AIPP 也会在 5 秒后兜底重试"
-                            .to_string(),
-                    );
-                })
-                .await;
-            }
-            Err(error) => {
-                mutate_status(&app_handle, |status| {
-                    status.connected = false;
-                    status.last_error = Some(error.to_string());
-                    status.status_text = "飞书连接失败，准备重连".to_string();
-                    status.status_detail = Some(
-                        "握手或长连接建立失败，飞书 SDK 会先内部重连，AIPP 也会在 5 秒后兜底重试"
-                            .to_string(),
-                    );
-                })
-                .await;
-            }
-        }
-
+        mutate_status(&app_handle, |status| {
+            status.status_text = if status.connected { "飞书长连接已断开，准备重连" } else { "飞书连接失败，准备重连" }.into();
+            status.connected = false;
+            status.last_error = result.err();
+            status.status_detail = Some("将在 5 秒后重新连接".into());
+        }).await;
         sleep(FEISHU_RUNTIME_RETRY_INTERVAL).await;
     }
+}
+
+fn mark_connected(status: &mut FeishuRuntimeStatus) {
+    status.connected = true;
+    status.running = true;
+    status.last_error = None;
+    status.status_text = "飞书机器人已连接，等待消息".into();
+    status.status_detail = Some("WebSocket 握手成功，正在监听飞书事件".into());
 }
 
 struct PendingPayloads {
@@ -325,8 +294,8 @@ async fn process_payload_loop(
                 continue;
             }
         };
-        set_feishu_runtime_ready_status(&app_handle, format!("已收到本机飞书事件；{FEISHU_STATUS_READY_DETAIL}")).await;
         mutate_status(&app_handle, |status| {
+            status.status_text = "飞书机器人已连接，等待消息".into();
             status.last_event_at = Some(now_string());
         })
         .await;
