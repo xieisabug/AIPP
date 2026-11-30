@@ -10,18 +10,46 @@ use tauri::{AppHandle, Emitter};
 #[path = "delivery_tests.rs"]
 mod tests;
 
+pub(super) fn validate_contact_assistant(
+    assistant_db: &AssistantDatabase,
+    llm_db: &LLMDatabase,
+    owner: i64,
+) -> Result<String> {
+    let assistant = assistant_db
+        .get_assistant(owner)
+        .with_context(|| format!("联系人 #{owner} 已不可用"))?;
+    let models = assistant_db.get_assistant_model(owner)?;
+    if assistant.assistant_type == Some(4) {
+        let configs = assistant_db.get_assistant_model_configs(owner)?;
+        let provider_id = crate::api::assistant_api::resolve_acp_provider_id(&models, &configs)
+            .context("联系人未绑定智能体提供商")?;
+        let provider = llm_db
+            .get_provider_for_request(provider_id)
+            .context("联系人智能体提供商已不可用")?;
+        ensure!(
+            crate::db::llm_db::is_local_agent_api_type(&provider.api_type),
+            "联系人提供商通道不兼容"
+        );
+    } else {
+        let m = models.first().context("联系人未配置模型")?;
+        llm_db
+            .get_provider_for_request(m.provider_id)
+            .context("联系人提供商已不可用")?;
+        llm_db
+            .get_llm_model_detail(&m.provider_id, &m.model_code)
+            .context("联系人模型已不可用")?;
+    }
+    Ok(assistant.name)
+}
+
 pub fn contact(app: &AppHandle, owner: i64) -> Result<(i64, String)> {
-    let db = AssistantDatabase::new(app)?;
-    let assistant = db.get_assistant(owner).with_context(|| format!("联系人 #{owner} 已不可用"))?;
-    let models = db.get_assistant_model(owner)?;
-    let m = models.first().context("联系人未配置模型")?;
-    LLMDatabase::new(app)?
-        .get_llm_model_detail(&m.provider_id, &m.model_code)
-        .context("联系人模型已不可用")?;
+    let assistant_db = AssistantDatabase::new(app)?;
+    let llm_db = LLMDatabase::new(app)?;
+    let name = validate_contact_assistant(&assistant_db, &llm_db, owner)?;
     let id = ConversationDatabase::new(app)?
         .conversation_repo()?
-        .open_butler_contact(owner, &assistant.name)?;
-    Ok((id, assistant.name))
+        .open_butler_contact(owner, &name)?;
+    Ok((id, name))
 }
 
 pub(super) fn schedule(conn: &Connection, now: chrono::DateTime<Local>, cfg: &Config) -> Result<()> {
@@ -320,21 +348,60 @@ fn fallback_summary(conn: &Connection, rows: &[Reminder]) -> Result<String> {
     Ok(format!("原联系人暂时无法送达，我来转达。\n{}", summaries.join("\n")))
 }
 
+fn direct_summary(rows: &[Reminder]) -> String {
+    rows.iter().map(Reminder::summary).collect::<Vec<_>>().join("\n")
+}
+
+async fn api_wording_selection(
+    app: &AppHandle,
+    cfg: &Config,
+    member_type: i64,
+    models: &[crate::db::assistant_db::AssistantModel],
+) -> Result<Option<String>> {
+    if member_type == 0 {
+        if let Some(model) = models.first() {
+            let llm_db = LLMDatabase::new(app)?;
+            if let Ok(provider) = llm_db.get_provider_for_request(model.provider_id) {
+                if !crate::db::llm_db::is_local_agent_api_type(&provider.api_type) {
+                    return Ok(Some(format!("{}%%{}", model.model_code, model.provider_id)));
+                }
+            }
+        }
+    }
+    if let Some(selection) = super::runner::light_model(app, cfg).await? {
+        if let Some((_, raw_id)) = selection.rsplit_once("%%") {
+            if let Ok(provider_id) = raw_id.parse::<i64>() {
+                let llm_db = LLMDatabase::new(app)?;
+                if let Ok(provider) = llm_db.get_provider_for_request(provider_id) {
+                    if !crate::db::llm_db::is_local_agent_api_type(&provider.api_type) {
+                        return Ok(Some(selection));
+                    }
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 async fn contact_wording(
     app: &AppHandle,
-    session: i64,
+    session: Option<i64>,
+    cfg: &Config,
     owner: i64,
     name: &str,
     rows: &[Reminder],
-) -> Result<String> {
-    let db = AssistantDatabase::new(app)?;
-    let member = db.get_assistant(owner)?;
-    ensure!(member.assistant_type.unwrap_or(0) == 0, "该联系人当前通道不支持隔离润色");
-    let models = db.get_assistant_model(owner)?;
-    let model = models.first().context("联系人未配置模型")?;
-    let selection = format!("{}%%{}", model.model_code, model.provider_id);
+) -> Result<Option<String>> {
+    let (member_type, description, models) = {
+        let db = AssistantDatabase::new(app)?;
+        let member = db.get_assistant(owner)?;
+        let models = db.get_assistant_model(owner)?;
+        (member.assistant_type.unwrap_or(0), member.description, models)
+    };
+    let Some(selection) = api_wording_selection(app, cfg, member_type, &models).await? else {
+        return Ok(None);
+    };
     let input =
-        serde_json::to_string(&serde_json::json!({"name":name,"description":member.description,
+        serde_json::to_string(&serde_json::json!({"name":name,"description":description,
         "reminders":rows.iter().map(Reminder::summary).collect::<Vec<_>>()}))?;
     let wording = tokio::time::timeout(
         std::time::Duration::from_secs(25),
@@ -351,7 +418,25 @@ async fn contact_wording(
         !wording.is_empty() && wording.chars().count() <= 400 && !super::delta::sensitive(&wording),
         "联系人返回的提醒内容无效"
     );
-    Ok(wording)
+    Ok(Some(wording))
+}
+
+async fn resolve_contact_wording(
+    app: &AppHandle,
+    session: Option<i64>,
+    cfg: &Config,
+    owner: i64,
+    name: &str,
+    rows: &[Reminder],
+) -> String {
+    match contact_wording(app, session, cfg, owner, name, rows).await {
+        Ok(Some(wording)) => wording,
+        Ok(None) => direct_summary(rows),
+        Err(e) => {
+            tracing::warn!(owner, name, "联系人提醒润色失败，直接发送原始摘要：{e:#}");
+            direct_summary(rows)
+        }
+    }
 }
 
 fn can_publish(cfg: &Config, day: NaiveDate, now: chrono::DateTime<Local>) -> bool {
@@ -404,13 +489,23 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
         let mut reason = None;
         let mut delivered = None;
         if let Some(owner) = owner {
-            let result=async{
-                let (target,name)=contact(app,owner)?;
-                let session:i64=conn.query_row("SELECT conversation_id FROM butler_proactive_run WHERE conversation_id IS NOT NULL ORDER BY started_at DESC LIMIT 1",[],|r|r.get(0))?;
-                let wording=contact_wording(app,session,owner,&name,&rows).await?;
-                let message=publish(conn,target,&rows,&wording,None,cfg,today)?;
-                Ok::<_,anyhow::Error>((target,message,name,wording))
-            }.await;
+            use rusqlite::OptionalExtension;
+            let result = async {
+                let (target, name) = contact(app, owner)?;
+                let session: Option<i64> = conn
+                    .query_row(
+                        "SELECT conversation_id FROM butler_proactive_run WHERE conversation_id IS NOT NULL ORDER BY started_at DESC LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten();
+                let wording = resolve_contact_wording(app, session, cfg, owner, &name, &rows).await;
+                let message = publish(conn, target, &rows, &wording, None, cfg, today)?;
+                Ok::<_, anyhow::Error>((target, message, name, wording))
+            }
+            .await;
             match result {
                 Ok(value) => delivered = Some(value),
                 Err(e) => reason = Some(format!("{e:#}")),
@@ -419,7 +514,7 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
         let (target, message, name, wording) = if let Some(value) = delivered {
             value
         } else {
-            if !ready_to_publish(conn,&rows,cfg,today)? {
+            if !ready_to_publish(conn, &rows, cfg, today)? {
                 break;
             }
             let target = crate::api::butler_api::active_butler_main_conversation_id(app)
@@ -428,7 +523,7 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
             let wording = if reason.is_some() {
                 fallback_summary(conn, &rows)?
             } else {
-                rows.iter().map(Reminder::summary).collect::<Vec<_>>().join("\n")
+                direct_summary(&rows)
             };
             let message = publish(conn, target, &rows, &wording, reason.as_deref(), cfg, today)?;
             (target, message, "总管家".into(), wording)

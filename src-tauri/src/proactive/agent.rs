@@ -42,7 +42,7 @@ pub(super) struct ExecutionOutput {
 /// 轻量单轮文本调用：用于小模型初筛（`ACT`/`QUIET`）与联系人提醒文案润色。
 pub(super) async fn chat_simple(
     app: &AppHandle,
-    session: i64,
+    session: Option<i64>,
     selection: &str,
     system: &str,
     input: &str,
@@ -52,7 +52,7 @@ pub(super) async fn chat_simple(
     let detail = LLMDatabase::new(app)?
         .get_light_model(&provider, &code)
         .with_context(|| format!("读取模型 {code} / {provider}"))?;
-    let client = ai::light_model::LightClient::new(app, Some(session), &detail, &cfg).await?;
+    let client = ai::light_model::LightClient::new(app, session, &detail, &cfg).await?;
     let request = build_chat_request_from_messages(
         &[("system".into(), system.into(), Vec::new()), ("user".into(), input.into(), Vec::new())],
         ToolCallStrategy::NonNative,
@@ -60,9 +60,10 @@ pub(super) async fn chat_simple(
     )
     .chat_request;
     let reply = client.complete(request).await.map_err(anyhow::Error::msg)?;
-    record_usage(app, session, detail.model.id, &detail.model.name, &reply.usage);
+    if let Some(sid) = session {
+        record_usage(app, sid, detail.model.id, &detail.model.name, &reply.usage);
+    }
     Ok(reply.text)
-
 }
 
 fn record_usage(app: &AppHandle, session: i64, model_id: i64, model_name: &str, usage: &genai::chat::Usage) {
@@ -114,7 +115,7 @@ pub(super) async fn execute_light_scout(
     let (_, provider_id) = resolve_llm_selection(app, selection).await?;
     let provider = LLMDatabase::new(app)?.get_llm_provider(provider_id)?;
     if crate::db::llm_db::is_local_agent_api_type(&provider.api_type) {
-        let text = chat_simple(app, session, selection, system, user_input).await?;
+        let text = chat_simple(app, Some(session), selection, system, user_input).await?;
         return Ok(ExecutionOutput { final_text: text, tool_calls_total: 0 });
     }
     execute_llm_loop_with_selection(

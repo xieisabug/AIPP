@@ -65,8 +65,17 @@ fn test_proactive_prompt_injects_custom_instructions_and_quiet_mode() {
     let sys = prompt::system_prompt(&cfg, "digest");
     assert!(sys.contains("静默模式"));
     assert!(sys.contains("重点关注项目截止日和未完成承诺"));
+    assert!(sys.contains("咨询做法（How-to）"));
+    assert!(sys.contains("不猜测聊天外的即时手工操作"));
     let triage = prompt::light_triage_prompt(&cfg);
     assert!(triage.contains("重点关注项目截止日和未完成承诺"));
+    assert!(triage.contains("咨询做法（How-to）"));
+    assert!(triage.contains("不猜测聊天外的即时手工操作"));
+    let propose_tool = tools::definitions()
+        .into_iter()
+        .find(|t| t.name == tools::TOOL_PROPOSE)
+        .expect("proactive_propose tool should exist");
+    assert!(propose_tool.description.contains("How-to"));
 }
 
 pub(super) fn db() -> Connection {

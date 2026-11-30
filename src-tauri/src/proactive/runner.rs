@@ -140,7 +140,7 @@ fn collect_context_snapshot(
     Ok((memories, tracked, existing_schedules, recent_notes))
 }
 
-async fn light_model(app: &AppHandle, cfg: &Config) -> Result<Option<String>> {
+pub(super) async fn light_model(app: &AppHandle, cfg: &Config) -> Result<Option<String>> {
     let state = app.state::<crate::FeatureConfigState>();
     let map = state.config_feature_map.lock().await;
     let configured = |group: &str, key: &str| map.get(group).and_then(|g| g.get(key)).map(|v| v.value.as_str());

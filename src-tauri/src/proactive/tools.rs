@@ -296,7 +296,7 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
         },
         BuiltinToolInfo {
             name: TOOL_TRACK.into(),
-            description: "管理长期跟进事项（待办、纪念日/农历、带日期的提前准备主题）：支持 list、create、update、dismiss。适合需要跨天追踪、改期同步、提前唤醒准备或每年重复的事项；更新简报或当前安排时请用 update。".into(),
+            description: "管理长期跟进事项（待办、纪念日/农历、带日期的提前准备主题）：支持 list、create、update、dismiss。仅适合用户明确需要跨天追踪、改期同步、提前唤醒准备或每年重复的事项；不要把一次性的“怎么操作（How-to）”问答或用户自行处理的临时手工操作建成跟进事项。更新简报或当前安排时请用 update。".into(),
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
@@ -452,7 +452,7 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
         },
         BuiltinToolInfo {
             name: TOOL_PROPOSE.into(),
-            description: "当某个动作有明显外部副作用（如发表 PR 评论、修改并推送代码、合并 PR、发外部消息）、或被安全审核拒绝、需要用户亲自确认后再执行时，生成一张「主动建议」卡片交由用户拍板。用户点击「采纳并执行」后会以普通对话形式派发给对应助手执行。".into(),
+            description: "仅当「后台巡检/持续关注发现新变化或阻塞、需要后续外部写入动作（如发表 PR 评论、修改并推送代码、合并 PR、发外部消息）」，或「用户在对话中明确要求助手代办但因需用户拍板或被安全审核拒绝而尚未执行」时，生成一张「主动建议」卡片交由用户拍板。用户点击「采纳并执行」后会以普通对话形式派发给对应助手执行。严禁对用户的“怎么做（How-to）”咨询或用户可能已在聊天外自行处理的一次性本地/运维操作（如下载文件、拷贝备份、运行命令）擅自提议代劳，也不要越界指派职责不符的助手。".into(),
             input_schema: json!({
                 "type": "object",
                 "required": ["title", "instruction"],

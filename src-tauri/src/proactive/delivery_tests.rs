@@ -151,3 +151,78 @@ fn test_proactive_synced_final_brief_materialized_on_delivery() {
         JOIN message b ON q.brief_message_id=b.id AND b.id=json_extract(m.metadata_json,'$.cards[0].brief') WHERE m.id=?1",[id],|r|r.get(0)).unwrap();
     assert_eq!(content,"最新预研全文");
 }
+
+#[test]
+fn test_proactive_contact_validation_supports_native_agent_and_rejects_disabled_provider() {
+    let assistant_db = AssistantDatabase {
+        conn: Connection::open_in_memory().unwrap(),
+        mcp_conn: Connection::open_in_memory().unwrap(),
+    };
+    assistant_db.create_tables().unwrap();
+    let llm_db = LLMDatabase { conn: Connection::open_in_memory().unwrap() };
+    llm_db.create_tables().unwrap();
+
+    llm_db.add_llm_provider("OpenAI", "openai", "", false, true).unwrap();
+    let normal_provider = llm_db.conn.last_insert_rowid();
+    llm_db
+        .add_llm_model("GPT", normal_provider, "gpt-test", "", false, false, false)
+        .unwrap();
+
+    llm_db.add_llm_provider("Codex", "codex_app_server", "", false, true).unwrap();
+    let agent_provider = llm_db.conn.last_insert_rowid();
+
+    llm_db.add_llm_provider("Disabled Codex", "codex_app_server", "", false, false).unwrap();
+    let disabled_agent_provider = llm_db.conn.last_insert_rowid();
+
+    // Native Agent with empty model_code (provider default model, not in llm_model table)
+    let agent_id = assistant_db
+        .add_assistant("StreamCap产品经理", "产品与运维协同", Some(4), false)
+        .unwrap();
+    assistant_db.add_assistant_model(agent_id, agent_provider, "", "").unwrap();
+    assert_eq!(
+        validate_contact_assistant(&assistant_db, &llm_db, agent_id).unwrap(),
+        "StreamCap产品经理"
+    );
+
+    // Native Agent with legacy acp_provider config and no assistant_model row
+    let legacy_agent_id = assistant_db
+        .add_assistant("旧版Agent联系人", "旧版绑定", Some(4), false)
+        .unwrap();
+    assistant_db
+        .add_assistant_model_config(
+            legacy_agent_id,
+            0,
+            "acp_provider",
+            &agent_provider.to_string(),
+            "string",
+        )
+        .unwrap();
+    assert_eq!(
+        validate_contact_assistant(&assistant_db, &llm_db, legacy_agent_id).unwrap(),
+        "旧版Agent联系人"
+    );
+
+    // Native Agent with disabled provider must fail
+    let disabled_agent_id = assistant_db
+        .add_assistant("停用Agent", "", Some(4), false)
+        .unwrap();
+    assistant_db
+        .add_assistant_model(disabled_agent_id, disabled_agent_provider, "", "")
+        .unwrap();
+    assert!(validate_contact_assistant(&assistant_db, &llm_db, disabled_agent_id).is_err());
+
+    // Normal assistant with valid enabled model passes; disabling its provider makes it fail
+    let normal_id = assistant_db.add_assistant("普通联系人", "", Some(0), false).unwrap();
+    assistant_db
+        .add_assistant_model(normal_id, normal_provider, "gpt-test", "")
+        .unwrap();
+    assert_eq!(
+        validate_contact_assistant(&assistant_db, &llm_db, normal_id).unwrap(),
+        "普通联系人"
+    );
+    llm_db
+        .conn
+        .execute("UPDATE llm_provider SET is_enabled=0 WHERE id=?1", [normal_provider])
+        .unwrap();
+    assert!(validate_contact_assistant(&assistant_db, &llm_db, normal_id).is_err());
+}
