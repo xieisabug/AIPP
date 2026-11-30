@@ -1,5 +1,28 @@
 use super::*;
 
+#[test]
+fn test_dynamic_tools_in_new_conversation() {
+    let db = MCPDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    for (command, name) in [
+        ("aipp:agent", "load_mcp_tool"),
+        ("aipp:ui_interaction", "preview_file"),
+        ("aipp:vault", "vault_list"),
+        ("aipp:vault", "vault_request_input"),
+        ("aipp:vault", "vault_http_request"),
+        ("aipp:office", "office_edit"),
+    ] {
+        assert!(dynamic_tool_is_available(&db, 10, 1, Some(command), name).unwrap(), "{name}");
+    }
+    assert!(!dynamic_tool_is_available(&db, 10, 1, Some("aipp:office"), "unknown").unwrap());
+    db.conn.execute("INSERT INTO mcp_server(id, name, transport_type) VALUES (2, 'Custom', 'http')", []).unwrap();
+    let tool_id = db.upsert_mcp_server_tool(2, "office_edit", None, Some("{}")).unwrap();
+    assert!(!dynamic_tool_is_available(&db, 10, 2, None, "office_edit").unwrap());
+    db.upsert_conversation_loaded_tool(10, tool_id, None).unwrap();
+    assert!(dynamic_tool_is_available(&db, 10, 2, None, "office_edit").unwrap());
+    assert!(!dynamic_tool_is_available(&db, 11, 2, None, "office_edit").unwrap());
+}
+
 fn pairing_message(kind: &str, content: String) -> (String, String, Vec<crate::db::conversation_db::MessageAttachment>) {
     (kind.to_string(), content, Vec::new())
 }

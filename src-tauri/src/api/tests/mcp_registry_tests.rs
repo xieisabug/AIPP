@@ -10,6 +10,41 @@ use crate::api::assistant_api::{MCPServerWithTools, MCPToolInfo};
 use crate::mcp::format_mcp_prompt;
 use crate::mcp::MCPInfoForAssistant;
 
+#[tokio::test]
+async fn test_dynamic_xml_prompt_includes_vault_and_office_definitions() {
+    use crate::mcp::builtin_mcp::get_builtin_tools_for_command;
+
+    let mut servers = Vec::new();
+    for (id, command, name) in [(1, "aipp:vault", "凭据保险箱"), (2, "aipp:office", "Office 文档工具")] {
+        let tools = get_builtin_tools_for_command(command).into_iter().map(|tool| MCPToolInfo {
+            id: 0, name: tool.name, description: tool.description,
+            is_enabled: true, is_auto_run: false, parameters: tool.input_schema.to_string(),
+        }).collect();
+        servers.push(MCPServerWithTools {
+            id, name: name.into(), command: Some(command.into()), summary: String::new(),
+            is_enabled: true, tools,
+        });
+    }
+    let mut info = MCPInfoForAssistant {
+        enabled_servers: servers, use_native_toolcall: false, dynamic_loading_enabled: true,
+    };
+    let prompt = format_mcp_prompt(String::new(), &info).await;
+    let (direct, catalog) = prompt.split_once("## MCP 工具集目录摘要").unwrap();
+    for server in &info.enabled_servers {
+        assert!(direct.contains(&format!("server_name: {}，直接调用", server.name)));
+        assert!(!catalog.contains(&server.name));
+        for tool in &server.tools {
+            assert!(direct.contains(&format!("**{}**", tool.name)));
+            assert!(direct.contains(&tool.parameters));
+        }
+    }
+    info.enabled_servers[0].is_enabled = false;
+    info.enabled_servers[1].tools[0].is_enabled = false;
+    let disabled = format_mcp_prompt(String::new(), &info).await;
+    assert!(!disabled.contains("**vault_list**"));
+    assert!(!disabled.contains("**office_edit**"));
+}
+
 // ============================================================================
 // 命令行解析测试 (测试 split_command_line 的行为)
 // ============================================================================

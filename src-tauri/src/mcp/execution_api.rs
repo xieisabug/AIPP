@@ -172,12 +172,21 @@ async fn take_pending_batch_continuation(conversation_id: i64) -> Option<Pending
     guard.remove(&conversation_id)
 }
 
-fn is_dynamic_mode_agent_tool(server_command: Option<&str>) -> bool {
-    server_command == Some("aipp:agent")
-}
-
-fn is_dynamic_mode_direct_tool(server_command: Option<&str>) -> bool {
-    matches!(server_command, Some("aipp:agent") | Some("aipp:ui_interaction"))
+fn dynamic_tool_is_available(
+    db: &MCPDatabase,
+    conversation_id: i64,
+    server_id: i64,
+    server_command: Option<&str>,
+    tool_name: &str,
+) -> crate::db::connection::Result<bool> {
+    // Agent tools check their conversation scope in the dispatcher. Butler grants
+    // have already been checked by the caller before checking dynamic loads.
+    if server_command == Some("aipp:agent")
+        || super::builtin_mcp::templates::is_dynamic_loading_fixed_tool(server_command, tool_name, false)
+    {
+        return Ok(true);
+    }
+    db.is_tool_loaded_for_conversation(conversation_id, server_id, tool_name)
 }
 
 /// When the model calls `call_mcp_tool`, project the inner target so execution,
@@ -471,15 +480,6 @@ mod continuation_queue_tests {
             Some(PendingBatchContinuation { anchor_message_id: Some(1) })
         );
         assert!(take_pending_batch_continuation(conversation_b).await.is_none());
-    }
-
-    #[test]
-    fn dynamic_mode_treats_agent_server_as_always_available() {
-        assert!(is_dynamic_mode_agent_tool(Some("aipp:agent")));
-        assert!(!is_dynamic_mode_agent_tool(Some("other")));
-        assert!(!is_dynamic_mode_agent_tool(None));
-        assert!(is_dynamic_mode_direct_tool(Some("aipp:ui_interaction")));
-        assert!(!is_dynamic_mode_direct_tool(Some("aipp:search")));
     }
 
     #[test]
@@ -2292,13 +2292,14 @@ async fn execute_mcp_tool_call_on_current_thread(
                 .await;
             };
             let resolved_tool_name = resolved_tool.tool_name.clone();
-            let is_agent_loader_tool = is_dynamic_mode_direct_tool(server.command.as_deref());
-            let is_loaded = match db.is_tool_loaded_for_conversation(
+            let available = match dynamic_tool_is_available(
+                &db,
                 tool_call.conversation_id,
                 tool_call.server_id,
+                server.command.as_deref(),
                 &resolved_tool_name,
             ) {
-                Ok(is_loaded) => is_loaded,
+                Ok(available) => available,
                 Err(e) => {
                     return handle_tool_execution_result(
                         &app_handle,
@@ -2314,7 +2315,7 @@ async fn execute_mcp_tool_call_on_current_thread(
                     .await;
                 }
             };
-            if !is_loaded && !is_agent_loader_tool {
+            if !available {
                 let not_loaded_error = format!(
                     "工具 {}::{} 尚未加载。请先调用 load_mcp_tool 获取描述，再通过 call_mcp_tool 调用。",
                     tool_call.server_name, resolved_tool_name

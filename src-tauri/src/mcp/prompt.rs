@@ -5,6 +5,7 @@ use crate::api::assistant_api::{
 use crate::db::mcp_db::MCPDatabase;
 use crate::errors::AppError;
 use crate::mcp::builtin_mcp::get_builtin_tools_for_command;
+use crate::mcp::builtin_mcp::templates::is_dynamic_loading_fixed_tool;
 use std::collections::{HashMap, HashSet};
 use tauri::Manager;
 use tracing::{debug, instrument, trace, warn};
@@ -424,7 +425,7 @@ pub async fn format_mcp_prompt_with_filters(
 1. 只能调用系统已加载的工具，禁止虚构工具名或参数
 2. 仅在有助于完成任务时调用；能靠自身知识完成时不调用
 3. 如需多步骤，可按需分轮调用；互不依赖的查询或加载工具可在同一轮并行调用
-4. **Agent 工具、UI 交互工具和当前工具列表中的 SuperAdmin 工具始终可用，直接调用；其他外部 MCP 工具在下方“工具集目录摘要”中按需动态加载（`load_mcp_tool` → `call_mcp_tool`）**
+4. **当前工具列表中的工具可以直接调用；下方“工具集目录摘要”中的工具按需加载（`load_mcp_tool` → `call_mcp_tool`）**
 5. **在告知用户没有某个外部工具或能力前，只要下方目录中存在可能相关的工具集，必须先调用 `load_mcp_server` 或 `load_mcp_tool` 核实，切勿仅凭当前已加载工具列表直接断言没有该工具**
 6. 当用户明确要求使用某个 Skill / Agent 工作流时，应先调用 `load_skill` 读取该 Skill 的详细说明，再按说明执行
 
@@ -446,7 +447,7 @@ pub async fn format_mcp_prompt_with_filters(
 2. 仅在有助于完成任务时调用；能靠自身知识完成时不调用
 3. 每条消息最多调用一个工具；如需多步骤，分多轮依次调用
 4. 工具调用必须放在消息的最末尾，调用之后禁止再输出任何文字
-5. **Agent 工具、UI 交互工具和当前工具列表中的 SuperAdmin 工具始终可用，直接调用；其他外部 MCP 工具在下方“工具集目录摘要”中按需动态加载（`load_mcp_tool` → `call_mcp_tool`）**
+5. **下方“可直接调用的工具”列出了本次可用的工具名和参数。按 XML 格式直接调用；“MCP 工具集目录摘要”中的工具按需加载（`load_mcp_tool` → `call_mcp_tool`）**
 6. **在告知用户没有某个外部工具或能力前，只要下方目录中存在可能相关的工具集，必须先调用 `load_mcp_server` 或 `load_mcp_tool` 核实，切勿仅凭当前已加载工具列表直接断言没有该工具**
 7. 当用户明确要求使用某个 Skill / Agent 工作流时，应先调用 `load_skill` 读取该 Skill 的详细说明，再按说明执行
 
@@ -481,16 +482,27 @@ pub async fn format_mcp_prompt_with_filters(
 "#
         };
 
-        let mut load_tools_info = String::from("\n## Agent 工具（始终可用，无需加载，server_name:Agent 工具）\n\n");
-        load_tools_info.push_str("### 工具集: Agent\n\n");
+        let mut load_tools_info = String::from("\n## 可直接调用的工具\n\n");
         let mut has_load_tools = false;
         for server_details in &mcp_info.enabled_servers {
             let command = server_details.command.as_deref();
-            if !is_agent_server(command) && !matches!(command, Some("aipp:ui_interaction" | "aipp:superadmin")) {
+            if !server_details.is_enabled {
+                continue;
+            }
+            let scoped_server = matches!(command, Some("aipp:agent" | "aipp:ui_interaction" | "aipp:superadmin"));
+            // Native calls already receive the Vault and Office schemas in the tools array.
+            if mcp_info.use_native_toolcall && !scoped_server {
+                continue;
+            }
+            let mut direct_tools = server_details.tools.iter()
+                .filter(|tool| tool.is_enabled)
+                .filter(|tool| scoped_server || is_dynamic_loading_fixed_tool(command, &tool.name, false))
+                .peekable();
+            if direct_tools.peek().is_none() {
                 continue;
             }
             load_tools_info.push_str(&format!("### 工具集: {}（server_name: {}，直接调用）\n\n", server_details.name, server_details.name));
-            for tool in &server_details.tools {
+            for tool in direct_tools {
                 let description = if tool.description.trim().is_empty() {
                     "暂无描述"
                 } else {
