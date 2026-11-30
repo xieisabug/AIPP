@@ -1,3 +1,6 @@
+mod delivery;
+pub(crate) use delivery::{after_model_tools, observe_native_tool};
+use peer::DeliveryMode;
 use super::butler_reporting::CALLBACK_GUIDANCE;
 use super::ai::types::AiRequest;
 use super::ai_api::ask_ai;
@@ -26,7 +29,7 @@ tokio::task_local! {
 }
 
 static WAKE: Notify = Notify::const_new();
-// Held only while persisting the incoming user message and publishing its running state.
+// Serializes input persistence and publication of its cancellable execution handle.
 // Bounds the registry even when many conversation IDs are opened over the app's lifetime.
 static ADMISSION: std::sync::LazyLock<[tokio::sync::Mutex<()>; 64]> =
     std::sync::LazyLock::new(|| std::array::from_fn(|_| tokio::sync::Mutex::new(())));
@@ -36,11 +39,14 @@ pub(super) async fn admit_turn(id: i64) -> tokio::sync::MutexGuard<'static, ()> 
 
 pub(super) async fn defer_if_busy(app: &AppHandle, id: i64, origin: &str) -> anyhow::Result<bool> {
     let Some(peer) = origin.strip_prefix("butler_peer/") else { return Ok(false) };
-    if !delivery_busy(app, id).await? {
-        return Ok(false);
-    }
+
     let (exchange, leg) = peer.split_once('/').context("协作投递来源不完整")?;
     let exchange: i64 = exchange.parse()?;
+    if let Some(point) = delivery::current_point() {
+        if delivery::admit(app, id, exchange, leg, point).await? { return Ok(false); }
+    } else if !delivery_busy(app, id).await? {
+        return Ok(false);
+    }
     let sql=match leg {
         "request"=>"UPDATE butler_peer_exchange SET state='queued' WHERE id=?1 AND target=?2 AND state='sending'",
         "reply"=>"UPDATE butler_peer_exchange SET state='returning' WHERE id=?1 AND owner=?2 AND state='reply_sending'",
@@ -235,16 +241,19 @@ pub async fn tool(
                 Some(other) => return Err(anyhow!("deliver_to 只能是 user 或 sender，收到 {other}")),
                 None => args["report_to_user"].as_bool(),
             };
+            let mode: DeliveryMode = args.get("delivery_mode").map(|v| serde_json::from_value(v.clone()))
+                .transpose().context("delivery_mode 应为 queue、steer 或 interrupt")?.unwrap_or_default();
             let watch = args.get("watch_completion").map(|v| v.as_bool().context("watch_completion 必须为布尔值"))
                 .transpose()?.unwrap_or(report_to_user == Some(false));
             let anchor = TOOL_MESSAGE.try_with(|id| *id).ok().flatten();
             if let Some(reply_to) = args.get("reply_to") {
                 let id = reply_to.as_i64().filter(|id| *id > 0).context("reply_to 须为原消息编号")?;
-                ensure!(!watch && report_to_user.is_none(), "主动回信只需 to、message、request_id 和 reply_to");
-                let exchange = peer::notify_sender(&mut db.get_connection()?, id, current, target_id, key, text, anchor)?;
+                ensure!(!watch && report_to_user.is_none(), "主动回信不能设置完成提醒或交付对象");
+                let exchange = peer::notify_sender(&mut db.get_connection()?, id, current, target_id, key, text, anchor, mode)?;
+                delivery::arm(&exchange);
                 wake();
                 updated(app);
-                return Ok(json!({"exchange_id":id,"state":exchange.state,"instruction":"该消息的结果已登记投递，无需再发。继续处理手头工作。"}));
+                return Ok(json!({"exchange_id":id,"delivery_mode":exchange.reply_mode,"state":exchange.state,"instruction":"该消息的结果已登记投递，无需再发。继续处理手头工作。"}));
             }
             let assistant = AssistantDatabase::new(app)?.get_assistant(target_id)?;
             let target = if is_butler_system_assistant(&assistant) {
@@ -253,6 +262,7 @@ pub async fn tool(
                 db.conversation_repo()?.open_butler_contact(target_id, &assistant.name)?
             };
             let request = peer::NewRequest {
+                delivery_mode: mode,
                 owner: current,
                 tool_message_id: anchor,
                 target,
@@ -275,19 +285,22 @@ pub async fn tool(
                     peer::enqueue_reviewed(&mut db.get_connection()?, request, Some(boundary))?
                 }
             };
+            delivery::arm(&exchange);
             WAKE.notify_one();
             updated(app);
             let instruction = match exchange.state.as_str() {
                 _ if exchange.stop_requested => "这项协作已被停止，不要重新派发；向发起方或用户说明已知进展。",
                 "failed" => "本轮失败，请说明失败原因；没有新的答复等待投递。",
                 "delivered" => "消息已送达，继续处理手头工作。",
+                "queued" if mode == DeliveryMode::Steer => "已登记插队，收件会话在工具结果返回后或空闲时处理。继续处理手头工作。",
+                "queued" if mode == DeliveryMode::Interrupt => "已登记立即投递，收件会话忙时会先打断当前回合。继续处理手头工作。",
                 _ if exchange.watch_completion != Some(false) => "后台已登记结果提醒。继续处理手头工作，收到结果后自行决定是否答复用户。",
                 _ => "消息已排队，继续处理手头工作。对方可以主动联系你。",
             };
             Ok(
                 json!({"exchange_id":exchange.id,"round":exchange.round_no,"max_rounds":exchange.max_rounds,
                 "depth":exchange.depth,"parent_exchange_id":exchange.parent,
-                "deliver_to":if exchange.report_to_user {"user"} else {"sender"},
+                "delivery_mode":exchange.delivery_mode,"deliver_to":if exchange.report_to_user {"user"} else {"sender"},
                 "watch_completion":exchange.watch_completion.unwrap_or(true),
                 "state":exchange.state,"error":exchange.error,"reply":exchange.reply,"instruction":instruction}),
             )
@@ -319,7 +332,8 @@ pub async fn get_butler_exchange_context(app_handle: AppHandle, conversation_id:
 }
 
 pub(super) async fn busy(app: &AppHandle, id: i64) -> anyhow::Result<bool> {
-    if app.state::<ConversationActivityManager>().get_runtime_state(id).await.is_running {
+    if app.state::<ConversationActivityManager>().get_runtime_state(id).await.is_running
+        || super::ai_api::native_queue::bound_turn_active(app, id).await? {
         return Ok(true);
     }
     if !app
@@ -565,7 +579,9 @@ async fn tick(
             true
         }
     };
-    let exchanges = peer::pending_exchanges(&conn)?;
+    let mut exchanges = peer::pending_exchanges(&conn)?;
+    delivery::refresh(&conn, &exchanges)?;
+    exchanges.sort_by_key(|ex| match ex.delivery().1 { DeliveryMode::Interrupt => 0, DeliveryMode::Steer => 1, DeliveryMode::Queue => 2 });
     idle.retain(|id, _| exchanges.iter().any(|ex| ex.id == *id && ex.state == "waiting"));
     let receipts = peer::pending_receipts(&conn)?;
     if exchanges.is_empty() && receipts.is_empty() {
@@ -582,7 +598,8 @@ async fn tick(
             // Rollback pauses only new requests; existing answers/receipts still settle.
             continue;
         }
-        if dest_busy {
+        let point = if ex.state == "waiting" { None } else { delivery::point_for(&ex) };
+        if dest_busy && point.is_none() {
             idle.remove(&ex.id);
             continue;
         }
@@ -595,13 +612,20 @@ async fn tick(
             )?;
         } else if peer::claim(&conn, &ex)? {
             changed = true;
-            if let Err(e) = deliver(app, &ex).await {
-                peer::fail(
-                    &conn,
-                    ex.id,
-                    &format!("协作 #{}，投递到会话 {dest} 失败：{e:#}", ex.id),
-                )?;
-            }
+            // One actor can take time to acknowledge a cancellation. Other
+            // recipients must still receive their own priority messages.
+            let app = app.clone();
+            let priority = point.is_some();
+            let send = async move {
+                if let Err(error) = delivery::at(point, deliver(&app, &ex)).await {
+                    let detail = format!("协作 #{}，投递到会话 {dest} 失败：{error:#}", ex.id);
+                    if let Err(persist) = connection(&app).and_then(|conn| Ok(peer::fail(&conn, ex.id, &detail)?)) {
+                        tracing::error!(exchange = ex.id, %detail, %persist, "Could not persist peer delivery failure");
+                    }
+                }
+                updated(&app);
+            };
+            if priority { tokio::spawn(send); } else { send.await; }
         }
     }
     // 失败或停止的协作：给发起方一次可处理的回执
@@ -666,9 +690,18 @@ impl HaltReport {
 /// 实际打断会话当前的执行：模型回合、待执行/执行中的工具、待答问题与待审批请求。
 /// 只做打断，不改会话以外的状态；调用方负责先确认这一轮属于被停止的工作。
 pub(crate) async fn halt_turn(app: &AppHandle, conversation: i64, assistant: String) -> anyhow::Result<HaltReport> {
+    halt_turn_for_delivery(app, conversation, assistant, None).await
+}
+
+async fn halt_turn_for_delivery(app: &AppHandle, conversation: i64, assistant: String, exchange: Option<i64>) -> anyhow::Result<HaltReport> {
     use crate::mcp::builtin_mcp::{interaction::InteractionState, OperationState};
     let mut report = HaltReport { conversation_id: conversation, assistant, ..Default::default() };
     report.model_cancelled = app.state::<ConversationActivityManager>().get_runtime_state(conversation).await.is_running;
+    if exchange.is_some() {
+        // A retained idle native session can coexist with a newer API-model
+        // turn. Cancel its token before resolving questions or rejecting tools.
+        app.state::<crate::state::message_token::MessageTokenManager>().cancel_request(conversation).await;
+    }
     let interactions = app.state::<InteractionState>();
     for request in interactions.list_requests_for_conversation(conversation).await {
         if interactions.resolve_ask_user_request(&request.request_id, Err("所属工作已停止".into())).await {
@@ -709,8 +742,12 @@ pub(crate) async fn halt_turn(app: &AppHandle, conversation: i64, assistant: Str
         }
     }
     if let Some(session) = crate::api::ai::agent_driver::lifecycle::lookup_session(app, conversation).await? {
-        session.handle.cancel_current_prompt().await.map_err(|e| anyhow!(e.to_string()))?;
-    } else {
+        if let Some(exchange) = exchange {
+            super::ai_api::native_queue::cancel_for_peer(app, conversation, exchange, &session).await?;
+        } else {
+            session.handle.cancel_current_prompt().await.map_err(|e| anyhow!(e.to_string()))?;
+        }
+    } else if exchange.is_none() {
         app.state::<crate::state::message_token::MessageTokenManager>().cancel_request(conversation).await;
     }
     crate::mcp::execution_api::cancel_mcp_tool_calls_by_conversation(app, conversation)
@@ -977,12 +1014,14 @@ pub fn start(app: AppHandle) {
 #[cfg(test)]
 mod receipt_prompt_tests {
     include!("butler_peer_reporting_tests.rs");
+    use super::DeliveryMode;
     use super::{accepts_peer_turn, build_delivery_prompt, build_receipt_prompt};
     use crate::db::butler_peer::Exchange;
 
     fn exchange(state: &str, stop_requested: bool, error: Option<&str>) -> Exchange {
         Exchange {
             id: 1, root: 1, owner: 20, target: 30, sender: "写作".into(), recipient: "审稿".into(),
+            delivery_mode: DeliveryMode::Queue, reply_mode: DeliveryMode::Queue,
             body: "请审稿".into(), state: state.into(), input_id: None, reply: None,
             error: error.map(str::to_string), round_no: 1, max_rounds: 6, stop_requested,
             report_to_user: false, receipt_state: Some("sending".into()),

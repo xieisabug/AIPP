@@ -45,6 +45,7 @@ pub fn ensure_turn(conn: &Connection,id:i64)->anyhow::Result<()> {
 pub fn ensure_execution(conn: &Connection, id: i64, source: Option<i64>) -> anyhow::Result<()> {
     if !super::butler_goal::is_butler(conn, id)? { return Ok(()); }
     ensure_turn(conn, id)?;
+    if let Some(source) = source { super::butler_peer::ensure_not_preempted(conn, id, source)?; }
     super::butler_goal::assert_message_current(conn, id, source)
 }
 pub fn ensure_delegation(conn: &Connection,id:i64)->anyhow::Result<()> {

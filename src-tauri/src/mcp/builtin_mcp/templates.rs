@@ -504,6 +504,7 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                 input_schema: serde_json::json!({"type":"object","required":["to","message","request_id"],"properties":{
                     "to":{"type":"string","description":"Exact contact name or #assistant_id"},
                     "message":{"type":"string","description":"Goal, relevant context and expected deliverable"},
+                    "delivery_mode":{"type":"string","enum":["queue","steer","interrupt"],"default":"queue","description":"queue waits for the current work; steer inserts the message after the next tool result (or when idle); interrupt stops the current turn and delivers immediately. Also applies to an explicit reply_to."},
                     "request_id":{"type":"string","description":"Reuse on retry; use a new key for a new round"},
                     "max_rounds":{"type":"integer","minimum":1,"maximum":50,"description":"Initial shared collaboration budget (default 50). Additional blocks of 50 require review automatically when needed."},
                     "watch_completion":{"type":"boolean","description":"Subscribe to one outcome notification. Default false, or true when deliver_to=sender is explicitly requested."},

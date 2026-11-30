@@ -1893,7 +1893,8 @@ pub async fn ask_ai(
     if admission.is_some() && !steering {
         activity_manager.set_user_pending(&app_handle, conversation_id, user_message_id).await;
     }
-    drop(admission);
+    // Keep admission through actor submission / abort-handle registration: a peer
+    // interrupt must be able to cancel the turn whose pending state it sees.
     let initial_message_ids_for_after_response = init_message_ids.clone();
 
     let _ = PluginHookBus::new(app_handle.clone())
@@ -2500,7 +2501,8 @@ pub(crate) async fn tool_result_continue_ask_ai_impl(
     let _ =
         window.emit(format!("conversation_event_{}", conversation_id_i64).as_str(), update_event);
 
-    if try_dispatch_queued_message(&app_handle, &window, conversation_id_i64, true).await {
+    if try_dispatch_queued_message(&app_handle, &window, conversation_id_i64, true).await
+        || crate::api::butler_peer::after_model_tools(&app_handle, conversation_id_i64, source_message_id).await? {
         info!(
             conversation_id = conversation_id_i64,
             tool_call_id = %tool_call_id,
@@ -2906,7 +2908,8 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         return Err(AppError::NoModelFound);
     }
 
-    if try_dispatch_queued_message(&app_handle, &window, conversation_id, true).await {
+    if try_dispatch_queued_message(&app_handle, &window, conversation_id, true).await
+        || crate::api::butler_peer::after_model_tools(&app_handle, conversation_id, source_message_id).await? {
         info!(
             conversation_id,
             "interrupt queued message dispatched before batch tool-result continuation"
@@ -5225,6 +5228,8 @@ fn validate_continuation_identity(conn: &rusqlite::Connection, conversation: i64
             rusqlite::params![source, conversation], |row| row.get(0),
         )?;
         if !belongs { return Err(AppError::UnknownError("工具结果所属回合与当前对话不一致".into())); }
+        crate::db::butler_peer::ensure_not_preempted(conn, conversation, source)
+            .map_err(|error| AppError::UnknownError(error.to_string()))?;
     } else if crate::db::butler_goal::is_butler(conn, conversation)
         .map_err(|e| AppError::UnknownError(e.to_string()))? {
         return Err(AppError::UnknownError("工具结果缺少原始回合身份".into()));

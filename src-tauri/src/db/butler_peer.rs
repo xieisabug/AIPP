@@ -43,6 +43,8 @@ pub fn schema(conn: &Connection) -> rusqlite::Result<()> {
     for (column, ddl) in [
         // NULL keeps the return contract of exchanges created before one-way messages.
         ("watch_completion", "ALTER TABLE butler_peer_exchange ADD COLUMN watch_completion INTEGER"),
+        ("delivery_mode", "ALTER TABLE butler_peer_exchange ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'queue'"),
+        ("reply_mode", "ALTER TABLE butler_peer_exchange ADD COLUMN reply_mode TEXT NOT NULL DEFAULT 'queue'"),
         ("reply_key", "ALTER TABLE butler_peer_exchange ADD COLUMN reply_key TEXT"),
         ("parent", "ALTER TABLE butler_peer_exchange ADD COLUMN parent INTEGER"),
         ("depth", "ALTER TABLE butler_peer_exchange ADD COLUMN depth INTEGER NOT NULL DEFAULT 1"),
@@ -67,11 +69,15 @@ pub fn schema(conn: &Connection) -> rusqlite::Result<()> {
             created_time TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
         CREATE INDEX IF NOT EXISTS idx_butler_task_link_chain ON butler_task_link(chain);")?;
     super::butler_work::schema(conn)?;
-    super::butler_timeline::schema(conn)
+    super::butler_timeline::schema(conn)?;
+    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_butler_peer_received_anchor
+        ON butler_peer_post(conversation_id,anchor) WHERE outgoing=0")
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Exchange {
+    pub delivery_mode: DeliveryMode,
+    pub reply_mode: DeliveryMode,
     pub id: i64,
     pub root: i64,
     pub owner: i64,
@@ -99,7 +105,43 @@ pub struct Exchange {
     pub watch_completion: Option<bool>,
     pub reply_key: Option<String>,
 }
-const SELECT: &str = "SELECT id,root,owner,target,sender,recipient,body,state,input_id,reply,error,round_no,max_rounds,stop_requested,report_to_user,receipt_state,parent,depth,coalesce(chain,root),stop_note,watch_completion,reply_key FROM butler_peer_exchange";
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryMode {
+    #[default]
+    Queue,
+    Steer,
+    Interrupt,
+}
+
+impl DeliveryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Steer => "steer",
+            Self::Interrupt => "interrupt",
+        }
+    }
+    fn read_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Self> {
+        match row.get_ref(index)?.as_str()? {
+            "queue" => Ok(Self::Queue),
+            "steer" => Ok(Self::Steer),
+            "interrupt" => Ok(Self::Interrupt),
+            other => Err(rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text,
+                format!("未知协作投递方式 {other}").into())),
+        }
+    }
+}
+impl Exchange {
+    pub fn delivery(&self) -> (i64, DeliveryMode) {
+        if self.state == "returning" {
+            (self.owner, self.reply_mode)
+        } else {
+            (self.target, self.delivery_mode)
+        }
+    }
+}
+const SELECT: &str = "SELECT id,root,owner,target,sender,recipient,body,state,input_id,reply,error,round_no,max_rounds,stop_requested,report_to_user,receipt_state,parent,depth,coalesce(chain,root),stop_note,watch_completion,reply_key,delivery_mode,reply_mode FROM butler_peer_exchange";
 /// 仍在进行、尚未交付的协作状态。
 const ACTIVE: &str = "('queued','sending','waiting','returning','reply_sending')";
 /// 协作链最多层数：总管家→甲→乙→丙。
@@ -137,6 +179,8 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Exchange> {
         stop_note: r.get(19)?,
         watch_completion: r.get(20)?,
         reply_key: r.get(21)?,
+        delivery_mode: DeliveryMode::read_column(r,22)?,
+        reply_mode: DeliveryMode::read_column(r,23)?,
     })
 }
 
@@ -302,6 +346,7 @@ pub struct RoundLimit {
 
 #[derive(Clone, Copy)]
 pub struct NewRequest<'a> {
+    pub delivery_mode: DeliveryMode,
     pub owner: i64,
     pub target: i64,
     pub sender: &'a str,
@@ -322,14 +367,14 @@ pub fn enqueue(conn: &mut Connection, req: NewRequest<'_>) -> anyhow::Result<Exc
 
 /// A completion message and the optional watcher use the same return leg. Only the
 /// original receiving conversation may publish it, including after a user interjection.
-pub fn notify_sender(conn: &mut Connection, id: i64, current: i64, recipient_id: i64, key: &str, body: &str, anchor: Option<i64>) -> anyhow::Result<Exchange> {
+pub fn notify_sender(conn: &mut Connection, id: i64, current: i64, recipient_id: i64, key: &str, body: &str, anchor: Option<i64>, mode: DeliveryMode) -> anyhow::Result<Exchange> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let ex = read(&tx, id)?;
     anyhow::ensure!(ex.target == current && assistant_of(&tx, ex.owner)? == Some(recipient_id),
         "消息 #{id} 的收件会话或原发件人不匹配");
     anyhow::ensure!(!ex.stop_requested, "消息 #{id} 的工作已停止");
     if ex.reply_key.as_deref() == Some(key) {
-        anyhow::ensure!(ex.reply.as_deref() == Some(body), "同一 request_id 已用于不同回信");
+        anyhow::ensure!(ex.reply.as_deref() == Some(body) && ex.reply_mode == mode, "同一 request_id 已用于不同回信");
         anyhow::ensure!(ex.state != "failed", "消息 #{id} 回信投递失败：{}", ex.error.as_deref().unwrap_or("投递记录缺少原因"));
         return Ok(ex);
     }
@@ -347,7 +392,7 @@ pub fn notify_sender(conn: &mut Connection, id: i64, current: i64, recipient_id:
         return Ok(ex);
     }
     anyhow::ensure!(ex.reply.is_none() && matches!(ex.state.as_str(), "waiting" | "delivered"), "消息 #{id} 已有结果或已结束");
-    tx.execute("UPDATE butler_peer_exchange SET state='returning',reply=?2,reply_key=?3 WHERE id=?1", params![id,body,key])?;
+    tx.execute("UPDATE butler_peer_exchange SET state='returning',reply=?2,reply_key=?3,reply_mode=?4 WHERE id=?1", params![id,body,key,mode.as_str()])?;
     let anchor = match anchor {
         Some(id) => id,
         None => tx.query_row("SELECT max(id) FROM message WHERE conversation_id=?1", [current], |r| r.get(0))?,
@@ -423,7 +468,7 @@ pub fn enqueue_reviewed(conn: &mut Connection, req: NewRequest<'_>, approved: Op
     {
         anyhow::ensure!(
             old.owner == req.owner && old.target == req.target && old.body == req.body
-                && old.report_to_user == report_to_user
+                && old.report_to_user == report_to_user && old.delivery_mode == req.delivery_mode
                 && old.watch_completion.is_none_or(|v| Some(v) == req.watch_completion),
             "同一 request_id 已用于不同请求"
         );
@@ -496,10 +541,10 @@ pub fn enqueue_reviewed(conn: &mut Connection, req: NewRequest<'_>, approved: Op
     } else {
         return Err(boundary.into());
     };
-    tx.execute("INSERT INTO butler_peer_exchange(root,owner,target,sender,recipient,request_key,body,state,round_no,max_rounds,report_to_user,parent,depth,chain,watch_completion)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,'queued',?8,?9,?10,?11,?12,?13,?14)",
+    tx.execute("INSERT INTO butler_peer_exchange(root,owner,target,sender,recipient,request_key,body,state,round_no,max_rounds,report_to_user,parent,depth,chain,watch_completion,delivery_mode)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,'queued',?8,?9,?10,?11,?12,?13,?14,?15)",
         params![root,req.owner,req.target,req.sender,req.recipient,req.key,req.body,count+1,limit,report_to_user,
-            parent.as_ref().map(|p| p.id),depth,chain,req.watch_completion])?;
+            parent.as_ref().map(|p| p.id),depth,chain,req.watch_completion,req.delivery_mode.as_str()])?;
     let ex = read(&tx, tx.last_insert_rowid())?;
     let anchor = match req.tool_message_id {
         Some(id) => id,
@@ -524,9 +569,10 @@ pub fn claim(conn: &Connection, ex: &Exchange) -> rusqlite::Result<bool> {
         AND NOT EXISTS(SELECT 1 FROM butler_task_control c WHERE c.conversation_id=?4 AND (c.paused=1 OR c.cancelled=1))
         AND (?3!='queued' OR NOT EXISTS(SELECT 1 FROM butler_task_control c WHERE c.conversation_id=butler_peer_exchange.owner AND (c.paused=1 OR c.delegation_stopped=1 OR c.cancelled=1)))
         AND NOT EXISTS (
-        SELECT 1 FROM butler_peer_exchange WHERE id!=?2 AND id IS NOT ?5 AND
-        ((target=?4 AND state IN ('sending','waiting')) OR (owner=?4 AND state='reply_sending')))",
-        params![next, ex.id, ex.state, destination, ex.parent],
+        SELECT 1 FROM butler_peer_exchange WHERE id!=?2 AND
+        ((target=?4 AND (state='sending' OR (state='waiting' AND id IS NOT ?5 AND ?6='queue')))
+         OR (owner=?4 AND (state='reply_sending' OR receipt_state='sending'))))",
+        params![next, ex.id, ex.state, destination, ex.parent, ex.delivery().1.as_str()],
     )? == 1)
 }
 
@@ -604,6 +650,20 @@ pub fn write_input(
     Ok(message)
 }
 
+/// A late tool can still finish after cancellation. Its original message ID
+/// cannot authorize further model calls after a priority peer input was written.
+pub fn ensure_not_preempted(conn: &Connection, conversation: i64, source: i64) -> anyhow::Result<()> {
+    if !super::butler_group::table_exists(conn, "butler_peer_post")? { return Ok(()); }
+    let newer: Option<i64> = conn.query_row(
+        "SELECT p.exchange_id FROM butler_peer_post p JOIN butler_peer_exchange e ON e.id=p.exchange_id
+         WHERE p.conversation_id=?1 AND p.anchor>?2 AND p.outgoing=0
+         AND ((p.leg='request' AND e.delivery_mode!='queue') OR (p.leg='reply' AND e.reply_mode!='queue'))
+         ORDER BY p.anchor LIMIT 1", params![conversation,source], |r| r.get(0),
+    ).optional()?;
+    if let Some(id) = newer { anyhow::bail!("协作 #{id} 已插入会话 {conversation}，旧回合的工具结果不能启动续写"); }
+    Ok(())
+}
+
 /// 投递消息触发的回合面向谁：user 表示接收方本轮最终回复给用户看；peer 表示只回给其他助手。
 /// 请求方向取决于本协作；答复/回执方向取决于接收方当时正在处理的上级委托（没有上级就面向用户）。
 pub fn audience(conn: &Connection, ex: &Exchange, leg: &str) -> rusqlite::Result<&'static str> {
@@ -641,11 +701,15 @@ pub fn has_open_owned(conn: &Connection, conversation: i64) -> rusqlite::Result<
 
 /// 标记失败并排队一次回执给发起方，避免发起方无限等待。
 pub fn fail(conn: &Connection, id: i64, detail: &str) -> rusqlite::Result<()> {
+    fail_if_state(conn, id, detail, None)
+}
+
+pub fn fail_if_state(conn: &Connection, id: i64, detail: &str, expected: Option<&str>) -> rusqlite::Result<()> {
     conn.execute(
         "UPDATE butler_peer_exchange SET state='failed',error=?1,receipt_state=CASE
             WHEN watch_completion IS NULL OR (watch_completion=1 AND reply IS NULL) THEN coalesce(receipt_state,'pending') END
-         WHERE id=?2 AND state!='stopped'",
-        params![detail, id],
+         WHERE id=?2 AND state!='stopped' AND (?3 IS NULL OR state=?3)",
+        params![detail, id, expected],
     )?;
     Ok(())
 }
@@ -683,8 +747,8 @@ pub fn pending_receipts(conn: &Connection) -> rusqlite::Result<Vec<Exchange>> {
 pub fn claim_receipt(conn: &Connection, ex: &Exchange) -> rusqlite::Result<bool> {
     Ok(conn.execute(
         "UPDATE butler_peer_exchange SET receipt_state='sending' WHERE id=?1 AND receipt_state='pending' AND NOT EXISTS (
-            SELECT 1 FROM butler_peer_exchange WHERE id!=?1 AND owner=?2
-              AND (state='reply_sending' OR receipt_state='sending'))",
+            SELECT 1 FROM butler_peer_exchange WHERE id!=?1 AND
+              ((owner=?2 AND (state='reply_sending' OR receipt_state='sending')) OR (target=?2 AND state='sending')))",
         params![ex.id, ex.owner],
     )? == 1)
 }
@@ -718,6 +782,13 @@ pub fn settle(conn: &Connection, ex: &Exchange, recovering: bool) -> anyhow::Res
     let tx = conn.unchecked_transaction()?;
     let current = read(&tx, ex.id)?;
     if current.state != "waiting" { return Ok(false); }
+    // A priority handoff can close partial model output before publishing the
+    // new input. Wait for that handoff to record what happened to the old turn.
+    let switching: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM butler_peer_exchange WHERE
+        (state='sending' AND target=?1 AND delivery_mode!='queue') OR
+        (state='reply_sending' AND owner=?1 AND reply_mode!='queue'))",
+        [current.target], |row| row.get(0))?;
+    if switching { return Ok(false); }
     let changed = settle_waiting(&tx, &current, recovering)?;
     tx.commit()?;
     Ok(changed)

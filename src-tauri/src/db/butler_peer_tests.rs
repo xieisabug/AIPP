@@ -32,6 +32,7 @@ pub(super) fn request<'a>(key: &'a str, body: &'a str) -> NewRequest<'a> {
         tool_message_id: None,
         limit: 2,
         report_to_user: Some(false),
+        delivery_mode: DeliveryMode::Queue,
         watch_completion: None,
     }
 }
@@ -55,16 +56,16 @@ fn ordinary_messages_finish_on_delivery_and_can_be_answered_later() {
     assert_eq!(back.target, 20);
     assert!(!has_open_children(&db, note.id).unwrap());
     message(&db, 30, "user", "先看另一个问题");
-    assert!(notify_sender(&mut db, note.id, 10, 2, "result", "检查通过", None).is_err());
-    assert!(notify_sender(&mut db, note.id, 30, 1, "result", "检查通过", None).is_err());
-    let result = notify_sender(&mut db, note.id, 30, 2, "result", "检查通过", None).unwrap();
+    assert!(notify_sender(&mut db, note.id, 10, 2, "result", "检查通过", None, DeliveryMode::Queue).is_err());
+    assert!(notify_sender(&mut db, note.id, 30, 1, "result", "检查通过", None, DeliveryMode::Queue).is_err());
+    let result = notify_sender(&mut db, note.id, 30, 2, "result", "检查通过", None, DeliveryMode::Queue).unwrap();
     assert!(claim(&db, &result).unwrap());
     write_input(&mut db, note.id, "reply", 20, "检查通过", 1, "m").unwrap();
-    assert_eq!(notify_sender(&mut db, note.id, 30, 2, "result", "检查通过", None).unwrap().state, "delivered");
+    assert_eq!(notify_sender(&mut db, note.id, 30, 2, "result", "检查通过", None, DeliveryMode::Queue).unwrap().state, "delivered");
     let posts = crate::db::butler_timeline::list(&db, 30).unwrap();
     assert_eq!(posts.iter().filter(|p| p.outgoing && p.task_reply && p.text == "检查通过").count(), 1);
     assert_eq!(reply_message_id(&db, note.id).unwrap(), None);
-    assert!(notify_sender(&mut db, note.id, 30, 2, "result", "不同结果", None).is_err());
+    assert!(notify_sender(&mut db, note.id, 30, 2, "result", "不同结果", None, DeliveryMode::Queue).is_err());
 }
 
 #[test]
@@ -79,17 +80,17 @@ fn watched_message_has_one_completion_and_stopping_suppresses_late_notifications
         let waiting = reread(&db, ex.id);
         message(&db, 30, "response", "日期正确");
         if manual_first {
-            notify_sender(&mut db, ex.id, 30, 2, "done", "日期正确", None).unwrap();
+            notify_sender(&mut db, ex.id, 30, 2, "done", "日期正确", None, DeliveryMode::Queue).unwrap();
             assert!(!settle(&db, &waiting, false).unwrap());
         } else {
             assert!(settle(&db, &waiting, false).unwrap());
-            notify_sender(&mut db, ex.id, 30, 2, "done", "日期正确", None).unwrap();
+            notify_sender(&mut db, ex.id, 30, 2, "done", "日期正确", None, DeliveryMode::Queue).unwrap();
         }
         assert_eq!(pending_exchanges(&db).unwrap().len(), 1);
         assert!(claim(&db, &reread(&db, ex.id)).unwrap());
         stop_subtree(&db, ex.id).unwrap();
         assert!(write_input(&mut db, ex.id, "reply", 20, "迟到", 1, "m").is_err());
-        assert!(notify_sender(&mut db, ex.id, 30, 2, "late", "迟到", None).is_err());
+        assert!(notify_sender(&mut db, ex.id, 30, 2, "late", "迟到", None, DeliveryMode::Queue).is_err());
         assert!(pending_receipts(&db).unwrap().is_empty());
         assert!(!has_open_owned(&db, 20).unwrap());
     }
@@ -133,7 +134,7 @@ fn nested_watch_resumes_original_work_after_user_interjection() {
     message(&db, 20, "response", "答复新问题");
     claim(&db, &child).unwrap();
     write_input(&mut db, child.id, "request", 30, "查原始日期", 1, "m").unwrap();
-    let reply = notify_sender(&mut db, child.id, 30, 2, "date", "周五", None).unwrap();
+    let reply = notify_sender(&mut db, child.id, 30, 2, "date", "周五", None, DeliveryMode::Queue).unwrap();
     assert!(claim(&db, &reply).unwrap());
     write_input(&mut db, child.id, "reply", 20, "周五", 1, "m").unwrap();
     assert!(!settle(&db, &original, false).unwrap());
@@ -152,7 +153,7 @@ fn replaced_sender_goal_withdraws_a_queued_completion() {
     let ex = enqueue(&mut db, NewRequest { watch_completion: Some(true), ..request("check", "核对") }).unwrap();
     claim(&db, &ex).unwrap();
     write_input(&mut db, ex.id, "request", 30, "核对", 1, "m").unwrap();
-    let reply = notify_sender(&mut db, ex.id, 30, 2, "done", "完成", None).unwrap();
+    let reply = notify_sender(&mut db, ex.id, 30, 2, "done", "完成", None, DeliveryMode::Queue).unwrap();
     claim(&db, &reply).unwrap();
     crate::db::butler_goal::apply(&db, 20, "replace", "新目标").unwrap();
     assert!(write_input(&mut db, ex.id, "reply", 20, "旧结果", 1, "m").is_err());
@@ -918,4 +919,69 @@ fn test_butler_peer_reviews_each_block_of_fifty_rounds() {
         assert_eq!(exchange.max_rounds, ((round - 1) / 50 + 1) * 50);
         db.execute("UPDATE butler_peer_exchange SET state='delivered' WHERE id=?1", [exchange.id]).unwrap();
     }
+}
+
+#[test]
+fn test_peer_delivery_modes_preserve_fifo_claims_and_retry_identity() {
+    for mode in [DeliveryMode::Queue, DeliveryMode::Steer, DeliveryMode::Interrupt] {
+        let mut db = database();
+        message(&db, 20, "user", "请审稿");
+        let original = enqueue(&mut db, NewRequest { watch_completion: Some(true), ..request("first", "初稿") }).unwrap();
+        assert!(claim(&db, &original).unwrap());
+        let req = NewRequest { delivery_mode: mode, watch_completion: Some(false), ..request("next", "补充") };
+        let next = enqueue(&mut db, req).unwrap();
+        assert!(!claim(&db, &next).unwrap(), "a delivery being admitted is exclusive");
+        let previous = write_input(&mut db, original.id, "request", 30, "初稿", 1, "m").unwrap();
+        assert_eq!(next.delivery(), (30, mode));
+        assert_eq!(enqueue(&mut db, req).unwrap().id, next.id);
+        let changed = if mode == DeliveryMode::Interrupt { DeliveryMode::Queue } else { DeliveryMode::Interrupt };
+        assert!(enqueue(&mut db, NewRequest {delivery_mode: changed, ..req}).is_err());
+        assert_eq!(claim(&db, &next).unwrap(), mode != DeliveryMode::Queue);
+        if mode != DeliveryMode::Queue {
+            assert!(!claim(&db, &next).unwrap());
+            // Finishing pending output as part of cancellation cannot fulfill a watch.
+            message(&db, 30, "response", "只生成了一半");
+            assert!(!settle(&db, &original, true).unwrap());
+            let input = write_input(&mut db, next.id, "request", 30, "补充", 1, "m").unwrap();
+            let meta: String = db.query_row("SELECT metadata_json FROM message WHERE id=?1", [input], |r| r.get(0)).unwrap();
+            let meta: serde_json::Value = serde_json::from_str(&meta).unwrap();
+            assert!(ensure_not_preempted(&db, 30, previous).is_err());
+            assert!(ensure_not_preempted(&db, 30, input).is_ok());
+            assert!(ensure_not_preempted(&db, 20, previous).is_ok());
+            assert_eq!(meta["origin"], "butler_peer");
+            assert_eq!(meta["exchange_id"], next.id);
+            assert_eq!(reread(&db, next.id).input_id, Some(input));
+        }
+    }
+}
+
+#[test]
+fn test_peer_delivery_reply_has_independent_mode_and_single_receipt() {
+    let mut db = database();
+    message(&db, 20, "user", "请审稿");
+    let ex = enqueue(&mut db, NewRequest { delivery_mode: DeliveryMode::Interrupt,
+        watch_completion: Some(true), ..request("first", "初稿") }).unwrap();
+    assert!(claim(&db, &ex).unwrap());
+    write_input(&mut db, ex.id, "request", 30, "初稿", 1, "m").unwrap();
+    let reply = notify_sender(&mut db, ex.id, 30, 2, "reply", "补充", None, DeliveryMode::Steer).unwrap();
+    assert_eq!(reply.delivery(), (20, DeliveryMode::Steer));
+    assert!(notify_sender(&mut db, ex.id, 30, 2, "reply", "补充", None, DeliveryMode::Interrupt).is_err());
+    assert!(claim(&db, &reply).unwrap());
+    assert!(!claim(&db, &reply).unwrap());
+    write_input(&mut db, ex.id, "reply", 20, "补充", 1, "m").unwrap();
+    assert!(pending_exchanges(&db).unwrap().is_empty());
+}
+
+#[test]
+fn test_peer_delivery_mode_migrates_existing_requests_and_replies_to_queue() {
+    let mut db = database();
+    message(&db, 20, "user", "审稿");
+    let ex = enqueue(&mut db, request("old", "审稿")).unwrap();
+    db.execute_batch("ALTER TABLE butler_peer_exchange DROP COLUMN delivery_mode;
+        ALTER TABLE butler_peer_exchange DROP COLUMN reply_mode").unwrap();
+    schema(&db).unwrap();
+    schema(&db).unwrap();
+    let migrated = reread(&db, ex.id);
+    assert_eq!(migrated.delivery_mode, DeliveryMode::Queue);
+    assert_eq!(migrated.reply_mode, DeliveryMode::Queue);
 }

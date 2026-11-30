@@ -12,7 +12,7 @@ pub(super) struct SteerTarget {
 tokio::task_local! { pub(super) static STEER_TARGET: Option<SteerTarget>; }
 
 struct Handoff {
-    queue_id: i64,
+    queue_id: Option<i64>,
     stop: CancellationToken,
     run: String,
     terminal: Option<tokio::sync::oneshot::Sender<()>>,
@@ -42,6 +42,12 @@ fn active(session: &AgentSessionLookup) -> Result<bool, AppError> {
     session.snapshot.get("has_active_prompt").or_else(|| session.snapshot.get("is_busy"))
         .and_then(serde_json::Value::as_bool)
         .ok_or_else(|| AppError::ProviderError(format!("{} session {} omitted active-turn state", session.handle.metadata().id, session.run_id)))
+}
+
+pub(crate) async fn bound_turn_active(app: &tauri::AppHandle, conversation: i64) -> Result<bool, AppError> {
+    if lifecycle::session_binding(app, conversation)?.is_none() { return Ok(false); }
+    let Some(session) = lifecycle::lookup_session(app, conversation).await? else { return Ok(false) };
+    active(&session)
 }
 
 pub(super) fn pi_permission_changed(app: &tauri::AppHandle, session: &AgentSessionLookup) -> Result<bool, AppError> {
@@ -82,6 +88,36 @@ async fn wait_for_interrupted_turn(
     }
 }
 
+/// Use the same terminal acknowledgement as a composer handoff. The caller holds
+/// conversation admission until the replacement peer input has been persisted.
+pub(crate) async fn cancel_for_peer(app: &tauri::AppHandle, conversation: i64, exchange: i64, session: &AgentSessionLookup) -> Result<(), AppError> {
+    if !active(session)? { return Ok(()); }
+    let stop = CancellationToken::new();
+    let (terminal, settled) = tokio::sync::oneshot::channel();
+    {
+        let mut pending = HANDOFFS.lock().unwrap();
+        if pending.contains_key(&conversation) {
+            return Err(AppError::ProviderError(format!("会话 {conversation} 正在切换回合，协作 #{exchange} 未打断当前回合")));
+        }
+        pending.insert(conversation, Handoff { queue_id: None, stop: stop.clone(), run: session.run_id.clone(), terminal: Some(terminal) });
+    }
+    let result = async {
+        let current = lifecycle::lookup_session(app, conversation).await?;
+        let Some(current) = current.filter(|current| current.run_id == session.run_id) else {
+            return Err(AppError::ProviderError(format!("协作 #{exchange} 打断前原生通道已切换 [run={}]", session.run_id)));
+        };
+        if !active(&current)? { return Ok(()); }
+        wait_for_interrupted_turn(current.handle.cancel_current_prompt(), settled, &stop,
+            current.handle.metadata().id, &current.run_id).await
+    }.await;
+    HANDOFFS.lock().unwrap().remove(&conversation);
+    result?;
+    if lifecycle::session_binding(app, conversation)?.as_ref().map(|binding| &binding.run_id) != Some(&session.run_id) {
+        return Err(AppError::ProviderError(format!("会话 {conversation} 的原生通道在打断期间已切换 [run={}]", session.run_id)));
+    }
+    Ok(())
+}
+
 pub(super) async fn interrupt(app: &tauri::AppHandle, window: &tauri::Window, row: &QueuedConversationMessage) -> Result<(), AppError> {
     let conversation = row.conversation_id;
     let Some(session) = lifecycle::lookup_session(app, conversation).await? else { return Ok(()); };
@@ -96,7 +132,7 @@ pub(super) async fn interrupt(app: &tauri::AppHandle, window: &tauri::Window, ro
     if !steer {
         let mut pending = HANDOFFS.lock().unwrap();
         if pending.contains_key(&conversation) { return Ok(()); }
-        pending.insert(conversation, Handoff { queue_id: row.id, stop: stop.clone(), run: session.run_id.clone(), terminal: Some(terminal) });
+        pending.insert(conversation, Handoff { queue_id: Some(row.id), stop: stop.clone(), run: session.run_id.clone(), terminal: Some(terminal) });
     }
     let (app, window, row) = (app.clone(), window.clone(), row.clone());
     tokio::spawn(async move {
@@ -125,7 +161,7 @@ pub(super) async fn interrupt(app: &tauri::AppHandle, window: &tauri::Window, ro
         }.await;
         {
             let mut pending = HANDOFFS.lock().unwrap();
-            if pending.get(&conversation).is_some_and(|p| p.queue_id == row.id) { pending.remove(&conversation); }
+            if pending.get(&conversation).is_some_and(|p| p.queue_id == Some(row.id)) { pending.remove(&conversation); }
         }
         if let Err(error) = result {
             match db.queued_message_repo().and_then(|repo| Ok(repo.pause_dispatch(row.id)?)) {
