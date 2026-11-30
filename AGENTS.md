@@ -156,6 +156,7 @@ let config = state.configs.lock().await;
 ### Component Patterns
 
 -   Prefer shadcn/ui components from `@/components/ui`
+-   设计 Dialog 时检查打开后的高度是否稳定。含标签页、异步列表或可展开表单的弹窗应设置固定高度，并按可用视口限高。让正文独立滚动，使标题和操作栏在内容变化时保持原位。
 -   **不用原生控件与系统对话框**：下拉用 `ui/select`、勾选用 `ui/checkbox`、单选用 `ui/radio-group`、日期用 `ui/date-picker`、时间用 `ui/time-picker`、取色用 `ui/color-picker`、进度用 `ui/progress`，不写原生 `<select>` / `<input type="checkbox|radio|date|time|color">` / `<progress>`。确认询问用 `confirmDialog()`（`components/common/ConfirmHost.tsx`，App 根已挂载），不用 `window.alert/confirm/prompt` 或 `plugin-dialog` 的 `ask/message/confirm`；需要后端把关的确认走 `utils/consent.rs` + `src/utils/consent.ts` 的 `withConsent`，Rust 不弹 `dialog().message()`。只有选文件/保存文件（`plugin-dialog` 的 `open`/`save`）保留系统面板。
 -   Use Radix UI primitives for complex interactions
 -   Follow existing component structure and naming conventions

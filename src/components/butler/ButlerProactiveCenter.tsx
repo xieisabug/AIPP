@@ -216,7 +216,7 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
     ].filter(Boolean);
 
     return <Dialog open={open} onOpenChange={onOpenChange}>
-        <CompactDialogContent className="sm:max-w-2xl" data-aipp-slot="butler-proactive-center">
+        <CompactDialogContent className="h-[640px] sm:max-w-2xl" data-aipp-slot="butler-proactive-center">
             <CompactDialogHeader
                 title="主动整理"
                 subtitle={subtitleParts.length > 0 ? subtitleParts.join(" · ") : undefined}
