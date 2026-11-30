@@ -56,7 +56,7 @@ fn test_claude_defaults_are_info_only() {
     let defaults = parse_defaults("claude_sdk", "~/.claude/settings.json", Some(content));
     // AIPP 不设置时 Claude Code 自己读取这些值，因此不写入提供商
     assert!(defaults.settings.is_empty());
-    assert_eq!(info_of(&defaults), vec![("权限模式", "acceptEdits"), ("思考强度", "xhigh"), ("默认模型", "opus")]);
+    assert_eq!(info_of(&defaults), vec![("权限模式", "自动接受编辑"), ("思考强度", "xhigh"), ("默认模型", "opus")]);
 }
 
 #[test]
@@ -89,7 +89,14 @@ fn test_opencode_defaults_accept_jsonc() {
 }"#;
     let defaults = parse_defaults("opencode", "~/.config/opencode/opencode.jsonc", Some(content));
     assert!(defaults.notes.is_empty(), "{:?}", defaults.notes);
-    assert_eq!(info_of(&defaults), vec![("默认模型", "anthropic/claude-sonnet-4-5"), ("小模型", "a//b")]);
+    assert_eq!(
+        info_of(&defaults),
+        vec![
+            ("默认模型", "anthropic/claude-sonnet-4-5"),
+            ("小模型", "a//b"),
+            ("权限模式", "跳过审核（OpenCode 默认，读取 .env 等少数操作仍会询问）"),
+        ]
+    );
 }
 
 #[test]
@@ -129,5 +136,24 @@ fn test_read_defaults_honours_claude_config_dir() {
 
     let defaults = read_defaults("claude_sdk", &locations);
     assert_eq!(defaults.source.as_deref(), Some("~/claude-alt/settings.json"));
-    assert_eq!(info_of(&defaults), vec![("权限模式", "plan")]);
+    assert_eq!(info_of(&defaults), vec![("权限模式", "规划")]);
+}
+
+#[test]
+fn test_opencode_permission_summary_reads_v1_and_v2_rules() {
+    let summary = |content: &str| {
+        let defaults = parse_defaults("opencode", "~/.config/opencode/opencode.json", Some(content));
+        defaults.info.iter().find(|item| item.label == "权限模式").map(|item| item.value.clone()).unwrap()
+    };
+    // 1.x：整体字符串
+    assert_eq!(summary(r#"{"permission":"ask"}"#), "每次询问");
+    // 1.x：通配 + 按工具的单独规则
+    assert_eq!(summary(r#"{"permission":{"*":"allow","bash":{"rm *":"ask"},"webfetch":"deny"}}"#), "跳过审核，另有 2 项单独规则");
+    // 只有单独规则时，其余操作走 OpenCode 默认
+    assert_eq!(summary(r#"{"permission":{"edit":"ask"}}"#), "OpenCode 默认，另有 1 项单独规则");
+    // 2.x 规则数组排在旧规则之后，最后匹配生效
+    assert_eq!(
+        summary(r#"{"permission":{"*":"allow"},"permissions":[{"action":"*","resource":"*","effect":"ask"},{"action":"shell","resource":"git status *","effect":"allow"}]}"#),
+        "每次询问，另有 1 项单独规则"
+    );
 }

@@ -19,21 +19,14 @@ import { useIsMobilePlatform, usePlatform } from "@/hooks/use-platform";
 import type { PluginAssistantFormFieldContribution } from "@/services/PluginRuntime";
 import type { AgentModelOption } from "@/utils/agentDefaults";
 import { buildNativeAgentApprovalFields } from "./nativeAgentApprovalFields";
+import {
+    CODEX_APPROVALS_REVIEWERS,
+    CODEX_APPROVAL_POLICIES,
+    CODEX_SANDBOX_MODES,
+    permissionLabel,
+    permissionSelectOptions,
+} from "@/data/agentPermissions";
 
-const CODEX_APPROVAL_LABELS: Record<string, string> = {
-    untrusted: "仅读命令自动执行",
-    "on-request": "按需询问",
-    never: "从不请求审批",
-};
-const CODEX_SANDBOX_LABELS: Record<string, string> = {
-    "read-only": "只读",
-    "workspace-write": "工作区可写",
-    "danger-full-access": "完全访问",
-};
-const CODEX_REVIEWER_LABELS: Record<string, string> = {
-    user: "人工审批",
-    auto_review: "自动审批",
-};
 const CLAUDE_EFFORT_LABELS: Record<string, string> = {
     default: "CLI 默认",
     low: "低",
@@ -243,9 +236,9 @@ export const useAssistantFormConfig = ({
                 option.code === `${currentAssistant.model[0]?.model_code}%%${currentProviderId}`
             ) ?? agentModelOptions.find(option => option.is_default);
             const inheritedClaudeEffort = CLAUDE_EFFORT_LABELS[providerConfigMap.claude_effort || "default"] ?? (providerConfigMap.claude_effort || "CLI 默认");
-            const inheritedCodexApproval = CODEX_APPROVAL_LABELS[providerConfigMap.codex_approval_policy || "on-request"] ?? (providerConfigMap.codex_approval_policy || "按需询问");
-            const inheritedCodexSandbox = CODEX_SANDBOX_LABELS[providerConfigMap.codex_sandbox || "workspace-write"] ?? (providerConfigMap.codex_sandbox || "工作区可写");
-            const inheritedCodexReviewer = CODEX_REVIEWER_LABELS[providerConfigMap.codex_approvals_reviewer || "user"] ?? (providerConfigMap.codex_approvals_reviewer || "人工审批");
+            const inheritedCodexApproval = permissionLabel(CODEX_APPROVAL_POLICIES, providerConfigMap.codex_approval_policy || "on-request");
+            const inheritedCodexSandbox = permissionLabel(CODEX_SANDBOX_MODES, providerConfigMap.codex_sandbox || "workspace-write");
+            const inheritedCodexReviewer = permissionLabel(CODEX_APPROVALS_REVIEWERS, providerConfigMap.codex_approvals_reviewer || "user");
 
             const reviewModelConfigured = Boolean(
                 (getConfigValue("conversation_summary", "auto_review_model").trim()
@@ -406,11 +399,9 @@ export const useAssistantFormConfig = ({
                                   value: getAcpConfigValue("codex_approval_policy", "") || "default",
                                   options: [
                                       { value: "default", label: `跟随提供商（当前：${inheritedCodexApproval}）` },
-                                      { value: "untrusted", label: "仅读命令自动执行" },
-                                      { value: "on-request", label: "由模型决定何时请求审批" },
-                                      { value: "never", label: "从不请求审批" },
+                                      ...permissionSelectOptions(CODEX_APPROVAL_POLICIES),
                                   ],
-                                  tooltip: "Codex 何时请求用户审批；默认跟随提供商配置",
+                                  tooltip: "Codex 什么时候请求你审批；默认跟随提供商配置",
                                   onChange: (value: string | boolean) =>
                                       handleConfigChange("codex_approval_policy", value, "string"),
                               },
@@ -423,9 +414,7 @@ export const useAssistantFormConfig = ({
                                   value: getAcpConfigValue("codex_sandbox", "") || "default",
                                   options: [
                                       { value: "default", label: `跟随提供商（当前：${inheritedCodexSandbox}）` },
-                                      { value: "read-only", label: "只读" },
-                                      { value: "workspace-write", label: "工作区可写" },
-                                      { value: "danger-full-access", label: "完全访问" },
+                                      ...permissionSelectOptions(CODEX_SANDBOX_MODES),
                                   ],
                                   tooltip: "Codex 命令执行的沙箱范围；默认跟随提供商配置",
                                   onChange: (value: string | boolean) =>
@@ -440,10 +429,9 @@ export const useAssistantFormConfig = ({
                                   value: getAcpConfigValue("codex_approvals_reviewer", "") || "default",
                                   options: [
                                       { value: "default", label: `跟随提供商（当前：${inheritedCodexReviewer}）` },
-                                      { value: "user", label: "人工审批" },
-                                      { value: "auto_review", label: "自动审批" },
+                                      ...permissionSelectOptions(CODEX_APPROVALS_REVIEWERS),
                                   ],
-                                  tooltip: "Codex 审批请求由人工处理还是由子代理自动审批；默认跟随提供商配置",
+                                  tooltip: "Codex 的审批请求由你处理，还是交给审核子代理自动审核；默认跟随提供商配置",
                                   onChange: (value: string | boolean) =>
                                       handleConfigChange("codex_approvals_reviewer", value, "string"),
                               },

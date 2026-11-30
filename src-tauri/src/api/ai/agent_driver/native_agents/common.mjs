@@ -6,9 +6,10 @@ import { delimiter, dirname, extname, join, isAbsolute } from 'node:path';
 // A local validation error or an explicit rejection by the native agent.
 export class RequestRejected extends Error {}
 
+// choices: [value, name, description?]. Names follow the shared wording in src/data/agentPermissions.ts.
 export function permissionOption(id, name, current, choices, category = 'permission') {
   return { id, name, category, current_value: current, description: '从下一条用户消息开始生效',
-    options: choices.map(([value, label]) => ({ value, name: label })) };
+    options: choices.map(([value, label, description]) => ({ value, name: label, ...(description ? { description } : {}) })) };
 }
 
 export function splitModel(model) {

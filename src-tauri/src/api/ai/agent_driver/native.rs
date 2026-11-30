@@ -106,7 +106,7 @@ fn prepare_selected_config(
         if let Some(overrides) = override_model_config.as_ref() {
             if let Some(effort) = overrides.get("claude_effort").and_then(|value| value.as_str()) { config.effort = (effort != "default").then_some(effort.to_string()); }
             if let Some(mode) = overrides.get("permission_mode").and_then(|value| value.as_str()).filter(|value| !value.trim().is_empty()) {
-                if !CLAUDE_PERMISSION_MODES.contains(&mode) { return Err(AppError::UnknownError(format!("Claude Code 不支持工作模式：{mode}"))); }
+                if !CLAUDE_PERMISSION_MODES.contains(&mode) { return Err(AppError::UnknownError(format!("Claude Code 不支持权限模式：{mode}"))); }
                 config.turn_permission_mode = Some(mode.to_string());
             }
         }

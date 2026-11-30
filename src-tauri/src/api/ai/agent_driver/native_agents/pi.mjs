@@ -189,8 +189,10 @@ export async function openPi(config, emit, dependencies = {}) {
     }
     return {
       session,
-      configOptions: [permissionOption('pi_approval', '工具审批范围', approval, [
-        ['all', '全部审批（all）'], ['read_only', '只读免审（read_only）'], ['none', '全部免审（none）'],
+      configOptions: [permissionOption('pi_approval', '权限模式', approval, [
+        ['all', '每次询问', '所有工具调用都先审批'],
+        ['read_only', '只读免审', 'read、grep、find、ls 直接执行，其余先审批'],
+        ['none', '跳过审核', '全部直接执行，不审批'],
       ])],
       async prompt(text, id, images = []) {
         if (turn) throw new Error('Pi already has an active turn');

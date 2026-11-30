@@ -380,7 +380,7 @@ describe("NewProviderWizard", () => {
         const defaults = await screen.findByTestId("local-agent-defaults");
         await waitFor(() => expect(within(defaults).getByText("gpt-5-codex")).toBeInTheDocument());
         expect(screen.getByText("~/.codex/config.toml")).toBeInTheDocument();
-        expect(within(defaults).getByText("从不询问")).toBeInTheDocument();
+        expect(within(defaults).getByText("不问询")).toBeInTheDocument();
         expect(within(defaults).getByText("只读")).toBeInTheDocument();
         await waitFor(() => expect(screen.getByText(/Codex CLI 0\.61\.0/)).toBeInTheDocument());
         expect(screen.getByText("/usr/bin/codex")).toBeInTheDocument();

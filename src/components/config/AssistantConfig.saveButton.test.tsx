@@ -200,8 +200,8 @@ describe("assistant configuration save button", () => {
 
     it.each([
         ["沙箱模式", "工作区可写", "只读"],
-        ["审批策略", "按需询问", "仅读命令自动执行"],
-        ["审批人", "人工审批", "自动审批"],
+        ["审批策略", "按需询问", "只读免审"],
+        ["审批人", "人工审批", "自动审核"],
     ])("should stay clean after loading Agent defaults and restoring inherited %s", async (_field, providerValue, override) => {
         const agent = assistant(1);
         agent.assistant.assistant_type = 4;

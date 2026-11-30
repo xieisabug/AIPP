@@ -139,15 +139,23 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
   const sessionOptions = () => {
     const current = snapshotOptions(options);
     if (driver === 'kiro') {
-      return [...current.filter(o => o.id !== 'autopilot'), permissionOption('autopilot', 'Kiro Autopilot', autopilot,
-        [['off', '逐项审批（off）'], ['on', '自动执行（on）']])];
+      return [...current.filter(o => o.id !== 'autopilot'), permissionOption('autopilot', '权限模式', autopilot, [
+        ['off', '每次询问', '每次权限请求都交给审批处理'],
+        ['on', '跳过审核', '开启 Kiro Autopilot，自动执行，不再请求审批'],
+      ])];
     }
     const supported = availableModes();
-    const labels = { default: '默认', auto_edit: '自动接受编辑', auto: '自动审核', plan: '规划', yolo: '跳过审核' };
+    const labels = {
+      default: ['每次询问', '每个操作都先问你'],
+      auto_edit: ['自动接受编辑', '改文件直接放行，其余仍会问'],
+      auto: ['自动审核', '自动放行，高风险操作仍需确认'],
+      plan: ['规划', '先分析并制定计划'],
+      yolo: ['跳过审核', '所有操作直接执行，不做任何确认'],
+    };
     const modes = Object.entries(ANTIGRAVITY_MODES).filter(([key, aliases]) =>
       aliases.some(id => supported.has(id)) || (key === 'yolo' && (config.runtime || 'cli') === 'cli' && supported.has('default')));
-    return [...current.filter(o => o.id !== modeOption()?.id), permissionOption('antigravity_mode', 'Antigravity 权限模式',
-      selectedMode, modes.map(([key]) => [key, `${labels[key]}（${key}）`]), 'mode')];
+    return [...current.filter(o => o.id !== modeOption()?.id), permissionOption('antigravity_mode', '权限模式',
+      selectedMode, modes.map(([key]) => [key, ...labels[key]]), 'mode')];
   };
   const updateOptions = next => {
     if (!Array.isArray(next)) return;

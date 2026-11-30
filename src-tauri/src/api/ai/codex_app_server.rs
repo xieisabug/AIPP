@@ -1190,60 +1190,46 @@ pub(crate) const CODEX_SANDBOX_MODES: &[&str] = &["read-only", "workspace-write"
 /// Codex 审批人的合法取值（app-server v2 ApprovalsReviewer 枚举；guardian_subagent 为遗留别名，不暴露）
 pub(crate) const CODEX_APPROVALS_REVIEWERS: &[&str] = &["user", "auto_review"];
 
-fn codex_approval_policy_options() -> Vec<CodexSessionConfigChoice> {
-    CODEX_APPROVAL_POLICIES.iter().map(|value| CodexSessionConfigChoice {
-        value: value.to_string(),
-        name: match *value {
-            "untrusted" => "仅读命令自动执行（untrusted）".to_string(),
-            "on-request" => "由模型决定何时请求审批（on-request）".to_string(),
-            "never" => "从不请求审批（never）".to_string(),
-            other => other.to_string(),
-        },
-        description: None,
-        group_name: None,
+// 文案与前端 src/data/agentPermissions.ts 的统一词表保持一致
+fn codex_choices(values: &[&str], text: fn(&str) -> Option<(&'static str, &'static str)>) -> Vec<CodexSessionConfigChoice> {
+    values.iter().map(|value| {
+        let (name, description) = text(value).map_or((value.to_string(), None), |(name, description)| (name.to_string(), Some(description.to_string())));
+        CodexSessionConfigChoice { value: value.to_string(), name, description, group_name: None }
     }).collect()
+}
+
+fn codex_approval_policy_options() -> Vec<CodexSessionConfigChoice> {
+    codex_choices(CODEX_APPROVAL_POLICIES, |value| match value {
+        "untrusted" => Some(("只读免审", "只读等可信命令直接执行，其余先问你")),
+        "on-request" => Some(("按需询问", "在沙箱内直接执行，需要越出沙箱时由模型决定是否问你")),
+        "never" => Some(("不问询", "从不弹确认，超出沙箱的操作直接失败")),
+        _ => None,
+    })
 }
 
 fn codex_sandbox_options() -> Vec<CodexSessionConfigChoice> {
-    CODEX_SANDBOX_MODES.iter().map(|value| CodexSessionConfigChoice {
-        value: value.to_string(),
-        name: match *value {
-            "read-only" => "只读（read-only）".to_string(),
-            "workspace-write" => "工作区可写（workspace-write）".to_string(),
-            "danger-full-access" => "完全访问（danger-full-access）".to_string(),
-            other => other.to_string(),
-        },
-        description: None,
-        group_name: None,
-    }).collect()
+    codex_choices(CODEX_SANDBOX_MODES, |value| match value {
+        "read-only" => Some(("只读", "只能读取文件，不能修改")),
+        "workspace-write" => Some(("工作区可写", "可以修改工作目录内的文件")),
+        "danger-full-access" => Some(("完全访问", "不限制文件和网络访问")),
+        _ => None,
+    })
 }
 
 fn codex_approvals_reviewer_options() -> Vec<CodexSessionConfigChoice> {
-    CODEX_APPROVALS_REVIEWERS.iter().map(|value| CodexSessionConfigChoice {
-        value: value.to_string(),
-        name: match *value {
-            "user" => "人工审批（user）".to_string(),
-            "auto_review" => "自动审批（auto_review）".to_string(),
-            other => other.to_string(),
-        },
-        description: None,
-        group_name: None,
-    }).collect()
+    codex_choices(CODEX_APPROVALS_REVIEWERS, |value| match value {
+        "user" => Some(("人工审批", "审批请求交给你处理")),
+        "auto_review" => Some(("自动审核", "由 Codex 的审核子代理决定是否放行")),
+        _ => None,
+    })
 }
 
 fn codex_collaboration_mode_options() -> Vec<CodexSessionConfigChoice> {
-    [
-        ("default", "执行模式", "允许 Codex 调查、修改文件并执行工具"),
-        ("plan", "Plan 模式", "只调查、澄清并形成可确认的实施计划"),
-    ]
-    .into_iter()
-    .map(|(value, name, description)| CodexSessionConfigChoice {
-        value: value.to_string(),
-        name: name.to_string(),
-        description: Some(description.to_string()),
-        group_name: None,
+    codex_choices(&["default", "plan"], |value| match value {
+        "default" => Some(("执行", "调查、修改文件并执行工具")),
+        "plan" => Some(("规划", "只调查、澄清并形成可确认的实施计划")),
+        _ => None,
     })
-    .collect()
 }
 
 fn codex_supports_plan_mode(value: &Value) -> bool {
@@ -1388,7 +1374,7 @@ fn apply_codex_config_option(
             .iter()
             .any(|option| option.id == "collaboration_mode")
         {
-            return Err("当前 Codex app-server 未提供 Plan 模式".to_string());
+            return Err("当前 Codex app-server 不支持规划".to_string());
         }
         snapshot.collaboration_mode = Some(value.clone());
         if let Some(option) = snapshot
@@ -2630,7 +2616,7 @@ async fn run_session(
             options.push(CodexSessionConfigOption {
                 id: "approvals_reviewer".to_string(),
                 name: "审批人".to_string(),
-                description: Some("Codex 审批请求由人工处理还是自动审批；从下一轮起生效".to_string()),
+                description: Some("Codex 的审批请求由你处理还是自动审核；从下一轮起生效".to_string()),
                 category: Some("approvals_reviewer".to_string()),
                 current_value: reviewer.unwrap_or_default(),
                 options: codex_approvals_reviewer_options(),
@@ -2649,7 +2635,7 @@ async fn run_session(
         },
     };
     if config.collaboration_mode.as_deref() == Some("plan") && !plan_mode_supported {
-        return Err("当前 Codex app-server 未提供 Plan 模式".to_string());
+        return Err("当前 Codex app-server 不支持规划".to_string());
     }
     if let Some(model) = snapshot.model.clone() {
         let catalog_model = model_catalog

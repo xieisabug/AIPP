@@ -6,6 +6,7 @@
  * - `local`：本机 CLI / SDK 智能体，创建后在详情页检测运行环境；移动端不可新建。
  */
 import catalog from "./providerApiTypeCatalog.json";
+import { CODEX_APPROVAL_POLICIES, CODEX_SANDBOX_MODES, permissionSelectOptions } from "@/data/agentPermissions";
 
 export function isLocalAgentApiType(value: string): boolean {
     return findProviderApiType(value)?.kind === "local";
@@ -61,17 +62,10 @@ export const ACP_CLI_OPTIONS = [
     { value: "dsh-acp-server", label: "DeepSeek Harness (需安装 dsh-acp-server)" },
 ] as const;
 
-export const CODEX_APPROVAL_OPTIONS = [
-    { value: "on-request", label: "按需询问" },
-    { value: "never", label: "从不询问" },
-    { value: "untrusted", label: "不可信操作询问" },
-] as const;
+// 名称与说明来自统一词表 src/data/agentPermissions.ts
+export const CODEX_APPROVAL_OPTIONS = permissionSelectOptions(CODEX_APPROVAL_POLICIES);
 
-export const CODEX_SANDBOX_OPTIONS = [
-    { value: "read-only", label: "只读" },
-    { value: "workspace-write", label: "工作区可写" },
-    { value: "danger-full-access", label: "完全访问" },
-] as const;
+export const CODEX_SANDBOX_OPTIONS = permissionSelectOptions(CODEX_SANDBOX_MODES);
 
 /** 后端 read_local_agent_defaults 能读取自身配置文件的本地智能体。 */
 export const LOCAL_AGENT_DEFAULTS_READABLE: ReadonlySet<string> = new Set(["codex_app_server", "claude_sdk", "kiro", "pi", "opencode"]);

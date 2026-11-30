@@ -259,7 +259,7 @@ fn test_claude_permission_mode_validates_turn_overrides() {
     }
     fixture.overrides(&[("permission_mode", "unknown")]);
     let error = fixture.prepare("claude_sdk", Vec::new()).err().unwrap().to_string();
-    assert!(error.contains("Claude Code 不支持工作模式：unknown"));
+    assert!(error.contains("Claude Code 不支持权限模式：unknown"));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-import { claudePermissionModes } from "@/data/claudePermissionModes";
+import { CLAUDE_PERMISSION_MODES, PLAN_CHOICE, permissionSelectOptions } from "@/data/agentPermissions";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 import React, { useEffect, useCallback, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -727,9 +727,8 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                         type: "select" as const,
                         label: "权限模式",
                         value: "default",
-                        options: legacyClaudePlan
-                            ? [...claudePermissionModes, { value: "plan", label: "计划模式（plan）" }]
-                            : claudePermissionModes,
+                        // 规划在聊天输入框单独开关；只为旧配置里已保存的 plan 保留这一项
+                        options: permissionSelectOptions(legacyClaudePlan ? [...CLAUDE_PERMISSION_MODES, PLAN_CHOICE] : CLAUDE_PERMISSION_MODES),
                     },
                 },
                 {

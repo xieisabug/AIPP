@@ -59,7 +59,7 @@ const SelectField: React.FC<{
     id: string;
     label: string;
     value: string;
-    options: ReadonlyArray<{ value: string; label: string; icon?: React.ReactNode }>;
+    options: ReadonlyArray<{ value: string; label: string; description?: string; icon?: React.ReactNode }>;
     onChange: (value: string) => void;
     placeholder?: string;
 }> = ({ id, label, value, options, onChange, placeholder }) => (
@@ -71,7 +71,7 @@ const SelectField: React.FC<{
             </SelectTrigger>
             <SelectContent>
                 {options.map((option) => (
-                    <SelectItem key={option.value} value={option.value} textValue={option.label}>{option.icon}{option.label}</SelectItem>
+                    <SelectItem key={option.value} value={option.value} textValue={option.label} description={option.description}>{option.icon}{option.label}</SelectItem>
                 ))}
             </SelectContent>
         </Select>

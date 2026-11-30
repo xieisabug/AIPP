@@ -49,7 +49,7 @@ interface ConfigField {
     | "inline-buttons";
     label: string;
     className?: string;
-    options?: { value: string; label: string; tooltip?: string }[];
+    options?: { value: string; label: string; tooltip?: string; description?: string }[];
     inheritedValue?: string;
     value?: string | boolean;
     tooltip?: string;
@@ -176,7 +176,7 @@ export const ConfigFormField = ({ field, name, control, data, assistantConfigApi
                         </SelectTrigger>
                         <SelectContent>
                             {field.options?.map((option) => (
-                                <SelectItem key={option.value} value={option.value}>
+                                <SelectItem key={option.value} value={option.value} description={option.description}>
                                     {option.label}
                                 </SelectItem>
                             ))}

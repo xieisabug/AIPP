@@ -41,6 +41,8 @@ export type FieldType =
 export interface SelectOption {
     value: string;
     label: string;
+    /** 下拉列表里名称下方的灰字说明 */
+    description?: string;
 }
 
 // Assistant 相关类型

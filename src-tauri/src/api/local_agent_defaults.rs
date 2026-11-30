@@ -134,7 +134,10 @@ pub(crate) fn parse_defaults(api_type: &str, source: &str, content: Option<&str>
             }
         }
         "claude_sdk" => {
-            push_info(info, "权限模式", root.get("permissions").and_then(|p| p.get("defaultMode")));
+            let mode = root.get("permissions").and_then(|p| p.get("defaultMode")).and_then(Json::as_str);
+            if let Some(mode) = mode.filter(|mode| !mode.trim().is_empty()) {
+                info.push(DefaultInfo { label: "权限模式".into(), value: claude_mode_name(mode.trim()) });
+            }
             push_info(info, "思考强度", root.get("effortLevel"));
             push_info(info, "默认模型", root.get("model"));
         }
@@ -154,10 +157,68 @@ pub(crate) fn parse_defaults(api_type: &str, source: &str, content: Option<&str>
         "opencode" => {
             push_info(info, "默认模型", root.get("model"));
             push_info(info, "小模型", root.get("small_model"));
+            info.push(DefaultInfo { label: "权限模式".into(), value: opencode_permission_summary(&root) });
         }
         _ => {}
     }
     out
+}
+
+// 名称与前端 src/data/agentPermissions.ts 的统一词表一致；未知取值原样显示
+fn claude_mode_name(mode: &str) -> String {
+    match mode {
+        "default" => "每次询问",
+        "acceptEdits" => "自动接受编辑",
+        "auto" => "自动审核",
+        "dontAsk" => "不问询",
+        "bypassPermissions" => "跳过审核",
+        "plan" => "规划",
+        other => other,
+    }
+    .to_string()
+}
+
+fn opencode_rule_name(effect: &str) -> &str {
+    match effect {
+        "ask" => "每次询问",
+        "allow" => "跳过审核",
+        "deny" => "全部拒绝",
+        other => other,
+    }
+}
+
+/// OpenCode 全局配置里的权限规则摘要。1.x 写 `permission`（字符串或按工具的对象），2.x 写
+/// `permissions` 规则数组；两者按「旧规则在前、最后匹配生效」合并，与 OpenCode 的解析顺序一致。
+/// 都没写时 OpenCode 默认几乎全部允许，只有读取 .env、访问项目外目录等少数操作会询问。
+fn opencode_permission_summary(root: &Json) -> String {
+    let mut catch_all: Option<String> = None;
+    let mut specific = 0usize;
+    match root.get("permission") {
+        Some(Json::String(effect)) => catch_all = Some(effect.clone()),
+        Some(Json::Object(map)) => {
+            for (key, value) in map {
+                match (key.as_str(), value) {
+                    ("*", Json::String(effect)) => catch_all = Some(effect.clone()),
+                    _ => specific += 1,
+                }
+            }
+        }
+        _ => {}
+    }
+    for rule in root.get("permissions").and_then(Json::as_array).into_iter().flatten() {
+        let field = |name: &str| rule.get(name).and_then(Json::as_str);
+        match (field("action"), field("resource"), field("effect")) {
+            (Some("*"), Some("*"), Some(effect)) => catch_all = Some(effect.to_string()),
+            (_, _, Some(_)) => specific += 1,
+            _ => {}
+        }
+    }
+    let base = match catch_all {
+        Some(effect) => opencode_rule_name(&effect).to_string(),
+        None if specific == 0 => return "跳过审核（OpenCode 默认，读取 .env 等少数操作仍会询问）".into(),
+        None => "OpenCode 默认".into(),
+    };
+    if specific == 0 { base } else { format!("{base}，另有 {specific} 项单独规则") }
 }
 
 fn push_info(info: &mut Vec<DefaultInfo>, label: &str, value: Option<&Json>) {

@@ -1194,23 +1194,24 @@ fn claude_config_options(config: &ClaudeSdkConfig) -> Vec<AcpSessionConfigOption
         },
         AcpSessionConfigOptionPayload {
             id: "permission_mode".into(),
-            name: "工作模式".into(),
-            description: Some("选择 Claude Code 的原生工作模式。AIPP 自动审核单独处理 Claude Code 发给 AIPP 的权限请求。".into()),
+            name: "权限模式".into(),
+            description: Some("Claude Code 原生的权限模式。AIPP 自动审核单独处理 Claude Code 发给 AIPP 的审批请求。".into()),
             category: Some("mode".into()),
             current_value: config.permission_mode.clone().unwrap_or_else(|| "default".into()),
+            // 文案与前端 src/data/agentPermissions.ts 的统一词表保持一致
             options: [
-                ("default", "默认（default）"),
-                ("acceptEdits", "接受编辑（acceptEdits）"),
-                ("auto", "自动审核（auto）"),
-                ("bypassPermissions", "跳过审核（bypassPermissions）"),
-                ("dontAsk", "不问询（dontAsk）"),
-                ("plan", "Plan 模式"),
+                ("default", "每次询问", "改文件、跑命令前都先问你"),
+                ("acceptEdits", "自动接受编辑", "改文件直接放行，跑命令仍会问"),
+                ("auto", "自动审核", "由模型判断风险，低风险自动放行"),
+                ("dontAsk", "不问询", "不弹确认，未预先允许的操作直接拒绝"),
+                ("bypassPermissions", "跳过审核", "所有操作直接执行，不做任何确认"),
+                ("plan", "规划", "只读分析，先出方案，你确认后再执行"),
             ]
             .into_iter()
-            .map(|(value, name)| AcpSessionConfigChoicePayload {
+            .map(|(value, name, description)| AcpSessionConfigChoicePayload {
                 value: value.into(),
                 name: name.into(),
-                description: None,
+                description: Some(description.into()),
                 group_name: None,
             })
             .collect(),

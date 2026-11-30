@@ -111,8 +111,10 @@ export async function openCursor(config, emit, dependencies = {}) {
   let run, admission, active = null, model = config.model;
   return {
     session: agent.agentId,
-    configOptions: [permissionOption('cursor_auto_review', 'Cursor 自动审核', review, [
-      ['on', '开启自动审核'], ['off', '关闭自动审核（工具可直接执行）'],
+    // Cursor SDK has no human-in-the-loop callback: auto-review holds risky calls back instead of asking.
+    configOptions: [permissionOption('cursor_auto_review', '权限模式', review, [
+      ['on', '自动审核', '由 Cursor 判断风险，安全的直接执行，有风险的拦下（不会询问你）'],
+      ['off', '跳过审核', '所有工具调用直接执行'],
     ])],
     models,
     async prompt(text, turn, images = []) {

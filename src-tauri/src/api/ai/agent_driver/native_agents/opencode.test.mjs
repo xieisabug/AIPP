@@ -333,3 +333,33 @@ test('should bind concurrent OpenCode permissions to each running assistant call
     assert.equal(permission('5'), undefined);
   } finally { release(); await runtime.close(); }
 });
+
+test('should describe the local OpenCode rules on the「沿用本机配置」choice and hide a global deny', async () => {
+  const local = openCodeFixture({ respond: path => path === '/config' ? Response.json({ permission: { '*': 'ask', bash: { 'git *': 'allow' } } }) : undefined });
+  const runtime = await openOpenCode({ cwd: '/repo', session: 's1' }, () => {}, local);
+  try {
+    const [option] = runtime.configOptions;
+    assert.equal(option.name, '权限模式');
+    assert.deepEqual(option.options.map(choice => [choice.value, choice.name]), [['default', '沿用本机配置'], ['ask', '每次询问'], ['allow', '跳过审核']]);
+    assert.equal(option.options[0].description, '当前：每次询问，另有 1 项单独规则');
+  } finally { await runtime.close(); }
+
+  const builtIn = openCodeFixture();
+  const plain = await openOpenCode({ cwd: '/repo', session: 's1' }, () => {}, builtIn);
+  try {
+    assert.match(plain.configOptions[0].options[0].description, /^当前：跳过审核（OpenCode 默认/);
+  } finally { await plain.close(); }
+
+  const denied = openCodeFixture({ respond: path => path === '/config' ? Response.json({ permission: { '*': 'deny' } }) : undefined });
+  const blocked = await openOpenCode({ cwd: '/repo', session: 's1', opencode_permission: 'deny' }, () => {}, denied);
+  try {
+    assert.deepEqual(blocked.configOptions[0].options.map(choice => choice.value), ['default', 'ask', 'allow', 'deny']);
+  } finally { await blocked.close(); }
+});
+
+test('should explain that OpenCode 2.x is not supported when the server answers with its web page', async () => {
+  const f = openCodeFixture({ respond: path => path === '/global/health'
+    ? new Response('<!doctype html><html></html>', { headers: { 'content-type': 'text/html' } }) : undefined });
+  await assert.rejects(openOpenCode({ cwd: '/repo', session: 's1' }, () => {}, f), /只支持 OpenCode 1\.x.*@opencode\/cli/);
+  assert.equal(f.requests.some(r => r.path.includes('/session')), false);
+});

@@ -1,6 +1,13 @@
 import React from "react";
 import type { AssistantFormConfig } from "@/types/forms";
-import { claudePermissionModes } from "@/data/claudePermissionModes";
+import {
+    ANTIGRAVITY_MODES,
+    CLAUDE_PERMISSION_MODES,
+    KIRO_AUTOPILOT,
+    PI_APPROVAL,
+    permissionSelectOptions,
+    type PermissionChoice,
+} from "@/data/agentPermissions";
 
 type ConfigGetter = (name: string, defaultValue: string) => string;
 type ConfigSetter = (key: string, value: string | boolean, valueType: string) => void;
@@ -25,22 +32,23 @@ export function buildNativeAgentApprovalFields(
             key: "cursor_approval_notice",
             config: {
                 type: "static" as const,
-                label: "审批",
-                value: "Cursor 默认开启 SDK 自动审核（Auto-review），可以在聊天中关闭。关闭后工具可直接执行，SDK 不提供逐项人工审批。",
+                label: "权限模式",
+                value: "Cursor 默认使用「自动审核」：由 Cursor 判断风险，安全的直接执行，有风险的拦下。Cursor SDK 不支持逐项询问你；可以在聊天输入框改成「跳过审核」。",
             },
         }];
     }
     if (!["pi", "opencode", "kiro", "antigravity", "acp", "claude_sdk", "anthropic"].includes(apiType)) return [];
 
-    const select = (key: string, label: string, options: { value: string; label: string }[], tooltip: string): AssistantFormConfig => ({
+    // 第一项是默认值：选中时存空串，表示「每一步都询问」的安全默认
+    const select = (key: string, choices: PermissionChoice[], tooltip: string): AssistantFormConfig => ({
         key,
         config: {
             type: "select" as const,
-            label,
-            value: get(key, "") || options[0].value,
-            options,
+            label: "权限模式",
+            value: get(key, "") || choices[0].value,
+            options: permissionSelectOptions(choices),
             tooltip,
-            onChange: (value: string | boolean) => set(key, value === options[0].value ? "" : value, "string"),
+            onChange: (value: string | boolean) => set(key, value === choices[0].value ? "" : value, "string"),
         },
     });
     const native: AssistantFormConfig[] = {
@@ -48,36 +56,26 @@ export function buildNativeAgentApprovalFields(
             key: "claude_permission_mode",
             config: {
                 type: "select" as const,
-                label: "Claude Code 默认权限模式",
+                label: "权限模式",
                 inheritedValue: "inherit",
                 value: get("claude_permission_mode", "") || "inherit",
-                options: [{ value: "inherit", label: "跟随提供商" }, ...claudePermissionModes],
-                tooltip: "启动 Claude Code 时使用。你可以在聊天输入框中为当前会话切换权限模式。",
+                options: [{ value: "inherit", label: "跟随提供商" }, ...permissionSelectOptions(CLAUDE_PERMISSION_MODES)],
+                tooltip: "新会话启动 Claude Code 时使用。可以在聊天输入框为当前会话切换，规划在输入框单独开关。",
                 onChange: (value: string | boolean) => set("claude_permission_mode", value === "inherit" ? "" : value, "string"),
             },
         }],
-        pi: [select("pi_approval", "需要审批的操作", [
-            { value: "all", label: "所有工具调用（默认）" },
-            { value: "read_only", label: "只读工具（read / grep / find / ls）直接执行，其余审批" },
-            { value: "none", label: "全部直接执行，不审批" },
-        ], "Pi 自身没有权限系统，审批由 AIPP 在工具调用前加入。只读工具可以读取本机任意文件；命令、编辑、写入和 MCP 工具始终按下方方式处理。")],
-        kiro: [select("kiro_autopilot", "Kiro Autopilot", [
-            { value: "off", label: "关闭：逐项审批（默认）" },
-            { value: "on", label: "开启：Kiro 自动执行，不再请求审批" },
-        ], "Autopilot 是 Kiro 原生的自动执行模式。关闭时 Kiro 的每次权限请求都会交给 AIPP 处理。")],
-        antigravity: [select("antigravity_mode", "Antigravity 权限模式", [
-            { value: "default", label: "默认：逐项审批（默认）" },
-            { value: "auto_edit", label: "自动接受编辑，其余审批" },
-            { value: "auto", label: "自动审核（auto），高风险操作仍需确认" },
-            { value: "plan", label: "规划（plan），先分析并制定计划" },
-            { value: "yolo", label: "全部自动执行，跳过工具权限确认" },
-        ], "全部自动执行会在 agy 启动时开启。使用独立 ACP 程序时，该程序须提供 yolo 模式。")],
+        pi: [select("pi_approval", PI_APPROVAL,
+            "Pi 自身没有权限系统，审批由 AIPP 在工具调用前加入。只读工具可以读取本机任意文件；命令、编辑、写入和 MCP 工具按下方「审批请求的处理」进行。")],
+        kiro: [select("kiro_autopilot", KIRO_AUTOPILOT,
+            "「跳过审核」会开启 Kiro 原生的 Autopilot。「每次询问」时 Kiro 的每次权限请求都交给 AIPP 处理。")],
+        antigravity: [select("antigravity_mode", ANTIGRAVITY_MODES,
+            "「跳过审核」会在 agy 启动时开启 yolo 模式；使用独立 ACP 程序时，该程序须提供 yolo 模式。")],
         opencode: [{
             key: "opencode_approval_notice",
             config: {
                 type: "static" as const,
-                label: "需要审批的操作",
-                value: "默认使用本机 OpenCode 权限规则。可以在聊天中选择默认工具权限，工具专属规则仍然适用。",
+                label: "权限模式",
+                value: "默认「沿用本机配置」，按本机 opencode.json 的规则运行（未配置时 OpenCode 几乎全部允许）。可以在聊天输入框改成「每次询问」或「跳过审核」，单独为某个工具写的规则仍然生效。",
             },
         }],
     }[apiType === "anthropic" ? "claude_sdk" : apiType] ?? [];

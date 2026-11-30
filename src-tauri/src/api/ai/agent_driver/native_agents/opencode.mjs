@@ -5,6 +5,20 @@ import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RequestRejected, deadline, launch, permissionOption, splitModel, stopChild } from './common.mjs';
 
+const RULE_NAMES = { ask: '每次询问', allow: '跳过审核', deny: '全部拒绝' };
+
+// Plain-language summary of OpenCode 1.x's merged `permission` config, shown on the「沿用本机配置」choice.
+// With nothing configured OpenCode allows almost everything (reading .env files and leaving the project still ask).
+export function describeOpenCodePermission(permission) {
+  const builtIn = '跳过审核（OpenCode 默认，读取 .env 等少数操作仍会询问）';
+  if (typeof permission === 'string') return RULE_NAMES[permission] ?? permission;
+  if (!permission || typeof permission !== 'object') return builtIn;
+  const specific = Object.keys(permission).filter(key => key !== '*').length;
+  if (typeof permission['*'] !== 'string') return specific ? `OpenCode 默认，另有 ${specific} 项单独规则` : builtIn;
+  const catchAll = RULE_NAMES[permission['*']] ?? permission['*'];
+  return specific ? `${catchAll}，另有 ${specific} 项单独规则` : catchAll;
+}
+
 export async function openOpenCode(config, emit, dependencies = {}) {
   const fetch = dependencies.fetch || globalThis.fetch;
   const password = randomBytes(24).toString('hex');
@@ -49,15 +63,20 @@ export async function openOpenCode(config, emit, dependencies = {}) {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(timeout) });
       const text = await response.text();
       if (!response.ok) throw new Error(`OpenCode ${method} ${path} HTTP ${response.status}: ${text}`);
+      // OpenCode 2.x (@opencode/cli) serves its web UI here and moved the API under /api.
+      if (/text\/html/i.test(response.headers.get('content-type') || '') || /^\s*</.test(text)) {
+        throw new Error(`OpenCode ${method} ${path} 返回了网页而不是 JSON：AIPP 目前只支持 OpenCode 1.x（npm 包 opencode-ai），`
+          + 'OpenCode 2.x（@opencode/cli）的接口已迁移到 /api，暂不兼容');
+      }
       return text ? JSON.parse(text) : null;
     };
     await api('/global/health');
-    if (rule !== 'default') {
-      const effective = (await api('/config')).permission;
-      if ((typeof effective === 'string' ? effective : effective?.['*']) !== rule) {
-        throw new Error(`OpenCode did not apply the requested default permission rule: ${rule}`);
-      }
+    const effective = (await api('/config')).permission;
+    if (rule !== 'default' && (typeof effective === 'string' ? effective : effective?.['*']) !== rule) {
+      throw new Error(`OpenCode did not apply the requested default permission rule: ${rule}`);
     }
+    // Only meaningful without our override: it is what「沿用本机配置」resolves to.
+    const localPermission = rule === 'default' ? describeOpenCodePermission(effective) : null;
     const models = async () => {
       const catalog = await api('/provider');
       return catalog.all.filter(p => catalog.connected.includes(p.id)).flatMap(p =>
@@ -240,8 +259,12 @@ export async function openOpenCode(config, emit, dependencies = {}) {
     void consume().catch(error => { if (!closing) emit({ type: 'fatal', error: error.message }); });
     return {
       session,
-      configOptions: [permissionOption('opencode_permission', '默认工具权限', rule, [
-        ['default', '沿用本机配置'], ['ask', '询问（ask）'], ['allow', '允许（allow）'], ['deny', '拒绝（deny）'],
+      configOptions: [permissionOption('opencode_permission', '权限模式', rule, [
+        ['default', '沿用本机配置', localPermission ? `当前：${localPermission}` : '按本机 opencode.json 的权限规则'],
+        ['ask', '每次询问', '需要权限的操作都先问你'],
+        ['allow', '跳过审核', '所有操作直接执行，不做任何确认'],
+        // A global deny also blocks reads and searches, so it is only listed while already in effect.
+        ...(rule === 'deny' ? [['deny', '全部拒绝', '需要权限的操作一律拒绝']] : []),
       ])],
       async prompt(text, id, images = [], documents = []) {
         if (turn) throw new Error('OpenCode already has an active turn');

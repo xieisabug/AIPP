@@ -1,4 +1,4 @@
-import { claudePermissionModeDetails, claudePermissionModes } from "@/data/claudePermissionModes";
+import { CLAUDE_PERMISSION_MODES, SESSION_PERMISSION_OPTIONS, isRiskyPermission } from "@/data/agentPermissions";
 import { useClaudeComposerPermissions } from "@/hooks/useClaudeComposerPermissions";
 import { useNextAgentPermissions } from "@/hooks/useNextAgentPermissions";
 import { composerKey, upsertPersistedRow, type ComposerReceipt } from "@/utils/composerMessage";
@@ -106,8 +106,8 @@ import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger } from "@/components/ui/select";
-import { Bot, Check, ChevronDown, LoaderCircle, ShieldCheck, X } from "lucide-react";
+import { Bot, Check, ChevronDown, LoaderCircle, X } from "lucide-react";
+import { ComposerPermissionPill, type PermissionPillGroup } from "./conversation/ComposerPermissionPill";
 import { toast } from "sonner";
 import { cn } from "@/utils/utils";
 
@@ -1878,6 +1878,19 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             planModeOption && acpMutationKey === `config:${planModeOption.id}`
         );
 
+        // 规划和权限模式挤在同一个会话选项里时（如 Antigravity），记住规划前/规划中选的执行档位，
+        // 关闭规划时回到它，而不是一律回到「每次询问」。Claude Code 由 useClaudeComposerPermissions 处理。
+        const executionMemoryKey = `${conversationId ?? ""}:${planModeOption?.id ?? ""}`;
+        const [executionMemory, setExecutionMemory] = useState<{ key: string; value: string } | null>(null);
+        const planModeCurrentValue = planModeOption?.current_value;
+        useEffect(() => {
+            if (!planModeCurrentValue || !planModeChoice || planModeCurrentValue === planModeChoice.value) return;
+            setExecutionMemory({ key: executionMemoryKey, value: planModeCurrentValue });
+        }, [executionMemoryKey, planModeChoice, planModeCurrentValue]);
+        const rememberedExecutionChoice = executionMemory?.key === executionMemoryKey
+            ? planModeOption?.options.find(choice => choice.value === executionMemory.value && choice.value !== planModeChoice?.value) ?? null
+            : null;
+
         const setAgentPlanMode = useCallback(
             async (enabled: boolean) => {
                 if (enabled === isPlanMode) return true;
@@ -1888,12 +1901,57 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     setSelectedAgentMode(enabled ? "plan" : "default");
                     return true;
                 }
-                const choice = enabled ? planModeChoice : executionModeChoice;
+                const choice = enabled ? planModeChoice : rememberedExecutionChoice ?? executionModeChoice;
                 if (!choice) return false;
                 return handleAcpConfigChange(planModeOption, choice.value);
             },
-            [chooseClaudeMode, claudeMode, isClaudeComposer, executionModeChoice, handleAcpConfigChange, isPlanMode, planModeChoice, planModeOption]
+            [chooseClaudeMode, claudeMode, isClaudeComposer, executionModeChoice, handleAcpConfigChange, isPlanMode, planModeChoice, planModeOption, rememberedExecutionChoice]
         );
+
+        // 输入框权限胶囊：每个 Agent 只列自己支持的选项。Claude Code 在会话连接前也可选（草稿随首条消息发送）；
+        // 其他 Agent 读取会话返回的配置项（统一词表里的 id，或通用 ACP 声明为 permission 的选项）。
+        const composerPermissionOptions = useMemo(() => {
+            if (isClaudeComposer) return [];
+            return (agentSnapshot?.config_options ?? []).filter(option =>
+                option.id in SESSION_PERMISSION_OPTIONS || option.category === "permission");
+        }, [agentSnapshot?.config_options, isClaudeComposer]);
+        const composerPermissionGroups = useMemo<PermissionPillGroup[]>(() => {
+            if (isClaudeComposer) {
+                return [{ id: "permission_mode", label: "执行时的权限模式", value: claudeMode, choices: CLAUDE_PERMISSION_MODES }];
+            }
+            return composerPermissionOptions.map(option => {
+                const sharesPlan = option.id === planModeOption?.id;
+                return {
+                    id: option.id,
+                    label: option.name,
+                    value: sharesPlan && isPlanMode
+                        ? rememberedExecutionChoice?.value ?? executionModeChoice?.value ?? option.current_value
+                        : option.current_value,
+                    choices: option.options
+                        .filter(choice => !sharesPlan || choice.value !== planModeChoice?.value)
+                        .map(choice => ({
+                            value: choice.value,
+                            label: choice.name,
+                            description: choice.description ?? undefined,
+                            risk: isRiskyPermission(option.id, choice.value),
+                        })),
+                };
+            });
+        }, [claudeMode, composerPermissionOptions, executionModeChoice, isClaudeComposer, isPlanMode, planModeChoice, planModeOption?.id, rememberedExecutionChoice]);
+        const handleComposerPermissionChange = useCallback((optionId: string, value: string) => {
+            if (isClaudeComposer) {
+                void chooseClaudeMode(value, claudePlan);
+                return;
+            }
+            const option = composerPermissionOptions.find(item => item.id === optionId);
+            if (!option) return;
+            if (option.id === planModeOption?.id && isPlanMode) {
+                // 规划中只记下来，点方案卡片的「通过」关闭规划时再应用
+                setExecutionMemory({ key: executionMemoryKey, value });
+                return;
+            }
+            void handleAcpConfigChange(option, value);
+        }, [chooseClaudeMode, claudePlan, composerPermissionOptions, executionMemoryKey, handleAcpConfigChange, isClaudeComposer, isPlanMode, planModeOption?.id]);
 
         // Office 预览里“让 AI 修改”：把修改要求连同选区作为一条消息发到这个会话（不动输入框里的草稿）
         const handleSendRef = useRef(handleSend);
@@ -2288,8 +2346,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                         option={isClaudeSession && option.id === "permission_mode" ? {
                             ...option, current_value: claudeMode, options: option.options.filter(choice => choice.value !== "plan"),
                         } : option}
-                        disabled={Boolean(acpMutationKey) || !agentAllowsConfigMutation(acpSessionState?.agent_capabilities)
-                            || (isClaudeSession && option.id === "permission_mode" && claudePlan)}
+                        disabled={Boolean(acpMutationKey) || !agentAllowsConfigMutation(acpSessionState?.agent_capabilities)}
                         onChange={(option, value) => {
                             if (isClaudeSession && option.id === "permission_mode") chooseClaudeMode(value, claudePlan);
                             else void handleAcpConfigChange(option, value);
@@ -2654,48 +2711,15 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 toast.success(command === "reload" ? "已重新加载系统提示词、工具和 Skills" : "上下文已压缩");
                             }}
                             acpAvailableCommands={acpSessionState?.available_commands ?? []}
-                            permissionControl={isClaudeComposer && !isMobilePlatform ? (
-                                // 与 Plan 互不影响：规划中选的是方案确认后执行时的审核方式
-                                <Select disabled={Boolean(acpMutationKey)} value={claudeMode} onValueChange={value => chooseClaudeMode(value, claudePlan)}>
-                                    <SelectTrigger
-                                        className="input-area-mode-pill"
-                                        data-theme-slot="input-area-permission-mode"
-                                        data-aipp-slot="chat-input-permission-mode"
-                                        data-risk={claudeMode === "bypassPermissions" ? "high" : undefined}
-                                        aria-label="Claude Code 审核方式"
-                                        title={claudePlan ? "方案确认后，按所选方式审核工具调用" : "本会话后续工具调用使用所选审核方式"}
-                                    >
-                                        {claudePlan ? <span className="input-area-mode-pill-prefix">确认后</span> : null}
-                                        <ShieldCheck aria-hidden="true" />
-                                        <span>
-                                            {acpMutationKey === "config:permission_mode"
-                                                ? "正在切换…"
-                                                : claudePermissionModeDetails[claudeMode]?.short ?? claudeMode}
-                                        </span>
-                                        {claudeMode === "bypassPermissions" ? <span className="input-area-mode-pill-dot" aria-hidden="true" /> : null}
-                                    </SelectTrigger>
-                                    <SelectContent side="top" align="start" className="w-64">
-                                        <SelectGroup>
-                                            <SelectLabel>执行时的审核方式</SelectLabel>
-                                            {claudePlan ? (
-                                                <p className="mx-2 mb-1 rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground">
-                                                    规划阶段只读。方案确认后，按这里选的方式执行。
-                                                </p>
-                                            ) : null}
-                                            {claudePermissionModes.map(choice => {
-                                                const detail = claudePermissionModeDetails[choice.value];
-                                                return (
-                                                    <SelectItem key={choice.value} value={choice.value} className="items-start">
-                                                        <span className="flex min-w-0 flex-col gap-0.5">
-                                                            <span>{detail?.short ?? choice.label}</span>
-                                                            {detail ? <span className="text-xs text-muted-foreground">{detail.description}</span> : null}
-                                                        </span>
-                                                    </SelectItem>
-                                                );
-                                            })}
-                                        </SelectGroup>
-                                    </SelectContent>
-                                </Select>
+                            permissionControl={composerPermissionGroups.length > 0 && !isMobilePlatform ? (
+                                // 与规划互不影响：规划中选的是方案确认后执行时的权限模式
+                                <ComposerPermissionPill
+                                    groups={composerPermissionGroups}
+                                    planning={isPlanMode}
+                                    switching={composerPermissionGroups.some(group => acpMutationKey === `config:${group.id}`)}
+                                    disabled={Boolean(acpMutationKey) || (!isClaudeComposer && !agentAllowsConfigMutation(acpSessionState?.agent_capabilities))}
+                                    onChange={handleComposerPermissionChange}
+                                />
                             ) : undefined}
                             planMode={isPlanMode}
                             planModeSwitching={planModeSwitching}
