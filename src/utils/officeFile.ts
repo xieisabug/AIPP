@@ -14,6 +14,7 @@ export interface OfficePreviewSource {
 
 export interface OfficePreviewTarget {
     title: string;
+    revealPath?: string;
     source: OfficePreviewSource;
     extension?: OfficeExtension | null;
     /** 打开预览的会话；“让 AI 修改”把选区发到这个会话（缺省时发到当前窗口正在显示的会话）。 */

@@ -105,7 +105,7 @@ export default function ChatTextFilePreview(props: { path: string; language: str
     return (
         <>
             <PreviewFileResources request={request} onChange={setRequest} />
-            <PreviewFileContent file={file} expandedCode />
+            <PreviewFileContent file={file} expanded />
         </>
     );
 }

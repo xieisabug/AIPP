@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import React, { forwardRef, useEffect, useImperativeHandle } from "react";
 
 const mockInvoke = vi.fn();
@@ -134,6 +134,22 @@ describe("OfficePreviewModal", () => {
         expect(screen.queryByLabelText("调整意见")).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "给选区加建议" }));
         expect(screen.getByRole("dialog", { name: "建议 1" })).toHaveTextContent(selection.selectedText);
+    });
+
+    it.each([["xlsx", "grid"], ["pptx", "list"]] as const)("should enlarge and locate the selected %s file in %s mode", async (type, viewMode) => {
+        mockInvoke.mockResolvedValue(undefined);
+        const file = { title: "交付文件", type, url: "aipp-preview://localhost/result-token", localPath: `C:/资料/交付.${type}` };
+        const files = [{ title: "摘要", type: "text", content: "正文" }, file];
+        render(<>
+            <PreviewFileCard request={{ request_id: "office", conversation_id: 7, files, viewMode }} isOpen />
+            <OfficePreviewModal />
+        </>);
+        fireEvent.click(screen.getAllByRole("button", { name: "窗口预览" })[1]);
+        const dialog = within(await screen.findByRole("dialog"));
+        expect(paneControl.props?.source).toMatchObject({ relayToken: "result-token" });
+        expect(paneControl.props?.extension).toBe(type);
+        fireEvent.click(dialog.getByRole("button", { name: "在文件夹中显示" }));
+        expect(mockInvoke).toHaveBeenCalledWith("reveal_chat_file", { path: file.localPath, conversationId: 7 });
     });
 
     it("should refuse a stale selection and offer to reload instead of sending", async () => {

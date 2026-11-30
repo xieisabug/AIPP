@@ -11,6 +11,7 @@ interface UnifiedMarkdownProps {
     disableMarkdownSyntax?: boolean;
     // 当为 true 时，不包裹默认的 prose 样式容器，便于父级自定义样式
     noProseWrapper?: boolean;
+    scrollTables?: boolean;
     // 是否处于流式输出中，用于代码块自动折叠的首次触发
     isStreaming?: boolean;
     /** Reuse the caller's configuration when it also renders MCP segments. */
@@ -68,6 +69,7 @@ const StandaloneMarkdown: React.FC<UnifiedMarkdownProps> = (props) => {
     const markdownConfig = useMarkdownConfig({
         onCodeRun: props.onCodeRun,
         disableMarkdownSyntax: props.disableMarkdownSyntax,
+        scrollTables: props.scrollTables,
     });
     return <ConfiguredMarkdown {...props} markdownConfig={markdownConfig} />;
 };
@@ -83,6 +85,7 @@ export default React.memo(UnifiedMarkdown, (prev, next) => {
         prev.className === next.className &&
         prev.disableMarkdownSyntax === next.disableMarkdownSyntax &&
         prev.noProseWrapper === next.noProseWrapper &&
+        prev.scrollTables === next.scrollTables &&
         prev.isStreaming === next.isStreaming &&
         prev.markdownConfig === next.markdownConfig &&
         prev.onCodeRun === next.onCodeRun

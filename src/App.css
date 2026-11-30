@@ -737,19 +737,19 @@ html.aipp-mobile-platform[data-aipp-keyboard-open="true"] [data-aipp-slot="chat-
 }
 
 /* Markdown 宽表格：局部横向滚动，不挤压列宽 */
-.aipp-mobile-table-scroll {
+.aipp-markdown-table-scroll {
     max-width: 100%;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
     margin: 1em 0;
 }
-.aipp-mobile-table-scroll > table {
+.aipp-markdown-table-scroll > table {
     width: max-content;
     min-width: 100%;
     margin: 0;
 }
-.aipp-mobile-table-scroll th,
-.aipp-mobile-table-scroll td {
+.aipp-markdown-table-scroll th,
+.aipp-markdown-table-scroll td {
     min-width: 6rem;
     max-width: 18rem;
 }

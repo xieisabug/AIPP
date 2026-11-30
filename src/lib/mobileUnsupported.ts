@@ -26,6 +26,7 @@ export type MobileUnsupportedFeature =
     | "local_cli_agent"
     // 桌面多窗口：Schedule / Artifact / Butler / Plugin / Sidebar 等独立 WebView
     | "desktop_multi_window"
+    | "reveal_file"
     // 桌面 React/Vue 预览运行时（Bun/Vite）。移动端改用 src/mobile/previewRuntime.ts 的隔离 iframe
     // 运行时（MobileArtifactPreview），不经过此标记；当前无前端调用点检查此项。
     | "react_vue_preview"
@@ -50,6 +51,7 @@ export const MOBILE_UNSUPPORTED_FEATURES: ReadonlySet<MobileUnsupportedFeature> 
     "external_stdio_mcp",
     "local_cli_agent",
     "desktop_multi_window",
+    "reveal_file",
     "react_vue_preview",
     "pdf_export",
     "clipboard_image",

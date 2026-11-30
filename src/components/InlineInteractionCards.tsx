@@ -22,6 +22,7 @@ import {
 } from "@/utils/officeFile";
 import OfficePreviewPane, { OfficeFormatIcon } from "@/components/office/OfficePreviewPane";
 import { useIsLatestMessageTurn } from "@/components/conversation/messageTurnContext";
+import RevealFileButton from "@/components/file-preview/RevealFileButton";
 
 export interface AskUserQuestionOption {
     label: string;
@@ -62,6 +63,7 @@ export interface AskUserQuestionRequest {
 
 export interface PreviewFileItem {
     title: string;
+    localPath?: string;
     type: "markdown" | "text" | "image" | "pdf" | "html" | string;
     content?: string;
     url?: string;
@@ -473,6 +475,7 @@ export function AskUserQuestionCard({
 
 const previewOfficeExtension = (file: PreviewFileItem) => {
     const type = file.type?.toLowerCase();
+    if (["markdown", "text", "image", "pdf", "html"].includes(type)) return null;
     if (type === "docx" || type === "xlsx" || type === "pptx") return type;
     return detectOfficeExtension(file.title) ?? detectOfficeExtension(file.url);
 };
@@ -512,20 +515,19 @@ const resolveImageSrc = (file: PreviewFileItem): string | null => {
 };
 
 const resolvePdfSrc = (file: PreviewFileItem): string | null => {
-    if (file.url?.trim()) return file.url.trim();
+    if (file.url?.trim()) return webviewPreviewUrl(file.url.trim());
     if (!file.content?.trim()) return null;
     if (file.content.startsWith("data:")) return file.content;
     return `data:application/pdf;base64,${file.content}`;
 };
 
-const FRAME_CLASS = "block h-[60vh] w-full bg-background";
-
 /** 文件内容贴边铺满卡片，不再套额外边框；文本类内容自带内边距。 */
-export const PreviewFileContent: React.FC<{ file: PreviewFileItem; expandedCode?: boolean }> = ({ file, expandedCode }) => {
+export const PreviewFileContent: React.FC<{ file: PreviewFileItem; expanded?: boolean }> = ({ file, expanded }) => {
+    const frameClass = cn("block w-full bg-background", expanded ? "h-full" : "h-[60vh]");
     if (file.type === "markdown") {
         return (
             <div className="prose prose-sm max-w-none px-3 py-2 dark:prose-invert [&>:first-child]:mt-0! [&>:last-child]:mb-0!">
-                <UnifiedMarkdown noProseWrapper>{file.content ?? ""}</UnifiedMarkdown>
+                <UnifiedMarkdown noProseWrapper scrollTables>{file.content ?? ""}</UnifiedMarkdown>
             </div>
         );
     }
@@ -535,7 +537,7 @@ export const PreviewFileContent: React.FC<{ file: PreviewFileItem; expandedCode?
         if (file.language) {
             return (
                 <div className="px-3 py-2">
-                    {expandedCode
+                    {expanded
                         ? <RustCodeBlock language={file.language} disableCollapse>{text}</RustCodeBlock>
                         : <UnifiedMarkdown noProseWrapper>{`\`\`\`${file.language}\n${text}\n\`\`\``}</UnifiedMarkdown>}
                 </div>
@@ -554,8 +556,8 @@ export const PreviewFileContent: React.FC<{ file: PreviewFileItem; expandedCode?
             return <div className="px-3 py-2 text-sm text-muted-foreground">无法展示图片内容。</div>;
         }
         return (
-            <div className="flex justify-center bg-muted/30 p-2">
-                <img src={src} alt={file.title} className="my-0! max-h-[60vh] max-w-full rounded-md object-contain" />
+            <div className={cn("flex justify-center bg-muted/30 p-2", expanded && "h-full")}>
+                <img src={src} alt={file.title} className={cn("my-0! max-w-full rounded-md object-contain", expanded ? "size-full" : "max-h-[60vh]")} />
             </div>
         );
     }
@@ -565,16 +567,16 @@ export const PreviewFileContent: React.FC<{ file: PreviewFileItem; expandedCode?
         if (!src) {
             return <div className="px-3 py-2 text-sm text-muted-foreground">无法展示 PDF 内容。</div>;
         }
-        return <iframe src={src} title={file.title} className={FRAME_CLASS} />;
+        return <iframe src={src} title={file.title} className={frameClass} />;
     }
 
     if (file.type === "html") {
         if (file.content?.trim()) {
-            return <iframe srcDoc={file.content} title={file.title} className={FRAME_CLASS} />;
+            return <iframe srcDoc={file.content} title={file.title} className={frameClass} />;
         }
         const url = file.url?.trim();
         if (url && url !== "about:blank") {
-            return <iframe src={webviewPreviewUrl(url)} title={file.title} className={FRAME_CLASS} />;
+            return <iframe src={webviewPreviewUrl(url)} title={file.title} className={frameClass} />;
         }
         return <div className="px-3 py-2 text-sm text-muted-foreground">
             {url ? "HTML 文件尚未加载。" : "没有可预览的 HTML 内容。"}
@@ -599,9 +601,9 @@ export const PreviewFileContent: React.FC<{ file: PreviewFileItem; expandedCode?
 const FileDescription: React.FC<{ text?: string }> = ({ text }) =>
     text ? <div className="px-3 pt-2 text-xs leading-5 text-muted-foreground">{text}</div> : null;
 
-function FileWindowPreviewButton({ file, conversationId }: { file: PreviewFileItem; conversationId?: number }) {
-    const extension = file.type === "html" ? null : previewOfficeExtension(file);
-    if (!extension && file.type !== "html") return null;
+function FilePreviewActions({ file, conversationId }: { file: PreviewFileItem; conversationId?: number }) {
+    const extension = previewOfficeExtension(file);
+    const reveal = file.localPath ? <RevealFileButton path={file.localPath} conversationId={conversationId} /> : null;
     const button = (
         <Button
             type="button"
@@ -612,6 +614,7 @@ function FileWindowPreviewButton({ file, conversationId }: { file: PreviewFileIt
                 title: file.title,
                 extension,
                 source: getOfficeSourceFromPreviewFile(file),
+                revealPath: file.localPath,
                 conversationId: conversationId ?? null,
             }) : undefined}
         >
@@ -619,23 +622,26 @@ function FileWindowPreviewButton({ file, conversationId }: { file: PreviewFileIt
             窗口预览
         </Button>
     );
-    if (extension) return button;
+    if (extension) return <>{reveal}{button}</>;
     const url = file.url?.trim();
-    if (!file.content?.trim() && (!url || url === "about:blank")) return null;
+    if (file.type === "html" && !file.content?.trim() && (!url || url === "about:blank")) return reveal;
     return (
-        <Dialog>
-            <DialogTrigger asChild>{button}</DialogTrigger>
-            <DialogContent
-                aria-describedby={undefined}
-                showCloseButton={false}
-                className="flex h-[94dvh] w-[96vw] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
-            >
-                <CompactDialogHeader title={file.title} />
-                <div className="min-h-0 flex-1 [&>iframe]:h-full">
-                    <PreviewFileContent file={file} />
-                </div>
-            </DialogContent>
-        </Dialog>
+        <>
+            {reveal}
+            <Dialog>
+                <DialogTrigger asChild>{button}</DialogTrigger>
+                <DialogContent
+                    aria-describedby={undefined}
+                    showCloseButton={false}
+                    className="flex h-[94dvh] w-[96vw] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+                >
+                    <CompactDialogHeader title={file.title} actions={reveal} />
+                    <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+                        <PreviewFileContent file={file} expanded />
+                    </div>
+                </DialogContent>
+            </Dialog>
+        </>
     );
 }
 
@@ -767,9 +773,9 @@ export function PreviewFileCard({
                         <div className="flex min-w-0 items-center gap-1.5 px-3 pt-2 text-xs text-muted-foreground">
                             {fileTypeIcon(file.type)}
                             <span className="truncate font-medium text-foreground">{file.title}</span>
-                            {file.type === "html" && (
-                                <div className="ml-auto shrink-0"><FileWindowPreviewButton file={file} /></div>
-                            )}
+                            <div className="ml-auto flex shrink-0 items-center">
+                                <FilePreviewActions file={file} conversationId={currentRequest.conversation_id} />
+                            </div>
                         </div>
                         <FileDescription text={file.description} />
                         <div className="pt-1">
@@ -788,7 +794,7 @@ export function PreviewFileCard({
             data-message-type="ui_interaction_preview_file"
             data-request-id={currentRequest.request_id}
         >
-            <div className={cn(CARD_CLASS, "max-w-5xl")}>
+            <div className={cn(CARD_CLASS, "min-w-0 max-w-5xl")}>
                 <div className={cn(CARD_HEADER_CLASS, collapsed && "border-b-0")}>
                     {renderHeading()}
                     {origin && (
@@ -798,7 +804,7 @@ export function PreviewFileCard({
                     )}
                     <div className="ml-auto flex shrink-0 items-center gap-0.5">
                         {headerFile && (
-                            <FileWindowPreviewButton file={headerFile} conversationId={currentRequest.conversation_id} />
+                            <FilePreviewActions file={headerFile} conversationId={currentRequest.conversation_id} />
                         )}
                         <PreviewFileResources request={currentRequest} onChange={setCurrentRequest} />
                         <Button

@@ -47,6 +47,7 @@ import OfficePreviewPane, {
     type OfficePreviewPaneHandle,
 } from "./OfficePreviewPane";
 import { useOfficeSaveFlow } from "./useOfficeSaveFlow";
+import RevealFileButton from "@/components/file-preview/RevealFileButton";
 
 const VIEWER_EDIT_PROTOCOL = 2;
 
@@ -319,6 +320,7 @@ export const OfficePreviewModal: React.FC = () => {
                                     </Button>
                                 </>
                             )}
+                            {target?.revealPath && <RevealFileButton path={target.revealPath} conversationId={target.conversationId} />}
                             <Button
                                 type="button"
                                 variant="outline"

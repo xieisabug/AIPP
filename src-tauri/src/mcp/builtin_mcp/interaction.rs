@@ -115,6 +115,9 @@ pub struct AskUserQuestionRequestEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreviewFileItem {
     pub title: String,
+    /// Original local file for the desktop reveal action, independent of the rendered URL.
+    #[serde(rename = "localPath", skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub local_path: Option<PathBuf>,
     #[serde(rename = "type")]
     pub file_type: String,
     #[serde(default)]
@@ -517,6 +520,7 @@ fn inline_text_file_content(file: &mut PreviewFileItem, local_path: &Path) -> Re
         format!("Failed to read text preview file '{}': {}", local_path.display(), e)
     })?;
     file.content = Some(content);
+    file.local_path = Some(local_path.to_owned());
     file.url = None;
     Ok(())
 }
@@ -545,6 +549,7 @@ pub async fn prepare_chat_text_file_preview(
             .ok_or_else(|| format!("无法识别文件名：{path}"))?;
         let mut file = PreviewFileItem {
             title: title.to_owned(),
+            local_path: None,
             file_type: match language.as_str() { "markdown" => "markdown", "html" | "svg" => "html", _ => "text" }.into(),
             language: Some(language),
             content: None, url: None, description: None,
@@ -609,16 +614,18 @@ fn rewrite_local_preview_urls(
     let mut relay_state: Option<tauri::State<'_, PreviewFileRelayState>> = None;
 
     for file in files.iter_mut() {
-        if file.content.as_ref().is_some_and(|content| !content.trim().is_empty()) {
-            continue;
-        }
-
         let Some(raw_url) = file.url.clone() else {
             continue;
         };
         let Some(local_path) = resolve_local_file_path(&raw_url) else {
             continue;
         };
+        if file.content.as_ref().is_some_and(|content| !content.trim().is_empty()) {
+            if local_path.is_file() {
+                file.local_path = Some(local_path);
+            }
+            continue;
+        }
 
         if !local_path.exists() {
             return Err(format!("Local preview file not found: {}", local_path.display()));
@@ -655,6 +662,7 @@ fn rewrite_local_preview_urls(
                     conversation_id,
                 )?;
                 file.url = Some(format!("{}://localhost/{}", PREVIEW_FILE_RELAY_SCHEME, token));
+                file.local_path = Some(local_path.clone());
                 debug!(
                     path = %local_path.display(),
                     file_type = %file.file_type,
@@ -1530,6 +1538,7 @@ mod tests {
     fn test_preview_file_validate_office_types_require_local_url() {
         let item = |file_type: &str, url: Option<&str>| PreviewFileItem {
             title: "报告".to_string(),
+            local_path: None,
             file_type: file_type.to_string(),
             content: None,
             url: url.map(str::to_string),
@@ -1571,6 +1580,7 @@ mod tests {
 
         let mut file = PreviewFileItem {
             title: "demo".to_string(),
+            local_path: None,
             file_type: "markdown".to_string(),
             content: None,
             url: Some(temp_path.to_string_lossy().to_string()),
@@ -1596,6 +1606,7 @@ mod tests {
 
         let mut files = vec![PreviewFileItem {
             title: "第二章样稿.md".to_string(),
+            local_path: None,
             file_type: "text".to_string(),
             content: None,
             url: Some(temp_path.to_string_lossy().to_string()),
@@ -1608,6 +1619,11 @@ mod tests {
 
         assert_eq!(files[0].content.as_deref(), Some("第二章完整正文"));
         assert!(files[0].url.is_none());
+        assert_eq!(files[0].local_path.as_ref(), Some(&temp_path));
+        let event_item = serde_json::to_value(&files[0]).unwrap();
+        assert_eq!(event_item["localPath"], serde_json::json!(temp_path));
+        // Only the backend can attach the path after resolving the preview source.
+        assert!(serde_json::from_value::<PreviewFileItem>(event_item).unwrap().local_path.is_none());
 
         let _ = fs::remove_file(&temp_path);
         let _ = fs::remove_dir_all(&temp_dir);

@@ -1,11 +1,48 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
 import { PreviewFileCard, type PreviewFileRequest } from "./InlineInteractionCards";
 import { MessageTurnContext } from "./conversation/messageTurnContext";
 import { clearMockHandler, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 
-vi.mock("@/components/UnifiedMarkdown", () => ({ default: () => null }));
+it.each(["tabs", "list", "grid"] as const)("should scroll a Markdown table and reveal its original file in %s mode", (viewMode) => {
+    const report = {
+        title: "宽表", type: "markdown", localPath: "C:/资料/周报.md",
+        content: "| 一月 | 二月 | 三月 |\n| --- | --- | --- |\n| 11 | 22 | 33 |",
+    };
+    const files = [{ title: "摘要", type: "text", content: "内联内容" }, report];
+    render(<PreviewFileCard request={{ request_id: "table", conversation_id: 27, files, viewMode }} isOpen />);
+    if (viewMode === "tabs") {
+        expect(screen.queryByRole("button", { name: "在文件夹中显示" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: report.title }));
+    }
+    expect(screen.getByRole("table").parentElement).toHaveClass("aipp-markdown-table-scroll");
+    fireEvent.click(screen.getByRole("button", { name: "在文件夹中显示" }));
+    expect(invoke).toHaveBeenCalledWith("reveal_chat_file", { path: report.localPath, conversationId: 27 });
+    fireEvent.click(screen.getAllByRole("button", { name: "窗口预览" }).at(-1)!);
+    const dialog = within(screen.getByRole("dialog", { name: report.title }));
+    expect(dialog.getByRole("table").parentElement).toHaveClass("aipp-markdown-table-scroll");
+    expect(dialog.getByRole("cell", { name: "33" })).toBeVisible();
+    expect(dialog.getByRole("button", { name: "在文件夹中显示" })).toBeVisible();
+});
+
+it.each([
+    { type: "text", title: "说明", content: "正文" },
+    { type: "image", title: "封面", content: "AAAA" },
+    { type: "pdf", title: "报告", url: "aipp-preview://localhost/pdf-token" },
+])("should enlarge a $type preview without a local source", (file) => {
+    if (file.type === "pdf") vi.mocked(convertFileSrc).mockReturnValueOnce("about:blank").mockReturnValueOnce("about:blank");
+    render(<PreviewFileCard request={{ request_id: "enlarge", files: [file] }} isOpen />);
+    fireEvent.click(screen.getByRole("button", { name: "窗口预览" }));
+    const dialog = within(screen.getByRole("dialog", { name: file.title }));
+    if (file.type === "text") expect(dialog.getByText("正文")).toBeVisible();
+    if (file.type === "image") expect(dialog.getByRole("img", { name: file.title })).toBeVisible();
+    if (file.type === "pdf") {
+        expect(convertFileSrc).toHaveBeenCalledWith("pdf-token", "aipp-preview");
+        expect(dialog.getByTitle(file.title)).toHaveAttribute("src", "about:blank");
+    }
+    expect(dialog.queryByRole("button", { name: "在文件夹中显示" })).toBeNull();
+});
 
 it("should open a local HTML file using the WebView relay address", () => {
     // happy-dom has no native protocol handler. Use an inert URL for the converted address.
