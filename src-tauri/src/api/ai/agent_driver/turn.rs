@@ -142,6 +142,10 @@ pub(crate) async fn send_turn(app_handle: tauri::AppHandle, window: tauri::Windo
                 crate::acp_mcp_bridge::native_butler_instructions_with_catalog(&role, &payload, &dynamic_catalog)
                     .map_err(AppError::UnknownError)?,
             );
+        } else if !dynamic_catalog.is_empty() {
+            request.native_butler_role =
+                crate::acp_mcp_bridge::native_dynamic_mcp_instructions(&payload, &dynamic_catalog)
+                    .map_err(AppError::UnknownError)?;
         }
         preparation_stage = super::failure::AgentFailureStage::Configuration;
         let mut prepared = registry().prepare(&instance, &request, model_override.as_deref())?;

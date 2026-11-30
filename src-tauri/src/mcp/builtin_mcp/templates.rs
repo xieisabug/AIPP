@@ -116,6 +116,17 @@ pub fn is_agent_tool_visible_in_butler(kind: &str, tool_name: &str) -> bool {
     kind == "butler_main" || !is_butler_main_only_agent_tool(tool_name)
 }
 
+/// Returns true if a server command is excluded from the dynamic MCP catalog and
+/// `load_mcp_server` / `load_mcp_tool` discovery (either it is the loader itself or
+/// its tools are always injected directly).
+pub fn is_dynamic_catalog_excluded_command(command: Option<&str>) -> bool {
+    matches!(
+        command,
+        Some("aipp:dynamic_mcp" | "aipp:agent" | "aipp:ui_interaction" | "aipp:superadmin")
+    ) || command == Some(crate::vault::tool::COMMAND)
+        || command == Some(super::office::COMMAND)
+}
+
 /// Tools whose schemas stay in the model `tools` list while MCP dynamic loading is on.
 /// Other tools are discovered through load results and invoked via `call_mcp_tool`.
 pub fn is_dynamic_loading_fixed_tool(command: Option<&str>, tool_name: &str, is_butler: bool) -> bool {
@@ -677,16 +688,16 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
             },
             BuiltinToolInfo {
                 name: "load_mcp_server".into(),
-                description: "根据需求关键词检索 MCP 工具集目录，并返回对应工具集下的工具摘要。".into(),
+                description: "检索 MCP 工具集目录，并返回匹配工具集下的工具列表及摘要（同时匹配工具集名称、摘要、工具名和工具描述）。传空字符串或 \"*\" 可列出全部可用工具集。".into(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "name": {
                             "type": "string",
-                            "description": "要检索的工具集名称或关键词"
+                            "description": "可选。工具集名称或 1~2 个简短功能关键词；留空或传 \"*\" 列出全部可用工具集"
                         }
                     },
-                    "required": ["name"]
+                    "required": []
                 }),
             },
             BuiltinToolInfo {
@@ -713,14 +724,14 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
             },
             BuiltinToolInfo {
                 name: "load_mcp_tool".into(),
-                description: "按关键词加载 MCP 工具到当前会话，并在本次工具返回中给出这些工具的描述和参数定义。不会把它们的 schema 加入模型 tools。加载后用 call_mcp_tool 调用。".into(),
+                description: "按工具名或关键词加载 MCP 工具到当前会话，并在本次工具返回中给出这些工具的描述和参数定义。不会把它们的 schema 加入模型 tools。优先传精确的 server::tool 名称；模糊关键词会按相关性返回最匹配的前几个工具。加载后用 call_mcp_tool 调用。".into(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "names": {
                             "type": "array",
                             "items": { "type": "string" },
-                            "description": "需要加载的工具关键词列表；支持关键词或完整 server::tool 形式，可一次传入多个"
+                            "description": "需要加载的工具列表：优先传精确的 server::tool（如 [\"Search::web_fetch\"]），或传 1~2 个简短的核心关键词，避免把一整句需求拼成一个长字符串"
                         },
                         "server_name": {
                             "type": "string",

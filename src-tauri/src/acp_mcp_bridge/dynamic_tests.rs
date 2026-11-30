@@ -203,4 +203,23 @@ fn test_butler_context_tool_guidance_uses_published_catalog() {
     assert!(with_catalog.contains("## 可动态加载的 MCP 工具集目录"));
     assert!(with_catalog.contains("- `Search`：联网搜索与网页抓取"));
     assert!(with_catalog.contains("- `Notes`：暂无摘要"));
+
+    let ordinary_native = crate::acp_mcp_bridge::native_dynamic_mcp_instructions(
+        &with_server_loader.to_string(),
+        &catalog,
+    )
+    .unwrap()
+    .expect("ordinary native agent turn should receive dynamic catalog instructions");
+    assert!(ordinary_native.contains("aipp_t4_load_mcp_server"));
+    assert!(ordinary_native.contains("aipp_t1_load_mcp_tool"));
+    assert!(ordinary_native.contains("aipp_t2_call_mcp_tool"));
+    assert!(ordinary_native.contains("- `Search`：联网搜索与网页抓取"));
+    assert!(ordinary_native.contains("必须先调用"));
+
+    let disabled_native = crate::acp_mcp_bridge::native_dynamic_mcp_instructions(
+        &json!([{"server_id":1,"tools":[{"tool_id":1,"tool_name":"load_mcp_tool"}]}]).to_string(),
+        &catalog,
+    )
+    .unwrap();
+    assert!(disabled_native.is_none());
 }

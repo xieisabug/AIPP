@@ -71,11 +71,32 @@ pub(crate) fn assistant_dynamic_mcp_enabled(
     Ok(saved.as_deref().is_none_or(|value| parse_bool(value, true)))
 }
 
+fn compact_catalog_text(raw: &str, max_chars: usize) -> String {
+    let compact = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if compact.chars().count() <= max_chars {
+        compact
+    } else {
+        let truncated: String = compact.chars().take(max_chars).collect();
+        format!("{truncated}…")
+    }
+}
+
 pub(crate) fn collect_all_enabled_servers_for_dynamic_mode(
     app_handle: &tauri::AppHandle,
 ) -> Result<Vec<MCPServerWithTools>, AppError> {
     let db = MCPDatabase::new(app_handle)
         .map_err(|e| AppError::DatabaseError(format!("Failed to open MCP database: {}", e)))?;
+    collect_all_enabled_servers_for_dynamic_mode_from_db(&db)
+}
+
+pub(crate) fn collect_all_enabled_servers_for_dynamic_mode_from_db(
+    db: &MCPDatabase,
+) -> Result<Vec<MCPServerWithTools>, AppError> {
     let all_servers = db
         .get_mcp_servers()
         .map_err(|e| AppError::DatabaseError(format!("Failed to load MCP servers: {}", e)))?;
@@ -126,25 +147,31 @@ pub(crate) fn collect_all_enabled_servers_for_dynamic_mode(
     }
 
     let server_summary_map: HashMap<i64, String> = server_catalog
-        .iter()
-        .filter(|server| server.summary_generated_at.is_some())
-        .map(|server| (server.server_id, server.summary.clone()))
+        .into_iter()
+        .filter(|server| !server.summary.trim().is_empty())
+        .map(|server| (server.server_id, server.summary))
         .collect();
-    let summarized_server_ids: Vec<i64> = server_summary_map.keys().copied().collect();
-    if summarized_server_ids.is_empty() {
+    let enabled_server_ids: Vec<i64> = all_servers
+        .iter()
+        .filter(|server| {
+            server.is_enabled
+                && server.command.as_deref() != Some("aipp:dynamic_mcp")
+                && !loader_server_ids.contains(&server.id)
+        })
+        .map(|server| server.id)
+        .collect();
+    if enabled_server_ids.is_empty() {
         return Ok(result);
     }
 
-    let summary_map: HashMap<(i64, String), String> = tool_catalog
+    let summary_map: HashMap<i64, String> = tool_catalog
         .into_iter()
-        .filter(|tool| {
-            tool.summary_generated_at.is_some() && tool.server_enabled && tool.tool_enabled
-        })
-        .map(|tool| ((tool.server_id, tool.tool_name.clone()), tool.summary))
+        .filter(|tool| tool.server_enabled && tool.tool_enabled && !tool.summary.trim().is_empty())
+        .map(|tool| (tool.tool_id, tool.summary))
         .collect();
     let servers_with_tools =
-        db.get_mcp_servers_with_tools_by_ids(&summarized_server_ids).map_err(|e| {
-            AppError::DatabaseError(format!("Failed to load summarized MCP tools: {}", e))
+        db.get_mcp_servers_with_tools_by_ids(&enabled_server_ids).map_err(|e| {
+            AppError::DatabaseError(format!("Failed to load dynamic MCP tools: {}", e))
         })?;
     for (server, tools) in servers_with_tools {
         if !server.is_enabled
@@ -156,15 +183,28 @@ pub(crate) fn collect_all_enabled_servers_for_dynamic_mode(
         let tools: Vec<MCPToolInfo> = tools
             .into_iter()
             .filter(|tool| tool.is_enabled)
-            .filter_map(|tool| {
-                summary_map.get(&(server.id, tool.tool_name.clone())).map(|summary| MCPToolInfo {
+            .map(|tool| {
+                let raw_desc = tool.tool_description.unwrap_or_default();
+                let description = summary_map
+                    .get(&tool.id)
+                    .cloned()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| {
+                        let fallback = compact_catalog_text(&raw_desc, 160);
+                        if fallback.is_empty() {
+                            tool.tool_name.clone()
+                        } else {
+                            fallback
+                        }
+                    });
+                MCPToolInfo {
                     id: tool.id,
                     name: tool.tool_name,
-                    description: summary.clone(),
+                    description,
                     is_enabled: true,
                     is_auto_run: tool.is_auto_run,
                     parameters: tool.parameters.unwrap_or_else(|| "{}".to_string()),
-                })
+                }
             })
             .collect();
 
@@ -172,10 +212,16 @@ pub(crate) fn collect_all_enabled_servers_for_dynamic_mode(
             continue;
         }
 
+        let summary = server_summary_map
+            .get(&server.id)
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| compact_catalog_text(&server.description, 160));
+
         result.push(MCPServerWithTools {
             id: server.id,
             name: server.name,
-            summary: server_summary_map.get(&server.id).cloned().unwrap_or_default(),
+            summary,
             command: server.command,
             is_enabled: true,
             tools,
@@ -377,14 +423,15 @@ pub async fn format_mcp_prompt_with_filters(
 ## 使用原则
 1. 只能调用系统已加载的工具，禁止虚构工具名或参数
 2. 仅在有助于完成任务时调用；能靠自身知识完成时不调用
-3. 每条消息最多调用一个工具；如需多步骤，分多轮依次调用
-4. **Agent 工具、UI 交互工具和当前工具列表中的 SuperAdmin 工具始终可用，直接调用；其他工具必须先 `load_mcp_tool`，再用 `call_mcp_tool` 调用**
-5. 当用户明确要求使用某个 Skill / Agent 工作流时，应先调用 `load_skill` 读取该 Skill 的详细说明，再按说明执行
+3. 如需多步骤，可按需分轮调用；互不依赖的查询或加载工具可在同一轮并行调用
+4. **Agent 工具、UI 交互工具和当前工具列表中的 SuperAdmin 工具始终可用，直接调用；其他外部 MCP 工具在下方“工具集目录摘要”中按需动态加载（`load_mcp_tool` → `call_mcp_tool`）**
+5. **在告知用户没有某个外部工具或能力前，只要下方目录中存在可能相关的工具集，必须先调用 `load_mcp_server` 或 `load_mcp_tool` 核实，切勿仅凭当前已加载工具列表直接断言没有该工具**
+6. 当用户明确要求使用某个 Skill / Agent 工作流时，应先调用 `load_skill` 读取该 Skill 的详细说明，再按说明执行
 
-## 动态加载流程（必须按顺序执行）
-1. **浏览目录**：查看下方"工具集目录摘要"，确定目标工具集
-2. **查看工具列表**：调用 `load_mcp_server` 获取目标工具集的工具列表及摘要
-3. **加载工具**：调用 `load_mcp_tool` 将目标工具加载到当前会话（推荐 `server::tool` 格式）。描述和参数只出现在该次工具返回里
+## 动态加载流程
+1. **浏览目录**：查看下方"MCP 工具集目录摘要"，确定目标工具集或工具名
+2. **查看工具列表（可选）**：如果目录中未列出所需具体工具名，调用 `load_mcp_server` 获取目标工具集的完整工具列表及摘要（传工具集名称或 1~2 个简短关键词；留空或传 `"*"` 可列出全部工具集）
+3. **加载工具**：调用 `load_mcp_tool` 将目标工具加载到当前会话。**如果目录或上一步已给出具体工具名，优先直接传精确的 `server::tool` 格式**（可一次传多个）；模糊检索时请传 1~2 个简短核心关键词，不要把整句需求拼成一个长字符串。描述和参数只出现在该次工具返回里
 4. **调用工具**：使用 `call_mcp_tool`，将加载结果的 `server` 填入 `server_name`，`tool` 填入 `tool_name`，按返回的 `parameters` 定义填写实际参数对象。不要直接调用目标工具名
 5. 当调用失败提示"未加载"时，先 `load_mcp_tool` 再通过 `call_mcp_tool` 重试
 
@@ -399,8 +446,9 @@ pub async fn format_mcp_prompt_with_filters(
 2. 仅在有助于完成任务时调用；能靠自身知识完成时不调用
 3. 每条消息最多调用一个工具；如需多步骤，分多轮依次调用
 4. 工具调用必须放在消息的最末尾，调用之后禁止再输出任何文字
-5. **Agent 工具、UI 交互工具和当前工具列表中的 SuperAdmin 工具始终可用，直接调用；其他工具必须先 `load_mcp_tool`，再用 `call_mcp_tool` 调用**
-6. 当用户明确要求使用某个 Skill / Agent 工作流时，应先调用 `load_skill` 读取该 Skill 的详细说明，再按说明执行
+5. **Agent 工具、UI 交互工具和当前工具列表中的 SuperAdmin 工具始终可用，直接调用；其他外部 MCP 工具在下方“工具集目录摘要”中按需动态加载（`load_mcp_tool` → `call_mcp_tool`）**
+6. **在告知用户没有某个外部工具或能力前，只要下方目录中存在可能相关的工具集，必须先调用 `load_mcp_server` 或 `load_mcp_tool` 核实，切勿仅凭当前已加载工具列表直接断言没有该工具**
+7. 当用户明确要求使用某个 Skill / Agent 工作流时，应先调用 `load_skill` 读取该 Skill 的详细说明，再按说明执行
 
 ## 输出格式（强制）
 调用工具时，必须使用下面的**裸 XML 格式**直接输出，禁止用 Markdown 代码块（```）包裹：
@@ -422,10 +470,10 @@ pub async fn format_mcp_prompt_with_filters(
 - 调用未列出或未加载的工具名
 - 使用原生的工具调用格式
 
-## 动态加载流程（必须按顺序执行）
-1. **浏览目录**：查看下方"工具集目录摘要"，确定目标工具集
-2. **查看工具列表**：调用 `load_mcp_server` 获取目标工具集的工具列表及摘要
-3. **加载工具**：调用 `load_mcp_tool` 将目标工具加载到当前会话（推荐 `server::tool` 格式）。描述和参数只出现在该次工具返回里
+## 动态加载流程
+1. **浏览目录**：查看下方"MCP 工具集目录摘要"，确定目标工具集或工具名
+2. **查看工具列表（可选）**：如果目录中未列出所需具体工具名，调用 `load_mcp_server` 获取目标工具集的完整工具列表及摘要（传工具集名称或 1~2 个简短关键词；留空或传 `"*"` 可列出全部工具集）
+3. **加载工具**：调用 `load_mcp_tool` 将目标工具加载到当前会话。**如果目录或上一步已给出具体工具名，优先直接传精确的 `server::tool` 格式**（可一次传多个）；模糊检索时请传 1~2 个简短核心关键词，不要把整句需求拼成一个长字符串。描述和参数只出现在该次工具返回里
 4. **调用工具**：使用 `call_mcp_tool`，将加载结果的 `server` 填入 `server_name`，`tool` 填入 `tool_name`，按返回的 `parameters` 定义填写实际参数对象。不要直接调用目标工具名
 5. 当调用失败提示"未加载"时，先 `load_mcp_tool` 再通过 `call_mcp_tool` 重试
 
@@ -504,9 +552,9 @@ pub async fn format_mcp_prompt_with_filters(
         let mut tools_info = String::from("\n## MCP 工具集目录摘要\n\n");
         let mut has_toolset = false;
         for server_details in &mcp_info.enabled_servers {
-            if server_details.command.as_deref() == Some("aipp:dynamic_mcp")
-                || server_details.command.as_deref() == Some("aipp:agent")
-            {
+            if crate::mcp::builtin_mcp::templates::is_dynamic_catalog_excluded_command(
+                server_details.command.as_deref(),
+            ) {
                 continue;
             }
             if let Some(enabled_server_id) = enabled_servers {
@@ -525,11 +573,28 @@ pub async fn format_mcp_prompt_with_filters(
             } else {
                 server_details.summary.as_str()
             };
-            tools_info.push_str(&format!("- 工具集 `{}`：{}\n", server_details.name, summary));
+            let allowed_names = enabled_tools.and_then(|map| map.get(&server_details.name));
+            let tool_names: Vec<&str> = server_details
+                .tools
+                .iter()
+                .filter(|tool| {
+                    tool.is_enabled
+                        && allowed_names.is_none_or(|allowed| allowed.contains(&tool.name))
+                })
+                .map(|tool| tool.name.as_str())
+                .collect();
+            let tool_preview = crate::mcp::builtin_mcp::dynamic_search::format_server_tool_preview(
+                &tool_names,
+                crate::mcp::builtin_mcp::dynamic_search::CATALOG_TOOL_PREVIEW_LIMIT,
+            );
+            tools_info.push_str(&format!(
+                "- 工具集 `{}`：{}{}\n",
+                server_details.name, summary, tool_preview
+            ));
             has_toolset = true;
         }
         if !has_toolset {
-            tools_info.push_str("- 暂无可用工具集摘要，请先完成 MCP 工具集总结。\n");
+            tools_info.push_str("- 暂无可动态加载的外部工具集。\n");
         }
 
         return format!(
@@ -683,5 +748,103 @@ mod tests {
 
         assert!(prompt.contains("Load skill details"));
         assert!(prompt.contains("load_skill"));
+    }
+
+    #[test]
+    fn dynamic_mode_includes_unsummarized_enabled_servers_and_tools() {
+        let db = MCPDatabase {
+            conn: rusqlite::Connection::open_in_memory().unwrap(),
+        };
+        db.create_tables().unwrap();
+        db.conn
+            .execute_batch(
+                r#"
+                INSERT INTO mcp_server(id, name, description, command, transport_type, is_enabled, is_builtin)
+                VALUES
+                    (1, 'Agent', 'Agent tools', 'aipp:agent', 'stdio', 1, 1),
+                    (2, 'FreshFeishu', 'Feishu docs and calendar', NULL, 'http', 1, 0);
+                INSERT INTO mcp_server_tool(id, server_id, tool_name, tool_description, is_enabled, parameters)
+                VALUES
+                    (10, 1, 'load_mcp_tool', 'Load MCP tool', 1, '{}'),
+                    (20, 2, 'create_calendar_event', 'Create a calendar event in Feishu', 1, '{"type":"object"}');
+                "#,
+            )
+            .unwrap();
+        db.rebuild_dynamic_mcp_catalog_force().unwrap();
+        // Confirm summary_generated_at is still NULL for the unsummarized custom server.
+        let catalog = db.list_tool_catalog(Some(2)).unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert!(catalog[0].summary_generated_at.is_none());
+
+        let servers = collect_all_enabled_servers_for_dynamic_mode_from_db(&db).unwrap();
+        let feishu = servers
+            .iter()
+            .find(|s| s.name == "FreshFeishu")
+            .expect("unsummarized enabled server must still be visible in dynamic mode");
+        assert_eq!(feishu.summary, "Feishu docs and calendar");
+        assert_eq!(feishu.tools.len(), 1);
+        assert_eq!(feishu.tools[0].name, "create_calendar_event");
+        assert_eq!(feishu.tools[0].description, "Create a calendar event in Feishu");
+    }
+
+    #[tokio::test]
+    async fn dynamic_prompt_includes_inline_tool_preview_and_verify_guidance() {
+        let prompt = format_mcp_prompt_with_filters(
+            "assistant prompt".to_string(),
+            &MCPInfoForAssistant {
+                enabled_servers: vec![
+                    MCPServerWithTools {
+                        id: 1,
+                        name: "UI".to_string(),
+                        summary: "UI tools".to_string(),
+                        command: Some("aipp:ui_interaction".to_string()),
+                        is_enabled: true,
+                        tools: vec![MCPToolInfo {
+                            id: 1,
+                            name: "preview_file".to_string(),
+                            description: "Preview file".to_string(),
+                            is_enabled: true,
+                            is_auto_run: false,
+                            parameters: "{}".to_string(),
+                        }],
+                    },
+                    MCPServerWithTools {
+                        id: 2,
+                        name: "Feishu".to_string(),
+                        summary: "飞书办公协作".to_string(),
+                        command: None,
+                        is_enabled: true,
+                        tools: vec![
+                            MCPToolInfo {
+                                id: 2,
+                                name: "search_docs".to_string(),
+                                description: "搜索飞书文档".to_string(),
+                                is_enabled: true,
+                                is_auto_run: false,
+                                parameters: "{}".to_string(),
+                            },
+                            MCPToolInfo {
+                                id: 3,
+                                name: "create_event".to_string(),
+                                description: "创建日程".to_string(),
+                                is_enabled: true,
+                                is_auto_run: false,
+                                parameters: "{}".to_string(),
+                            },
+                        ],
+                    },
+                ],
+                use_native_toolcall: true,
+                dynamic_loading_enabled: true,
+            },
+            None,
+            None,
+        )
+        .await;
+
+        assert!(prompt.contains("- 工具集 `Feishu`：飞书办公协作（工具：search_docs, create_event）"));
+        assert!(!prompt.contains("- 工具集 `UI`："));
+        assert!(prompt.contains("必须先调用 `load_mcp_server` 或 `load_mcp_tool` 核实"));
+        assert!(prompt.contains("可在同一轮并行调用"));
     }
 }

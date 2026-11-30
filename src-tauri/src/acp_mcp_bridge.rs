@@ -397,9 +397,9 @@ pub(crate) fn native_butler_instructions_with_catalog(
     }
     if let (Some(load), Some(call)) = (registered("load_mcp_tool"), registered("call_mcp_tool")) {
         if let Some(load_server) = registered("load_mcp_server") {
-            instructions.push_str(&format!(" 动态工具可先用 {load_server} 查看工具集详情，再用 {load} 加载定义，最后用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按加载结果的 parameters 定义填写实际参数对象。"));
+            instructions.push_str(&format!(" 动态工具可先用 {load_server} 查看工具集详情（留空或传 \"*\" 列出全部），再用 {load} 加载定义（目录已列出工具名时优先直接传精确的 server::tool；模糊检索传 1~2 个简短核心词），最后用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按加载结果的 parameters 定义填写实际参数对象。在判断缺少某个外部工具或能力前，只要下方目录存在可能相关的工具集，必须先调用 {load_server} 或 {load} 核实。"));
         } else {
-            instructions.push_str(&format!(" 动态工具先用 {load} 加载定义，再用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按加载结果的 parameters 定义填写实际参数对象。"));
+            instructions.push_str(&format!(" 动态工具先用 {load} 加载定义（优先传精确的 server::tool，模糊检索传 1~2 个简短核心词），再用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按加载结果的 parameters 定义填写实际参数对象。"));
         }
     }
     if let (Some(inspect), Some(execute)) = (registered("superadmin_inspect"), registered("superadmin_execute")) {
@@ -413,6 +413,45 @@ pub(crate) fn native_butler_instructions_with_catalog(
         }
     }
     Ok(instructions)
+}
+
+/// Dynamic MCP instructions for ordinary (non-Butler) native Agent turns when
+/// dynamic loading is enabled. Returns `Ok(None)` if dynamic loading tools or
+/// catalog entries are not present.
+pub(crate) fn native_dynamic_mcp_instructions(
+    payload: &str,
+    dynamic_catalog: &[(String, String)],
+) -> Result<Option<String>, String> {
+    if dynamic_catalog.is_empty() {
+        return Ok(None);
+    }
+    let tools = parse_selected_mcp_tools(payload)?;
+    let registered = |name: &str| {
+        let mut matches = tools.iter().filter(|tool| tool.tool_name == name);
+        let tool = matches.next()?;
+        matches.next().is_none().then(|| acp_loaded_tool_name(tool.tool_id, name))
+    };
+    let (Some(load), Some(call)) = (registered("load_mcp_tool"), registered("call_mcp_tool")) else {
+        return Ok(None);
+    };
+    let mut instructions = String::from(
+        "## AIPP 动态 MCP 工具\n以下外部 MCP 工具集已安装并按需动态加载。",
+    );
+    if let Some(load_server) = registered("load_mcp_server") {
+        instructions.push_str(&format!(
+            " 如需查看某个工具集的完整工具列表，调用 {load_server}（留空或传 \"*\" 列出全部）；加载具体工具调用 {load}（目录已列出工具名时优先直接传精确的 server::tool，模糊检索传 1~2 个简短核心词）；加载后使用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按返回的 parameters 定义填写实际参数对象。在告知用户缺少某个外部工具或能力前，只要下方目录中存在可能相关的工具集，必须先调用 {load_server} 或 {load} 核实。"
+        ));
+    } else {
+        instructions.push_str(&format!(
+            " 先调用 {load} 加载定义（优先传精确的 server::tool，模糊检索传 1~2 个简短核心词），再用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按返回的 parameters 定义填写实际参数对象。"
+        ));
+    }
+    instructions.push_str("\n\n## 可动态加载的 MCP 工具集目录\n");
+    for (name, summary) in dynamic_catalog {
+        let summary = if summary.trim().is_empty() { "暂无摘要" } else { summary.trim() };
+        instructions.push_str(&format!("- `{name}`：{summary}\n"));
+    }
+    Ok(Some(instructions))
 }
 
 fn parse_selected_mcp_tools(raw: &str) -> Result<Vec<AcpSelectedMcpTool>, String> {

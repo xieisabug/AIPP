@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager};
 use tracing::{debug, error, instrument};
 
 pub mod agent;
+pub(crate) mod dynamic_search;
 pub mod interaction;
 pub mod choices;
 pub mod office;
@@ -65,20 +66,19 @@ fn get_conversation_kind(app_handle: &AppHandle, conversation_id: i64) -> Option
         .map(|c| c.conversation_kind)
 }
 
-fn matches_keyword(value: &str, keyword: &str) -> bool {
-    value.to_lowercase().contains(&keyword.to_lowercase())
-}
-
-fn parse_tool_selector(selector: &str) -> (Option<String>, String) {
-    let trimmed = selector.trim();
-    if let Some((server_name, tool_name)) = trimmed.split_once("::") {
-        let server_name = server_name.trim();
-        let tool_name = tool_name.trim();
-        if !server_name.is_empty() && !tool_name.is_empty() {
-            return (Some(server_name.to_lowercase()), tool_name.to_string());
-        }
+fn compact_fallback_summary(raw: &str, max_chars: usize) -> String {
+    let compact = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if compact.chars().count() <= max_chars {
+        compact
+    } else {
+        let truncated: String = compact.chars().take(max_chars).collect();
+        format!("{truncated}…")
     }
-    (None, trimmed.to_string())
 }
 
 fn should_filter_acp_native_dynamic_tools(
@@ -559,7 +559,7 @@ fn execute_dynamic_mcp_tool(
 ) -> Result<serde_json::Value, String> {
     let db =
         MCPDatabase::new(app_handle).map_err(|e| format!("Failed to open MCP database: {}", e))?;
-    let access = crate::mcp::assistant_access::Restrictions::conversation(app_handle,conversation_id)?;
+    let access = crate::mcp::assistant_access::Restrictions::conversation(app_handle, conversation_id)?;
     let _ = db.rebuild_dynamic_mcp_catalog();
     let acp_native_operation_server_ids = if should_filter_acp_native_dynamic_tools(
         app_handle,
@@ -569,75 +569,233 @@ fn execute_dynamic_mcp_tool(
     } else {
         std::collections::HashSet::new()
     };
-
-    let mut tool_catalog = db.list_tool_catalog(None).map_err(|e| format!("Failed to list MCP tool catalog: {e}"))?;
-    let kind = conversation_id.and_then(|id| get_conversation_kind(app_handle, id));
-    if kind.as_deref() != Some(templates::GROUP_MEMBER_KIND) {
-        let agent_servers: std::collections::HashSet<_> = db.get_mcp_servers().map_err(|e| e.to_string())?
-            .into_iter().filter(|s| s.is_builtin && s.command.as_deref() == Some("aipp:agent")).map(|s| s.id).collect();
-        tool_catalog.retain(|t| t.tool_name != "read_group_history" || !agent_servers.contains(&t.server_id));
-    }
     let hidden_search_server_ids: std::collections::HashSet<i64> = if cfg!(mobile) {
-        db.get_mcp_servers().map_err(|e| e.to_string())?.into_iter()
-            .filter(|server| crate::api::mobile_capability::hidden_mobile_tool(
-                &server.transport_type, server.command.as_deref(), "search_web",
-            ))
-            .map(|server| server.id).collect()
+        db.get_mcp_servers()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|server| {
+                crate::api::mobile_capability::hidden_mobile_tool(
+                    &server.transport_type,
+                    server.command.as_deref(),
+                    "search_web",
+                )
+            })
+            .map(|server| server.id)
+            .collect()
     } else {
         std::collections::HashSet::new()
     };
+
+    execute_dynamic_mcp_tool_with_db(
+        &db,
+        &access,
+        &acp_native_operation_server_ids,
+        &hidden_search_server_ids,
+        tool_name,
+        args,
+        conversation_id,
+    )
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedDynamicTool {
+    tool_id: i64,
+    server_name: String,
+    tool_name: String,
+    summary: String,
+    raw_description: String,
+    parameters: String,
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedDynamicServer {
+    server_name: String,
+    summary: String,
+    tools: Vec<ResolvedDynamicTool>,
+}
+
+fn collect_dynamic_discovery_servers(
+    db: &MCPDatabase,
+    access: &crate::mcp::assistant_access::Restrictions,
+    acp_native_operation_server_ids: &std::collections::HashSet<i64>,
+    hidden_search_server_ids: &std::collections::HashSet<i64>,
+) -> Result<Vec<ResolvedDynamicServer>, String> {
+    let all_servers = db
+        .get_mcp_servers()
+        .map_err(|e| format!("Failed to load MCP servers: {e}"))?;
+    let server_catalog_map: std::collections::HashMap<i64, String> = db
+        .list_server_capability_catalog()
+        .map_err(|e| format!("Failed to list MCP toolset catalog: {e}"))?
+        .into_iter()
+        .filter(|entry| !entry.summary.trim().is_empty())
+        .map(|entry| (entry.server_id, entry.summary))
+        .collect();
+    let tool_catalog_map: std::collections::HashMap<i64, String> = db
+        .list_tool_catalog(None)
+        .map_err(|e| format!("Failed to list MCP tool catalog: {e}"))?
+        .into_iter()
+        .filter(|entry| !entry.summary.trim().is_empty())
+        .map(|entry| (entry.tool_id, entry.summary))
+        .collect();
+
+    let eligible_ids: Vec<i64> = all_servers
+        .iter()
+        .filter(|server| {
+            server.is_enabled
+                && access.server(server.id)
+                && !templates::is_dynamic_catalog_excluded_command(server.command.as_deref())
+                && server.name != "MCP 动态加载工具"
+        })
+        .map(|server| server.id)
+        .collect();
+    if eligible_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let servers_with_tools = db
+        .get_mcp_servers_with_tools_by_ids(&eligible_ids)
+        .map_err(|e| format!("Failed to load MCP server tools: {e}"))?;
+
+    let mut result = Vec::new();
+    for (server, tools) in servers_with_tools {
+        if !server.is_enabled
+            || !access.server(server.id)
+            || templates::is_dynamic_catalog_excluded_command(server.command.as_deref())
+            || server.name == "MCP 动态加载工具"
+        {
+            continue;
+        }
+        let server_summary = server_catalog_map
+            .get(&server.id)
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| compact_fallback_summary(&server.description, 160));
+        let mut resolved_tools = Vec::new();
+        for tool in tools {
+            if !tool.is_enabled || !access.tool(server.id, tool.id) {
+                continue;
+            }
+            if hidden_search_server_ids.contains(&server.id) && tool.tool_name == "search_web" {
+                continue;
+            }
+            if is_acp_native_duplicate_dynamic_tool(
+                acp_native_operation_server_ids,
+                server.id,
+                &tool.tool_name,
+            ) {
+                continue;
+            }
+            let raw_description = tool.tool_description.unwrap_or_default();
+            let summary = tool_catalog_map
+                .get(&tool.id)
+                .cloned()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    let fallback = compact_fallback_summary(&raw_description, 160);
+                    if fallback.is_empty() {
+                        tool.tool_name.clone()
+                    } else {
+                        fallback
+                    }
+                });
+            resolved_tools.push(ResolvedDynamicTool {
+                tool_id: tool.id,
+                server_name: server.name.clone(),
+                tool_name: tool.tool_name,
+                summary,
+                raw_description,
+                parameters: tool.parameters.unwrap_or_else(|| "{}".to_string()),
+            });
+        }
+        if resolved_tools.is_empty() {
+            continue;
+        }
+        resolved_tools.sort_by(|a, b| a.tool_name.cmp(&b.tool_name));
+        result.push(ResolvedDynamicServer {
+            server_name: server.name,
+            summary: server_summary,
+            tools: resolved_tools,
+        });
+    }
+    result.sort_by(|a, b| a.server_name.cmp(&b.server_name));
+    Ok(result)
+}
+
+fn execute_dynamic_mcp_tool_with_db(
+    db: &MCPDatabase,
+    access: &crate::mcp::assistant_access::Restrictions,
+    acp_native_operation_server_ids: &std::collections::HashSet<i64>,
+    hidden_search_server_ids: &std::collections::HashSet<i64>,
+    tool_name: &str,
+    args: &serde_json::Value,
+    conversation_id: Option<i64>,
+) -> Result<serde_json::Value, String> {
+    let servers = collect_dynamic_discovery_servers(
+        db,
+        access,
+        acp_native_operation_server_ids,
+        hidden_search_server_ids,
+    )?;
+    let available_server_names: Vec<String> =
+        servers.iter().map(|s| s.server_name.clone()).collect();
+
     match tool_name {
         "load_mcp_server" => {
-            let keyword = args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "Missing required parameter: name".to_string())?;
-            let catalogs = db
-                .list_server_capability_catalog()
-                .map_err(|e| format!("Failed to list MCP toolset catalog: {}", e))?;
-            let mut matched_servers = Vec::new();
-            for server in catalogs {
-                if server.summary_generated_at.is_none() || !access.server(server.server_id) {
-                    continue;
-                }
-                if !matches_keyword(&server.server_name, keyword)
-                    && !matches_keyword(&server.summary, keyword)
-                {
-                    continue;
-                }
-                let tools: Vec<serde_json::Value> = tool_catalog
+            let queries: Vec<String> = if let Some(values) = args.get("names").and_then(|v| v.as_array()) {
+                values
                     .iter()
-                    .filter(|tool| {
-                        tool.server_id == server.server_id
-                            && access.tool(tool.server_id,tool.tool_id)
-                            && !(hidden_search_server_ids.contains(&tool.server_id) && tool.tool_name == "search_web")
-                            && tool.server_enabled
-                            && tool.tool_enabled
-                            && tool.summary_generated_at.is_some()
-                            && tool.server_name != "MCP 动态加载工具"
-                            && !is_acp_native_duplicate_dynamic_tool(
-                                &acp_native_operation_server_ids,
-                                tool.server_id,
-                                &tool.tool_name,
-                            )
-                    })
-                    .map(|tool| build_dynamic_mcp_server_tool_item(&tool.tool_name, &tool.summary))
-                    .collect();
-                if acp_native_operation_server_ids.contains(&server.server_id) && tools.is_empty() {
-                    continue;
-                }
-                matched_servers.push(build_dynamic_mcp_server_item(
-                    &server.server_name,
-                    &server.summary,
-                    tools,
-                ));
-            }
+                    .filter_map(|v| v.as_str())
+                    .map(|v| v.to_string())
+                    .collect()
+            } else if let Some(single) = args.get("name").and_then(|v| v.as_str()) {
+                vec![single.to_string()]
+            } else {
+                vec![String::new()]
+            };
+
+            let candidates: Vec<dynamic_search::ServerSearchCandidate> = servers
+                .iter()
+                .map(|server| dynamic_search::ServerSearchCandidate {
+                    server_name: server.server_name.clone(),
+                    summary: server.summary.clone(),
+                    tools: server
+                        .tools
+                        .iter()
+                        .map(|tool| dynamic_search::ServerToolSnippet {
+                            tool_name: tool.tool_name.clone(),
+                            summary: tool.summary.clone(),
+                            raw_description: tool.raw_description.clone(),
+                        })
+                        .collect(),
+                })
+                .collect();
+
+            let matched_indices = dynamic_search::search_servers(
+                &candidates,
+                &queries,
+                dynamic_search::MAX_KEYWORD_SERVER_RESULTS,
+            );
+            let matched_servers: Vec<serde_json::Value> = matched_indices
+                .into_iter()
+                .map(|idx| {
+                    let server = &servers[idx];
+                    let tools: Vec<serde_json::Value> = server
+                        .tools
+                        .iter()
+                        .map(|tool| build_dynamic_mcp_server_tool_item(&tool.tool_name, &tool.summary))
+                        .collect();
+                    build_dynamic_mcp_server_item(&server.server_name, &server.summary, tools)
+                })
+                .collect();
 
             if matched_servers.is_empty() {
                 Ok(serde_json::json!({
                     "content": [{
                         "type": "text",
-                        "text": format!("No MCP toolset matched '{}'. Try another keyword.", keyword)
+                        "text": dynamic_search::format_server_not_found_message(
+                            &queries,
+                            &available_server_names,
+                        )
                     }],
                     "isError": true
                 }))
@@ -655,7 +813,11 @@ fn execute_dynamic_mcp_tool(
         }
         "load_mcp_tool" => {
             let names = if let Some(values) = args.get("names").and_then(|v| v.as_array()) {
-                values.iter().filter_map(|v| v.as_str()).map(|v| v.to_string()).collect::<Vec<_>>()
+                values
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|v| v.to_string())
+                    .collect::<Vec<_>>()
             } else if let Some(single) = args.get("name").and_then(|v| v.as_str()) {
                 vec![single.to_string()]
             } else {
@@ -666,100 +828,67 @@ fn execute_dynamic_mcp_tool(
             }
             let conversation_id = conversation_id
                 .ok_or_else(|| "load_mcp_tool requires conversation context".to_string())?;
-            let server_filter =
-                args.get("server_name").and_then(|v| v.as_str()).map(|v| v.to_lowercase());
-            let mut selected = Vec::new();
-            let mut selected_ids = std::collections::HashSet::new();
+            let server_filter = args
+                .get("server_name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|v| !v.is_empty());
 
-            for keyword in &names {
-                let (name_server_filter, name_keyword) = parse_tool_selector(keyword);
-                if name_keyword.is_empty() {
-                    continue;
-                }
-                for tool in &tool_catalog {
-                    if hidden_search_server_ids.contains(&tool.server_id) && tool.tool_name == "search_web" {
-                        continue;
-                    }
-                    if !tool.server_enabled || !tool.tool_enabled || !access.tool(tool.server_id,tool.tool_id) {
-                        continue;
-                    }
-                    if tool.summary_generated_at.is_none() {
-                        continue;
-                    }
-                    if tool.server_name == "MCP 动态加载工具" {
-                        continue;
-                    }
-                    if is_acp_native_duplicate_dynamic_tool(
-                        &acp_native_operation_server_ids,
-                        tool.server_id,
-                        &tool.tool_name,
-                    ) {
-                        continue;
-                    }
-                    if let Some(filter) = &server_filter {
-                        if !matches_keyword(&tool.server_name, filter) {
-                            continue;
-                        }
-                    }
-                    if let Some(filter) = &name_server_filter {
-                        if !matches_keyword(&tool.server_name, filter) {
-                            continue;
-                        }
-                    }
-                    let matched = if name_server_filter.is_some() {
-                        matches_keyword(&tool.tool_name, &name_keyword)
-                    } else {
-                        matches_keyword(&tool.tool_name, &name_keyword)
-                            || matches_keyword(&tool.summary, &name_keyword)
-                            || matches_keyword(&tool.server_name, &name_keyword)
-                    };
-                    if !matched {
-                        continue;
-                    }
-                    if selected_ids.insert(tool.tool_id) {
-                        selected.push(tool.clone());
-                    }
-                }
-            }
+            let flat_tools: Vec<&ResolvedDynamicTool> =
+                servers.iter().flat_map(|s| s.tools.iter()).collect();
+            let candidates: Vec<dynamic_search::ToolSearchCandidate> = flat_tools
+                .iter()
+                .map(|tool| dynamic_search::ToolSearchCandidate {
+                    server_name: tool.server_name.clone(),
+                    tool_name: tool.tool_name.clone(),
+                    summary: tool.summary.clone(),
+                    raw_description: tool.raw_description.clone(),
+                })
+                .collect();
 
-            if selected.is_empty() {
+            let selection = dynamic_search::search_and_select_tools(
+                &candidates,
+                &names,
+                server_filter,
+                dynamic_search::MAX_FUZZY_LOADED_TOOLS,
+                dynamic_search::MAX_MORE_CANDIDATES,
+            );
+
+            if selection.selected_indices.is_empty() {
+                let filtered_server_tools: Vec<String> = server_filter
+                    .map(|filter| {
+                        let filter_lower = filter.to_lowercase();
+                        servers
+                            .iter()
+                            .filter(|s| {
+                                s.server_name.to_lowercase().contains(&filter_lower)
+                                    || dynamic_search::normalize_identifier(&s.server_name)
+                                        == dynamic_search::normalize_identifier(filter)
+                            })
+                            .flat_map(|s| {
+                                s.tools
+                                    .iter()
+                                    .map(move |t| format!("{}::{}", s.server_name, t.tool_name))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 Ok(serde_json::json!({
                     "content": [{
                         "type": "text",
-                        "text": format!("No MCP tool matched {:?}. Try more specific keywords.", names)
+                        "text": dynamic_search::format_tool_not_found_message(
+                            &names,
+                            server_filter,
+                            &available_server_names,
+                            &filtered_server_tools,
+                        )
                     }],
                     "isError": true
                 }))
             } else {
-                let mut server_ids = Vec::new();
-                let mut seen_server_ids = std::collections::HashSet::new();
-                for tool in &selected {
-                    if seen_server_ids.insert(tool.server_id) {
-                        server_ids.push(tool.server_id);
-                    }
-                }
-                let mut tool_definition_map: std::collections::HashMap<i64, (String, String)> =
-                    std::collections::HashMap::new();
-                if !server_ids.is_empty() {
-                    let server_tool_pairs = db
-                        .get_mcp_servers_with_tools_by_ids(&server_ids)
-                        .map_err(|e| format!("Failed to load MCP tool definitions: {}", e))?;
-                    for (_server, tools) in server_tool_pairs {
-                        for actual_tool in tools {
-                            if actual_tool.is_enabled {
-                                tool_definition_map.insert(
-                                    actual_tool.id,
-                                    (
-                                        actual_tool.tool_description.unwrap_or_default(),
-                                        actual_tool.parameters.unwrap_or_else(|| "{}".to_string()),
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
                 let mut loaded = Vec::new();
-                for tool in &selected {
+                for idx in selection.selected_indices {
+                    let tool = flat_tools[idx];
                     db.upsert_conversation_loaded_tool(
                         conversation_id,
                         tool.tool_id,
@@ -768,17 +897,13 @@ fn execute_dynamic_mcp_tool(
                     .map_err(|e| {
                         format!("Failed to persist loaded tool {}: {}", tool.tool_name, e)
                     })?;
-                    let (description, parameters_json) = tool_definition_map
-                        .get(&tool.tool_id)
-                        .cloned()
-                        .unwrap_or_else(|| (String::new(), "{}".to_string()));
-                    let resolved_description = if description.trim().is_empty() {
+                    let resolved_description = if tool.raw_description.trim().is_empty() {
                         tool.summary.clone()
                     } else {
-                        description
+                        tool.raw_description.clone()
                     };
                     let parameters_schema = serde_json::from_str::<serde_json::Value>(
-                        &parameters_json,
+                        &tool.parameters,
                     )
                     .unwrap_or_else(|_| {
                         serde_json::json!({
@@ -793,12 +918,23 @@ fn execute_dynamic_mcp_tool(
                         parameters_schema,
                     ));
                 }
+                let mut payload = serde_json::json!({ "tools": loaded });
+                if selection.truncated {
+                    payload["truncated"] = serde_json::json!(true);
+                    payload["more_candidates"] = serde_json::json!(selection
+                        .more_candidates
+                        .into_iter()
+                        .map(|(server, tool)| format!("{server}::{tool}"))
+                        .collect::<Vec<_>>());
+                    payload["hint"] = serde_json::json!(format!(
+                        "模糊检索仅加载了相关性最高的 {} 个工具；如需其他候选请直接传精确的 server::tool 名称调用 load_mcp_tool。",
+                        dynamic_search::MAX_FUZZY_LOADED_TOOLS
+                    ));
+                }
                 Ok(serde_json::json!({
                     "content": [{
                         "type": "json",
-                        "json": {
-                            "tools": loaded
-                        }
+                        "json": payload
                     }],
                     "isError": false
                 }))
@@ -2512,6 +2648,132 @@ mod tests {
         assert!(payload.get("parameters_json").is_none());
         assert!(payload.get("is_auto_run").is_none());
         assert!(payload.get("tool_definition").is_none());
+    }
+
+    #[test]
+    fn dynamic_mcp_tools_discover_unsummarized_servers_and_handle_multi_keyword_queries() {
+        let db = MCPDatabase {
+            conn: rusqlite::Connection::open_in_memory().unwrap(),
+        };
+        db.create_tables().unwrap();
+        db.conn
+            .execute_batch(
+                r#"
+                INSERT INTO mcp_server(id, name, description, command, transport_type, is_enabled, is_builtin)
+                VALUES
+                    (1, 'Agent', 'Agent tools', 'aipp:agent', 'stdio', 1, 1),
+                    (2, 'Feishu', '飞书办公消息与文档', NULL, 'http', 1, 0),
+                    (3, 'Ops', 'File operations', NULL, 'stdio', 1, 0);
+                INSERT INTO mcp_server_tool(id, server_id, tool_name, tool_description, is_enabled, parameters)
+                VALUES
+                    (10, 1, 'load_mcp_server', 'Load server', 1, '{}'),
+                    (20, 2, 'create_calendar_event', 'Create a calendar event and invite attendees', 1, '{"type":"object"}'),
+                    (21, 2, 'list_approvals', 'List pending Feishu approval requests', 1, '{"type":"object"}');
+                "#,
+            )
+            .unwrap();
+        for i in 0..10 {
+            db.conn
+                .execute(
+                    "INSERT INTO mcp_server_tool(id, server_id, tool_name, tool_description, is_enabled, parameters)
+                     VALUES (?1, 3, ?2, ?3, 1, '{\"type\":\"object\"}')",
+                    rusqlite::params![100 + i, format!("file_op_{i}"), format!("Perform file operation {i}")],
+                )
+                .unwrap();
+        }
+        db.rebuild_dynamic_mcp_catalog_force().unwrap();
+        // Give Feishu::create_calendar_event a Chinese AI summary while leaving list_approvals unsummarized.
+        db.update_tool_catalog_summary(20, "创建飞书日历日程与会议邀请").unwrap();
+
+        let access = crate::mcp::assistant_access::Restrictions::default();
+        let empty_set = std::collections::HashSet::new();
+
+        // 1. load_mcp_server matches nested unsummarized tool ("approval") even when server summary doesn't mention it.
+        let by_nested_tool = execute_dynamic_mcp_tool_with_db(
+            &db,
+            &access,
+            &empty_set,
+            &empty_set,
+            "load_mcp_server",
+            &serde_json::json!({ "name": "approval" }),
+            Some(9),
+        )
+        .unwrap();
+        assert_eq!(by_nested_tool["isError"], false);
+        assert_eq!(by_nested_tool["content"][0]["json"]["servers"][0]["server"], "Feishu");
+
+        // 2. load_mcp_server with empty args lists all loadable servers (excluding aipp:agent).
+        let list_all = execute_dynamic_mcp_tool_with_db(
+            &db,
+            &access,
+            &empty_set,
+            &empty_set,
+            "load_mcp_server",
+            &serde_json::json!({}),
+            Some(9),
+        )
+        .unwrap();
+        let server_names: Vec<&str> = list_all["content"][0]["json"]["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["server"].as_str().unwrap())
+            .collect();
+        assert_eq!(server_names, vec!["Feishu", "Ops"]);
+
+        // 3. load_mcp_tool succeeds with multi-keyword Chinese query instead of failing on substring contains.
+        let multi_kw = execute_dynamic_mcp_tool_with_db(
+            &db,
+            &access,
+            &empty_set,
+            &empty_set,
+            "load_mcp_tool",
+            &serde_json::json!({ "names": ["飞书 日历 会议 预定"] }),
+            Some(9),
+        )
+        .unwrap();
+        assert_eq!(multi_kw["isError"], false);
+        assert_eq!(multi_kw["content"][0]["json"]["tools"][0]["tool"], "create_calendar_event");
+        assert!(db.is_tool_loaded_for_conversation(9, 2, "create_calendar_event").unwrap());
+
+        // 4. Broad fuzzy load caps at MAX_FUZZY_LOADED_TOOLS and reports truncated + more_candidates.
+        let broad = execute_dynamic_mcp_tool_with_db(
+            &db,
+            &access,
+            &empty_set,
+            &empty_set,
+            "load_mcp_tool",
+            &serde_json::json!({ "names": ["file operation"] }),
+            Some(9),
+        )
+        .unwrap();
+        assert_eq!(broad["isError"], false);
+        assert_eq!(
+            broad["content"][0]["json"]["tools"].as_array().unwrap().len(),
+            dynamic_search::MAX_FUZZY_LOADED_TOOLS
+        );
+        assert_eq!(broad["content"][0]["json"]["truncated"], true);
+        assert_eq!(
+            broad["content"][0]["json"]["more_candidates"].as_array().unwrap().len(),
+            2
+        );
+
+        // 5. No-match error lists available servers and never tells model to use "more specific keywords".
+        let no_match = execute_dynamic_mcp_tool_with_db(
+            &db,
+            &access,
+            &empty_set,
+            &empty_set,
+            "load_mcp_tool",
+            &serde_json::json!({ "names": ["completely_nonexistent_xyz"] }),
+            Some(9),
+        )
+        .unwrap();
+        assert_eq!(no_match["isError"], true);
+        let err_text = no_match["content"][0]["text"].as_str().unwrap();
+        assert!(err_text.contains("Feishu"));
+        assert!(err_text.contains("Ops"));
+        assert!(!err_text.contains("more specific"));
     }
 
     #[test]

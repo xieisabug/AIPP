@@ -192,28 +192,38 @@ pub(crate) fn collect_native_dynamic_mcp_catalog(
         .iter()
         .filter(|server| server.is_enabled)
         .filter(|server| {
-            !matches!(
+            !crate::mcp::builtin_mcp::templates::is_dynamic_catalog_excluded_command(
                 server.command.as_deref(),
-                Some(
-                    "aipp:dynamic_mcp"
-                        | "aipp:agent"
-                        | "aipp:ui_interaction"
-                        | "aipp:superadmin"
-                )
-            ) && server.command.as_deref() != Some(crate::vault::tool::COMMAND)
-                && server.command.as_deref() != Some(crate::mcp::builtin_mcp::office::COMMAND)
+            )
         })
-        .filter(|server| {
-            server.tools.iter().any(|tool| {
-                tool.is_enabled
-                    && !(server.command.as_deref() == Some("aipp:operation")
-                        && matches!(
-                            tool.name.as_str(),
-                            "read_file" | "write_file" | "execute_bash" | "get_bash_output"
-                        ))
-            })
+        .filter_map(|server| {
+            let tool_names: Vec<&str> = server
+                .tools
+                .iter()
+                .filter(|tool| {
+                    tool.is_enabled
+                        && !(server.command.as_deref() == Some("aipp:operation")
+                            && matches!(
+                                tool.name.as_str(),
+                                "read_file" | "write_file" | "execute_bash" | "get_bash_output"
+                            ))
+                })
+                .map(|tool| tool.name.as_str())
+                .collect();
+            if tool_names.is_empty() {
+                return None;
+            }
+            let summary_base = if server.summary.trim().is_empty() {
+                "暂无摘要"
+            } else {
+                server.summary.trim()
+            };
+            let tool_preview = crate::mcp::builtin_mcp::dynamic_search::format_server_tool_preview(
+                &tool_names,
+                crate::mcp::builtin_mcp::dynamic_search::CATALOG_TOOL_PREVIEW_LIMIT,
+            );
+            Some((server.name.clone(), format!("{summary_base}{tool_preview}")))
         })
-        .map(|server| (server.name.clone(), server.summary.clone()))
         .collect();
     catalog.sort_by(|left, right| left.0.cmp(&right.0));
     catalog.dedup_by(|left, right| left.0 == right.0);
@@ -6800,8 +6810,8 @@ mod tests {
         assert_eq!(
             super::collect_native_dynamic_mcp_catalog(&servers),
             vec![
-                ("Feishu".to_string(), "飞书协作".to_string()),
-                ("Search".to_string(), "联网搜索".to_string()),
+                ("Feishu".to_string(), "飞书协作（工具：send_message）".to_string()),
+                ("Search".to_string(), "联网搜索（工具：search_web）".to_string()),
             ]
         );
     }
