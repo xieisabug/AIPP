@@ -320,10 +320,11 @@ export default function ButlerGroupTranscript({ groupId, permissions, historyLoa
 
     useEffect(() => {
         if (historyLoaded && sourceSeq && chatIdBySeq.has(sourceSeq)) {
+            startNavigation();
             jumpToQuoted(sourceSeq);
             onSourceLocated?.();
         }
-    }, [historyLoaded, sourceSeq, chatIdBySeq, jumpToQuoted, onSourceLocated]);
+    }, [historyLoaded, sourceSeq, chatIdBySeq, startNavigation, jumpToQuoted, onSourceLocated]);
 
     const reminders = useMemo(() => {
         const items: GroupReminder[] = [];

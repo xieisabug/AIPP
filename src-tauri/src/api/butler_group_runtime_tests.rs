@@ -60,6 +60,9 @@ fn test_group_quick_route_uses_quote_author_single_member_or_router() {
     let quoted = message(3, Some(2), "初稿");
     assert_eq!(quick_route(&message(5, None, "改短点"), &members, Some(&quoted)),
         Routing::Plan(Plan { responders: vec![2], rounds: 1 }));
+    let previous = group::Message { sender_member: Some(42), sender_assistant: Some(12), ..quoted };
+    assert_eq!(quick_route(&message(5, None, "改短点"), &members, Some(&previous)),
+        Routing::Plan(Plan { responders: vec![2], rounds: 1 }));
     // 引用自己的消息或系统提示不算点名
     assert_eq!(quick_route(&message(5, None, "补充"), &members, Some(&message(4, None, "我说的"))), Routing::Ask(None));
     assert_eq!(quick_route(&message(5, None, "在吗"), &members[..1], None),

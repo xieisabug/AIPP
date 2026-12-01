@@ -13,6 +13,7 @@ fn database() -> Connection {
         INSERT INTO butler_main_state VALUES (10);",
     )
     .unwrap();
+    crate::db::butler_group::schema(&conn).unwrap();
     conn
 }
 
@@ -46,6 +47,24 @@ fn test_ui_search_only_returns_public_butler_messages() {
     assert_eq!(hits[2]["bot_id"], 2);
     assert_eq!(hits[4]["speaker"], "用户");
     assert_eq!(hits[4]["text"], "周报 主会话");
+}
+
+#[test]
+fn test_ui_search_only_matches_visible_group_reply_and_uses_its_public_position() {
+    let conn = database();
+    conn.execute_batch("INSERT INTO conversation VALUES (60,NULL,'评审群','butler_group'),(61,2,'旧执行会话','butler_group_member');
+        INSERT INTO butler_chat_group(id,name) VALUES(60,'评审群');").unwrap();
+    let source = message(&conn, 61, "response", "执行细节", Some(r#"{"agent_final":{"text":"公开答复"}}"#));
+    conn.execute("INSERT INTO butler_chat_group_message(group_id,seq,kind,body,sender_member,sender_assistant,sender_name,source_conversation_id,source_message_id)
+        VALUES(60,19,'message','执行细节',3,2,'原署名',61,?1)", [source]).unwrap();
+    let names = HashMap::new();
+    assert!(ui_search(&conn, &names, "执行细节", 50, 0).unwrap().is_empty());
+    let hits = ui_search(&conn, &names, "公开答复", 50, 0).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0]["text"], "公开答复");
+    assert_eq!(hits[0]["speaker"], "原署名");
+    assert_eq!(hits[0]["message_id"], 19);
+    assert_eq!(hits[0]["conversation_id"], 60);
 }
 
 #[test]

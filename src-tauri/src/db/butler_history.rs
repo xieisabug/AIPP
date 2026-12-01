@@ -30,16 +30,19 @@ fn entry(row: &Row<'_>, names: &HashMap<i64, String>) -> rusqlite::Result<Value>
     let bot_id: Option<i64> = row.get(3)?;
     let title: String = row.get(4)?;
     let kind: String = row.get(2)?;
-    let bot = bot_id.and_then(|id| names.get(&id)).cloned().unwrap_or_else(|| {
-        if kind == "butler_contact" {
-            title.clone()
-        } else {
-            format!("历史助手 #{}", bot_id.unwrap_or(0))
-        }
-    });
+    let bot = if kind == super::butler_group::GROUP_KIND {
+        "群聊".to_string()
+    } else if let Some(name) = bot_id.and_then(|id| names.get(&id)) {
+        name.clone()
+    } else if kind == "butler_contact" {
+        title.clone()
+    } else {
+        format!("历史助手 #{}", bot_id.unwrap_or(0))
+    };
     let origin: Option<String> = row.get(6)?;
     let role: String = row.get(5)?;
     let speaker = match (origin.as_deref(), role.as_str()) {
+        _ if kind == super::butler_group::GROUP_KIND => row.get(7)?,
         (Some("butler_peer"), _) => {
             row.get::<_, Option<String>>(7)?.unwrap_or_else(|| "协作助手".into())
         }
@@ -118,8 +121,7 @@ pub fn context(
     read().map_err(|e| e.to_string())?.ok_or_else(|| format!("管家消息 {id} 不存在或不在可读范围"))
 }
 
-/// 管家窗口左上角搜索：在管家主会话、联系人私聊（均含已归档）与派工任务中检索公开消息。
-/// 返回完整正文，由调用方按命中位置截取摘要；按消息 id 倒序分页。
+/// 管家窗口搜索，按时间合并会话消息与群公开发言。群命中用 (群 id, seq) 定位原文。
 pub fn ui_search(
     conn: &Connection,
     names: &HashMap<i64, String>,
@@ -127,10 +129,23 @@ pub fn ui_search(
     limit: u32,
     offset: u32,
 ) -> rusqlite::Result<Vec<Value>> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function("butler_group_public_body", 3, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(super::butler_group::public_body(ctx.get(0)?, ctx.get(1)?, ctx.get(2)?)))?;
     let from = from_clause();
     let sql = format!(
-        "{ROWS}m.text, 0 {from} AND instr(lower(m.text),lower(?1))>0
-        ORDER BY m.id DESC LIMIT ?2 OFFSET ?3"
+        "WITH hits(position, conversation_id, kind, bot_id, name, role, origin, sender, stamp, archived, text, truncated) AS (
+            {ROWS}m.text, 0 {from}
+            UNION ALL
+            SELECT p.seq, g.id, 'butler_group', p.sender_assistant, g.name,
+                CASE WHEN p.sender_member IS NULL THEN 'user' ELSE 'response' END,
+                NULL, p.sender_name, p.created_at, 0, CASE WHEN src.metadata_json IS NULL THEN p.body
+                    ELSE butler_group_public_body(p.body, src.content, src.metadata_json) END, 0
+            FROM butler_chat_group_message p JOIN butler_chat_group g ON g.id=p.group_id
+            LEFT JOIN message src ON src.id=p.source_message_id AND src.conversation_id=p.source_conversation_id
+            WHERE p.kind='message'
+        ) SELECT * FROM hits WHERE instr(lower(text),lower(?1))>0
+        ORDER BY julianday(stamp) DESC, position DESC, conversation_id DESC LIMIT ?2 OFFSET ?3"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![query, limit, offset], |row| entry(row, names))?;

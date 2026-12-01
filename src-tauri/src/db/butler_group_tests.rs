@@ -81,49 +81,59 @@ fn test_group_rename_targets_id_and_preserves_members_history_context_and_memory
 }
 
 #[test]
-fn test_group_clear_history_resets_only_this_group_and_starts_fresh() {
+fn test_group_reset_preserves_searchable_history_and_starts_fresh() {
     let mut conn = setup();
     let (group, roster) = group_with(&mut conn, &["甲", "乙", "丙"]);
     let (other, other_roster) = group_with(&mut conn, &["甲"]);
-    let unaffected = reply(&conn, other_roster[0].conversation_id, "另一群的记录");
     let q = post_user(&mut conn, group.id, "old", "@甲 旧问题", None).unwrap();
-    let old_turn = route(&mut conn, group.id, q.seq, &[roster[0].id], 1).unwrap()[0];
-    run(&mut conn, old_turn);
-    let old = member_conversations(&conn, group.id).unwrap();
-    assert!(clear_history(&conn, group.id, &old, q.seq).is_err());
-    stop(&mut conn, group.id).unwrap();
+    let t = route(&mut conn, group.id, q.seq, &[roster[0].id], 1).unwrap()[0];
+    run(&mut conn, t);
+    reply(&conn, roster[0].conversation_id, "旧答复");
+    let published = finish_turn(&mut conn, t, Outcome::Reply("旧答复".into())).unwrap().unwrap().reply.unwrap();
+    let followup = post_user(&mut conn, group.id, "follow", "@甲 继续", None).unwrap();
+    let running = route(&mut conn, group.id, followup.seq, &[roster[0].id], 1).unwrap()[0];
+    run(&mut conn, running);
+    post_user(&mut conn, group.id, "pending", "待调度", None).unwrap();
     remove_member(&mut conn, group.id, roster[2].id, "移出了丙").unwrap();
-    reply(&conn, roster[2].conversation_id, "已退群成员的旧记录");
-    crate::db::butler_memory::schema(&conn).unwrap();
-    conn.execute("INSERT INTO butler_memory(content,scope_type,scope_id,created_at,updated_at) VALUES('群记忆','group',?1,1,1)", [group.id]).unwrap();
-    assert!(clear_history(&conn, group.id, &old, q.seq).is_err());
-    let through = get(&conn, group.id).unwrap().seq;
-    clear_history(&conn, group.id, &old, through).unwrap();
-    let current = members(&conn, group.id).unwrap();
-    assert_eq!(current.iter().map(|m| m.assistant_id).collect::<Vec<_>>(), vec![roster[0].assistant_id, roster[1].assistant_id]);
-    assert!(current.iter().all(|m| m.active && !old.contains(&m.conversation_id)));
-    assert_eq!(get(&conn, group.id).unwrap().name, group.name);
-    assert!(last_message(&conn, group.id).unwrap().is_none());
-    assert!(turn(&conn, old_turn).is_err());
-    assert_eq!(conn.query_row("SELECT count(*) FROM message WHERE id<>?1", [unaffected], |r| r.get::<_, i64>(0)).unwrap(), 0);
-    assert_eq!(conn.query_row("SELECT content FROM butler_memory WHERE scope_id=?1", [group.id], |r| r.get::<_, String>(0)).unwrap(), "群记忆");
-    assert!(last_message(&conn, other.id).unwrap().is_some());
+    let expected = [roster[0].conversation_id, roster[1].conversation_id];
+    let stopped = reset_context(&mut conn, group.id, &expected).unwrap();
+    assert_eq!(stopped.iter().map(|t| t.id).collect::<Vec<_>>(), [running]);
+    assert!(!has_pending_route(&conn, group.id).unwrap());
+    assert!(finish_turn(&mut conn, running, Outcome::Reply("迟到的回复".into())).unwrap().is_none());
+    assert!(reset_context(&mut conn, group.id, &expected).is_err());
+    assert_eq!(message(&conn, group.id, published.seq).unwrap(), published);
+    assert_eq!(active_members(&conn, other.id).unwrap()[0].conversation_id, other_roster[0].conversation_id);
+    let current = active_members(&conn, group.id).unwrap();
+    assert_eq!(current.len(), 2);
+    for (new, old) in current.iter().zip(&roster) {
+        assert_eq!(new.assistant_id, old.assistant_id);
+        assert_ne!(new.conversation_id, old.conversation_id);
+        let history = read_history(&conn, new.conversation_id, serde_json::from_value(serde_json::json!({"query":"旧答复"})).unwrap()).unwrap();
+        assert_eq!(history["messages"][0]["seq"], published.seq);
+    }
+    conn.execute_batch("CREATE TABLE butler_main_state(butler_conversation_id INTEGER);").unwrap();
+    let hits = crate::db::butler_history::ui_search(&conn, &Default::default(), "旧", 10, 0).unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["conversation_id"], group.id);
+    assert_eq!(hits[0]["conversation_kind"], GROUP_KIND);
+    assert_eq!(hits[0]["message_id"], published.seq);
+    assert_eq!(hits[0]["speaker"], "甲");
+    assert_eq!(hits[1]["message_id"], q.seq);
     let new = post_user(&mut conn, group.id, "new", "@甲 新问题", None).unwrap();
-    let new_turn = route(&mut conn, group.id, new.seq, &[current[0].id], 1).unwrap()[0];
-    assert!(new_turn > old_turn && new.seq > through);
-    let (_, _, input) = run(&mut conn, new_turn);
-    assert!(input.contains("新问题") && !input.contains("旧问题"));
+    let next = route(&mut conn, group.id, new.seq, &[current[0].id], 1).unwrap()[0];
+    let (_, _, input) = run(&mut conn, next);
+    assert!(input.contains("新问题") && !input.contains("旧问题") && !input.contains("旧答复"));
 }
 
 #[test]
-fn test_group_clear_history_rolls_back_if_a_member_cannot_be_recreated() {
+fn test_group_reset_rolls_back_if_a_member_cannot_be_recreated() {
     let mut conn = setup();
     let (group, roster) = group_with(&mut conn, &["甲", "乙"]);
     let old = member_conversations(&conn, group.id).unwrap();
     let old_reply = reply(&conn, roster[0].conversation_id, "原始执行记录");
     conn.execute_batch("CREATE TRIGGER fail_replacement BEFORE INSERT ON butler_chat_group_member
         WHEN NEW.name='乙' BEGIN SELECT RAISE(ABORT, '模拟新会话写入失败'); END;").unwrap();
-    let error = clear_history(&conn, group.id, &old, group.seq).unwrap_err();
+    let error = reset_context(&mut conn, group.id, &old).unwrap_err();
     assert!(error.to_string().contains("模拟新会话写入失败"));
     assert_eq!(member_conversations(&conn, group.id).unwrap(), old);
     assert_eq!(last_message(&conn, group.id).unwrap().unwrap().seq, group.seq);
@@ -719,7 +729,7 @@ fn test_reset_member_context_opens_fresh_session_and_preserves_history() {
 
 /// 附件与公开消息一起提交，按选择顺序回放。相同请求不能改变附件或重复派发。
 #[test]
-fn test_group_attachment_atomic_post_retry_and_clear() {
+fn test_group_attachment_atomic_post_retry_and_reset() {
     let mut conn = setup();
     let (group, roster) = group_with(&mut conn, &["甲"]);
     conn.execute_batch("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url,attachment_content,group_file_order) VALUES(1,-1,1,'shot.png','data:image/png;base64,AA==',NULL),
@@ -736,8 +746,9 @@ fn test_group_attachment_atomic_post_retry_and_clear() {
     assert!(queued[0].body_with_files().contains("[图片：shot.png]"));
     assert!(queued[0].attachment_list.iter().all(|f|f.attachment_content.is_none()));
     stop(&mut conn,group.id).unwrap();
-    clear_history(&conn,group.id,&[roster[0].conversation_id],get(&conn,group.id).unwrap().seq).unwrap();
-    assert_eq!(conn.query_row("SELECT count(*) FROM message_attachment",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+    reset_context(&mut conn, group.id, &[roster[0].conversation_id]).unwrap();
+    let history = messages(&conn, group.id, None, 10).unwrap();
+    assert_eq!(history.iter().find(|message| message.seq == post.seq), Some(&post));
 }
 
 /// 多人点名、稍后补读、显式引用与入群界限都按当前成员的本群输入判定。

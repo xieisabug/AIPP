@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Eraser, Loader2, Trash2, UserMinus, UserPlus, Users } from "lucide-react";
+import { Loader2, RefreshCw, Trash2, UserMinus, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
 import IconButton from "@/components/IconButton";
 import useFileManagement from "@/hooks/useFileManagement";
@@ -65,15 +65,14 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
     const framelessTitleBar = useFramelessTitleBar();
     const drag = dragRegionProps(framelessTitleBar);
     const [inviteOpen, setInviteOpen] = useState(false);
-    const [confirmation, setConfirmation] = useState<"clear" | "delete" | null>(null);
-    const [clearing, setClearing] = useState(false);
+    const [confirmation, setConfirmation] = useState<"reset" | "delete" | null>(null);
+    const [resetting, setResetting] = useState(false);
     const [nameDraft, setNameDraft] = useState("");
     const pendingPost = useRef<{ signature: string; key: string } | null>(null);
     const [localPost, setLocalPost] = useState<ButlerGroupMessage>();
     const historyLoaded = useRef(false);
     const loadedThrough = useRef(0);
     const revision = useRef(0);
-    const historyEpoch = useRef(0);
 
     const refresh = useCallback(async (replaceHistory = false) => {
         if (replaceHistory) historyLoaded.current = false;
@@ -102,25 +101,12 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
         }
     }, [groupId]);
 
-    const resetHistory = useCallback(() => {
-        ++historyEpoch.current;
-        pendingPost.current = null;
-        setLocalPost(undefined);
-        setQuote(null);
-        setDetail(previous => previous && { ...previous, messages: [], turns: [], interaction_turns: [], routing: false });
-        return refresh(true);
-    }, [refresh]);
-
     useEffect(() => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         void refresh();
-        const subscription = groups.onButlerGroupChanged((changed, historyCleared) => {
+        const subscription = groups.onButlerGroupChanged(changed => {
             if (changed !== groupId) return;
             clearTimeout(timer);
-            if (historyCleared) {
-                void resetHistory();
-                return;
-            }
             timer = setTimeout(() => afterSendMotion(() => void refresh()), 80);
         });
         const sync = listen("conversation_data_changed", () => {
@@ -133,7 +119,7 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
             ++revision.current;
             void subscription.then(stop => stop()).catch(() => {});
         };
-    }, [groupId, refresh, resetHistory]);
+    }, [groupId, refresh]);
 
     const messages = detail?.messages ?? [];
     const displayMessages = useMemo(() =>
@@ -174,9 +160,8 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
 
     const send = async (body: string) => {
         const files = fileInfoList ?? [];
-        if ((!body && !files.length) || sending || clearing) return;
+        if ((!body && !files.length) || sending || resetting) return;
         const ids = files.map(file => file.id);
-        const epoch = historyEpoch.current;
         const replyTo = quote?.id ?? null;
         const signature = JSON.stringify([body, replyTo, ids]);
         if (pendingPost.current?.signature !== signature) {
@@ -195,17 +180,14 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
         clearFileInfoList();
         try {
             const message = await groups.postButlerGroupMessage(groupId, requestKey, body, replyTo, ids);
-            if (epoch !== historyEpoch.current) return;
             pendingPost.current = null;
             // 用同一 request_key 将正式序号交给已经上屏的气泡；等发送动画结束再换，避免整表重渲染掉帧。
             afterSendMotion(() => {
-                if (epoch !== historyEpoch.current) return;
                 setLocalPost(current => current?.request_key === requestKey ? undefined : current);
                 setDetail(previous => previous ? { ...previous, routing: true, messages: mergeMessages(previous.messages, [message]) } : previous);
                 void refresh();
             });
         } catch (error) {
-            if (epoch !== historyEpoch.current) return;
             setLocalPost(current => current && { ...current, sendStatus: "failed", sendError: String(error) });
             setDraft(current => current || body);
             if (quote) setQuote(current => current ?? quote);
@@ -268,17 +250,17 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
         }
     };
 
-    const clearHistory = async () => {
-        setClearing(true);
+    const resetContext = async () => {
+        setResetting(true);
         try {
-            await groups.clearButlerGroupHistory(groupId);
-            await resetHistory();
-            setPanelOpen(false);
-            toast.success("已清空群聊历史消息");
+            const result = await groups.resetButlerGroupContext(groupId, members.map(member => member.conversation_id));
+            await refresh();
+            if (result.errors.length) toast.warning(`群成员上下文已重置，停止旧回复时出错：${result.errors.join("；")}`);
+            else toast.success("已重置群成员上下文");
         } catch (error) {
             toast.error(String(error));
         } finally {
-            setClearing(false);
+            setResetting(false);
         }
     };
 
@@ -312,9 +294,12 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
             </button>
             <div className="flex items-center justify-end gap-1 self-stretch" {...drag}>
                 <OnboardingSetupChip />
-                <ConversationStatsDialog groupId={groupId} />
                 <IconButton icon={<Users className="h-4 w-4 text-icon" />} ghost title="群成员"
                     onClick={() => { setNameDraft(detail.name); setPanelOpen(true); }} />
+                <ConversationStatsDialog groupId={groupId} />
+                <IconButton icon={resetting ? <Loader2 className="h-4 w-4 animate-spin text-icon" /> : <RefreshCw className="h-4 w-4 text-icon" />}
+                    ghost title="重置群成员上下文" disabled={sending || resetting || !members.length}
+                    onClick={() => setConfirmation("reset")} />
                 <WindowControls className="ml-2" />
             </div>
         </div>
@@ -388,11 +373,7 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
                     </section>
                     <ButlerMemoryPanel conversationId={groupId} scope="group" />
                     <GroupRoutingModelCard />
-                    <Button variant="ghost" className="mt-auto justify-start gap-2" disabled={sending || clearing || !messages.length}
-                        onClick={() => setConfirmation("clear")}>
-                        <Eraser className="size-4" />清空历史消息
-                    </Button>
-                    <Button variant="ghost" className="justify-start gap-2 text-destructive hover:text-destructive" disabled={clearing} onClick={() => setConfirmation("delete")}>
+                    <Button variant="ghost" className="mt-auto justify-start gap-2 text-destructive hover:text-destructive" disabled={resetting} onClick={() => setConfirmation("delete")}>
                         <Trash2 className="size-4" />删除群聊
                     </Button>
                 </div>
@@ -409,19 +390,19 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
         <AlertDialog open={confirmation !== null} onOpenChange={open => { if (!open) setConfirmation(null); }}>
             <AlertDialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
                 <AlertDialogHeader className="border-b border-border px-4 py-3 text-left sm:px-5">
-                    <AlertDialogTitle className="text-base font-semibold">{confirmation === "clear" ? `清空「${detail.name}」的历史消息？` : `删除群聊「${detail.name}」？`}</AlertDialogTitle>
+                    <AlertDialogTitle className="text-base font-semibold">{confirmation === "reset" ? `重置「${detail.name}」的成员上下文？` : `删除群聊「${detail.name}」？`}</AlertDialogTitle>
                 </AlertDialogHeader>
                 <div className="px-4 py-4 sm:px-5">
                     <AlertDialogDescription className="text-sm leading-relaxed text-muted-foreground">
-                        {confirmation === "clear"
-                            ? "将停止当前回复，永久删除本群的消息和成员在本群的执行记录。群名、成员和群记忆会保留。"
+                        {confirmation === "reset"
+                            ? "将停止当前回复。所有成员从新的上下文开始，群消息和群记忆会保留，旧消息仍可搜索和翻阅。"
                             : "群消息和成员在本群的执行记录都会删除，成员的私聊不受影响。正在进行的回复会先停止。"}
                     </AlertDialogDescription>
                 </div>
                 <AlertDialogFooter className="flex-row items-center justify-end gap-2 border-t border-border bg-background px-4 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:px-5">
                     <AlertDialogCancel className="min-h-11 px-4 sm:min-h-9">取消</AlertDialogCancel>
-                    <AlertDialogAction className="min-h-11 bg-destructive px-5 text-white hover:bg-destructive/90 sm:min-h-9"
-                        onClick={() => void (confirmation === "clear" ? clearHistory() : deleteGroup())}>{confirmation === "clear" ? "清空" : "删除"}</AlertDialogAction>
+                    <AlertDialogAction className={confirmation === "delete" ? "min-h-11 bg-destructive px-5 text-white hover:bg-destructive/90 sm:min-h-9" : "min-h-11 px-5 sm:min-h-9"}
+                        onClick={() => void (confirmation === "reset" ? resetContext() : deleteGroup())}>{confirmation === "reset" ? "重置" : "删除"}</AlertDialogAction>
                 </AlertDialogFooter>
             </AlertDialogContent>
         </AlertDialog>

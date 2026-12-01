@@ -3951,7 +3951,7 @@ pub async fn list_butler_contact_previews(
     Ok(previews)
 }
 
-/// 管家窗口搜索：只检索管家模式产生的公开消息（主会话含归档、联系人私聊、派工任务）。
+/// 管家窗口搜索：只检索管家模式产生的公开消息（主会话含归档、联系人私聊、派工任务及群聊公开发言）。
 #[tauri::command]
 pub async fn search_butler_messages(
     app_handle: AppHandle,

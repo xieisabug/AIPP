@@ -125,8 +125,12 @@ pub(super) fn quick_route(message: &group::Message, members: &[group::Member], q
     if mentioned.len() > 1 {
         return Routing::Ask(Some(mentioned));
     }
-    if let Some(author) = quoted.and_then(|q| q.sender_member).filter(|id| members.iter().any(|m| m.id == *id)) {
-        return single(author);
+    if let Some(quote) = quoted {
+        let author = members.iter().find(|member| Some(member.id) == quote.sender_member
+            || (Some(member.assistant_id) == quote.sender_assistant && quote.seq > member.joined_after));
+        if let Some(author) = author {
+            return single(author.id);
+        }
     }
     if members.len() == 1 {
         return single(members[0].id);

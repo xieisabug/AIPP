@@ -353,14 +353,17 @@ function scheduleHighlightAttempt({
     align,
     setShiningMessageIds,
     clearPendingScrollMessageId,
+    mountTarget,
 }: {
     container: HTMLElement;
     messageId: number;
     align: MessageScrollAlign;
     setShiningMessageIds: React.Dispatch<React.SetStateAction<Set<number>>>;
     clearPendingScrollMessageId: (messageId: number | null) => void;
+    mountTarget?: () => void;
 }) {
     let attempts = 0;
+    let frame: number;
     const tryHighlight = () => {
         const target = container.querySelector(
             `[data-message-id='${messageId}']`,
@@ -383,10 +386,13 @@ function scheduleHighlightAttempt({
             return;
         }
 
-        requestAnimationFrame(tryHighlight);
+        // 打开长会话时，虚拟列表首次测量及初始贴底可能晚于跳转请求。
+        if (attempts % 6 === 1) mountTarget?.();
+        frame = requestAnimationFrame(tryHighlight);
     };
 
-    requestAnimationFrame(tryHighlight);
+    frame = requestAnimationFrame(tryHighlight);
+    return () => cancelAnimationFrame(frame);
 }
 
 const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
@@ -1234,14 +1240,13 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
                 });
             }
 
-            scheduleHighlightAttempt({
+            return scheduleHighlightAttempt({
                 container,
                 messageId: pendingScrollMessageId,
                 align: pendingScrollAlign,
                 setShiningMessageIds,
                 clearPendingScrollMessageId,
             });
-            return;
         }
 
         const targetIndex = historyItems.findIndex((item) =>
@@ -1252,19 +1257,21 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
             return;
         }
 
-        virtuosoRef.current?.scrollToIndex({
+        const mountTarget = () => virtuosoRef.current?.scrollToIndex({
             index: targetIndex,
             align: pendingScrollAlign,
             // start 对齐时预留顶部空隙；渲染后高亮阶段会按实测位置再精确校正一次
             offset: pendingScrollAlign === "start" ? -MESSAGE_SCROLL_START_GAP_PX : 0,
             behavior: "auto",
         });
-        scheduleHighlightAttempt({
+        mountTarget();
+        return scheduleHighlightAttempt({
             container,
             messageId: pendingScrollMessageId,
             align: pendingScrollAlign,
             setShiningMessageIds,
             clearPendingScrollMessageId,
+            mountTarget,
         });
     }, [
         clearPendingScrollMessageId,

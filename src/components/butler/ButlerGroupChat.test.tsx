@@ -26,7 +26,7 @@ class ResizeObserverMock {
 const api = vi.hoisted(() => ({
     markRepliesRead: vi.fn().mockResolvedValue(undefined), getButlerGroup: vi.fn(), listOlderButlerGroupMessages: vi.fn(), postButlerGroupMessage: vi.fn(),
     stopButlerGroupReplies: vi.fn(), addButlerGroupMembers: vi.fn(), removeButlerGroupMember: vi.fn(),
-    renameButlerGroup: vi.fn(), deleteButlerGroup: vi.fn(), clearButlerGroupHistory: vi.fn(), onButlerGroupChanged: vi.fn(),
+    renameButlerGroup: vi.fn(), deleteButlerGroup: vi.fn(), resetButlerGroupContext: vi.fn(), onButlerGroupChanged: vi.fn(),
 }));
 vi.mock("@/services/butlerGroupService", () => api);
 vi.mock("@/services/butlerMemoryService", () => ({
@@ -119,22 +119,24 @@ beforeEach(() => {
 });
 
 describe("ButlerGroupChat", () => {
-    it("should clear history only after confirmation and leave the group open", async () => {
-        api.clearButlerGroupHistory.mockImplementation(async () => {
-            api.getButlerGroup.mockResolvedValue(detail({ messages: [], interaction_turns: [] }));
-        });
+    it("should reset member contexts only after confirmation and keep group messages visible", async () => {
+        api.resetButlerGroupContext.mockResolvedValue({ stopped: 0, errors: [] });
         renderChat();
         expect(await screen.findByText("初稿如下")).toBeInTheDocument();
-        fireEvent.click(screen.getByTitle("群聊信息"));
-        fireEvent.click(screen.getByRole("button", { name: "清空历史消息" }));
+        const resetContext = screen.getByRole("button", { name: "重置群成员上下文" });
+        expect(resetContext.closest('[data-aipp-slot="butler-group-header"]')).not.toBeNull();
+        fireEvent.click(resetContext);
         fireEvent.click(screen.getByRole("button", { name: "取消" }));
-        expect(api.clearButlerGroupHistory).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole("button", { name: "清空历史消息" }));
-        fireEvent.click(screen.getByRole("button", { name: "清空" }));
-        await waitFor(() => expect(screen.queryByText("初稿如下")).toBeNull());
-        expect(api.clearButlerGroupHistory).toHaveBeenCalledWith(7);
+        expect(api.resetButlerGroupContext).not.toHaveBeenCalled();
+        fireEvent.click(resetContext);
+        fireEvent.click(screen.getByRole("button", { name: "重置" }));
+        await waitFor(() => expect(resetContext).toBeEnabled());
+        expect(screen.getByText("初稿如下")).toBeInTheDocument();
+        expect(api.resetButlerGroupContext).toHaveBeenCalledWith(7, [101, 102]);
         expect(api.deleteButlerGroup).not.toHaveBeenCalled();
         expect(screen.getByLabelText("群聊消息")).toBeInTheDocument();
+        fireEvent.click(screen.getByTitle("群聊信息"));
+        expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "重置群成员上下文" })).toBeNull();
     });
 
     it("should cycle from an older mention to a live question and approval without acting on either", async () => {

@@ -389,6 +389,11 @@ function ButlerExperimentWindow() {
     );
     const handleSearchSelect = useCallback((hit: ButlerMessageSearchHit) => {
         const conversationId = String(hit.conversation_id);
+        if (hit.conversation_kind === "butler_group") {
+            selectGroup({ id: hit.conversation_id });
+            if (hit.message_id) setPendingScroll({ conversationId, messageId: hit.message_id });
+            return;
+        }
         const assistant = hit.conversation_kind === "butler_contact"
             ? assistants.find(item => item.id === hit.assistant_id)
             : undefined;
@@ -402,7 +407,7 @@ function ButlerExperimentWindow() {
         setGroupId(null);
         setHistoryView({ conversationId, title: hit.conversation_name });
         if (hit.message_id) setPendingScroll({ conversationId, messageId: hit.message_id });
-    }, [assistants, mainConversationId, selectContact]);
+    }, [assistants, mainConversationId, selectContact, selectGroup]);
     useEffect(() => {
         if (!pendingScroll || pendingScroll.conversationId !== activeConversationId) return;
         let attempts = 0;
@@ -1354,7 +1359,7 @@ function ButlerExperimentWindow() {
                 onOpenChange={setSearchOpen}
                 onSelectResult={handleSearchSelect}
                 search={searchMessages}
-                placeholder="搜索管家、私聊与派工任务中的消息..."
+                placeholder="搜索管家、私聊、群聊和派工消息..."
                 description="搜索管家模式产生的消息"
             />
             {assistantItemActions.dialogs}

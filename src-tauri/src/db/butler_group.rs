@@ -471,14 +471,17 @@ fn load_files(conn: &Connection, mut row: Message, previews: bool) -> rusqlite::
 
 fn public_message_row(r: &Row<'_>) -> rusqlite::Result<Message> {
     let mut row = message_row(r)?;
-    if let (Some(body), Some(meta)) = (r.get::<_, Option<String>>(12)?, r.get::<_, Option<String>>(13)?) {
-        if row.body == body.trim() {
-            if let Some(text) = super::butler_execution::agent_final_text(&body, Some(&meta)) {
-                row.body = text.trim().to_owned();
-            }
+    row.body = public_body(row.body, r.get(12)?, r.get(13)?);
+    Ok(row)
+}
+
+pub(super) fn public_body(published: String, source: Option<String>, metadata: Option<String>) -> String {
+    if let Some(body) = source.filter(|body| body.trim() == published) {
+        if let Some(text) = super::butler_execution::agent_final_text(&body, metadata.as_deref()) {
+            return text.trim().to_owned();
         }
     }
-    Ok(row)
+    published
 }
 
 /// 按时间正序返回最新一页；`before` 用于向上翻页。
@@ -1282,27 +1285,23 @@ pub fn member_conversations(conn: &Connection, group: i64) -> Result<Vec<i64>> {
     Ok(members(conn, group)?.into_iter().map(|m| m.conversation_id).collect())
 }
 
-/// 在同一事务中删除公开历史、清理历任成员的执行记录并为当前成员创建空白会话。
-pub fn clear_history(conn: &Connection, group: i64, expected_conversations: &[i64], through: i64) -> Result<()> {
-    let _journals = super::cascade_delete::prepare_transaction(conn, "conversation")?;
-    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    let room = get(&tx, group)?;
-    let previous = members(&tx, group)?;
-    ensure!(room.seq == through && previous.iter().map(|m| m.conversation_id).eq(expected_conversations.iter().copied()),
-        "群聊 #{} 在清空前有新消息或成员变更，请重新确认", group);
-    ensure!(open_turns(&tx, group)?.is_empty() && !has_pending_route(&tx, group)?, "群聊 #{group} 仍有待处理的回复，请停止后重试");
-    tx.execute("DELETE FROM butler_chat_group_turn WHERE group_id=?1", [group])?;
-    tx.execute("DELETE FROM butler_chat_group_message WHERE group_id=?1", [group])?;
-    super::cascade_delete::delete_by_owner(&tx, "message", "conversation_id", group)?;
-    for member in &previous {
-        super::conversation_db::cascade_delete_conversation(&tx, member.conversation_id)
-            .with_context(|| format!("清理群成员会话 #{}", member.conversation_id))?;
-    }
-    for member in previous.iter().filter(|m| m.active) {
-        insert_member(&tx, &room, member.assistant_id, &member.name)?;
+/// 取消旧消息的待调度工作，在同一事务里重开全部当前成员的执行会话。
+pub fn reset_context(conn: &mut Connection, group: i64, expected: &[i64]) -> Result<Vec<Turn>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    get(&tx, group)?;
+    let members = active_members(&tx, group)?;
+    ensure!(!members.is_empty(), "群里没有成员");
+    ensure!(members.iter().map(|m| m.conversation_id).eq(expected.iter().copied()),
+        "群成员或上下文已变更，请刷新后重试");
+    tx.execute("UPDATE butler_chat_group_message SET route_state='cancelled' WHERE group_id=?1 AND route_state='pending'", [group])?;
+    notice(&tx, group, "notice", "你重置了群成员的上下文")?;
+    let mut running = Vec::new();
+    for member in members {
+        let reset = reset_member_in_transaction(&tx, group, member.assistant_id)?;
+        running.extend(reset.running_turns);
     }
     tx.commit()?;
-    Ok(())
+    Ok(running)
 }
 
 /// 应用重启后，上次未结束的回复已经失去执行者：有完整结果的照常公开，否则说明中断原因，不自动重做。
