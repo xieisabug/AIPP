@@ -50,7 +50,7 @@ const HISTORY_PAGE_SIZE = 200;
 export default function ButlerGroupChat({ groupId, chiefName, assistants, onDeleted, sourceSeq, onSourceLocated }: Props) {
     const [detail, setDetail] = useState<ButlerGroupDetail | null>(null);
     const [loadError, setLoadError] = useState("");
-    const { fileInfoList, clearFileInfoList, returnFiles, handleChooseFile, handlePaste, handleDeleteFile, handleDropFiles, addLocalPaths } = useFileManagement();
+    const { fileInfoList, composerAttachments, clearFileInfoList, returnFiles, handleChooseFile, handlePaste, handleDeleteFile, handleDropFiles, addLocalPaths } = useFileManagement();
     const { isDragging, setIsDragging, dropRef } = useFileDropHandler(handleDropFiles, addLocalPaths, !!detail);
     const [draft, setDraft] = useState("");
     // 引用与私聊共用同一套组件：悬浮条/右键菜单的“引用回复”写入这里，输入框上方显示引用标签。id 是群消息序号。
@@ -325,7 +325,7 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
         <InputArea
             permissionConversationIds={members.map(member => member.conversation_id)}
             allowAttachmentOnlySend
-            fileInfoList={fileInfoList}
+            fileInfoList={composerAttachments}
             handleChooseFile={handleChooseFile}
             handlePaste={handlePaste}
             handleDeleteFile={handleDeleteFile}

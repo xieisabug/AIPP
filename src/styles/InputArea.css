@@ -242,6 +242,10 @@ button.input-area-attachment-name {
     display: none;
 }
 
+.input-area-img-wrapper .input-area-attachment-icon {
+    margin-inline: auto;
+}
+
 .input-area-image-preview-button {
     position: absolute;
     inset: 0;

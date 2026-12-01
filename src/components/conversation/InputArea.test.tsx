@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emit } from "@tauri-apps/api/event";
 import InputArea from "./InputArea";
+import useFileManagement from "@/hooks/useFileManagement";
 import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 
 vi.mock("../../utils/caretCoordinates", () => ({
@@ -110,6 +111,38 @@ describe("InputArea slash completion", () => {
         render(<InputAreaHarness initialText="   " onSend={onSend} />);
         await userEvent.click(screen.getByRole("button", { name: "发送" }));
         expect(onSend).toHaveBeenCalledWith("继续你的工作");
+    });
+
+    it("should show a removable placeholder on paste and enable sending once the image is ready", async () => {
+        let finish!: (value: unknown) => void;
+        const registration = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+        mockInvokeHandler("add_attachment", registration);
+        const onSend = vi.fn();
+        function Composer() {
+            const { composerAttachments, handlePaste, handleDeleteFile, fileInfoList } = useFileManagement();
+            const [inputText, setInputText] = useState("这张图");
+            return <InputArea inputText={inputText} setInputText={setInputText} fileInfoList={composerAttachments}
+                handlePaste={handlePaste} handleDeleteFile={handleDeleteFile} handleSend={() => onSend(fileInfoList)}
+                aiIsResponsing={false} placement="bottom" />;
+        }
+        render(<Composer />);
+        const textbox = screen.getByRole("textbox");
+        const send = screen.getByRole("button", { name: "发送" });
+        const image = new File(["png"], "截图.png", { type: "image/png" });
+        fireEvent.paste(textbox, { clipboardData: { files: [image] } });
+        expect(screen.getByRole("status")).toHaveTextContent("正在准备 截图.png");
+        expect(screen.getByRole("button", { name: "移除 截图.png" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "预览 截图.png" })).toBeNull();
+        expect(send).toBeDisabled();
+        fireEvent.keyDown(textbox, { key: "Enter" });
+        expect(onSend).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(registration).toHaveBeenCalledOnce());
+        await act(async () => finish({ attachment_id: 19, attachment_type: 1, thumbnail: "data:image/png;base64,AA==" }));
+        expect(screen.queryByRole("status")).toBeNull();
+        expect(screen.getByRole("button", { name: "预览 截图.png" })).toBeInTheDocument();
+        expect(send).toBeEnabled();
+        await userEvent.click(send);
+        expect(onSend).toHaveBeenCalledWith([expect.objectContaining({ id: 19, name: "截图.png" })]);
     });
 
     it("should preserve the stop button when the assistant is running and the draft is empty", async () => {

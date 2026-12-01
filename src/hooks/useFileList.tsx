@@ -4,12 +4,13 @@ import {
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
+  Loader2,
   Presentation,
   Sparkles,
   X,
   type LucideIcon,
 } from "lucide-react";
-import { FileInfo, AttachmentType } from '../data/Conversation';
+import { FileInfo, AttachmentType, type ComposerAttachment } from '../data/Conversation';
 
 interface FileListRendererProps {
   fileInfo: FileInfo;
@@ -161,7 +162,7 @@ const FileListRenderer: React.FC<FileListRendererProps> = ({ fileInfo, onOpen })
 };
 
 export const useFileList = (
-  fileInfoList: FileInfo[] | null,
+  fileInfoList: ComposerAttachment[] | null,
   onDelete: (fileId: number) => void,
   onOpen: (fileId: number) => void,
 ) => {
@@ -179,7 +180,18 @@ export const useFileList = (
         data-attachment-name={fileInfo.name}
       >
         <div className="input-area-attachment-preview">
-          <FileListRenderer fileInfo={fileInfo} onOpen={onOpen} />
+          {"pending" in fileInfo ? (
+            <>
+              <span className="input-area-attachment-icon" role="status" title={`正在准备 ${fileInfo.name}`}>
+                <Loader2 size={16} className="motion-safe:animate-spin" aria-hidden />
+                <span className="sr-only">正在准备 {fileInfo.name}</span>
+              </span>
+              <span className="input-area-attachment-meta">
+                <AttachmentName name={fileInfo.name} />
+                <span className="input-area-attachment-type" aria-hidden>正在准备</span>
+              </span>
+            </>
+          ) : <FileListRenderer fileInfo={fileInfo} onOpen={onOpen} />}
         </div>
 
         <button

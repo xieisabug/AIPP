@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
@@ -6,20 +6,28 @@ import { isAndroid, mobileFileAction, fileErrorMessage } from "@/services/mobile
 import {
     AddAttachmentResponse,
     AttachmentType,
+    type ComposerAttachment,
     FileInfo,
+    type PendingAttachment,
 } from "../data/Conversation";
 
 type FileSelectCallback = (files: FileInfo[]) => void;
 
 const useFileManagement = (onFileSelect?: FileSelectCallback) => {
-    const [fileInfoList, setFileInfoList] = useState<Array<FileInfo> | null>(
-        null,
-    );
+    const [composerAttachments, setFileInfoList] = useState<ComposerAttachment[] | null>(null);
+    const fileInfoList = useMemo(() => composerAttachments?.filter((file): file is FileInfo => !("pending" in file)) ?? null, [composerAttachments]);
+    const nextPendingId = useRef(-1);
+    const activeImports = useRef(new Set<number>());
+    useEffect(() => {
+        const imports = activeImports.current;
+        return () => imports.clear();
+    }, []);
 
     const editedSinceRestore = useRef(false);
 
     const clearFileInfoList = useCallback(() => {
         editedSinceRestore.current = true;
+        activeImports.current.clear();
         setFileInfoList(null);
     }, []);
 
@@ -44,12 +52,18 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
 
     const processFiles = useCallback(
         async (files: File[]) => {
-            if (await isAndroid() && (files.length > 10 || files.some(file => file.size > 20 * 1024 * 1024)
-                || files.reduce((total, file) => total + file.size, 0) > 50 * 1024 * 1024)) {
-                toast.error("附件超过移动端限制：最多 10 个、单文件 20 MiB、总计 50 MiB");
-                return;
-            }
-            const filePromises = files.map(async (file): Promise<FileInfo> => {
+            if (!files.length) return;
+            const placeholders = files.map((file): PendingAttachment => ({
+                id: nextPendingId.current--, name: file.name,
+                type: getAttachmentType(file.type, file.name), pending: true,
+            }));
+            const imports = activeImports.current;
+            for (const item of placeholders) imports.add(item.id);
+            editedSinceRestore.current = true;
+            setFileInfoList(current => [...(current ?? []), ...placeholders]);
+
+            const registerFile = async (file: File, placeholder: PendingAttachment): Promise<FileInfo | undefined> => {
+                if (!imports.has(placeholder.id)) return;
                 const path = (file as File & { path?: string }).path;
                 let dataUrl: string | undefined;
                 if (!path) {
@@ -60,25 +74,42 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
                         reader.readAsDataURL(file);
                     });
                 }
+                if (!imports.has(placeholder.id)) return;
                 const res = await invoke<AddAttachmentResponse>("add_attachment",
                     path ? { fileUrl: path } : { fileName: file.name, fileDataUrl: dataUrl });
                 if (res.attachment_id <= 0) throw new Error("附件登记未返回有效 ID");
-                return { id: res.attachment_id, name: file.name, path: res.path ?? path ?? file.name,
-                    type: res.attachment_type ?? getAttachmentType(file.type, file.name),
+                const registered = { id: res.attachment_id, name: file.name, path: res.path ?? path ?? file.name,
+                    type: res.attachment_type ?? placeholder.type,
                     thumbnail: res.thumbnail ?? (file.type.startsWith("image/") ? dataUrl : undefined) };
-            });
+                if (!imports.delete(placeholder.id)) return;
+                setFileInfoList(current => current?.map(item => item.id === placeholder.id ? registered : item) ?? null);
+                return registered;
+            };
 
             try {
-                const results = await Promise.allSettled(filePromises);
-                const newFiles = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-                results.forEach((result) => { if (result.status === "rejected") toast.error("文件上传失败: " + fileErrorMessage(result.reason)); });
-                if (newFiles.length) editedSinceRestore.current = true;
-                setFileInfoList((prev) => [...(prev || []), ...newFiles]);
-                if (onFileSelect) {
-                    onFileSelect(newFiles);
+                const exceedsMobileLimit = files.length > 10 || files.some(file => file.size > 20 * 1024 * 1024)
+                    || files.reduce((total, file) => total + file.size, 0) > 50 * 1024 * 1024;
+                if (exceedsMobileLimit && await isAndroid()) {
+                    toast.error("附件超过移动端限制：最多 10 个、单文件 20 MiB、总计 50 MiB");
+                    return;
                 }
+                const results = await Promise.all(files.map(async (file, index) => {
+                    const placeholder = placeholders[index];
+                    try {
+                        return await registerFile(file, placeholder);
+                    } catch (error) {
+                        if (imports.delete(placeholder.id)) {
+                            setFileInfoList(current => current?.filter(item => item.id !== placeholder.id) ?? null);
+                            toast.error(`添加附件 ${file.name} 失败：${fileErrorMessage(error)}`);
+                        }
+                    }
+                }));
+                onFileSelect?.(results.filter(file => file !== undefined));
             } catch (error) {
                 toast.error("文件处理失败: " + fileErrorMessage(error));
+            } finally {
+                const remaining = new Set(placeholders.filter(item => imports.delete(item.id)).map(item => item.id));
+                if (remaining.size) setFileInfoList(current => current?.filter(item => !remaining.has(item.id)) ?? null);
             }
         },
         [getAttachmentType, onFileSelect],
@@ -150,6 +181,7 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
 
     const handleDeleteFile = useCallback((fileId: number) => {
         editedSinceRestore.current = true;
+        activeImports.current.delete(fileId);
         setFileInfoList((prevList) =>
             prevList ? prevList.filter((file) => file.id !== fileId) : null,
         );
@@ -157,7 +189,6 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
 
     const handlePaste = useCallback(
         async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-            console.log("trigger handlePaste", e);
             if (e.clipboardData.files.length > 0) {
                 e.preventDefault(); // Prevent default paste behavior
                 const files = Array.from(e.clipboardData.files);
@@ -176,6 +207,7 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
 
     const restoreFiles = useCallback((files: FileInfo[]) => {
         editedSinceRestore.current = false;
+        activeImports.current.clear();
         setFileInfoList(files.length ? files : null);
     }, []);
 
@@ -191,6 +223,7 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
     }, []);
 
     return {
+        composerAttachments,
         fileInfoList,
         clearFileInfoList,
         restoreFiles,

@@ -442,6 +442,9 @@ export interface FileInfo {
     thumbnail?: string;
 }
 
+export type PendingAttachment = Pick<FileInfo, "id" | "name" | "type"> & { pending: true };
+export type ComposerAttachment = FileInfo | PendingAttachment;
+
 export enum AttachmentType { // 添加AttachmentType枚举
     Image = 1,
     Text = 2,

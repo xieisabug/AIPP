@@ -77,4 +77,39 @@ describe("desktop attachment registration", () => {
         expect(invoke).toHaveBeenCalledWith("add_attachment", { fileName: "表.xlsx", fileDataUrl: expect.stringMatching(/;base64,UEv\/AA==$/) });
         expect(result.current.fileInfoList?.[0]).toMatchObject({ id: 13, type: 6, path: "/imports/表.xlsx" });
     });
+
+    it("should keep paste order and discard failed or removed images when registrations finish out of order", async () => {
+        const files = ["slow", "fast", "removed", "bad"].map(name =>
+            Object.assign(new File(["png"], name, { type: "image/png" }), { path: name }));
+        const complete = new Map<string, (id: number) => void>();
+        vi.mocked(invoke).mockImplementation((_command, args) => new Promise(resolve => {
+            complete.set((args as { fileUrl: string }).fileUrl, id => resolve({ attachment_id: id } as never));
+        }));
+        const { result } = renderHook(() => useFileManagement());
+        const paste = { preventDefault: vi.fn(), clipboardData: { files } } as unknown as React.ClipboardEvent<HTMLTextAreaElement>;
+        let done!: Promise<void>;
+        act(() => { done = result.current.handlePaste(paste); });
+        expect(result.current.composerAttachments?.map(file => file.name)).toEqual(files.map(file => file.name));
+        expect(result.current.fileInfoList).toEqual([]);
+        act(() => result.current.handleDeleteFile(result.current.composerAttachments![2].id));
+        await act(async () => { complete.get("fast")!(2); complete.get("bad")!(0); });
+        expect(result.current.fileInfoList?.map(file => file.id)).toEqual([2]);
+        expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("bad"));
+        await act(async () => { complete.get("slow")!(1); complete.get("removed")!(3); await done; });
+        expect(result.current.composerAttachments?.map(file => file.id)).toEqual([1, 2]);
+    });
+
+    it("should discard a pending paste when switching conversations", async () => {
+        let finish!: () => void;
+        vi.mocked(invoke).mockImplementation(() => new Promise(resolve => {
+            finish = () => resolve({ attachment_id: 7 } as never);
+        }));
+        const { result } = renderHook(() => useFileManagement());
+        const image = Object.assign(new File(["png"], "a.png", { type: "image/png" }), { path: "a.png" });
+        act(() => result.current.handleDropFiles([image]));
+        act(() => result.current.restoreFiles([]));
+        await act(async () => finish());
+        expect(result.current.composerAttachments).toBeNull();
+        expect(result.current.fileInfoList).toBeNull();
+    });
 });

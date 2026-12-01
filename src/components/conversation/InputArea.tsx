@@ -54,7 +54,7 @@ import "../../styles/InputArea.css";
 import { ComposerPermissionSlot } from "./ComposerPermissionSlot";
 import CircleButton from "../CircleButton";
 import { Plus, Square, ArrowUp, Loader2, ListChecks } from "lucide-react";
-import { AcpAvailableCommand, AttachmentType, FileInfo } from "../../data/Conversation";
+import { AcpAvailableCommand, AttachmentType, type ComposerAttachment } from "../../data/Conversation";
 import {
     detectOfficeExtension,
     isOfficeFileName,
@@ -103,7 +103,7 @@ interface InputAreaProps {
      * 附件能力：不传 handleChooseFile 表示这个聊天不支持附件，
      * 不显示“添加附件”按钮，粘贴也按纯文本处理。
      */
-    fileInfoList?: FileInfo[] | null;
+    fileInfoList?: ComposerAttachment[] | null;
     handleChooseFile?: () => void;
     handlePaste?: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
     handleDeleteFile?: (fileId: number) => void;
@@ -312,8 +312,8 @@ const InputArea = React.memo(
 
             const handleOpenFile = (fileId: number) => {
                 const matched = fileInfoList?.find((f) => f.id === fileId);
+                if (!matched || "pending" in matched) return;
                 if (
-                    matched &&
                     (matched.type === AttachmentType.Word ||
                         matched.type === AttachmentType.Excel ||
                         matched.type === AttachmentType.PowerPoint ||
@@ -506,7 +506,11 @@ const InputArea = React.memo(
                 }
             }, [onContextCommand, aiIsResponsing, fileInfoList, hideSlashCompletion, setInputText]);
 
+            const hasInput = Boolean(inputText.trim() || (allowAttachmentOnlySend && fileInfoList?.length));
+            const isStopAction = aiIsResponsing && !hasInput;
+            const waitingForAttachments = !isStopAction && fileInfoList?.some(file => "pending" in file);
             const submit = (emptyPrompt?: string, alternate = false) => {
+                if (waitingForAttachments) return;
                 const text = inputText.trim();
                 if (commandMode && (text === "/compact" || (commandMode === "butler" && text === "/reload"))) {
                     void executeCommand(text === "/reload" ? "reload" : "compact");
@@ -1491,8 +1495,7 @@ const InputArea = React.memo(
             const addButtonRight = sidebarVisible ? 142 : 182;
             const sendButtonRight = sidebarVisible ? 62 : 99;
             const baseRight = sidebarVisible ? 130 : 170;
-            const hasInput = Boolean(inputText.trim() || (allowAttachmentOnlySend && fileInfoList?.length));
-            const defaultSendButtonIcon = aiIsResponsing && !hasInput ? (
+            const defaultSendButtonIcon = isStopAction ? (
                 <Square size={20} className="text-action-foreground" />
             ) : (
                 <ArrowUp size={20} className="text-action-foreground" />
@@ -1636,8 +1639,9 @@ const InputArea = React.memo(
                     ) : null}
                     <CircleButton
                         size={isMobile ? "medium" : placement === "bottom" ? "large" : "medium"}
+                        disabled={waitingForAttachments}
                         onClick={event => submit(!aiIsResponsing && !hasInput ? "继续你的工作" : undefined, event.ctrlKey || event.metaKey)}
-                        title={busySendBehavior && aiIsResponsing && inputText.trim() ? (
+                        title={waitingForAttachments ? "正在准备附件" : busySendBehavior && aiIsResponsing && inputText.trim() ? (
                             busySendBehavior === "queue" ? "排队发送（Ctrl/⌘ + Enter 插队）" : "插队发送（Ctrl/⌘ + Enter 排队）"
                         ) : undefined}
                         icon={sendButtonVisual ?? sendButtonIcon ?? defaultSendButtonIcon}
@@ -1645,7 +1649,7 @@ const InputArea = React.memo(
                         className={`input-area-send-button ${placement} ${sendButtonVisual ? "has-custom-visual" : ""}`}
                         dataThemeSlot="input-area-send-button"
                         dataAippSlot="chat-input-send-button"
-                        aria-label={aiIsResponsing && !hasInput ? "停止" : "发送"}
+                        aria-label={isStopAction ? "停止" : "发送"}
                         dataState={aiIsResponsing ? "responding" : "idle"}
                         customVisual={Boolean(sendButtonVisual)}
                         style={

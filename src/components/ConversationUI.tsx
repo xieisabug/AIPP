@@ -516,6 +516,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // 文件管理（需先于草稿，便于跨进程恢复附件引用）
         const {
             fileInfoList,
+            composerAttachments,
             clearFileInfoList,
             restoreFiles,
             returnFiles,
@@ -2693,7 +2694,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             ref={inputAreaRef}
                             inputText={inputText}
                             setInputText={setInputText}
-                            fileInfoList={fileInfoList}
+                            fileInfoList={composerAttachments}
                             handleChooseFile={handleChooseFile}
                             handleDeleteFile={handleDeleteFile}
                             handlePaste={handlePaste}

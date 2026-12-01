@@ -341,7 +341,7 @@ function AskWindow() {
         });
     };
 
-    const { fileInfoList, handleChooseFile, handleDeleteFile, handlePaste } = useFileManagement();
+    const { fileInfoList, composerAttachments, handleChooseFile, handleDeleteFile, handlePaste } = useFileManagement();
 
     // 合并响应显示（支持流式和最终响应）
     const displayResponse = useMemo(() => {
@@ -386,7 +386,7 @@ function AskWindow() {
                     ref={inputAreaRef}
                     inputText={query}
                     setInputText={setQuery}
-                    fileInfoList={fileInfoList}
+                    fileInfoList={composerAttachments}
                     handleChooseFile={handleChooseFile}
                     handleDeleteFile={handleDeleteFile}
                     handlePaste={handlePaste}
