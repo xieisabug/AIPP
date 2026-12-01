@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { Check, ChevronRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { confirmDialog } from "@/components/common/ConfirmHost";
 import { useFeishuRuntimeStatus } from "@/hooks/useFeishuRuntimeStatus";
@@ -12,6 +14,61 @@ import { getErrorMessage } from "@/utils/error";
 interface Ticket { url: string; svg: string; interval: number }
 type Progress = { state: "waiting"; interval: number } | { state: "ready"; app_id: string; owner_known: boolean };
 const pause = (seconds: number) => new Promise(resolve => setTimeout(resolve, seconds * 1000));
+
+/** 开放平台应用管理页。international 为 Lark（国际版）。 */
+export function feishuAppConsoleUrl(appId: string, international: boolean) {
+    return `https://open.${international ? "larksuite.com" : "feishu.cn"}/app/${encodeURIComponent(appId)}`;
+}
+
+/** 接入已有应用或排查收不到消息时才需要看的开放平台配置清单。 */
+export function FeishuPermissionNotes({ consoleUrl, onOpenError }: { consoleUrl: string; onOpenError?: (message: string) => void }) {
+    const items: [string, ReactNode][] = [
+        ["私聊收发", <>权限 <code>im:message.p2p_msg:readonly</code>、<code>im:message:send_as_bot</code></>],
+        ["事件（长连接）", <><code>im.message.receive_v1</code>、菜单 <code>application.bot.menu_v6</code></>],
+        ["卡片作答（长连接回调）", <code>card.action.trigger</code>],
+        ["群内 @ 机器人", <code>im:message.group_at_msg:readonly</code>],
+    ];
+    return <div className="space-y-2 text-xs text-muted-foreground">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+            {items.map(([label, value]) => <div key={label} className="contents">
+                <dt className="text-foreground">{label}</dt>
+                <dd className="min-w-0 break-words">{value}</dd>
+            </div>)}
+        </dl>
+        <p>改完需在开放平台发布版本；组织要求审批的，审批通过后点「重连」。扫码创建的机器人已自动配好以上项目。</p>
+        <Button type="button" size="sm" variant="outline" onClick={() => void openUrl(consoleUrl).catch(e => onOpenError?.(getErrorMessage(e)))}>
+            打开开放平台
+        </Button>
+    </div>;
+}
+
+type StepState = "done" | "active" | "todo" | "error";
+
+function SetupStep({ index, state, title, detail, last, children }: {
+    index: number; state: StepState; title: ReactNode; detail?: ReactNode; last?: boolean; children?: ReactNode;
+}) {
+    const marker = {
+        done: "bg-primary text-primary-foreground",
+        active: "border border-primary text-primary",
+        todo: "border border-border text-muted-foreground",
+        error: "border border-destructive text-destructive",
+    }[state];
+    return <li className="flex gap-3" data-state={state}>
+        <div className="flex flex-col items-center">
+            <span aria-hidden className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium ${marker}`}>
+                {state === "done" ? <Check className="size-3.5" /> : state === "error" ? <X className="size-3.5" /> : index}
+            </span>
+            {!last && <span aria-hidden className="mt-1 w-px flex-1 bg-border" />}
+        </div>
+        <div className={`min-w-0 flex-1 space-y-2 pt-0.5 ${last ? "" : "pb-5"}`}>
+            <div className="space-y-0.5">
+                <p className={`text-sm font-medium ${state === "todo" ? "text-muted-foreground" : ""}`}>{title}</p>
+                {detail && <div className="text-xs text-muted-foreground">{detail}</div>}
+            </div>
+            {children}
+        </div>
+    </li>;
+}
 
 export default function StepFeishuGuide() {
     const connection = useFeishuRuntimeStatus();
@@ -112,64 +169,134 @@ export function FeishuConnectionGuide({ connection }: { connection: ReturnType<t
             setError(getErrorMessage(e));
         }
     }
-    return <div className="min-w-0 space-y-3">
-        {status?.configured && <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 space-y-1">
-                <p className="break-words text-sm font-medium">{status.bot_name || "机器人连接"}</p>
-                {status.status_text && <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <span aria-hidden className={`size-2 shrink-0 rounded-full ${status.connected ? "bg-emerald-500" : "bg-muted-foreground"}`} />
-                    {status.status_text}
-                </p>}
-                {status.connected && <p className="text-xs text-muted-foreground">{status.messaging_verified ? "消息收发已验证" : "在飞书给总管家发一句「你好」，收到回复后即可验证收发。"}</p>}
-                {!status.enabled && <p className="text-sm text-muted-foreground">机器人已保存。请在管家设置中核对允许用户并启用接入。</p>}
-                {status.enabled && !status.butler_enabled && <p className="text-sm">机器人已保存，完成管家设置后连接。</p>}
-            </div>
-            <div className="flex flex-wrap gap-2">
-                {status.connected && <Button type="button" size="sm" variant="outline" onClick={() => void openUrl(`https://applink.${company}/client/bot/open?appId=${encodeURIComponent(status.app_id || "")}`)
-                    .catch(() => setError(`无法打开对话，请在飞书中搜索「${status.bot_name || "应用名称"}」。`))}>打开机器人对话</Button>}
-                {!busy && !candidate && <Button type="button" size="sm" variant="outline" onClick={() => {
-                    setChanging(!changing); setManual(false); setSecret(""); setError("");
-                }}>{changing ? "收起接入选项" : "更换机器人"}</Button>}
+
+    const inFlight = Boolean(busy || candidate);
+    const errorText = error && <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">{error}</p>;
+
+    // 第 1 步进行中：扫码 / 手动填写 / 等待确认，同一时间只出现一种。
+    const setupBody = <div className="space-y-3">
+        {ticket && <div className="flex w-fit max-w-full flex-wrap items-start gap-4 rounded-lg border p-4">
+            <img className="size-40 shrink-0 rounded-md bg-white p-1" alt="飞书创建机器人二维码" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(ticket.svg)}`} />
+            <div className="min-w-0 flex-1 space-y-1">
+                <p className="text-sm font-medium">用飞书扫一扫</p>
+                <p className="text-xs text-muted-foreground">
+                    在手机上确认组织和权限，完成后这里会自动继续。{groupMentions ? "创建后你可以私聊或在群内 @ 机器人。" : "创建后仅你本人可以私聊机器人。"}
+                </p>
+                <Button type="button" variant="link" size="sm" className="h-auto px-0" onClick={() => void link(ticket.url)}>无法扫码？在浏览器中打开</Button>
+                {busy && <p role="status" className="pt-2 text-sm">{busy}</p>}
+                <Button type="button" variant="outline" size="sm" onClick={dismiss}>取消接入</Button>
             </div>
         </div>}
-        {!status?.configured && status?.status_text && (status.configured !== false || status.last_error) && <p className="text-sm text-muted-foreground">{status.status_text}</p>}
-        {(readError || status?.last_error) && <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">{readError || status?.last_error}</p>}
-        {readError && <Button type="button" variant="outline" onClick={() => void refresh()}>重新读取状态</Button>}
-        {!status?.configured && !manual && !busy && <p className="text-sm text-muted-foreground">用飞书或 Lark 扫码创建机器人，之后就能在私聊里使用总管家。</p>}
-        {showSetup && !busy && !manual && !candidate && <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={groupMentions} onCheckedChange={value => setGroupMentions(value === true)} />
-            同时接收群内 @ 机器人的消息
-        </label>}
-        {showSetup && !busy && !candidate && <div className="flex flex-wrap gap-2">
-            <Button type="button" disabled={!status} onClick={() => { setManual(false); void connect(false); }}>{status?.configured ? "扫码创建并更换机器人" : "扫码创建机器人"}</Button>
-            <Button type="button" variant="outline" disabled={!status} onClick={() => { setManual(!manual); setError(""); }}>{manual ? "收起手动配置" : "使用已有应用"}</Button>
-        </div>}
-        {ticket && <div className="space-y-2">
-            <img className="w-64 max-w-full" alt="飞书创建机器人二维码" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(ticket.svg)}`} />
-            <p className="text-sm">请确认组织和应用权限。{groupMentions ? "接入后扫码人可以私聊或在群内 @ 机器人。" : "接入后仅允许扫码人私聊。"}</p>
-            <Button type="button" variant="outline" onClick={() => void link(ticket.url)}>打开授权页面</Button>
-        </div>}
-        {busy && <p role="status" className="text-sm">{busy}</p>}
-        {(busy || candidate) && <div className="flex gap-2">
+        {busy && !ticket && <p role="status" className="text-sm text-muted-foreground">{busy}</p>}
+        {inFlight && !ticket && <div className="flex flex-wrap gap-2">
             {candidate && !busy && <Button type="button" onClick={() => { if (session.current) void apply(session.current, candidate.app, candidate.previous); }}>重试连接</Button>}
-            <Button type="button" variant="ghost" onClick={dismiss}>取消接入</Button>
+            <Button type="button" variant="outline" onClick={dismiss}>取消接入</Button>
         </div>}
-        {showSetup && manual && !busy && !candidate && <div className="grid gap-3 rounded-lg border p-4">
-            <Select value={platform} onValueChange={setPlatform}><SelectTrigger aria-label="应用所属平台"><SelectValue /></SelectTrigger>
-                <SelectContent><SelectItem value="feishu">飞书</SelectItem><SelectItem value="lark">Lark（国际版）</SelectItem></SelectContent></Select>
-            <label className="text-sm">App ID<Input value={appId} onChange={e => setAppId(e.target.value)} placeholder="cli_xxx" /></label>
-            <label className="text-sm">App Secret<Input type="password" autoComplete="off" value={secret} onChange={e => setSecret(e.target.value)} /></label>
-            {(!status?.configured || status.app_id !== appId.trim()) && <label className="text-sm">允许私聊的用户 Open ID<Input value={owner} onChange={e => setOwner(e.target.value)} placeholder="ou_xxx，留空将仅保存应用" /></label>}
-            <Button type="button" disabled={!appId.trim() || !secret.trim()} onClick={() => void connect(true)}>验证并保存</Button>
-        </div>}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <details className="text-sm text-muted-foreground"><summary className="cursor-pointer">权限、事件与发布</summary>
-            <div className="mt-2 space-y-2">
-                <p>启用机器人能力。私聊需要 im:message.p2p_msg:readonly 和 im:message:send_as_bot，用于读取私聊和回复文本或卡片。</p>
-                <p>用长连接订阅 im.message.receive_v1 和机器人菜单事件 application.bot.menu_v6，在「回调配置」中用长连接订阅 card.action.trigger 以接收卡片作答。</p>
-                <p>勾选群内 @ 时会一并申请 im:message.group_at_msg:readonly。已有应用可在开放平台补充权限并发布。若组织要求审批，待发布生效后重连。</p>
-                <Button type="button" variant="outline" onClick={() => void link(`https://open.${manual ? (platform === "lark" ? "larksuite.com" : "feishu.cn") : company}/app/${encodeURIComponent((manual ? appId : status?.app_id) || "")}`)}>打开应用管理</Button>
+        {!inFlight && !manual && <>
+            <div className="flex flex-wrap gap-2">
+                <Button type="button" disabled={!status} onClick={() => void connect(false)}>{status?.configured ? "扫码创建新机器人" : "扫码创建机器人"}</Button>
+                {changing && <Button type="button" variant="outline" onClick={() => { setChanging(false); setError(""); }}>取消更换</Button>}
             </div>
-        </details>
+            <label className="flex w-fit items-center gap-2 text-sm text-muted-foreground">
+                <Checkbox checked={groupMentions} onCheckedChange={value => setGroupMentions(value === true)} />
+                也允许在群内 @ 机器人
+            </label>
+        </>}
+        {!inFlight && manual && <div className="grid gap-3 rounded-lg border p-4">
+            <div className="space-y-0.5">
+                <p className="text-sm font-medium">使用已有应用</p>
+                <p className="text-xs text-muted-foreground">在飞书开放平台打开应用的「凭证与基础信息」，复制 App ID 和 App Secret。</p>
+            </div>
+            <label className="grid gap-1.5 text-sm">所属平台
+                <Select value={platform} onValueChange={setPlatform}><SelectTrigger aria-label="应用所属平台" className="w-48"><SelectValue /></SelectTrigger>
+                    <SelectContent><SelectItem value="feishu">飞书</SelectItem><SelectItem value="lark">Lark（国际版）</SelectItem></SelectContent></Select>
+            </label>
+            <label className="grid gap-1.5 text-sm">App ID<Input value={appId} onChange={e => setAppId(e.target.value)} placeholder="cli_ 开头" /></label>
+            <label className="grid gap-1.5 text-sm">App Secret<Input type="password" autoComplete="off" value={secret} onChange={e => setSecret(e.target.value)} /></label>
+            {(!status?.configured || status.app_id !== appId.trim()) && <label className="grid gap-1.5 text-sm">
+                <span>你的 Open ID <span className="text-muted-foreground">（可选）</span></span>
+                <Input value={owner} onChange={e => setOwner(e.target.value)} placeholder="ou_ 开头" />
+                <span className="text-xs text-muted-foreground">只允许这个人私聊机器人。不知道可以先留空，保存后再在设置里补上并启用。</span>
+            </label>}
+            <Collapsible>
+                <CollapsibleTrigger className="group flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+                    <ChevronRight className="size-3.5 transition-transform group-data-[state=open]:rotate-90" />
+                    应用需要开通的权限与事件
+                </CollapsibleTrigger>
+                <CollapsibleContent className="pt-2">
+                    <FeishuPermissionNotes consoleUrl={feishuAppConsoleUrl(appId.trim(), platform === "lark")} onOpenError={setError} />
+                </CollapsibleContent>
+            </Collapsible>
+            <div className="flex flex-wrap gap-2">
+                <Button type="button" disabled={!appId.trim() || !secret.trim()} onClick={() => void connect(true)}>验证并保存</Button>
+                <Button type="button" variant="ghost" onClick={() => { setManual(false); setError(""); }}>返回扫码</Button>
+            </div>
+        </div>}
+        {errorText}
+    </div>;
+
+
+    let connectionStep: { state: StepState; title: ReactNode; detail: ReactNode };
+    if (showSetup) {
+        const detail = status?.status_text && (status.configured !== false || status.last_error)
+            ? status.status_text : "创建后自动连接，无需其他操作。";
+        connectionStep = { state: "todo", title: "连接飞书", detail };
+    } else if (!status?.enabled) {
+        connectionStep = { state: "active", title: "接入未启用", detail: "在「接入设置」中启用后开始连接。" };
+    } else if (!status.butler_enabled) {
+        connectionStep = { state: "active", title: "等待总管家启用", detail: "启用总管家模式后会自动连接。" };
+    } else if (status.connected) {
+        connectionStep = { state: "done", title: "已连接飞书", detail: status.last_event_at ? `最近消息：${status.last_event_at}` : undefined };
+    } else {
+        connectionStep = { state: status.last_error ? "error" : "active", title: "连接飞书", detail: status.status_text };
+    }
+    const consoleUrl = feishuAppConsoleUrl(status?.app_id || "", company === "larksuite.com");
+    const connected = !showSetup && Boolean(status?.connected);
+    const verified = connected && Boolean(status?.messaging_verified);
+
+    return <div className="min-w-0 space-y-3">
+        {readError && <div className="space-y-2">
+            <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">{readError}</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => void refresh()}>重新读取状态</Button>
+        </div>}
+        <ol className="space-y-0">
+            <SetupStep
+                index={1}
+                state={showSetup ? "active" : "done"}
+                title={showSetup ? (changing ? "更换机器人" : "扫码创建机器人") : (status?.bot_name || "机器人已创建")}
+                detail={showSetup
+                    ? (manual ? undefined : "用飞书或 Lark 扫码，在手机上确认即可，不用填写任何信息。")
+                    : <span className="flex flex-wrap items-center gap-x-2">
+                        机器人已创建
+                        {!inFlight && <Button type="button" variant="link" size="sm" className="h-auto px-0 text-xs" onClick={() => {
+                            setChanging(true); setManual(false); setSecret(""); setError("");
+                        }}>更换</Button>}
+                    </span>}
+            >
+                {showSetup ? setupBody : errorText}
+            </SetupStep>
+            <SetupStep index={2} state={connectionStep.state} title={connectionStep.title} detail={connectionStep.detail}>
+                {status?.last_error && <div className="space-y-1">
+                    <p role="alert" className="whitespace-pre-wrap break-words text-xs text-destructive">{status.last_error}</p>
+                    {status.configured && <Button type="button" variant="link" size="sm" className="h-auto px-0 text-xs" onClick={() => void link(consoleUrl)}>
+                        去开放平台检查权限与发布状态
+                    </Button>}
+                </div>}
+            </SetupStep>
+            <SetupStep
+                index={3}
+                last
+                state={verified ? "done" : connected ? "active" : "todo"}
+                title={verified ? "消息收发已验证" : "给机器人发一句「你好」"}
+                detail={verified ? "可以在飞书里使用总管家了。" : "在飞书里打开机器人对话发消息，收到回复即完成验证。"}
+            >
+                {connected && <Button type="button" size="sm" variant={verified ? "outline" : "default"} onClick={() => void openUrl(`https://applink.${company}/client/bot/open?appId=${encodeURIComponent(status?.app_id || "")}`)
+                    .catch(() => setError(`无法打开对话，请在飞书中搜索「${status?.bot_name || "应用名称"}」。`))}>打开机器人对话</Button>}
+            </SetupStep>
+        </ol>
+        {showSetup && !manual && !inFlight && <p className="border-t pt-3 text-xs text-muted-foreground">
+            已有飞书应用？
+            <Button type="button" variant="link" size="sm" className="h-auto px-1 text-xs" disabled={!status} onClick={() => { setManual(true); setError(""); }}>使用已有应用</Button>
+        </p>}
     </div>;
 }
