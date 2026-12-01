@@ -397,9 +397,9 @@ pub(crate) fn native_butler_instructions_with_catalog(
     }
     if let (Some(load), Some(call)) = (registered("load_mcp_tool"), registered("call_mcp_tool")) {
         if let Some(load_server) = registered("load_mcp_server") {
-            instructions.push_str(&format!(" 动态工具可先用 {load_server} 查看工具集详情（留空或传 \"*\" 列出全部），再用 {load} 加载定义（目录已列出工具名时优先直接传精确的 server::tool；模糊检索传 1~2 个简短核心词），最后用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按加载结果的 parameters 定义填写实际参数对象。在判断缺少某个外部工具或能力前，只要下方目录存在可能相关的工具集，必须先调用 {load_server} 或 {load} 核实。"));
+            instructions.push_str(&format!(" 动态工具可先用 {load_server} 查看工具集详情（留空或传 \"*\" 返回全部工具集概览），再用 {load} 加载定义（目录已列出工具名时优先直接传精确的 server::tool；模糊检索传 1~2 个简短核心词；大工具会先返回无损精简参数结构与 documented_fields 索引，按需传 fields=[\"参数名\"] 或 detail=\"full\" 查看完整文档），最后用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按加载结果的 parameters 定义填写实际参数对象。在判断缺少某个外部工具或能力前，只要下方目录存在可能相关的工具集，必须先调用 {load_server} 或 {load} 核实。"));
         } else {
-            instructions.push_str(&format!(" 动态工具先用 {load} 加载定义（优先传精确的 server::tool，模糊检索传 1~2 个简短核心词），再用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按加载结果的 parameters 定义填写实际参数对象。"));
+            instructions.push_str(&format!(" 动态工具先用 {load} 加载定义（优先传精确的 server::tool，模糊检索传 1~2 个简短核心词；大工具可按需传 fields=[\"参数名\"] 或 detail=\"full\" 查看完整参数文档），再用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按加载结果的 parameters 定义填写实际参数对象。"));
         }
     }
     if let (Some(inspect), Some(execute)) = (registered("superadmin_inspect"), registered("superadmin_execute")) {
@@ -439,11 +439,11 @@ pub(crate) fn native_dynamic_mcp_instructions(
     );
     if let Some(load_server) = registered("load_mcp_server") {
         instructions.push_str(&format!(
-            " 如需查看某个工具集的完整工具列表，调用 {load_server}（留空或传 \"*\" 列出全部）；加载具体工具调用 {load}（目录已列出工具名时优先直接传精确的 server::tool，模糊检索传 1~2 个简短核心词）；加载后使用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按返回的 parameters 定义填写实际参数对象。在告知用户缺少某个外部工具或能力前，只要下方目录中存在可能相关的工具集，必须先调用 {load_server} 或 {load} 核实。"
+            " 如需查看某个工具集的完整工具列表，调用 {load_server}（留空或传 \"*\" 返回全部工具集概览）；加载具体工具调用 {load}（目录已列出工具名时优先直接传精确的 server::tool，模糊检索传 1~2 个简短核心词；大工具会先返回无损精简参数结构与 documented_fields 索引，按需传 fields=[\"参数名\"] 或 detail=\"full\" 查看完整文档）；加载后使用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按返回的 parameters 定义填写实际参数对象。在告知用户缺少某个外部工具或能力前，只要下方目录中存在可能相关的工具集，必须先调用 {load_server} 或 {load} 核实。"
         ));
     } else {
         instructions.push_str(&format!(
-            " 先调用 {load} 加载定义（优先传精确的 server::tool，模糊检索传 1~2 个简短核心词），再用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按返回的 parameters 定义填写实际参数对象。"
+            " 先调用 {load} 加载定义（优先传精确的 server::tool，模糊检索传 1~2 个简短核心词；大工具可按需传 fields=[\"参数名\"] 或 detail=\"full\" 查看完整文档），再用 {call} 调用：server_name 取加载结果的 server，tool_name 取 tool，parameters 按返回的 parameters 定义填写实际参数对象。"
         ));
     }
     instructions.push_str("\n\n## 可动态加载的 MCP 工具集目录\n");

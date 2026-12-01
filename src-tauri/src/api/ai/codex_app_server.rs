@@ -1155,7 +1155,7 @@ pub(super) async fn light_text(config: &CodexAppServerConfig, model: Option<&str
                     return if params["turn"]["status"] == "completed" {
                         let usage = usage.turn_usage().map(|u| super::light_model::reported_usage(u.input_tokens.into(), u.output_tokens.into(),
                             Some(u.cached_input_tokens.into()), Some(u.cache_write_input_tokens.into()), Some(u.reasoning_tokens.into()))).unwrap_or_default();
-                        Ok(super::light_model::Reply { text, usage })
+                        Ok(super::light_model::Reply { text, usage, stop_reason: Some(genai::chat::StopReason::Completed("completed".into())) })
                     }
                         else { Err(format!("turn {turn} {}：{}", params["turn"]["status"], params["turn"]["error"])) };
                 }

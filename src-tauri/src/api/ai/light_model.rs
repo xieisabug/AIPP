@@ -4,7 +4,7 @@ use super::{acp, agent_driver::native_agents, claude_sdk, codex_app_server, conf
 use crate::api::{copilot_token_manager, genai_client};
 use crate::db::{llm_db::{is_local_agent_api_type, LLMProvider, LLMProviderConfig, ModelDetail}, system_db::FeatureConfig};
 use crate::errors::AppError;
-use genai::chat::{ChatRequest, Usage};
+use genai::chat::{ChatOptions, ChatRequest, StopReason, Usage};
 use std::{collections::HashMap, time::Duration};
 use tauri::AppHandle;
 
@@ -104,7 +104,11 @@ pub(crate) struct LightClient {
 }
 enum Channel { Api(genai_client::Client), Local(LocalChannel) }
 #[derive(Default)]
-pub(crate) struct Reply { pub text: String, pub usage: Usage }
+pub(crate) struct Reply {
+    pub text: String,
+    pub usage: Usage,
+    pub stop_reason: Option<StopReason>,
+}
 
 pub(super) fn reported_usage(input: i64, output: i64, read: Option<i64>, write: Option<i64>, thought: Option<i64>) -> Usage {
     let clamp = |count: i64| count.clamp(0, i32::MAX as i64) as i32;
@@ -140,11 +144,33 @@ impl LightClient {
         if matches!(self.channel, Channel::Local(_)) { 1 } else { configured }
     }
 
+    pub(crate) fn is_local(&self) -> bool {
+        matches!(self.channel, Channel::Local(_))
+    }
+
     pub(crate) async fn complete(&self, request: ChatRequest) -> Result<Reply, String> {
+        let options = ChatOptions::default().with_capture_usage(true);
+        self.complete_with_options(request, Some(&options)).await
+    }
+
+    pub(crate) async fn complete_with_options(
+        &self,
+        request: ChatRequest,
+        options: Option<&ChatOptions>,
+    ) -> Result<Reply, String> {
         match &self.channel {
             Channel::Api(client) => {
-                let response = client.exec_chat(&self.model, request, None).await.map_err(|e| e.to_string())?;
-                Ok(Reply { text: response.first_text().unwrap_or_default().to_owned(), usage: response.usage })
+                let default_options = ChatOptions::default().with_capture_usage(true);
+                let effective = options.unwrap_or(&default_options);
+                let response = client
+                    .exec_chat(&self.model, request, Some(effective))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                Ok(Reply {
+                    text: response.first_text().unwrap_or_default().to_owned(),
+                    usage: response.usage,
+                    stop_reason: response.stop_reason,
+                })
             }
             Channel::Local(channel) => {
                 let mut prompt = request.system.unwrap_or_default();

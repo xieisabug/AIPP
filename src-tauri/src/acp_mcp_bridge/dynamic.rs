@@ -14,8 +14,32 @@ pub(super) fn dispatch<F, Fut>(
     conversation: i64, access: &Restrictions, execute: F,
 ) -> impl std::future::Future<Output = Result<String,String>>
 where F: FnOnce(Target) -> Fut, Fut: std::future::Future<Output = Result<String,String>> {
-    let target = resolve_target(db,source,tool_name,parameters,conversation,access);
-    async move { execute(target?).await }
+    let is_call_wrapper = source.command.as_deref() == Some("aipp:agent") && tool_name == "call_mcp_tool";
+    let target = resolve_target(db, source, tool_name, parameters, conversation, access);
+    let compact_hint = if is_call_wrapper {
+        target.as_ref().ok().and_then(|t| {
+            db.is_tool_loaded_compact_for_conversation(conversation, t.server.id, &t.tool_name)
+                .ok()
+                .filter(|&compact| compact)
+                .map(|_| format!("{}::{}", t.server.name, t.tool_name))
+        })
+    } else {
+        None
+    };
+    async move {
+        match execute(target?).await {
+            Ok(ok) => Ok(ok),
+            Err(err) => {
+                if let Some(full_name) = compact_hint {
+                    Err(format!(
+                        "{err}\n\n提示：该工具当前加载的是精简参数结构，若报错与参数取值或格式有关，可调用 load_mcp_tool(names=[\"{full_name}\"], fields=[\"参数名\"]) 查看具体参数文档，或传 detail=\"full\" 获取完整原始定义。"
+                    ))
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn resolve_target(

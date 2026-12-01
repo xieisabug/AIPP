@@ -1532,6 +1532,21 @@ async fn handle_tool_execution_result(
             }
         }
         Err(error) => {
+            let error = if db
+                .is_tool_loaded_compact_for_conversation(
+                    tool_call.conversation_id,
+                    tool_call.server_id,
+                    &tool_call.tool_name,
+                )
+                .unwrap_or(false)
+            {
+                format!(
+                    "{error}\n\n提示：该工具当前加载的是精简参数结构，若报错与参数取值或格式有关，可调用 load_mcp_tool(names=[\"{}::{}\"], fields=[\"参数名\"]) 查看具体参数文档，或传 detail=\"full\" 获取完整原始定义。",
+                    tool_call.server_name, tool_call.tool_name
+                )
+            } else {
+                error
+            };
             error!(tool_call_id=tool_call.id, tool_name=%tool_call.tool_name, server=%tool_call.server_name, %error, "tool execution failed");
             let _ = PluginHookBus::new(app_handle.clone())
                 .emit_event(

@@ -239,7 +239,19 @@ pub fn build_selected_mcp_tools_with_catalog(
 ) -> Result<(String, Vec<(String, String)>), String> {
     use crate::api::assistant_api::{MCPServerWithTools, MCPToolInfo};
     let db = AssistantDatabase::new(app_handle).map_err(|e| e.to_string())?;
-    let dynamic = crate::mcp::prompt::assistant_dynamic_mcp_enabled(&db, assistant_id, false)?;
+    let global_experiment = app_handle
+        .try_state::<crate::FeatureConfigState>()
+        .and_then(|state| {
+            let map = state.config_feature_map.try_lock().ok()?;
+            map.get("experimental")
+                .and_then(|exp| exp.get("dynamic_mcp_loading_enabled"))
+                .map(|cfg| {
+                    let v = cfg.value.trim().to_ascii_lowercase();
+                    !v.is_empty() && !matches!(v.as_str(), "false" | "0" | "off")
+                })
+        })
+        .unwrap_or(false);
+    let dynamic = crate::mcp::prompt::assistant_dynamic_mcp_enabled(&db, assistant_id, global_experiment)?;
     let mut servers: Vec<MCPServerWithTools> = db.get_assistant_mcp_servers_with_tools(assistant_id)
         .map_err(|e| e.to_string())?.into_iter()
         .filter(|(_,name,command,enabled,_)| *enabled && name != "MCP 动态加载工具" && command.as_deref() != Some("aipp:dynamic_mcp"))
@@ -255,9 +267,21 @@ pub fn build_selected_mcp_tools_with_catalog(
     let mut dynamic_catalog = Vec::new();
     if is_proactive {
         let allow_notifications = crate::proactive::allow_notifications(app_handle).unwrap_or(true);
+        servers = crate::mcp::prompt::collect_all_enabled_servers_for_dynamic_mode(app_handle)
+            .map_err(|e| e.to_string())?;
         crate::mcp::butler_tools::prepare_proactive_run_tools(app_handle, &mut servers, allow_notifications, false)
             .map_err(|e| e.to_string())?;
-        return Ok((selected_tools_payload(servers)?, dynamic_catalog));
+        dynamic_catalog = collect_native_dynamic_mcp_catalog(&servers);
+        for server in &mut servers {
+            server.tools.retain(|tool| {
+                crate::mcp::builtin_mcp::templates::is_dynamic_loading_fixed_tool(
+                    server.command.as_deref(),
+                    &tool.name,
+                    true,
+                )
+            });
+        }
+        return Ok((selected_tools_payload_with_mode(servers, true)?, dynamic_catalog));
     }
     if dynamic {
         servers = crate::mcp::prompt::collect_all_enabled_servers_for_dynamic_mode(app_handle).map_err(|e|e.to_string())?;
@@ -1569,7 +1593,7 @@ async fn short_session(config: &AcpConfig, turn: Option<(Option<&str>, &str)>)
         )
     })?;
     let text = std::mem::take(&mut *response_text.lock().unwrap());
-    Ok((options, super::light_model::Reply { text, usage }))
+    Ok((options, super::light_model::Reply { text, usage, stop_reason: Some(genai::chat::StopReason::Completed("end_turn".into())) }))
 }
 
 async fn apply_initial_session_config_override(

@@ -140,10 +140,18 @@ async fn test_native_dynamic_call_reaches_transport_and_returns_its_result() {
     }).await.unwrap_err();
     assert!(error.contains("尚未加载"));
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst),1);
-    let error = dispatch(&db,agent,"call_mcp_tool",&arguments(),7,&Restrictions::default(),|_| async {
+    let error = dispatch(&db,agent.clone(),"call_mcp_tool",&arguments(),7,&Restrictions::default(),|_| async {
         Err("original transport error".into())
     }).await.unwrap_err();
     assert_eq!(error,"original transport error");
+
+    // When loaded in compact mode, call_mcp_tool errors append a hint to inspect fields/full schema.
+    db.upsert_conversation_loaded_tool(11, tool, Some("manual_compact")).unwrap();
+    let compact_error = dispatch(&db,agent,"call_mcp_tool",&arguments(),11,&Restrictions::default(),|_| async {
+        Err("invalid param model".into())
+    }).await.unwrap_err();
+    assert!(compact_error.contains("invalid param model"));
+    assert!(compact_error.contains("detail=\"full\""));
 }
 
 #[tokio::test]

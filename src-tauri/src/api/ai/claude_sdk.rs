@@ -314,7 +314,7 @@ pub(super) async fn light_text(mut config: ClaudeSdkConfig, prompt: &str) -> Res
         let u = claude_usage_counts(value);
         super::light_model::reported_usage(u.input, u.output, u.cache_read, u.cache_write, None)
     }).unwrap_or_default();
-    Ok(super::light_model::Reply { text, usage })
+    Ok(super::light_model::Reply { text, usage, stop_reason: None })
 }
 
 fn reported_claude_models(frame: &Value) -> Option<ClaudeModels> {

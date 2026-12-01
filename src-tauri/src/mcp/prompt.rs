@@ -72,21 +72,6 @@ pub(crate) fn assistant_dynamic_mcp_enabled(
     Ok(saved.as_deref().is_none_or(|value| parse_bool(value, true)))
 }
 
-fn compact_catalog_text(raw: &str, max_chars: usize) -> String {
-    let compact = raw
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if compact.chars().count() <= max_chars {
-        compact
-    } else {
-        let truncated: String = compact.chars().take(max_chars).collect();
-        format!("{truncated}…")
-    }
-}
-
 pub(crate) fn collect_all_enabled_servers_for_dynamic_mode(
     app_handle: &tauri::AppHandle,
 ) -> Result<Vec<MCPServerWithTools>, AppError> {
@@ -149,7 +134,7 @@ pub(crate) fn collect_all_enabled_servers_for_dynamic_mode_from_db(
 
     let server_summary_map: HashMap<i64, String> = server_catalog
         .into_iter()
-        .filter(|server| !server.summary.trim().is_empty())
+        .filter(|server| server.summary_generated_at.is_some() && !server.summary.trim().is_empty())
         .map(|server| (server.server_id, server.summary))
         .collect();
     let enabled_server_ids: Vec<i64> = all_servers
@@ -167,7 +152,7 @@ pub(crate) fn collect_all_enabled_servers_for_dynamic_mode_from_db(
 
     let summary_map: HashMap<i64, String> = tool_catalog
         .into_iter()
-        .filter(|tool| tool.server_enabled && tool.tool_enabled && !tool.summary.trim().is_empty())
+        .filter(|tool| tool.server_enabled && tool.tool_enabled && tool.has_generated_summary())
         .map(|tool| (tool.tool_id, tool.summary))
         .collect();
     let servers_with_tools =
@@ -191,11 +176,11 @@ pub(crate) fn collect_all_enabled_servers_for_dynamic_mode_from_db(
                     .cloned()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| {
-                        let fallback = compact_catalog_text(&raw_desc, 160);
-                        if fallback.is_empty() {
+                        let lead = crate::mcp::schema_view::extract_first_paragraph(&raw_desc);
+                        if lead.is_empty() {
                             tool.tool_name.clone()
                         } else {
-                            fallback
+                            lead
                         }
                     });
                 MCPToolInfo {
@@ -217,7 +202,7 @@ pub(crate) fn collect_all_enabled_servers_for_dynamic_mode_from_db(
             .get(&server.id)
             .cloned()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| compact_catalog_text(&server.description, 160));
+            .unwrap_or_else(|| crate::mcp::schema_view::extract_first_paragraph(&server.description));
 
         result.push(MCPServerWithTools {
             id: server.id,
@@ -273,6 +258,7 @@ pub async fn collect_mcp_info_for_assistant(
         let access = super::assistant_access::Restrictions::load(&db,assistant_id).map_err(AppError::DatabaseError)?;
         all_servers.retain(|s|access.server(s.id));
         for server in &mut all_servers { server.tools.retain(|t|access.tool(server.id,t.id)); }
+        all_servers.retain(|s| !s.tools.is_empty());
     }
     debug!(total_servers = all_servers.len(), "Loaded assistant MCP servers");
 
@@ -432,7 +418,7 @@ pub async fn format_mcp_prompt_with_filters(
 ## 动态加载流程
 1. **浏览目录**：查看下方"MCP 工具集目录摘要"，确定目标工具集或工具名
 2. **查看工具列表（可选）**：如果目录中未列出所需具体工具名，调用 `load_mcp_server` 获取目标工具集的完整工具列表及摘要（传工具集名称或 1~2 个简短关键词；留空或传 `"*"` 可列出全部工具集）
-3. **加载工具**：调用 `load_mcp_tool` 将目标工具加载到当前会话。**如果目录或上一步已给出具体工具名，优先直接传精确的 `server::tool` 格式**（可一次传多个）；模糊检索时请传 1~2 个简短核心关键词，不要把整句需求拼成一个长字符串。描述和参数只出现在该次工具返回里
+3. **加载工具**：调用 `load_mcp_tool` 将目标工具加载到当前会话。**如果目录或上一步已给出具体工具名，优先直接传精确的 `server::tool` 格式**（可一次传多个）；模糊检索时请传 1~2 个简短核心关键词，不要把整句需求拼成一个长字符串。参数文档很大的工具会先返回无损精简参数结构与 `documented_fields` 索引；如需查看某个参数的完整文档，传 `fields=["参数名"]`，或传 `detail="full"` 获取全部原始定义
 4. **调用工具**：使用 `call_mcp_tool`，将加载结果的 `server` 填入 `server_name`，`tool` 填入 `tool_name`，按返回的 `parameters` 定义填写实际参数对象。不要直接调用目标工具名
 5. 当调用失败提示"未加载"时，先 `load_mcp_tool` 再通过 `call_mcp_tool` 重试
 
@@ -474,7 +460,7 @@ pub async fn format_mcp_prompt_with_filters(
 ## 动态加载流程
 1. **浏览目录**：查看下方"MCP 工具集目录摘要"，确定目标工具集或工具名
 2. **查看工具列表（可选）**：如果目录中未列出所需具体工具名，调用 `load_mcp_server` 获取目标工具集的完整工具列表及摘要（传工具集名称或 1~2 个简短关键词；留空或传 `"*"` 可列出全部工具集）
-3. **加载工具**：调用 `load_mcp_tool` 将目标工具加载到当前会话。**如果目录或上一步已给出具体工具名，优先直接传精确的 `server::tool` 格式**（可一次传多个）；模糊检索时请传 1~2 个简短核心关键词，不要把整句需求拼成一个长字符串。描述和参数只出现在该次工具返回里
+3. **加载工具**：调用 `load_mcp_tool` 将目标工具加载到当前会话。**如果目录或上一步已给出具体工具名，优先直接传精确的 `server::tool` 格式**（可一次传多个）；模糊检索时请传 1~2 个简短核心关键词，不要把整句需求拼成一个长字符串。参数文档很大的工具会先返回无损精简参数结构与 `documented_fields` 索引；如需查看某个参数的完整文档，传 `fields=["参数名"]`，或传 `detail="full"` 获取全部原始定义
 4. **调用工具**：使用 `call_mcp_tool`，将加载结果的 `server` 填入 `server_name`，`tool` 填入 `tool_name`，按返回的 `parameters` 定义填写实际参数对象。不要直接调用目标工具名
 5. 当调用失败提示"未加载"时，先 `load_mcp_tool` 再通过 `call_mcp_tool` 重试
 
@@ -562,7 +548,7 @@ pub async fn format_mcp_prompt_with_filters(
         }
 
         let mut tools_info = String::from("\n## MCP 工具集目录摘要\n\n");
-        let mut has_toolset = false;
+        let mut catalog_lines: Vec<(String, String)> = Vec::new();
         for server_details in &mcp_info.enabled_servers {
             if crate::mcp::builtin_mcp::templates::is_dynamic_catalog_excluded_command(
                 server_details.command.as_deref(),
@@ -580,11 +566,6 @@ pub async fn format_mcp_prompt_with_filters(
                     continue;
                 }
             }
-            let summary = if server_details.summary.trim().is_empty() {
-                "暂无摘要"
-            } else {
-                server_details.summary.as_str()
-            };
             let allowed_names = enabled_tools.and_then(|map| map.get(&server_details.name));
             let tool_names: Vec<&str> = server_details
                 .tools
@@ -595,18 +576,30 @@ pub async fn format_mcp_prompt_with_filters(
                 })
                 .map(|tool| tool.name.as_str())
                 .collect();
+            if tool_names.is_empty() {
+                continue;
+            }
+            let summary = if server_details.summary.trim().is_empty() {
+                "暂无摘要"
+            } else {
+                server_details.summary.as_str()
+            };
             let tool_preview = crate::mcp::builtin_mcp::dynamic_search::format_server_tool_preview(
                 &tool_names,
                 crate::mcp::builtin_mcp::dynamic_search::CATALOG_TOOL_PREVIEW_LIMIT,
             );
-            tools_info.push_str(&format!(
-                "- 工具集 `{}`：{}{}\n",
-                server_details.name, summary, tool_preview
+            catalog_lines.push((
+                server_details.name.clone(),
+                format!("- 工具集 `{}`：{}{}\n", server_details.name, summary, tool_preview),
             ));
-            has_toolset = true;
         }
-        if !has_toolset {
+        catalog_lines.sort_by(|a, b| a.0.cmp(&b.0));
+        if catalog_lines.is_empty() {
             tools_info.push_str("- 暂无可动态加载的外部工具集。\n");
+        } else {
+            for (_, line) in catalog_lines {
+                tools_info.push_str(&line);
+            }
         }
 
         return format!(
@@ -858,5 +851,54 @@ mod tests {
         assert!(!prompt.contains("- 工具集 `UI`："));
         assert!(prompt.contains("必须先调用 `load_mcp_server` 或 `load_mcp_tool` 核实"));
         assert!(prompt.contains("可在同一轮并行调用"));
+    }
+
+    #[tokio::test]
+    async fn dynamic_prompt_omits_servers_with_zero_enabled_tools() {
+        let prompt = format_mcp_prompt_with_filters(
+            "assistant prompt".to_string(),
+            &MCPInfoForAssistant {
+                enabled_servers: vec![
+                    MCPServerWithTools {
+                        id: 2,
+                        name: "EmptyAfterFilter".to_string(),
+                        summary: "不应该出现".to_string(),
+                        command: None,
+                        is_enabled: true,
+                        tools: vec![MCPToolInfo {
+                            id: 2,
+                            name: "disabled_tool".to_string(),
+                            description: "disabled".to_string(),
+                            is_enabled: false,
+                            is_auto_run: false,
+                            parameters: "{}".to_string(),
+                        }],
+                    },
+                    MCPServerWithTools {
+                        id: 3,
+                        name: "ActiveServer".to_string(),
+                        summary: "正常服务".to_string(),
+                        command: None,
+                        is_enabled: true,
+                        tools: vec![MCPToolInfo {
+                            id: 3,
+                            name: "run_it".to_string(),
+                            description: "run".to_string(),
+                            is_enabled: true,
+                            is_auto_run: false,
+                            parameters: "{}".to_string(),
+                        }],
+                    },
+                ],
+                use_native_toolcall: true,
+                dynamic_loading_enabled: true,
+            },
+            None,
+            None,
+        )
+        .await;
+
+        assert!(!prompt.contains("EmptyAfterFilter"));
+        assert!(prompt.contains("- 工具集 `ActiveServer`：正常服务（工具：run_it）"));
     }
 }

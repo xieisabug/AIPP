@@ -30,10 +30,32 @@ const SUMMARY_LENGTH_OPTIONS = [50, 100, 300, 500, 1000, -1].map((m) => ({
     label: m === -1 ? "所有" : m.toString(),
 }));
 
+interface MCPSummaryFailureDetail {
+    server_id: number;
+    server_name: string;
+    model_code: string;
+    provider_id: number;
+    batch_index: number;
+    batch_total: number;
+    batch_tool_count: number;
+    server_total_tools: number;
+    succeeded_tools: number;
+    failure_kind: string;
+    estimated_input_tokens: number;
+    prompt_tokens?: number | null;
+    completion_tokens?: number | null;
+    reasoning_tokens?: number | null;
+    total_tokens?: number | null;
+    stop_reason?: string | null;
+    missing_tools?: string[];
+    raw_error: string;
+}
+
 interface MCPSummaryProgressPayload {
     phase: "started" | "processing" | "progress" | "completed" | "interrupted" | "failed";
     updated_at?: string;
     failures?: string[];
+    failure_details?: MCPSummaryFailureDetail[];
     total: number;
     completed: number;
     succeeded: number;
@@ -47,6 +69,24 @@ interface ExperimentalSummaryTaskStatus {
     mcp_running: boolean;
     conversation_running: boolean;
     conversation_running_count: number;
+}
+
+function mcpSummaryStatus(progress: MCPSummaryProgressPayload | null): string {
+    if (!progress) return "保存后或手动点击触发后台生成";
+    switch (progress.phase) {
+        case "completed":
+            return `上次完成：成功 ${progress.succeeded}，失败 ${progress.failed}`;
+        case "processing":
+            return `处理中：${progress.server_name}（${progress.completed}/${progress.total}）`;
+        case "progress":
+            return `已处理 ${progress.completed}/${progress.total}，成功 ${progress.succeeded}，失败 ${progress.failed}`;
+        case "failed":
+            return progress.message || "MCP 摘要生成失败";
+        case "interrupted":
+            return progress.message || "上次任务中断";
+        case "started":
+            return progress.message || "开始生成 MCP 摘要";
+    }
 }
 
 interface AiAutomationConfigProps {
@@ -583,8 +623,8 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                 >
                     <div className={settingRowClassName}>
                         <SettingRowText
-                            label="MCP 动态加载"
-                            description="开启后采用 MCP 目录摘要 + 按需加载模式，减少大量工具定义对上下文的占用。"
+                            label="普通助手默认开启 MCP 动态加载"
+                            description="开启后旧普通助手也采用 MCP 目录摘要 + 按需加载模式（智能体助手与管家始终支持按需加载）。"
                         />
                         <Switch
                             aria-label="MCP 动态加载"
@@ -592,65 +632,112 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                             onCheckedChange={setDynamicMcpEnabled}
                         />
                     </div>
-                    {dynamicMcpEnabled ? (
-                        <div className={stackedRowClassName}>
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                                <SettingRowText
-                                    label="MCP 摘要模型"
-                                    description="目录应用优先用线上摘要，自定义 MCP 与缺失摘要由所选模型生成。"
-                                />
-                                <div className="w-64 shrink-0">
-                                    <Select
-                                        disabled={lightLoading}
-                                        value={mcpSummarizerModel || INHERIT_VALUE}
-                                        onValueChange={(v) => setMcpSummarizerModel(v === INHERIT_VALUE ? "" : v)}
-                                    >
-                                        <SelectTrigger className="w-full" aria-label="MCP 摘要模型">
-                                            <SelectValue />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                            <SelectItem value={INHERIT_VALUE}>
-                                                {lightModelLabel
-                                                    ? `沿用默认轻量模型（${lightModelLabel}）`
-                                                    : "沿用默认轻量模型"}
-                                            </SelectItem>
-                                            {lightOptions.map((o) => (
-                                                <SelectItem key={o.value} value={o.value}>
-                                                    {o.label}
-                                                </SelectItem>
-                                            ))}
-                                        </SelectContent>
-                                    </Select>
-                                </div>
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2">
-                                <span className="text-xs text-muted-foreground">
-                                    {summaryProgress
-                                        ? summaryProgress.phase === "completed"
-                                            ? `上次完成：成功 ${summaryProgress.succeeded}，失败 ${summaryProgress.failed}`
-                                            : summaryProgress.server_name
-                                                ? `处理中：${summaryProgress.server_name} (${summaryProgress.completed}/${summaryProgress.total})`
-                                                : summaryProgress.message || "后台就绪"
-                                        : "保存后或手动点击触发后台生成"}
-                                </span>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={
-                                        saving ||
-                                        runningAction.mcp ||
-                                        summaryTasks.mcp_running ||
-                                        (!mcpSummarizerModel && !defaultLightModel)
-                                    }
-                                    onClick={() => void handleTriggerTask("mcp")}
+                    <div className={stackedRowClassName}>
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                            <SettingRowText
+                                label="MCP 摘要模型"
+                                description="目录应用优先用线上摘要，自定义 MCP 与缺失摘要由所选模型按批无损生成。"
+                            />
+                            <div className="w-64 shrink-0">
+                                <Select
+                                    disabled={lightLoading}
+                                    value={mcpSummarizerModel || INHERIT_VALUE}
+                                    onValueChange={(v) => setMcpSummarizerModel(v === INHERIT_VALUE ? "" : v)}
                                 >
-                                    {summaryTasks.mcp_running ? "总结进行中…" : "立即生成 MCP 摘要"}
-                                </Button>
+                                    <SelectTrigger className="w-full" aria-label="MCP 摘要模型">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value={INHERIT_VALUE}>
+                                            {lightModelLabel
+                                                ? `沿用默认轻量模型（${lightModelLabel}）`
+                                                : "沿用默认轻量模型"}
+                                        </SelectItem>
+                                        {lightOptions.map((o) => (
+                                            <SelectItem key={o.value} value={o.value}>
+                                                {o.label}
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
                             </div>
-                            {summaryTasks.mcp_running ? <Progress value={progressValue} /> : null}
                         </div>
-                    ) : null}
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2">
+                            <span className="text-xs text-muted-foreground">
+                                {mcpSummaryStatus(summaryProgress)}
+                            </span>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={
+                                    saving ||
+                                    runningAction.mcp ||
+                                    summaryTasks.mcp_running ||
+                                    (!mcpSummarizerModel && !defaultLightModel)
+                                }
+                                onClick={() => void handleTriggerTask("mcp")}
+                            >
+                                {summaryTasks.mcp_running ? "总结进行中…" : "立即生成 MCP 摘要"}
+                            </Button>
+                        </div>
+                        {summaryTasks.mcp_running ? <Progress value={progressValue} /> : null}
+                        {summaryProgress?.failure_details?.length ? (
+                            <div className="space-y-2 rounded-md border border-destructive/30 bg-destructive/5 p-3">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-medium text-destructive">
+                                        失败诊断（{summaryProgress.failure_details.length} 项）
+                                    </span>
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-6 px-2 text-xs"
+                                        onClick={() => {
+                                            const text = JSON.stringify(summaryProgress.failure_details, null, 2);
+                                            void navigator.clipboard?.writeText(text).then(
+                                                () => toast.success("已复制失败诊断信息"),
+                                                () => toast.error("复制失败")
+                                            );
+                                        }}
+                                    >
+                                        复制诊断
+                                    </Button>
+                                </div>
+                                <ul aria-label="MCP 摘要失败原因" className="max-h-56 space-y-2 overflow-y-auto text-xs text-destructive">
+                                    {summaryProgress.failure_details.map((detail, index) => (
+                                        <li key={index} className="rounded border border-destructive/20 bg-background/60 p-2">
+                                            <div className="font-medium">
+                                                {detail.server_name} · {detail.failure_kind}（批次 {detail.batch_index}/{Math.max(1, detail.batch_total)}，本批 {detail.batch_tool_count} 工具，已保存 {detail.succeeded_tools}/{detail.server_total_tools}）
+                                            </div>
+                                            <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                                模型：{detail.model_code} · 估算输入 ~{detail.estimated_input_tokens} tok
+                                                {detail.prompt_tokens != null ? ` · 实际输入 ${detail.prompt_tokens}` : ""}
+                                                {detail.completion_tokens != null ? ` / 输出 ${detail.completion_tokens}` : ""}
+                                                {detail.reasoning_tokens ? `（思考 ${detail.reasoning_tokens}）` : ""}
+                                                {detail.stop_reason ? ` · stop_reason=${detail.stop_reason}` : ""}
+                                            </div>
+                                            {detail.missing_tools?.length ? (
+                                                <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                                    缺失工具：{detail.missing_tools.slice(0, 5).join(", ")}
+                                                    {detail.missing_tools.length > 5 ? ` 等 ${detail.missing_tools.length} 个` : ""}
+                                                </div>
+                                            ) : null}
+                                            <div className="mt-1 whitespace-pre-wrap break-words text-[11px]">
+                                                {detail.raw_error}
+                                            </div>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </div>
+                        ) : summaryProgress?.failures?.length ? (
+                            <ul aria-label="MCP 摘要失败原因" className="max-h-48 list-disc space-y-1 overflow-y-auto pl-5 text-xs text-destructive">
+                                {summaryProgress.failures.map((reason, index) => (
+                                    <li key={index} className="whitespace-pre-wrap break-words">{reason}</li>
+                                ))}
+                            </ul>
+                        ) : null}
+                    </div>
                     <div id="tool-error-continue" className={settingRowClassName}>
                         <SettingRowText
                             label="工具错误后继续对话"

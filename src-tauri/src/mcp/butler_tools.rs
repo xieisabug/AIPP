@@ -67,6 +67,13 @@ pub fn merge_tools(servers: &mut Vec<MCPServerWithTools>, required: Vec<MCPServe
 
 /// 全局启用的 MCP 服务与工具（总管家的基线能力）。内置的管家/超管工具集由直接注入负责，不在这里。
 fn globally_enabled_servers(db: &MCPDatabase) -> Result<Vec<MCPServerWithTools>, AppError> {
+    let server_summary_map: std::collections::HashMap<i64, String> = db
+        .list_server_capability_catalog()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.summary_generated_at.is_some() && !entry.summary.trim().is_empty())
+        .map(|entry| (entry.server_id, entry.summary))
+        .collect();
     let mut result = Vec::new();
     for server in db.get_mcp_servers()? {
         if !server.is_enabled || matches!(server.command.as_deref(), Some("aipp:superadmin")) {
@@ -88,10 +95,14 @@ fn globally_enabled_servers(db: &MCPDatabase) -> Result<Vec<MCPServerWithTools>,
         if tools.is_empty() {
             continue;
         }
+        let summary = server_summary_map
+            .get(&server.id)
+            .cloned()
+            .unwrap_or_else(|| super::schema_view::extract_first_paragraph(&server.description));
         result.push(MCPServerWithTools {
             id: server.id,
             name: server.name,
-            summary: server.description,
+            summary,
             command: server.command,
             is_enabled: true,
             tools,

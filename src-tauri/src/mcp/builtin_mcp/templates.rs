@@ -688,13 +688,13 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
             },
             BuiltinToolInfo {
                 name: "load_mcp_server".into(),
-                description: "检索 MCP 工具集目录，并返回匹配工具集下的工具列表及摘要（同时匹配工具集名称、摘要、工具名和工具描述）。传空字符串或 \"*\" 可列出全部可用工具集。".into(),
+                description: "检索 MCP 工具集目录，并返回匹配工具集下的工具列表及摘要（同时匹配工具集名称、摘要、工具名、描述与参数名）。传空字符串或 \"*\" 返回全部可用工具集概览；传具体工具集名称返回其工具清单。".into(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {
                         "name": {
                             "type": "string",
-                            "description": "可选。工具集名称或 1~2 个简短功能关键词；留空或传 \"*\" 列出全部可用工具集"
+                            "description": "可选。工具集名称或 1~2 个简短功能关键词；留空或传 \"*\" 列出全部可用工具集概览"
                         }
                     },
                     "required": []
@@ -724,7 +724,7 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
             },
             BuiltinToolInfo {
                 name: "load_mcp_tool".into(),
-                description: "按工具名或关键词加载 MCP 工具到当前会话，并在本次工具返回中给出这些工具的描述和参数定义。不会把它们的 schema 加入模型 tools。优先传精确的 server::tool 名称；模糊关键词会按相关性返回最匹配的前几个工具。加载后用 call_mcp_tool 调用。".into(),
+                description: "按工具名或关键词加载 MCP 工具到当前会话，并返回描述和参数定义。普通工具直接返回完整定义；参数文档很大的工具默认先返回完整无损的参数结构（不含冗长参数说明）与 documented_fields 索引。如需查看特定参数的完整文档，传 fields=[\"参数名\"]；如需全部原始定义，传 detail=\"full\"。加载后用 call_mcp_tool 调用。".into(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -736,6 +736,16 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                         "server_name": {
                             "type": "string",
                             "description": "可选。限定在指定工具集（参数名为 server_name）下搜索工具"
+                        },
+                        "detail": {
+                            "type": "string",
+                            "enum": ["auto", "full"],
+                            "description": "可选，默认 auto。auto 对常规工具返回完整定义，对超大工具先返回无损精简参数结构与 documented_fields 索引；full 返回完整原始描述与全部参数文档"
+                        },
+                        "fields": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "可选。仅查看指定参数（支持字段名或点路径如 \"startFrame.url\"）的完整未删减文档定义，配合精确 server::tool 使用"
                         }
                     },
                     "required": ["names"]

@@ -136,8 +136,19 @@ pub struct MCPToolCatalogEntry {
     pub capability_epoch: i64,
     pub updated_at: String,
     pub summary_generated_at: Option<String>,
+    pub summary_source: Option<String>,
     pub server_enabled: bool,
     pub tool_enabled: bool,
+}
+
+impl MCPToolCatalogEntry {
+    /// Returns true if the catalog summary was produced by AI or official helper catalog
+    /// (rather than falling back to the raw service description).
+    pub fn has_generated_summary(&self) -> bool {
+        self.summary_generated_at.is_some()
+            && self.summary_source.as_deref() != Some("service")
+            && !self.summary.trim().is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,16 +269,21 @@ impl MCPDatabase {
         Ok(MCPDatabase { conn })
     }
 
-    fn short_hash(s: &str) -> String {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
-        let mut hasher = DefaultHasher::new();
-        s.hash(&mut hasher);
-        format!("{:016x}", hasher.finish())
-    }
-
-    fn schema_hash(parameters: Option<&str>) -> String {
-        Self::short_hash(parameters.unwrap_or("{}").trim())
+    /// Deterministic SHA-256 hash covering both tool description and parameter schema
+    /// so description-only updates also invalidate stale summaries and hashes stay stable across Rust versions.
+    fn tool_definition_hash(description: Option<&str>, parameters: Option<&str>) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(description.unwrap_or("").trim().as_bytes());
+        hasher.update(b"\x1f");
+        hasher.update(parameters.unwrap_or("{}").trim().as_bytes());
+        let digest = hasher.finalize();
+        let mut out = String::with_capacity(32);
+        for byte in &digest[..16] {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "{byte:02x}");
+        }
+        out
     }
 
     fn now_string() -> String {
@@ -1794,9 +1810,9 @@ impl MCPDatabase {
             let mut changed = false;
             let mut current_tool_ids = std::collections::HashSet::new();
 
-            for (tool_id, _tool_name, _tool_summary, parameters) in &tools {
+            for (tool_id, _tool_name, tool_description, parameters) in &tools {
                 current_tool_ids.insert(*tool_id);
-                let new_hash = Self::schema_hash(parameters.as_deref());
+                let new_hash = Self::tool_definition_hash(Some(tool_description.as_str()), parameters.as_deref());
                 if old_hashes.get(tool_id).map(|h| h != &new_hash).unwrap_or(true) {
                     changed = true;
                 }
@@ -1840,7 +1856,7 @@ impl MCPDatabase {
             )?;
 
             for (tool_id, tool_name, tool_summary, parameters) in tools.iter() {
-                let schema_hash = Self::schema_hash(parameters.as_deref());
+                let schema_hash = Self::tool_definition_hash(Some(tool_summary.as_str()), parameters.as_deref());
                 let preset = presets.get(tool_name).filter(|s| !s.trim().is_empty());
                 let source = if managed { Some(if preset.is_some() { "helper" } else { "service" }) } else { None };
                 let summary = if let Some(text) = preset {
@@ -1861,8 +1877,9 @@ impl MCPDatabase {
                         summary_source = CASE WHEN excluded.summary_source='service' AND mcp_tool_catalog.summary_source='model' AND excluded.schema_hash=mcp_tool_catalog.schema_hash THEN 'model' ELSE excluded.summary_source END,
                         summary = CASE
                             WHEN excluded.summary_source='service' AND mcp_tool_catalog.summary_source='model' AND excluded.schema_hash=mcp_tool_catalog.schema_hash THEN mcp_tool_catalog.summary
-                            WHEN excluded.summary_generated_at IS NOT NULL OR excluded.capability_epoch != mcp_tool_catalog.capability_epoch THEN excluded.summary
-                            WHEN mcp_tool_catalog.summary_generated_at IS NOT NULL
+                            WHEN excluded.summary_generated_at IS NOT NULL THEN excluded.summary
+                            WHEN excluded.schema_hash = mcp_tool_catalog.schema_hash
+                                 AND mcp_tool_catalog.summary_generated_at IS NOT NULL
                                  AND trim(mcp_tool_catalog.summary) != '' THEN mcp_tool_catalog.summary
                             ELSE excluded.summary
                         END,
@@ -1873,8 +1890,8 @@ impl MCPDatabase {
                         summary_generated_at = CASE
                             WHEN excluded.summary_source='service' AND mcp_tool_catalog.summary_source='model' AND excluded.schema_hash=mcp_tool_catalog.schema_hash THEN mcp_tool_catalog.summary_generated_at
                             WHEN excluded.summary_generated_at IS NOT NULL THEN excluded.summary_generated_at
-                            WHEN excluded.capability_epoch != mcp_tool_catalog.capability_epoch THEN NULL
-                            ELSE mcp_tool_catalog.summary_generated_at
+                            WHEN excluded.schema_hash = mcp_tool_catalog.schema_hash THEN mcp_tool_catalog.summary_generated_at
+                            ELSE NULL
                         END",
                     params![
                         tool_id,
@@ -1931,7 +1948,7 @@ impl MCPDatabase {
     pub fn list_tool_catalog(&self, server_id: Option<i64>) -> Result<Vec<MCPToolCatalogEntry>> {
         let sql = if server_id.is_some() {
             "SELECT c.tool_id, c.server_id, s.name, c.tool_name, c.summary, c.keywords_json, c.schema_hash,
-                    c.capability_epoch, c.updated_at, c.summary_generated_at, s.is_enabled, t.is_enabled
+                    c.capability_epoch, c.updated_at, c.summary_generated_at, c.summary_source, s.is_enabled, t.is_enabled
              FROM mcp_tool_catalog c
              JOIN mcp_server s ON s.id = c.server_id
              JOIN mcp_server_tool t ON t.id = c.tool_id
@@ -1939,7 +1956,7 @@ impl MCPDatabase {
              ORDER BY s.name, c.tool_name"
         } else {
             "SELECT c.tool_id, c.server_id, s.name, c.tool_name, c.summary, c.keywords_json, c.schema_hash,
-                    c.capability_epoch, c.updated_at, c.summary_generated_at, s.is_enabled, t.is_enabled
+                    c.capability_epoch, c.updated_at, c.summary_generated_at, c.summary_source, s.is_enabled, t.is_enabled
              FROM mcp_tool_catalog c
              JOIN mcp_server s ON s.id = c.server_id
              JOIN mcp_server_tool t ON t.id = c.tool_id
@@ -1958,8 +1975,9 @@ impl MCPDatabase {
                 capability_epoch: row.get(7)?,
                 updated_at: row.get(8)?,
                 summary_generated_at: row.get(9)?,
-                server_enabled: row.get(10)?,
-                tool_enabled: row.get(11)?,
+                summary_source: row.get(10)?,
+                server_enabled: row.get(11)?,
+                tool_enabled: row.get(12)?,
             })
         };
         let rows = if let Some(sid) = server_id {
@@ -2025,14 +2043,14 @@ impl MCPDatabase {
             v
         } else {
             let mut fallback = self.conn.prepare(
-                "SELECT s.name, t.tool_name, t.parameters
+                "SELECT s.name, t.tool_name, t.tool_description, t.parameters
                  FROM mcp_server_tool t
                  JOIN mcp_server s ON s.id = t.server_id
                  WHERE t.id = ?",
             )?;
-            let (server_name, tool_name, parameters): (String, String, Option<String>) =
-                fallback.query_row(params![tool_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            (Self::schema_hash(parameters.as_deref()), 1, server_name, tool_name)
+            let (server_name, tool_name, tool_description, parameters): (String, String, Option<String>, Option<String>) =
+                fallback.query_row(params![tool_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            (Self::tool_definition_hash(tool_description.as_deref(), parameters.as_deref()), 1, server_name, tool_name)
         };
 
         self.retry_if_busy(|| {
@@ -2048,7 +2066,13 @@ impl MCPDatabase {
                     loaded_epoch = excluded.loaded_epoch,
                     status = 'valid',
                     invalid_reason = NULL,
-                    source = excluded.source,
+                    source = CASE
+                        WHEN conversation_mcp_loaded_tool.source = 'manual'
+                             AND excluded.source = 'manual_compact'
+                             AND conversation_mcp_loaded_tool.loaded_schema_hash = excluded.loaded_schema_hash
+                        THEN 'manual'
+                        ELSE excluded.source
+                    END,
                     updated_at = excluded.updated_at",
                 params![
                     conversation_id,
@@ -2084,7 +2108,7 @@ impl MCPDatabase {
             let tool_row = self
                 .conn
                 .prepare(
-                    "SELECT s.name, t.tool_name, t.is_enabled, s.is_enabled, t.parameters
+                    "SELECT s.name, t.tool_name, t.is_enabled, s.is_enabled, t.tool_description, t.parameters
                      FROM mcp_server_tool t
                      JOIN mcp_server s ON s.id = t.server_id
                      WHERE t.id = ?",
@@ -2096,6 +2120,7 @@ impl MCPDatabase {
                         row.get::<_, bool>(2)?,
                         row.get::<_, bool>(3)?,
                         row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
                     ))
                 })
                 .optional()?;
@@ -2107,8 +2132,8 @@ impl MCPDatabase {
                     None,
                     None,
                 ),
-                Some((server_name, tool_name, tool_enabled, server_enabled, parameters)) => {
-                    let current_hash = Self::schema_hash(parameters.as_deref());
+                Some((server_name, tool_name, tool_enabled, server_enabled, tool_description, parameters)) => {
+                    let current_hash = Self::tool_definition_hash(tool_description.as_deref(), parameters.as_deref());
                     if !server_enabled {
                         (
                             "invalid_server_disabled".to_string(),
@@ -2163,6 +2188,30 @@ impl MCPDatabase {
                  JOIN mcp_server_tool t ON t.id = c.tool_id
                  WHERE c.conversation_id = ?
                    AND c.status = 'valid'
+                   AND t.server_id = ?
+                   AND t.tool_name = ?
+                 LIMIT 1",
+            )?
+            .query_row(params![conversation_id, server_id, tool_name], |row| row.get::<_, i64>(0))
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn is_tool_loaded_compact_for_conversation(
+        &self,
+        conversation_id: i64,
+        server_id: i64,
+        tool_name: &str,
+    ) -> Result<bool> {
+        let found = self
+            .conn
+            .prepare(
+                "SELECT 1
+                 FROM conversation_mcp_loaded_tool c
+                 JOIN mcp_server_tool t ON t.id = c.tool_id
+                 WHERE c.conversation_id = ?
+                   AND c.status = 'valid'
+                   AND c.source = 'manual_compact'
                    AND t.server_id = ?
                    AND t.tool_name = ?
                  LIMIT 1",

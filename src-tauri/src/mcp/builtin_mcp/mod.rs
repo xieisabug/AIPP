@@ -66,21 +66,6 @@ fn get_conversation_kind(app_handle: &AppHandle, conversation_id: i64) -> Option
         .map(|c| c.conversation_kind)
 }
 
-fn compact_fallback_summary(raw: &str, max_chars: usize) -> String {
-    let compact = raw
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if compact.chars().count() <= max_chars {
-        compact
-    } else {
-        let truncated: String = compact.chars().take(max_chars).collect();
-        format!("{truncated}…")
-    }
-}
-
 fn should_filter_acp_native_dynamic_tools(
     app_handle: &AppHandle,
     conversation_id: Option<i64>,
@@ -174,10 +159,46 @@ fn argument_string_array(args: &serde_json::Value, key: &str) -> Result<Vec<Stri
         .collect()
 }
 
-fn build_dynamic_mcp_server_tool_item(tool_name: &str, summary: &str) -> serde_json::Value {
+fn build_dynamic_mcp_server_tool_item(
+    tool_name: &str,
+    summary: &str,
+    has_generated_summary: bool,
+    parameters: &str,
+) -> serde_json::Value {
+    if has_generated_summary {
+        serde_json::json!({
+            "tool": tool_name,
+            "summary": summary,
+        })
+    } else {
+        let params = crate::mcp::schema_view::top_level_param_names(parameters);
+        let mut obj = serde_json::json!({
+            "tool": tool_name,
+            "summary": summary,
+            "summary_ready": false,
+        });
+        if !params.is_empty() {
+            obj["params"] = serde_json::json!(params);
+        }
+        obj
+    }
+}
+
+fn build_dynamic_mcp_server_overview_item(
+    server_name: &str,
+    summary: &str,
+    tool_names: &[&str],
+) -> serde_json::Value {
+    let preview: Vec<&str> = tool_names
+        .iter()
+        .take(dynamic_search::CATALOG_TOOL_PREVIEW_LIMIT)
+        .copied()
+        .collect();
     serde_json::json!({
-        "tool": tool_name,
+        "server": server_name,
         "summary": summary,
+        "tool_count": tool_names.len(),
+        "sample_tools": preview,
     })
 }
 
@@ -193,6 +214,7 @@ fn build_dynamic_mcp_server_item(
     })
 }
 
+#[cfg(test)]
 fn build_dynamic_mcp_loaded_tool_item(
     server_name: &str,
     tool_name: &str,
@@ -603,6 +625,7 @@ struct ResolvedDynamicTool {
     server_name: String,
     tool_name: String,
     summary: String,
+    has_generated_summary: bool,
     raw_description: String,
     parameters: String,
 }
@@ -623,19 +646,22 @@ fn collect_dynamic_discovery_servers(
     let all_servers = db
         .get_mcp_servers()
         .map_err(|e| format!("Failed to load MCP servers: {e}"))?;
-    let server_catalog_map: std::collections::HashMap<i64, String> = db
+    let server_catalog_map: std::collections::HashMap<i64, (String, bool)> = db
         .list_server_capability_catalog()
         .map_err(|e| format!("Failed to list MCP toolset catalog: {e}"))?
         .into_iter()
         .filter(|entry| !entry.summary.trim().is_empty())
-        .map(|entry| (entry.server_id, entry.summary))
+        .map(|entry| (entry.server_id, (entry.summary, entry.summary_generated_at.is_some())))
         .collect();
-    let tool_catalog_map: std::collections::HashMap<i64, String> = db
+    let tool_catalog_map: std::collections::HashMap<i64, (String, bool)> = db
         .list_tool_catalog(None)
         .map_err(|e| format!("Failed to list MCP tool catalog: {e}"))?
         .into_iter()
         .filter(|entry| !entry.summary.trim().is_empty())
-        .map(|entry| (entry.tool_id, entry.summary))
+        .map(|entry| {
+            let generated = entry.has_generated_summary();
+            (entry.tool_id, (entry.summary, generated))
+        })
         .collect();
 
     let eligible_ids: Vec<i64> = all_servers
@@ -665,11 +691,10 @@ fn collect_dynamic_discovery_servers(
         {
             continue;
         }
-        let server_summary = server_catalog_map
-            .get(&server.id)
-            .cloned()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| compact_fallback_summary(&server.description, 160));
+        let server_summary = match server_catalog_map.get(&server.id) {
+            Some((summary, true)) => summary.clone(),
+            _ => crate::mcp::schema_view::extract_first_paragraph(&server.description),
+        };
         let mut resolved_tools = Vec::new();
         for tool in tools {
             if !tool.is_enabled || !access.tool(server.id, tool.id) {
@@ -686,23 +711,24 @@ fn collect_dynamic_discovery_servers(
                 continue;
             }
             let raw_description = tool.tool_description.unwrap_or_default();
-            let summary = tool_catalog_map
-                .get(&tool.id)
-                .cloned()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| {
-                    let fallback = compact_fallback_summary(&raw_description, 160);
-                    if fallback.is_empty() {
+            let (summary, has_generated_summary) = match tool_catalog_map.get(&tool.id) {
+                Some((s, true)) => (s.clone(), true),
+                _ => {
+                    let lead = crate::mcp::schema_view::extract_first_paragraph(&raw_description);
+                    let fallback = if lead.is_empty() {
                         tool.tool_name.clone()
                     } else {
-                        fallback
-                    }
-                });
+                        lead
+                    };
+                    (fallback, false)
+                }
+            };
             resolved_tools.push(ResolvedDynamicTool {
                 tool_id: tool.id,
                 server_name: server.name.clone(),
                 tool_name: tool.tool_name,
                 summary,
+                has_generated_summary,
                 raw_description,
                 parameters: tool.parameters.unwrap_or_else(|| "{}".to_string()),
             });
@@ -753,6 +779,9 @@ fn execute_dynamic_mcp_tool_with_db(
                 vec![String::new()]
             };
 
+            let is_list_all = queries.is_empty()
+                || queries.iter().any(|q| dynamic_search::is_list_all_query(q));
+
             let candidates: Vec<dynamic_search::ServerSearchCandidate> = servers
                 .iter()
                 .map(|server| dynamic_search::ServerSearchCandidate {
@@ -765,6 +794,7 @@ fn execute_dynamic_mcp_tool_with_db(
                             tool_name: tool.tool_name.clone(),
                             summary: tool.summary.clone(),
                             raw_description: tool.raw_description.clone(),
+                            param_names: crate::mcp::schema_view::top_level_param_keys(&tool.parameters),
                         })
                         .collect(),
                 })
@@ -779,12 +809,32 @@ fn execute_dynamic_mcp_tool_with_db(
                 .into_iter()
                 .map(|idx| {
                     let server = &servers[idx];
-                    let tools: Vec<serde_json::Value> = server
-                        .tools
-                        .iter()
-                        .map(|tool| build_dynamic_mcp_server_tool_item(&tool.tool_name, &tool.summary))
-                        .collect();
-                    build_dynamic_mcp_server_item(&server.server_name, &server.summary, tools)
+                    if is_list_all {
+                        let names: Vec<&str> = server
+                            .tools
+                            .iter()
+                            .map(|t| t.tool_name.as_str())
+                            .collect();
+                        build_dynamic_mcp_server_overview_item(
+                            &server.server_name,
+                            &server.summary,
+                            &names,
+                        )
+                    } else {
+                        let tools: Vec<serde_json::Value> = server
+                            .tools
+                            .iter()
+                            .map(|tool| {
+                                build_dynamic_mcp_server_tool_item(
+                                    &tool.tool_name,
+                                    &tool.summary,
+                                    tool.has_generated_summary,
+                                    &tool.parameters,
+                                )
+                            })
+                            .collect();
+                        build_dynamic_mcp_server_item(&server.server_name, &server.summary, tools)
+                    }
                 })
                 .collect();
 
@@ -800,12 +850,16 @@ fn execute_dynamic_mcp_tool_with_db(
                     "isError": true
                 }))
             } else {
+                let mut payload = serde_json::json!({ "servers": matched_servers });
+                if is_list_all {
+                    payload["hint"] = serde_json::json!(
+                        "当前为全量工具集概览；传具体工具集名称调用 load_mcp_server 可查看其完整工具清单，或直接调用 load_mcp_tool 加载具体工具。"
+                    );
+                }
                 Ok(serde_json::json!({
                     "content": [{
                         "type": "json",
-                        "json": {
-                            "servers": matched_servers
-                        }
+                        "json": payload
                     }],
                     "isError": false
                 }))
@@ -833,6 +887,10 @@ fn execute_dynamic_mcp_tool_with_db(
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|v| !v.is_empty());
+            let detail_mode = crate::mcp::schema_view::ToolDetailMode::parse(
+                args.get("detail").and_then(|v| v.as_str()),
+            );
+            let requested_fields = argument_string_array(args, "fields")?;
 
             let flat_tools: Vec<&ResolvedDynamicTool> =
                 servers.iter().flat_map(|s| s.tools.iter()).collect();
@@ -843,6 +901,7 @@ fn execute_dynamic_mcp_tool_with_db(
                     tool_name: tool.tool_name.clone(),
                     summary: tool.summary.clone(),
                     raw_description: tool.raw_description.clone(),
+                    param_names: crate::mcp::schema_view::top_level_param_keys(&tool.parameters),
                 })
                 .collect();
 
@@ -889,34 +948,33 @@ fn execute_dynamic_mcp_tool_with_db(
                 let mut loaded = Vec::new();
                 for idx in selection.selected_indices {
                     let tool = flat_tools[idx];
-                    db.upsert_conversation_loaded_tool(
-                        conversation_id,
-                        tool.tool_id,
-                        Some("manual"),
-                    )
-                    .map_err(|e| {
-                        format!("Failed to persist loaded tool {}: {}", tool.tool_name, e)
-                    })?;
                     let resolved_description = if tool.raw_description.trim().is_empty() {
                         tool.summary.clone()
                     } else {
                         tool.raw_description.clone()
                     };
-                    let parameters_schema = serde_json::from_str::<serde_json::Value>(
-                        &tool.parameters,
-                    )
-                    .unwrap_or_else(|_| {
-                        serde_json::json!({
-                            "type": "object",
-                            "additionalProperties": true
-                        })
-                    });
-                    loaded.push(build_dynamic_mcp_loaded_tool_item(
+                    let progressive = crate::mcp::schema_view::build_progressive_tool_payload(
                         &tool.server_name,
                         &tool.tool_name,
-                        resolved_description,
-                        parameters_schema,
-                    ));
+                        &resolved_description,
+                        &tool.parameters,
+                        detail_mode,
+                        &requested_fields,
+                    );
+                    let source = if progressive.is_compact {
+                        "manual_compact"
+                    } else {
+                        "manual"
+                    };
+                    db.upsert_conversation_loaded_tool(
+                        conversation_id,
+                        tool.tool_id,
+                        Some(source),
+                    )
+                    .map_err(|e| {
+                        format!("Failed to persist loaded tool {}: {}", tool.tool_name, e)
+                    })?;
+                    loaded.push(progressive.item);
                 }
                 let mut payload = serde_json::json!({ "tools": loaded });
                 if selection.truncated {
@@ -2607,7 +2665,7 @@ mod tests {
         let payload = build_dynamic_mcp_server_item(
             "Search",
             "Web search and fetch tools",
-            vec![build_dynamic_mcp_server_tool_item("web_fetch", "Fetch a URL as markdown")],
+            vec![build_dynamic_mcp_server_tool_item("web_fetch", "Fetch a URL as markdown", true, "{}")],
         );
 
         let object = payload.as_object().expect("server payload should be an object");
@@ -2774,6 +2832,131 @@ mod tests {
         assert!(err_text.contains("Feishu"));
         assert!(err_text.contains("Ops"));
         assert!(!err_text.contains("more specific"));
+    }
+
+    #[test]
+    fn progressive_load_mcp_tool_returns_compact_view_and_supports_field_and_full_inspection() {
+        let db = MCPDatabase {
+            conn: rusqlite::Connection::open_in_memory().unwrap(),
+        };
+        db.create_tables().unwrap();
+        let huge_model_doc = "Model matrix detail. ".repeat(300); // >6KB
+        let giant_params = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "model": { "type": "string", "description": huge_model_doc },
+                "promptText": { "type": "string", "description": "Prompt text" },
+                "endFrame": { "type": "object", "properties": { "url": { "type": "string" } } }
+            },
+            "required": ["promptText"]
+        })
+        .to_string();
+        db.conn
+            .execute_batch(
+                r#"
+                INSERT INTO mcp_server(id, name, description, command, transport_type, is_enabled, is_builtin)
+                VALUES (2, 'Runway', 'Video generation platform', NULL, 'http', 1, 0);
+                "#,
+            )
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO mcp_server_tool(id, server_id, tool_name, tool_description, is_enabled, parameters)
+                 VALUES (20, 2, 'generate_video', ?1, 1, ?2)",
+                rusqlite::params![
+                    "Generate or edit video.\n\nCOST: 5 credits per second...",
+                    giant_params
+                ],
+            )
+            .unwrap();
+        db.rebuild_dynamic_mcp_catalog_force().unwrap();
+
+        let access = crate::mcp::assistant_access::Restrictions::default();
+        let empty = std::collections::HashSet::new();
+
+        // 1. load_mcp_server("*") returns overview (tool_count + sample_tools, no full tools array)
+        let overview = execute_dynamic_mcp_tool_with_db(
+            &db,
+            &access,
+            &empty,
+            &empty,
+            "load_mcp_server",
+            &serde_json::json!({ "name": "*" }),
+            Some(9),
+        )
+        .unwrap();
+        assert_eq!(overview["content"][0]["json"]["servers"][0]["tool_count"], 1);
+        assert!(overview["content"][0]["json"]["servers"][0].get("tools").is_none());
+
+        // 2. load_mcp_server("Runway") returns first paragraph + top-level param names for unsummarized tools
+        let server_detail = execute_dynamic_mcp_tool_with_db(
+            &db,
+            &access,
+            &empty,
+            &empty,
+            "load_mcp_server",
+            &serde_json::json!({ "name": "Runway" }),
+            Some(9),
+        )
+        .unwrap();
+        let tool_entry = &server_detail["content"][0]["json"]["servers"][0]["tools"][0];
+        assert_eq!(tool_entry["summary"], "Generate or edit video.");
+        assert_eq!(tool_entry["summary_ready"], false);
+        assert!(tool_entry["params"].as_array().unwrap().iter().any(|p| p == "endFrame"));
+
+        // 3. load_mcp_tool default ("auto") returns compact structural view + marks manual_compact
+        let compact = execute_dynamic_mcp_tool_with_db(
+            &db,
+            &access,
+            &empty,
+            &empty,
+            "load_mcp_tool",
+            &serde_json::json!({ "names": ["Runway::generate_video"] }),
+            Some(9),
+        )
+        .unwrap();
+        let loaded_item = &compact["content"][0]["json"]["tools"][0];
+        assert_eq!(loaded_item["detail_mode"], "compact");
+        assert!(loaded_item["parameters"]["properties"]["model"].get("description").is_none());
+        assert!(loaded_item["parameters"]["properties"].get("endFrame").is_some());
+        assert!(loaded_item["documented_fields"].get("model").is_some());
+        assert!(db.is_tool_loaded_compact_for_conversation(9, 2, "generate_video").unwrap());
+
+        // 4. Inspect specific field returns 100% untruncated field doc
+        let fields_res = execute_dynamic_mcp_tool_with_db(
+            &db,
+            &access,
+            &empty,
+            &empty,
+            "load_mcp_tool",
+            &serde_json::json!({ "names": ["Runway::generate_video"], "fields": ["model"] }),
+            Some(9),
+        )
+        .unwrap();
+        let field_doc = fields_res["content"][0]["json"]["tools"][0]["field_definitions"]["model"]["description"]
+            .as_str()
+            .unwrap();
+        assert_eq!(field_doc.len(), huge_model_doc.len());
+
+        // 5. detail="full" returns 100% raw schema and upgrades loaded source from manual_compact to manual
+        let full_res = execute_dynamic_mcp_tool_with_db(
+            &db,
+            &access,
+            &empty,
+            &empty,
+            "load_mcp_tool",
+            &serde_json::json!({ "names": ["Runway::generate_video"], "detail": "full" }),
+            Some(9),
+        )
+        .unwrap();
+        assert_eq!(
+            full_res["content"][0]["json"]["tools"][0]["parameters"]["properties"]["model"]["description"]
+                .as_str()
+                .unwrap()
+                .len(),
+            huge_model_doc.len()
+        );
+        assert!(!db.is_tool_loaded_compact_for_conversation(9, 2, "generate_video").unwrap());
     }
 
     #[test]

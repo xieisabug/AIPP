@@ -161,3 +161,27 @@ async fn test_butler_tools_have_direct_schemas_in_native_bridge_and_dynamic_prom
     assert_eq!(tools.len(),names.len());
     assert!(mapping.values().any(|(_,tool)|tool=="superadmin_execute"));
 }
+
+#[test]
+fn test_globally_enabled_servers_uses_catalog_summary_and_first_paragraph_fallback() {
+    let db = MCPDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    db.conn.execute_batch(r#"
+        INSERT INTO mcp_server(id, name, description, transport_type, is_enabled, is_builtin) VALUES
+            (10, 'CustomSummarized', 'Raw English desc', 'http', 1, 0),
+            (11, 'CustomUnsummarized', 'First paragraph lead.
+
+Long billing details...', 'http', 1, 0);
+        INSERT INTO mcp_server_tool(id, server_id, tool_name, tool_description, is_enabled, parameters) VALUES
+            (100, 10, 't1', 'd1', 1, '{}'),
+            (101, 11, 't2', 'd2', 1, '{}');
+    "#).unwrap();
+    db.rebuild_dynamic_mcp_catalog_force().unwrap();
+    db.update_server_catalog_summary(10, "中文 AI 服务摘要").unwrap();
+
+    let servers = globally_enabled_servers(&db).unwrap();
+    let s10 = servers.iter().find(|s| s.id == 10).unwrap();
+    let s11 = servers.iter().find(|s| s.id == 11).unwrap();
+    assert_eq!(s10.summary, "中文 AI 服务摘要");
+    assert_eq!(s11.summary, "First paragraph lead.");
+}

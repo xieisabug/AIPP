@@ -253,10 +253,6 @@ pub async fn save_feature_config(
             })
         && config_feature_map
             .get("experimental")
-            .and_then(|exp| exp.get("dynamic_mcp_loading_enabled"))
-            .is_some_and(|v| v.value == "true")
-        && config_feature_map
-            .get("experimental")
             .and_then(|exp| exp.get(model_key))
             .is_none_or(|v| v.value.trim().is_empty());
     let summary_model_changed = explicit_summary_model_changed || default_light_changed;
@@ -291,7 +287,7 @@ pub async fn save_feature_config(
         crate::api::butler_api::finish_pending_channel_change(&app_handle).await?;
     }
     if summary_model_changed {
-        crate::mcp::summarizer::trigger_pending_app_summaries(&app_handle);
+        crate::mcp::summarizer::trigger_pending_mcp_catalog_summary_generation(app_handle.clone());
     }
     // 如果更新的是快捷键配置，则尝试重新注册全局快捷键（异步，避免阻塞 runtime）
     #[cfg(desktop)]

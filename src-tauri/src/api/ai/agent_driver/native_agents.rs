@@ -859,7 +859,7 @@ pub(crate) async fn light_text(driver: &str, mut config: NativeConfig, cwd: &std
     for report in reports {
         usage.get_or_insert_with(TurnUsage::default).add(driver, report);
     }
-    Ok(crate::api::ai::light_model::Reply { text, usage: usage.map(|u| u.as_usage()).unwrap_or_default() })
+    Ok(crate::api::ai::light_model::Reply { text, usage: usage.map(|u| u.as_usage()).unwrap_or_default(), stop_reason: None })
 }
 
 fn publish_text(identity: &AgentEventIdentity, turn: &ActiveTurn, done: bool) {

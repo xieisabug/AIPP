@@ -4,6 +4,7 @@ use crate::db::assistant_db::AssistantDatabase;
 
 pub(crate) fn uses_butler_tool_access(app: &tauri::AppHandle, id: i64, kind: &str) -> bool {
     cfg!(desktop) && (super::builtin_mcp::templates::is_butler_conversation_kind(kind)
+        || kind == crate::proactive::tools::PROACTIVE_RUN_KIND
         || (kind == "scheduled_run" && crate::scheduler::is_butler_mode_run(app, id)))
 }
 

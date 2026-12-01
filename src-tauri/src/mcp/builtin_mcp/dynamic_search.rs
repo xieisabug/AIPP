@@ -13,6 +13,7 @@ pub(crate) struct ServerToolSnippet {
     pub tool_name: String,
     pub summary: String,
     pub raw_description: String,
+    pub param_names: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +29,7 @@ pub(crate) struct ToolSearchCandidate {
     pub tool_name: String,
     pub summary: String,
     pub raw_description: String,
+    pub param_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,6 +263,14 @@ fn score_server_for_query(candidate: &ServerSearchCandidate, query: &str) -> u32
             || contains_ignore_case(&tool.raw_description.to_lowercase(), &query_lower)
         {
             best_tool_phrase = best_tool_phrase.max(70);
+        } else if tool.param_names.iter().any(|p| {
+            let pl = p.to_lowercase();
+            let pn = normalize_identifier(p);
+            pl == query_lower
+                || (!query_norm.is_empty() && pn == query_norm)
+                || (query_norm.chars().count() >= 3 && pn.contains(&query_norm))
+        }) {
+            best_tool_phrase = best_tool_phrase.max(55);
         }
     }
     score += best_tool_phrase;
@@ -268,15 +278,21 @@ fn score_server_for_query(candidate: &ServerSearchCandidate, query: &str) -> u32
     let query_tokens = tokenize_query(trimmed);
     if !query_tokens.is_empty() {
         let server_tokens = tokenize(&candidate.server_name, false);
-        let prepared_tools: Vec<(String, Vec<String>, String, String)> = candidate
+        let prepared_tools: Vec<(String, Vec<String>, String, String, Vec<(String, Vec<String>)>)> = candidate
             .tools
             .iter()
             .map(|t| {
+                let param_tokens = t
+                    .param_names
+                    .iter()
+                    .map(|p| (p.to_lowercase(), tokenize(p, false)))
+                    .collect();
                 (
                     t.tool_name.to_lowercase(),
                     tokenize(&t.tool_name, false),
                     t.summary.to_lowercase(),
                     t.raw_description.to_lowercase(),
+                    param_tokens,
                 )
             })
             .collect();
@@ -292,7 +308,7 @@ fn score_server_for_query(candidate: &ServerSearchCandidate, query: &str) -> u32
             if contains_ignore_case(&summary_lower, token) {
                 token_score = token_score.max(26);
             }
-            for (tool_lower, tool_tokens, tool_summary, tool_raw) in &prepared_tools {
+            for (tool_lower, tool_tokens, tool_summary, tool_raw, param_tokens) in &prepared_tools {
                 match token_matches_identifier(tool_lower, tool_tokens, token) {
                     2 => token_score = token_score.max(34),
                     1 => token_score = token_score.max(22),
@@ -302,6 +318,11 @@ fn score_server_for_query(candidate: &ServerSearchCandidate, query: &str) -> u32
                     token_score = token_score.max(18);
                 } else if contains_ignore_case(tool_raw, token) {
                     token_score = token_score.max(14);
+                } else if param_tokens
+                    .iter()
+                    .any(|(pl, pt)| token_matches_identifier(pl, pt, token) > 0)
+                {
+                    token_score = token_score.max(11);
                 }
             }
             if token_score > 0 {
@@ -404,6 +425,15 @@ fn score_tool_for_query(
     if contains_ignore_case(&raw_lower, &query_lower) {
         score += 55;
     }
+    if candidate.param_names.iter().any(|p| {
+        let pl = p.to_lowercase();
+        let pn = normalize_identifier(p);
+        pl == query_lower
+            || (!query_norm.is_empty() && pn == query_norm)
+            || (query_norm.chars().count() >= 3 && pn.contains(&query_norm))
+    }) {
+        score += 40;
+    }
     if include_server_name && contains_ignore_case(&server_lower, &query_lower) {
         score += 32;
     }
@@ -411,6 +441,11 @@ fn score_tool_for_query(
     let query_tokens = tokenize_query(trimmed);
     if !query_tokens.is_empty() {
         let tool_tokens = tokenize(&candidate.tool_name, false);
+        let param_tokens: Vec<(String, Vec<String>)> = candidate
+            .param_names
+            .iter()
+            .map(|p| (p.to_lowercase(), tokenize(p, false)))
+            .collect();
         let server_tokens = if include_server_name {
             tokenize(&candidate.server_name, false)
         } else {
@@ -430,6 +465,13 @@ fn score_tool_for_query(
             }
             if contains_ignore_case(&raw_lower, token) {
                 token_score = token_score.max(16);
+            }
+            for (pl, pt) in &param_tokens {
+                match token_matches_identifier(pl, pt, token) {
+                    2 => token_score = token_score.max(15),
+                    1 => token_score = token_score.max(10),
+                    _ => {}
+                }
             }
             if include_server_name {
                 match token_matches_identifier(&server_lower, &server_tokens, token) {
@@ -616,6 +658,7 @@ mod tests {
             tool_name: name.into(),
             summary: summary.into(),
             raw_description: raw.into(),
+            param_names: Vec::new(),
         }
     }
 
@@ -736,6 +779,7 @@ mod tests {
                     tool_name: "list_approvals".into(),
                     summary: "查询飞书审批单据".into(),
                     raw_description: "List approval tasks".into(),
+                    param_names: Vec::new(),
                 }],
             },
             ServerSearchCandidate {
@@ -745,6 +789,7 @@ mod tests {
                     tool_name: "web_search".into(),
                     summary: "搜索网页".into(),
                     raw_description: "Web search".into(),
+                    param_names: Vec::new(),
                 }],
             },
         ];
@@ -790,5 +835,39 @@ mod tests {
         );
         assert!(scoped.contains("send_message"));
         assert!(scoped.contains("create_event"));
+    }
+
+    #[test]
+    fn search_matches_top_level_parameter_names_even_when_summary_omits_them() {
+        let mut runway_video = tool("Runway", "generate_video", "生成视频", "Generate video");
+        runway_video.param_names = vec![
+            "promptText".into(),
+            "duration".into(),
+            "startFrame".into(),
+            "endFrame".into(),
+            "referenceVideo".into(),
+        ];
+        let candidates = vec![
+            runway_video,
+            tool("Runway", "generate_music", "生成音乐", "Generate music"),
+        ];
+
+        let res = search_and_select_tools(
+            &candidates,
+            &["reference video".to_string()],
+            None,
+            8,
+            12,
+        );
+        assert_eq!(res.selected_indices, vec![0]);
+
+        let by_end_frame = search_and_select_tools(
+            &candidates,
+            &["endFrame".to_string()],
+            None,
+            8,
+            12,
+        );
+        assert_eq!(by_end_frame.selected_indices, vec![0]);
     }
 }
