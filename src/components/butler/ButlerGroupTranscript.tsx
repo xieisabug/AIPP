@@ -19,7 +19,9 @@ import ButlerGroupMessageRow, { ButlerGroupSpeaker, toChatMessage } from "./Butl
 import { ButlerQuoteButton, ButlerQuoteJumpContext, quoteExcerpt } from "./ButlerQuote";
 import { HelperSummaryRow, LiveReportBubbles } from "./ButlerProgressRow";
 import { useButlerProgress } from "./butlerProgress";
-import { formatDivider, showTimeDivider } from "./butlerGroupModel";
+import { formatDivider, ownerMentionKey, showTimeDivider } from "./butlerGroupModel";
+import GroupReminderButton, { type GroupReminder } from "./GroupReminderButton";
+import type { GroupPermission } from "./GroupPermissionCard";
 import { groupVaultRequests } from "./groupVaultRequests";
 
 // 群聊只展示成员的最终发言：流式、推理、工具调用、版本切换都留在成员各自的执行会话里，列表的这些输入恒为空。
@@ -52,31 +54,43 @@ function TypingRow({ member, shown }: { member: ButlerGroupMember; shown?: Publi
 
 /** 成员在执行中向用户提的问题，显示在群聊里，答案回到这位成员的原执行。 */
 const MemberAskListener = memo(function MemberAskListener({ conversationId, onChange }: {
-    conversationId: number; onChange: (id: number, question: GroupQuestion | null) => void;
+    conversationId: number; onChange: (id: number, questions: GroupQuestion[] | null) => void;
 }) {
     const question = useAskUserQuestion({ conversationId });
     const { pendingRequest, isDialogOpen, callId, messageId, viewMode, completedAnswers, readOnly, handleSubmit, handleCancel } = question;
+    const liveRequests = question.liveRequests;
     useEffect(() => {
-        if (!isDialogOpen || !pendingRequest) { onChange(conversationId, null); return; }
-        onChange(conversationId, {
-            key: pendingRequest.request_id, call: callId ?? undefined, owner: messageId ?? undefined,
-            time: Date.now(), answered: viewMode === "summary",
-            content: <AskUserQuestionCard request={pendingRequest} isOpen viewMode={viewMode} completedAnswers={completedAnswers}
-                readOnly={readOnly} onSubmit={handleSubmit} onCancel={handleCancel} />,
-        });
+        const items = liveRequests.map(request => ({
+            key: request.request_id, call: request.call_id ?? (request === pendingRequest ? callId ?? undefined : undefined),
+            owner: request.message_id ?? (request === pendingRequest ? messageId ?? undefined : undefined),
+            time: Date.now(), answered: false,
+            content: <AskUserQuestionCard request={request} isOpen viewMode="questionnaire" onSubmit={handleSubmit} onCancel={handleCancel} />,
+        }));
+        if (!items.length && pendingRequest && isDialogOpen && viewMode === "summary") {
+            items.push({ key: pendingRequest.request_id, call: callId ?? undefined, owner: messageId ?? undefined, time: Date.now(), answered: true,
+                content: <AskUserQuestionCard request={pendingRequest} isOpen viewMode={viewMode} readOnly={readOnly}
+                    completedAnswers={completedAnswers} onSubmit={handleSubmit} onCancel={handleCancel} /> });
+        }
+        onChange(conversationId, items.length ? items : null);
         return () => onChange(conversationId, null);
-    }, [conversationId, onChange, pendingRequest, isDialogOpen, callId, messageId, viewMode, completedAnswers, readOnly, handleSubmit, handleCancel]);
+    }, [conversationId, onChange, liveRequests, pendingRequest, isDialogOpen, callId, messageId, viewMode, completedAnswers, readOnly, handleSubmit, handleCancel]);
     return null;
 });
 
-function MemberQuestion({ member, onShown }: { member: ButlerGroupMember; onShown: () => void }) {
+function MemberQuestion({ member, onShown, onPending }: { member: ButlerGroupMember; onShown: () => void; onPending: (id: number, key?: string) => void }) {
     const elicitation = useAcpElicitation({ conversationId: member.conversation_id });
     const shown = !!elicitation.questionRequest || !!elicitation.decisionError;
     useEffect(() => {
         if (shown) onShown();
     }, [shown, onShown]);
+    const requestId = elicitation.questionRequest?.request_id;
+    const key = requestId && `native-question-${member.conversation_id}-${requestId}`;
+    useEffect(() => {
+        onPending(member.conversation_id, key);
+        return () => onPending(member.conversation_id);
+    }, [member.conversation_id, key, onPending]);
     if (!shown) return null;
-    return <div data-aipp-slot="butler-group-question">
+    return <div data-group-reminder={key} data-aipp-slot="butler-group-question">
         <ButlerGroupSpeaker assistantId={member.assistant_id} chief={member.is_chief} label={`${member.name} 想问你`} />
         <div className="min-w-0 max-w-[min(65%,48rem)]">
             {elicitation.questionRequest && <AskUserQuestionCard request={elicitation.questionRequest} isOpen viewMode="questionnaire"
@@ -90,6 +104,7 @@ function MemberQuestion({ member, onShown }: { member: ButlerGroupMember; onShow
 interface Props {
     groupId: number;
     historyLoaded?: boolean;
+    permissions?: GroupPermission[];
     sourceSeq?: number;
     onSourceLocated?: () => void;
     messages: ButlerGroupMessage[];
@@ -103,10 +118,15 @@ interface Props {
  * 发送滑动、引用/轮次跳转与高亮、左侧轮次导航、最后一轮布局都来自共享列表；
  * 群聊特有的发言人、时间分隔、系统提示通过自定义行接入，列表的改进会同时作用于私聊和群聊。
  */
-export default function ButlerGroupTranscript({ groupId, historyLoaded = false, messages, members, running, turns, sourceSeq, onSourceLocated }: Props) {
+export default function ButlerGroupTranscript({ groupId, permissions, historyLoaded = false, messages, members, running, turns, sourceSeq, onSourceLocated }: Props) {
     const { messagesEndRef, scrollContainerRef, handleUserScrollIntent, syncScrollState, smartScroll } =
         useScrollManagement({ disableTailObservation: true });
     const [pendingScrollMessageId, setPendingScrollMessageId] = useState<number | null>(null);
+    const [navigationRequest, setNavigationRequest] = useState(0);
+    const startNavigation = useCallback(() => {
+        handleUserScrollIntent();
+        setNavigationRequest(previous => previous + 1);
+    }, [handleUserScrollIntent]);
     const [pendingScrollAlign, setPendingScrollAlign] = useState<MessageScrollAlign>("center");
     const [shiningMessageIds, setShiningMessageIds] = useState<Set<number>>(() => new Set());
     const transcriptKey = `butler-group-${groupId}`;
@@ -148,22 +168,61 @@ export default function ButlerGroupTranscript({ groupId, historyLoaded = false, 
         return map;
     }, [messages, members]);
     const results = useGroupResults([...speakers.keys()].sort((a, b) => a - b).join(","));
-    const [questions, setQuestions] = useState<Map<number, GroupQuestion>>(() => new Map());
-    const onQuestion = useCallback((id: number, question: GroupQuestion | null) => {
+    const [questions, setQuestions] = useState<Map<number, GroupQuestion[]>>(() => new Map());
+    const onQuestion = useCallback((id: number, questions: GroupQuestion[] | null) => {
         setQuestions(previous => {
-            if (!question && !previous.has(id)) return previous;
+            if (!questions && !previous.has(id)) return previous;
             const next = new Map(previous);
-            if (question) next.set(id, question);
+            if (questions) next.set(id, questions);
             else next.delete(id);
             return next;
         });
     }, []);
+    const [nativeQuestions, setNativeQuestions] = useState<Map<number, string>>(() => new Map());
+    const onNativePending = useCallback((id: number, key?: string) => setNativeQuestions(previous => {
+        if (previous.get(id) === key) return previous;
+        const next = new Map(previous);
+        if (key) next.set(id, key);
+        else next.delete(id);
+        return next;
+    }), []);
     const { before, tail, currentReports } = useMemo(() => positionGroupResults(results, turns, messages, questions), [results, turns, messages, questions]);
     const renderResult = useCallback((event: (typeof tail)[number]) => {
         const member = speakers.get(event.conversation);
-        return member && <div key={event.key} className="mb-2" data-aipp-slot={event.liveQuestion ? "butler-group-question" : undefined}>
+        return member && <div key={event.key} data-group-reminder={event.reminderKey} className="mb-2" data-aipp-slot={event.liveQuestion ? "butler-group-question" : undefined}>
             <ButlerGroupSpeaker assistantId={member.assistant_id} chief={member.is_chief} label={event.liveQuestion ? `${member.name} 想问你` : member.name} />
             {event.content}
+        </div>;
+    }, [speakers]);
+
+    const mentionKeys = useMemo(() => {
+        const keys = new Map<number, string>();
+        for (const message of messages) {
+            const key = ownerMentionKey(message, members);
+            if (key) keys.set(message.seq, key);
+        }
+        return keys;
+    }, [messages, members]);
+
+    const permissionRows = useMemo(() => {
+        const rows = new Map<number, GroupPermission[]>();
+        const tail: GroupPermission[] = [];
+        for (const request of permissions ?? []) {
+            if (!members.some(member => member.conversation_id === request.conversation)) continue;
+            const turn = turns.find(turn => turn.conversation_id === request.conversation && !turn.ended_at && turn.reply_seq === null);
+            if (turn && bySeq.has(turn.trigger_seq)) {
+                const row = rows.get(turn.trigger_seq) ?? [];
+                row.push(request);
+                rows.set(turn.trigger_seq, row);
+            } else tail.push(request);
+        }
+        return { bySeq: rows, tail };
+    }, [permissions, members, turns, bySeq]);
+    const renderPermission = useCallback((permission: GroupPermission) => {
+        const member = speakers.get(permission.conversation);
+        return member && <div key={permission.key} data-group-reminder={permission.key} className="mb-2 max-w-[min(100%,48rem)]">
+            <ButlerGroupSpeaker assistantId={member.assistant_id} chief={member.is_chief} label={member.name} />
+            {permission.content}
         </div>;
     }, [speakers]);
 
@@ -177,6 +236,7 @@ export default function ButlerGroupTranscript({ groupId, historyLoaded = false, 
         if (message.kind !== "message") {
             return <div data-group-message-seq={message.seq}>
                 {events}
+                {permissionRows.bySeq.get(message.seq)?.map(renderPermission)}
                 {time}
                 <div className="flex justify-center" data-aipp-slot={`butler-group-${message.kind}`}>
                     <span className={`max-w-[80%] whitespace-pre-wrap break-words rounded-lg px-3 py-1 text-center text-xs ${message.kind === "error" ? "bg-destructive/5 text-destructive" : "text-muted-foreground"}`}>
@@ -191,26 +251,27 @@ export default function ButlerGroupTranscript({ groupId, historyLoaded = false, 
         return <div data-group-message-seq={message.seq}>
             {events}
             {time}
-            <ButlerGroupMessageRow groupId={groupId} message={message}
+            <div data-group-reminder={mentionKeys.get(message.seq)}><ButlerGroupMessageRow groupId={groupId} message={message}
                 quoted={message.reply_to ? bySeq.get(message.reply_to) : undefined}
                 sender={message.sender_member ? membersById.get(message.sender_member) : undefined}
-                highlighted={shiningMessageIds.has(chat.id)} />
+                highlighted={shiningMessageIds.has(chat.id)} /></div>
+            {permissionRows.bySeq.get(message.seq)?.map(renderPermission)}
             {(useCards.bySeq.get(message.seq) ?? []).map(request => {
                 const member = requestMember(request.conversationId);
-                return <div key={`vault-use-${request.requestId}`} className="min-w-0 max-w-[min(65%,48rem)]" data-aipp-slot="butler-group-vault" data-vault-request-id={request.requestId}>
+                return <div key={`vault-use-${request.requestId}`} data-group-reminder={`vault-use-${request.requestId}`} className="min-w-0 max-w-[min(65%,48rem)]" data-aipp-slot="butler-group-vault" data-vault-request-id={request.requestId}>
                     {member && <ButlerGroupSpeaker assistantId={member.assistant_id} chief={member.is_chief} label={`${member.name} 请求使用凭据`} />}
                     <VaultUseCard request={request} onRespond={vault.respond} />
                 </div>;
             })}
             {(inputCards.bySeq.get(message.seq) ?? []).map(request => {
                 const member = requestMember(request.conversationId);
-                return <div key={`vault-input-${request.requestId}`} className="min-w-0 max-w-[min(65%,48rem)]" data-aipp-slot="butler-group-vault" data-vault-request-id={request.requestId}>
+                return <div key={`vault-input-${request.requestId}`} data-group-reminder={`vault-input-${request.requestId}`} className="min-w-0 max-w-[min(65%,48rem)]" data-aipp-slot="butler-group-vault" data-vault-request-id={request.requestId}>
                     {member && <ButlerGroupSpeaker assistantId={member.assistant_id} chief={member.is_chief} label={`${member.name} 请你填写凭据`} />}
                     <VaultInputCard request={request} onSubmit={vaultInput.submit} onDecline={vaultInput.decline} />
                 </div>;
             })}
         </div>;
-    }, [bySeq, dividerSeqs, groupId, groupMessageByChatId, membersById, shiningMessageIds, before, renderResult, useCards, inputCards, members, vault.respond, vaultInput.submit, vaultInput.decline]);
+    }, [permissionRows, renderPermission, mentionKeys, bySeq, dividerSeqs, groupId, groupMessageByChatId, membersById, shiningMessageIds, before, renderResult, useCards, inputCards, members, vault.respond, vaultInput.submit, vaultInput.decline]);
 
     // 停在底部时跟到底部（与私聊收到新消息一致），上翻阅读时 smartScroll 不打扰。
     const follow = useCallback(() => {
@@ -232,10 +293,11 @@ export default function ButlerGroupTranscript({ groupId, historyLoaded = false, 
         key: "butler-group-live-tail",
         content: <>
             {tail.map(renderResult)}
+            {permissionRows.tail.map(renderPermission)}
             {running.map(member => <TypingRow key={`typing-${member.id}`} member={member} shown={currentReports.get(member.conversation_id)} />)}
-            {members.map(member => <MemberQuestion key={`question-${member.id}`} member={member} onShown={follow} />)}
+            {members.map(member => <MemberQuestion key={`question-${member.id}`} member={member} onShown={follow} onPending={onNativePending} />)}
         </>,
-    }], [follow, members, running, tail, renderResult, currentReports]);
+    }], [follow, members, running, tail, renderResult, currentReports, onNativePending, permissionRows, renderPermission]);
 
     const railTurns = useMemo<TurnRailItem[]>(
         () => chatMessages.filter(message => message.message_type === "user")
@@ -263,11 +325,32 @@ export default function ButlerGroupTranscript({ groupId, historyLoaded = false, 
         }
     }, [historyLoaded, sourceSeq, chatIdBySeq, jumpToQuoted, onSourceLocated]);
 
+    const reminders = useMemo(() => {
+        const items: GroupReminder[] = [];
+        for (const message of messages) {
+            const seq = message.seq;
+            for (const event of before.get(seq) ?? []) {
+                if (event.reminderKey) items.push({ key: event.reminderKey, seq });
+            }
+            const mention = mentionKeys.get(seq);
+            if (mention) items.push({ key: mention, seq, mention: true });
+            for (const permission of permissionRows.bySeq.get(seq) ?? []) items.push({ key: permission.key, seq });
+            for (const request of useCards.bySeq.get(seq) ?? []) items.push({ key: `vault-use-${request.requestId}`, seq });
+            for (const request of inputCards.bySeq.get(seq) ?? []) items.push({ key: `vault-input-${request.requestId}`, seq });
+        }
+        for (const event of tail) if (event.reminderKey) items.push({ key: event.reminderKey });
+        for (const permission of permissionRows.tail) items.push({ key: permission.key });
+        for (const key of nativeQuestions.values()) items.push({ key });
+        return items;
+    }, [messages, before, tail, mentionKeys, useCards, inputCards, permissionRows, nativeQuestions]);
+
     return <div className="relative flex min-h-0 flex-1 flex-col" data-aipp-slot="butler-group-transcript">
         {useCards.pending.length + inputCards.pending.length > 0 && <p role="status" className="px-6 py-2 text-sm text-muted-foreground" data-aipp-slot="butler-group-vault-pending">
             有 {useCards.pending.length + inputCards.pending.length} 个凭据请求等待对应群消息加载，请加载较早消息。
         </p>}
         {members.map(member => <MemberAskListener key={member.conversation_id} conversationId={member.conversation_id} onChange={onQuestion} />)}
+        <GroupReminderButton key={groupId} groupId={groupId} items={reminders} container={scrollContainerRef}
+            jumpToRow={jumpToQuoted} jumpingRow={pendingScrollMessageId !== null} stopFollowing={startNavigation} />
         <ConversationTurnRail turns={railTurns} scrollContainerRef={scrollContainerRef} onSelect={selectTurn} />
         <div ref={scrollContainerRef} onWheelCapture={handleUserScrollIntent} onTouchMoveCapture={handleUserScrollIntent}
             className="conversation-scroll-transparent-track box-border flex h-full min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6"
@@ -298,6 +381,7 @@ export default function ButlerGroupTranscript({ groupId, historyLoaded = false, 
                     renderMessageRow={renderMessageRow}
                     scrollContainerRef={scrollContainerRef}
                     pendingScrollMessageId={pendingScrollMessageId}
+                    navigationRequest={navigationRequest}
                     pendingScrollAlign={pendingScrollAlign}
                     clearPendingScrollMessageId={setPendingScrollMessageId}
                     setShiningMessageIds={setShiningMessageIds}

@@ -364,6 +364,18 @@ describe("VirtuosoMessageList row height reservation", () => {
         expect(scrollContainer.scrollTop).toBe(125);
     });
 
+    it("should release the opening bottom pin when the user jumps to a group reminder", async () => {
+        const props = makeProps([makeMessage({ id: 7, message_type: "user" })], true);
+        const container = props.scrollContainerRef.current!;
+        Object.defineProperty(container, "scrollHeight", { configurable: true, value: 5000 });
+        Object.defineProperty(container, "clientHeight", { configurable: true, value: 400 });
+        const view = render(<VirtuosoMessageList {...props} />);
+        view.rerender(<VirtuosoMessageList {...props} navigationRequest={1} />);
+        container.scrollTop = 125;
+        await act(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        expect(container.scrollTop).toBe(125);
+    });
+
     it("pins to bottom after a new user message is appended", async () => {
         const scrollContainer = document.createElement("div");
         document.body.appendChild(scrollContainer);

@@ -94,6 +94,7 @@ import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useTheme } from "@/hooks/useTheme";
 import { useAcpPermission, useOperationPermission } from "@/hooks/useOperationPermission";
+import { GroupAgentCard, GroupOperationCard } from "@/components/butler/GroupPermissionCard";
 import { useApprovalSurface } from "@/hooks/useApprovalAttention";
 import { useNotificationDestination } from "@/hooks/useNotificationDestination";
 import { useAcpElicitation } from "@/hooks/useAcpElicitation";
@@ -482,8 +483,9 @@ function ButlerExperimentWindow() {
         groups.forEach(group => group.members.forEach(member => ids.add(member.conversation_id)));
         return Array.from(ids);
     }, [chatConversationIds, groups]);
-    // 审批弹窗覆盖全部管家会话；工具调用确认卡片只在打开的私聊/主会话里（群聊不显示工具调用）。
-    useApprovalSurface(groupId === null ? [Number(activeConversationId)] : [], permissionConversationIds);
+    const activeGroupMembers = groups.find(group => group.id === groupId)?.members;
+    const inlineConversationIds = activeGroupMembers?.map(member => member.conversation_id) ?? [];
+    useApprovalSurface(groupId === null ? [Number(activeConversationId)] : inlineConversationIds, permissionConversationIds);
 
     const {
         pendingRequest,
@@ -491,7 +493,9 @@ function ButlerExperimentWindow() {
         decisionError,
         isSubmitting,
         handleDecision,
+        inlineRequests: groupOperations, removeRequestById: removeOperation,
     } = useOperationPermission({
+        inlineConversationIds,
         conversationId: contact?.conversationId ?? conversationIdNumber,
         conversationIds: permissionConversationIds,
     });
@@ -501,7 +505,9 @@ function ButlerExperimentWindow() {
         decisionError: acpDecisionError,
         isSubmitting: isAcpSubmitting,
         handleDecision: handleAcpDecision,
+        inlineRequests: groupAgentPermissions, removeRequestById: removeAgentPermission,
     } = useAcpPermission({
+        inlineConversationIds,
         conversationId: contact?.conversationId ?? conversationIdNumber,
         conversationIds: permissionConversationIds,
     });
@@ -1230,7 +1236,12 @@ function ButlerExperimentWindow() {
                             </div>
                         </div>
                     ) : mainConversationId && groupId !== null ? (
-                        <ButlerGroupChat key={groupId} groupId={groupId} chiefName={butlerDisplayName} assistants={assistants}
+                        <ButlerGroupChat permissions={[
+                            ...groupOperations.map(request => ({ key: `operation-${request.request_id}`, conversation: request.conversation_id!,
+                                content: <GroupOperationCard request={request} remove={removeOperation} /> })),
+                            ...groupAgentPermissions.map(request => ({ key: `agent-${request.request_id}`, conversation: request.conversation_id!,
+                                content: <GroupAgentCard request={request} remove={removeAgentPermission} /> })),
+                        ]} key={groupId} groupId={groupId} chiefName={butlerDisplayName} assistants={assistants}
                             sourceSeq={pendingScroll?.conversationId===String(groupId) ? pendingScroll.messageId : undefined}
                             onSourceLocated={() => setPendingScroll(null)}
                             onDeleted={() => { setGroupId(null); localStorage.removeItem("butler-last-group"); void loadGroups(); }} />

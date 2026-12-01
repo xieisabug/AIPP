@@ -605,13 +605,19 @@ export function useAskUserQuestion(options: UseAskUserQuestionOptions = {}) {
                 return [...new Map(items.map(request => [request.request_id, request])).values()];
             });
         };
+        const resolved = listen<[number | null, string]>("ask-user-question-resolved", ({ payload: [owner, requestId] }) => {
+            if (!active || !scope.active || (conversationId !== undefined && owner !== conversationId)) return;
+            scope.resolved.add(requestId);
+            setRequestQueue(previous => previous.some(item => item.request_id === requestId)
+                ? previous.filter(item => item.request_id !== requestId) : previous);
+        });
         const unsubscribe = listen<AskUserQuestionRequest>("ask-user-question-request", event => enqueue([event.payload]));
         // Subscribe before reading pending requests. A request may be delivered through both paths.
-        if (conversationId !== undefined) void unsubscribe.then(() => invoke<AskUserQuestionRequest[]>(
+        if (conversationId !== undefined) void Promise.all([resolved, unsubscribe]).then(() => invoke<AskUserQuestionRequest[]>(
             "list_recoverable_butler_questions", { conversationId },
         )).then(requests => { if (Array.isArray(requests)) enqueue(requests, true); })
             .catch(error => console.error("恢复待答问题失败", error));
-        return () => { active = false; void unsubscribe.then(off => off()); };
+        return () => { active = false; void unsubscribe.then(off => off()); void resolved.then(off => off()); };
     }, [conversationId, scope]);
 
     useEffect(() => {
@@ -652,7 +658,7 @@ export function useAskUserQuestion(options: UseAskUserQuestionOptions = {}) {
     const handleSubmit = useCallback(
         async (requestId: string, answers: Record<string, string>) => {
             if (!scope.active) return;
-            const currentPending = pendingRequest;
+            const currentPending = requestQueue.find(request => request.request_id === requestId);
             if (!currentPending || currentPending.request_id !== requestId) {
                 // 问卷来自持久化记录，但已没有等待这份回答的请求（原执行因应用重启等中断）：不能静默吞掉。
                 if (parsePersistedAskCallId(requestId) !== null) {
@@ -683,14 +689,14 @@ export function useAskUserQuestion(options: UseAskUserQuestionOptions = {}) {
             setSubmittedSummary({ request: currentPending, answers });
             schedulePersistedRefresh();
         },
-        [pendingRequest, schedulePersistedRefresh, scope]
+        [requestQueue, schedulePersistedRefresh, scope]
     );
 
     const handleCancel = useCallback(
         async (requestId: string) => {
             if (!scope.active) return;
             const persistedCallId = parsePersistedAskCallId(requestId);
-            const currentPending = pendingRequest;
+            const currentPending = requestQueue.find(request => request.request_id === requestId);
             const isRealtimePendingMatch =
                 !!currentPending && currentPending.request_id === requestId;
             if (persistedCallId === null && !isRealtimePendingMatch) {
@@ -729,7 +735,7 @@ export function useAskUserQuestion(options: UseAskUserQuestionOptions = {}) {
             setRequestQueue(prev => prev.filter(request => request.request_id !== requestId));
             schedulePersistedRefresh();
         },
-        [pendingRequest, schedulePersistedRefresh, scope]
+        [requestQueue, schedulePersistedRefresh, scope]
     );
 
     const askUserQuestionView = useMemo(
@@ -744,6 +750,7 @@ export function useAskUserQuestion(options: UseAskUserQuestionOptions = {}) {
     );
 
     return {
+        liveRequests: requestQueue,
         pendingRequest: askUserQuestionView.request,
         isDialogOpen: askUserQuestionView.isOpen,
         viewMode: askUserQuestionView.mode,

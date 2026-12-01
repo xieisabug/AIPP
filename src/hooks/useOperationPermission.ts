@@ -1,4 +1,4 @@
-import { Dispatch, SetStateAction, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -13,6 +13,7 @@ interface UseOperationPermissionOptions {
     /** 当前窗口可处理的一组会话 ID */
     conversationIds?: number[];
     acceptBackgroundRequests?: boolean;
+    inlineConversationIds?: readonly number[];
 }
 
 interface PermissionRequestBase {
@@ -56,27 +57,14 @@ function shouldHandleConversationRequest(
     return true;
 }
 
-interface UsePermissionRequestQueueOptions {
-    conversationId?: number;
-    conversationIds?: number[];
-    acceptBackgroundRequests?: boolean;
+interface UsePermissionRequestQueueOptions extends UseOperationPermissionOptions {
     requestEventName: string;
     resolvedEventName: string;
 }
 
-interface PermissionRequestQueueController<TRequest extends PermissionRequestBase> {
-    pendingRequest: TRequest | null;
-    isDialogOpen: boolean;
-    decisionError: string | null;
-    isSubmitting: boolean;
-    removeRequestById: (requestId: string) => void;
-    setDecisionError: Dispatch<SetStateAction<string | null>>;
-    setIsSubmitting: Dispatch<SetStateAction<boolean>>;
-}
-
 function usePermissionRequestQueue<TRequest extends PermissionRequestBase>(
     options: UsePermissionRequestQueueOptions
-): PermissionRequestQueueController<TRequest> {
+) {
     const {
         conversationId,
         conversationIds,
@@ -85,23 +73,21 @@ function usePermissionRequestQueue<TRequest extends PermissionRequestBase>(
         resolvedEventName,
     } = options;
     const [requestQueue, setRequestQueue] = useState<TRequest[]>([]);
-    const [decisionError, setDecisionError] = useState<string | null>(null);
-    const [isSubmitting, setIsSubmitting] = useState(false);
-    const pendingRequest = requestQueue[0] ?? null;
-    const isDialogOpen = pendingRequest !== null;
+    const inlineRequests = requestQueue.filter(request => request.conversation_id !== undefined
+        && options.inlineConversationIds?.includes(request.conversation_id));
+    // Leaving a group must not re-present its already visible card as a blocking background dialog.
+    const shownInGroup = useRef(new Set<string>());
+    useLayoutEffect(() => {
+        const queued = new Set(requestQueue.map(request => request.request_id));
+        for (const id of shownInGroup.current) if (!queued.has(id)) shownInGroup.current.delete(id);
+        for (const request of inlineRequests) shownInGroup.current.add(request.request_id);
+    }, [requestQueue, inlineRequests]);
+    const pendingRequest = requestQueue.find(request => !shownInGroup.current.has(request.request_id)
+        && (request.conversation_id === undefined || !options.inlineConversationIds?.includes(request.conversation_id))) ?? null;
 
     const removeRequestById = useCallback((requestId: string) => {
-        setRequestQueue((prev) => {
-            const removedIndex = prev.findIndex((item) => item.request_id === requestId);
-            if (removedIndex === -1) {
-                return prev;
-            }
-            if (removedIndex === 0) {
-                setDecisionError(null);
-                setIsSubmitting(false);
-            }
-            return prev.filter((item) => item.request_id !== requestId);
-        });
+        setRequestQueue(previous => previous.some(item => item.request_id === requestId)
+            ? previous.filter(item => item.request_id !== requestId) : previous);
     }, []);
 
     useEffect(() => {
@@ -123,33 +109,25 @@ function usePermissionRequestQueue<TRequest extends PermissionRequestBase>(
                 if (prev.some((item) => item.request_id === request.request_id)) {
                     return prev;
                 }
-                if (prev.length === 0) {
-                    setDecisionError(null);
-                    setIsSubmitting(false);
-                }
                 return [...prev, request];
             });
         };
         const unsubscribe = listen<TRequest>(requestEventName, (event) => enqueue(event.payload));
         const ids = conversationIds?.length ? conversationIds : conversationId ? [conversationId] : [];
-        let recovering = ids.length > 0;
         const resolvedSubscription = listen<PermissionResolvedEvent>(resolvedEventName, (event) => {
             const id = event.payload?.request_id;
             if (!id || !active) return;
-            if (recovering) resolved.add(id);
+            resolved.add(id);
             removeRequestById(id);
         });
-        if (recovering) {
+        if (ids.length > 0) {
             void Promise.all([unsubscribe, resolvedSubscription]).then(async () => {
                 if (!active) return;
                 const command = requestEventName === "acp-permission-request"
                     ? "list_presented_agent_permissions" : "list_pending_operation_permissions";
                 const requests = await invoke<TRequest[]>(command, { conversationIds: ids });
                 requests?.forEach(enqueue);
-            }).catch((error) => console.warn("恢复待审批请求失败", error)).finally(() => {
-                recovering = false;
-                resolved.clear();
-            });
+            }).catch((error) => console.warn("恢复待审批请求失败", error));
         }
         return () => {
             active = false;
@@ -158,34 +136,26 @@ function usePermissionRequestQueue<TRequest extends PermissionRequestBase>(
         };
     }, [conversationId, conversationIds, acceptBackgroundRequests, requestEventName, resolvedEventName, removeRequestById]);
 
-    return {
-        pendingRequest,
-        isDialogOpen,
-        decisionError,
-        isSubmitting,
-        removeRequestById,
-        setDecisionError,
-        setIsSubmitting,
-    };
+    return { pendingRequest, inlineRequests, removeRequestById };
 }
 
 export function useOperationPermission(options: UseOperationPermissionOptions = {}) {
-    const { conversationId, conversationIds, acceptBackgroundRequests } = options;
-    const {
-        pendingRequest,
-        isDialogOpen,
-        decisionError,
-        isSubmitting,
-        removeRequestById,
-        setDecisionError,
-        setIsSubmitting,
-    } = usePermissionRequestQueue<OperationPermissionRequest>({
-        conversationId,
-        conversationIds,
-        acceptBackgroundRequests,
+    const queue = usePermissionRequestQueue<OperationPermissionRequest>({
+        ...options,
         requestEventName: "operation-permission-request",
         resolvedEventName: "operation-permission-resolved",
     });
+    const decision = useOperationDecision(queue.pendingRequest, queue.removeRequestById);
+    return { ...queue, ...decision, isDialogOpen: !!queue.pendingRequest };
+}
+
+export function useOperationDecision(pendingRequest: OperationPermissionRequest | null, removeRequestById: (id: string) => void) {
+    const [decisionError, setDecisionError] = useState<string | null>(null);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    useEffect(() => {
+        setDecisionError(null);
+        setIsSubmitting(false);
+    }, [pendingRequest?.request_id]);
 
     const handleDecision = useCallback(
         async (
@@ -235,37 +205,29 @@ export function useOperationPermission(options: UseOperationPermissionOptions = 
     );
 
     return {
-        pendingRequest,
-        isDialogOpen,
         decisionError,
         isSubmitting,
         handleDecision,
     };
 }
 
-interface UseAcpPermissionOptions {
-    conversationId?: number;
-    conversationIds?: number[];
-    acceptBackgroundRequests?: boolean;
-}
-
-export function useAcpPermission(options: UseAcpPermissionOptions = {}) {
-    const { conversationId, conversationIds, acceptBackgroundRequests } = options;
-    const {
-        pendingRequest,
-        isDialogOpen,
-        decisionError,
-        isSubmitting,
-        removeRequestById,
-        setDecisionError,
-        setIsSubmitting,
-    } = usePermissionRequestQueue<AcpPermissionRequest>({
-        conversationId,
-        conversationIds,
-        acceptBackgroundRequests,
+export function useAcpPermission(options: UseOperationPermissionOptions = {}) {
+    const queue = usePermissionRequestQueue<AcpPermissionRequest>({
+        ...options,
         requestEventName: "acp-permission-request",
         resolvedEventName: "acp-permission-resolved",
     });
+    const decision = useAcpDecision(queue.pendingRequest, queue.removeRequestById);
+    return { ...queue, ...decision, isDialogOpen: !!queue.pendingRequest };
+}
+
+export function useAcpDecision(pendingRequest: AcpPermissionRequest | null, removeRequestById: (id: string) => void) {
+    const [decisionError, setDecisionError] = useState<string | null>(null);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    useEffect(() => {
+        setDecisionError(null);
+        setIsSubmitting(false);
+    }, [pendingRequest?.request_id]);
 
     const handleDecision = useCallback(
         async (requestId: string, optionId?: string, cancelled?: boolean) => {
@@ -313,8 +275,6 @@ export function useAcpPermission(options: UseAcpPermissionOptions = {}) {
     );
 
     return {
-        pendingRequest,
-        isDialogOpen,
         decisionError,
         isSubmitting,
         handleDecision,

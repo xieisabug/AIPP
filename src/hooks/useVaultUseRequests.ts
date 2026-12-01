@@ -16,7 +16,9 @@ export function useVaultUseRequests(conversationIds: number | number[] | null | 
         } catch (error) {
             toast.error(`处理保险箱确认失败：${String(error)}`);
             // 已经失效的请求不再显示。
-            setRequests((current) => current.filter((r) => r.requestId !== requestId));
+            if (/该确认请求已处理或已失效|等待确认的请求已结束/.test(String(error))) {
+                setRequests((current) => current.filter((r) => r.requestId !== requestId));
+            }
         }
     }, [setRequests]);
 

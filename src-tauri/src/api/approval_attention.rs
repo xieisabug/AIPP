@@ -371,6 +371,12 @@ fn held_conversation_ids(app: &AppHandle) -> BTreeSet<i64> {
     ids
 }
 
+/// Only calls already handed to the user can supply approval controls in a group.
+#[tauri::command]
+pub fn list_held_tool_call_ids(conversation_id: i64) -> Vec<i64> {
+    book().held_calls().into_iter().filter_map(|(call, owner)| (owner == conversation_id).then_some(call)).collect()
+}
+
 /// 当前所有等待用户审批的会话。
 pub(crate) async fn pending_approval_conversation_ids(app: &AppHandle) -> BTreeSet<i64> {
     let mut ids = held_conversation_ids(app);

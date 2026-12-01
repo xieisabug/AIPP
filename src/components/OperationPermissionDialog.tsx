@@ -60,6 +60,7 @@ export interface AcpPermissionRequest {
 interface OperationPermissionDialogProps {
     request: OperationPermissionRequest | null;
     isOpen: boolean;
+    inline?: boolean;
     isSubmitting?: boolean;
     onDecision: (
         requestId: string,
@@ -71,6 +72,7 @@ interface OperationPermissionDialogProps {
 interface AcpPermissionDialogProps {
     request: AcpPermissionRequest | null;
     isOpen: boolean;
+    inline?: boolean;
     isSubmitting?: boolean;
     onDecision: (requestId: string, optionId?: string, cancelled?: boolean) => void;
     errorMessage?: string | null;
@@ -103,16 +105,17 @@ function PermissionTitle({ assistant, children }: { assistant?: string; children
     </>;
 }
 
-function PermissionSurface({ conversationId, open, width, title, actions, children }: {
+function PermissionSurface({ conversationId, open, inline, width, title, actions, children }: {
     conversationId?: number;
     open: boolean;
+    inline?: boolean;
     width: string;
     title: ReactNode;
     actions: ReactNode;
     children: ReactNode;
 }) {
     const titleRef = useRef<HTMLHeadingElement>(null);
-    const host = usePermissionHost(conversationId);
+    const host = usePermissionHost(inline ? undefined : conversationId);
     useLayoutEffect(() => {
         if (!host || !open) return;
         const composer = host.parentElement;
@@ -132,14 +135,17 @@ function PermissionSurface({ conversationId, open, width, title, actions, childr
         return () => observer.disconnect();
     }, [host, open]);
     if (!open) return null;
-    if (host) return createPortal(
-        <div className="grid min-w-0 gap-2 rounded-xl border bg-background px-3 py-2 text-sm shadow-lg">
-            <details open className="min-w-0">
-                <summary className="cursor-pointer font-semibold"><span className="inline-flex items-center gap-2 align-middle">{title}</span></summary>
-                <div className="mt-2">{children}</div>
-            </details>
-            {actions}
-        </div>, host);
+    if (inline || host) {
+        const card = (
+            <div className="grid min-w-0 gap-2 rounded-xl border bg-background px-3 py-2 text-sm shadow-lg">
+                <details open className="min-w-0">
+                    <summary className="cursor-pointer font-semibold"><span className="inline-flex items-center gap-2 align-middle">{title}</span></summary>
+                    <div className="mt-2">{children}</div>
+                </details>
+                {actions}
+            </div>);
+        return host ? createPortal(card, host) : card;
+    }
     return <AlertDialog open>
         <AlertDialogContent className={`${permissionDialogClassName} ${width}`} onOpenAutoFocus={event => {
             event.preventDefault();
@@ -157,6 +163,7 @@ function PermissionSurface({ conversationId, open, width, title, actions, childr
 export function OperationPermissionDialog({
     request,
     isOpen,
+    inline,
     isSubmitting = false,
     onDecision,
     errorMessage,
@@ -170,7 +177,7 @@ export function OperationPermissionDialog({
         onDecision(request.request_id, decision);
 
     return (
-        <PermissionSurface key={request.request_id} conversationId={request.conversation_id} open={isOpen}
+        <PermissionSurface key={request.request_id} conversationId={request.conversation_id} open={isOpen} inline={inline}
             width="!max-w-lg"
             title={<PermissionTitle assistant={request.assistant_name}>操作权限请求</PermissionTitle>}
             actions={<ApprovalActions disabled={isSubmitting} actions={[
@@ -324,6 +331,7 @@ function CodexPermissionDetails({ request }: { request: AcpPermissionRequest }) 
 export function AcpPermissionDialog({
     request,
     isOpen,
+    inline,
     isSubmitting = false,
     onDecision,
     errorMessage,
@@ -339,7 +347,7 @@ export function AcpPermissionDialog({
         actions.push({ role: "cancel", onClick: () => onDecision(request.request_id, undefined, true) });
     }
     return (
-        <PermissionSurface key={request.request_id} conversationId={request.conversation_id} open={isOpen}
+        <PermissionSurface key={request.request_id} conversationId={request.conversation_id} open={isOpen} inline={inline}
             width="sm:!max-w-xl"
             title={<PermissionTitle assistant={request.assistant_name}>
                 {request.agent_kind === "codex_app_server"

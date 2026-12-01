@@ -773,9 +773,9 @@ pub struct InteractionState {
     pending_preview_code_events: Arc<Mutex<HashMap<String, PreviewCodeRequestEvent>>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum InteractionCleanupKind {
-    AskUser,
+    AskUser(AppHandle, Option<i64>),
     PreviewCode,
 }
 
@@ -795,6 +795,9 @@ impl PendingInteractionCleanup {
     }
 
     fn disarm(&mut self) {
+        if let (InteractionCleanupKind::AskUser(app, conversation_id), Some(id)) = (&self.kind, &self.request_id) {
+            let _ = app.emit("ask-user-question-resolved", (conversation_id, id));
+        }
         self.request_id = None;
     }
 }
@@ -805,11 +808,12 @@ impl Drop for PendingInteractionCleanup {
             return;
         };
         let interaction_state = self.interaction_state.clone();
-        let kind = self.kind;
+        let kind = self.kind.clone();
         tauri::async_runtime::spawn(async move {
             match kind {
-                InteractionCleanupKind::AskUser => {
+                InteractionCleanupKind::AskUser(app, conversation_id) => {
                     interaction_state.remove_ask_user_request(&request_id).await;
+                    let _ = app.emit("ask-user-question-resolved", (conversation_id, &request_id));
                 }
                 InteractionCleanupKind::PreviewCode => {
                     interaction_state.remove_preview_code_request(&request_id).await;
@@ -1031,7 +1035,7 @@ pub(crate) async fn request_ask_user_question_scoped(
     let mut cleanup_guard = PendingInteractionCleanup::new(
         interaction_state,
         request_id.clone(),
-        InteractionCleanupKind::AskUser,
+        InteractionCleanupKind::AskUser(app_handle.clone(), conversation_id),
     );
 
     info!(

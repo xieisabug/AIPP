@@ -1341,6 +1341,7 @@ pub fn run() {
             search_butler_messages,
             crate::api::butler_contact_activity::list_butler_contact_activity,
             crate::api::approval_attention::list_pending_approval_conversations,
+            crate::api::approval_attention::list_held_tool_call_ids,
             conversation_notification::take_notification_destination,
             crate::api::operation_api::list_presented_agent_permissions,
             crate::api::operation_api::list_pending_operation_permissions,

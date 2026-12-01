@@ -17,6 +17,27 @@ describe("useOperationPermission", () => {
         vi.clearAllMocks();
     });
 
+    it("should restore the same group approval on return while new background requests still use the dialog", async () => {
+        const conversationIds = [7, 8, 9];
+        const request = { request_id: "group-1", conversation_id: 7, operation: "read_file", path: "a" };
+        mockInvokeHandler("list_pending_operation_permissions", () => [request]);
+        const { result, rerender } = renderHook(({ selected }) => useOperationPermission({
+            conversationIds, inlineConversationIds: [selected],
+        }), { initialProps: { selected: 7 } });
+        await waitFor(() => expect(result.current.inlineRequests).toEqual([request]));
+        rerender({ selected: 8 });
+        expect(result.current.pendingRequest).toBeNull();
+        expect(result.current.inlineRequests).toEqual([]);
+        await act(() => emit("operation-permission-request", { ...request, request_id: "background", conversation_id: 9 }));
+        expect(result.current.pendingRequest?.request_id).toBe("background");
+        await act(() => emit("operation-permission-resolved", { request_id: "background", conversation_id: 9 }));
+        rerender({ selected: 7 });
+        expect(result.current.inlineRequests).toEqual([request]);
+        await act(() => emit("operation-permission-resolved", { request_id: "group-1", conversation_id: 7 }));
+        await act(() => emit("operation-permission-request", request));
+        expect(result.current.inlineRequests).toEqual([]);
+    });
+
     it("closes stale operation dialogs when backend reports the request was already resolved", async () => {
         mockInvokeHandler("confirm_operation_permission", () => {
             throw new Error("Permission request not found or already resolved");

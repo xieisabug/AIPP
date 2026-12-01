@@ -793,3 +793,10 @@ html.aipp-mobile-platform[data-aipp-keyboard-open="true"] [data-aipp-slot="chat-
 .aipp-mobile-platform [data-slot="select-trigger"] {
     min-height: 44px;
 }
+
+
+[data-group-reminder-highlight] {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+    border-radius: var(--radius);
+}

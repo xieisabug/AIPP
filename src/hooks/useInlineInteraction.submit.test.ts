@@ -54,6 +54,32 @@ describe("useAskUserQuestion submit", () => {
         expect(result.current.viewMode).toBe("questionnaire");
     });
 
+    it("should discard a closed group question even when its recovery snapshot arrives later", async () => {
+        let finish!: (value: typeof recovered[]) => void;
+        const snapshot = vi.fn(() => new Promise<typeof recovered[]>(resolve => { finish = resolve; }));
+        mockInvokeHandler("list_recoverable_butler_questions", snapshot);
+        const { result } = renderHook(() => useAskUserQuestion({ conversationId: 1522 }));
+        await waitFor(() => expect(snapshot).toHaveBeenCalled());
+        await act(async () => {
+            await emit("ask-user-question-request", recovered);
+            await emit("ask-user-question-resolved", [1522, recovered.request_id]);
+            finish([recovered]);
+        });
+        expect(result.current.liveRequests).toEqual([]);
+    });
+
+    it("should deliver the selected group's second question to its own request", async () => {
+        const second = { ...recovered, request_id: "second" };
+        mockInvokeHandler("list_recoverable_butler_questions", () => [recovered, second]);
+        const submit = vi.fn();
+        mockInvokeHandler("submit_ask_user_question_response", submit);
+        const { result } = renderHook(() => useAskUserQuestion({ conversationId: 1522 }));
+        await waitFor(() => expect(result.current.liveRequests).toHaveLength(2));
+        await act(() => result.current.handleSubmit("second", { 规格: "2-5kg" }));
+        expect(submit).toHaveBeenCalledWith({ requestId: "second", answers: { 规格: "2-5kg" }, cancelled: false });
+        expect(result.current.liveRequests.map(request => request.request_id)).toEqual([recovered.request_id]);
+    });
+
     it("should keep the questionnaire and show the error when the answer is not delivered", async () => {
         mockInvokeHandler("submit_ask_user_question_response", () => {
             throw "当前会话仍在运行，请稍后再回答恢复的问题";

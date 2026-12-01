@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ButlerGroupMember, ButlerGroupMessage } from "@/data/ButlerGroup";
 import {
-    groupPreview, mentionTargets, mergeMessages, showTimeDivider,
+    groupPreview, mentionTargets, ownerMentionKey, mergeMessages, showTimeDivider,
 } from "./butlerGroupModel";
 
 const member = (id: number, name: string): ButlerGroupMember => ({ id, assistant_id: id + 10, name, conversation_id: id + 100, is_chief: false });
@@ -18,6 +18,16 @@ describe("butlerGroupModel", () => {
         // “所有人”的 id 不能和成员撞上，列表用它做 key
         const ids = mentionTargets(members).map(target => target.id);
         expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    it("should recognize owner mentions in member speech and skip code, mail and longer member names", () => {
+        const members = [member(2, "用户研究员")];
+        const key = (body: string, sender: number | null = 2) => ownerMentionKey(message(5, { body, sender_member: sender }), members);
+        expect(key("＠群主请看这里")).toBeTruthy();
+        expect(key("请 @用户 核对")).toBeTruthy();
+        expect(key("x@群主.example `@用户`\n```\n@群主\n```")).toBeUndefined();
+        expect(key("@用户研究员 看下")).toBeUndefined();
+        expect(key("@群主", null)).toBeUndefined();
     });
 
     it("should merge older pages without duplicates when loading history", () => {

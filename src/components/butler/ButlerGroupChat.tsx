@@ -27,6 +27,7 @@ import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupAvatar from "./ButlerGroupAvatar";
 import ButlerGroupMemberPicker from "./ButlerGroupMemberPicker";
+import type { GroupPermission } from "./GroupPermissionCard";
 import ButlerGroupTranscript from "./ButlerGroupTranscript";
 import ButlerMemoryPanel from "./ButlerMemoryPanel";
 import { ButlerQuoteChip, ButlerQuoteContext, type ButlerQuoteTarget } from "./ButlerQuote";
@@ -38,6 +39,7 @@ import { groupReadKey, mentionTargets, mergeMessages } from "./butlerGroupModel"
 interface Props {
     groupId: number;
     sourceSeq?: number;
+    permissions?: GroupPermission[];
     onSourceLocated?: () => void;
     chiefName: string;
     assistants: AssistantListItem[];
@@ -47,7 +49,7 @@ interface Props {
 /** 打开群聊时一次取回全部历史（与私聊一样交给虚拟列表），不再分页“查看更早的消息”。 */
 const HISTORY_PAGE_SIZE = 200;
 
-export default function ButlerGroupChat({ groupId, chiefName, assistants, onDeleted, sourceSeq, onSourceLocated }: Props) {
+export default function ButlerGroupChat({ groupId, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
     const [detail, setDetail] = useState<ButlerGroupDetail | null>(null);
     const [loadError, setLoadError] = useState("");
     const { fileInfoList, composerAttachments, clearFileInfoList, returnFiles, handleChooseFile, handlePaste, handleDeleteFile, handleDropFiles, addLocalPaths } = useFileManagement();
@@ -319,7 +321,7 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
 
         <ButlerQuoteContext.Provider value={quoteState}>
         {/* 消息列表与私聊同一套（见 ButlerGroupTranscript）：输入框悬浮在列表底部之上，尾部空间由列表留出。 */}
-        <ButlerGroupTranscript historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
+        <ButlerGroupTranscript permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
             sourceSeq={sourceSeq} onSourceLocated={onSourceLocated}
             messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} />
 

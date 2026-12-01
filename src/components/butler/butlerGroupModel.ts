@@ -22,6 +22,24 @@ export function mentionTargets(members: ButlerGroupMember[]): MentionTarget[] {
     return targets;
 }
 
+export function ownerMentionKey(message: ButlerGroupMessage, members: readonly ButlerGroupMember[]) {
+    if (message.kind !== "message" || message.sender_member === null || !/[@＠](群主|用户)/.test(message.body)) return;
+    let fence = false;
+    for (const line of message.body.split("\n")) {
+        if (line.trimStart().startsWith("```")) { fence = !fence; continue; }
+        if (fence) continue;
+        const mentioned = line.split("`").some((part, index) => {
+            if (index % 2 !== 0) return false;
+            for (const match of part.matchAll(/(?<![A-Za-z0-9])[@＠](群主|用户)/g)) {
+                const rest = part.slice(match.index + 1);
+                if (!members.some(member => member.name.length > match[1].length && rest.startsWith(member.name))) return true;
+            }
+            return false;
+        });
+        if (mentioned) return `mention-${message.seq}-${message.source_message_id ?? message.created_at}`;
+    }
+}
+
 /** 合并向上翻页加载的旧消息与最新一页，按序号去重。 */
 export function mergeMessages(older: ButlerGroupMessage[], latest: ButlerGroupMessage[]) {
     const bySeq = new Map<number, ButlerGroupMessage>();

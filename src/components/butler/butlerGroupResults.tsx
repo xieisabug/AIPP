@@ -8,6 +8,7 @@ import { parsePreviewFileRequestId } from "@/hooks/useInlineInteraction";
 import { interactionContent, type InteractionRow } from "./butlerInteractions";
 import { isButlerInteractionTool } from "./ButlerPresentationContext";
 import ButlerInteractionResult from "./ButlerInteractionResult";
+import McpToolCall from "@/components/McpToolCall";
 import ArtifactToolCall from "@/components/mcp-tool-components/ArtifactToolCall";
 import { ReportBubble } from "./ButlerProgressRow";
 
@@ -20,6 +21,7 @@ interface GroupResult {
     report?: ButlerReport;
     questionCall?: number;
     liveQuestion?: boolean;
+    reminderKey?: string;
 }
 
 export interface GroupQuestion {
@@ -44,7 +46,7 @@ function resultCard(conversation: number, owner: number, call: MCPToolCall): Rea
         messageId={owner} parameters={call.parameters} isLastMessage={call.status === "executing"} />;
 }
 
-function groupResults(conversation: number, calls: MCPToolCall[], rows: InteractionRow[]): GroupResult[] {
+function groupResults(conversation: number, calls: MCPToolCall[], rows: InteractionRow[], held: Set<number>): GroupResult[] {
     const events: GroupResult[] = [];
     const requests = new Set<string>();
     const represented = new Set<number>();
@@ -60,7 +62,15 @@ function groupResults(conversation: number, calls: MCPToolCall[], rows: Interact
     }
     for (const call of calls) {
         const owner = call.assistant_message_id ?? call.message_id;
-        if (call.conversation_id !== conversation || !owner || represented.has(call.id)) continue;
+        if (call.conversation_id !== conversation || represented.has(call.id)) continue;
+        if (call.status === "pending" && held.has(call.id)) {
+            const key = `tool-${call.id}`;
+            events.push({ key, reminderKey: key, conversation, owner: owner ?? 0, time: parseGroupTime(call.created_time).getTime(),
+                content: <McpToolCall callId={call.id} conversationId={conversation} messageId={owner} status="pending"
+                    serverName={call.server_name} toolName={call.tool_name} parameters={call.parameters} /> });
+            continue;
+        }
+        if (!owner) continue;
         const pendingQuestion = call.tool_name === "ask_user_question" && call.status === "executing";
         if (call.status !== "success" && !((call.tool_name === "preview_code" || call.tool_name === "present_choices") && (call.status === "executing" || (call.tool_name === "present_choices" && call.status === "failed"))) && !pendingQuestion) continue;
         let report: string | undefined;
@@ -90,12 +100,13 @@ export function useGroupResults(conversations: string) {
             async function refresh() {
                 const current = ++revision;
                 try {
-                    const [calls, rows] = await Promise.all([
+                    const [calls, rows, held] = await Promise.all([
                         invoke<MCPToolCall[]>("get_mcp_tool_calls_by_conversation", { conversationId }),
                         invoke<InteractionRow[]>("list_butler_interactions", { conversationId }),
+                        invoke<number[]>("list_held_tool_call_ids", { conversationId }),
                     ]);
                     if (active && current === revision) {
-                        const results = groupResults(conversationId, calls, rows);
+                        const results = groupResults(conversationId, calls, rows, new Set(held));
                         setEvents(previous => new Map(previous).set(conversationId, results));
                     }
                 } catch (error) { console.error("读取群成员交互记录失败", conversationId, error); }
@@ -108,8 +119,11 @@ export function useGroupResults(conversations: string) {
                 const tool = payload.data?.tool_name;
                 if (payload.type === "mcp_tool_call_update" && (!tool || tool === "report_progress" || isButlerInteractionTool(tool) || isGroupResultCard(tool))) void refresh();
             });
-            subscriptions.push(changed, ...previews, updates);
-            void Promise.all([changed, ...previews, updates]).then(() => { if (active) void refresh(); }).catch(console.error);
+            const approvals = listen<{ conversation_id: number }>("approval_attention_changed", e => {
+                if (e.payload.conversation_id === conversationId) void refresh();
+            });
+            subscriptions.push(changed, approvals, ...previews, updates);
+            void Promise.all([changed, approvals, ...previews, updates]).then(() => { if (active) void refresh(); }).catch(console.error);
         }
         return () => { active = false; subscriptions.forEach(p => void p.then(off => off()).catch(console.error)); };
     }, [conversations]);
@@ -117,20 +131,23 @@ export function useGroupResults(conversations: string) {
 }
 
 export function positionGroupResults(events: ReadonlyMap<number, GroupResult[]>, turns: ButlerGroupInteractionTurn[],
-    messages: ButlerGroupMessage[], questions: ReadonlyMap<number, GroupQuestion>) {
+    messages: ButlerGroupMessage[], questions: ReadonlyMap<number, readonly GroupQuestion[]>) {
     const before = new Map<number, GroupResult[]>();
     const tail: GroupResult[] = [];
     const currentReports = new Map<number, PublishedButlerReport[]>();
     const bySeq = new Map(messages.map(message => [message.seq, message]));
     const ordered = [...events.values()].flat();
-    for (const [conversation, question] of questions) {
-        const index = ordered.findIndex(e => e.conversation === conversation &&
-            (e.key === question.key || (question.call != null && e.questionCall === question.call)));
-        if (index === -1) {
-            ordered.push({ key: question.key, conversation, owner: question.owner ?? 0, time: question.time,
-                content: question.content, liveQuestion: !question.answered });
-        } else if (!question.answered || !ordered[index].content) {
-            ordered[index] = { ...ordered[index], content: question.content, liveQuestion: !question.answered };
+    for (const [conversation, items] of questions) {
+        for (const question of items) {
+            const reminderKey = question.answered ? undefined : `ask-${conversation}-${question.key}`;
+            const index = ordered.findIndex(e => e.conversation === conversation &&
+                (e.key === question.key || (question.call != null && e.questionCall === question.call)));
+            if (index === -1) {
+                ordered.push({ key: question.key, conversation, owner: question.owner ?? 0, time: question.time,
+                    content: question.content, reminderKey, liveQuestion: !question.answered });
+            } else if (!question.answered || !ordered[index].content) {
+                ordered[index] = { ...ordered[index], content: question.content, reminderKey, liveQuestion: !question.answered };
+            }
         }
     }
     ordered.sort((a, b) => a.time - b.time || a.owner - b.owner);
@@ -139,7 +156,7 @@ export function positionGroupResults(events: ReadonlyMap<number, GroupResult[]>,
         // The backend returns turns newest first. Only events preceding a stop belong in chat.
         const turn = turns.find(t => t.conversation_id === event.conversation && t.input_id <= event.owner);
         if (!turn) {
-            if (event.liveQuestion) tail.push(event);
+            if (event.reminderKey) tail.push(event);
             continue;
         }
         const reply = turn.reply_seq === null ? undefined : bySeq.get(turn.reply_seq);

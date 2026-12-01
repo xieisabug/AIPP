@@ -52,6 +52,8 @@ interface VirtuosoMessageListProps extends UseMessageListElementsProps {
     transcriptKey?: string;
     scrollContainerRef: React.RefObject<HTMLDivElement | null>;
     pendingScrollMessageId: number | null;
+    /** Explicit user navigation to an inline card, including cards without a message ID. */
+    navigationRequest?: number;
     /** 跳转对齐方式，默认居中；轮次导航使用 start。 */
     pendingScrollAlign?: MessageScrollAlign;
     clearPendingScrollMessageId: (messageId: number | null) => void;
@@ -394,6 +396,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     butlerBubbleMotion = false,
     scrollContainerRef,
     pendingScrollMessageId,
+    navigationRequest = 0,
     pendingScrollAlign = "center",
     clearPendingScrollMessageId,
     setShiningMessageIds,
@@ -583,6 +586,13 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         userReleasedInitialScrollRef.current = null;
         setInitialBottomVisibleConversationId(null);
     }, [conversationId]);
+
+    useLayoutEffect(() => {
+        if (!navigationRequest) return;
+        stopSendScroll();
+        userReleasedInitialScrollRef.current = conversationId;
+        setInitialBottomVisibleConversationId(conversationId);
+    }, [navigationRequest, conversationId, stopSendScroll]);
 
     const effectiveScrollParent = scrollParent ?? scrollContainerRef.current;
 
@@ -805,6 +815,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     }, [
         conversationId,
         hasCurrentConversationMessages,
+        navigationRequest,
         // 仅用是否存在 history 区分 live-only / virtuoso；避免 live 长度抖动反复 cancel pin
         historyItems.length > 0,
         isSendScrollAnimating,

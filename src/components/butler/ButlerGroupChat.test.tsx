@@ -34,7 +34,10 @@ vi.mock("@/services/butlerMemoryService", () => ({
     getButlerMemorySource: vi.fn(), onButlerMemoryChanged: vi.fn().mockResolvedValue(() => {}),
 }));
 const askUser = vi.hoisted(() => vi.fn((_: { conversationId: number }) => ({ isDialogOpen: false } as Record<string, unknown>)));
-vi.mock("@/hooks/useInlineInteraction", async importOriginal => ({ ...await importOriginal<typeof import("@/hooks/useInlineInteraction")>(), useAskUserQuestion: askUser }));
+vi.mock("@/hooks/useInlineInteraction", async importOriginal => ({ ...await importOriginal<typeof import("@/hooks/useInlineInteraction")>(), useAskUserQuestion: (options: { conversationId: number }) => {
+    const result = askUser(options);
+    return { ...result, liveRequests: result.isDialogOpen && result.viewMode === "questionnaire" ? [result.pendingRequest] : [] };
+} }));
 vi.mock("@/components/InlineInteractionCards", async importOriginal => ({
     ...await importOriginal<typeof import("@/components/InlineInteractionCards")>(),
     AskUserQuestionCard: ({ request }: { request: { questions: { question: string }[] } }) => <div>{request.questions[0].question}</div>,
@@ -90,6 +93,7 @@ beforeEach(() => {
     mockInvokeHandler("get_mcp_tool_calls_by_conversation", () => []);
     mockInvokeHandler("list_butler_interactions", () => []);
     mockInvokeHandler("get_bang_list", () => []);
+    mockInvokeHandler("list_held_tool_call_ids", () => []);
     mockInvokeHandler("vault_list_use_requests", () => []);
     mockInvokeHandler("vault_list_input_requests", () => []);
     mockInvokeHandler("get_butler_progress_summary", () => null);
@@ -131,6 +135,57 @@ describe("ButlerGroupChat", () => {
         expect(api.clearButlerGroupHistory).toHaveBeenCalledWith(7);
         expect(api.deleteButlerGroup).not.toHaveBeenCalled();
         expect(screen.getByLabelText("群聊消息")).toBeInTheDocument();
+    });
+
+    it("should cycle from an older mention to a live question and approval without acting on either", async () => {
+        const base = detail();
+        const mention = { ...base.messages[2], seq: 1, body: "@群主 请看这里", source_message_id: 111 };
+        api.getButlerGroup.mockResolvedValue(detail({ messages: base.messages.slice(1), has_more: true }));
+        api.listOlderButlerGroupMessages.mockResolvedValue([mention]);
+        const submit = vi.fn();
+        const approve = vi.fn();
+        askUser.mockImplementation(({ conversationId }) => conversationId === 102
+            ? { isDialogOpen: true, pendingRequest: { request_id: "q377", questions: [{ question: "确认哪一版？" }] },
+                viewMode: "questionnaire", handleSubmit: submit } : { isDialogOpen: false });
+        const view = (groupId: number) => <AntiLeakageProvider enabled={false}>
+            <ButlerGroupChat key={groupId} groupId={groupId} chiefName="总管家" assistants={[]} onDeleted={() => {}}
+                permissions={[{ key: "approve377", conversation: 101, content: <button onClick={approve}>同意这次申请</button> }]} />
+        </AntiLeakageProvider>;
+        const mounted = render(view(7));
+        const next = () => screen.getByRole("button", { name: /群主提醒/ });
+        await screen.findByRole("button", { name: /群主提醒，3 条/ });
+        fireEvent.click(next());
+        expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("@群主");
+        expect(next()).toHaveTextContent("2");
+        fireEvent.click(next());
+        expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("确认哪一版");
+        fireEvent.click(next());
+        expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("同意这次申请");
+        fireEvent.click(next());
+        expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("确认哪一版");
+        expect(next()).toHaveTextContent("2");
+        expect(approve).not.toHaveBeenCalled();
+        expect(submit).not.toHaveBeenCalled();
+        expect(api.postButlerGroupMessage).not.toHaveBeenCalled();
+        mounted.unmount();
+        render(view(7));
+        expect(await screen.findByRole("button", { name: /群主提醒，2 条/ })).toBeInTheDocument();
+        expect(api.listOlderButlerGroupMessages).toHaveBeenCalledWith(7, 2, 200);
+    });
+
+    it("should show a reminder only for a tool call actually waiting for a human decision", async () => {
+        const call = { id: 41, conversation_id: 102, message_id: 9000, server_name: "文件", tool_name: "read_file",
+            parameters: "{}", status: "pending", created_time: "2026-11-09 08:01:20" };
+        mockInvokeHandler("get_mcp_tool_calls_by_conversation", args => args?.conversationId === 102
+            ? [call, { ...call, id: 42, tool_name: "write_file" }] : []);
+        mockInvokeHandler("list_held_tool_call_ids", args => args?.conversationId === 102 ? [41] : []);
+        renderChat();
+        const next = await screen.findByRole("button", { name: /群主提醒，1 条/ });
+        fireEvent.click(next);
+        expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("read_file");
+        expect(document.querySelector('[data-group-reminder="tool-42"]')).toBeNull();
+        expect(next).toHaveTextContent("1");
+        expect(invoke).not.toHaveBeenCalledWith("execute_mcp_tool_call", expect.anything());
     });
 
     it("should show a plain chat stream without routing controls when opened", async () => {
