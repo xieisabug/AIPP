@@ -359,8 +359,9 @@ pub async fn get_experimental_summary_task_status(
 #[tauri::command]
 pub async fn trigger_mcp_summary_generation(
     app_handle: tauri::AppHandle,
+    model: Option<String>,
 ) -> Result<SummaryTriggerResult, String> {
-    let started = crate::mcp::summarizer::start_mcp_summary_generation(app_handle).await?;
+    let started = crate::mcp::summarizer::start_mcp_summary_generation(app_handle, model).await?;
     Ok(if started {
         SummaryTriggerResult {
             started: true,

@@ -7,7 +7,11 @@ import { registerConfigBeforeLeave } from "@/lib/configLeaveGuard";
 import ConfigWindow from "./ConfigWindow";
 
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
-    getCurrentWebviewWindow: () => ({ label: "config", listen }),
+    getCurrentWebviewWindow: () => ({
+        label: "config", listen,
+        onCloseRequested: (handler: (event: { preventDefault: () => void }) => void) =>
+            listen<{ preventDefault: () => void }>("test-close-requested", event => handler(event.payload)),
+    }),
 }));
 vi.mock("@/hooks/useTheme", () => ({ useTheme: () => {} }));
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }));
@@ -21,6 +25,25 @@ vi.mock("@/components/config/AssistantConfig", () => ({
 }));
 
 afterEach(clearAllMockHandlers);
+
+it("keeps the desktop settings window open until the leave guard allows closing", async () => {
+    mockInvokeHandler("take_config_navigation", () => null);
+    const hide = vi.fn();
+    mockInvokeHandler("hide_config_window", hide);
+    render(<ConfigWindow />);
+    const guard = vi.fn<(proceed: () => void) => void>();
+    const unregister = registerConfigBeforeLeave(guard);
+    try {
+        const preventDefault = vi.fn();
+        await act(() => emit("test-close-requested", { preventDefault }));
+        expect(preventDefault).toHaveBeenCalledOnce();
+        expect(hide).not.toHaveBeenCalled();
+        await act(async () => guard.mock.calls[0][0]());
+        expect(hide).toHaveBeenCalledOnce();
+    } finally {
+        unregister();
+    }
+});
 
 it("should deliver creation requests on startup and while open through the settings leave guard", async () => {
     const create = { menu: "assistant-config", subNav: "create" };

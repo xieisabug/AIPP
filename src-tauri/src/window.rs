@@ -389,18 +389,8 @@ fn create_config_window_with_visibility(app: &AppHandle, visible: bool) -> tauri
         #[cfg(target_os = "windows")]
         let window_builder = with_windows_custom_titlebar(window_builder);
 
-        let window = window_builder.build()?;
+        window_builder.build()?;
         info!(visible=%visible, "Config window built");
-        let window_clone = window.clone();
-        let app_handle = app.clone();
-        window.on_window_event(move |event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                window_clone.hide().unwrap();
-                app_handle.state::<PendingConfigNavigation>().0.lock().unwrap().take();
-                let _ = app_handle.emit_to("config", "config-window-hidden", ());
-            }
-        });
     }
     #[cfg(mobile)]
     {
@@ -764,6 +754,17 @@ pub struct ConfigNavigation {
 
 #[derive(Default)]
 pub struct PendingConfigNavigation(std::sync::Mutex<Option<ConfigNavigation>>);
+
+#[cfg(desktop)]
+#[tauri::command]
+pub fn hide_config_window(window: tauri::WebviewWindow, pending: tauri::State<'_, PendingConfigNavigation>) -> Result<(), String> {
+    if window.label() != "config" {
+        return Err("只有设置窗口可以执行此操作".into());
+    }
+    window.hide().map_err(|e| format!("隐藏设置窗口失败：{e}"))?;
+    pending.0.lock().unwrap().take();
+    Ok(())
+}
 
 #[tauri::command]
 pub fn take_config_navigation(

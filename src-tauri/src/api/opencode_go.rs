@@ -13,6 +13,32 @@ pub const BUILTIN_SYNC_ID: &str = "official:llm.provider:opencode_go";
 pub const USER_AGENT: &str = concat!("AIPP/", env!("CARGO_PKG_VERSION"));
 const CATALOG: &str = "https://opencode.ai/inference/go/v1/models";
 
+pub(crate) enum BackgroundSession {
+    ModelProbe,
+    McpSummary,
+}
+
+impl BackgroundSession {
+    pub(crate) fn for_provider(self, app: &tauri::AppHandle, api_type: &str) -> rusqlite::Result<Option<i64>> {
+        if api_type != PROVIDER {
+            return Ok(None);
+        }
+        let conn = crate::db::conversation_db::ConversationDatabase::new(app)?.get_connection()?;
+        self.ensure(&conn).map(Some)
+    }
+
+    fn ensure(self, conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
+        let (kind, name) = match self {
+            Self::ModelProbe => ("onboarding_probe", "模型连接检查"),
+            Self::McpSummary => ("mcp_summary", "MCP 目录摘要"),
+        };
+        conn.execute("INSERT INTO conversation(name,conversation_kind,is_hidden_from_normal_chat_list)
+            SELECT ?1,?2,1 WHERE NOT EXISTS (SELECT 1 FROM conversation WHERE conversation_kind=?2)",
+            params![name, kind])?;
+        conn.query_row("SELECT id FROM conversation WHERE conversation_kind=?1 ORDER BY id LIMIT 1", [kind], |r| r.get(0))
+    }
+}
+
 pub fn mode(value: Option<&str>) -> Option<&'static str> {
     let value = value?;
     TEXT_PROTOCOLS.into_iter().find(|mode| *mode == value)

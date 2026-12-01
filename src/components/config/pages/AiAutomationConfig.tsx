@@ -13,7 +13,7 @@ import { ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
 import { DecisionModelProbeButton } from "@/components/config/DecisionModelProbeButton";
 import { ReviewOutputCapability } from "@/components/config/feature/forms/SummaryConfigForm";
 import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName } from "@/components/config/SettingsGroup";
-import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
+import { useFeatureConfig, type FeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { localLightWarning } from "@/components/onboarding/onboardingService";
 import { useFilteredModels } from "@/hooks/useFilteredModels";
 import { useModels } from "@/hooks/useModels";
@@ -72,7 +72,7 @@ interface ExperimentalSummaryTaskStatus {
 }
 
 function mcpSummaryStatus(progress: MCPSummaryProgressPayload | null): string {
-    if (!progress) return "保存后或手动点击触发后台生成";
+    if (!progress) return "立即生成使用当前选择，保存后用于自动生成。";
     switch (progress.phase) {
         case "completed":
             return `上次完成：成功 ${progress.succeeded}，失败 ${progress.failed}`;
@@ -101,6 +101,58 @@ const parseModelPair = (modelValue: string) => {
     return { model_code: modelValue.slice(0, sep), provider_id: modelValue.slice(sep + 2) };
 };
 
+function readAutomationSettings(featureConfig: FeatureConfig) {
+    const sc = featureConfig.get("conversation_summary") ?? new Map<string, string>();
+    const ec = featureConfig.get("experimental") ?? new Map<string, string>();
+    const tec = featureConfig.get("tool_error_continue") ?? new Map<string, string>();
+
+    const rawTitleModel = sc.get("title_model") || sc.get("model_code") || "";
+    const rawTitleProvider = sc.get("title_provider_id") || sc.get("provider_id") || "";
+    const rawAutoReviewModel = sc.get("auto_review_model") || "";
+    const rawAutoReviewProvider = sc.get("auto_review_provider_id") || "";
+
+    const nextState = {
+        defaultLightModel: sc.get("default_light_model") || "",
+        defaultDecisionModel: sc.get("default_decision_model") || "",
+        autoReviewModel:
+            rawAutoReviewModel && rawAutoReviewProvider
+                ? `${rawAutoReviewModel}%%${rawAutoReviewProvider}`
+                : "",
+        autoReviewOutputMode: sc.get("auto_review_output_mode") || "auto",
+        autoReviewDecisionThreshold: sc.get("auto_review_decision_threshold") || "0.90",
+        dynamicMcpEnabled: ec.get("dynamic_mcp_loading_enabled") === "true",
+        mcpSummarizerModel: ec.get("mcp_summarizer_model_id") || "",
+        toolErrorContinue: (tec.get("enabled") ?? "true") !== "false" && (tec.get("enabled") ?? "true") !== "0",
+        contextCompactionEnabled: ["true", "1"].includes(ec.get("context_compaction_enabled") ?? "true"),
+        contextMaxInputTokens: ec.get("context_max_input_tokens") || "128000",
+        contextCompactionThreshold: ec.get("context_compaction_threshold") || "0.80",
+        contextTailRatio: ec.get("context_tail_ratio") || "0.30",
+        titleSummaryEnabled: sc.get("title_summary_enabled") !== "false",
+        titleModel:
+            rawTitleModel && rawTitleProvider ? `${rawTitleModel}%%${rawTitleProvider}` : "",
+        titleSummaryLength: sc.get("title_summary_length") || sc.get("summary_length") || "100",
+        titlePrompt: sc.get("title_prompt") || sc.get("prompt") || "",
+        formAutofillEnabled: sc.get("form_autofill_enabled") !== "false",
+        formAutofillModel: sc.get("form_autofill_model") || "",
+        conversationSummaryEnabled: false,
+        conversationSummaryModel: "",
+    };
+
+    const convSource = [
+        "conversation_summary_enabled",
+        "conversation_summary_model",
+        "conversation_summary_provider_id",
+    ].some((k) => ec.has(k))
+        ? ec
+        : sc;
+    nextState.conversationSummaryEnabled = convSource.get("conversation_summary_enabled") === "true";
+    const convM = convSource.get("conversation_summary_model") || "";
+    const convP = convSource.get("conversation_summary_provider_id") || "";
+    nextState.conversationSummaryModel =
+        convM && convP ? `${convM}%%${convP}` : convM.includes("%%") ? convM : "";
+    return nextState;
+}
+
 export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
     subNav,
     onSubNavConsumed,
@@ -110,39 +162,31 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
     const [saving, setSaving] = useState(false);
     const [anchor, setAnchor] = useState<string | null>(null);
 
-    // 系统默认辅助模型
-    const [defaultLightModel, setDefaultLightModel] = useState("");
-    const [defaultDecisionModel, setDefaultDecisionModel] = useState("");
+    const saved = useMemo(() => readAutomationSettings(featureConfig), [featureConfig]);
+    const [edits, setEdits] = useState<Partial<typeof saved>>({});
+    const editKeys = Object.keys(edits) as (keyof typeof saved)[];
+    const isDirty = editKeys.some(key => edits[key] !== saved[key]);
+    const {
+        defaultLightModel, defaultDecisionModel, autoReviewModel,
+        autoReviewOutputMode, autoReviewDecisionThreshold, dynamicMcpEnabled,
+        mcpSummarizerModel, toolErrorContinue, contextCompactionEnabled,
+        contextMaxInputTokens, contextCompactionThreshold, contextTailRatio,
+        titleSummaryEnabled, titleModel, titleSummaryLength,
+        titlePrompt, conversationSummaryEnabled, conversationSummaryModel,
+        formAutofillEnabled, formAutofillModel,
+    } = { ...saved, ...edits };
 
-    // 工具自动审核
-    const [autoReviewModel, setAutoReviewModel] = useState("");
-    const [autoReviewOutputMode, setAutoReviewOutputMode] = useState("auto");
-    const [autoReviewDecisionThreshold, setAutoReviewDecisionThreshold] = useState("0.90");
+    function edit<K extends keyof typeof saved>(key: K, value: (typeof saved)[K]) {
+        setEdits(previous => {
+            const next = { ...previous, [key]: value };
+            if (value === saved[key]) delete next[key];
+            return next;
+        });
+    }
 
-    // 工具加载与执行策略
-    const [dynamicMcpEnabled, setDynamicMcpEnabled] = useState(false);
-    const [mcpSummarizerModel, setMcpSummarizerModel] = useState("");
-    const [toolErrorContinue, setToolErrorContinue] = useState(true);
-
-    // 上下文自动压缩
-    const [contextCompactionEnabled, setContextCompactionEnabled] = useState(true);
-    const [contextMaxInputTokens, setContextMaxInputTokens] = useState("128000");
-    const [contextCompactionThreshold, setContextCompactionThreshold] = useState("0.80");
-    const [contextTailRatio, setContextTailRatio] = useState("0.30");
-
-    // 对话标题生成
-    const [titleSummaryEnabled, setTitleSummaryEnabled] = useState(true);
-    const [titleModel, setTitleModel] = useState("");
-    const [titleSummaryLength, setTitleSummaryLength] = useState("100");
-    const [titlePrompt, setTitlePrompt] = useState("");
-
-    // 空闲对话自动总结
-    const [conversationSummaryEnabled, setConversationSummaryEnabled] = useState(false);
-    const [conversationSummaryModel, setConversationSummaryModel] = useState("");
-
-    // 表单自动填写
-    const [formAutofillEnabled, setFormAutofillEnabled] = useState(true);
-    const [formAutofillModel, setFormAutofillModel] = useState("");
+    useEffect(() => {
+        if (!loading) setInitialLoaded(true);
+    }, [loading]);
 
     const [summaryProgress, setSummaryProgress] = useState<MCPSummaryProgressPayload | null>(null);
     const [summaryTasks, setSummaryTasks] = useState<ExperimentalSummaryTaskStatus>({
@@ -155,7 +199,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
         conversation: false,
     });
 
-    const baselineRef = useRef<string>("");
+    const pendingSave = useRef<Promise<void> | null>(null);
 
     const { models: lightModels, loading: lightLoading } = useModels(true);
     const { models: decisionModels, loading: decisionLoading } = useModels(true, { includeDecision: true });
@@ -235,111 +279,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
         };
     }, [loadTaskStatus]);
 
-    const hydrateFromConfig = useCallback(() => {
-        const sc = featureConfig.get("conversation_summary") ?? new Map<string, string>();
-        const ec = featureConfig.get("experimental") ?? new Map<string, string>();
-        const tec = featureConfig.get("tool_error_continue") ?? new Map<string, string>();
-
-        const rawTitleModel = sc.get("title_model") || sc.get("model_code") || "";
-        const rawTitleProvider = sc.get("title_provider_id") || sc.get("provider_id") || "";
-        const rawAutoReviewModel = sc.get("auto_review_model") || "";
-        const rawAutoReviewProvider = sc.get("auto_review_provider_id") || "";
-
-        const nextState = {
-            defaultLightModel: sc.get("default_light_model") || "",
-            defaultDecisionModel: sc.get("default_decision_model") || "",
-            autoReviewModel:
-                rawAutoReviewModel && rawAutoReviewProvider
-                    ? `${rawAutoReviewModel}%%${rawAutoReviewProvider}`
-                    : "",
-            autoReviewOutputMode: sc.get("auto_review_output_mode") || "auto",
-            autoReviewDecisionThreshold: sc.get("auto_review_decision_threshold") || "0.90",
-            dynamicMcpEnabled: ec.get("dynamic_mcp_loading_enabled") === "true",
-            mcpSummarizerModel: ec.get("mcp_summarizer_model_id") || "",
-            toolErrorContinue: (tec.get("enabled") ?? "true") !== "false" && (tec.get("enabled") ?? "true") !== "0",
-            contextCompactionEnabled: ["true", "1"].includes(ec.get("context_compaction_enabled") ?? "true"),
-            contextMaxInputTokens: ec.get("context_max_input_tokens") || "128000",
-            contextCompactionThreshold: ec.get("context_compaction_threshold") || "0.80",
-            contextTailRatio: ec.get("context_tail_ratio") || "0.30",
-            titleSummaryEnabled: sc.get("title_summary_enabled") !== "false",
-            titleModel:
-                rawTitleModel && rawTitleProvider ? `${rawTitleModel}%%${rawTitleProvider}` : "",
-            titleSummaryLength: sc.get("title_summary_length") || sc.get("summary_length") || "100",
-            titlePrompt: sc.get("title_prompt") || sc.get("prompt") || "",
-            formAutofillEnabled: sc.get("form_autofill_enabled") !== "false",
-            formAutofillModel: sc.get("form_autofill_model") || "",
-            conversationSummaryEnabled: false,
-            conversationSummaryModel: "",
-        };
-
-        const convSource = [
-            "conversation_summary_enabled",
-            "conversation_summary_model",
-            "conversation_summary_provider_id",
-        ].some((k) => ec.has(k))
-            ? ec
-            : sc;
-        nextState.conversationSummaryEnabled = convSource.get("conversation_summary_enabled") === "true";
-        const convM = convSource.get("conversation_summary_model") || "";
-        const convP = convSource.get("conversation_summary_provider_id") || "";
-        nextState.conversationSummaryModel =
-            convM && convP ? `${convM}%%${convP}` : convM.includes("%%") ? convM : "";
-
-        setDefaultLightModel(nextState.defaultLightModel);
-        setDefaultDecisionModel(nextState.defaultDecisionModel);
-        setAutoReviewModel(nextState.autoReviewModel);
-        setAutoReviewOutputMode(nextState.autoReviewOutputMode);
-        setAutoReviewDecisionThreshold(nextState.autoReviewDecisionThreshold);
-        setDynamicMcpEnabled(nextState.dynamicMcpEnabled);
-        setMcpSummarizerModel(nextState.mcpSummarizerModel);
-        setToolErrorContinue(nextState.toolErrorContinue);
-        setContextCompactionEnabled(nextState.contextCompactionEnabled);
-        setContextMaxInputTokens(nextState.contextMaxInputTokens);
-        setContextCompactionThreshold(nextState.contextCompactionThreshold);
-        setContextTailRatio(nextState.contextTailRatio);
-        setTitleSummaryEnabled(nextState.titleSummaryEnabled);
-        setTitleModel(nextState.titleModel);
-        setTitleSummaryLength(nextState.titleSummaryLength);
-        setTitlePrompt(nextState.titlePrompt);
-        setFormAutofillEnabled(nextState.formAutofillEnabled);
-        setFormAutofillModel(nextState.formAutofillModel);
-        setConversationSummaryEnabled(nextState.conversationSummaryEnabled);
-        setConversationSummaryModel(nextState.conversationSummaryModel);
-
-        baselineRef.current = JSON.stringify(nextState);
-    }, [featureConfig]);
-
-    useEffect(() => {
-        if (loading) return;
-        hydrateFromConfig();
-        setInitialLoaded(true);
-    }, [loading, hydrateFromConfig]);
-
-    const currentSnapshot = JSON.stringify({
-        defaultLightModel,
-        defaultDecisionModel,
-        autoReviewModel,
-        autoReviewOutputMode,
-        autoReviewDecisionThreshold,
-        dynamicMcpEnabled,
-        mcpSummarizerModel,
-        toolErrorContinue,
-        contextCompactionEnabled,
-        contextMaxInputTokens,
-        contextCompactionThreshold,
-        contextTailRatio,
-        titleSummaryEnabled,
-        titleModel,
-        titleSummaryLength,
-        titlePrompt,
-        formAutofillEnabled,
-        formAutofillModel,
-        conversationSummaryEnabled,
-        conversationSummaryModel,
-    });
-    const isDirty = initialLoaded && currentSnapshot !== baselineRef.current;
-
-    const handleSaveAll = useCallback(async () => {
+    const saveChanges = async () => {
         setSaving(true);
         try {
             const parsedTitle = parseModelPair(titleModel);
@@ -396,7 +336,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                 enabled: toolErrorContinue ? "true" : "false",
             });
 
-            baselineRef.current = currentSnapshot;
+            setEdits({});
             toast.success("AI 与自动化配置已保存");
         } catch (err) {
             toast.error("保存配置失败：" + getErrorMessage(err));
@@ -404,35 +344,19 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
         } finally {
             setSaving(false);
         }
-    }, [
-        titleModel,
-        formAutofillModel,
-        autoReviewModel,
-        conversationSummaryModel,
-        titleSummaryEnabled,
-        defaultLightModel,
-        conversationSummaryEnabled,
-        saveFeatureConfig,
-        defaultDecisionModel,
-        titleSummaryLength,
-        titlePrompt,
-        formAutofillEnabled,
-        autoReviewOutputMode,
-        autoReviewDecisionThreshold,
-        contextCompactionEnabled,
-        contextMaxInputTokens,
-        contextCompactionThreshold,
-        contextTailRatio,
-        dynamicMcpEnabled,
-        mcpSummarizerModel,
-        toolErrorContinue,
-        currentSnapshot,
-    ]);
+    };
+
+    const handleSaveAll = () => {
+        if (pendingSave.current) return pendingSave.current;
+        if (!isDirty) return Promise.resolve();
+        pendingSave.current = saveChanges().finally(() => { pendingSave.current = null; });
+        return pendingSave.current;
+    };
 
     const { dialog: leaveDialog } = useUnsavedLeaveGuard({
-        isDirty,
+        isDirty: isDirty || saving,
         onSave: handleSaveAll,
-        onDiscard: hydrateFromConfig,
+        onDiscard: () => setEdits({}),
     });
 
     const handleTriggerTask = async (kind: "mcp" | "conversation") => {
@@ -442,9 +366,13 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                 kind === "mcp"
                     ? "trigger_mcp_summary_generation"
                     : "trigger_conversation_summary_generation";
-            const res = await invoke<{ started: boolean; message: string }>(cmd);
+            const args = kind === "mcp" ? { model: mcpSummarizerModel || defaultLightModel } : undefined;
+            const res = await invoke<{ started: boolean; message: string }>(cmd, args);
             await loadTaskStatus();
-            if (res.started) toast.success(res.message);
+            if (res.started && kind === "mcp" &&
+                (mcpSummarizerModel || defaultLightModel) !== (saved.mcpSummarizerModel || saved.defaultLightModel)) {
+                toast.success(res.message, { description: "如需后续自动生成也使用这个模型，请保存配置。" });
+            } else if (res.started) toast.success(res.message);
             else toast.info(res.message);
         } catch (err) {
             toast.error("启动任务失败：" + getErrorMessage(err));
@@ -488,9 +416,9 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                         />
                         <div className="w-64 shrink-0">
                             <Select
-                                disabled={lightLoading}
+                                disabled={saving || lightLoading}
                                 value={defaultLightModel || INHERIT_VALUE}
-                                onValueChange={(v) => setDefaultLightModel(v === INHERIT_VALUE ? "" : v)}
+                                onValueChange={(v) => edit("defaultLightModel", v === INHERIT_VALUE ? "" : v)}
                             >
                                 <SelectTrigger className="w-full" aria-label="默认轻量模型">
                                     <SelectValue placeholder={lightLoading ? "加载中…" : "未设置"} />
@@ -513,9 +441,9 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                         />
                         <div className="w-64 shrink-0">
                             <Select
-                                disabled={decisionLoading}
+                                disabled={saving || decisionLoading}
                                 value={defaultDecisionModel || INHERIT_VALUE}
-                                onValueChange={(v) => setDefaultDecisionModel(v === INHERIT_VALUE ? "" : v)}
+                                onValueChange={(v) => edit("defaultDecisionModel", v === INHERIT_VALUE ? "" : v)}
                             >
                                 <SelectTrigger className="w-full" aria-label="默认决策与审核模型">
                                     <SelectValue placeholder={decisionLoading ? "加载中…" : "未设置"} />
@@ -546,9 +474,9 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                         />
                         <div className="w-64 shrink-0">
                             <Select
-                                disabled={decisionLoading}
+                                disabled={saving || decisionLoading}
                                 value={autoReviewModel || INHERIT_VALUE}
-                                onValueChange={(v) => setAutoReviewModel(v === INHERIT_VALUE ? "" : v)}
+                                onValueChange={(v) => edit("autoReviewModel", v === INHERIT_VALUE ? "" : v)}
                             >
                                 <SelectTrigger className="w-full" aria-label="自动审核模型">
                                     <SelectValue />
@@ -576,13 +504,14 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                     description="安全概率不低于此阈值时放行（0.50 ~ 0.99，默认 0.90）；高危分类始终转人工确认。"
                                 />
                                 <Input
+                                    disabled={saving}
                                     type="number"
                                     step="0.01"
                                     min="0.50"
                                     max="0.99"
                                     className="w-28 shrink-0"
                                     value={autoReviewDecisionThreshold}
-                                    onChange={(e) => setAutoReviewDecisionThreshold(e.target.value)}
+                                    onChange={(e) => edit("autoReviewDecisionThreshold", e.target.value)}
                                     placeholder="0.90"
                                 />
                             </div>
@@ -598,7 +527,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                     description="自动模式优先使用 JSON Schema；不支持时回退 Prompt JSON 并记忆结果，保存后生效。"
                                 />
                                 <div className="w-56 shrink-0">
-                                    <Select value={autoReviewOutputMode} onValueChange={setAutoReviewOutputMode}>
+                                    <Select disabled={saving} value={autoReviewOutputMode} onValueChange={value => edit("autoReviewOutputMode", value)}>
                                         <SelectTrigger className="w-full" aria-label="审核输出方式">
                                             <SelectValue />
                                         </SelectTrigger>
@@ -627,9 +556,10 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                             description="开启后旧普通助手也采用 MCP 目录摘要 + 按需加载模式（智能体助手与管家始终支持按需加载）。"
                         />
                         <Switch
+                            disabled={saving}
                             aria-label="MCP 动态加载"
                             checked={dynamicMcpEnabled}
-                            onCheckedChange={setDynamicMcpEnabled}
+                            onCheckedChange={value => edit("dynamicMcpEnabled", value)}
                         />
                     </div>
                     <div className={stackedRowClassName}>
@@ -640,9 +570,9 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                             />
                             <div className="w-64 shrink-0">
                                 <Select
-                                    disabled={lightLoading}
+                                    disabled={saving || lightLoading}
                                     value={mcpSummarizerModel || INHERIT_VALUE}
-                                    onValueChange={(v) => setMcpSummarizerModel(v === INHERIT_VALUE ? "" : v)}
+                                    onValueChange={(v) => edit("mcpSummarizerModel", v === INHERIT_VALUE ? "" : v)}
                                 >
                                     <SelectTrigger className="w-full" aria-label="MCP 摘要模型">
                                         <SelectValue />
@@ -744,9 +674,10 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                             description="开启后，自动运行的工具执行出错时会把错误信息返回给模型继续处理，而不是中断回合。"
                         />
                         <Switch
+                            disabled={saving}
                             aria-label="工具错误后继续对话"
                             checked={toolErrorContinue}
-                            onCheckedChange={setToolErrorContinue}
+                            onCheckedChange={value => edit("toolErrorContinue", value)}
                         />
                     </div>
                 </SettingsGroup>
@@ -760,9 +691,10 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                     <div className={settingRowClassName}>
                         <SettingRowText label="启用上下文自动压缩" />
                         <Switch
+                            disabled={saving}
                             aria-label="启用上下文自动压缩"
                             checked={contextCompactionEnabled}
-                            onCheckedChange={setContextCompactionEnabled}
+                            onCheckedChange={value => edit("contextCompactionEnabled", value)}
                         />
                     </div>
                     {contextCompactionEnabled ? (
@@ -773,10 +705,11 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                     description="模型的上下文窗口总大小（含输入与输出），系统会自动预留输出空间。"
                                 />
                                 <Input
+                                    disabled={saving}
                                     type="number"
                                     className="w-36 shrink-0"
                                     value={contextMaxInputTokens}
-                                    onChange={(e) => setContextMaxInputTokens(e.target.value)}
+                                    onChange={(e) => edit("contextMaxInputTokens", e.target.value)}
                                     placeholder="128000"
                                 />
                             </div>
@@ -786,13 +719,14 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                     description="估算 Token 使用量达到此比例时触发自动压缩（0.50 ~ 0.99）。"
                                 />
                                 <Input
+                                    disabled={saving}
                                     type="number"
                                     step="0.05"
                                     min="0.5"
                                     max="0.99"
                                     className="w-28 shrink-0"
                                     value={contextCompactionThreshold}
-                                    onChange={(e) => setContextCompactionThreshold(e.target.value)}
+                                    onChange={(e) => edit("contextCompactionThreshold", e.target.value)}
                                     placeholder="0.80"
                                 />
                             </div>
@@ -802,13 +736,14 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                     description="为最近消息保留的上下文预算比例（0.05 ~ 0.80），从最新消息往前保留。"
                                 />
                                 <Input
+                                    disabled={saving}
                                     type="number"
                                     step="0.05"
                                     min="0.05"
                                     max="0.80"
                                     className="w-28 shrink-0"
                                     value={contextTailRatio}
-                                    onChange={(e) => setContextTailRatio(e.target.value)}
+                                    onChange={(e) => edit("contextTailRatio", e.target.value)}
                                     placeholder="0.30"
                                 />
                             </div>
@@ -825,9 +760,10 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                     <div className={settingRowClassName}>
                         <SettingRowText label="自动生成对话标题" />
                         <Switch
+                            disabled={saving}
                             aria-label="自动生成对话标题"
                             checked={titleSummaryEnabled}
-                            onCheckedChange={setTitleSummaryEnabled}
+                            onCheckedChange={value => edit("titleSummaryEnabled", value)}
                         />
                     </div>
                     {titleSummaryEnabled ? (
@@ -836,9 +772,9 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                 <SettingRowText label="标题生成模型" />
                                 <div className="w-64 shrink-0">
                                     <Select
-                                        disabled={lightLoading}
+                                        disabled={saving || lightLoading}
                                         value={titleModel || INHERIT_VALUE}
-                                        onValueChange={(v) => setTitleModel(v === INHERIT_VALUE ? "" : v)}
+                                        onValueChange={(v) => edit("titleModel", v === INHERIT_VALUE ? "" : v)}
                                     >
                                         <SelectTrigger className="w-full" aria-label="标题生成模型">
                                             <SelectValue />
@@ -861,7 +797,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                             <div className={settingRowClassName}>
                                 <SettingRowText label="参考文本长度" description="截取对话开头多少字符用于总结标题。" />
                                 <div className="w-36 shrink-0">
-                                    <Select value={titleSummaryLength} onValueChange={setTitleSummaryLength}>
+                                    <Select disabled={saving} value={titleSummaryLength} onValueChange={value => edit("titleSummaryLength", value)}>
                                         <SelectTrigger className="w-full" aria-label="参考文本长度">
                                             <SelectValue />
                                         </SelectTrigger>
@@ -878,9 +814,10 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                             <div className={stackedRowClassName}>
                                 <SettingRowText label="总结 Prompt" description="留空则使用系统默认标题生成提示词。" />
                                 <Textarea
+                                    disabled={saving}
                                     className="min-h-28 text-sm"
                                     value={titlePrompt}
-                                    onChange={(e) => setTitlePrompt(e.target.value)}
+                                    onChange={(e) => edit("titlePrompt", e.target.value)}
                                     placeholder="可选：自定义标题生成提示词"
                                 />
                             </div>
@@ -897,9 +834,10 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                     <div className={settingRowClassName}>
                         <SettingRowText label="启用空闲对话自动总结" />
                         <Switch
+                            disabled={saving}
                             aria-label="启用空闲对话自动总结"
                             checked={conversationSummaryEnabled}
-                            onCheckedChange={setConversationSummaryEnabled}
+                            onCheckedChange={value => edit("conversationSummaryEnabled", value)}
                         />
                     </div>
                     {conversationSummaryEnabled ? (
@@ -908,10 +846,10 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                 <SettingRowText label="对话总结模型" />
                                 <div className="w-64 shrink-0">
                                     <Select
-                                        disabled={lightLoading}
+                                        disabled={saving || lightLoading}
                                         value={conversationSummaryModel || INHERIT_VALUE}
                                         onValueChange={(v) =>
-                                            setConversationSummaryModel(v === INHERIT_VALUE ? "" : v)
+                                            edit("conversationSummaryModel", v === INHERIT_VALUE ? "" : v)
                                         }
                                     >
                                         <SelectTrigger className="w-full" aria-label="对话总结模型">
@@ -971,9 +909,10 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                     <div className={settingRowClassName}>
                         <SettingRowText label="启用表单自动填写" />
                         <Switch
+                            disabled={saving}
                             aria-label="启用表单自动填写"
                             checked={formAutofillEnabled}
-                            onCheckedChange={setFormAutofillEnabled}
+                            onCheckedChange={value => edit("formAutofillEnabled", value)}
                         />
                     </div>
                     {formAutofillEnabled ? (
@@ -981,9 +920,9 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                             <SettingRowText label="表单填写模型" />
                             <div className="w-64 shrink-0">
                                 <Select
-                                    disabled={lightLoading}
+                                    disabled={saving || lightLoading}
                                     value={formAutofillModel || INHERIT_VALUE}
-                                    onValueChange={(v) => setFormAutofillModel(v === INHERIT_VALUE ? "" : v)}
+                                    onValueChange={(v) => edit("formAutofillModel", v === INHERIT_VALUE ? "" : v)}
                                 >
                                     <SelectTrigger className="w-full" aria-label="表单填写模型">
                                         <SelectValue />
@@ -1012,7 +951,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                             <Button
                                 type="button"
                                 disabled={saving || !isDirty}
-                                onClick={() => void handleSaveAll()}
+                                onClick={() => void handleSaveAll().catch(() => {})}
                             >
                                 {saving ? "保存中…" : "保存配置"}
                             </Button>
@@ -1021,7 +960,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                     type="button"
                                     variant="outline"
                                     disabled={saving}
-                                    onClick={hydrateFromConfig}
+                                    onClick={() => setEdits({})}
                                 >
                                     放弃更改
                                 </Button>

@@ -1,4 +1,4 @@
-use crate::api::ai::config::{calculate_retry_delay, get_retry_attempts_from_config};
+use crate::api::ai::config::{calculate_retry_delay, get_retry_attempts_from_config, parse_combined_model_selection};
 use crate::api::ai::context_manager::token_estimator::estimate_by_content;
 use crate::api::ai::light_model::{LightClient, Reply};
 use crate::db::connection::{Connection, OptionalExtension};
@@ -700,21 +700,7 @@ pub(crate) fn configured_summary_model(
         return crate::api::ai::config::resolve_default_light_model(config_map);
     }
 
-    let parts: Vec<&str> = raw.split("%%").collect();
-    if parts.len() != 2 {
-        warn!(value = %raw, "Invalid mcp_summarizer_model_id format");
-        return None;
-    }
-
-    let model_code = parts[0].trim().to_string();
-    let provider_id = parts[1].trim().parse::<i64>().ok();
-    match (model_code.is_empty(), provider_id) {
-        (false, Some(provider_id)) => Some((model_code, provider_id)),
-        _ => {
-            warn!(value = %raw, "Invalid mcp_summarizer_model_id value");
-            None
-        }
-    }
+    parse_combined_model_selection(&raw)
 }
 
 async fn get_feature_config_map(
@@ -732,10 +718,10 @@ pub async fn summarize_all_mcp_catalogs(app_handle: tauri::AppHandle) -> Result<
     if MCP_SUMMARY_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("MCP 总结任务正在进行中，请稍后重试".to_string());
     }
-    run_claimed_summary(app_handle).await
+    run_claimed_summary(app_handle, None).await
 }
 
-async fn run_claimed_summary(app_handle: tauri::AppHandle) -> Result<(), String> {
+async fn run_claimed_summary(app_handle: tauri::AppHandle, model: Option<(String, i64)>) -> Result<(), String> {
     struct ResetRunning;
     impl Drop for ResetRunning {
         fn drop(&mut self) {
@@ -744,7 +730,7 @@ async fn run_claimed_summary(app_handle: tauri::AppHandle) -> Result<(), String>
     }
     let _reset = ResetRunning;
 
-    let result = run_batch(&app_handle).await;
+    let result = run_batch(&app_handle, model).await;
     if let Err(error) = &result {
         emit_summary_progress(
             &app_handle,
@@ -765,18 +751,18 @@ async fn run_claimed_summary(app_handle: tauri::AppHandle) -> Result<(), String>
     result
 }
 
-async fn run_batch(app_handle: &tauri::AppHandle) -> Result<(), String> {
+async fn run_batch(app_handle: &tauri::AppHandle, model: Option<(String, i64)>) -> Result<(), String> {
     let servers = {
         let db = MCPDatabase::new(app_handle).map_err(|e| e.to_string())?;
         db.rebuild_dynamic_mcp_catalog().map_err(|e| e.to_string())?;
         db.enabled_summary_servers().map_err(|e| e.to_string())?
     };
-    if !servers.is_empty() {
+    let model = if model.is_none() && !servers.is_empty() {
         let config = get_feature_config_map(app_handle).await.map_err(|e| e.to_string())?;
-        if configured_summary_model(&config).is_none() {
-            return Err("请先配置默认轻量模型或 MCP 摘要模型".into());
-        }
-    }
+        Some(configured_summary_model(&config).ok_or("请先配置默认轻量模型或 MCP 摘要模型")?)
+    } else {
+        model
+    };
     let mut failures = Vec::new();
     let mut failure_details = Vec::new();
     let total = servers.len();
@@ -826,7 +812,7 @@ async fn run_batch(app_handle: &tauri::AppHandle) -> Result<(), String> {
             },
         );
 
-        let result = generate_mcp_catalog_summary_inner(app_handle, server.id, false).await;
+        let result = generate_mcp_catalog_summary_inner(app_handle, server.id, false, model.as_ref()).await;
         completed += 1;
         match result {
             Ok(outcome) => {
@@ -935,12 +921,15 @@ async fn run_batch(app_handle: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn start_mcp_summary_generation(app_handle: tauri::AppHandle) -> Result<bool, String> {
+pub async fn start_mcp_summary_generation(app_handle: tauri::AppHandle, model: Option<String>) -> Result<bool, String> {
+    let model = model.as_deref().map(|value| {
+        parse_combined_model_selection(value).ok_or("请选择有效的 MCP 摘要模型")
+    }).transpose()?;
     if MCP_SUMMARY_RUNNING.swap(true, Ordering::SeqCst) {
         return Ok(false);
     }
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = run_claimed_summary(app_handle).await {
+        if let Err(err) = run_claimed_summary(app_handle, model).await {
             warn!(error = %err, "MCP summary background task failed");
         }
     });
@@ -950,7 +939,7 @@ pub async fn start_mcp_summary_generation(app_handle: tauri::AppHandle) -> Resul
 
 pub fn trigger_mcp_catalog_summary_generation(app_handle: tauri::AppHandle, server_id: i64) {
     tauri::async_runtime::spawn(async move {
-        if let Err(err) = generate_mcp_catalog_summary_inner(&app_handle, server_id, true).await {
+        if let Err(err) = generate_mcp_catalog_summary_inner(&app_handle, server_id, true, None).await {
             warn!(server_id, error = %err, "MCP summary generation failed");
         }
     });
@@ -1023,7 +1012,7 @@ async fn summarize_pending_mcp_catalogs(app_handle: &tauri::AppHandle) -> Result
     };
     info!(count = pending.len(), "Found pending MCP catalog summaries on startup");
     for server_id in pending {
-        if let Err(err) = generate_mcp_catalog_summary_inner(app_handle, server_id, true).await {
+        if let Err(err) = generate_mcp_catalog_summary_inner(app_handle, server_id, true, None).await {
             warn!(server_id, error = %err, "Startup MCP summary generation failed");
         }
     }
@@ -1483,6 +1472,7 @@ async fn generate_mcp_catalog_summary_inner(
     app_handle: &tauri::AppHandle,
     server_id: i64,
     incremental_only: bool,
+    model: Option<&(String, i64)>,
 ) -> Result<ServerSummaryOutcome, ServerSummaryError> {
     // Per-server single-flight mutex prevents startup, refresh, and manual triggers from colliding.
     let lock = server_summary_lock(server_id);
@@ -1562,7 +1552,7 @@ async fn generate_mcp_catalog_summary_inner(
     }
 
     let config_map = get_feature_config_map(app_handle).await?;
-    let Some((model_code, provider_id)) = configured_summary_model(&config_map) else {
+    let Some((model_code, provider_id)) = model.cloned().or_else(|| configured_summary_model(&config_map)) else {
         debug!(server_id, "MCP summarizer model not configured, skip generation");
         return Ok(ServerSummaryOutcome {
             updated_tools: 0,
@@ -1583,7 +1573,9 @@ async fn generate_mcp_catalog_summary_inner(
         }
     };
 
-    let client = LightClient::new(app_handle, None, &model_detail, &config_map).await?;
+    let session = crate::api::opencode_go::BackgroundSession::McpSummary
+        .for_provider(app_handle, &model_detail.provider.api_type)?;
+    let client = LightClient::new(app_handle, session, &model_detail, &config_map).await?;
     let budget = resolve_summary_budget(
         app_handle,
         &model_detail.provider.api_type,

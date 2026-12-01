@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { AiAutomationConfig } from "./AiAutomationConfig";
+import { requestConfigLeave } from "@/lib/configLeaveGuard";
 
 const idle = { mcp_running: false, conversation_running: false, conversation_running_count: 0 };
 const failures = ["文件服务：模型请求超时", "搜索服务：模型未返回 MCP 服务摘要"];
@@ -40,6 +41,100 @@ it("shows the saved failure details when reopening settings", async () => {
     mockInvokeHandler("get_experimental_summary_task_status", () => ({ ...idle, mcp_progress: completed }));
     render(<AiAutomationConfig />);
     for (const reason of failures) expect(await screen.findByText(reason)).toBeVisible();
+});
+
+it("preserves edits across a config refresh and prompts only while values differ", async () => {
+    let enabled = "true";
+    const read = vi.fn(() => [
+        { feature_code: "conversation_summary", key: "title_summary_enabled", value: "false" },
+        { feature_code: "tool_error_continue", key: "enabled", value: enabled },
+    ]);
+    mockInvokeHandler("get_all_feature_config", read);
+    mockInvokeHandler("save_feature_config", args => {
+        if (args?.featureCode === "tool_error_continue") enabled = (args.config as { enabled: string }).enabled;
+    });
+    render(<AiAutomationConfig />);
+    const save = await screen.findByRole("button", { name: "保存配置" });
+    const toggle = screen.getByRole("switch", { name: "工具错误后继续对话" });
+    const leave = vi.fn();
+    expect(save).toBeDisabled();
+    fireEvent.click(toggle);
+    expect(save).toBeEnabled();
+    fireEvent.click(toggle);
+    expect(save).toBeDisabled();
+    act(() => requestConfigLeave(leave));
+    expect(leave).toHaveBeenCalledOnce();
+
+    fireEvent.click(toggle);
+    read.mockClear();
+    await act(() => emit("feature_config_changed"));
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(toggle).not.toBeChecked();
+    expect(save).toBeEnabled();
+    act(() => requestConfigLeave(leave));
+    const dialog = screen.getByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "留在此页" }));
+    expect(leave).toHaveBeenCalledOnce();
+    expect(save).toBeEnabled();
+    fireEvent.click(save);
+    await waitFor(() => expect(enabled).toBe("false"));
+    expect(await screen.findByRole("button", { name: "保存配置" })).toBeDisabled();
+    expect(toggle).not.toBeChecked();
+    act(() => requestConfigLeave(leave));
+    expect(leave).toHaveBeenCalledTimes(2);
+});
+
+it.each(["explicit", "inherited"])("generates with the unsaved %s model and provider", async (selection) => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "mcp_summarizer_model_id", value: "flash%%1" },
+        { feature_code: "conversation_summary", key: "default_light_model", value: "flash%%1" },
+    ]);
+    mockInvokeHandler("get_models_for_select", () => [
+        { id: 10, llm_provider_id: 1, code: "flash", name: "OpenCode Go / Flash" },
+        { id: 20, llm_provider_id: 2, code: "flash", name: "DeepSeek API / Flash" },
+    ]);
+    const start = vi.fn(() => ({ started: true, message: "已启动" }));
+    const save = vi.fn();
+    mockInvokeHandler("trigger_mcp_summary_generation", start);
+    mockInvokeHandler("save_feature_config", save);
+    render(<AiAutomationConfig />);
+
+    async function choose(label: string, option: string) {
+        fireEvent.keyDown(await screen.findByRole("combobox", { name: label }), { key: "Enter" });
+        fireEvent.keyDown(await screen.findByRole("option", { name: option }), { key: "Enter" });
+    }
+    if (selection === "inherited") {
+        await choose("默认轻量模型", "DeepSeek API / Flash");
+        await choose("MCP 摘要模型", "沿用默认轻量模型（DeepSeek API / Flash）");
+    } else {
+        await choose("MCP 摘要模型", "DeepSeek API / Flash");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "立即生成 MCP 摘要" }));
+    expect(start).toHaveBeenCalledWith({ model: "flash%%2" });
+    expect(save).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "保存配置" })).toBeEnabled();
+});
+
+it("keeps edits after a failed save on leave and allows an explicit discard", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "conversation_summary", key: "title_summary_enabled", value: "false" },
+    ]);
+    const save = vi.fn(() => { throw new Error("写入失败"); });
+    mockInvokeHandler("save_feature_config", save);
+    render(<AiAutomationConfig />);
+    const toggle = await screen.findByRole("switch", { name: "工具错误后继续对话" });
+    fireEvent.click(toggle);
+    const leave = vi.fn();
+    act(() => requestConfigLeave(leave));
+    const dialog = within(screen.getByRole("alertdialog"));
+    await act(async () => fireEvent.click(dialog.getByRole("button", { name: "保存并离开" })));
+    expect(save).toHaveBeenCalledOnce();
+    expect(leave).not.toHaveBeenCalled();
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(dialog.getByRole("button", { name: "放弃更改" }));
+    expect(leave).toHaveBeenCalledOnce();
+    expect(toggle).toBeChecked();
+    expect(screen.getByRole("button", { name: "保存配置" })).toBeDisabled();
 });
 
 it("shows an interrupted task's saved message even when it includes the last server name", async () => {

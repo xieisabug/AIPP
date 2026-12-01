@@ -228,16 +228,27 @@ function ConfigWindow() {
         [availableMenuSet, goToSection]
     );
 
-    useEffect(() => {
-        const unlistenHidden = listen("config-window-hidden", () => {
+    const hideConfig = useCallback(async () => {
+        try {
+            await invoke("hide_config_window");
             setSelectedMenu("llm-provider-config");
             setSubNav(undefined);
             setSidebarOpen(false);
-        });
-        return () => {
-            unlistenHidden.then((unlistenFn) => unlistenFn());
-        };
+        } catch (error) {
+            toast.error(`关闭设置失败：${error}`);
+        }
     }, []);
+
+    useEffect(() => {
+        if (isMobilePlatform) return;
+        const configWindow = getCurrentWebviewWindow();
+        if (configWindow.label !== "config") return;
+        const subscription = configWindow.onCloseRequested(event => {
+            event.preventDefault();
+            requestConfigLeave(() => void hideConfig());
+        });
+        return () => { void subscription.then(unlisten => unlisten()); };
+    }, [isMobilePlatform, hideConfig]);
 
     useEffect(() => {
         if (!isMobilePlatform) return;
@@ -386,13 +397,14 @@ function ConfigWindow() {
             requestConfigLeave(() => navigateMobile("chat_ui"));
             return;
         }
-        try {
-            await invoke("open_chat_ui_window");
-            const current = getCurrentWebviewWindow();
-            await current.close();
-        } catch (error) {
-            console.error("Failed to open chat UI window:", error);
-        }
+        requestConfigLeave(async () => {
+            try {
+                await invoke("open_chat_ui_window");
+                await hideConfig();
+            } catch (error) {
+                toast.error(`打开首页失败：${error}`);
+            }
+        });
     };
 
     const currentSectionName = menuList.find((item) => item.id === selectedMenu)?.name ?? "设置";

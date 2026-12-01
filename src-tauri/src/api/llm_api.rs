@@ -600,15 +600,6 @@ fn classify_genai_error(error: genai::Error) -> ProviderCheckError {
     ProviderCheckError { kind, message }
 }
 
-/// OpenCode Go binds each request to a persistent conversation identity. Use one
-/// device-local hidden conversation for setup probes; it contains no user messages.
-fn onboarding_probe_conversation(conn: &rusqlite::Connection) -> rusqlite::Result<i64> {
-    conn.execute("INSERT INTO conversation(name,conversation_kind,is_hidden_from_normal_chat_list)
-        SELECT '模型连接检查','onboarding_probe',1 WHERE NOT EXISTS
-        (SELECT 1 FROM conversation WHERE conversation_kind='onboarding_probe')", [])?;
-    conn.query_row("SELECT id FROM conversation WHERE conversation_kind='onboarding_probe' ORDER BY id LIMIT 1", [], |r| r.get(0))
-}
-
 async fn probe_request(client: &genai_client::Client, code: &str) -> Result<(), ProviderCheckError> {
     use genai::chat::{ChatMessage, ChatOptions, ChatRequest};
     let request = ChatRequest::new(vec![ChatMessage::user("hi")]);
@@ -686,11 +677,8 @@ pub async fn probe_chat_model(app: tauri::AppHandle, provider_id: i64, model_cod
         let proxy = get_network_proxy_from_config(&features).filter(|_| use_proxy);
         let prepared = crate::api::copilot_token_manager::prepare_provider_configs(
             &app, &provider.api_type, &configs, proxy.as_deref()).await?;
-        let session = if provider.api_type == crate::api::opencode_go::PROVIDER {
-            let db = crate::db::conversation_db::ConversationDatabase::new(&app).map_err(|e| e.to_string())?;
-            let connection = db.get_connection().map_err(|e| e.to_string())?;
-            Some((&app, onboarding_probe_conversation(&connection).map_err(|e| e.to_string())?))
-        } else { None };
+        let session = super::opencode_go::BackgroundSession::ModelProbe.for_provider(&app, &provider.api_type)
+            .map_err(|e| e.to_string())?.map(|id| (&app, id));
         let changed = probe_model_protocol(&mut db, provider_id, &provider.api_type, &model_code, |mode| {
             genai_client::create_client_with_config(session, &prepared, &model_code, &provider.api_type,
                 Some(mode), proxy.as_deref(), use_proxy, Some(15), false, &features).map_err(|e| e.to_string())

@@ -1149,6 +1149,8 @@ pub fn run() {
             get_selected,
             open_config_window,
             crate::window::take_config_navigation,
+            #[cfg(desktop)]
+            crate::window::hide_config_window,
             open_chat_ui_window,
             open_butler_experiment_window,
             open_plugin_window,

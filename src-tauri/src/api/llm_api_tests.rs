@@ -1,17 +1,5 @@
 use super::*;
 
-#[test]
-fn test_onboarding_probe_reuses_hidden_conversation_identity() {
-    let conn = rusqlite::Connection::open_in_memory().unwrap();
-    crate::db::conversation_db::ensure_conversation_table(&conn).unwrap();
-    crate::db::conversation_identity::initialize(&conn, None).unwrap();
-    let id = onboarding_probe_conversation(&conn).unwrap();
-    assert_eq!(id, onboarding_probe_conversation(&conn).unwrap());
-    assert!(uuid::Uuid::parse_str(&crate::db::conversation_identity::get(&conn, id).unwrap()).is_ok());
-    let visible: i64 = conn.query_row("SELECT count(*) FROM conversation WHERE is_hidden_from_normal_chat_list=0", [], |r| r.get(0)).unwrap();
-    assert_eq!(visible, 0);
-}
-
 #[tokio::test]
 async fn test_onboarding_probe_over_http_classifies_rejections_and_accepts_empty_content() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
