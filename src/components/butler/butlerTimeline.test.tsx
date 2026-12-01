@@ -107,7 +107,7 @@ it("should position an MCP question from a hidden peer reply by its tool start t
 
 it("should keep two native previews before their final reply in invocation order", () => {
     const files = [1, 2].map(id => ({ id, kind: "file" as const, anchor: 3, request_id: String(id),
-        occurred_ms: id, request: '{"files":[]}' }));
+        occurred_ms: id, request: { title: "预览", count: 1 } }));
     const live = files.map(row => ({ key: row.request_id, requestId: row.request_id, content: "file-" + row.id }));
     const rows = withPeerTimeline([raw(1, "user", "预览"), raw(3, "response", "完成")], new Set(), [], 20, files, live);
     expect(rows.map(row => row.butler_interaction ?? row.content)).toEqual(["预览","file-1","file-2","完成"]);

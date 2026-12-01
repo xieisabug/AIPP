@@ -41,7 +41,7 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 管家同步在 `sync/butler.rs` 按稳定身份恢复记忆作用域、消息来源、当前主会话和工作目标。远端目标变更必须使本机旧修订失效。助手 Skill 配置按助手和 Skill 标识同步，提示词参数同时校验所属助手与提示词。
 
-**管家长期记忆**：`butler_memory` 工具 + `db/butler_memory.rs` 单表，范围为助手私有 / 群（本群成员共享）/ 全局，私有记忆不进群。只有本轮用户本人的消息（群里为直接回应用户发言的回复）能写入；协作、派工、续接转达、后台续跑不算。每轮附带的 `<long_term_memory>` 随用户消息入库并逐字回放：首次按相关度在 800 字预算内附带一批（`initial="true"`，不保证是全部，放不下的提示条数、模型可 recall），之后对照“这次要发出的历史”里模型已经看到的记忆（附带过的记忆块、压缩检查点里的记忆块、本会话 `butler_memory` 工具返回的保存/更正/忘记/查到的结果）只附带新增/更新/删除与相关未看到的记忆；压缩时摘要输入去掉记忆块（`butler_memory::without_memory`），在摘要检查点后面重新首次附带一次当前版本（`CheckpointStore::memory_snapshot`），不在用户消息里整批重带。界面不显示附带了哪些记忆。删除聊天保留记忆，删群删群记忆，删助手删其私有记忆。界面在联系人资料“记忆”页与群聊信息面板。见 `api/butler_memory.rs`。
+**管家长期记忆**：`butler_memory` 工具 + `db/butler_memory.rs` 单表，范围为助手私有 / 群（本群成员共享）/ 全局，私有记忆不进群。只有本轮用户本人的消息（群里为直接回应用户发言的回复）能写入；协作、派工、续接转达、后台续跑不算。每轮附带的 `<long_term_memory>` 随用户消息入库并逐字回放：首次按相关度在 800 字预算内附带一批（`initial="true"`，不保证是全部，放不下的提示条数、模型可 recall），之后对照“这次要发出的历史”里模型已经看到的记忆（附带过的记忆块、压缩检查点里的记忆块、本会话 `butler_memory` 工具返回的保存/更正/忘记/查到的结果）只附带新增/更新/删除与相关未看到的记忆；压缩时摘要输入去掉记忆块（`butler_memory::without_memory`），在摘要检查点后面重新首次附带一次当前版本（`CheckpointStore::memory_snapshot`），不在用户消息里整批重带。界面不显示附带了哪些记忆。删除聊天保留记忆，删群删群记忆，删助手删其私有记忆。界面在联系人资料“记忆”页与群聊信息弹框的记忆页。见 `api/butler_memory.rs`。
 
 **定时任务**：一个 `schedule` 字符串（ISO/相对、every、5 段 cron，本机时区，`scheduler/expr.rs`）；UI、`schedule_task` 工具、SuperAdmin `schedule.*` 统一走 `scheduler/service.rs`，不要各自写库。到点先登记运行并推进下一次时间、再做检查（`claim_occurrence`），任何结果都留记录并写明原因，不得静默重试。每次在隐藏 `scheduled_run` 会话里无人值守运行（指令必须自包含），工具调用经 `scheduler/gate.rs`：免审直接执行、其余模型审核（附任务指令为用户意图）、未通过交总管家裁决（`scheduler/escalation.rs`，`<scheduled_task_approval>` + `schedule_task.decide`），rm/删除与需用户批准的 SuperAdmin 动作直接拒绝；不挂起等人。结果以执行助手身份投递（`scheduler/delivery.rs`，默认执行助手的私聊，投递前写一条 `origin=scheduled_task` 的触发消息保持角色交替，metadata 带 `scheduled_run_id` 保证幂等）。工具审核（`mcp/tool_review.rs`）普遍附带用户意图。见 [定时任务](./docs/product/09-定时任务.md)、[重设计 PRD](./docs/scheduled-task-redesign-prd.md)。
 
@@ -49,6 +49,8 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 
 **管家群聊**：群聊与联系人同列，用户直接发言，不选接收人或讨论模式。谁来回复：`@成员`/`@所有人` → 引用的原作者 → 单成员 → 调度模型（小型辅助模型，未配置用总管家模型；失败如实报错不换模型）；多人同时回复（之后通过读取位置补上彼此的回复）；要求讨论时按轮推进（一轮全部结束后进入下一轮，静默轮/轮数上限/用户插话/停止即结束）；成员回复里的 @ 可持续接力；每条分支完成 10 的倍数轮且还有下一次邀请时，群聊调度模型审核该分支的原始任务和最近 10 次接力，确认循环才暂停给该接收人的交接。成员说话方式（简短、分段、不逐条列点）每轮随 `<group_chat>` 提醒。每个成员在每个群有独立执行会话，输入是聊天记录及可见发言的附件（不含调度字段），私聊与其他群不注入。回复只在仍进行时写入成员会话，停止/移出后的迟到结果不公开，重启不重做。实现见 `db/butler_group.rs`、`api/butler_group*.rs`、`src/components/butler/ButlerGroupChat.tsx`，设计与验收见 [群聊 PRD](./docs/butler-group-prd.md)。
+
+群名打开成员、记忆和设置弹框。群聊与私聊直接共用 `ChatSidebar` 及其规划、Artifact 和上下文列表；群聊侧栏的交付与时间线共用成员交互记录和可见轮次边界，打开和定位必须保留成员执行会话、发布版本和群消息序号。
 
 群成员专用的 `read_group_history` 按当前执行会话和有效成员身份读取入群后的本群公开发言，提供向前分页与原词查询。群成员读取位置以实际输出确认，本地写入输入仍可能遇到通道初始化失败。群聊与管家私聊的显式消息引用向模型提供完整可见正文，一行摘录仅供界面展示。
 

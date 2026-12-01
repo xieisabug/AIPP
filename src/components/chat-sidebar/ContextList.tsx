@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { File, FileText, Search, FolderOpen, FileInput, ExternalLink, ChevronDown, Image, Sparkles, Code2, Wrench, Inbox } from 'lucide-react';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
+import SidebarSourceButton from './SidebarSourceButton';
 import { ContextItem } from './types';
 import { cn } from '@/utils/utils';
 import MCP from '@/assets/mcp.svg?react';
 import { detectOfficeExtension, isOfficeFileName, openOfficePreviewModal } from '@/utils/officeFile';
 
 interface ContextListProps {
+    onLocateSource?: (seq: number) => void;
     items: ContextItem[];
     className?: string;
     mobile?: boolean;
@@ -114,6 +116,7 @@ const ContextList: React.FC<ContextListProps> = ({
     mobile = false,
     focusedItemId,
     selectedItemId,
+    onLocateSource,
     onItemClick,
     onPreviewFileClick,
 }) => {
@@ -381,61 +384,65 @@ const ContextList: React.FC<ContextListProps> = ({
                                     }
                                 }}
                             >
-                                <div
-                                    className={cn(
-                                        "flex items-center gap-2 px-2.5 py-2 rounded-lg border border-border bg-background transition-colors",
-                                        isContextItemActionable(item, onItemClick, onPreviewFileClick)
-                                            ? cn("hover:bg-muted/40 cursor-pointer", mobile && "active:bg-muted")
-                                            : "cursor-default",
-                                        mobile && "min-h-11",
-                                        item.id === selectedItemId && "bg-muted/50 border-primary/30",
-                                        item.id === focusedItemId && "ring-2 ring-primary/60 bg-muted/60 border-primary/40",
-                                    )}
-                                    onClick={() => handleItemClick(item)}
-                                    role={isContextItemActionable(item, onItemClick, onPreviewFileClick) ? "button" : undefined}
-                                    tabIndex={isContextItemActionable(item, onItemClick, onPreviewFileClick) ? 0 : undefined}
-                                    onKeyDown={(event) => {
-                                        if (!isContextItemActionable(item, onItemClick, onPreviewFileClick)) return;
-                                        if (event.key === 'Enter' || event.key === ' ') {
-                                            event.preventDefault();
-                                            handleItemClick(item);
-                                        }
-                                    }}
-                                >
-                                    {getContextIcon(item.type, item.attachmentData?.type)}
-                                    {/* Touch has no hover tooltip, so mobile wraps names/paths instead of truncating behind `title`. */}
-                                    <div className="flex-1 min-w-0">
-                                        <p className={cn("text-sm font-medium", mobile ? "line-clamp-2 wrap-anywhere" : "truncate")} title={item.name}>
-                                            {getDisplayName(item)}
-                                        </p>
-                                        {item.details && item.details !== item.name && (
-                                            <p className={cn("text-xs text-muted-foreground mt-0.5", mobile ? "line-clamp-3 wrap-anywhere" : "truncate")} title={item.details}>
-                                                {item.details}
+                                <div className="flex items-center gap-1">
+                                    <div
+                                        className={cn(
+                                            "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-2 rounded-lg border border-border bg-background transition-colors",
+                                            isContextItemActionable(item, onItemClick, onPreviewFileClick)
+                                                ? cn("hover:bg-muted/40 cursor-pointer", mobile && "active:bg-muted")
+                                                : "cursor-default",
+                                            mobile && "min-h-11",
+                                            item.id === selectedItemId && "bg-muted/50 border-primary/30",
+                                            item.id === focusedItemId && "ring-2 ring-primary/60 bg-muted/60 border-primary/40",
+                                        )}
+                                        onClick={() => handleItemClick(item)}
+                                        role={isContextItemActionable(item, onItemClick, onPreviewFileClick) ? "button" : undefined}
+                                        tabIndex={isContextItemActionable(item, onItemClick, onPreviewFileClick) ? 0 : undefined}
+                                        onKeyDown={(event) => {
+                                            if (!isContextItemActionable(item, onItemClick, onPreviewFileClick)) return;
+                                            if (event.key === 'Enter' || event.key === ' ') {
+                                                event.preventDefault();
+                                                handleItemClick(item);
+                                            }
+                                        }}
+                                    >
+                                        {getContextIcon(item.type, item.attachmentData?.type)}
+                                        {/* Touch has no hover tooltip, so mobile wraps names/paths instead of truncating behind `title`. */}
+                                        <div className="flex-1 min-w-0">
+                                            <p className={cn("text-sm font-medium", mobile ? "line-clamp-2 wrap-anywhere" : "truncate")} title={item.name}>
+                                                {getDisplayName(item)}
                                             </p>
+                                            {item.messageSource && <p className="truncate text-xs text-muted-foreground">{item.messageSource.sender}</p>}
+                                            {item.details && item.details !== item.name && (
+                                                <p className={cn("text-xs text-muted-foreground mt-0.5", mobile ? "line-clamp-3 wrap-anywhere" : "truncate")} title={item.details}>
+                                                    {item.details}
+                                                </p>
+                                            )}
+                                        </div>
+                                        {item.type === 'search' && item.searchResults && item.searchResults.length > 0 && (
+                                            <button
+                                                type="button"
+                                                className={cn(
+                                                    "aipp-icon-button flex items-center justify-center text-muted-foreground hover:text-foreground",
+                                                    mobile ? "h-11 w-11 shrink-0" : "h-6 w-6"
+                                                )}
+                                                onClick={(event) => {
+                                                    event.stopPropagation();
+                                                    toggleSearchExpansion(item.id);
+                                                }}
+                                                aria-label={expandedSearchIds.has(item.id) ? "收起搜索结果" : "展开搜索结果"}
+                                                title={expandedSearchIds.has(item.id) ? "收起搜索结果" : "展开搜索结果"}
+                                            >
+                                                <ChevronDown
+                                                    className={cn(
+                                                        "h-4 w-4 transition-transform",
+                                                        expandedSearchIds.has(item.id) && "rotate-180"
+                                                    )}
+                                                />
+                                            </button>
                                         )}
                                     </div>
-                                    {item.type === 'search' && item.searchResults && item.searchResults.length > 0 && (
-                                        <button
-                                            type="button"
-                                            className={cn(
-                                                "aipp-icon-button flex items-center justify-center text-muted-foreground hover:text-foreground",
-                                                mobile ? "h-11 w-11 shrink-0" : "h-6 w-6"
-                                            )}
-                                            onClick={(event) => {
-                                                event.stopPropagation();
-                                                toggleSearchExpansion(item.id);
-                                            }}
-                                            aria-label={expandedSearchIds.has(item.id) ? "收起搜索结果" : "展开搜索结果"}
-                                            title={expandedSearchIds.has(item.id) ? "收起搜索结果" : "展开搜索结果"}
-                                        >
-                                            <ChevronDown
-                                                className={cn(
-                                                    "h-4 w-4 transition-transform",
-                                                    expandedSearchIds.has(item.id) && "rotate-180"
-                                                )}
-                                            />
-                                        </button>
-                                    )}
+                                    <SidebarSourceButton source={item.messageSource} title={item.name} onLocate={onLocateSource} />
                                 </div>
                                 {item.type === 'search' && item.searchResults && item.searchResults.length > 0 && expandedSearchIds.has(item.id) && (
                                     <div className="ml-3 mt-1 flex flex-col gap-1 border-l border-border pl-2">

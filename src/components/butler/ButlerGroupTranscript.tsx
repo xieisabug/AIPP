@@ -1,4 +1,4 @@
-import { useGroupResults, positionGroupResults, type GroupQuestion } from "./butlerGroupResults";
+import { type GroupResult, positionGroupResults, type GroupQuestion } from "./butlerGroupResults";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { AskUserQuestionCard } from "@/components/InlineInteractionCards";
 import type { InlineInteractionItem } from "@/components/ConversationUI";
@@ -105,6 +105,8 @@ function MemberQuestion({ member, onShown, onPending }: { member: ButlerGroupMem
 }
 
 interface Props {
+    results: ReadonlyMap<number, GroupResult[]>;
+    speakers: ReadonlyMap<number, ButlerGroupMember>;
     groupId: number;
     pluginList?: LoadedPlugin[];
     syncedHistory?: boolean;
@@ -123,7 +125,7 @@ interface Props {
  * 发送滑动、引用/轮次跳转与高亮、左侧轮次导航、最后一轮布局都来自共享列表；
  * 群聊特有的发言人、时间分隔、系统提示通过自定义行接入，列表的改进会同时作用于私聊和群聊。
  */
-export default function ButlerGroupTranscript({ groupId, pluginList = NO_PLUGINS, syncedHistory, permissions, historyLoaded = false, messages, members, running, turns, sourceSeq, onSourceLocated }: Props) {
+export default function ButlerGroupTranscript({ results, speakers, groupId, pluginList = NO_PLUGINS, syncedHistory, permissions, historyLoaded = false, messages, members, running, turns, sourceSeq, onSourceLocated }: Props) {
     const renderPluginActions = usePluginMessageActions(pluginList);
     const { messagesEndRef, scrollContainerRef, handleUserScrollIntent, syncScrollState, smartScroll } =
         useScrollManagement({ disableTailObservation: true });
@@ -168,17 +170,6 @@ export default function ButlerGroupTranscript({ groupId, pluginList = NO_PLUGINS
     const inputCards = useMemo(() => groupVaultRequests(groupId, messages, vaultInput.requests), [groupId, messages, vaultInput.requests]);
     const requestMember = (conversationId: number | null) => members.find(member => member.conversation_id === conversationId);
 
-    const speakers = useMemo(() => {
-        const map = new Map(members.map(m => [m.conversation_id, m]));
-        for (const message of messages) {
-            if (message.source_conversation_id && message.sender_assistant && !map.has(message.source_conversation_id)) {
-                map.set(message.source_conversation_id, { id: message.sender_member!, conversation_id: message.source_conversation_id,
-                    assistant_id: message.sender_assistant, name: message.sender_name, is_chief: false });
-            }
-        }
-        return map;
-    }, [messages, members]);
-    const results = useGroupResults([...speakers.keys()].sort((a, b) => a - b).join(","));
     const [questions, setQuestions] = useState<Map<number, GroupQuestion[]>>(() => new Map());
     const onQuestion = useCallback((id: number, questions: GroupQuestion[] | null) => {
         setQuestions(previous => {

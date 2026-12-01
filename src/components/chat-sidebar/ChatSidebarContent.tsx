@@ -5,13 +5,14 @@ import { ChevronDown } from 'lucide-react';
 import TodoList from './TodoList';
 import ArtifactList from './ArtifactList';
 import ContextList from './ContextList';
-import { TodoItem, CodeArtifact, ContextItem, type ChatSidebarSectionId, type ChatSidebarViewState } from './types';
+import { TodoItem, SidebarArtifact, ContextItem, type ChatSidebarSectionId, type ChatSidebarViewState } from './types';
 import PluginViewHost from '@/components/plugin/PluginViewHost';
 import type { LoadedPlugin } from '@/services/PluginRuntime';
 
-interface ChatSidebarContentProps {
+export interface ChatSidebarContentProps<T extends SidebarArtifact> {
+    onLocateSource?: (seq: number) => void;
     todos: TodoItem[];
-    artifacts: CodeArtifact[];
+    artifacts: T[];
     contextItems: ContextItem[];
     pluginList?: LoadedPlugin[];
     conversationId?: string;
@@ -20,7 +21,7 @@ interface ChatSidebarContentProps {
     restoreState?: ChatSidebarViewState | null;
     focusedContextId?: string | null;
     selectedContextId?: string | null;
-    onArtifactClick?: (artifact: CodeArtifact) => void;
+    onArtifactClick?: (artifact: T) => void;
     onContextClick?: (item: ContextItem) => void;
     onPreviewFileClick?: (item: ContextItem) => void;
     /** 规划标题上方画分隔线，用来和上方的工作区面板分开 */
@@ -118,7 +119,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
     );
 };
 
-const ChatSidebarContent: React.FC<ChatSidebarContentProps> = ({
+function ChatSidebarContent<T extends SidebarArtifact>({
     todos,
     artifacts,
     contextItems,
@@ -133,7 +134,8 @@ const ChatSidebarContent: React.FC<ChatSidebarContentProps> = ({
     onContextClick,
     onPreviewFileClick,
     separatePlan = false,
-}) => {
+    onLocateSource,
+}: ChatSidebarContentProps<T>) {
     const restored = mobile ? restoreState : null;
     const previousCounts = React.useRef({ todo: todos.length, artifact: artifacts.length, context: contextItems.length, plugin: -1 });
     const [todoOpen, setTodoOpen] = React.useState(restored?.todo?.isOpen ?? todos.length > 0);
@@ -217,7 +219,7 @@ const ChatSidebarContent: React.FC<ChatSidebarContentProps> = ({
                     mobile={mobile}
                     onOpenChange={setArtifactOpen}
                 >
-                    <ArtifactList artifacts={artifacts} mobile={mobile} onArtifactClick={onArtifactClick} />
+                    <ArtifactList onLocateSource={onLocateSource} artifacts={artifacts} mobile={mobile} onArtifactClick={onArtifactClick} />
                 </CollapsibleSection>
 
                 {/* Context Section */}
@@ -231,6 +233,7 @@ const ChatSidebarContent: React.FC<ChatSidebarContentProps> = ({
                     onOpenChange={setContextOpen}
                 >
                     <ContextList
+                        onLocateSource={onLocateSource}
                         items={contextItems}
                         mobile={mobile}
                         focusedItemId={focusedContextId}
@@ -265,4 +268,4 @@ const ChatSidebarContent: React.FC<ChatSidebarContentProps> = ({
     );
 };
 
-export default React.memo(ChatSidebarContent);
+export default React.memo(ChatSidebarContent) as typeof ChatSidebarContent;

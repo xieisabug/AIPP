@@ -1,7 +1,13 @@
 // Chat Sidebar Types
 // These types are used for the right sidebar in Chat UI
 
+export interface SidebarMessageSource {
+    sender: string;
+    seq: number;
+}
+
 export interface TodoItem {
+    owner?: { id: number; name: string };
     content: string;
     status: 'pending' | 'in_progress' | 'completed';
     activeForm: string;
@@ -12,9 +18,17 @@ export interface TodoUpdateEvent {
     todos: TodoItem[];
 }
 
-export interface CodeArtifact {
+export interface SidebarArtifact {
     id: string;
+    title: string;
     language: string;
+    code?: string;
+    version?: number;
+    versionCount?: number;
+    messageSource?: SidebarMessageSource;
+}
+
+export interface CodeArtifact extends SidebarArtifact {
     code: string;
     messageId?: number;
     // Message index (1-based for display)
@@ -23,17 +37,12 @@ export interface CodeArtifact {
     blockIndex?: number;
     // Meta title from code block (e.g., ```ts title="App.tsx")
     metaTitle?: string;
-    // Computed display title
-    title: string;
     source?: 'inferred' | 'manifest';
     artifactKey?: string;
     entryFile?: string;
     dbId?: string;
     assistantId?: number;
     updatedAt?: string;
-    /** 会话 Artifact 的最新版本号与版本数。 */
-    version?: number;
-    versionCount?: number;
 }
 
 /** 打开已发布 Artifact 时要带上的发布信息：数据库与助手绑定决定 Artifact 运行时能读写哪个库、调用哪个助手。 */
@@ -88,6 +97,7 @@ export interface ContextPreviewData {
 }
 
 export interface ContextItem {
+    messageSource?: SidebarMessageSource;
     id: string;
     type:
         | 'user_file'

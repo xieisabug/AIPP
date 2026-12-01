@@ -1,18 +1,22 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { toast } from "sonner";
 import type { MCPToolCall } from "@/data/MCPToolCall";
 import type { ButlerReport, PublishedButlerReport } from "@/data/Conversation";
 import { parseGroupTime, type ButlerGroupInteractionTurn, type ButlerGroupMessage } from "@/data/ButlerGroup";
-import { parsePreviewFileRequestId } from "@/hooks/useInlineInteraction";
+import { parsePreviewFileRequest, parsePreviewFileRequestId } from "@/hooks/useInlineInteraction";
 import { interactionContent, type InteractionRow } from "./butlerInteractions";
 import { isButlerInteractionTool } from "./ButlerPresentationContext";
 import ButlerInteractionResult from "./ButlerInteractionResult";
 import McpToolCall from "@/components/McpToolCall";
-import ArtifactToolCall from "@/components/mcp-tool-components/ArtifactToolCall";
+import ArtifactToolCall, { parseShowArtifactResult, type ShowArtifactResult } from "@/components/mcp-tool-components/ArtifactToolCall";
 import { ReportBubble } from "./ButlerProgressRow";
 
-interface GroupResult {
+export type GroupDelivery = { kind: "artifact"; title: string; artifact: ShowArtifactResult } | { kind: "file"; title: string };
+
+export interface GroupResult {
+    delivery?: GroupDelivery;
     key: string;
     conversation: number;
     owner: number;
@@ -57,7 +61,13 @@ function groupResults(conversation: number, calls: MCPToolCall[], rows: Interact
         if (!content && row.kind !== "question") continue;
         requests.add(row.request_id);
         if ((row.kind === "question" || row.kind === "report") && row.request.call_id) represented.add(row.request.call_id);
-        events.push({ key: row.request_id, conversation, owner: row.anchor, time: row.occurred_ms, report, content,
+        let delivery: GroupDelivery | undefined;
+        if (row.kind === "file") {
+            const title = row.request?.title || "文件预览";
+            const count = row.request?.count ?? 0;
+            delivery = { kind: "file", title: count > 1 ? `${title} 等 ${count} 个文件` : title };
+        }
+        events.push({ delivery, key: row.request_id, conversation, owner: row.anchor, time: row.occurred_ms, report, content,
             questionCall: row.kind === "question" ? row.request.call_id ?? undefined : undefined });
     }
     for (const call of calls) {
@@ -79,8 +89,16 @@ function groupResults(conversation: number, calls: MCPToolCall[], rows: Interact
             if (typeof report !== "string" || !report.trim()) continue;
         } else if (!isButlerInteractionTool(call.tool_name) && !isGroupResultCard(call.tool_name)) continue;
         if (call.tool_name === "preview_file" && requests.has(parsePreviewFileRequestId(call.result) ?? "")) continue;
+        let delivery: GroupDelivery | undefined;
+        if (isGroupResultCard(call.tool_name)) {
+            const artifact = parseShowArtifactResult(call.result);
+            if (artifact) delivery = { kind: "artifact", title: artifact.title || artifact.artifact_key, artifact };
+        } else if (call.tool_name === "preview_file") {
+            const files = parsePreviewFileRequest(call.parameters, conversation, String(call.id))?.files;
+            if (files?.length) delivery = { kind: "file", title: files.length === 1 ? files[0].title : `${files[0].title} 等 ${files.length} 个文件` };
+        }
         const stamp = call.started_time || call.created_time;
-        events.push({ key: `call-${call.id}`, conversation, owner, time: stamp ? parseGroupTime(stamp).getTime() : NaN,
+        events.push({ delivery, key: `call-${call.id}`, conversation, owner, time: stamp ? parseGroupTime(stamp).getTime() : NaN,
             report: report ? { text: report, anchor: owner } : undefined,
             questionCall: call.tool_name === "ask_user_question" ? call.id : undefined,
             content: pendingQuestion ? null : report ? <ReportBubble text={report} /> : resultCard(conversation, owner, call) });
@@ -109,7 +127,12 @@ export function useGroupResults(conversations: string) {
                         const results = groupResults(conversationId, calls, rows, new Set(held));
                         setEvents(previous => new Map(previous).set(conversationId, results));
                     }
-                } catch (error) { console.error("读取群成员交互记录失败", conversationId, error); }
+                } catch (error) {
+                    if (active && current === revision) toast.error(`读取群成员交互记录失败（会话 ${conversationId}）：${String(error)}`, {
+                        id: `group-interactions-${conversationId}`,
+                        action: { label: "重试", onClick: () => { if (active) void refresh(); } },
+                    });
+                }
             }
             const changed = listen<number>("butler_interactions_changed", e => { if (e.payload === conversationId) void refresh(); });
             const previews = ["preview-file-request", "preview-code-request"].map(event => listen<{ conversation_id?: number }>(event, e => {
@@ -122,12 +145,26 @@ export function useGroupResults(conversations: string) {
             const approvals = listen<{ conversation_id: number }>("approval_attention_changed", e => {
                 if (e.payload.conversation_id === conversationId) void refresh();
             });
-            subscriptions.push(changed, approvals, ...previews, updates);
-            void Promise.all([changed, approvals, ...previews, updates]).then(() => { if (active) void refresh(); }).catch(console.error);
+            const listeners = [changed, approvals, ...previews, updates, listen("conversation_data_changed", refresh)];
+            subscriptions.push(...listeners);
+            void Promise.all(listeners).then(() => { if (active) void refresh(); }).catch(console.error);
         }
         return () => { active = false; subscriptions.forEach(p => void p.then(off => off()).catch(console.error)); };
     }, [conversations]);
     return events;
+}
+
+// 群时间线和详情索引共用轮次边界，忽略停止后的迟到交付。
+export function visibleGroupTurn(event: GroupResult, turns: ButlerGroupInteractionTurn[], bySeq: ReadonlyMap<number, ButlerGroupMessage>) {
+    const turn = turns.find(t => t.conversation_id === event.conversation && t.input_id <= event.owner);
+    if (!turn) return undefined;
+    if (turn.reply_seq !== null) {
+        const reply = bySeq.get(turn.reply_seq);
+        if (!reply?.source_message_id || event.owner > reply.source_message_id) return undefined;
+    } else if (turn.ended_at && (event.liveQuestion || !Number.isFinite(event.time) || event.time > parseGroupTime(turn.ended_at).getTime())) {
+        return undefined;
+    }
+    return turn;
 }
 
 export function positionGroupResults(events: ReadonlyMap<number, GroupResult[]>, turns: ButlerGroupInteractionTurn[],
@@ -154,14 +191,12 @@ export function positionGroupResults(events: ReadonlyMap<number, GroupResult[]>,
     for (const event of ordered) {
         if (!event.content) continue;
         // The backend returns turns newest first. Only events preceding a stop belong in chat.
-        const turn = turns.find(t => t.conversation_id === event.conversation && t.input_id <= event.owner);
+        const turn = visibleGroupTurn(event, turns, bySeq);
         if (!turn) {
-            if (event.reminderKey) tail.push(event);
+            if (event.reminderKey && !turns.some(t => t.conversation_id === event.conversation && t.input_id <= event.owner)) tail.push(event);
             continue;
         }
         const reply = turn.reply_seq === null ? undefined : bySeq.get(turn.reply_seq);
-        if (turn.reply_seq !== null && (!reply?.source_message_id || event.owner > reply.source_message_id)) continue;
-        if (!reply && turn.ended_at && (event.liveQuestion || !Number.isFinite(event.time) || event.time > parseGroupTime(turn.ended_at).getTime())) continue;
         if (!reply && !turn.ended_at && event.report) {
             const reports = currentReports.get(event.conversation) ?? [];
             reports.push({ ...event.report, currentTurn: true });

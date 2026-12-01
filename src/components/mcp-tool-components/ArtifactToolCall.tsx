@@ -77,6 +77,26 @@ function artifactKindLabel(language?: string): string {
     return `${label} · Artifact`;
 }
 
+export async function openPublishedArtifact(conversationId: number, result: ShowArtifactResult) {
+    const items = await invoke<ConversationArtifactItem[]>("list_conversation_artifacts", { conversationId });
+    const item = items.find((candidate) => candidate.artifact_key === result.artifact_key);
+    if (!item) {
+        toast.error(`找不到 Artifact「${result.title || result.artifact_key}」，可能已被删除`);
+        return;
+    }
+    await invoke("run_artifacts", {
+        lang: item.language || item.preview_type,
+        inputStr: item.code,
+        conversationId,
+        dbId: item.db_id ?? undefined,
+        assistantId: item.assistant_id ?? undefined,
+        artifactKey: item.artifact_key,
+        entryFile: item.entry_file,
+        version: result.version,
+        ...artifactPreviewTarget(),
+    });
+}
+
 /**
  * show_artifact 的成果卡：发布成功后显示标题，点击打开最新版本的预览（带上发布时绑定的数据库与助手）。
  * 管家简洁聊天和群聊里没有执行卡片，这张卡就是用户看到 Artifact 的入口。
@@ -121,23 +141,7 @@ export default function ArtifactToolCall(props: McpToolComponentProps) {
         if (conversationId == null) return;
         setOpening(true);
         try {
-            const items = await invoke<ConversationArtifactItem[]>("list_conversation_artifacts", { conversationId });
-            const item = items.find((candidate) => candidate.artifact_key === result.artifact_key);
-            if (!item) {
-                toast.error(`找不到 Artifact「${title}」，可能已被删除`);
-                return;
-            }
-            await invoke("run_artifacts", {
-                lang: item.language || item.preview_type,
-                inputStr: item.code,
-                conversationId,
-                dbId: item.db_id ?? undefined,
-                assistantId: item.assistant_id ?? undefined,
-                artifactKey: item.artifact_key,
-                entryFile: item.entry_file,
-                version: result.version,
-                ...artifactPreviewTarget(),
-            });
+            await openPublishedArtifact(conversationId, result);
         } catch (error) {
             toast.error(`打开 Artifact 失败：${error instanceof Error ? error.message : String(error)}`);
         } finally {

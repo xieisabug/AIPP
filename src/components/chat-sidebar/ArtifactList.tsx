@@ -1,16 +1,18 @@
 import React, { useCallback } from 'react';
 import { Code, FileCode, FileJson, FileText, Copy } from 'lucide-react';
-import { CodeArtifact } from './types';
+import type { SidebarArtifact } from './types';
+import SidebarSourceButton from './SidebarSourceButton';
 import { cn } from '@/utils/utils';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 
-interface ArtifactListProps {
-    artifacts: CodeArtifact[];
+interface ArtifactListProps<T extends SidebarArtifact> {
+    onLocateSource?: (seq: number) => void;
+    artifacts: T[];
     className?: string;
     mobile?: boolean;
-    onArtifactClick?: (artifact: CodeArtifact) => void;
+    onArtifactClick?: (artifact: T) => void;
 }
 
 const getLanguageIcon = (language: string) => {
@@ -27,7 +29,7 @@ const getLanguageIcon = (language: string) => {
     return <Code className="h-4 w-4 flex-shrink-0" />;
 };
 
-const ArtifactList: React.FC<ArtifactListProps> = ({ artifacts, className, mobile = false, onArtifactClick }) => {
+function ArtifactList<T extends SidebarArtifact>({ artifacts, className, mobile = false, onArtifactClick, onLocateSource }: ArtifactListProps<T>) {
     const handleCopy = useCallback(async (code: string, e: React.MouseEvent) => {
         e.stopPropagation();
         try {
@@ -52,24 +54,25 @@ const ArtifactList: React.FC<ArtifactListProps> = ({ artifacts, className, mobil
                 <div
                     key={artifact.id}
                     className={cn(
-                        "flex items-center gap-2 p-2 rounded-md transition-colors",
-                        "hover:bg-muted/50 cursor-pointer group",
-                        mobile && "min-h-11 py-1 pr-0 active:bg-muted"
+                        "flex items-center gap-1 rounded-md transition-colors hover:bg-muted/50 group",
+                        mobile && "min-h-11 active:bg-muted"
                     )}
-                    onClick={() => onArtifactClick?.(artifact)}
                 >
-                    <div className="flex-shrink-0 text-muted-foreground">
-                        {getLanguageIcon(artifact.language)}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                        {/* No hover tooltip on touch: let long titles wrap instead of truncating. */}
-                        <p className={cn("text-sm", mobile ? "line-clamp-2 wrap-anywhere" : "truncate")}>{artifact.title}</p>
-                        <p className="text-xs text-muted-foreground">
-                            {artifact.language}
-                            {artifact.versionCount !== undefined && artifact.versionCount > 1 && ` · v${artifact.version}`}
-                        </p>
-                    </div>
-                    <div className={cn(
+                    <button type="button" onClick={() => onArtifactClick?.(artifact)}
+                        aria-label={artifact.messageSource ? `${artifact.title} ${artifact.messageSource.sender}` : artifact.title}
+                        className="flex min-w-0 flex-1 items-center gap-2 rounded-md p-2 text-left">
+                        <span className="shrink-0 text-muted-foreground">{getLanguageIcon(artifact.language)}</span>
+                        <span className="min-w-0 flex-1">
+                            <span className={cn("block text-sm", mobile ? "line-clamp-2 wrap-anywhere" : "truncate")}>{artifact.title}</span>
+                            <span className="block truncate text-xs text-muted-foreground">
+                                {artifact.language}
+                                {artifact.versionCount !== undefined && artifact.versionCount > 1 && ` · v${artifact.version}`}
+                                {artifact.messageSource && ` · ${artifact.messageSource.sender}`}
+                            </span>
+                        </span>
+                    </button>
+                    <SidebarSourceButton source={artifact.messageSource} title={artifact.title} onLocate={onLocateSource} />
+                    {artifact.code !== undefined && <div className={cn(
                         "flex items-center gap-1 transition-opacity",
                         !mobile && "opacity-0 group-hover:opacity-100"
                     )}>
@@ -78,15 +81,15 @@ const ArtifactList: React.FC<ArtifactListProps> = ({ artifacts, className, mobil
                             size="icon"
                             className={mobile ? "h-11 w-11" : "h-6 w-6"}
                             aria-label={`复制 ${artifact.title}`}
-                            onClick={(e) => handleCopy(artifact.code, e)}
+                            onClick={(e) => handleCopy(artifact.code ?? "", e)}
                         >
                             <Copy className={mobile ? "h-4 w-4" : "h-3 w-3"} />
                         </Button>
-                    </div>
+                    </div>}
                 </div>
             ))}
         </div>
     );
 };
 
-export default React.memo(ArtifactList);
+export default React.memo(ArtifactList) as typeof ArtifactList;

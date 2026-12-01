@@ -12,7 +12,8 @@ import InlineChoicesCard from "@/components/choices/InlineChoicesCard";
 type Position = { id: number; request_id: string; anchor: number | null; occurred_ms: number };
 export type InteractionRow = Position & (
     { kind: "question"; request: AskUserQuestionRequest; answers: Record<string, string> | null }
-    | { kind: "file" | "choices" }
+    | { kind: "file"; request?: { title?: string; count?: number } | null }
+    | { kind: "choices" }
     | { kind: "code"; request: { parameters: string; status?: string } }
     | { kind: "message_preview"; request: { message_id: number } }
     | { kind: "task" }

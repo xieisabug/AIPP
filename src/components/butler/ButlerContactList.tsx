@@ -127,7 +127,7 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
                 </button>
             </div></ContextMenuTrigger>
             <ContextMenuContent>
-                <ContextMenuItem variant="destructive" onSelect={() => onDeleteGroup(group)}>删除群聊</ContextMenuItem>
+                <ContextMenuItem variant="destructive" onSelect={() => onDeleteGroup(group)}>解散群聊</ContextMenuItem>
             </ContextMenuContent>
         </ContextMenu> };
     });

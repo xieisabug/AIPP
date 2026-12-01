@@ -95,6 +95,8 @@ beforeEach(() => {
     // 通用输入框加载的 ! / # / 斜杠 / 全部助手 补全源；群聊的 @ 只用本群成员，不能出现全部助手里的人。
     mockInvokeHandler("get_mcp_tool_calls_by_conversation", () => []);
     mockInvokeHandler("list_butler_interactions", () => []);
+    mockInvokeHandler("get_todos", () => []);
+    mockInvokeHandler("get_acp_session_state", () => null);
     mockInvokeHandler("get_bang_list", () => []);
     mockInvokeHandler("list_held_tool_call_ids", () => []);
     mockInvokeHandler("vault_list_use_requests", () => []);
@@ -252,8 +254,19 @@ describe("ButlerGroupChat", () => {
         api.resetButlerGroupContext.mockResolvedValue({ stopped: 0, errors: [] });
         renderChat();
         expect(await screen.findByText("初稿如下")).toBeInTheDocument();
+        fireEvent.click(screen.getByTitle("群聊信息"));
+        const dialog = screen.getByRole("dialog");
+        expect(within(dialog).getByRole("tab", { name: "成员" })).toHaveAttribute("aria-selected", "true");
+        fireEvent.mouseDown(within(dialog).getByRole("tab", { name: "设置" }), { button: 0 });
+        expect(within(dialog).queryByText("群聊调度模型")).toBeNull();
+        fireEvent.click(within(dialog).getByRole("button", { name: "解散群聊" }));
+        const dissolve = screen.getByRole("alertdialog");
+        expect(dissolve).toHaveTextContent("解散群聊「周报小组」？");
+        expect(within(dissolve).getByRole("button", { name: "解散" })).toBeInTheDocument();
+        fireEvent.click(within(dissolve).getByRole("button", { name: "取消" }));
+        expect(api.deleteButlerGroup).not.toHaveBeenCalled();
         const resetContext = screen.getByRole("button", { name: "重置群成员上下文" });
-        expect(resetContext.closest('[data-aipp-slot="butler-group-header"]')).not.toBeNull();
+        expect(dialog).toContainElement(resetContext);
         fireEvent.click(resetContext);
         fireEvent.click(screen.getByRole("button", { name: "取消" }));
         expect(api.resetButlerGroupContext).not.toHaveBeenCalled();
@@ -263,9 +276,8 @@ describe("ButlerGroupChat", () => {
         expect(screen.getByText("初稿如下")).toBeInTheDocument();
         expect(api.resetButlerGroupContext).toHaveBeenCalledWith(7, [101, 102]);
         expect(api.deleteButlerGroup).not.toHaveBeenCalled();
+        fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
         expect(screen.getByLabelText("群聊消息")).toBeInTheDocument();
-        fireEvent.click(screen.getByTitle("群聊信息"));
-        expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "重置群成员上下文" })).toBeNull();
     });
 
     it("should cycle from an older mention to a live question and approval without acting on either", async () => {
@@ -583,6 +595,66 @@ describe("ButlerGroupChat", () => {
         expect(await screen.findByText("讨论中 · 第 2/3 轮")).toBeInTheDocument();
     });
 
+    it("should show separate member plans and open the published Artifact in its original conversation", async () => {
+        const artifact = { id: 22, conversation_id: 102, message_id: 9000, status: "success", tool_name: "show_artifact",
+            result: JSON.stringify({ artifact_key: "brief", title: "周报预览", version: 2 }) };
+        mockInvokeHandler("get_mcp_tool_calls_by_conversation", args => args?.conversationId === 102 ? [artifact] : []);
+        mockInvokeHandler("get_todos", args => args?.conversationId === 101 ? [{ content: "汇总", status: "pending" }] : []);
+        mockInvokeHandler("get_acp_session_state", args => args?.conversationId === 102 ? { plan: [{ content: "校对", status: "completed" }] } : null);
+        mockInvokeHandler("list_conversation_artifacts", () => [{ artifact_key: "brief", language: "html", code: "<main/>", db_id: 13 }]);
+        renderChat();
+        fireEvent.click(await screen.findByTitle("展开会话详情"));
+        const sidebar = within(document.querySelector('[data-aipp-slot="chat-inline-sidebar-content"]') as HTMLElement);
+        expect(await sidebar.findByText("汇总")).toBeInTheDocument();
+        expect(sidebar.getByText("校对")).toBeInTheDocument();
+        fireEvent.click(await sidebar.findByRole("button", { name: "周报预览 写作助手" }));
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("run_artifacts", expect.objectContaining({
+            conversationId: 102, artifactKey: "brief", dbId: 13, version: 2,
+        })));
+    });
+
+    it("should keep the name editable after a failed save and preserve the chat draft when leaving group info", async () => {
+        api.renameButlerGroup.mockRejectedValueOnce(new Error("名称同步失败"));
+        renderChat();
+        const composer = await screen.findByLabelText("群聊消息");
+        fireEvent.change(composer, { target: { value: "尚未发送的消息" } });
+        fireEvent.click(screen.getByTitle("群聊信息"));
+        const dialog = within(screen.getByRole("dialog"));
+        fireEvent.click(dialog.getByRole("button", { name: "修改群名" }));
+        const input = dialog.getByRole("textbox", { name: "群聊名称" });
+        fireEvent.change(input, { target: { value: "新群名" } });
+        fireEvent.submit(input.closest("form")!);
+        expect(await dialog.findByRole("alert")).toHaveTextContent("名称同步失败");
+        expect(input).toHaveValue("新群名");
+        fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
+        expect(composer).toHaveValue("尚未发送的消息");
+    });
+
+    it("should preview and locate same-named files by their member conversation and group reply", async () => {
+        const first = detail().messages[2];
+        const next = { ...first, seq: 4, sender_member: 1, sender_name: "总管家", sender_assistant: 11, source_conversation_id: 101, source_message_id: 9010 };
+        api.getButlerGroup.mockResolvedValue(detail({ messages: [...detail().messages, next], interaction_turns: [
+            ...detail().interaction_turns, { conversation_id: 101, input_id: 9002, trigger_seq: 2, reply_seq: 4 },
+        ] }));
+        mockInvokeHandler("list_butler_interactions", args => [{
+            kind: "file", request_id: "file-" + args?.conversationId, anchor: args?.conversationId === 101 ? 9003 : 9000,
+            occurred_ms: 0, request: { title: "周报.md", count: 1 },
+        }]);
+        mockInvokeHandler("prepare_butler_file_preview", args => ({ request_id: args?.requestId,
+            files: [{ title: "周报.md", type: "text", content: "文件来自 " + args?.conversationId }] }));
+        renderChat();
+        fireEvent.click(await screen.findByTitle("展开会话详情"));
+        const sidebar = document.querySelector('[data-aipp-slot="chat-inline-sidebar-content"]') as HTMLElement;
+        const delivery = await within(sidebar).findByRole("button", { name: "周报.md 写作助手" });
+        expect(within(sidebar).getByRole("button", { name: "周报.md 总管家" })).toBeInTheDocument();
+        fireEvent.click(delivery);
+        const dialog = screen.getByRole("dialog");
+        expect(await within(dialog).findByText("文件来自 102")).toBeInTheDocument();
+        fireEvent.click(within(dialog).getByRole("button", { name: "定位到消息" }));
+        await waitFor(() => expect(document.querySelector('[data-group-message-seq="3"]')).toContainElement(screen.getByTestId("shine")));
+        expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
     it("should display a group member's file result next to their reply", async () => {
         const call = { id: 121, conversation_id: 102, message_id: 9000, status: "success", tool_name: "preview_file",
             parameters: JSON.stringify({ files: [{ type: "text", title: "初稿.txt", content: "群里的文件内容" }] }) };
@@ -678,8 +750,15 @@ describe("group Vault card placement", () => {
             occurred_ms: Date.parse("2026-11-09T08:01:20Z"), request: { text: "凭据请求期间的进度" },
         }] : []);
         const base = detail().messages;
+        const { useGroupResults } = await import("./butlerGroupResults");
+        const speakers = new Map(members.map(member => [member.conversation_id, member]));
+        function MemberTranscript({ messages }: Pick<ButlerGroupDetail, "messages">) {
+            const results = useGroupResults("101,102");
+            return <Transcript groupId={7} historyLoaded messages={messages} members={members} running={[]}
+                turns={detail().interaction_turns} results={results} speakers={speakers} />;
+        }
         const view = (messages: ButlerGroupDetail["messages"]) => <AntiLeakageProvider enabled={false}>
-            <Transcript groupId={7} historyLoaded messages={messages} members={members} running={[]} turns={detail().interaction_turns} />
+            <MemberTranscript messages={messages} />
         </AntiLeakageProvider>;
         try {
             const mounted = render(view(base.filter(message => message.seq !== 2)));
@@ -727,6 +806,6 @@ describe("group Vault card placement", () => {
         expect(leftSpacer).toHaveAttribute("data-tauri-drag-region");
         expect(centerButton).not.toHaveAttribute("data-tauri-drag-region");
         expect(rightColumn).toHaveAttribute("data-tauri-drag-region");
-        expect(screen.getByTitle("群成员")).not.toHaveAttribute("data-tauri-drag-region");
+        expect(screen.getByTitle("展开会话详情")).not.toHaveAttribute("data-tauri-drag-region");
     });
 });

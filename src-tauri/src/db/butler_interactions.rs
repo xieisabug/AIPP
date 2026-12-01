@@ -80,7 +80,9 @@ fn list(conn: &Connection, cid: i64) -> Result<Vec<InteractionRow>> {
         WHERE q.conversation_id=?1 AND (q.state='waiting' OR (q.state='answered' AND a.record_json IS NOT NULL
         AND coalesce(json_extract(a.record_json,'$.cancelled'),0)=0))
         AND (json_extract(q.event_json,'$.call_id') IS NULL OR json_extract(q.event_json,'$.recovered')=1)
-        UNION ALL SELECT id,'file',request_id,anchor,occurred_ms,'null',NULL FROM butler_file_preview
+        UNION ALL SELECT id,'file',request_id,anchor,occurred_ms,
+            CASE WHEN json_valid(parameters) THEN json_object('title',json_extract(parameters,'$.files[0].title'),
+                'count',json_array_length(parameters,'$.files')) ELSE 'null' END,NULL FROM butler_file_preview
         WHERE conversation_id=?1
         UNION ALL SELECT g.id,g.kind,g.request_id,g.anchor,g.occurred_ms,g.payload,json_extract(a.record_json,'$.answers')
         FROM butler_interaction_event g LEFT JOIN butler_task_question_answer a ON a.task_conversation_id=g.conversation_id

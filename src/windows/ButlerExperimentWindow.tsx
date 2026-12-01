@@ -149,6 +149,7 @@ function ButlerExperimentWindow() {
     const feishuEnabled = getConfigValue("experimental", "butler_feishu_enabled") === "true";
     const butlerFeishuEnabled = butlerExperimentEnabled && feishuEnabled;
 
+    const groupChatRef = useRef<{ toggleSidebar: () => void }>(null);
     const conversationUIRef = useRef<ConversationUIRef>(null);
     const [conversationDrafts] = useState(createConversationDraftStore);
     const mainLoadRequestRef = useRef(0);
@@ -983,7 +984,7 @@ function ButlerExperimentWindow() {
     };
 
     const handleToggleSidebar = useCallback(() => {
-        conversationUIRef.current?.toggleSidebar();
+        (groupChatRef.current ?? conversationUIRef.current)?.toggleSidebar();
     }, []);
 
     const handleOpenSidebarWindow = useCallback(() => {
@@ -1241,7 +1242,7 @@ function ButlerExperimentWindow() {
                             </div>
                         </div>
                     ) : mainConversationId && groupId !== null ? (
-                        <ButlerGroupChat pluginList={pluginList} permissions={[
+                        <ButlerGroupChat ref={groupChatRef} pluginList={pluginList} permissions={[
                             ...groupOperations.map(request => ({ key: `operation-${request.request_id}`, conversation: request.conversation_id!,
                                 content: <GroupOperationCard request={request} remove={removeOperation} /> })),
                             ...groupAgentPermissions.map(request => ({ key: `agent-${request.request_id}`, conversation: request.conversation_id!,
@@ -1373,7 +1374,7 @@ function ButlerExperimentWindow() {
             <AlertDialog open={deleteGroupTarget !== null} onOpenChange={open => { if (!open) setDeleteGroupTarget(null); }}>
                 <AlertDialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
                     <AlertDialogHeader className="border-b border-border px-4 py-3 text-left sm:px-5">
-                        <AlertDialogTitle className="text-base font-semibold">删除群聊「{deleteGroupTarget?.name}」？</AlertDialogTitle>
+                        <AlertDialogTitle className="text-base font-semibold">解散群聊「{deleteGroupTarget?.name}」？</AlertDialogTitle>
                     </AlertDialogHeader>
                     <div className="px-4 py-4 sm:px-5">
                         <AlertDialogDescription className="text-sm leading-relaxed text-muted-foreground">
@@ -1393,7 +1394,7 @@ function ButlerExperimentWindow() {
                                 }
                                 void loadGroups();
                             }).catch(error => toast.error(String(error)));
-                        }}>删除</AlertDialogAction>
+                        }}>解散</AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>

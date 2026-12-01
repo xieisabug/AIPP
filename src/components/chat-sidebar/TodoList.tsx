@@ -20,7 +20,7 @@ const TodoStatusIcon: React.FC<{ status: TodoItem['status'] }> = ({ status }) =>
     }
 };
 
-const TodoList: React.FC<TodoListProps> = ({ todos, className }) => {
+const Plan: React.FC<TodoListProps> = ({ todos, className }) => {
     if (todos.length === 0) {
         return (
             <div className={cn("p-3 text-sm text-muted-foreground text-center", className)}>
@@ -80,5 +80,20 @@ const TodoList: React.FC<TodoListProps> = ({ todos, className }) => {
         </div>
     );
 };
+
+function TodoList({ todos, className }: TodoListProps) {
+    if (!todos.some(todo => todo.owner)) return <Plan todos={todos} className={className} />;
+    const groups = new Map<number | undefined, TodoItem[]>();
+    for (const todo of todos) {
+        const key = todo.owner?.id;
+        const group = groups.get(key);
+        if (group) group.push(todo);
+        else groups.set(key, [todo]);
+    }
+    return <div className={className}>{Array.from(groups, ([id, items]) => <div key={id ?? "unassigned"}>
+        {items[0].owner && <div className="px-3 pt-2 text-xs text-muted-foreground">{items[0].owner.name}</div>}
+        <Plan todos={items} />
+    </div>)}</div>;
+}
 
 export default React.memo(TodoList);

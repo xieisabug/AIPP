@@ -15,13 +15,13 @@ interface UseTodoListReturn {
     refresh: () => Promise<void>;
 }
 
-interface BackendTodoItem {
+export interface BackendTodoItem {
     content: string;
     status: string;
     active_form: string;
 }
 
-function mapBackendTodo(item: BackendTodoItem): TodoItem {
+export function mapBackendTodo(item: BackendTodoItem): TodoItem {
     let status: TodoItem['status'] = 'pending';
     if (item.status === 'in_progress') {
         status = 'in_progress';

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Loader2, RefreshCw, Trash2, UserMinus, UserPlus, Users } from "lucide-react";
+import { useCallback, useEffect, useImperativeHandle, type Ref, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, Loader2, PanelRightOpen, Users } from "lucide-react";
 import { toast } from "sonner";
 import IconButton from "@/components/IconButton";
 import useFileManagement from "@/hooks/useFileManagement";
@@ -14,9 +14,8 @@ import { reuseEquivalentRows } from "@/utils/streamingMessageState";
 import type { LoadedPlugin } from "@/services/PluginRuntime";
 import type { MentionCandidate } from "@/components/conversation/AssistantCompletionList";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { afterSendMotion } from "@/components/conversation/sendMotion";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import ButlerGroupInfoDialog from "./ButlerGroupInfoDialog";
 import {
     AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
     AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
@@ -25,14 +24,13 @@ import type { AssistantListItem } from "@/data/Assistant";
 import { type ButlerGroupDetail, type ButlerGroupMember, type ButlerGroupMessage } from "@/data/ButlerGroup";
 import * as groups from "@/services/butlerGroupService";
 import { ConversationStatsDialog } from "@/components/token-statistics";
-import SettingsLink from "@/components/config/SettingsLink";
-import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupAvatar from "./ButlerGroupAvatar";
 import ButlerGroupMemberPicker from "./ButlerGroupMemberPicker";
 import type { GroupPermission } from "./GroupPermissionCard";
+import { useGroupResults } from "./butlerGroupResults";
+import ButlerGroupSidebar from "./ButlerGroupSidebar";
 import ButlerGroupTranscript from "./ButlerGroupTranscript";
-import ButlerMemoryPanel from "./ButlerMemoryPanel";
 import { ButlerQuoteChip, ButlerQuoteContext, type ButlerQuoteTarget } from "./ButlerQuote";
 import { useFocusedWindow } from "@/hooks/useFocusedWindow";
 import { FloatingWindowControls, WINDOW_HEADER_HEIGHT, WindowControls, dragRegionProps, useFramelessTitleBar } from "@/components/window/WindowTitleBar";
@@ -40,6 +38,7 @@ import { OnboardingSetupChip } from "@/components/onboarding/OnboardingSetup";
 import { groupReadKey, mentionTargets, mergeMessages } from "./butlerGroupModel";
 
 interface Props {
+    ref?: Ref<{ toggleSidebar: () => void }>;
     groupId: number;
     pluginList?: LoadedPlugin[];
     sourceSeq?: number;
@@ -53,7 +52,7 @@ interface Props {
 /** 打开群聊时一次取回全部历史（与私聊一样交给虚拟列表），不再分页“查看更早的消息”。 */
 const HISTORY_PAGE_SIZE = 200;
 
-export default function ButlerGroupChat({ groupId, pluginList, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
+export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
     const [detail, setDetail] = useState<(ButlerGroupDetail & { synced: boolean }) | null>(null);
     const [loadError, setLoadError] = useState("");
     const { fileInfoList, composerAttachments, clearFileInfoList, returnFiles, handleChooseFile, handlePaste, handleDeleteFile, handleDropFiles, addLocalPaths } = useFileManagement();
@@ -76,7 +75,29 @@ export default function ButlerGroupChat({ groupId, pluginList, chiefName, assist
     const [inviteOpen, setInviteOpen] = useState(false);
     const [confirmation, setConfirmation] = useState<"reset" | "delete" | null>(null);
     const [resetting, setResetting] = useState(false);
-    const [nameDraft, setNameDraft] = useState("");
+    const [narrow, setNarrow] = useState(true);
+    const [sidebarOverride, setSidebarOverride] = useState<boolean>();
+    const [sidebarSeq, setSidebarSeq] = useState<number>();
+    const expanded = sidebarOverride ?? !narrow;
+    const toggleSidebar = useCallback(() => setSidebarOverride(!expanded), [expanded]);
+    useImperativeHandle(ref, () => ({ toggleSidebar }), [toggleSidebar]);
+    const ready = !!detail;
+    useLayoutEffect(() => {
+        const root = dropRef.current;
+        if (!root || !ready) return;
+        let previous: boolean | undefined;
+        const measure = () => {
+            const next = root.clientWidth < 720;
+            if (previous === next) return;
+            previous = next;
+            setNarrow(next);
+            setSidebarOverride(undefined);
+        };
+        measure();
+        const observer = new ResizeObserver(measure);
+        observer.observe(root);
+        return () => observer.disconnect();
+    }, [ready, dropRef]);
     const pendingPost = useRef<{ signature: string; key: string } | null>(null);
     const [localPost, setLocalPost] = useState<ButlerGroupMessage>();
     const historyLoaded = useRef(false);
@@ -167,6 +188,17 @@ export default function ButlerGroupChat({ groupId, pluginList, chiefName, assist
     }, [groupId, messages, lastSeq, focused]);
 
     const members = useMemo(() => detail?.members ?? [], [detail?.members]);
+    const speakers = useMemo(() => {
+        const map = new Map(members.map(m => [m.conversation_id, m]));
+        for (const message of displayMessages) {
+            if (message.source_conversation_id && message.sender_member != null && message.sender_assistant != null && !map.has(message.source_conversation_id)) {
+                map.set(message.source_conversation_id, { id: message.sender_member!, conversation_id: message.source_conversation_id,
+                    assistant_id: message.sender_assistant, name: message.sender_name, is_chief: false });
+            }
+        }
+        return map;
+    }, [displayMessages, members]);
+    const results = useGroupResults([...speakers.keys()].sort((a, b) => a - b).join(","));
     const running = useMemo(() => {
         const ids = new Set((detail?.turns ?? []).filter(turn => turn.state === "running").map(turn => turn.member_id));
         return members.filter(member => ids.has(member.id));
@@ -244,17 +276,6 @@ export default function ButlerGroupChat({ groupId, pluginList, chiefName, assist
         else if (replying && !stopping) void stop();
     };
 
-    const saveName = async () => {
-        const name = nameDraft.trim();
-        if (!detail || !name || name === detail.name) return;
-        try {
-            await groups.renameButlerGroup(groupId, name);
-            await refresh();
-        } catch (error) {
-            toast.error(String(error));
-        }
-    };
-
     const removeMember = async (member: ButlerGroupMember) => {
         try {
             await groups.removeButlerGroupMember(groupId, member.id);
@@ -303,109 +324,80 @@ export default function ButlerGroupChat({ groupId, pluginList, chiefName, assist
         ? [`讨论中 · 第 ${discussion.round}/${discussion.rounds} 轮`, typing].filter(Boolean).join(" · ")
         : typing || `${members.length} 位成员`;
 
-    return <div ref={dropRef} className="relative flex h-full min-h-0 flex-col" data-aipp-slot="butler-group-chat">
+    return <div ref={dropRef} className="relative flex h-full min-h-0 min-w-0" data-aipp-slot="butler-group-chat">
         {isDragging && <FileDropArea onDragChange={setIsDragging} onFilesSelect={handleDropFiles} />}
-        <div className="grid flex-none select-none grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-border px-3" style={{ height: WINDOW_HEADER_HEIGHT }}
-            {...drag} data-aipp-slot="butler-group-header">
-            <div className="self-stretch" {...drag} />
-            <button type="button" onClick={() => { setNameDraft(detail.name); setPanelOpen(true); }}
-                className="flex min-w-0 max-w-[26rem] items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
-                title="群聊信息">
-                <ButlerGroupAvatar members={members} size={28} />
-                <span className="flex min-w-0 flex-col">
-                    <span className="truncate text-sm font-medium leading-4">{detail.name}</span>
-                    <span className={`truncate text-[11px] leading-[14px] ${running.length || discussion ? "text-foreground/70" : "text-muted-foreground"}`}>{subtitle}</span>
-                </span>
-            </button>
-            <div className="flex items-center justify-end gap-1 self-stretch" {...drag}>
-                <OnboardingSetupChip />
-                <IconButton icon={<Users className="h-4 w-4 text-icon" />} ghost title="群成员"
-                    onClick={() => { setNameDraft(detail.name); setPanelOpen(true); }} />
-                <ConversationStatsDialog groupId={groupId} />
-                <IconButton icon={resetting ? <Loader2 className="h-4 w-4 animate-spin text-icon" /> : <RefreshCw className="h-4 w-4 text-icon" />}
-                    ghost title="重置群成员上下文" disabled={sending || resetting || !members.length}
-                    onClick={() => setConfirmation("reset")} />
-                <WindowControls className="ml-2" />
-            </div>
-        </div>
-
-        <ButlerQuoteContext.Provider value={quoteState}>
-        {/* 消息列表与私聊同一套（见 ButlerGroupTranscript）：输入框悬浮在列表底部之上，尾部空间由列表留出。 */}
-        <ButlerGroupTranscript permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
-            pluginList={pluginList} syncedHistory={detail.synced && displayMessages === messages}
-            sourceSeq={sourceSeq} onSourceLocated={onSourceLocated}
-            messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} />
-
-        <InputArea
-            ref={inputRef}
-            permissionConversationIds={members.map(member => member.conversation_id)}
-            allowAttachmentOnlySend
-            fileInfoList={composerAttachments}
-            handleChooseFile={handleChooseFile}
-            handlePaste={handlePaste}
-            handleDeleteFile={handleDeleteFile}
-            inputText={draft}
-            setInputText={setDraft}
-            handleSend={handleSend}
-            aiIsResponsing={replying}
-            placement="bottom"
-            sendButtonIcon={sending || stopping ? <Loader2 size={20} className="animate-spin text-action-foreground" /> : undefined}
-            commandMode="butler"
-            onContextCommand={async command => {
-                if (!members.length) throw new Error("群聊没有成员");
-                const failures: string[] = [];
-                for (const member of members) {
-                    try {
-                        await invoke("run_conversation_context_command", { conversationId: member.conversation_id, command });
-                    } catch (error) {
-                        failures.push(`${member.name}：${String(error)}`);
-                    }
-                }
-                if (failures.length) throw new Error(failures.join("；"));
-                toast.success(command === "reload" ? "群成员会话已重新加载" : "已向群成员会话执行压缩命令");
-            }}
-            mentionCandidates={mentionCandidates}
-            placeholder="发消息，输入 @ 可以点名"
-            ariaLabel="群聊消息"
-            topChip={quote ? <ButlerQuoteChip quote={quote} onClear={() => setQuote(null)} /> : undefined}
-        />
-        </ButlerQuoteContext.Provider>
-
-        <Sheet open={panelOpen} onOpenChange={setPanelOpen}>
-            <SheetContent className="w-80 gap-0 sm:max-w-sm">
-                <SheetHeader>
-                    <SheetTitle>群聊信息</SheetTitle>
-                    <SheetDescription>成员在群里有各自独立的上下文，不会带入私聊内容。</SheetDescription>
-                </SheetHeader>
-                <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 pb-4">
-                    <label className="space-y-1.5">
-                        <span className="text-xs text-muted-foreground">群聊名称</span>
-                        <Input value={nameDraft} maxLength={60} onChange={event => setNameDraft(event.target.value)}
-                            onBlur={() => void saveName()} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); }} />
-                    </label>
-                    <section className="space-y-1">
-                        <div className="flex items-center justify-between">
-                            <span className="text-xs text-muted-foreground">成员 · {members.length}</span>
-                            <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" onClick={() => setInviteOpen(true)}>
-                                <UserPlus className="size-3.5" />邀请
-                            </Button>
-                        </div>
-                        {members.map(member => <div key={member.id} className="group flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 hover:bg-muted">
-                            <ButlerAvatar id={member.assistant_id} chief={member.is_chief} size={28} figure />
-                            <span className="min-w-0 flex-1 truncate text-sm">{member.name}</span>
-                            {members.length > 1 && <button type="button" title={`将 ${member.name} 移出群聊`} aria-label={`将 ${member.name} 移出群聊`}
-                                className="aipp-icon-button rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
-                                onClick={() => void removeMember(member)}><UserMinus className="size-3.5" /></button>}
-                        </div>)}
-                    </section>
-                    <ButlerMemoryPanel conversationId={groupId} scope="group" />
-                    <GroupRoutingModelCard />
-                    <Button variant="ghost" className="mt-auto justify-start gap-2 text-destructive hover:text-destructive" disabled={resetting} onClick={() => setConfirmation("delete")}>
-                        <Trash2 className="size-4" />删除群聊
-                    </Button>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <div className="grid flex-none select-none grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-2 border-b border-border px-3" style={{ height: WINDOW_HEADER_HEIGHT }}
+                {...drag} data-aipp-slot="butler-group-header">
+                <div className="self-stretch" {...drag} />
+                <button type="button" onClick={() => setPanelOpen(true)}
+                    className="flex min-w-0 max-w-[26rem] items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
+                    title="群聊信息">
+                    <ButlerGroupAvatar members={members} size={28} />
+                    <span className="flex min-w-0 flex-col">
+                        <span className="truncate text-sm font-medium leading-4">{detail.name}</span>
+                        <span className={`truncate text-[11px] leading-[14px] ${running.length || discussion ? "text-foreground/70" : "text-muted-foreground"}`}>{subtitle}</span>
+                    </span>
+                    <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
+                </button>
+                <div className="flex items-center justify-end gap-1 self-stretch" {...drag}>
+                    <OnboardingSetupChip />
+                    <ConversationStatsDialog groupId={groupId} />
+                    {!expanded && <IconButton icon={<PanelRightOpen className="size-4" />} ghost title="展开会话详情" onClick={toggleSidebar} />}
+                    {!expanded && <WindowControls className="ml-2" />}
                 </div>
-            </SheetContent>
-        </Sheet>
+            </div>
+
+            <ButlerQuoteContext.Provider value={quoteState}>
+            {/* 消息列表与私聊同一套（见 ButlerGroupTranscript）：输入框悬浮在列表底部之上，尾部空间由列表留出。 */}
+            <ButlerGroupTranscript results={results} speakers={speakers} permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
+                pluginList={pluginList} syncedHistory={detail.synced && displayMessages === messages}
+                sourceSeq={sidebarSeq ?? sourceSeq} onSourceLocated={sidebarSeq === undefined ? onSourceLocated : () => setSidebarSeq(undefined)}
+                messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} />
+
+            <InputArea
+                ref={inputRef}
+                sidebarVisible={expanded && !narrow}
+                permissionConversationIds={members.map(member => member.conversation_id)}
+                allowAttachmentOnlySend
+                fileInfoList={composerAttachments}
+                handleChooseFile={handleChooseFile}
+                handlePaste={handlePaste}
+                handleDeleteFile={handleDeleteFile}
+                inputText={draft}
+                setInputText={setDraft}
+                handleSend={handleSend}
+                aiIsResponsing={replying}
+                placement="bottom"
+                sendButtonIcon={sending || stopping ? <Loader2 size={20} className="animate-spin text-action-foreground" /> : undefined}
+                commandMode="butler"
+                onContextCommand={async command => {
+                    if (!members.length) throw new Error("群聊没有成员");
+                    const failures: string[] = [];
+                    for (const member of members) {
+                        try {
+                            await invoke("run_conversation_context_command", { conversationId: member.conversation_id, command });
+                        } catch (error) {
+                            failures.push(`${member.name}：${String(error)}`);
+                        }
+                    }
+                    if (failures.length) throw new Error(failures.join("；"));
+                    toast.success(command === "reload" ? "群成员会话已重新加载" : "已向群成员会话执行压缩命令");
+                }}
+                mentionCandidates={mentionCandidates}
+                placeholder="发消息，输入 @ 可以点名"
+                ariaLabel="群聊消息"
+                topChip={quote ? <ButlerQuoteChip quote={quote} onClear={() => setQuote(null)} /> : undefined}
+            />
+            </ButlerQuoteContext.Provider>
+        </div>
+        <ButlerGroupSidebar expanded={expanded} narrow={narrow} onToggle={toggleSidebar} detail={detail}
+            speakers={speakers} results={results} onLocate={seq => { if (narrow) setSidebarOverride(false); setSidebarSeq(seq); }} />
+        {panelOpen && <ButlerGroupInfoDialog groupId={groupId} name={detail.name} members={members}
+            onClose={() => setPanelOpen(false)} onInvite={() => setInviteOpen(true)} onRemove={removeMember}
+            onRename={async name => { await groups.renameButlerGroup(groupId, name); await refresh(); }}
+            onReset={() => setConfirmation("reset")} onDelete={() => setConfirmation("delete")}
+            resetting={resetting} canReset={!sending && !resetting && members.length > 0} />}
 
         <ButlerGroupMemberPicker open={inviteOpen} onOpenChange={setInviteOpen} mode="invite" chiefName={chiefName} assistants={assistants}
             existingAssistantIds={members.map(member => member.assistant_id)} chiefInGroup={members.some(member => member.is_chief)}
@@ -417,7 +409,7 @@ export default function ButlerGroupChat({ groupId, pluginList, chiefName, assist
         <AlertDialog open={confirmation !== null} onOpenChange={open => { if (!open) setConfirmation(null); }}>
             <AlertDialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
                 <AlertDialogHeader className="border-b border-border px-4 py-3 text-left sm:px-5">
-                    <AlertDialogTitle className="text-base font-semibold">{confirmation === "reset" ? `重置「${detail.name}」的成员上下文？` : `删除群聊「${detail.name}」？`}</AlertDialogTitle>
+                    <AlertDialogTitle className="text-base font-semibold">{confirmation === "reset" ? `重置「${detail.name}」的成员上下文？` : `解散群聊「${detail.name}」？`}</AlertDialogTitle>
                 </AlertDialogHeader>
                 <div className="px-4 py-4 sm:px-5">
                     <AlertDialogDescription className="text-sm leading-relaxed text-muted-foreground">
@@ -429,58 +421,9 @@ export default function ButlerGroupChat({ groupId, pluginList, chiefName, assist
                 <AlertDialogFooter className="flex-row items-center justify-end gap-2 border-t border-border bg-background px-4 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:px-5">
                     <AlertDialogCancel className="min-h-11 px-4 sm:min-h-9">取消</AlertDialogCancel>
                     <AlertDialogAction className={confirmation === "delete" ? "min-h-11 bg-destructive px-5 text-white hover:bg-destructive/90 sm:min-h-9" : "min-h-11 px-5 sm:min-h-9"}
-                        onClick={() => void (confirmation === "reset" ? resetContext() : deleteGroup())}>{confirmation === "reset" ? "重置" : "删除"}</AlertDialogAction>
+                        onClick={() => void (confirmation === "reset" ? resetContext() : deleteGroup())}>{confirmation === "reset" ? "重置" : "解散"}</AlertDialogAction>
                 </AlertDialogFooter>
             </AlertDialogContent>
         </AlertDialog>
     </div>;
-}
-
-function parseModelCode(raw?: string): string {
-    if (!raw) return "";
-    const trimmed = raw.trim();
-    const sep = trimmed.lastIndexOf("%%");
-    return sep > 0 ? trimmed.slice(0, sep) : trimmed;
-}
-
-function GroupRoutingModelCard() {
-    const { featureConfig } = useFeatureConfig();
-    const ec = featureConfig.get("experimental");
-    const sc = featureConfig.get("conversation_summary");
-
-    const resolved = useMemo(() => {
-        const candidates: Array<{ raw?: string; source: string }> = [
-            { raw: ec?.get("butler_group_dispatch_model_id"), source: "群聊调度专用" },
-            { raw: sc?.get("default_decision_model"), source: "系统默认决策/审核模型" },
-            { raw: ec?.get("butler_helper_model_id"), source: "管家辅助模型" },
-            { raw: sc?.get("default_light_model"), source: "系统默认轻量模型" },
-            { raw: ec?.get("butler_model_id"), source: "总管家主模型" },
-        ];
-        for (const item of candidates) {
-            const code = parseModelCode(item.raw);
-            if (code) return { code, source: item.source };
-        }
-        return null;
-    }, [ec, sc]);
-
-    return (
-        <section className="space-y-1.5 rounded-lg border border-border/80 bg-muted/20 p-3">
-            <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted-foreground">群聊调度模型</span>
-                <SettingsLink menu="butler-config" subNav="basic#butler-basic" openWindow variant="link">
-                    去修改
-                </SettingsLink>
-            </div>
-            {resolved ? (
-                <div className="space-y-0.5">
-                    <div className="truncate font-mono text-xs text-foreground" title={resolved.code}>
-                        {resolved.code}
-                    </div>
-                    <div className="text-[11px] text-muted-foreground">来源：{resolved.source}</div>
-                </div>
-            ) : (
-                <div className="text-xs text-muted-foreground">尚未配置模型，请前往总管家设置选择。</div>
-            )}
-        </section>
-    );
 }
