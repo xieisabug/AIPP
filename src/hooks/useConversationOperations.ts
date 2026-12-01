@@ -43,9 +43,7 @@ export interface UseConversationOperationsProps {
     quietRuntimeErrors?: boolean;
     selectedAgentModel?: string;
     selectedAgentEffort?: string;
-    selectedAgentApprovalPolicy?: string;
-    selectedAgentSandbox?: string;
-    selectedAgentMode?: string;
+    codexOverrides?: { approval_policy?: string; sandbox?: string; collaboration_mode?: string };
     claudePermissionMode?: string;
     /** 管家会话中的引用回复：发送时携带稳定身份，发送后清除 */
     quote?: ButlerQuoteState["quote"];
@@ -101,9 +99,7 @@ export function useConversationOperations({
     quietRuntimeErrors = false,
     selectedAgentModel = "",
     selectedAgentEffort = "",
-    selectedAgentApprovalPolicy = "",
-    selectedAgentSandbox = "",
-    selectedAgentMode = "",
+    codexOverrides,
     claudePermissionMode,
     quote = null,
     setQuote,
@@ -162,6 +158,11 @@ export function useConversationOperations({
     // 消息编辑相关状态
     const [editDialogIsOpen, setEditDialogIsOpen] = useState<boolean>(false);
     const [editingMessage, setEditingMessage] = useState<Message | null>(null);
+    useLayoutEffect(() => {
+        setEditingMessage(null);
+        setEditDialogIsOpen(false);
+        setTitleEditDialogIsOpen(false);
+    }, [viewId]);
 
     // 对话管理相关操作
     const handleDeleteConversationSuccess = useCallback(() => {
@@ -276,16 +277,9 @@ export function useConversationOperations({
                 agentOverrideConfig.reasoning_effort = selectedAgentEffort;
                 agentOverrideConfig.claude_effort = selectedAgentEffort;
             }
-            if (selectedAgentApprovalPolicy) {
-                agentOverrideConfig.approval_policy = selectedAgentApprovalPolicy;
-            }
-            if (selectedAgentSandbox) {
-                agentOverrideConfig.sandbox = selectedAgentSandbox;
-            }
-            if (selectedAgentMode) {
-                agentOverrideConfig.collaboration_mode = selectedAgentMode;
-                agentOverrideConfig.permission_mode = selectedAgentMode;
-            }
+        }
+        if (codexOverrides && parsedAssistantId === (conversation?.assistant_id ?? selectedAssistant)) {
+            Object.assign(agentOverrideConfig, codexOverrides);
         }
         if (claudePermissionMode && parsedAssistantId === (conversation?.assistant_id ?? selectedAssistant)) {
             agentOverrideConfig.permission_mode = claudePermissionMode;
@@ -340,6 +334,7 @@ export function useConversationOperations({
     // 发送消息的主要处理函数，使用节流防止频繁点击。
     // `direct`：由界面其他入口（如 Office 预览的“让 AI 修改”）直接发送一段内容，不读取也不清空输入框、附件和引用。
     const handleSend = throttle(async (emptyPrompt?: string, busyOverride?: "queue" | "interrupt", direct?: { prompt: string }) => {
+        if (viewConversationId && conversation?.id !== Number(viewConversationId)) return;
         const composerText = direct ? direct.prompt : inputText;
         const composerFiles = direct ? undefined : fileInfoList;
         const composerQuote = direct ? null : quote;

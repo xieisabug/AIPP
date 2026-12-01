@@ -1,4 +1,5 @@
 import React from "react";
+import { emit } from "@tauri-apps/api/event";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeAcpSessionState, useConversationEvents } from "@/hooks/useConversationEvents";
@@ -118,7 +119,7 @@ describe("useConversationEvents ACP session state", () => {
         vi.clearAllMocks();
     });
 
-    it("keeps auto-connected ACP state when an older null sync resolves later", async () => {
+    it.each(["warmup", "event"])("keeps newer %s state when an older null sync resolves later", async source => {
         const staleAcpSync = createDeferred<AcpConversationSessionState | null>();
 
         mockInvokeHandler("get_conversation_runtime_state", () => ({
@@ -138,7 +139,8 @@ describe("useConversationEvents ACP session state", () => {
 
         render(<HookHarness />);
 
-        fireEvent.click(screen.getByText("apply session"));
+        if (source === "warmup") fireEvent.click(screen.getByText("apply session"));
+        else await act(() => emit("conversation_event_42", { type: "acp_session_state_snapshot", data: { state: baseAcpSessionState() } }));
         expect(screen.getByTestId("session-id")).toHaveTextContent("session-resume");
         expect(screen.getByTestId("config-count")).toHaveTextContent("1");
         expect(screen.getByTestId("context-used")).toHaveTextContent("2048");

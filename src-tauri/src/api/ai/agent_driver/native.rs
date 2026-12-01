@@ -76,6 +76,15 @@ fn prepare_selected_config(
             codex_config.model = Some(model.clone());
         }
         if let Some(config) = override_model_config.as_ref() {
+            if ["approval_policy", "sandbox", "collaboration_mode"].iter().any(|key|
+                config.get(*key).and_then(|value| value.as_str()).is_some_and(|value| !value.trim().is_empty()))
+            {
+                codex_config.composer_defaults = Some(crate::api::ai::codex_app_server::CodexComposerDefaults {
+                    approval_policy: codex_config.approval_policy.clone(),
+                    sandbox: codex_config.sandbox.clone(),
+                    collaboration_mode: codex_config.collaboration_mode.clone(),
+                });
+            }
             if let Some(effort) = config.get("reasoning_effort").and_then(|value| value.as_str()) { codex_config.reasoning_effort = Some(effort.to_string()); }
             // 新对话界面传入的会话级审批策略/沙箱覆盖，非法值直接报错（不做回退）
             if let Some(approval) = config.get("approval_policy").and_then(|value| value.as_str()).filter(|value| !value.trim().is_empty()) {
@@ -202,7 +211,7 @@ impl PreparedAgentSession {
                 let handle = {
                     let mut sessions = codex_session_state.sessions.lock().await;
                     if let Some(handle) = sessions.get_mut(&conversation_id)
-                        .and_then(|entry| entry.reuse_handle(&codex_config.session_signature)) {
+                        .and_then(|entry| entry.reuse_handle(&codex_config)) {
                         handle
                     } else {
                         let handle = spawn_codex_session_task(app_handle.clone(), conversation_id, codex_config.clone());
@@ -215,7 +224,7 @@ impl PreparedAgentSession {
                             warn!(conversation_id, reason, "Replacing Codex session from ask_ai");
                             previous.handle.shutdown(reason);
                         }
-                        sessions.insert(conversation_id, CodexSessionEntry::new(handle.clone(), conversation_id, codex_config.session_signature.clone()));
+                        sessions.insert(conversation_id, CodexSessionEntry::new(handle.clone(), conversation_id, &codex_config));
                         handle
                     }
                 };
@@ -412,6 +421,7 @@ impl super::registry::PreparedAgentSession for PreparedAgentSession {
             // 主动整理后台运行时强制走审批回调与受控沙箱，防止原生 Agent 绕过 AIPP 安全审核。
             match self {
                 Self::Codex(config) => {
+                    config.composer_defaults = None;
                     config.approval_policy = Some("on-request".to_string());
                     if config.sandbox.as_deref() == Some("danger-full-access") || config.sandbox.is_none() {
                         config.sandbox = Some("workspace-write".to_string());

@@ -1240,7 +1240,7 @@ function ButlerExperimentWindow() {
                                 <ButlerLiveCardsContext.Provider value={historyView ? {} : { file: managedPreviewFileCallId, question: askUserCallId }}>
                                 <ButlerQuoteContext.Provider value={historyView ? null : quoteState}>
                                 <ConversationUI
-                                    key={activeConversationId}
+                                    assistantRoster={assistants}
                                     ref={conversationUIRef}
                                     conversationId={activeConversationId}
                                     onChangeConversationId={() => undefined}

@@ -83,3 +83,18 @@ it("归档聊天可阅读，从历史开始新聊天时沿用原助手", async (
     expect(screen.getByRole("textbox", { name: "输入消息" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "历史消息" })).toBeNull();
 });
+
+it("复用聊天视图切换联系人时关闭上一段会话的编辑框", async () => {
+    mockInvokeHandler("get_conversation_with_messages", args => ({
+        conversation: { id: args?.conversationId, assistant_id: 2 },
+        messages: [{ id: 12, conversation_id: args?.conversationId, message_type: "user", content: "正文" + args?.conversationId }],
+    }));
+    const props = { conversationId: "20", windowLabel: "butler_experiment", onChangeConversationId: vi.fn(),
+        pluginList: [], hideSidebar: true, hideHeader: true };
+    const view = render(<ConversationUI {...props} />);
+    fireEvent.click(await screen.findByRole("button", { name: "正文20" }));
+    expect(screen.getByRole("dialog", { name: "编辑消息" })).toBeVisible();
+    view.rerender(<ConversationUI {...props} conversationId="21" />);
+    expect(await screen.findByRole("button", { name: "正文21" })).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "编辑消息" })).toBeNull();
+});

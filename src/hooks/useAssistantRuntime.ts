@@ -23,6 +23,7 @@ export interface UseAssistantRuntimeProps {
 
 export interface UseAssistantRuntimeReturn {
     assistantRunApi: AssistantRunApi;
+    resolvedAssistant: { id: number; type: number; modelCode: string } | null;
 }
 
 export function useAssistantRuntime({
@@ -37,8 +38,7 @@ export function useAssistantRuntime({
     clearShiningMessages,
     setAiIsResponsing,
 }: UseAssistantRuntimeProps): UseAssistantRuntimeReturn {
-    // Cache for the current assistant's model ID
-    const [cachedModelId, setCachedModelId] = useState<string>("");
+    const [resolvedAssistant, setResolvedAssistant] = useState<UseAssistantRuntimeReturn["resolvedAssistant"]>(null);
 
     // Internal conversation state for dynamically created conversations
     const [runtimeConversation, setRuntimeConversation] = useState<Conversation | null>(null);
@@ -67,11 +67,13 @@ export function useAssistantRuntime({
         initial: true,
         refresh: async (isCurrent) => {
             const assistantId = getEffectiveConversation()?.assistant_id || selectedAssistant;
-            if (!assistantId || assistantId <= 0) { setCachedModelId(""); return; }
+            if (!assistantId || assistantId <= 0) { setResolvedAssistant(null); return; }
             const detail = await invoke<AssistantDetail>("get_assistant", { assistantId });
-            if (isCurrent()) setCachedModelId(detail.model[0]?.model_code ?? "");
+            if (isCurrent()) setResolvedAssistant({
+                id: assistantId, type: detail.assistant.assistant_type, modelCode: detail.model[0]?.model_code ?? "",
+            });
         },
-        onError: (error) => { setCachedModelId(""); console.error("刷新助手模型失败:", error); },
+        onError: (error) => { setResolvedAssistant(null); console.error("读取当前助手配置失败", error); },
     });
 
     // 助手运行时API接口，提供给插件在运行时使用
@@ -147,7 +149,7 @@ export function useAssistantRuntime({
             return inputText;
         },
         getModelId: function (): string {
-            return cachedModelId;
+            return resolvedAssistant?.modelCode ?? "";
         },
         getField: async function (assistantId: string, fieldName: string): Promise<string> {
             return await invoke<string>("get_assistant_field_value", {
@@ -484,5 +486,6 @@ export function useAssistantRuntime({
 
     return {
         assistantRunApi,
+        resolvedAssistant,
     };
 }

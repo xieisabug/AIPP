@@ -8,9 +8,15 @@ fn handle_channel(run_id: &str) -> (CodexSessionHandle, mpsc::UnboundedReceiver<
     (CodexSessionHandle { sender, cancellation: watch::channel(0).0, run_id: run_id.into(), failure_context: std::sync::Arc::new(std::sync::Mutex::new(None)) }, receiver)
 }
 
+fn config_with_signature(signature: &str) -> CodexAppServerConfig {
+    let mut config = extract_codex_app_server_config(&[], &[], None).unwrap();
+    config.session_signature = signature.into();
+    config
+}
+
 fn entry(id: i64, run_id: &str) -> CodexSessionEntry {
     let (handle, _receiver) = handle_channel(run_id);
-    CodexSessionEntry::new(handle, id, "signature".into())
+    CodexSessionEntry::new(handle, id, &config_with_signature("signature"))
 }
 
 #[tokio::test]
@@ -200,7 +206,7 @@ async fn test_codex_reuse_matching_signature_preserves_native_handle_and_refresh
     session.last_activity = Instant::now() - Duration::from_secs(120);
     let previous = session.last_activity;
     let snapshot = serde_json::to_value(&session.snapshot).unwrap();
-    let reused = session.reuse_handle("signature").expect("matching configuration must reuse");
+    let reused = session.reuse_handle(&config_with_signature("signature")).expect("matching configuration must reuse");
     assert_eq!(reused.run_id, "existing-run");
     assert_eq!(session.run_id, "existing-run");
     assert!(session.last_activity > previous);
@@ -228,14 +234,14 @@ fn test_codex_reuse_mismatch_leaves_entry_unchanged_and_entries_are_isolated() {
     let first_snapshot = serde_json::to_value(&first.snapshot).unwrap();
     let second_snapshot = serde_json::to_value(&second.snapshot).unwrap();
 
-    assert!(first.reuse_handle("different-signature").is_none());
+    assert!(first.reuse_handle(&config_with_signature("different-signature")).is_none());
     assert_eq!(first.last_activity, first_activity);
     assert_eq!(first.run_id, "first-run");
     assert_eq!(first.handle.run_id, "first-run");
     assert_eq!(first.config_signature, "signature");
     assert_eq!(serde_json::to_value(&first.snapshot).unwrap(), first_snapshot);
 
-    assert_eq!(second.reuse_handle("signature").unwrap().run_id, "second-run");
+    assert_eq!(second.reuse_handle(&config_with_signature("signature")).unwrap().run_id, "second-run");
     assert!(second.last_activity > second_activity);
     assert_eq!(second.run_id, "second-run");
     assert_eq!(serde_json::to_value(&second.snapshot).unwrap(), second_snapshot);

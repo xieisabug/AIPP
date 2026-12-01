@@ -112,4 +112,18 @@ describe("desktop attachment registration", () => {
         expect(result.current.composerAttachments).toBeNull();
         expect(result.current.fileInfoList).toBeNull();
     });
+
+    it("should discard a native path registration completed after switching conversations", async () => {
+        let finish!: () => void;
+        vi.mocked(invoke).mockImplementation(() => new Promise(resolve => {
+            finish = () => resolve({ attachment_id: 7 } as never);
+        }));
+        const selected = vi.fn();
+        const { result } = renderHook(() => useFileManagement(selected));
+        const pending = result.current.addLocalPaths(["/repo/old.txt"]);
+        act(() => result.current.restoreFiles([]));
+        await act(async () => { finish(); await pending; });
+        expect(result.current.fileInfoList).toBeNull();
+        expect(selected).not.toHaveBeenCalled();
+    });
 });

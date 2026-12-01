@@ -1110,6 +1110,7 @@ export function useConversationEvents(options: UseConversationEventsOptions) {
                 }
             } else if (conversationEvent.type === "acp_session_state_snapshot") {
                 const snapshotEvent = conversationEvent.data as AcpSessionStateSnapshotEvent;
+                acpSessionSyncRequestIdRef.current += 1;
                 setAcpSessionState(normalizeAcpSessionState(snapshotEvent?.state));
             } else if (conversationEvent.type === "activity_focus_change") {
                 // 处理活动焦点变化事件 - 由后端统一管理闪亮边框状态
@@ -1401,7 +1402,8 @@ export function useConversationEvents(options: UseConversationEventsOptions) {
         functionMapRef.current = functionMap;
     }, []);
 
-    const applyAcpSessionState = useCallback((state: AcpConversationSessionState | null) => {
+    const applyAcpSessionState = useCallback((state: AcpConversationSessionState | null, expectedRevision?: number) => {
+        if (expectedRevision !== undefined && acpSessionSyncRequestIdRef.current !== expectedRevision) return;
         acpSessionSyncRequestIdRef.current += 1;
         setAcpSessionState(normalizeAcpSessionState(state));
     }, []);
@@ -1422,6 +1424,7 @@ export function useConversationEvents(options: UseConversationEventsOptions) {
         runtimeState, // 导出后端语义化运行态（发送按钮等）
         acpSessionState,
         applyAcpSessionState,
+        acpSessionRevision: acpSessionSyncRequestIdRef,
         clearStreamingMessages,
         clearShiningMessages,
         handleError,

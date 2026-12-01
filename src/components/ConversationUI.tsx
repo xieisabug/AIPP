@@ -1,5 +1,6 @@
 import { CLAUDE_PERMISSION_MODES, SESSION_PERMISSION_OPTIONS, isRiskyPermission } from "@/data/agentPermissions";
 import { useClaudeComposerPermissions } from "@/hooks/useClaudeComposerPermissions";
+import { useCodexComposerSettings } from "@/hooks/useCodexComposerSettings";
 import { useNextAgentPermissions } from "@/hooks/useNextAgentPermissions";
 import { composerKey, upsertPersistedRow, type ComposerReceipt } from "@/utils/composerMessage";
 import { afterSendMotion, isSendMotionRunning } from "./conversation/sendMotion";
@@ -270,6 +271,7 @@ function AcpConfigSelect({ option, disabled, onChange }: AcpConfigSelectProps) {
 const EMPTY_STREAMS = new Map();
 
 interface ConversationUIProps {
+    assistantRoster?: AssistantListItem[];
     conversationId: string;
     onChangeConversationId: (conversationId: string) => void;
     pluginList: any[];
@@ -340,6 +342,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
     (
         {
             conversationId,
+            assistantRoster,
             onChangeConversationId,
             pluginList,
             isMobile = false,
@@ -375,21 +378,14 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const typeArchived = conversation?.id === Number(conversationId) && conversation?.conversation_kind === "normal_archive";
         const readOnly = externalReadOnly || typeArchived;
         const newChatAssistant = useRef<number | null>(null);
-        const [assistants, setAssistants] = useState<AssistantListItem[]>([]);
+        const [localAssistants, setAssistants] = useState<AssistantListItem[]>([]);
+        const assistants = assistantRoster ?? localAssistants;
         const [selectedAssistant, setSelectedAssistant] = useState(-1);
         const [selectedAgentModel, setSelectedAgentModel] = useState("");
         const [selectedAgentEffort, setSelectedAgentEffort] = useState("");
-        const [selectedAgentApprovalPolicy, setSelectedAgentApprovalPolicy] = useState("");
-        const [selectedAgentSandbox, setSelectedAgentSandbox] = useState("");
-        const [selectedAgentMode, setSelectedAgentMode] = useState("");
-        useEffect(() => {
-            setSelectedAgentMode("");
-        }, [selectedAssistant]);
-        const handleAgentConfigChange = useCallback((model: string, effort: string, approvalPolicy: string, sandbox: string) => {
+        const handleAgentConfigChange = useCallback((model: string, effort: string) => {
             setSelectedAgentModel(model);
             setSelectedAgentEffort(effort);
-            setSelectedAgentApprovalPolicy(approvalPolicy);
-            setSelectedAgentSandbox(sandbox);
         }, []);
 
         // 对话加载状态
@@ -428,7 +424,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const [acpWorkingDirectory, setAcpWorkingDirectory] = useState<string | null>(null);
         // 运行时信息按助手记录，换助手后旧助手迟到的结果不会被当成当前助手的 Agent 类型
         const [configuredAgent, setConfiguredAgent] = useState<{ assistantId: number; kind: string | null; permissionMode?: string | null } | null>(null);
-        const [acpMutationKey, setAcpMutationKey] = useState<string | null>(null);
+        const [acpMutation, setAcpMutation] = useState<{ conversationId: string; key: string } | null>(null);
+        const acpMutationKey = acpMutation?.conversationId === conversationId ? acpMutation.key : null;
 
         // 常规消息列表
         const [messages, setMessages] = useState<Array<Message>>([]);
@@ -897,12 +894,14 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             setPendingUserMessage,
             acpSessionState: nativeSessionState,
             applyAcpSessionState,
+            acpSessionRevision,
         } = useConversationEvents(conversationEventsOptions);
-        const acpSessionState = useNextAgentPermissions(nativeSessionState);
+        const acpSessionState = useNextAgentPermissions(
+            nativeSessionState?.conversation_id === Number(conversationId) ? nativeSessionState : null
+        );
 
         const acpLoadUnsupportedNoticeRef = useRef<string | null>(null);
         const acpRestoreNoticeRef = useRef<string | null>(null);
-        const acpAutoConnectKeyRef = useRef<string | null>(null);
         const acpConnectionErrorNoticeRef = useRef<string | null>(null);
 
         useEffect(() => {
@@ -1341,9 +1340,14 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const loadedConversation = conversationId && conversation?.id === Number(conversationId) ? conversation : null;
         const activeAssistantId = conversationId ? (loadedConversation?.assistant_id ?? null) : selectedAssistant;
 
-        const agentSnapshot = acpSessionState?.conversation_id === Number(conversationId) ? acpSessionState : null;
+        const agentSnapshot = acpSessionState;
         const assistantRuntime = configuredAgent?.assistantId === activeAssistantId ? configuredAgent : null;
-        const isClaudeComposer = (agentSnapshot?.agent_kind ?? assistantRuntime?.kind) === "claude_sdk";
+        const composerScope = JSON.stringify([conversationId, activeAssistantId]);
+        const composerKind = agentSnapshot?.agent_kind ?? assistantRuntime?.kind;
+        const isClaudeComposer = composerKind === "claude_sdk";
+        const pendingCodex = composerKind === "codex_app_server" && !agentSnapshot?.session_id;
+        const { defaults: codexDefaults, overrides: codexOverrides, choose: chooseCodex } =
+            useCodexComposerSettings(composerScope, activeAssistantId, pendingCodex);
         const handleAcpConfigChange = useCallback(
             async (option: AcpSessionConfigOption, value: string) => {
                 const conversationIdNum = Number(conversationId);
@@ -1356,7 +1360,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     return false;
                 }
 
-                setAcpMutationKey(`config:${option.id}`);
+                const mutation = { conversationId, key: `config:${option.id}` };
+                setAcpMutation(mutation);
                 try {
                     await invoke("set_acp_session_config_option", {
                         conversationId: conversationIdNum,
@@ -1365,7 +1370,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                         expectedSessionId: acpSessionState?.session_id,
                         expectedDriver: acpSessionState?.agent_kind,
                     });
-                    return true;
+                    return currentView.current === conversationId;
                 } catch (error) {
                     toast.error("更新 Agent 配置失败", {
                         description: String(error),
@@ -1373,21 +1378,21 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     });
                     return false;
                 } finally {
-                    setAcpMutationKey(null);
+                    setAcpMutation(current => current === mutation ? null : current);
                 }
             },
             [conversationId, acpSessionState?.agent_capabilities, acpSessionState?.session_id, acpSessionState?.agent_kind]
         );
 
         const { mode: claudeMode, plan: claudePlan, choose: chooseClaudeMode, initialOverride } = useClaudeComposerPermissions(
-            JSON.stringify([conversationId, activeAssistantId]),
+            composerScope,
             assistantRuntime?.permissionMode ?? "default",
             isClaudeComposer ? agentSnapshot : null,
             handleAcpConfigChange,
         );
 
         // 助手运行时API
-        const { assistantRunApi } = useAssistantRuntime({
+        const { assistantRunApi, resolvedAssistant } = useAssistantRuntime({
             beginComposerMessage, finishComposerMessage,
             conversation,
             selectedAssistant,
@@ -1468,9 +1473,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             busySendBehavior,
             selectedAgentModel,
             selectedAgentEffort,
-            selectedAgentApprovalPolicy,
-            selectedAgentSandbox,
-            selectedAgentMode: isClaudeComposer ? undefined : selectedAgentMode,
+            codexOverrides,
             claudePermissionMode: isClaudeComposer ? initialOverride : undefined,
         });
 
@@ -1761,6 +1764,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
 
         // 监听助手列表变化
         useAssistantListListener({
+            enabled: !assistantRoster,
             onAssistantListChanged: useCallback(
                 (assistantList: AssistantListItem[]) => {
                     setAssistants(assistantList);
@@ -1777,13 +1781,11 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         });
 
         // true/false：助手列表里查得到；null：助手列表未加载（如直接打开会话的窗口），无法判断
-        const activeAssistantIsAgent = useMemo<boolean | null>(() => {
-            if (typeArchived || !activeAssistantId || activeAssistantId < 0) {
-                return false;
-            }
-            const assistant = assistants.find((item) => item.id === activeAssistantId);
-            return assistant ? assistant.assistant_type === 4 : null;
-        }, [activeAssistantId, assistants, typeArchived]);
+        const listedAssistant = assistants.find(item => item.id === activeAssistantId);
+        // 直接打开聊天时列表可能尚未加载，总管家也不在联系人列表。复用运行配置已读取的助手类型。
+        const activeAssistantIsAgent = readOnly || !activeAssistantId || activeAssistantId < 0 ? false
+            : listedAssistant ? listedAssistant.assistant_type === 4
+            : resolvedAssistant?.id === activeAssistantId ? resolvedAssistant.type === 4 : null;
         const isAcpAssistant = activeAssistantIsAgent === true;
         const configuredAgentKind = assistantRuntime?.kind ?? null;
 
@@ -1794,18 +1796,10 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         useEffect(() => {
             const assistantId = activeAssistantId;
             const conversationIdNum = Number(conversationId);
-            const connectKey = assistantId && conversationIdNum && !Number.isNaN(conversationIdNum)
-                ? `${conversationIdNum}:${assistantId}`
-                : null;
-            // 目标变了（换助手、换会话、变成普通助手）：作废还在路上的自动连接，
-            // 避免上一个 Agent 的会话状态迟到后套到当前界面上。
-            if (acpAutoConnectKeyRef.current !== connectKey) {
-                acpAutoConnectKeyRef.current = null;
-            }
             if (!assistantId || !isAcpAssistant || isMobilePlatform) {
                 setAcpWorkingDirectory(null);
                 setConfiguredAgent(null);
-                applyAcpSessionState(null);
+                if (activeAssistantIsAgent === false || isMobilePlatform) applyAcpSessionState(null);
                 return;
             }
 
@@ -1815,30 +1809,20 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     if (cancelled) return;
                     setAcpWorkingDirectory(runtimeInfo.working_directory);
                     setConfiguredAgent({ assistantId, kind: runtimeInfo.agent_kind, permissionMode: runtimeInfo.claude_permission_mode });
-                    if (!connectKey) {
+                    if (!conversationIdNum) {
                         return;
                     }
-                    if (acpAutoConnectKeyRef.current === connectKey) {
-                        return;
-                    }
-                    acpAutoConnectKeyRef.current = connectKey;
+                    const revision = acpSessionRevision.current;
                     void invoke<AcpConversationSessionState | null>("ensure_acp_session_connected", {
                         conversationId: conversationIdNum,
                         assistantId,
                     })
                         .then((state) => {
-                            if (acpAutoConnectKeyRef.current !== connectKey) {
-                                return;
-                            }
-                            acpAutoConnectKeyRef.current = null;
-                            applyAcpSessionState(state);
+                            if (!cancelled && state) applyAcpSessionState(state, revision);
                         })
                         .catch((error) => {
-                            console.warn("[ACP] Auto connect failed", { connectKey, error });
-                            if (acpAutoConnectKeyRef.current !== connectKey) {
-                                return;
-                            }
-                            acpAutoConnectKeyRef.current = null;
+                            if (cancelled) return;
+                            console.warn("[ACP] Auto connect failed", { assistantId, conversationIdNum, error });
                             showAcpConnectionError(assistantId, error, runtimeInfo.agent_kind);
                         });
                 })
@@ -1853,10 +1837,12 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             };
         }, [
             activeAssistantId,
+            activeAssistantIsAgent,
             isAcpAssistant,
             isMobilePlatform,
             conversationId,
             applyAcpSessionState,
+            acpSessionRevision,
             showAcpConnectionError,
         ]);
 
@@ -1873,7 +1859,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const executionModeChoice = planModeOption?.options.find(
             (choice) => choice.value.toLowerCase() === "default"
         ) ?? planModeOption?.options.find((choice) => choice.value !== planModeChoice?.value) ?? null;
-        const showPlanModeToggle = shouldShowPlanToggle({
+        const showPlanModeToggle = (composerKind !== "codex_app_server" || pendingCodex || Boolean(planModeOption)) && shouldShowPlanToggle({
             isAgentAssistant: activeAssistantIsAgent,
             agentKind: acpSessionState?.agent_kind ?? configuredAgentKind,
             hasSessionPlanOption: Boolean(planModeOption),
@@ -1881,7 +1867,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         });
         const isPlanMode = isClaudeComposer ? claudePlan : planModeOption && planModeChoice
             ? planModeOption.current_value === planModeChoice.value
-            : selectedAgentMode === "plan";
+            : codexOverrides?.collaboration_mode === "plan";
         const planModeSwitching = Boolean(
             planModeOption && acpMutationKey === `config:${planModeOption.id}`
         );
@@ -1906,14 +1892,15 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     return chooseClaudeMode(claudeMode, enabled);
                 }
                 if (!planModeOption) {
-                    setSelectedAgentMode(enabled ? "plan" : "default");
+                    if (!pendingCodex) return false;
+                    chooseCodex("collaboration_mode", enabled ? "plan" : "default");
                     return true;
                 }
                 const choice = enabled ? planModeChoice : rememberedExecutionChoice ?? executionModeChoice;
                 if (!choice) return false;
                 return handleAcpConfigChange(planModeOption, choice.value);
             },
-            [chooseClaudeMode, claudeMode, isClaudeComposer, executionModeChoice, handleAcpConfigChange, isPlanMode, planModeChoice, planModeOption, rememberedExecutionChoice]
+            [chooseClaudeMode, chooseCodex, pendingCodex, claudeMode, isClaudeComposer, executionModeChoice, handleAcpConfigChange, isPlanMode, planModeChoice, planModeOption, rememberedExecutionChoice]
         );
 
         // 输入框权限胶囊：每个 Agent 只列自己支持的选项。Claude Code 在会话连接前也可选（草稿随首条消息发送）；
@@ -1924,6 +1911,12 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 option.id in SESSION_PERMISSION_OPTIONS || option.category === "permission");
         }, [agentSnapshot?.config_options, isClaudeComposer]);
         const composerPermissionGroups = useMemo<PermissionPillGroup[]>(() => {
+            if (codexDefaults) {
+                return [
+                    { id: "approval_policy", label: "审批策略", value: codexOverrides?.approval_policy ?? codexDefaults.approval_policy, choices: SESSION_PERMISSION_OPTIONS.approval_policy },
+                    { id: "sandbox", label: "沙箱模式", value: codexOverrides?.sandbox ?? codexDefaults.sandbox, choices: SESSION_PERMISSION_OPTIONS.sandbox },
+                ];
+            }
             if (isClaudeComposer) {
                 return [{ id: "permission_mode", label: "执行时的权限模式", value: claudeMode, choices: CLAUDE_PERMISSION_MODES }];
             }
@@ -1945,8 +1938,12 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                         })),
                 };
             });
-        }, [claudeMode, composerPermissionOptions, executionModeChoice, isClaudeComposer, isPlanMode, planModeChoice, planModeOption?.id, rememberedExecutionChoice]);
+        }, [codexDefaults, codexOverrides, claudeMode, composerPermissionOptions, executionModeChoice, isClaudeComposer, isPlanMode, planModeChoice, planModeOption?.id, rememberedExecutionChoice]);
         const handleComposerPermissionChange = useCallback((optionId: string, value: string) => {
+            if (pendingCodex && (optionId === "approval_policy" || optionId === "sandbox")) {
+                chooseCodex(optionId, value);
+                return;
+            }
             if (isClaudeComposer) {
                 void chooseClaudeMode(value, claudePlan);
                 return;
@@ -1959,7 +1956,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 return;
             }
             void handleAcpConfigChange(option, value);
-        }, [chooseClaudeMode, claudePlan, composerPermissionOptions, executionMemoryKey, handleAcpConfigChange, isClaudeComposer, isPlanMode, planModeOption?.id]);
+        }, [chooseCodex, pendingCodex, chooseClaudeMode, claudePlan, composerPermissionOptions, executionMemoryKey, handleAcpConfigChange, isClaudeComposer, isPlanMode, planModeOption?.id]);
 
         // Office 预览里“让 AI 修改”：把修改要求连同选区作为一条消息发到这个会话（不动输入框里的草稿）
         const handleSendRef = useRef(handleSend);
@@ -1979,7 +1976,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             });
         }, [readOnly, officeReceiverConversationId, officeReceiverLabel]);
 
-        const pendingPlanExecutionRef = useRef(false);
+        const pendingPlanExecutionRef = useRef<string | null>(null);
         const planExecutionPrompt = "通过";
         const handleContinuePlanning = useCallback(async () => {
             if (await setAgentPlanMode(true)) {
@@ -1987,11 +1984,11 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             }
         }, [setAgentPlanMode]);
         const handleStartPlanExecution = useCallback(async () => {
-            if (!isPlanMode || await setAgentPlanMode(false)) {
-                pendingPlanExecutionRef.current = true;
+            if ((!isPlanMode || await setAgentPlanMode(false)) && currentView.current === conversationId) {
+                pendingPlanExecutionRef.current = conversationId;
                 setInputText(planExecutionPrompt);
             }
-        }, [isPlanMode, setAgentPlanMode, setInputText]);
+        }, [conversationId, isPlanMode, setAgentPlanMode, setInputText]);
         const handleContinueAgentPlan = useCallback(() => {
             void handleContinuePlanning();
         }, [handleContinuePlanning]);
@@ -2011,10 +2008,19 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         }, [allDisplayMessages, isPlanMode]);
 
         useEffect(() => {
-            if (!pendingPlanExecutionRef.current || inputText !== planExecutionPrompt) return;
-            pendingPlanExecutionRef.current = false;
+            if (pendingPlanExecutionRef.current !== conversationId || inputText !== planExecutionPrompt) return;
+            pendingPlanExecutionRef.current = null;
             handleSend();
-        }, [handleSend, inputText]);
+        }, [conversationId, handleSend, inputText]);
+
+        useLayoutEffect(() => {
+            pendingPlanExecutionRef.current = null;
+            setStatsDialogOpen(false);
+            setExportDialogOpen(false);
+            setPendingScrollMessageId(null);
+            setShowBackToBottom(false);
+            setFocusedContextId(null);
+        }, [conversationId]);
 
         // ============= 详情面板：Agent 工作区（分支/提交/改动/压缩） =============
         // 只在聊天窗口的 Agent 会话里显示；助手列表未加载时以会话快照里的 Agent 类型为准
@@ -2667,8 +2673,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 setSelectedAssistant={setSelectedAssistant}
                                 selectedModel={selectedAgentModel}
                                 selectedEffort={selectedAgentEffort}
-                                selectedApprovalPolicy={selectedAgentApprovalPolicy}
-                                selectedSandbox={selectedAgentSandbox}
                                 onAgentConfigChange={handleAgentConfigChange}
                             />
                             </ButlerQuoteJumpContext.Provider>

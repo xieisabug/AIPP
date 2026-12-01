@@ -12,7 +12,7 @@ import { isMobileExecutableAssistantType } from "../lib/mobileUnsupported";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { navigateMobileConfig } from "@/mobile/navigation";
-import { Check, ChevronDown, Box, Cpu, Brain, ShieldCheck, CircleAlert, Plus } from "lucide-react";
+import { Check, ChevronDown, Cpu, Brain, CircleAlert, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { getErrorMessage } from "@/utils/error";
@@ -136,9 +136,7 @@ interface NewChatComponentProps {
     assistants: AssistantListItem[];
     selectedModel: string;
     selectedEffort: string;
-    selectedApprovalPolicy: string;
-    selectedSandbox: string;
-    onAgentConfigChange: (model: string, effort: string, approvalPolicy: string, sandbox: string) => void;
+    onAgentConfigChange: (model: string, effort: string) => void;
 }
 
 const NewChatComponent: React.FC<NewChatComponentProps> = ({
@@ -148,8 +146,6 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     assistants,
     selectedModel,
     selectedEffort,
-    selectedApprovalPolicy,
-    selectedSandbox,
     onAgentConfigChange,
 }: NewChatComponentProps) => {
     const isMobile = useIsMobile();
@@ -157,7 +153,6 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     const [models, setModels] = useState<AgentModelOption[]>([]);
     const [efforts, setEfforts] = useState<string[]>([]);
     const [isAgentAssistant, setIsAgentAssistant] = useState(false);
-    const [codexDefaults, setCodexDefaults] = useState<{ approval_policy: string; sandbox: string } | null>(null);
     const [loadingConfig, setLoadingConfig] = useState(false);
     const [configError, setConfigError] = useState<string | null>(null);
     const [setupGuide, setSetupGuide] = useState<SetupGuide | null>(null);
@@ -169,16 +164,17 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
             if (!selectedAssistant || selectedAssistant < 0) {
                 setIsAgentAssistant(false);
                 setConfigError(null);
-                setModels([]); setEfforts([]); setCodexDefaults(null); onAgentConfigChange("", "", "", ""); return;
+                setModels([]); setEfforts([]); onAgentConfigChange("", ""); return;
             }
             setLoadingConfig(true);
             setConfigError(null);
             try {
                 const detail = await invoke<any>("get_assistant", { assistantId: selectedAssistant });
+                if (cancelled) return;
                 const isAgent = detail?.assistant?.assistant_type === 4 || detail?.assistant_type === 4 || selectedAssistantInfo?.assistant_type === 4;
                 setIsAgentAssistant(isAgent);
                 if (!isAgent) {
-                    setModels([]); setEfforts([]); setCodexDefaults(null); onAgentConfigChange("", "", "", ""); return;
+                    setModels([]); setEfforts([]); onAgentConfigChange("", ""); return;
                 }
                 const modelList = await invoke<AgentModelOption[]>("get_agent_model_options", {
                     assistantId: selectedAssistant,
@@ -190,18 +186,14 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                 const configuredEffort = detail?.model_configs?.find((config: { name?: string; value?: string | null }) => config.name === "reasoning_effort")?.value;
                 const { model: initialModel, efforts: firstEfforts, effort: initialEffort } =
                     resolveAgentDefaultSelection(nextModels, configuredCode, configuredEffort);
-                const codex = await invoke<{ approval_policy: string; sandbox: string } | null>("get_codex_agent_defaults", { assistantId: selectedAssistant });
-                if (cancelled) return;
-                setCodexDefaults(codex ?? null);
                 setModels(nextModels);
                 setEfforts(firstEfforts);
-                onAgentConfigChange(initialModel?.code ?? "", initialEffort, codex?.approval_policy ?? "", codex?.sandbox ?? "");
+                onAgentConfigChange(initialModel?.code ?? "", initialEffort);
             } catch (error) {
                 if (!cancelled) {
                     setIsAgentAssistant(selectedAssistantInfo?.assistant_type === 4);
                     setModels([]);
                     setEfforts([]);
-                    setCodexDefaults(null);
                     setConfigError(`无法读取 Agent 可用模型：${getErrorMessage(error)}`);
                 }
             } finally {
@@ -341,7 +333,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                                 const nextEffort = model?.default_effort && nextEfforts.includes(model.default_effort)
                                     ? model.default_effort
                                     : nextEfforts.includes(selectedEffort) ? selectedEffort : (nextEfforts[0] ?? "");
-                                onAgentConfigChange(value, nextEffort, codexDefaults?.approval_policy ?? "", codexDefaults?.sandbox ?? "");
+                                onAgentConfigChange(value, nextEffort);
                             }}
                         />
                         <AgentCompactSelect
@@ -350,35 +342,9 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                             placeholder={loadingConfig ? "加载强度" : "选择强度"}
                             icon={<Brain className="h-3.5 w-3.5" />}
                             disabled={loadingConfig || efforts.length === 0}
-                            onChange={(value) => onAgentConfigChange(selectedModel, value, selectedApprovalPolicy, selectedSandbox)}
+                            onChange={(value) => onAgentConfigChange(selectedModel, value)}
                         />
                     </div>
-                    {codexDefaults ? (
-                        <div className="flex items-center gap-2">
-                            <AgentCompactSelect
-                                value={selectedApprovalPolicy}
-                                options={[
-                                    { value: "untrusted", label: "仅读命令自动执行" },
-                                    { value: "on-request", label: "按需请求审批" },
-                                    { value: "never", label: "从不请求审批" },
-                                ]}
-                                placeholder="审批策略"
-                                icon={<Box className="h-3.5 w-3.5" />}
-                                onChange={(value) => onAgentConfigChange(selectedModel, selectedEffort, value, selectedSandbox)}
-                            />
-                            <AgentCompactSelect
-                                value={selectedSandbox}
-                                options={[
-                                    { value: "read-only", label: "只读" },
-                                    { value: "workspace-write", label: "工作区可写" },
-                                    { value: "danger-full-access", label: "完全访问" },
-                                ]}
-                                placeholder="沙箱模式"
-                                icon={<ShieldCheck className="h-3.5 w-3.5" />}
-                                onChange={(value) => onAgentConfigChange(selectedModel, selectedEffort, selectedApprovalPolicy, value)}
-                            />
-                        </div>
-                    ) : null}
                     {configError ? <span className="text-xs text-muted-foreground">{configError}</span> : null}
                 </div>
             ) : null}

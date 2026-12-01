@@ -53,8 +53,6 @@ describe("NewChatComponent Agent Plan mode", () => {
                 assistants={[{ id: 1, name: "Agent", assistant_type: 4 }]}
                 selectedModel=""
                 selectedEffort=""
-                selectedApprovalPolicy=""
-                selectedSandbox=""
                 onAgentConfigChange={vi.fn()}
             />,
         );
@@ -85,8 +83,6 @@ describe("NewChatComponent home hints", () => {
                 assistants={[{ id: 1, name: "普通助手", assistant_type: 0 }]}
                 selectedModel=""
                 selectedEffort=""
-                selectedApprovalPolicy=""
-                selectedSandbox=""
                 onAgentConfigChange={vi.fn()}
             />,
         );
@@ -132,8 +128,6 @@ describe("NewChatComponent setup guide (#155)", () => {
                 assistants={hasAssistant ? [{ id: 1, name: "助手", assistant_type: 0 }] : []}
                 selectedModel=""
                 selectedEffort=""
-                selectedApprovalPolicy=""
-                selectedSandbox=""
                 onAgentConfigChange={vi.fn()}
             />,
         );
@@ -204,8 +198,6 @@ describe("NewChatComponent setup guide placement on desktop", () => {
                 assistants={[{ id: 1, name: "快速使用助手", assistant_type: 0 }]}
                 selectedModel=""
                 selectedEffort=""
-                selectedApprovalPolicy=""
-                selectedSandbox=""
                 onAgentConfigChange={vi.fn()}
             />,
         );

@@ -17,15 +17,17 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
     const [composerAttachments, setFileInfoList] = useState<ComposerAttachment[] | null>(null);
     const fileInfoList = useMemo(() => composerAttachments?.filter((file): file is FileInfo => !("pending" in file)) ?? null, [composerAttachments]);
     const nextPendingId = useRef(-1);
+    const attachmentRevision = useRef(0);
     const activeImports = useRef(new Set<number>());
     useEffect(() => {
         const imports = activeImports.current;
-        return () => imports.clear();
+        return () => { imports.clear(); attachmentRevision.current++; };
     }, []);
 
     const editedSinceRestore = useRef(false);
 
     const clearFileInfoList = useCallback(() => {
+        attachmentRevision.current++;
         editedSinceRestore.current = true;
         activeImports.current.clear();
         setFileInfoList(null);
@@ -116,6 +118,7 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
     );
 
     const addLocalPaths = useCallback(async (paths: string[]) => {
+        const revision = attachmentRevision.current;
         const filePromises = paths.map(async (path) => {
             const name = path.split(/[\\/]/).pop() || path;
 
@@ -131,6 +134,7 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
         });
 
         const results = await Promise.allSettled(filePromises);
+        if (revision !== attachmentRevision.current) return;
         const newFiles = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
         results.forEach((result) => { if (result.status === "rejected") toast.error("文件上传失败: " + fileErrorMessage(result.reason)); });
         if (newFiles.length) editedSinceRestore.current = true;
@@ -141,12 +145,13 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
     }, [getAttachmentType, onFileSelect]);
 
     const handleChooseFile = useCallback(async () => {
+        const revision = attachmentRevision.current;
         console.log("trigger handleChooseFile");
 
         try {
             if (await isAndroid()) {
                 const result = await mobileFileAction("pick");
-                if (result.status === "cancelled") return;
+                if (result.status === "cancelled" || revision !== attachmentRevision.current) return;
                 result.errors?.forEach((error) => toast.error(`文件导入失败: ${error}`));
                 const newFiles: FileInfo[] = [];
                 for (const file of result.files ?? []) {
@@ -164,6 +169,7 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
                         toast.error(`附件 ${file.name} 登记失败: ${fileErrorMessage(error)}`);
                     }
                 }
+                if (revision !== attachmentRevision.current) return;
                 if (newFiles.length) editedSinceRestore.current = true;
                 setFileInfoList((prev) => [...(prev ?? []), ...newFiles]);
                 if (newFiles.length) onFileSelect?.(newFiles);
@@ -173,7 +179,7 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
                 multiple: true,
             });
 
-            if (selected) await addLocalPaths(Array.isArray(selected) ? selected : [selected]);
+            if (selected && revision === attachmentRevision.current) await addLocalPaths(Array.isArray(selected) ? selected : [selected]);
         } catch (error) {
             toast.error("文件选择失败: " + fileErrorMessage(error));
         }
@@ -206,6 +212,7 @@ const useFileManagement = (onFileSelect?: FileSelectCallback) => {
     );
 
     const restoreFiles = useCallback((files: FileInfo[]) => {
+        attachmentRevision.current++;
         editedSinceRestore.current = false;
         activeImports.current.clear();
         setFileInfoList(files.length ? files : null);

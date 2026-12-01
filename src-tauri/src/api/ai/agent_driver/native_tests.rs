@@ -353,6 +353,29 @@ fn test_prepare_missing_acp_cli_is_an_error_without_driver_fallback() {
 }
 
 #[test]
+fn test_codex_composer_choices_survive_omitted_followup_but_not_a_changed_configuration() {
+    let prepare = |fixture: &Fixture, tools: &str| {
+        let mut prepared = fixture.prepare("codex_app_server", vec![]).unwrap();
+        prepared.finalize_mcp_tools(tools.into());
+        let PreparedAgentSession::Codex(config) = prepared else { panic!("expected Codex") };
+        config
+    };
+    let mut first = Fixture::new();
+    first.overrides(&[("approval_policy", "never"), ("sandbox", "read-only"), ("collaboration_mode", "plan")]);
+    let launch = prepare(&first, "[]");
+    let continuation = launch.continuation_signature();
+    let accepts = |next: &CodexAppServerConfig| next.matches_session(&launch.session_signature, continuation.as_deref());
+    let mut followup = Fixture::new();
+    assert!(accepts(&prepare(&followup, "[]")));
+    assert!(!accepts(&prepare(&followup, "[1]")));
+    followup.assistant.model_configs.push(model_config("codex_sandbox", "read-only"));
+    assert!(!accepts(&prepare(&followup, "[]")));
+    let mut explicit = Fixture::new();
+    explicit.overrides(&[("approval_policy", "on-request")]);
+    assert!(!accepts(&prepare(&explicit, "[]")));
+}
+
+#[test]
 fn test_prepare_mcp_finalization_refreshes_each_native_signature_after_overrides() {
     let payload = r#"[{"server_id":7,"tools":[{"tool_name":"read"}]}]"#;
     for api_type in ["acp", "codex_app_server", "claude_sdk"] {

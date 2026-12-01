@@ -40,6 +40,13 @@ use tracing::{debug, error, info, warn};
 
 pub const CODEX_APP_SERVER_API_TYPE: &str = "codex_app_server";
 
+#[derive(Debug, Clone)]
+pub(crate) struct CodexComposerDefaults {
+    pub approval_policy: Option<String>,
+    pub sandbox: Option<String>,
+    pub collaboration_mode: Option<String>,
+}
+
 #[path = "codex_app_server_elicitation.rs"]
 mod elicitation;
 
@@ -60,6 +67,7 @@ pub struct CodexAppServerConfig {
     pub developer_instructions: Option<String>,
     pub selected_mcp_tools_payload: String,
     pub session_signature: String,
+    pub(crate) composer_defaults: Option<CodexComposerDefaults>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -319,12 +327,13 @@ pub struct CodexSessionEntry {
     pub handle: CodexSessionHandle,
     pub snapshot: CodexConversationSessionState,
     pub config_signature: String,
+    continuation_signature: Option<String>,
     pub run_id: String,
     pub last_activity: Instant,
 }
 
 impl CodexSessionEntry {
-    pub fn new(handle: CodexSessionHandle, conversation_id: i64, config_signature: String) -> Self {
+    pub fn new(handle: CodexSessionHandle, conversation_id: i64, config: &CodexAppServerConfig) -> Self {
         Self {
             run_id: handle.run_id.clone(),
             handle,
@@ -333,13 +342,14 @@ impl CodexSessionEntry {
                 agent_kind: CODEX_APP_SERVER_API_TYPE.to_string(),
                 ..Default::default()
             },
-            config_signature,
+            config_signature: config.session_signature.clone(),
+            continuation_signature: config.continuation_signature(),
             last_activity: Instant::now(),
         }
     }
 
-    pub(crate) fn reuse_handle(&mut self, config_signature: &str) -> Option<CodexSessionHandle> {
-        if self.config_signature != config_signature {
+    pub(crate) fn reuse_handle(&mut self, config: &CodexAppServerConfig) -> Option<CodexSessionHandle> {
+        if !config.matches_session(&self.config_signature, self.continuation_signature.as_deref()) {
             return None;
         }
         self.touch();
@@ -439,12 +449,31 @@ pub fn extract_codex_app_server_config(
         developer_instructions: None,
         selected_mcp_tools_payload: String::new(),
         session_signature: String::new(),
+        composer_defaults: None,
     };
     config.session_signature = codex_config_signature(&config);
     Ok(config)
 }
 
 fn codex_config_signature(config: &CodexAppServerConfig) -> String {
+    codex_signature_with_modes(config, &config.approval_policy, &config.sandbox, &config.collaboration_mode)
+}
+
+impl CodexAppServerConfig {
+    /// A later turn without composer overrides continues the live session while
+    /// its provider, configured permissions, tools and other launch settings match.
+    pub(crate) fn continuation_signature(&self) -> Option<String> {
+        let defaults = self.composer_defaults.as_ref()?;
+        Some(codex_signature_with_modes(self, &defaults.approval_policy, &defaults.sandbox, &defaults.collaboration_mode))
+    }
+
+    pub(crate) fn matches_session(&self, launch: &str, continuation: Option<&str>) -> bool {
+        let expected = if self.composer_defaults.is_none() { continuation.unwrap_or(launch) } else { launch };
+        self.session_signature == expected
+    }
+}
+
+fn codex_signature_with_modes(config: &CodexAppServerConfig, approval: &Option<String>, sandbox: &Option<String>, mode: &Option<String>) -> String {
     serde_json::to_string(&json!({
         "instance_id": config.instance_id,
         "cli": config.cli_command,
@@ -452,10 +481,10 @@ fn codex_config_signature(config: &CodexAppServerConfig) -> String {
         "args": config.additional_args,
         "model": config.model,
         "reasoning_effort": config.reasoning_effort,
-        "approval": config.approval_policy,
-        "sandbox": config.sandbox,
+        "approval": approval,
+        "sandbox": sandbox,
         "approvals_reviewer": config.approvals_reviewer,
-        "collaboration_mode": config.collaboration_mode,
+        "collaboration_mode": mode,
         "env": config.env_vars,
         "developer_instructions": config.developer_instructions,
         "selected_mcp": config.selected_mcp_tools_payload,
@@ -3778,6 +3807,7 @@ mod tests {
             developer_instructions: None,
             selected_mcp_tools_payload: String::new(),
             session_signature: String::new(),
+            composer_defaults: None,
         }
     }
 

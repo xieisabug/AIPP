@@ -1,0 +1,133 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { emit } from "@tauri-apps/api/event";
+import { beforeEach, expect, it, vi } from "vitest";
+import { invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
+import ConversationUI from "./ConversationUI";
+
+vi.mock("@tauri-apps/api/core", async () => ({ ...(await import("@/__tests__/mocks/tauri")), isTauri: () => false }));
+vi.mock("@/contexts/AntiLeakageContext", () => ({ useAntiLeakage: () => ({ resetReveal: vi.fn() }) }));
+vi.mock("./conversation/ConversationContent", () => ({ default: () => null }));
+
+const props = { conversationId: "20", pluginList: [], windowLabel: "butler_experiment",
+    hideSidebar: true, hideHeader: true, onChangeConversationId: vi.fn() };
+
+beforeEach(() => {
+    vi.mocked(invoke).mockClear();
+    for (const command of ["get_all_feature_config", "get_conversation_loaded_mcp_tools", "get_mcp_tool_calls_by_conversation",
+        "get_todos", "list_butler_interactions", "list_butler_peer_posts", "list_conversation_artifacts",
+        "get_artifacts_for_completion", "get_bang_list", "get_skills_for_slash_completion",
+        "list_queued_conversation_messages"]) mockInvokeHandler(command, () => []);
+    mockInvokeHandler("get_assistants", () => [{ id: 2, name: "Codex", assistant_type: 4 }, { id: 3, name: "普通", assistant_type: 0 }]);
+    mockInvokeHandler("get_default_new_chat_assistant", () => 2);
+    mockInvokeHandler("get_assistant", args => ({ assistant: { id: args?.assistantId, assistant_type: args?.assistantId === 3 ? 0 : 4 }, model: [] }));
+    mockInvokeHandler("get_platform", () => "windows");
+    mockInvokeHandler("get_selected_text_api", () => "");
+    mockInvokeHandler("get_acp_session_state", () => null);
+    mockInvokeHandler("ensure_acp_session_connected", () => null);
+    mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: "codex_app_server", working_directory: "." }));
+    mockInvokeHandler("get_codex_agent_defaults", () => ({ approval_policy: "untrusted", sandbox: "read-only" }));
+    mockInvokeHandler("get_conversation_runtime_state", () => ({ is_running: false }));
+    mockInvokeHandler("get_shine_state", () => ({ primary_target: { target_type: "none" } }));
+    mockInvokeHandler("get_conversation_with_messages", args => ({
+        conversation: { id: args?.conversationId, assistant_id: args?.conversationId === 30 ? 3 : 2, name: "会话" }, messages: [],
+    }));
+    mockInvokeHandler("ask_ai", () => ({ conversation_id: 20 }));
+});
+
+it("从总管家切到普通助手后，迟到的助手配置不能恢复按钮", async () => {
+    let finish!: (defaults: { approval_policy: string; sandbox: string }) => void;
+    mockInvokeHandler("get_assistants", () => [{ id: 3, name: "普通", assistant_type: 0 }]);
+    mockInvokeHandler("get_codex_agent_defaults", () => new Promise(resolve => { finish = resolve; }));
+    const view = render(<ConversationUI {...props} />);
+    await waitFor(() => expect(finish).toBeDefined());
+    view.rerender(<ConversationUI {...props} conversationId="30" />);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_conversation_with_messages", { conversationId: 30 }));
+    await act(async () => finish({ approval_policy: "never", sandbox: "read-only" }));
+    expect(screen.queryByRole("button", { name: /权限模式|Plan 模式/ })).toBeNull();
+});
+
+it.each(["20", ""])("首次发送前采用助手默认值，发送用户实际选择的字段，入口 %s", async id => {
+    const user = userEvent.setup();
+    const { container } = render(<ConversationUI {...props} conversationId={id} />);
+    const pill = await screen.findByRole("button", { name: "权限模式：只读免审 · 只读" });
+    await user.click(pill);
+    await user.click(screen.getByRole("menuitemradio", { name: /按需询问/ }));
+    await user.click(screen.getByRole("button", { name: "Plan 模式" }));
+    fireEvent.click(container.querySelector('[data-aipp-slot="chat-input-send-button"]')!);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("ask_ai", expect.objectContaining({
+        request: expect.objectContaining({ assistant_id: 2, conversation_id: id }),
+        overrideModelConfig: { approval_policy: "on-request", collaboration_mode: "plan" },
+    })));
+});
+
+it("直接打开 Claude Code 私聊时读取助手的权限模式，首次发送即可进入规划", async () => {
+    mockInvokeHandler("get_agent_runtime_info", () => ({
+        agent_kind: "claude_sdk", claude_permission_mode: "acceptEdits", working_directory: ".",
+    }));
+    const view = render(<ConversationUI {...props} />);
+    expect(await screen.findByRole("button", { name: "权限模式：自动接受编辑" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Plan 模式" }));
+    fireEvent.click(view.container.querySelector('[data-aipp-slot="chat-input-send-button"]')!);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("ask_ai", expect.objectContaining({
+        request: expect.objectContaining({ assistant_id: 2, conversation_id: "20" }),
+        overrideModelConfig: { permission_mode: "plan" },
+    })));
+});
+
+it("切换后会话仍在读取时，发送操作保留草稿，不能创建其他对话", async () => {
+    const view = render(<ConversationUI {...props} />);
+    await screen.findByRole("button", { name: /权限模式/ });
+    mockInvokeHandler("get_conversation_with_messages", () => new Promise(() => {}));
+    view.rerender(<ConversationUI {...props} conversationId="21" />);
+    const composer = screen.getByRole("textbox");
+    fireEvent.change(composer, { target: { value: "给第二段会话" } });
+    fireEvent.click(view.container.querySelector('[data-aipp-slot="chat-input-send-button"]')!);
+    await act(async () => {});
+    expect(invoke.mock.calls.some(([command]) => command === "ask_ai")).toBe(false);
+    expect(composer).toHaveValue("给第二段会话");
+});
+
+it("同一助手的另一个会话独立显示默认值，连接后显示会话值，普通助手隐藏按钮", async () => {
+    const user = userEvent.setup();
+    const view = render(<ConversationUI {...props} />);
+    const plan = await screen.findByRole("button", { name: "Plan 模式" });
+    const composer = screen.getByRole("textbox");
+    fireEvent.change(composer, { target: { value: "第一段会话的草稿" } });
+    await user.click(plan);
+    await user.click(await screen.findByRole("button", { name: /权限模式/ }));
+    await user.click(screen.getByRole("menuitemradio", { name: /工作区可写/ }));
+    view.rerender(<ConversationUI {...props} conversationId="21" />);
+    expect(await screen.findByRole("button", { name: "权限模式：只读免审 · 只读" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Plan 模式" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("textbox")).toBe(composer);
+    expect(composer).toHaveValue("");
+    await act(() => emit("conversation_event_21", { type: "acp_session_state_snapshot", data: { state: {
+        conversation_id: 21, session_id: "connected", agent_kind: "codex_app_server", config_options: [{
+            id: "approval_policy", name: "审批策略", category: "approval", current_value: "never",
+            options: [{ value: "never", name: "不问询" }],
+        }],
+    } } }));
+    expect(await screen.findByRole("button", { name: "权限模式：不问询" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Plan 模式" })).toBeNull();
+    view.rerender(<ConversationUI {...props} conversationId="30" />);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /权限模式|Plan 模式/ })).toBeNull());
+});
+
+it("会话连接返回前收到更新的快照，迟到的连接结果不能覆盖在线权限", async () => {
+    let finish!: () => void;
+    mockInvokeHandler("ensure_acp_session_connected", () => new Promise(resolve => {
+        finish = () => resolve({ conversation_id: 20, session_id: "older", agent_kind: "codex_app_server", config_options: [] });
+    }));
+    render(<ConversationUI {...props} />);
+    await screen.findByRole("button", { name: "权限模式：只读免审 · 只读" });
+    await act(() => emit("conversation_event_20", { type: "acp_session_state_snapshot", data: { state: {
+        conversation_id: 20, session_id: "hot", agent_kind: "codex_app_server", config_options: [{
+            id: "sandbox", name: "沙箱模式", category: "sandbox", current_value: "workspace-write",
+            options: [{ value: "workspace-write", name: "工作区可写" }],
+        }],
+    } } }));
+    expect(await screen.findByRole("button", { name: "权限模式：工作区可写" })).toBeVisible();
+    await act(async () => finish());
+    expect(screen.getByRole("button", { name: "权限模式：工作区可写" })).toBeVisible();
+});
