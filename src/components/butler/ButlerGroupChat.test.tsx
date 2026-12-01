@@ -262,16 +262,22 @@ describe("ButlerGroupChat", () => {
     });
 
     it("should quote a member reply with the private chat quote button and chip", async () => {
+        let reject!: (error: Error) => void;
+        api.postButlerGroupMessage.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
         renderChat();
         const reply = await screen.findByText("初稿如下");
         fireEvent.click(within(reply.closest("[data-aipp-slot='butler-group-member-message']") as HTMLElement).getByLabelText("引用回复"));
         expect(document.querySelector('[data-aipp-slot="butler-quote-chip"]')).toHaveTextContent("写作助手初稿如下");
         fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "第二段改短" } });
         fireEvent.click(screen.getByLabelText("发送"));
-        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "第二段改短", 3, []));
-        // 发出去的消息带着私聊同款的引用标签
-        await waitFor(() => expect(document.querySelector('[data-aipp-slot="butler-message-quote"]')).toHaveTextContent("写作助手：初稿如下"));
+        expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "第二段改短", 3, []);
+        expect(document.querySelector('[data-aipp-slot="butler-message-quote"]')).toHaveTextContent("写作助手：初稿如下");
         expect(document.querySelector('[data-aipp-slot="butler-quote-chip"]')).toBeNull();
+        await act(async () => reject(new Error("连接中断")));
+        expect(document.querySelector('[data-aipp-slot="butler-quote-chip"]')).toHaveTextContent("写作助手初稿如下");
+        fireEvent.click(screen.getByLabelText("发送"));
+        expect(api.postButlerGroupMessage.mock.calls[1]).toEqual(api.postButlerGroupMessage.mock.calls[0]);
+        await waitFor(() => expect(screen.queryByText("发送中")).toBeNull());
     });
 
     it("should insert a member name when choosing an @ suggestion", async () => {
@@ -309,7 +315,7 @@ describe("ButlerGroupChat", () => {
         fireEvent.click(await screen.findByLabelText("移除 shot.png"));
         expect(screen.getByLabelText("停止")).toBeInTheDocument();
         paste();
-        await screen.findByLabelText("移除 shot.png");
+        await screen.findByLabelText("预览 shot.png");
         api.postButlerGroupMessage.mockRejectedValueOnce(new Error("连接中断"));
         fireEvent.click(screen.getByLabelText("发送"));
         await screen.findByLabelText("移除 shot.png");

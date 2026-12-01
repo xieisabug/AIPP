@@ -1,5 +1,6 @@
 import { newComposerMessage, type ComposerReceipt } from "@/utils/composerMessage";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { ButlerQuoteState } from "@/components/butler/ButlerQuote";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { throttle } from "lodash";
@@ -47,8 +48,8 @@ export interface UseConversationOperationsProps {
     selectedAgentMode?: string;
     claudePermissionMode?: string;
     /** 管家会话中的引用回复：发送时携带稳定身份，发送后清除 */
-    quote?: { kind: string; id: number } | null;
-    clearQuote?: () => void;
+    quote?: ButlerQuoteState["quote"];
+    setQuote?: ButlerQuoteState["setQuote"];
 }
 
 export interface UseConversationOperationsReturn {
@@ -105,12 +106,18 @@ export function useConversationOperations({
     selectedAgentMode = "",
     claudePermissionMode,
     quote = null,
-    clearQuote,
+    setQuote,
 }: UseConversationOperationsProps): UseConversationOperationsReturn {
     const isMobilePlatform = useIsMobilePlatform();
     const viewId = viewConversationId ?? String(conversation?.id ?? "");
-    const latestComposer = useRef({ viewId, quote, fileInfoList });
-    latestComposer.current = { viewId, quote, fileInfoList };
+    const latestComposer = useRef({ viewId, fileInfoList });
+    latestComposer.current = { viewId, fileInfoList };
+    // 引用由外层管家窗口持有。切换会话、卸载输入框或再次发送后，旧回执不能把引用放回。
+    const lastQuoteSubmission = useRef<string | undefined>(undefined);
+    useLayoutEffect(() => () => { lastQuoteSubmission.current = undefined; }, [viewId]);
+    const clearSubmittedQuote = () => {
+        if (quote) setQuote?.(current => current === quote ? null : current);
+    };
     const clearAcceptedMobileInput = () => {
         setInputText(current => current === inputText ? "" : current);
         if (latestComposer.current.viewId === viewId && latestComposer.current.fileInfoList === fileInfoList) clearFileInfoList();
@@ -118,8 +125,10 @@ export function useConversationOperations({
 
     const beginSend = (text: string, direct: { prompt: string } | undefined) => {
         if (direct || !onComposerMessage) return;
-        const row = newComposerMessage(conversation?.id ?? 0, text, fileInfoList);
+        const row = newComposerMessage(conversation?.id ?? 0, text, fileInfoList, quote);
         onComposerMessage(row);
+        lastQuoteSubmission.current = row.clientRequestId;
+        clearSubmittedQuote();
         // 桌面端文字与附件一起随气泡离开输入框（附件已画在气泡里）；回执要等后端处理完附件，不能等它再清。
         if (!isMobilePlatform) {
             setInputText("");
@@ -133,6 +142,7 @@ export function useConversationOperations({
         if (receipt.error && !accepted) {
             // setInputText is bound to the draft in which this submission was made.
             setInputText(text => text || inputText);
+            if (quote && lastQuoteSubmission.current === key) setQuote?.(current => current ?? quote);
             if (!isMobilePlatform && fileInfoList?.length && latestComposer.current.viewId === viewId) {
                 returnFileInfoList?.(fileInfoList);
             }
@@ -142,7 +152,6 @@ export function useConversationOperations({
         const current = latestComposer.current;
         if (current.viewId === viewId) {
             if (current.fileInfoList === fileInfoList) clearFileInfoList();
-            if (current.quote === quote) clearQuote?.();
         }
         return accepted;
     };
@@ -375,7 +384,7 @@ export function useConversationOperations({
                             return;
                         }
                         if (direct) return;
-                        clearQuote?.();
+                        clearSubmittedQuote();
                         if (isMobilePlatform) clearAcceptedMobileInput();
                         else { setInputText(""); clearFileInfoList(); }
                     })
@@ -592,7 +601,7 @@ export function useConversationOperations({
             }
 
             if (!direct) {
-                clearQuote?.();
+                clearSubmittedQuote();
                 if (!isMobilePlatform) {
                     setInputText("");
                     clearFileInfoList();

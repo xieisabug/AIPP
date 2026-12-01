@@ -16,7 +16,7 @@ export interface ButlerQuoteTarget {
 
 export interface ButlerQuoteState {
     quote: ButlerQuoteTarget | null;
-    setQuote: (quote: ButlerQuoteTarget | null) => void;
+    setQuote: React.Dispatch<React.SetStateAction<ButlerQuoteTarget | null>>;
 }
 
 /** 只在管家联系人/总管家会话中提供；普通聊天为 null，不出现引用入口。 */

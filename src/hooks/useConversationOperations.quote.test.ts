@@ -1,4 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { readMessageQuote, type ButlerQuoteTarget } from "@/components/butler/ButlerQuote";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { useConversationOperations } from "./useConversationOperations";
@@ -10,6 +12,8 @@ vi.mock("./useConversationManager", () => ({
     default: () => ({ deleteConversation: vi.fn(), updateConversationName: vi.fn() }),
 }));
 
+const originalQuote: ButlerQuoteTarget = { kind: "task", id: 41, label: "写作任务", excerpt: "周报初稿" };
+
 function setup(aiIsResponsing: boolean, overrides: Record<string, unknown> = {}) {
     const props: any = {
         conversation: { id: 20, assistant_id: 2, conversation_kind: "butler_contact" },
@@ -19,12 +23,15 @@ function setup(aiIsResponsing: boolean, overrides: Record<string, unknown> = {})
         aiIsResponsing, setAiIsResponsing: vi.fn(), onChangeConversationId: vi.fn(), setShiningMessageIds: vi.fn(),
         setManualShineMessage: vi.fn(), updateShiningMessages: vi.fn(), clearShiningMessages: vi.fn(),
         assistantTypePluginMap: new Map(), assistantRunApi: {},
-        quote: { kind: "task", id: 41 }, clearQuote: vi.fn(),
+        quote: originalQuote,
         busySendBehavior: "interrupt",
         ...overrides,
     };
-    const { result } = renderHook(() => useConversationOperations(props));
-    return { result, props };
+    const { result, rerender } = renderHook(() => {
+        const [quote, setQuote] = useState<ButlerQuoteTarget | null>(props.quote);
+        return { ...useConversationOperations({ ...props, quote, setQuote }), quote, setQuote };
+    });
+    return { result, props, rerender };
 }
 
 describe("useConversationOperations quote reply", () => {
@@ -41,7 +48,7 @@ describe("useConversationOperations quote reply", () => {
         let draft = "再改短一点";
         const onComposerMessage = vi.fn();
         const onComposerResult = vi.fn();
-        const { result, props } = setup(false, { onComposerMessage, onComposerResult,
+        const { result } = setup(false, { onComposerMessage, onComposerResult,
             setInputText: (value: string | ((text: string) => string)) => { draft = typeof value === "function" ? value(draft) : value; },
         });
         act(() => { result.current.handleSend(); });
@@ -51,11 +58,15 @@ describe("useConversationOperations quote reply", () => {
             request: expect.objectContaining({client_request_id: row.clientRequestId}),
         }));
         expect(draft).toBe("");
+        expect(result.current.quote).toBeNull();
+        expect(readMessageQuote(row)).toEqual({ label: "周报初稿" });
         draft = "后写的草稿";
+        const nextQuote = { ...originalQuote, id: 42 };
+        act(() => result.current.setQuote(nextQuote));
         await act(async () => reject(new Error("插件拒绝")));
         expect(draft).toBe("后写的草稿");
         expect(onComposerResult).toHaveBeenCalledWith(row.clientRequestId, { conversationId: 20, error: "插件拒绝" });
-        expect(props.clearQuote).not.toHaveBeenCalled();
+        expect(result.current.quote).toEqual(nextQuote);
     });
 
     it("should use the queue receipt when its notification has not arrived", async () => {
@@ -66,12 +77,38 @@ describe("useConversationOperations quote reply", () => {
         const { result } = setup(true, { onComposerMessage, onQueuedAccepted, onComposerResult: () => false });
         act(() => { result.current.handleSend(); });
         const row = onComposerMessage.mock.calls[0][0];
+        expect(result.current.quote).toBeNull();
+        expect(readMessageQuote(row)).toEqual({ label: "周报初稿" });
+        act(() => result.current.setQuote(originalQuote));
         const queued = { id: 7, conversation_id: 20, request_json: JSON.stringify({client_request_id: row.clientRequestId}) };
         expect(invoke).toHaveBeenCalledWith("enqueue_conversation_message", expect.objectContaining({
             request: expect.objectContaining({client_request_id: row.clientRequestId}), queueKind: "interrupt",
         }));
         await act(async () => confirm(queued));
         expect(onQueuedAccepted).toHaveBeenCalledWith(queued);
+        expect(result.current.quote).toBe(originalQuote);
+    });
+
+    it.each([false, true])("should restore the submitted quote when delivery fails (already replying: %s)", async (busy) => {
+        let reject!: (error: Error) => void;
+        mockInvokeHandler(busy ? "enqueue_conversation_message" : "ask_ai",
+            () => new Promise((_resolve, fail) => { reject = fail; }));
+        const { result } = setup(busy, { onComposerMessage: vi.fn() });
+        act(() => { result.current.handleSend(); });
+        expect(result.current.quote).toBeNull();
+        await act(async () => reject(new Error("未保存")));
+        expect(result.current.quote).toEqual(originalQuote);
+    });
+
+    it("should leave the new conversation without a quote when the previous send fails", async () => {
+        let reject!: (error: Error) => void;
+        mockInvokeHandler("ask_ai", () => new Promise((_resolve, fail) => { reject = fail; }));
+        const { result, props, rerender } = setup(false, { viewConversationId: "20", onComposerMessage: vi.fn() });
+        act(() => { result.current.handleSend(); });
+        props.viewConversationId = "21";
+        rerender();
+        await act(async () => reject(new Error("未保存")));
+        expect(result.current.quote).toBeNull();
     });
 
     it("should send the continuation through the current conversation with its attachments", async () => {
@@ -109,22 +146,22 @@ describe("useConversationOperations quote reply", () => {
 
     it("should send the stable quote identity with the message and clear the quote", async () => {
         mockInvokeHandler("ask_ai", () => ({ conversation_id: 20, request_prompt_result_with_context: "" }));
-        const { result, props } = setup(false);
+        const { result } = setup(false);
         await act(async () => { result.current.handleSend(); });
         await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("ask_ai", expect.objectContaining({
             request: expect.objectContaining({ prompt: "再改短一点", quote: { kind: "task", id: 41 } }),
         })));
-        expect(props.clearQuote).toHaveBeenCalled();
+        expect(result.current.quote).toBeNull();
     });
 
     it("should keep the quote on a message queued while the assistant is still running", async () => {
         mockInvokeHandler("enqueue_conversation_message", () => ({}));
-        const { result, props } = setup(true);
+        const { result } = setup(true);
         await act(async () => { result.current.handleSend(); });
         await waitFor(() => expect(vi.mocked(invoke)).toHaveBeenCalledWith("enqueue_conversation_message", expect.objectContaining({
             request: expect.objectContaining({ quote: { kind: "task", id: 41 } }),
         })));
-        await waitFor(() => expect(props.clearQuote).toHaveBeenCalled());
+        await waitFor(() => expect(result.current.quote).toBeNull());
     });
     it.each(["谢谢", "为什么这样做？", "报告改成演示稿", "先停一下"])("should leave meaning of %s to the assistant without an implicit goal intent", async (prompt) => {
         mockInvokeHandler("ask_ai", () => ({ conversation_id: 20, request_prompt_result_with_context: "" }));
@@ -168,7 +205,7 @@ describe("useConversationOperations quote reply", () => {
         await waitFor(() => expect(toastMock.error).toHaveBeenCalledWith(expect.stringContaining("目标回合已结束")));
         expect(props.setInputText).not.toHaveBeenCalled();
         expect(props.clearFileInfoList).not.toHaveBeenCalled();
-        expect(props.clearQuote).not.toHaveBeenCalled();
+        expect(result.current.quote).toBe(originalQuote);
         expect(invoke).not.toHaveBeenCalledWith("ask_ai", expect.anything());
     });
 

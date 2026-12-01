@@ -77,7 +77,7 @@ import { useTextSelection } from "@/hooks/useTextSelection";
 import { useAssistantRuntime } from "@/hooks/useAssistantRuntime";
 import { ButlerResultsOnlyContext } from "./butler/ButlerPresentationContext";
 import { useNativeChoices } from "./choices/useNativeChoices";
-import { ButlerQuoteButton, ButlerQuoteChip, ButlerQuoteJumpContext, isQuotableMessage, quoteExcerpt, useButlerQuote } from "./butler/ButlerQuote";
+import { ButlerQuoteButton, ButlerQuoteChip, ButlerQuoteJumpContext, isQuotableMessage, quoteExcerpt, readMessageQuote, useButlerQuote } from "./butler/ButlerQuote";
 import { restoreTranscriptPosition } from "./conversation/restoreTranscriptPosition";
 import { useButlerTranscript } from "@/components/butler/useButlerTranscript";
 import ButlerHeldToolCalls from "@/components/butler/ButlerHeldToolCalls";
@@ -1050,9 +1050,11 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             return queuedMessages.map((queued) => {
                 const queueKind = queued.queue_kind === "interrupt" ? "interrupt" : "normal";
                 const createdTime = queued.created_time ? new Date(queued.created_time) : new Date();
-                let payload: { recovered_question_id?: string; client_request_id?: string } = {};
+                let payload: { recovered_question_id?: string; client_request_id?: string; quote?: { kind: string; id: number } } = {};
                 try { payload = JSON.parse(queued.request_json); } catch { /* Legacy queue record. */ }
                 const recoveryId = queueKind === "interrupt" ? payload.recovered_question_id : undefined;
+                const localRow = payload.quote && payload.client_request_id
+                    ? composerRows.find(row => row.clientRequestId === payload.client_request_id) : undefined;
                 return {
                     clientRequestId: payload.client_request_id,
                     id: -queued.id,
@@ -1072,6 +1074,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     regenerate: null,
                     attachment_list: [],
                     metadata_json: JSON.stringify({
+                        quote: payload.quote ? { ...payload.quote, label: (localRow && readMessageQuote(localRow)?.label) || "引用回复" } : undefined,
                         ...(recoveryId ? { origin: "internal", recovered_question_id: recoveryId } : {}),
                         queue_status: "queued",
                         queue_kind: queueKind,
@@ -1079,7 +1082,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     }),
                 };
             });
-        }, [queuedMessages]);
+        }, [queuedMessages, composerRows]);
 
         const persistedMessages = persistedSnapshot?.conversation.id === Number(conversationId)
             ? persistedSnapshot.messages
@@ -1438,7 +1441,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             closeTitleEditDialog,
         } = useConversationOperations({
             quote: butlerQuote?.quote ?? null,
-            clearQuote: clearButlerQuote,
+            setQuote: setButlerQuote,
             viewConversationId: conversationId,
             onQueuedAccepted: acceptQueuedReceipt,
             onComposerMessage: beginComposerMessage,

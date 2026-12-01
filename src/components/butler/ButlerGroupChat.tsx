@@ -189,12 +189,12 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
         });
         setSending(true);
         setDraft("");
+        setQuote(null);
         clearFileInfoList();
         try {
             const message = await groups.postButlerGroupMessage(groupId, requestKey, body, replyTo, ids);
             if (epoch !== historyEpoch.current) return;
             pendingPost.current = null;
-            setQuote(current => current === quote ? null : current);
             // 用同一 request_key 将正式序号交给已经上屏的气泡；等发送动画结束再换，避免整表重渲染掉帧。
             afterSendMotion(() => {
                 if (epoch !== historyEpoch.current) return;
@@ -206,6 +206,7 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
             if (epoch !== historyEpoch.current) return;
             setLocalPost(current => current && { ...current, sendStatus: "failed", sendError: String(error) });
             setDraft(current => current || body);
+            if (quote) setQuote(current => current ?? quote);
             returnFiles(files);
             // 草稿保留，重试时沿用同一个 request key，后端不会重复入群
             toast.error(`发送群消息失败：${error}`);

@@ -1,4 +1,5 @@
 import { AttachmentType, type FileInfo, type Message } from "@/data/Conversation";
+import type { ButlerQuoteTarget } from "@/components/butler/ButlerQuote";
 
 export interface ComposerReceipt {
     conversationId: number;
@@ -26,13 +27,14 @@ function composerAttachments(files: FileInfo[] | null | undefined) {
     return attachments.length ? attachments : undefined;
 }
 
-export function newComposerMessage(conversationId: number, content: string, files?: FileInfo[] | null): Message {
+export function newComposerMessage(conversationId: number, content: string, files?: FileInfo[] | null, quote?: ButlerQuoteTarget | null): Message {
     return {
         clientRequestId: crypto.randomUUID(), sendStatus: "sending", id: nextTemporaryId--,
         conversation_id: conversationId, message_type: "user", content, created_time: new Date(),
         start_time: null, finish_time: null, llm_model_id: null, token_count: 0,
         input_token_count: 0, output_token_count: 0, regenerate: null,
         attachment_list: composerAttachments(files),
+        metadata_json: quote ? JSON.stringify({ quote: { kind: quote.kind, id: quote.id, label: quote.excerpt || quote.label } }) : undefined,
     };
 }
 

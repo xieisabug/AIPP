@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ButlerGroupMessage } from "@/data/ButlerGroup";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
-import { ButlerQuoteContext, ButlerQuoteJumpContext, type ButlerQuoteTarget } from "./ButlerQuote";
+import { ButlerQuoteContext, ButlerQuoteJumpContext, type ButlerQuoteState } from "./ButlerQuote";
 import ButlerGroupMessageRow, { toChatMessage } from "./ButlerGroupMessageRow";
 
 // 只替换渲染成本高的叶子组件；MessageItem、右键菜单、悬浮操作与引用标签用真实实现。
@@ -25,7 +25,7 @@ const memberReply: ButlerGroupMessage = { ...base, seq: 3, sender_member: 2, sen
 const userReply: ButlerGroupMessage = { ...base, seq: 4, body: "第二段改短", reply_to: 3 };
 
 function renderRow(message: ButlerGroupMessage, quoted?: ButlerGroupMessage) {
-    const setQuote = vi.fn((_: ButlerQuoteTarget | null) => {});
+    const setQuote = vi.fn<ButlerQuoteState["setQuote"]>();
     // 管家窗口在外层提供防泄露上下文，这里同样提供。
     render(<AntiLeakageProvider enabled={false}><ButlerQuoteContext.Provider value={{ quote: null, setQuote }}>
         <ButlerGroupMessageRow groupId={7} message={message} quoted={quoted} />
