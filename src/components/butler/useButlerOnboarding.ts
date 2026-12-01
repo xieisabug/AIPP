@@ -26,10 +26,6 @@ export interface OnboardingState {
     trustedWorkspaces: TrustedWorkspace[];
     trustAllWorkspaces: boolean;
     // Step 4
-    feishuEnabled: boolean;
-    feishuAppId: string;
-    feishuAppSecret: string;
-    feishuBaseUrl: string;
 }
 
 const TOTAL_STEPS = 5;
@@ -49,10 +45,6 @@ const initialState: OnboardingState = {
     mainWorkspaceDescription: BUTLER_MAIN_WORKSPACE_DEFAULT_DESCRIPTION,
     trustedWorkspaces: [],
     trustAllWorkspaces: false,
-    feishuEnabled: false,
-    feishuAppId: "",
-    feishuAppSecret: "",
-    feishuBaseUrl: "https://open.feishu.cn",
 };
 
 interface UseButlerOnboardingOptions {
@@ -62,9 +54,6 @@ interface UseButlerOnboardingOptions {
     existingTrustAll?: boolean;
     existingMainWorkspace?: TrustedWorkspace | null;
     existingTrustedWorkspaces?: TrustedWorkspace[];
-    existingFeishuEnabled?: boolean;
-    existingFeishuAppId?: string;
-    existingFeishuBaseUrl?: string;
 }
 
 export function useButlerOnboarding(options: UseButlerOnboardingOptions = {}) {
@@ -78,14 +67,8 @@ export function useButlerOnboarding(options: UseButlerOnboardingOptions = {}) {
         mainWorkspaceDescription:
             options.existingMainWorkspace?.description || BUTLER_MAIN_WORKSPACE_DEFAULT_DESCRIPTION,
         trustedWorkspaces: options.existingTrustedWorkspaces || [],
-        feishuEnabled: options.existingFeishuEnabled || false,
-        feishuAppId: options.existingFeishuAppId || "",
-        feishuBaseUrl: options.existingFeishuBaseUrl || "https://open.feishu.cn",
     }), [
         options.existingDisplayName,
-        options.existingFeishuAppId,
-        options.existingFeishuBaseUrl,
-        options.existingFeishuEnabled,
         options.existingMainWorkspace,
         options.existingModelId,
         options.existingTrustAll,
@@ -253,23 +236,6 @@ export function useButlerOnboarding(options: UseButlerOnboardingOptions = {}) {
         }));
     }, []);
 
-    // Step 4 setters
-    const setFeishuEnabled = useCallback((enabled: boolean) => {
-        setState((prev) => ({ ...prev, feishuEnabled: enabled }));
-    }, []);
-
-    const setFeishuAppId = useCallback((appId: string) => {
-        setState((prev) => ({ ...prev, feishuAppId: appId }));
-    }, []);
-
-    const setFeishuAppSecret = useCallback((secret: string) => {
-        setState((prev) => ({ ...prev, feishuAppSecret: secret }));
-    }, []);
-
-    const setFeishuBaseUrl = useCallback((url: string) => {
-        setState((prev) => ({ ...prev, feishuBaseUrl: url }));
-    }, []);
-
     // Navigation
     const goNext = useCallback(() => {
         setState((prev) => ({
@@ -331,10 +297,6 @@ export function useButlerOnboarding(options: UseButlerOnboardingOptions = {}) {
         removeTrustedWorkspace,
         updateWorkspaceDescription,
         // Step 4
-        setFeishuEnabled,
-        setFeishuAppId,
-        setFeishuAppSecret,
-        setFeishuBaseUrl,
         // Navigation
         goNext,
         goPrev,

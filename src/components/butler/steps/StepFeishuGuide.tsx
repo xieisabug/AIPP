@@ -1,218 +1,175 @@
-import React from "react";
-import { useFeishuRuntimeStatus } from "@/hooks/useFeishuRuntimeStatus";
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import {
-    CheckCircle2,
-    ExternalLink,
-    Loader2,
-    MessageSquare,
-    RefreshCw,
-    XCircle,
-} from "lucide-react";
+import { confirmDialog } from "@/components/common/ConfirmHost";
+import { useFeishuRuntimeStatus } from "@/hooks/useFeishuRuntimeStatus";
+import { getErrorMessage } from "@/utils/error";
 
-interface StepFeishuGuideProps {
-    feishuEnabled: boolean;
-    feishuAppId: string;
-    feishuAppSecret: string;
-    feishuBaseUrl: string;
-    onEnabledChange: (enabled: boolean) => void;
-    onAppIdChange: (appId: string) => void;
-    onAppSecretChange: (secret: string) => void;
-    onBaseUrlChange: (url: string) => void;
+interface Ticket { url: string; svg: string; interval: number }
+type Progress = { state: "waiting"; interval: number } | { state: "ready"; app_id: string; owner_known: boolean };
+const pause = (seconds: number) => new Promise(resolve => setTimeout(resolve, seconds * 1000));
+
+export default function StepFeishuGuide() {
+    const connection = useFeishuRuntimeStatus();
+    return <FeishuConnectionGuide connection={connection} />;
 }
 
-const FEISHU_GUIDE_STEPS = [
-    {
-        title: "登录飞书开放平台",
-        content: "访问 open.feishu.cn，使用管理员账号登录飞书开放平台。",
-        link: "https://open.feishu.cn",
-    },
-    {
-        title: "创建企业自建应用",
-        content: '点击"创建应用" → 选择"企业自建应用" → 填写应用名称和描述。',
-    },
-    {
-        title: "添加机器人能力",
-        content: '进入应用详情 → 左侧菜单"添加应用能力" → 选择"机器人"。',
-    },
-    {
-        title: "开启长连接模式",
-        content: '左侧菜单"事件与回调" → "事件配置方式"选择"使用长连接接收事件"。',
-    },
-    {
-        title: "获取凭证",
-        content: '在"凭证与基础信息"页获取 App ID 和 App Secret，填入下方配置。',
-    },
-    {
-        title: "发布应用",
-        content: '完成配置后点击"版本管理与发布" → "创建版本" → 提交审核发布。',
-    },
-];
+export function FeishuConnectionGuide({ connection }: { connection: ReturnType<typeof useFeishuRuntimeStatus> }) {
+    const { status, readError, refresh } = connection;
+    const [manual, setManual] = useState(false);
+    const [changing, setChanging] = useState(false);
+    const [platform, setPlatform] = useState("feishu");
+    const [appId, setAppId] = useState("");
+    const [secret, setSecret] = useState("");
+    const [owner, setOwner] = useState("");
+    const [groupMentions, setGroupMentions] = useState(false);
+    const [ticket, setTicket] = useState<Ticket | null>(null);
+    const [busy, setBusy] = useState("");
+    const [error, setError] = useState("");
+    const [candidate, setCandidate] = useState<{ app: string; previous: string } | null>(null);
+    const session = useRef<string | null>(null);
+    const company = status?.base_url === "https://open.larksuite.com" ? "larksuite.com" : "feishu.cn";
+    const showSetup = !status?.configured || changing;
 
-const StepFeishuGuide: React.FC<StepFeishuGuideProps> = ({
-    feishuEnabled,
-    feishuAppId,
-    feishuAppSecret,
-    feishuBaseUrl,
-    onEnabledChange,
-    onAppIdChange,
-    onAppSecretChange,
-    onBaseUrlChange,
-}) => {
-    const { status: feishuStatus, loading: loadingStatus, refresh: fetchFeishuStatus, readError } = useFeishuRuntimeStatus();
+    function cancel() {
+        const id = session.current;
+        session.current = null;
+        if (id) void invoke("cancel_feishu_registration", { id }).catch(() => {});
+    }
+    useEffect(() => cancel, []);
 
-    return (
-        <div className="space-y-6">
-            <div className="space-y-2">
-                <div className="flex items-center gap-2 text-primary">
-                    <MessageSquare className="h-5 w-5" />
-                    <h3 className="text-lg font-semibold">飞书机器人接入</h3>
-                </div>
-                <p className="text-sm text-muted-foreground leading-relaxed">
-                    连接飞书后，你可以通过飞书消息直接与总管家对话。这是一个可选步骤，
-                    你可以稍后在设置中配置。
-                </p>
+    function dismiss() {
+        cancel();
+        setCandidate(null);
+        setTicket(null);
+        setBusy("");
+        setError("");
+    }
+    async function link(url: string) {
+        try { await openUrl(url); } catch (e) { setError(getErrorMessage(e)); }
+    }
+    async function apply(id: string, app: string, previous: string) {
+        setBusy("正在验证应用凭证…");
+        setError("");
+        setCandidate({ app, previous });
+        if (previous && previous !== app && !await confirmDialog({
+            title: "更换飞书机器人？", description: `当前应用 ${previous}\n新应用 ${app}\n连接成功后，总管家将使用新应用接收消息。`,
+            confirmText: "更换机器人",
+        })) {
+            if (session.current === id) dismiss();
+            return;
+        }
+        if (session.current !== id) return;
+        try {
+            await invoke("apply_feishu_registration", { id, expectedApp: previous });
+            if (session.current !== id) return;
+            dismiss();
+            setSecret("");
+            setManual(false);
+            setChanging(false);
+            await refresh();
+        } catch (e) {
+            if (session.current === id) { setBusy(""); setError(getErrorMessage(e)); }
+        }
+    }
+
+    async function connect(useManual: boolean) {
+        dismiss();
+        const id = crypto.randomUUID();
+        const previous = status?.app_id || "";
+        session.current = id;
+        setBusy(useManual ? "正在读取应用配置…" : "正在获取二维码…");
+        try {
+            if (useManual) {
+                await invoke("prepare_existing_feishu_app", { id, appId, secret, international: platform === "lark", owner });
+                if (session.current === id) await apply(id, appId.trim(), previous);
+                return;
+            }
+            const code = await invoke<Ticket>("begin_feishu_registration", { id, groupMentions });
+            if (session.current !== id) return;
+            setTicket(code);
+            setBusy("等待飞书确认");
+            let interval = code.interval;
+            while (session.current === id) {
+                await pause(interval);
+                if (session.current !== id) return;
+                const next = await invoke<Progress>("poll_feishu_registration", { id });
+                if (session.current !== id) return;
+                if (next.state === "ready") {
+                    setTicket(null);
+                    await apply(id, next.app_id, previous);
+                    return;
+                }
+                interval = next.interval;
+            }
+        } catch (e) {
+            if (session.current !== id) return;
+            dismiss();
+            setError(getErrorMessage(e));
+        }
+    }
+    return <div className="min-w-0 space-y-3">
+        {status?.configured && <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+                <p className="break-words text-sm font-medium">{status.bot_name || "机器人连接"}</p>
+                {status.status_text && <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <span aria-hidden className={`size-2 shrink-0 rounded-full ${status.connected ? "bg-emerald-500" : "bg-muted-foreground"}`} />
+                    {status.status_text}
+                </p>}
+                {status.connected && <p className="text-xs text-muted-foreground">{status.messaging_verified ? "消息收发已验证" : "在飞书给总管家发一句「你好」，收到回复后即可验证收发。"}</p>}
+                {!status.enabled && <p className="text-sm text-muted-foreground">机器人已保存。请在管家设置中核对允许用户并启用接入。</p>}
+                {status.enabled && !status.butler_enabled && <p className="text-sm">机器人已保存，完成管家设置后连接。</p>}
             </div>
-
-            {/* Enable toggle */}
-            <div className="flex items-center justify-between rounded-lg border border-border/60 bg-muted/30 p-4">
-                <div className="space-y-1">
-                    <span className="text-sm font-medium">启用飞书机器人</span>
-                    <p className="text-xs text-muted-foreground">
-                        开启后总管家会通过飞书长连接接收文本消息。
-                    </p>
-                </div>
-                <Switch checked={feishuEnabled} onCheckedChange={onEnabledChange} />
+            <div className="flex flex-wrap gap-2">
+                {status.connected && <Button type="button" size="sm" variant="outline" onClick={() => void openUrl(`https://applink.${company}/client/bot/open?appId=${encodeURIComponent(status.app_id || "")}`)
+                    .catch(() => setError(`无法打开对话，请在飞书中搜索「${status.bot_name || "应用名称"}」。`))}>打开机器人对话</Button>}
+                {!busy && !candidate && <Button type="button" size="sm" variant="outline" onClick={() => {
+                    setChanging(!changing); setManual(false); setSecret(""); setError("");
+                }}>{changing ? "收起接入选项" : "更换机器人"}</Button>}
             </div>
-
-            {feishuEnabled && (
-                <>
-                    {/* Guide steps */}
-                    <div className="rounded-lg border border-border/60 bg-muted/30 p-4 space-y-3">
-                        <p className="text-sm font-medium">创建飞书应用指引</p>
-                        <ol className="space-y-2.5">
-                            {FEISHU_GUIDE_STEPS.map((step, index) => (
-                                <li key={index} className="flex gap-3">
-                                    <span className="shrink-0 w-6 h-6 rounded-full bg-primary/10 text-primary text-xs font-medium flex items-center justify-center mt-0.5">
-                                        {index + 1}
-                                    </span>
-                                    <div className="space-y-0.5">
-                                        <p className="text-sm font-medium">{step.title}</p>
-                                        <p className="text-xs text-muted-foreground">{step.content}</p>
-                                        {step.link && (
-                                            <a
-                                                href={step.link}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
-                                                onClick={(e) => {
-                                                    e.preventDefault();
-                                                    void openUrl(step.link!);
-                                                }}
-                                            >
-                                                打开飞书开放平台
-                                                <ExternalLink className="h-3 w-3" />
-                                            </a>
-                                        )}
-                                    </div>
-                                </li>
-                            ))}
-                        </ol>
-                    </div>
-
-                    {/* Config form */}
-                    <div className="rounded-lg border border-border/60 bg-muted/30 p-4 space-y-4">
-                        <p className="text-sm font-medium">飞书应用配置</p>
-
-                        <div className="space-y-2">
-                            <label className="text-sm font-medium">App ID</label>
-                            <Input
-                                value={feishuAppId}
-                                onChange={(e) => onAppIdChange(e.target.value)}
-                                placeholder="cli_xxx"
-                            />
-                        </div>
-
-                        <div className="space-y-2">
-                            <label className="text-sm font-medium">App Secret</label>
-                            <Input
-                                type="password"
-                                value={feishuAppSecret}
-                                onChange={(e) => onAppSecretChange(e.target.value)}
-                                placeholder={
-                                    feishuStatus?.secret_configured
-                                        ? "已保存，留空则保持不变"
-                                        : "输入 App Secret"
-                                }
-                            />
-                            <p className="text-xs text-muted-foreground">
-                                Secret 会单独加密保存，不会明文存储。
-                            </p>
-                        </div>
-
-                        <div className="space-y-2">
-                            <label className="text-sm font-medium">飞书开放平台域名</label>
-                            <Select value={feishuBaseUrl} onValueChange={onBaseUrlChange}>
-                                <SelectTrigger>
-                                    <SelectValue placeholder="选择域名" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value="https://open.feishu.cn">
-                                        飞书（中国大陆）
-                                    </SelectItem>
-                                    <SelectItem value="https://open.larksuite.com">
-                                        Lark（国际版）
-                                    </SelectItem>
-                                </SelectContent>
-                            </Select>
-                        </div>
-
-                        {/* Connection status */}
-                        {(readError || feishuStatus?.last_error) && (
-                            <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">
-                                {readError || feishuStatus?.last_error}
-                            </p>
-                        )}
-                        {feishuStatus && (
-                            <div className="flex items-center justify-between pt-2 border-t border-border/40">
-                                <div className="flex items-center gap-2 text-sm">
-                                    {loadingStatus ? (
-                                        <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                                    ) : feishuStatus.connected ? (
-                                        <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
-                                    ) : (
-                                        <XCircle className="h-4 w-4 text-muted-foreground" />
-                                    )}
-                                    <span className="text-muted-foreground">
-                                        {feishuStatus.status_text}
-                                    </span>
-                                </div>
-                                <Button
-                                    iconLabel="刷新飞书连接状态"
-                                    type="button"
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => void fetchFeishuStatus()}
-                                >
-                                    <RefreshCw className="h-3.5 w-3.5" />
-                                </Button>
-                            </div>
-                        )}
-                    </div>
-                </>
-            )}
-
-            {!feishuEnabled && (
-                <div className="text-center py-4 text-sm text-muted-foreground">
-                    如需稍后接入飞书，可在总管家设置中随时开启。
-                </div>
-            )}
-        </div>
-    );
-};
-
-export default StepFeishuGuide;
+        </div>}
+        {!status?.configured && status?.status_text && (status.configured !== false || status.last_error) && <p className="text-sm text-muted-foreground">{status.status_text}</p>}
+        {(readError || status?.last_error) && <p role="alert" className="whitespace-pre-wrap break-words text-sm text-destructive">{readError || status?.last_error}</p>}
+        {readError && <Button type="button" variant="outline" onClick={() => void refresh()}>重新读取状态</Button>}
+        {!status?.configured && !manual && !busy && <p className="text-sm text-muted-foreground">用飞书或 Lark 扫码创建机器人，之后就能在私聊里使用总管家。</p>}
+        {showSetup && !busy && !manual && !candidate && <label className="flex items-center gap-2 text-sm">
+            <Checkbox checked={groupMentions} onCheckedChange={value => setGroupMentions(value === true)} />
+            同时接收群内 @ 机器人的消息
+        </label>}
+        {showSetup && !busy && !candidate && <div className="flex flex-wrap gap-2">
+            <Button type="button" disabled={!status} onClick={() => { setManual(false); void connect(false); }}>{status?.configured ? "扫码创建并更换机器人" : "扫码创建机器人"}</Button>
+            <Button type="button" variant="outline" disabled={!status} onClick={() => { setManual(!manual); setError(""); }}>{manual ? "收起手动配置" : "使用已有应用"}</Button>
+        </div>}
+        {ticket && <div className="space-y-2">
+            <img className="w-64 max-w-full" alt="飞书创建机器人二维码" src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(ticket.svg)}`} />
+            <p className="text-sm">请确认组织和应用权限。{groupMentions ? "接入后扫码人可以私聊或在群内 @ 机器人。" : "接入后仅允许扫码人私聊。"}</p>
+            <Button type="button" variant="outline" onClick={() => void link(ticket.url)}>打开授权页面</Button>
+        </div>}
+        {busy && <p role="status" className="text-sm">{busy}</p>}
+        {(busy || candidate) && <div className="flex gap-2">
+            {candidate && !busy && <Button type="button" onClick={() => { if (session.current) void apply(session.current, candidate.app, candidate.previous); }}>重试连接</Button>}
+            <Button type="button" variant="ghost" onClick={dismiss}>取消接入</Button>
+        </div>}
+        {showSetup && manual && !busy && !candidate && <div className="grid gap-3 rounded-lg border p-4">
+            <Select value={platform} onValueChange={setPlatform}><SelectTrigger aria-label="应用所属平台"><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="feishu">飞书</SelectItem><SelectItem value="lark">Lark（国际版）</SelectItem></SelectContent></Select>
+            <label className="text-sm">App ID<Input value={appId} onChange={e => setAppId(e.target.value)} placeholder="cli_xxx" /></label>
+            <label className="text-sm">App Secret<Input type="password" autoComplete="off" value={secret} onChange={e => setSecret(e.target.value)} /></label>
+            {(!status?.configured || status.app_id !== appId.trim()) && <label className="text-sm">允许私聊的用户 Open ID<Input value={owner} onChange={e => setOwner(e.target.value)} placeholder="ou_xxx，留空将仅保存应用" /></label>}
+            <Button type="button" disabled={!appId.trim() || !secret.trim()} onClick={() => void connect(true)}>验证并保存</Button>
+        </div>}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <details className="text-sm text-muted-foreground"><summary className="cursor-pointer">权限、事件与发布</summary>
+            <div className="mt-2 space-y-2">
+                <p>启用机器人能力。私聊需要 im:message.p2p_msg:readonly 和 im:message:send_as_bot，用于读取私聊和回复文本或卡片。</p>
+                <p>用长连接订阅 im.message.receive_v1 和机器人菜单事件 application.bot.menu_v6，在「回调配置」中用长连接订阅 card.action.trigger 以接收卡片作答。</p>
+                <p>勾选群内 @ 时会一并申请 im:message.group_at_msg:readonly。已有应用可在开放平台补充权限并发布。若组织要求审批，待发布生效后重连。</p>
+                <Button type="button" variant="outline" onClick={() => void link(`https://open.${manual ? (platform === "lark" ? "larksuite.com" : "feishu.cn") : company}/app/${encodeURIComponent((manual ? appId : status?.app_id) || "")}`)}>打开应用管理</Button>
+            </div>
+        </details>
+    </div>;
+}

@@ -10,6 +10,9 @@ use super::types::*;
 
 pub(super) fn build_status(config: &FeishuRuntimeConfig) -> FeishuRuntimeStatus {
     FeishuRuntimeStatus {
+        bot_name: None,
+        messaging_verified: false,
+        trial_anchor: None,
         butler_enabled: config.butler_enabled,
         enabled: config.enabled,
         configured: !config.app_id.trim().is_empty() && !config.app_secret.trim().is_empty(),
@@ -77,6 +80,10 @@ pub(crate) async fn get_runtime_status(
     let config = load_runtime_config(app_handle).await?;
     let state = app_handle.state::<FeishuButlerState>();
     let mut status = state.status.lock().await.clone();
+    if status.app_id.as_deref().unwrap_or("") != config.app_id || status.base_url.as_deref() != Some(&config.base_url) {
+        status = build_status(&config);
+    }
+    read_bot_status(app_handle, &config, &mut status)?;
     status.butler_enabled = config.butler_enabled;
     status.enabled = config.enabled;
     status.configured = !config.app_id.trim().is_empty() && !config.app_secret.trim().is_empty();
@@ -125,6 +132,7 @@ pub(crate) async fn refresh_runtime(app_handle: &AppHandle) -> Result<FeishuRunt
         let _ = handle.await;
     }
     let mut status = build_status(&config);
+    read_bot_status(app_handle, &config, &mut status)?;
     if let Err(error) = super::journal::recover_interrupted(app_handle) {
         let detail = format!("恢复飞书事件记录失败：{error}");
         status.status_text = "飞书连接启动失败".into();
@@ -182,6 +190,36 @@ pub(crate) async fn refresh_runtime(app_handle: &AppHandle) -> Result<FeishuRunt
         *runtime_task = Some(task);
     }
     Ok(status)
+}
+
+fn read_bot_status(app: &AppHandle, config: &FeishuRuntimeConfig, status: &mut FeishuRuntimeStatus) -> Result<(),String> {
+    let db = crate::db::system_db::SystemDatabase::new(app).map_err(|e| e.to_string())?;
+    let raw = db.get_config("feishu_registered_bot").map_err(|e| e.to_string())?;
+    let metadata = serde_json::from_str::<serde_json::Value>(&raw).ok();
+    if let Some(bot) = metadata.filter(|b| b["app_id"].as_str() == Some(&config.app_id)) {
+        status.bot_name = bot["name"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    }
+    status.messaging_verified = !config.app_id.is_empty() && db.get_config("feishu_verified_app")
+        .map_err(|e| e.to_string())? == config.app_id;
+    Ok(())
+}
+
+pub(super) async fn verify_reply(app: &AppHandle, app_id: &str, anchor: &str) {
+    let state = app.state::<FeishuButlerState>();
+    let mut status = state.status.lock().await;
+    if status.messaging_verified || status.app_id.as_deref() != Some(app_id) || status.trial_anchor.as_deref() != Some(anchor) {
+        return;
+    }
+    let result = crate::db::system_db::SystemDatabase::new(app).and_then(|db| db.conn.execute(
+        "INSERT INTO system_config(key,value) SELECT 'feishu_verified_app',?1 WHERE EXISTS
+         (SELECT 1 FROM feature_config WHERE feature_code='experimental' AND key='butler_feishu_app_id' AND value=?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value", [app_id]));
+    if matches!(result, Ok(1)) {
+        status.messaging_verified = true;
+        status.trial_anchor = None;
+        status.last_status_at = Some(now_string());
+        let _ = app.emit("butler_feishu_status_changed", &*status);
+    }
 }
 
 pub(crate) async fn stop_runtime(app_handle: &AppHandle) -> Result<FeishuRuntimeStatus, String> {

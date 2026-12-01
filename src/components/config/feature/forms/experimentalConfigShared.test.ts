@@ -2,6 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import { buildExperimentalConfigFormValues, saveExperimentalConfigValues } from "./experimentalConfigShared";
 
 describe("butler capability rollout settings", () => {
+    it("saves only edited Feishu access rules and binds the edit to the displayed application", async () => {
+        const save = vi.fn();
+        const baseline = { ...buildExperimentalConfigFormValues(new Map()), butler_feishu_app_id: "cli_current" };
+        await saveExperimentalConfigValues(save, { ...baseline, butler_feishu_receive_group: false }, "butler", baseline);
+        const changes = save.mock.calls[0][1];
+        expect(changes.expected_feishu_app_id).toBe("cli_current");
+        expect(changes.butler_feishu_receive_group).toBe("false");
+        expect(changes).not.toHaveProperty("butler_feishu_allowed_open_ids");
+        expect(changes).not.toHaveProperty("butler_feishu_app_id");
+    });
     it("should preserve explicit disabled capabilities while defaulting old installs to enabled", () => {
         const values = buildExperimentalConfigFormValues(new Map([
             ["experimental", new Map([["butler_peer_collaboration_enabled", "false"]])],

@@ -26,6 +26,7 @@ pub(super) const FEISHU_MENU_NEW_CONVERSATION_EVENT_KEY: &str = "feishu::convers
 
 // State
 pub struct FeishuButlerState {
+    pub(super) registration: Mutex<Option<super::registration::Registration>>,
     pub(super) runtime_control: Mutex<()>,
     pub(super) relay_enabled: RwLock<bool>,
     pub(super) runtime_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
@@ -38,6 +39,7 @@ pub struct FeishuButlerState {
 impl Default for FeishuButlerState {
     fn default() -> Self {
         Self {
+            registration: Mutex::new(None),
             runtime_control: Mutex::new(()),
             relay_enabled: RwLock::new(false),
             runtime_task: Mutex::new(None),
@@ -58,6 +60,10 @@ impl FeishuButlerState {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct FeishuRuntimeStatus {
+    pub bot_name: Option<String>,
+    pub messaging_verified: bool,
+    #[serde(skip)]
+    pub(super) trial_anchor: Option<String>,
     pub butler_enabled: bool,
     pub enabled: bool,
     pub configured: bool,

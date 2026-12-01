@@ -189,7 +189,7 @@ pub(super) fn decrypt_secret_with_key(
     String::from_utf8(decrypted).map_err(|e| e.to_string())
 }
 
-fn encrypt_secret(app_handle: &AppHandle, plaintext: &str) -> Result<(String, String), String> {
+pub(super) fn encrypt_secret(app_handle: &AppHandle, plaintext: &str) -> Result<(String, String), String> {
     let key_bytes = get_or_create_master_key(app_handle)?;
     encrypt_secret_with_key(&key_bytes, plaintext)
 }
@@ -266,7 +266,8 @@ pub(super) async fn load_runtime_config_inner(
     };
     Ok(FeishuRuntimeConfig {
         butler_enabled: parse_bool_flag(&get("butler_experiment_enabled")),
-        enabled: parse_bool_flag(&get("butler_feishu_enabled")),
+        enabled: parse_bool_flag(&get("butler_feishu_enabled")) &&
+            (!parse_bool_flag(&get("butler_feishu_owner_required")) || !split_allowlist(&get("butler_feishu_allowed_open_ids")).is_empty()),
         app_id: get("butler_feishu_app_id"),
         app_secret,
         base_url: {

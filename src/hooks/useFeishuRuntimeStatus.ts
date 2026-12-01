@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { getErrorMessage } from "@/utils/error";
 
 export interface FeishuRuntimeStatus {
+    bot_name?: string | null;
+    messaging_verified?: boolean;
     butler_enabled: boolean;
     enabled: boolean;
     configured: boolean;

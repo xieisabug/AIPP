@@ -130,6 +130,7 @@ export async function saveExperimentalConfigValues(
     saveFeatureConfig: SaveFeatureConfigFn,
     values: Record<string, unknown>,
     scope: "all" | "butler" = "all",
+    baseline?: ExperimentalConfigFormState,
 ) {
     const conversationSummaryModel = parseModelValue(
         String(values.conversation_summary_model || "")
@@ -156,10 +157,6 @@ export async function saveExperimentalConfigValues(
         butler_main_workspace_path: workspaceConfig.mainWorkspacePath,
         butler_main_workspace_description: workspaceConfig.mainWorkspaceDescription,
         butler_feishu_enabled: String(values.butler_feishu_enabled),
-        butler_feishu_app_id: String(values.butler_feishu_app_id || ""),
-        butler_feishu_base_url: String(
-            values.butler_feishu_base_url || "https://open.feishu.cn"
-        ),
         butler_feishu_receive_p2p: String(values.butler_feishu_receive_p2p),
         butler_feishu_receive_group: String(values.butler_feishu_receive_group),
         butler_feishu_group_require_mention: String(
@@ -174,7 +171,12 @@ export async function saveExperimentalConfigValues(
         butler_trusted_workspaces: workspaceConfig.trustedWorkspacesRaw,
     };
     if (scope === "butler") {
-        await saveFeatureConfig("experimental", butler, true);
+        const changes = Object.fromEntries(Object.entries(butler).filter(([key, value]) =>
+            !baseline || !key.startsWith("butler_feishu_") || value !== String(baseline[key as keyof ExperimentalConfigFormState])));
+        if (baseline && Object.keys(changes).some(key => key.startsWith("butler_feishu_"))) {
+            changes.expected_feishu_app_id = String(baseline.butler_feishu_app_id);
+        }
+        await saveFeatureConfig("experimental", changes, true);
         return;
     }
     await saveFeatureConfig("experimental", {

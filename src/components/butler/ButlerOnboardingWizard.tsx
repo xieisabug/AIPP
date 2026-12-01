@@ -1,5 +1,4 @@
 import React, { useCallback, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { CheckCircle2, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -34,9 +33,6 @@ interface ButlerOnboardingWizardProps {
     existingTrustAll?: boolean;
     existingMainWorkspace?: TrustedWorkspace | null;
     existingTrustedWorkspaces?: TrustedWorkspace[];
-    existingFeishuEnabled?: boolean;
-    existingFeishuAppId?: string;
-    existingFeishuBaseUrl?: string;
     saveFeatureConfig: SaveFeatureConfigFn;
     onComplete: () => void;
 }
@@ -49,9 +45,6 @@ export const ButlerOnboardingWizard: React.FC<ButlerOnboardingWizardProps> = ({
     existingTrustAll,
     existingMainWorkspace,
     existingTrustedWorkspaces,
-    existingFeishuEnabled,
-    existingFeishuAppId,
-    existingFeishuBaseUrl,
     saveFeatureConfig,
     onComplete,
 }) => {
@@ -71,10 +64,6 @@ export const ButlerOnboardingWizard: React.FC<ButlerOnboardingWizardProps> = ({
         addTrustedWorkspace,
         removeTrustedWorkspace,
         updateWorkspaceDescription,
-        setFeishuEnabled,
-        setFeishuAppId,
-        setFeishuAppSecret,
-        setFeishuBaseUrl,
         goNext,
         goPrev,
         canGoNext,
@@ -88,9 +77,6 @@ export const ButlerOnboardingWizard: React.FC<ButlerOnboardingWizardProps> = ({
         existingTrustAll,
         existingMainWorkspace,
         existingTrustedWorkspaces,
-        existingFeishuEnabled,
-        existingFeishuAppId,
-        existingFeishuBaseUrl,
     });
 
     const api = useFilteredModels(0, open);
@@ -113,23 +99,10 @@ export const ButlerOnboardingWizard: React.FC<ButlerOnboardingWizardProps> = ({
                 butler_main_workspace_description: workspaceConfig.mainWorkspaceDescription,
                 butler_trust_all_workspaces: String(state.trustAllWorkspaces),
                 butler_trusted_workspaces: workspaceConfig.trustedWorkspacesRaw,
-                butler_feishu_enabled: String(state.feishuEnabled),
-                butler_feishu_app_id: state.feishuAppId,
-                butler_feishu_base_url: state.feishuBaseUrl,
             }, true))) {
                 setModelId(existingModelId ?? "");
                 return false;
             }
-
-            // Save Feishu secret separately if provided
-            if (state.feishuEnabled && state.feishuAppSecret.trim()) {
-                await invoke("save_butler_feishu_secret", {
-                    appSecret: state.feishuAppSecret.trim(),
-                    app_secret: state.feishuAppSecret.trim(),
-                });
-            }
-            await invoke("refresh_butler_feishu_runtime_command");
-
             if (closeAfterSave) {
                 toast.success("总管家配置已保存");
                 onOpenChange(false);
@@ -170,7 +143,7 @@ export const ButlerOnboardingWizard: React.FC<ButlerOnboardingWizardProps> = ({
 
     return (
         <Dialog open={open} onOpenChange={(next) => { if (!saving) onOpenChange(next); }}>
-            <CompactDialogContent className="sm:max-w-2xl">
+            <CompactDialogContent className="h-[min(44rem,90dvh)] sm:max-w-2xl">
                 <CompactDialogHeader
                     title="总管家设置向导"
                     subtitle={`${state.currentStep + 1}/${STEP_LABELS.length} · ${STEP_LABELS[state.currentStep]}`}
@@ -270,16 +243,7 @@ export const ButlerOnboardingWizard: React.FC<ButlerOnboardingWizardProps> = ({
                         />
                     )}
                     {state.currentStep === 4 && (
-                        <StepFeishuGuide
-                            feishuEnabled={state.feishuEnabled}
-                            feishuAppId={state.feishuAppId}
-                            feishuAppSecret={state.feishuAppSecret}
-                            feishuBaseUrl={state.feishuBaseUrl}
-                            onEnabledChange={setFeishuEnabled}
-                            onAppIdChange={setFeishuAppId}
-                            onAppSecretChange={setFeishuAppSecret}
-                            onBaseUrlChange={setFeishuBaseUrl}
-                        />
+                        <div className="space-y-3"><h3 className="font-medium">连接飞书机器人</h3><StepFeishuGuide /></div>
                     )}
                 </CompactDialogBody>
 
@@ -300,15 +264,15 @@ export const ButlerOnboardingWizard: React.FC<ButlerOnboardingWizardProps> = ({
                         )}
                     </div>
                     <div className="flex items-center gap-2">
-                        {canGoNext && state.currentStep > 0 && (
+                        {(canGoNext || isLastStep) && state.currentStep > 0 && (
                             <Button
                                 type="button"
                                 variant="ghost"
                                 className="min-h-11 px-3 sm:min-h-9"
-                                onClick={() => void handleSkip()}
+                                onClick={() => void (isLastStep ? persistWizard(true) : handleSkip())}
                                 disabled={saving || state.currentStep === 3}
                             >
-                                跳过
+                                {isLastStep ? "稍后设置" : "跳过"}
                             </Button>
                         )}
                         <Button

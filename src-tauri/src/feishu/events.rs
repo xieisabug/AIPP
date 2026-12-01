@@ -80,7 +80,7 @@ pub(super) async fn handle_payload(
             }
         }
         "card.action.trigger" => {
-            handle_card_action_trigger(app_handle, &envelope.event).await?;
+            handle_card_action_trigger(app_handle, config, &envelope.event).await?;
         }
         "application.bot.menu_v6" => {
             handle_bot_menu_event(app_handle, config, &envelope.header, &envelope.event).await?;
@@ -246,11 +246,15 @@ async fn handle_bot_menu_event(
 
 async fn handle_card_action_trigger(
     app_handle: &AppHandle,
+    config: &FeishuRuntimeConfig,
     raw_event: &Value,
 ) -> Result<(), String> {
     let callback: FeishuCardActionCallback =
         serde_json::from_value(raw_event.clone()).map_err(|e| e.to_string())?;
     let event = callback.event();
+    if !config.allowed_open_ids.is_empty() && !config.allowed_open_ids.contains(&event.operator.open_id) {
+        return Ok(());
+    }
     let action_value = callback
         .event()
         .action
@@ -686,6 +690,9 @@ async fn process_incoming_text_message(
 
     mutate_status(app_handle, |status| {
         status.status_text = "总管家正在处理飞书消息".to_string();
+        if !status.messaging_verified && event.chat_type == "p2p" && status.app_id.as_deref() == Some(&config.app_id) {
+            status.trial_anchor = Some(event.message_id.clone());
+        }
         status.status_detail =
             Some(format!("收到飞书消息，正在总管家主会话中处理（chat_type={}）", event.chat_type));
     })

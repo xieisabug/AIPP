@@ -30,6 +30,15 @@ pub(super) async fn mark_relay_scope_failed_with_log(
             "{context}"
         );
     }
+    if let Ok(scope) = load_relay_scope(app_handle, scope_id) {
+        if scope.origin == RELAY_ORIGIN_FEISHU {
+            super::runtime::mutate_status(app_handle, |status| {
+                if status.trial_anchor.as_deref() == Some(&scope.anchor_external_message_id) {
+                    status.last_error = Some(format!("已收到私聊，回复投递失败：{error_message}。请检查应用发布状态与发消息权限，再发一条私聊验证。"));
+                }
+            }).await;
+        }
+    }
 }
 
 pub(super) async fn spawn_feishu_relay_scope_worker(
@@ -696,6 +705,9 @@ async fn flush_feishu_relay_scope(
                 )?;
                 current_reply_to = Some(outbound.external_message_id.clone());
                 delivered_count += 1;
+            }
+            if scope.origin == RELAY_ORIGIN_FEISHU && matches!(message.message_type.as_str(), "assistant" | "response") {
+                super::runtime::verify_reply(app_handle, &config.app_id, &scope.anchor_external_message_id).await;
             }
         }
 

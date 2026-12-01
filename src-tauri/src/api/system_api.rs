@@ -111,6 +111,14 @@ fn persist_feature_settings_and_reset(
 ) -> Result<HashMap<String, String>, String> {
     let tx = db.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
+    if feature_code == "experimental" {
+        if let Some(expected) = changes.remove("expected_feishu_app_id") {
+            use rusqlite::OptionalExtension;
+            let current = tx.query_row("SELECT value FROM feature_config WHERE feature_code=?1 AND key='butler_feishu_app_id'",
+                [feature_code], |row| row.get::<_, String>(0)).optional().map_err(|e| e.to_string())?.unwrap_or_default();
+            if current != expected { return Err("飞书应用已更换，请核对新应用的接入范围后再保存。".into()); }
+        }
+    }
     let workspace_keys = [
         "butler_experiment_enabled", "butler_main_workspace_path",
         "butler_main_workspace_description", "butler_trusted_workspaces",

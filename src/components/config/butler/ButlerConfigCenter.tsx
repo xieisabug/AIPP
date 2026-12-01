@@ -1,3 +1,4 @@
+import { FeishuConnectionGuide } from "@/components/butler/steps/StepFeishuGuide";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { invoke } from "@tauri-apps/api/core";
@@ -98,7 +99,8 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
     const [isAvatarDialogOpen, setIsAvatarDialogOpen] = useState(false);
     const [localProactiveCenterOpen, setLocalProactiveCenterOpen] = useState(false);
-    const { status: feishuStatus, applyStatus: setFeishuStatus, readError } = useFeishuRuntimeStatus();
+    const feishuConnection = useFeishuRuntimeStatus();
+    const { status: feishuStatus, applyStatus: setFeishuStatus } = feishuConnection;
     const [newTrustedPath, setNewTrustedPath] = useState("");
     const [newTrustedDesc, setNewTrustedDesc] = useState("");
 
@@ -133,23 +135,28 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     useEffect(() => {
         if (loading) return;
         const values = buildExperimentalConfigFormValues(featureConfig);
+        const next = { ...values } as ExperimentalConfigFormState;
+        if (baselineFormRef.current) {
+            const previous = JSON.parse(baselineFormRef.current) as ExperimentalConfigFormState;
+            const draft = form.getValues();
+            for (const key of Object.keys(values) as (keyof ExperimentalConfigFormState)[]) {
+                if (key.startsWith("butler_feishu_") && previous.butler_feishu_app_id !== values.butler_feishu_app_id) continue;
+                if (draft[key] !== previous[key] && previous[key] === values[key]) next[key] = draft[key];
+            }
+        }
         baselineFormRef.current = JSON.stringify(values);
-        form.reset(values);
+        form.reset(next);
         setInitialLoaded(true);
     }, [loading, featureConfig, form]);
 
     const watched = form.watch();
     const butlerEnabled = isEnabledValue(watched.butler_experiment_enabled);
-    const feishuEnabled = isEnabledValue(watched.butler_feishu_enabled);
     const butlerModelId = String(watched.butler_model_id || "");
     const butlerDisplayName = String(watched.butler_display_name || "总管家").trim() || "总管家";
     const butlerMainWorkspacePath = String(watched.butler_main_workspace_path || "");
     const butlerMainWorkspaceDescription = String(
         watched.butler_main_workspace_description || BUTLER_MAIN_WORKSPACE_DEFAULT_DESCRIPTION
     );
-    const feishuAppId = String(watched.butler_feishu_app_id || "");
-    const feishuAppSecret = String(watched.butler_feishu_app_secret || "");
-    const feishuBaseUrl = String(watched.butler_feishu_base_url || "https://open.feishu.cn");
     const trustAllWorkspaces = isEnabledValue(watched.butler_trust_all_workspaces);
     const trustedPathsRaw = String(watched.butler_trusted_workspaces || "");
 
@@ -263,30 +270,19 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
             setTab("workspaces");
             throw new Error("missing butler_main_workspace_path");
         }
-        if (butlerEnabled && feishuEnabled && !feishuAppId.trim()) {
-            toast.error("请先在「飞书接入」中填写飞书 App ID");
-            setTab("feishu");
-            throw new Error("missing butler_feishu_app_id");
-        }
-        if (butlerEnabled && feishuEnabled && !feishuAppSecret.trim() && !feishuStatus?.secret_configured) {
-            toast.error("请先在「飞书接入」中填写飞书 App Secret");
-            setTab("feishu");
-            throw new Error("missing butler_feishu_app_secret");
-        }
-
         setIsSaving(true);
         try {
             const values = form.getValues();
-            if (!await saveButlerModel(butlerModelId, () => saveExperimentalConfigValues(saveFeatureConfig, values, "butler"))) {
+            if (isEnabledValue(values.butler_feishu_enabled) &&
+                featureConfig.get("experimental")?.get("butler_feishu_owner_required") === "true" &&
+                !String(values.butler_feishu_allowed_open_ids).split(/[\s,;]+/).some(id => /^ou_[A-Za-z0-9_]+$/.test(id))) {
+                setTab("feishu");
+                throw new Error("此应用尚需指定允许私聊的用户。请填写该应用下的用户 Open ID 后再启用。");
+            }
+            const baseline = JSON.parse(baselineFormRef.current) as ExperimentalConfigFormState;
+            if (!await saveButlerModel(butlerModelId, () => saveExperimentalConfigValues(saveFeatureConfig, values, "butler", baseline))) {
                 form.setValue("butler_model_id", featureConfig.get("experimental")?.get("butler_model_id") || "");
                 return;
-            }
-            if (butlerEnabled && feishuEnabled && feishuAppSecret.trim()) {
-                await invoke("save_butler_feishu_secret", {
-                    appSecret: feishuAppSecret.trim(),
-                    app_secret: feishuAppSecret.trim(),
-                });
-                form.setValue("butler_feishu_app_secret", "");
             }
             if (butlerEnabled) {
                 await proactive.save();
@@ -307,10 +303,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         butlerEnabled,
         butlerModelId,
         butlerMainWorkspacePath,
-        feishuEnabled,
-        feishuAppId,
-        feishuAppSecret,
-        feishuStatus?.secret_configured,
         setFeishuStatus,
         form,
         saveFeatureConfig,
@@ -527,7 +519,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                 )}
 
                 {!butlerEnabled ? (
-                    <div className={embedded ? "flex-1 overflow-y-auto px-5 py-6" : ""}>
+                    <div className={embedded ? "flex-1 space-y-5 overflow-y-auto px-5 py-6" : "space-y-5"}>
                         <div className="rounded-xl border border-dashed border-border bg-muted/20 p-6 text-center space-y-3">
                             <p className="text-sm font-medium">总管家模式尚未启用</p>
                             <p className="mx-auto max-w-md text-xs text-muted-foreground">
@@ -541,6 +533,11 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                 启用总管家模式
                             </Button>
                         </div>
+                        <SettingsGroup id="butler-feishu" title="飞书接入" description="可以先配置机器人，启用总管家后会按设置连接。">
+                            <div className={stackedRowClassName}>
+                                <FeishuConnectionGuide connection={feishuConnection} />
+                            </div>
+                        </SettingsGroup>
                     </div>
                 ) : (
                     <Tabs
@@ -831,145 +828,51 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                         {/* Tab 4: 飞书接入 */}
                         <TabsContent value="feishu" className="mt-0 space-y-5">
                             <SettingsGroup id="butler-feishu" title="飞书机器人接入" description="通过飞书长连接接收消息，并将总管家答复与高优先级主动提醒回发到飞书。">
-                                {renderToggleRow(
-                                    "butler_feishu_enabled",
-                                    "启用飞书机器人接入",
-                                    "开启后自动建立飞书开放平台长连接。"
-                                )}
-
-                                {feishuEnabled ? (
-                                    <>
-                                        <div className={stackedRowClassName}>
-                                            <div className="flex flex-wrap items-start justify-between gap-3">
-                                                <SettingRowText
-                                                    label={
-                                                        <span className="inline-flex items-center gap-2">
-                                                            连接状态
-                                                            <span
-                                                                className={`inline-block h-2 w-2 rounded-full ${
-                                                                    feishuStatus?.connected ? "bg-emerald-500" : feishuStatus?.last_error ? "bg-destructive" : "bg-amber-500"
-                                                                }`}
-                                                            />
-                                                        </span>
-                                                    }
-                                                    description={feishuStatus?.status_text || "正在读取状态…"}
-                                                />
-                                                <div className="flex shrink-0 gap-2">
-                                                    <Button
-                                                        type="button"
-                                                        variant="outline"
-                                                        size="sm"
-                                                        disabled={isSaving}
-                                                        onClick={() => void handleRefreshFeishu()}
-                                                    >
-                                                        重连机器人
-                                                    </Button>
-                                                    <Button
-                                                        type="button"
-                                                        variant="outline"
-                                                        size="sm"
-                                                        disabled={isSaving || !feishuStatus?.secret_configured}
-                                                        onClick={() => void handleClearFeishuSecret()}
-                                                    >
-                                                        清除密钥
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                            <div className="grid gap-x-4 gap-y-1 text-xs text-muted-foreground md:grid-cols-2">
-                                                <div>App ID：{feishuStatus?.app_id || feishuAppId || "未配置"}</div>
-                                                <div>Secret：{feishuStatus?.secret_configured ? "已加密保存" : "未保存"}</div>
-                                                <div>最近事件：{feishuStatus?.last_event_at || "暂无"}</div>
-                                                <div>更新时间：{feishuStatus?.last_status_at || "暂无"}</div>
-                                                {readError && <div role="alert" className="md:col-span-2 text-destructive">{readError}</div>}
-                                                {feishuStatus?.last_error ? (
-                                                    <div role="alert" className="md:col-span-2 whitespace-pre-wrap break-words text-destructive">
-                                                        最近错误：{feishuStatus.last_error}
-                                                    </div>
-                                                ) : null}
-                                            </div>
+                                <div className={stackedRowClassName}>
+                                    <FeishuConnectionGuide connection={feishuConnection} />
+                                </div>
+                                {feishuStatus?.app_id && <>
+                                    {renderToggleRow("butler_feishu_enabled", "启用飞书接入", "按下方设置接收消息。")}
+                                    <div className={`${settingRowClassName} flex-wrap`}>
+                                        <div className="min-w-0 space-y-0.5">
+                                            <p className="break-all text-sm font-medium">App ID · <span className="font-mono">{feishuStatus.app_id}</span></p>
+                                            <p className="text-xs text-muted-foreground">
+                                                密钥{feishuStatus.secret_configured ? "已加密保存" : "未保存"}
+                                                {feishuStatus.last_event_at && <> · 最近事件：{feishuStatus.last_event_at}</>}
+                                            </p>
                                         </div>
+                                        <div className="flex flex-wrap gap-2">
+                                            <Button type="button" size="sm" variant="outline" disabled={isSaving || !feishuStatus.configured} onClick={() => void handleRefreshFeishu()}>重连机器人</Button>
+                                            <Button type="button" size="sm" variant="outline" disabled={isSaving || !feishuStatus.secret_configured} onClick={() => void handleClearFeishuSecret()}>清除密钥</Button>
+                                        </div>
+                                    </div>
+                                    {renderToggleRow("butler_feishu_receive_p2p", "接收单聊", "允许飞书用户私聊机器人驱动总管家。")}
+                                    {renderToggleRow("butler_feishu_receive_group", "接收群聊", "允许群消息进入总管家。")}
+                                    {renderToggleRow("butler_feishu_group_require_mention", "@ 或回复后才处理群消息", "处理飞书投递的 @ 或引用回复。要接收普通群消息，还需在开放平台单独申请 im:message.group_msg 并发布。")}
+                                    {renderToggleRow("butler_feishu_only_reply_feishu_originated", "仅回发飞书发起的对话", "开启后仅飞书触发的回合回发到飞书；关闭则桌面主会话尽量同步。")}
 
-                                        <Controller
-                                            control={form.control}
-                                            name="butler_feishu_app_id"
-                                            render={({ field }) => (
-                                                <FormItem className={settingRowClassName}>
-                                                    <SettingRowText label="飞书 App ID" description="飞书自建应用机器人的 App ID。" />
-                                                    <div className="w-64 shrink-0">
-                                                        <Input {...field} value={String(field.value || "")} placeholder="cli_xxx" />
-                                                    </div>
-                                                </FormItem>
-                                            )}
-                                        />
+                                    <Controller
+                                        control={form.control}
+                                        name="butler_feishu_allowed_open_ids"
+                                        render={({ field }) => (
+                                            <FormItem className={stackedRowClassName}>
+                                                <SettingRowText label="允许对话的用户 Open ID 列表" description={featureConfig.get("experimental")?.get("butler_feishu_owner_required") === "true" ? "请填写此应用下允许对话的用户 Open ID。" : "留空不限制；支持换行、逗号或分号分隔。"} />
+                                                <Textarea {...field} value={String(field.value || "")} placeholder={"ou_xxx\nou_yyy"} rows={3} />
+                                            </FormItem>
+                                        )}
+                                    />
 
-                                        <Controller
-                                            control={form.control}
-                                            name="butler_feishu_app_secret"
-                                            render={({ field }) => (
-                                                <FormItem className={settingRowClassName}>
-                                                    <SettingRowText
-                                                        label="飞书 App Secret"
-                                                        description="保存时单独加密存入系统钥匙串，不进入普通配置。"
-                                                    />
-                                                    <div className="w-64 shrink-0">
-                                                        <Input
-                                                            {...field}
-                                                            type="password"
-                                                            value={String(field.value || "")}
-                                                            placeholder={feishuStatus?.secret_configured ? "已保存，留空保持不变" : "输入新的 App Secret"}
-                                                        />
-                                                    </div>
-                                                </FormItem>
-                                            )}
-                                        />
-
-                                        <Controller
-                                            control={form.control}
-                                            name="butler_feishu_base_url"
-                                            render={({ field }) => (
-                                                <FormItem className={settingRowClassName}>
-                                                    <SettingRowText label="开放平台域名" />
-                                                    <div className="w-64 shrink-0">
-                                                        <Select value={String(field.value || feishuBaseUrl)} onValueChange={field.onChange}>
-                                                            <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                                                            <SelectContent>
-                                                                <SelectItem value="https://open.feishu.cn">飞书（中国大陆）</SelectItem>
-                                                                <SelectItem value="https://open.larksuite.com">Lark（国际版）</SelectItem>
-                                                            </SelectContent>
-                                                        </Select>
-                                                    </div>
-                                                </FormItem>
-                                            )}
-                                        />
-
-                                        {renderToggleRow("butler_feishu_receive_p2p", "接收单聊", "允许飞书用户私聊机器人驱动总管家。")}
-                                        {renderToggleRow("butler_feishu_receive_group", "接收群聊", "允许群消息进入总管家。")}
-                                        {renderToggleRow("butler_feishu_group_require_mention", "@ 或回复后才处理群消息", "群聊默认只处理带 mention 或回复机器人消息的文本。")}
-                                        {renderToggleRow("butler_feishu_only_reply_feishu_originated", "仅回发飞书发起的对话", "开启后仅飞书触发的回合回发到飞书；关闭则桌面主会话尽量同步。")}
-
-                                        <Controller
-                                            control={form.control}
-                                            name="butler_feishu_allowed_open_ids"
-                                            render={({ field }) => (
-                                                <FormItem className={stackedRowClassName}>
-                                                    <SettingRowText label="允许对话的用户 Open ID 列表" description="留空不限制；支持换行、逗号或分号分隔。" />
-                                                    <Textarea {...field} value={String(field.value || "")} placeholder={"ou_xxx\nou_yyy"} rows={3} />
-                                                </FormItem>
-                                            )}
-                                        />
-
-                                        <Controller
-                                            control={form.control}
-                                            name="butler_feishu_allowed_chat_ids"
-                                            render={({ field }) => (
-                                                <FormItem className={stackedRowClassName}>
-                                                    <SettingRowText label="允许对话的群 Chat ID 列表" description="仅对群聊生效；留空不限制。" />
-                                                    <Textarea {...field} value={String(field.value || "")} placeholder={"oc_xxx\noc_yyy"} rows={3} />
-                                                </FormItem>
-                                            )}
-                                        />
-                                    </>
-                                ) : null}
+                                    <Controller
+                                        control={form.control}
+                                        name="butler_feishu_allowed_chat_ids"
+                                        render={({ field }) => (
+                                            <FormItem className={stackedRowClassName}>
+                                                <SettingRowText label="允许对话的群 Chat ID 列表" description="仅对群聊生效；留空不限制。" />
+                                                <Textarea {...field} value={String(field.value || "")} placeholder={"oc_xxx\noc_yyy"} rows={3} />
+                                            </FormItem>
+                                        )}
+                                    />
+                                </>}
                             </SettingsGroup>
                         </TabsContent>
 
@@ -1014,9 +917,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                 existingTrustAll={trustAllWorkspaces}
                 existingMainWorkspace={workspaceConfig.mainWorkspace}
                 existingTrustedWorkspaces={trustedWorkspaces}
-                existingFeishuEnabled={feishuEnabled}
-                existingFeishuAppId={feishuAppId}
-                existingFeishuBaseUrl={feishuBaseUrl}
                 saveFeatureConfig={saveFeatureConfig}
                 onComplete={() => {
                     void loadFeatureConfig();

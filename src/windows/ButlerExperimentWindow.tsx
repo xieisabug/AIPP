@@ -1334,9 +1334,6 @@ function ButlerExperimentWindow() {
                     existingTrustAll={getConfigValue("experimental", "butler_trust_all_workspaces") === "true"}
                     existingMainWorkspace={existingMainWorkspace}
                     existingTrustedWorkspaces={existingTrustedWorkspaces}
-                    existingFeishuEnabled={feishuEnabled}
-                    existingFeishuAppId={getConfigValue("experimental", "butler_feishu_app_id") || ""}
-                    existingFeishuBaseUrl={getConfigValue("experimental", "butler_feishu_base_url") || "https://open.feishu.cn"}
                     saveFeatureConfig={saveFeatureConfig}
                     onComplete={handleOnboardingComplete}
                 />
