@@ -1,8 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useImperativeHandle, type Ref, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Loader2, PanelRightOpen, Users } from "lucide-react";
+import { ChevronDown, Loader2, Users } from "lucide-react";
 import { toast } from "sonner";
-import IconButton from "@/components/IconButton";
 import useFileManagement from "@/hooks/useFileManagement";
 import useFileDropHandler from "@/hooks/useFileDropHandler";
 import FileDropArea from "@/components/FileDropArea";
@@ -16,10 +15,7 @@ import type { MentionCandidate } from "@/components/conversation/AssistantComple
 import { Button } from "@/components/ui/button";
 import { afterSendMotion } from "@/components/conversation/sendMotion";
 import ButlerGroupInfoDialog from "./ButlerGroupInfoDialog";
-import {
-    AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
-    AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { confirmDialog } from "@/components/common/ConfirmHost";
 import type { AssistantListItem } from "@/data/Assistant";
 import { type ButlerGroupDetail, type ButlerGroupMember, type ButlerGroupMessage } from "@/data/ButlerGroup";
 import * as groups from "@/services/butlerGroupService";
@@ -73,31 +69,13 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
     const framelessTitleBar = useFramelessTitleBar();
     const drag = dragRegionProps(framelessTitleBar);
     const [inviteOpen, setInviteOpen] = useState(false);
-    const [confirmation, setConfirmation] = useState<"reset" | "delete" | null>(null);
     const [resetting, setResetting] = useState(false);
-    const [narrow, setNarrow] = useState(true);
-    const [sidebarOverride, setSidebarOverride] = useState<boolean>();
+    // 会话详情与私聊同一套：ChatSidebar 自己管展开、窄窗口浮层和首次自动展开，这里只发切换请求、跟随展开状态。
+    const [sidebarToggle, setSidebarToggle] = useState(0);
+    const [sidebarExpanded, setSidebarExpanded] = useState(false);
     const [sidebarSeq, setSidebarSeq] = useState<number>();
-    const expanded = sidebarOverride ?? !narrow;
-    const toggleSidebar = useCallback(() => setSidebarOverride(!expanded), [expanded]);
-    useImperativeHandle(ref, () => ({ toggleSidebar }), [toggleSidebar]);
-    const ready = !!detail;
-    useLayoutEffect(() => {
-        const root = dropRef.current;
-        if (!root || !ready) return;
-        let previous: boolean | undefined;
-        const measure = () => {
-            const next = root.clientWidth < 720;
-            if (previous === next) return;
-            previous = next;
-            setNarrow(next);
-            setSidebarOverride(undefined);
-        };
-        measure();
-        const observer = new ResizeObserver(measure);
-        observer.observe(root);
-        return () => observer.disconnect();
-    }, [ready, dropRef]);
+    useImperativeHandle(ref, () => ({ toggleSidebar: () => setSidebarToggle(version => version + 1) }), []);
+    const infoTriggerRef = useRef<HTMLButtonElement>(null);
     const pendingPost = useRef<{ signature: string; key: string } | null>(null);
     const [localPost, setLocalPost] = useState<ButlerGroupMessage>();
     const historyLoaded = useRef(false);
@@ -277,15 +255,27 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
     };
 
     const removeMember = async (member: ButlerGroupMember) => {
+        if (!await confirmDialog({
+            title: `将 ${member.name} 移出群聊？`,
+            description: "正在进行的回复会先停止。它在本群的发言会保留，之后不再收到本群消息；它的私聊不受影响。",
+            confirmText: "移出", destructive: true,
+        })) return false;
         try {
             await groups.removeButlerGroupMember(groupId, member.id);
             await refresh();
+            return true;
         } catch (error) {
-            toast.error(String(error));
+            toast.error(`移出成员失败：${String(error)}`);
+            return false;
         }
     };
 
     const deleteGroup = async () => {
+        if (!await confirmDialog({
+            title: `解散群聊「${detail?.name ?? ""}」？`,
+            description: "群消息和成员在本群的执行记录都会删除，成员的私聊不受影响。正在进行的回复会先停止。",
+            confirmText: "解散", destructive: true,
+        })) return;
         try {
             await groups.deleteButlerGroup(groupId);
             setDraft("");
@@ -297,6 +287,11 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
     };
 
     const resetContext = async () => {
+        if (!await confirmDialog({
+            title: `重置「${detail?.name ?? ""}」的成员上下文？`,
+            description: "将停止当前回复。所有成员从新的上下文开始，群消息和群记忆会保留，旧消息仍可搜索和翻阅。",
+            confirmText: "重置",
+        })) return;
         setResetting(true);
         try {
             const result = await groups.resetButlerGroupContext(groupId, members.map(member => member.conversation_id));
@@ -330,7 +325,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
             <div className="grid flex-none select-none grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-2 border-b border-border px-3" style={{ height: WINDOW_HEADER_HEIGHT }}
                 {...drag} data-aipp-slot="butler-group-header">
                 <div className="self-stretch" {...drag} />
-                <button type="button" onClick={() => setPanelOpen(true)}
+                <button ref={infoTriggerRef} type="button" onClick={() => setPanelOpen(true)}
                     className="flex min-w-0 max-w-[26rem] items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
                     title="群聊信息">
                     <ButlerGroupAvatar members={members} size={28} />
@@ -343,8 +338,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
                 <div className="flex items-center justify-end gap-1 self-stretch" {...drag}>
                     <OnboardingSetupChip />
                     <ConversationStatsDialog groupId={groupId} />
-                    {!expanded && <IconButton icon={<PanelRightOpen className="size-4" />} ghost title="展开会话详情" onClick={toggleSidebar} />}
-                    {!expanded && <WindowControls className="ml-2" />}
+                    {!sidebarExpanded && <WindowControls className="ml-2" />}
                 </div>
             </div>
 
@@ -357,7 +351,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
 
             <InputArea
                 ref={inputRef}
-                sidebarVisible={expanded && !narrow}
+                sidebarVisible
                 permissionConversationIds={members.map(member => member.conversation_id)}
                 allowAttachmentOnlySend
                 fileInfoList={composerAttachments}
@@ -391,12 +385,12 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
             />
             </ButlerQuoteContext.Provider>
         </div>
-        <ButlerGroupSidebar expanded={expanded} narrow={narrow} onToggle={toggleSidebar} detail={detail}
-            speakers={speakers} results={results} onLocate={seq => { if (narrow) setSidebarOverride(false); setSidebarSeq(seq); }} />
-        {panelOpen && <ButlerGroupInfoDialog groupId={groupId} name={detail.name} members={members}
+        <ButlerGroupSidebar toggleRequestVersion={sidebarToggle} onExpandChange={setSidebarExpanded} detail={detail}
+            speakers={speakers} results={results} onLocate={setSidebarSeq} />
+        {panelOpen && <ButlerGroupInfoDialog groupId={groupId} name={detail.name} members={members} returnFocusRef={infoTriggerRef}
             onClose={() => setPanelOpen(false)} onInvite={() => setInviteOpen(true)} onRemove={removeMember}
             onRename={async name => { await groups.renameButlerGroup(groupId, name); await refresh(); }}
-            onReset={() => setConfirmation("reset")} onDelete={() => setConfirmation("delete")}
+            onReset={() => void resetContext()} onDelete={() => void deleteGroup()}
             resetting={resetting} canReset={!sending && !resetting && members.length > 0} />}
 
         <ButlerGroupMemberPicker open={inviteOpen} onOpenChange={setInviteOpen} mode="invite" chiefName={chiefName} assistants={assistants}
@@ -405,25 +399,5 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
                 await groups.addButlerGroupMembers(groupId, result.assistantIds, result.includeChief);
                 await refresh();
             }} />
-
-        <AlertDialog open={confirmation !== null} onOpenChange={open => { if (!open) setConfirmation(null); }}>
-            <AlertDialogContent className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
-                <AlertDialogHeader className="border-b border-border px-4 py-3 text-left sm:px-5">
-                    <AlertDialogTitle className="text-base font-semibold">{confirmation === "reset" ? `重置「${detail.name}」的成员上下文？` : `解散群聊「${detail.name}」？`}</AlertDialogTitle>
-                </AlertDialogHeader>
-                <div className="px-4 py-4 sm:px-5">
-                    <AlertDialogDescription className="text-sm leading-relaxed text-muted-foreground">
-                        {confirmation === "reset"
-                            ? "将停止当前回复。所有成员从新的上下文开始，群消息和群记忆会保留，旧消息仍可搜索和翻阅。"
-                            : "群消息和成员在本群的执行记录都会删除，成员的私聊不受影响。正在进行的回复会先停止。"}
-                    </AlertDialogDescription>
-                </div>
-                <AlertDialogFooter className="flex-row items-center justify-end gap-2 border-t border-border bg-background px-4 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:px-5">
-                    <AlertDialogCancel className="min-h-11 px-4 sm:min-h-9">取消</AlertDialogCancel>
-                    <AlertDialogAction className={confirmation === "delete" ? "min-h-11 bg-destructive px-5 text-white hover:bg-destructive/90 sm:min-h-9" : "min-h-11 px-5 sm:min-h-9"}
-                        onClick={() => void (confirmation === "reset" ? resetContext() : deleteGroup())}>{confirmation === "reset" ? "重置" : "解散"}</AlertDialogAction>
-                </AlertDialogFooter>
-            </AlertDialogContent>
-        </AlertDialog>
     </div>;
 }

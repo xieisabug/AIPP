@@ -7,6 +7,7 @@ import ButlerGroupChat from "./ButlerGroupChat";
 import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
 import { emit } from "@tauri-apps/api/event";
 import type { LoadedPlugin } from "@/services/PluginRuntime";
+import { ConfirmHost } from "@/components/common/ConfirmHost";
 
 // 群聊用的是通用输入框 InputArea：光标坐标依赖真实排版，测试环境里固定掉。
 vi.mock("@/utils/caretCoordinates", () => ({ getCaretCoordinates: () => ({ cursorLeft: 0, cursorTop: 0 }) }));
@@ -70,7 +71,23 @@ function detail(patch: Partial<ButlerGroupDetail> = {}): ButlerGroupDetail {
 function renderChat() {
     return render(<AntiLeakageProvider enabled={false}>
         <ButlerGroupChat groupId={7} chiefName="总管家" assistants={[{ id: 12, name: "写作助手", assistant_type: 0 }]} onDeleted={() => {}} />
+        <ConfirmHost />
     </AntiLeakageProvider>);
+}
+
+/** 会话详情与私聊同一套 ChatSidebar：有规划/交付时自动展开。 */
+async function detailsSidebar() {
+    return within(await waitFor(() => {
+        const content = document.querySelector('[data-aipp-slot="chat-inline-sidebar-content"]') as HTMLElement | null;
+        expect(content).toBeTruthy();
+        return content!;
+    }));
+}
+
+/** 应用内确认框（confirmDialog）：点确认框里的按钮并等它关闭。 */
+async function answerConfirm(button: string) {
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: button }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 }
 
 function memoryStorage() {
@@ -259,19 +276,20 @@ describe("ButlerGroupChat", () => {
         expect(within(dialog).getByRole("tab", { name: "成员" })).toHaveAttribute("aria-selected", "true");
         fireEvent.mouseDown(within(dialog).getByRole("tab", { name: "设置" }), { button: 0 });
         expect(within(dialog).queryByText("群聊调度模型")).toBeNull();
-        fireEvent.click(within(dialog).getByRole("button", { name: "解散群聊" }));
-        const dissolve = screen.getByRole("alertdialog");
+        fireEvent.click(within(dialog).getByRole("button", { name: "解散" }));
+        const dissolve = await screen.findByRole("alertdialog");
         expect(dissolve).toHaveTextContent("解散群聊「周报小组」？");
         expect(within(dissolve).getByRole("button", { name: "解散" })).toBeInTheDocument();
-        fireEvent.click(within(dissolve).getByRole("button", { name: "取消" }));
+        await answerConfirm("取消");
         expect(api.deleteButlerGroup).not.toHaveBeenCalled();
-        const resetContext = screen.getByRole("button", { name: "重置群成员上下文" });
-        expect(dialog).toContainElement(resetContext);
+        const resetContext = within(dialog).getByRole("button", { name: "重置" });
         fireEvent.click(resetContext);
-        fireEvent.click(screen.getByRole("button", { name: "取消" }));
+        expect(await screen.findByRole("alertdialog")).toHaveTextContent("重置「周报小组」的成员上下文？");
+        await answerConfirm("取消");
         expect(api.resetButlerGroupContext).not.toHaveBeenCalled();
         fireEvent.click(resetContext);
-        fireEvent.click(screen.getByRole("button", { name: "重置" }));
+        await answerConfirm("重置");
+        await waitFor(() => expect(api.resetButlerGroupContext).toHaveBeenCalled());
         await waitFor(() => expect(resetContext).toBeEnabled());
         expect(screen.getByText("初稿如下")).toBeInTheDocument();
         expect(api.resetButlerGroupContext).toHaveBeenCalledWith(7, [101, 102]);
@@ -603,8 +621,7 @@ describe("ButlerGroupChat", () => {
         mockInvokeHandler("get_acp_session_state", args => args?.conversationId === 102 ? { plan: [{ content: "校对", status: "completed" }] } : null);
         mockInvokeHandler("list_conversation_artifacts", () => [{ artifact_key: "brief", language: "html", code: "<main/>", db_id: 13 }]);
         renderChat();
-        fireEvent.click(await screen.findByTitle("展开会话详情"));
-        const sidebar = within(document.querySelector('[data-aipp-slot="chat-inline-sidebar-content"]') as HTMLElement);
+        const sidebar = await detailsSidebar();
         expect(await sidebar.findByText("汇总")).toBeInTheDocument();
         expect(sidebar.getByText("校对")).toBeInTheDocument();
         fireEvent.click(await sidebar.findByRole("button", { name: "周报预览 写作助手" }));
@@ -626,8 +643,29 @@ describe("ButlerGroupChat", () => {
         fireEvent.submit(input.closest("form")!);
         expect(await dialog.findByRole("alert")).toHaveTextContent("名称同步失败");
         expect(input).toHaveValue("新群名");
+        // 改名时 Esc 只取消改名，弹框仍在
+        fireEvent.keyDown(input, { key: "Escape" });
+        expect(dialog.queryByRole("textbox", { name: "群聊名称" })).toBeNull();
+        expect(screen.getByRole("dialog")).toBeInTheDocument();
         fireEvent.click(dialog.getByRole("button", { name: "关闭" }));
         expect(composer).toHaveValue("尚未发送的消息");
+    });
+
+    it("should remove a member only after confirmation", async () => {
+        api.removeButlerGroupMember.mockResolvedValue(undefined);
+        renderChat();
+        await screen.findByText("初稿如下");
+        fireEvent.click(screen.getByTitle("群聊信息"));
+        const dialog = within(screen.getByRole("dialog"));
+        const remove = dialog.getByRole("button", { name: "将 写作助手 移出群聊" });
+        fireEvent.click(remove);
+        expect(await screen.findByRole("alertdialog")).toHaveTextContent("将 写作助手 移出群聊？");
+        await answerConfirm("取消");
+        expect(api.removeButlerGroupMember).not.toHaveBeenCalled();
+        fireEvent.click(remove);
+        await answerConfirm("移出");
+        await waitFor(() => expect(api.removeButlerGroupMember).toHaveBeenCalledWith(7, 2));
+        await waitFor(() => expect(remove).toBeEnabled());
     });
 
     it("should preview and locate same-named files by their member conversation and group reply", async () => {
@@ -643,10 +681,9 @@ describe("ButlerGroupChat", () => {
         mockInvokeHandler("prepare_butler_file_preview", args => ({ request_id: args?.requestId,
             files: [{ title: "周报.md", type: "text", content: "文件来自 " + args?.conversationId }] }));
         renderChat();
-        fireEvent.click(await screen.findByTitle("展开会话详情"));
-        const sidebar = document.querySelector('[data-aipp-slot="chat-inline-sidebar-content"]') as HTMLElement;
-        const delivery = await within(sidebar).findByRole("button", { name: "周报.md 写作助手" });
-        expect(within(sidebar).getByRole("button", { name: "周报.md 总管家" })).toBeInTheDocument();
+        const sidebar = await detailsSidebar();
+        const delivery = await sidebar.findByRole("button", { name: "周报.md 写作助手" });
+        expect(sidebar.getByRole("button", { name: "周报.md 总管家" })).toBeInTheDocument();
         fireEvent.click(delivery);
         const dialog = screen.getByRole("dialog");
         expect(await within(dialog).findByText("文件来自 102")).toBeInTheDocument();
@@ -806,6 +843,5 @@ describe("group Vault card placement", () => {
         expect(leftSpacer).toHaveAttribute("data-tauri-drag-region");
         expect(centerButton).not.toHaveAttribute("data-tauri-drag-region");
         expect(rightColumn).toHaveAttribute("data-tauri-drag-region");
-        expect(screen.getByTitle("展开会话详情")).not.toHaveAttribute("data-tauri-drag-region");
     });
 });

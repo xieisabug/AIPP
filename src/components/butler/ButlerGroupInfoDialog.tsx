@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Pencil, RefreshCw, Trash2, UserMinus, UserPlus } from "lucide-react";
+import { useState, type ReactNode, type RefObject } from "react";
+import { Loader2, Pencil, RefreshCw, Trash2, UserMinus, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, CompactDialogContent, CompactDialogHeader } from "@/components/ui/dialog";
@@ -13,9 +13,12 @@ interface Props {
     groupId: number;
     name: string;
     members: ButlerGroupMember[];
+    /** 关闭后把焦点还给打开弹框的群名按钮。 */
+    returnFocusRef?: RefObject<HTMLElement | null>;
     onClose: () => void;
     onRename: (name: string) => Promise<void>;
-    onRemove: (member: ButlerGroupMember) => Promise<void>;
+    /** 由调用方确认并执行；返回后本行结束“移出中”状态。 */
+    onRemove: (member: ButlerGroupMember) => Promise<unknown>;
     onInvite: () => void;
     onReset: () => void;
     onDelete: () => void;
@@ -23,74 +26,129 @@ interface Props {
     canReset: boolean;
 }
 
-export default function ButlerGroupInfoDialog({ groupId, name, members, onClose, onRename, onRemove, onInvite,
+function SettingRow({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+    return <div className="flex items-center gap-4 px-4 py-3">
+        <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium">{title}</p>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{description}</p>
+        </div>
+        {children}
+    </div>;
+}
+
+export default function ButlerGroupInfoDialog({ groupId, name, members, returnFocusRef, onClose, onRename, onRemove, onInvite,
     onReset, onDelete, resetting, canReset }: Props) {
     const [draft, setDraft] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
+    const [removingId, setRemovingId] = useState<number>();
+    const cancelRename = () => { setDraft(null); setError(""); };
     async function saveName() {
-        if (!draft?.trim() || saving) return;
+        const next = draft?.trim();
+        if (!next || saving) return;
         setSaving(true);
         setError("");
         try {
-            if (draft.trim() !== name) await onRename(draft.trim());
+            if (next !== name) await onRename(next);
             setDraft(null);
         } catch (reason) {
-            setError(String(reason));
+            setError(reason instanceof Error ? reason.message : String(reason));
         } finally {
             setSaving(false);
         }
     }
-    return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
-        <CompactDialogContent className="h-[min(640px,88dvh)] sm:max-w-[720px]" onCloseAutoFocus={event => {
-            event.preventDefault();
-            document.querySelector<HTMLButtonElement>('[data-aipp-slot="butler-group-header"] [title="群聊信息"]')?.focus();
-        }}>
-            <CompactDialogHeader title="群聊信息" description="群成员、记忆与设置" />
-            <div className="flex shrink-0 items-center gap-4 px-5 py-4">
+    async function remove(member: ButlerGroupMember) {
+        setRemovingId(member.id);
+        try {
+            await onRemove(member);
+        } finally {
+            setRemovingId(undefined);
+        }
+    }
+    return <Dialog open onOpenChange={open => { if (!open && !saving) onClose(); }}>
+        <CompactDialogContent className="h-[min(640px,88dvh,var(--aipp-vv-height,88dvh))] sm:max-w-[640px]"
+            onEscapeKeyDown={event => {
+                // 改名时 Esc 只取消改名，不关闭整个弹框
+                if (draft === null) return;
+                event.preventDefault();
+                if (!saving) cancelRename();
+            }}
+            onCloseAutoFocus={event => {
+                if (!returnFocusRef?.current) return;
+                event.preventDefault();
+                returnFocusRef.current.focus();
+            }}>
+            <CompactDialogHeader title="群聊信息" description="群成员、记忆与设置" showCloseButton={!saving} />
+            <div className="flex shrink-0 items-center gap-4 px-4 pt-4 pb-3 sm:px-5">
                 <ButlerGroupAvatar members={members} size={52} />
                 <div className="min-w-0 flex-1">
-                    {draft === null ? <div className="flex items-center gap-2"><span className="truncate text-lg font-semibold">{name}</span>
-                        <Button iconLabel="修改群名" variant="ghost" size="icon" className="size-7" onClick={() => setDraft(name)}><Pencil /></Button>
+                    {draft === null ? <div className="flex min-w-0 items-center gap-1">
+                        <span className="truncate text-lg font-semibold" title={name}>{name}</span>
+                        <Button iconLabel="修改群名" variant="ghost" size="icon" className="size-7 shrink-0 text-muted-foreground"
+                            onClick={() => setDraft(name)}><Pencil className="size-3.5" /></Button>
                     </div> : <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); void saveName(); }}>
-                        <Input autoFocus aria-label="群聊名称" value={draft} maxLength={60} disabled={saving} onChange={e => setDraft(e.target.value)} />
-                        <Button size="sm" type="submit" disabled={saving || !draft.trim()}>{saving ? "保存中…" : "保存"}</Button>
-                        <Button size="sm" variant="ghost" type="button" disabled={saving} onClick={() => { setDraft(null); setError(""); }}>取消</Button>
+                        <Input autoFocus autoComplete="off" aria-label="群聊名称" value={draft} maxLength={60} disabled={saving}
+                            className="h-8" onChange={e => setDraft(e.target.value)} />
+                        <Button size="sm" type="submit" disabled={saving || !draft.trim()}>
+                            {saving && <Loader2 className="animate-spin" />}{saving ? "保存中…" : "保存"}
+                        </Button>
+                        <Button size="sm" variant="ghost" type="button" disabled={saving} onClick={cancelRename}>取消</Button>
                     </form>}
-                    {error && <p role="alert" className="text-xs text-destructive">保存群名失败：{error}</p>}
-                    <span className="text-xs text-muted-foreground">{members.length} 位成员</span>
+                    {error ? <p role="alert" className="mt-1 break-words text-xs text-destructive">保存群名失败：{error}</p>
+                        : <p className="mt-0.5 text-xs text-muted-foreground">{members.length} 位成员</p>}
                 </div>
             </div>
             <Tabs defaultValue="members" className="min-h-0 flex-1 gap-0">
-                <TabsList className="mx-5 mb-2 grid w-auto shrink-0 grid-cols-3">
-                    <TabsTrigger value="members">成员</TabsTrigger><TabsTrigger value="memory">记忆</TabsTrigger><TabsTrigger value="settings">设置</TabsTrigger>
-                </TabsList>
-                <TabsContent value="members" className="min-h-0 overflow-y-auto border-t border-border px-5 py-3">
-                    <section className="space-y-1">
-                        <div className="flex items-center justify-between">
-                            <span className="text-xs text-muted-foreground">成员 · {members.length}</span>
-                            <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" onClick={onInvite}>
-                                <UserPlus className="size-3.5" />邀请成员
-                            </Button>
-                        </div>
-                        {members.map(member => <div key={member.id} className="group flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 hover:bg-muted">
-                            <ButlerAvatar id={member.assistant_id} chief={member.is_chief} size={28} figure />
-                            <span className="min-w-0 flex-1 truncate text-sm">{member.name}</span>
-                            {members.length > 1 && <button type="button" title={`将 ${member.name} 移出群聊`} aria-label={`将 ${member.name} 移出群聊`}
-                                className="aipp-icon-button rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:bg-background hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
-                                onClick={() => void onRemove(member)}><UserMinus className="size-3.5" /></button>}
-                        </div>)}
-                    </section>
+                <div className="shrink-0 border-b border-border/60 px-4 pb-2.5 sm:px-5">
+                    <TabsList className="grid w-full grid-cols-3">
+                        <TabsTrigger value="members">成员</TabsTrigger>
+                        <TabsTrigger value="memory">记忆</TabsTrigger>
+                        <TabsTrigger value="settings">设置</TabsTrigger>
+                    </TabsList>
+                </div>
+                <TabsContent value="members" className="min-h-0 overflow-y-auto px-2 py-2 sm:px-3">
+                    <ul className="space-y-0.5">
+                        <li>
+                            <button type="button" onClick={onInvite}
+                                className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left text-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring">
+                                <span className="flex size-8 shrink-0 items-center justify-center rounded-full border border-dashed border-border text-muted-foreground">
+                                    <UserPlus className="size-4" />
+                                </span>
+                                邀请成员
+                            </button>
+                        </li>
+                        {members.map(member => {
+                            const removing = removingId === member.id;
+                            return <li key={member.id} className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-muted/60">
+                                <ButlerAvatar id={member.assistant_id} chief={member.is_chief} size={32} figure />
+                                <span className="min-w-0 flex-1 truncate text-sm">{member.name}</span>
+                                {members.length > 1 && <Button variant="ghost" size="icon" className="size-8 shrink-0 text-muted-foreground hover:text-foreground"
+                                    iconLabel={`将 ${member.name} 移出群聊`} disabled={removingId !== undefined || resetting}
+                                    onClick={() => void remove(member)}>
+                                    {removing ? <Loader2 className="size-4 animate-spin" /> : <UserMinus className="size-4" />}
+                                </Button>}
+                            </li>;
+                        })}
+                    </ul>
                 </TabsContent>
-                <TabsContent value="memory" className="min-h-0 overflow-y-auto border-t border-border px-5 py-3">
+                <TabsContent value="memory" className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
                     <ButlerMemoryPanel conversationId={groupId} scope="group" />
                 </TabsContent>
-                <TabsContent value="settings" className="min-h-0 space-y-3 overflow-y-auto border-t border-border px-5 py-3">
-                    <Button variant="ghost" className="flex" disabled={!canReset} onClick={onReset}><RefreshCw />重置群成员上下文</Button>
-                    <Button variant="ghost" className="text-destructive" disabled={resetting} onClick={onDelete}><Trash2 />解散群聊</Button>
+                <TabsContent value="settings" className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+                    <div className="divide-y divide-border rounded-lg border border-border">
+                        <SettingRow title="重置成员上下文"
+                            description="每位成员在本群有独立的对话上下文。重置后从新的上下文开始，群消息和群记忆保留。">
+                            <Button variant="outline" size="sm" className="shrink-0" disabled={!canReset} onClick={onReset}>
+                                {resetting ? <Loader2 className="animate-spin" /> : <RefreshCw />}重置
+                            </Button>
+                        </SettingRow>
+                        <SettingRow title="解散群聊" description="删除群消息和成员在本群的执行记录，成员的私聊不受影响。">
+                            <Button variant="outline" size="sm" className="shrink-0 text-destructive hover:text-destructive"
+                                disabled={resetting} onClick={onDelete}><Trash2 />解散</Button>
+                        </SettingRow>
+                    </div>
                 </TabsContent>
             </Tabs>
-            <p className="shrink-0 border-t border-border px-5 py-3 text-xs text-muted-foreground">每位成员在本群拥有独立的对话上下文。</p>
         </CompactDialogContent>
     </Dialog>;
 }

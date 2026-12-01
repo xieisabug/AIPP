@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { CornerUpLeft } from "lucide-react";
 import { toast } from "sonner";
 import ChatSidebar from "@/components/chat-sidebar/ChatSidebar";
@@ -28,19 +28,23 @@ interface Props {
     detail: ButlerGroupDetail;
     speakers: ReadonlyMap<number, ButlerGroupMember>;
     results: ReadonlyMap<number, GroupResult[]>;
-    expanded: boolean;
-    narrow: boolean;
-    onToggle: () => void;
+    /** 与私聊相同：快捷键每次加一切换展开（ChatSidebar 的 toggleRequestVersion）。 */
+    toggleRequestVersion: number;
+    /** 需传稳定引用（如 setState），宽度变化时也会回调。 */
+    onExpandChange: (expanded: boolean) => void;
     onLocate: (seq: number) => void;
 }
 
-export default function ButlerGroupSidebar({ detail, speakers, results, onLocate, expanded, narrow, onToggle }: Props) {
-    const plans = useGroupPlans(expanded ? detail.members.map(m => m.conversation_id).join(",") : "");
+/**
+ * 群聊的会话详情：只负责把各成员的规划、交付和群附件整理成 ChatSidebar 的数据；
+ * 展开/收起、窄窗口浮层、自动展开与私聊同一套逻辑，都在 ChatSidebar 里。
+ */
+export default function ButlerGroupSidebar({ detail, speakers, results, onLocate, toggleRequestVersion, onExpandChange }: Props) {
+    const plans = useGroupPlans(detail.members.map(m => m.conversation_id).join(","));
     const [previewKey, setPreviewKey] = useState<string>();
     const { artifacts, files } = useMemo(() => {
         const artifacts: GroupArtifact[] = [];
         const files: GroupFile[] = [];
-        if (!expanded && !previewKey) return { artifacts, files };
         const bySeq = new Map(detail.messages.map(message => [message.seq, message]));
         for (const [conversation, events] of results) {
             const member = speakers.get(conversation);
@@ -75,23 +79,25 @@ export default function ButlerGroupSidebar({ detail, speakers, results, onLocate
         const newestFirst = (a: { messageSource: SidebarMessageSource; time: number }, b: typeof a) =>
             b.messageSource.seq - a.messageSource.seq || b.time - a.time;
         return { artifacts: artifacts.sort(newestFirst), files: files.sort(newestFirst) };
-    }, [detail.messages, detail.interaction_turns, detail.id, speakers, results, expanded, previewKey]);
+    }, [detail.messages, detail.interaction_turns, detail.id, speakers, results]);
     const todos = useMemo(() => detail.members.flatMap(member => (plans.get(member.conversation_id)?.todos ?? [])
         .map((todo): TodoItem => ({ ...todo, owner: { id: member.conversation_id, name: member.name } }))), [plans, detail.members]);
+    const planErrors = detail.members.flatMap(member => {
+        const error = plans.get(member.conversation_id)?.error;
+        return error ? [`${member.name}：${error}`] : [];
+    });
+    const openArtifact = useCallback((item: GroupArtifact) => void openPublishedArtifact(item.conversation, item.publication)
+        .catch(error => toast.error(`打开 Artifact 失败：${String(error)}`)), []);
+    const openFile = useCallback((item: ContextItem) => setPreviewKey(item.id), []);
     const selected = files.find(file => file.id === previewKey);
     return <>
-        <ChatSidebar conversationId={String(detail.id)} todos={todos} artifacts={artifacts} contextItems={files}
-            expansion={{ expanded, onToggle }} title="会话详情" showWindowControls
-            className={narrow ? "absolute inset-y-0 right-0 z-30 max-w-full bg-background shadow-lg" : "max-w-[45%]"}
-            onArtifactClick={item => void openPublishedArtifact(item.conversation, item.publication)
-                .catch(error => toast.error(`打开 Artifact 失败：${String(error)}`))}
-            onContextClick={item => setPreviewKey(item.id)} onLocateSource={onLocate}
-            topPanel={detail.members.some(member => plans.get(member.conversation_id)?.error) && detail.members.map(member => {
-                const error = plans.get(member.conversation_id)?.error;
-                return error && <p key={member.id} role="alert" className="break-words p-3 text-xs text-destructive">
-                    {member.name} 的规划读取失败：{error}
-                </p>;
-            })} />
+        <ChatSidebar conversationId={`butler-group-${detail.id}`} todos={todos} artifacts={artifacts} contextItems={files}
+            toggleRequestVersion={toggleRequestVersion} onExpandChange={onExpandChange} showWindowControls
+            onArtifactClick={openArtifact} onContextClick={openFile} onLocateSource={onLocate}
+            topPanel={planErrors.length > 0 && <div role="alert" className="space-y-1 break-words border-b border-border px-4 py-2.5 text-xs text-destructive">
+                <p className="font-medium">规划读取失败</p>
+                {planErrors.map(line => <p key={line}>{line}</p>)}
+            </div>} />
         <Dialog open={!!selected} onOpenChange={value => { if (!value) setPreviewKey(undefined); }}>
             {selected && <CompactDialogContent className="h-[min(690px,85dvh)] sm:max-w-3xl">
                 <CompactDialogHeader title={selected.name} subtitle={selected.messageSource.sender} description="群聊文件预览" />

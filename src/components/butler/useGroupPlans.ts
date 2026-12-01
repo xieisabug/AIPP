@@ -14,54 +14,64 @@ function nativePlan(session?: AcpConversationSessionState | null) {
     return session?.plan?.map(item => mapBackendTodo({ ...item, active_form: "" }));
 }
 
+/** 每个成员执行会话一份：内置待办与原生 Agent 计划各自带版本号，较早发出的读取不会覆盖事件推来的新值。 */
+interface PlanSource {
+    todos: TodoItem[];
+    native?: TodoItem[];
+    todoRevision: number;
+    nativeRevision: number;
+}
+
+/** 群成员各自执行会话的规划（与私聊同源：get_todos / 原生 Agent 计划），`conversations` 是逗号分隔的会话 ID。 */
 export function useGroupPlans(conversations: string) {
     const [plans, setPlans] = useState(new Map<number, MemberPlan>());
     useEffect(() => {
         let active = true;
         setPlans(new Map());
-        const subscriptions: Promise<() => void>[] = [];
-        for (const key of conversations.split(",").filter(Boolean)) {
-            const conversationId = Number(key);
-            let todos: TodoItem[] = [];
-            let native: TodoItem[] | undefined;
-            let todoRevision = 0;
-            let nativeRevision = 0;
-            const publish = (error?: string) => {
-                if (active) setPlans(previous => new Map(previous).set(conversationId, { todos: native ?? todos, error }));
-            };
-            async function refresh() {
-                const todoRead = ++todoRevision;
-                const nativeRead = ++nativeRevision;
-                try {
-                    const [stored, session] = await Promise.all([
-                        invoke<BackendTodoItem[]>("get_todos", { conversationId }),
-                        invoke<AcpConversationSessionState | null>("get_acp_session_state", { conversationId }),
-                    ]);
-                    if (todoRead === todoRevision) todos = stored.map(mapBackendTodo);
-                    if (nativeRead === nativeRevision) native = nativePlan(session);
-                    publish();
-                } catch (error) {
-                    if (todoRead === todoRevision || nativeRead === nativeRevision) publish(String(error));
-                }
+        const ids = conversations.split(",").filter(Boolean).map(Number);
+        if (!ids.length) return;
+        const sources = new Map<number, PlanSource>(ids.map(id => [id, { todos: [], todoRevision: 0, nativeRevision: 0 }]));
+        const publish = (conversationId: number, error?: string) => {
+            const source = sources.get(conversationId);
+            if (active && source) setPlans(previous => new Map(previous).set(conversationId, { todos: source.native ?? source.todos, error }));
+        };
+        const refresh = async (conversationId: number) => {
+            const source = sources.get(conversationId)!;
+            const todoRead = ++source.todoRevision;
+            const nativeRead = ++source.nativeRevision;
+            try {
+                const [stored, session] = await Promise.all([
+                    invoke<BackendTodoItem[]>("get_todos", { conversationId }),
+                    invoke<AcpConversationSessionState | null>("get_acp_session_state", { conversationId }),
+                ]);
+                if (todoRead === source.todoRevision) source.todos = stored.map(mapBackendTodo);
+                if (nativeRead === source.nativeRevision) source.native = nativePlan(session);
+                publish(conversationId);
+            } catch (error) {
+                if (todoRead === source.todoRevision || nativeRead === source.nativeRevision) publish(conversationId, String(error));
             }
-            const listeners = [
-                listen<{ conversation_id: number; todos: BackendTodoItem[] }>("todo_update", ({ payload }) => {
-                    if (payload.conversation_id !== conversationId) return;
-                    ++todoRevision;
-                    todos = payload.todos.map(mapBackendTodo);
-                    publish();
-                }),
-                listen<{ type: string; data: AcpSessionStateSnapshotEvent }>(`conversation_event_${key}`, ({ payload }) => {
-                    if (payload.type !== "acp_session_state_snapshot") return;
-                    ++nativeRevision;
-                    native = nativePlan(payload.data.state);
-                    publish();
-                }),
-                listen("conversation_data_changed", refresh),
-            ];
-            subscriptions.push(...listeners);
-            void Promise.all(listeners).then(() => { if (active) void refresh(); }).catch(error => publish(String(error)));
-        }
+        };
+        const refreshAll = () => ids.forEach(id => void refresh(id));
+        const subscriptions = [
+            listen<{ conversation_id: number; todos: BackendTodoItem[] }>("todo_update", ({ payload }) => {
+                const source = sources.get(payload.conversation_id);
+                if (!source) return;
+                ++source.todoRevision;
+                source.todos = payload.todos.map(mapBackendTodo);
+                publish(payload.conversation_id);
+            }),
+            listen("conversation_data_changed", refreshAll),
+            ...ids.map(conversationId => listen<{ type: string; data: AcpSessionStateSnapshotEvent }>(`conversation_event_${conversationId}`, ({ payload }) => {
+                if (payload.type !== "acp_session_state_snapshot") return;
+                const source = sources.get(conversationId)!;
+                ++source.nativeRevision;
+                source.native = nativePlan(payload.data.state);
+                publish(conversationId);
+            })),
+        ];
+        // 先订阅再首读，订阅期间推来的更新不会丢。
+        void Promise.all(subscriptions).then(() => { if (active) refreshAll(); })
+            .catch(error => ids.forEach(id => publish(id, String(error))));
         return () => {
             active = false;
             subscriptions.forEach(p => void p.then(off => off()).catch(console.error));
