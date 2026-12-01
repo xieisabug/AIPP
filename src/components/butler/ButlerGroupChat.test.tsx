@@ -122,6 +122,66 @@ beforeEach(() => {
 });
 
 describe("ButlerGroupChat", () => {
+    it.each([false, true])("should preserve the group reading position across sync (at bottom: %s)", async atBottom => {
+        const base = detail();
+        const edited = { ...base.messages[1], body: "同步后加长的旧消息" };
+        const remote = { ...base.messages[1], seq: 4, body: "来自另一台设备" };
+        api.getButlerGroup.mockResolvedValueOnce(base).mockResolvedValue(detail({
+            messages: [base.messages[0], edited, base.messages[2], remote],
+        }));
+        renderChat();
+        const anchor = (await screen.findByText("初稿如下")).closest<HTMLElement>("[data-message-item]")!;
+        const viewport = screen.getByLabelText("群聊记录");
+        // happy-dom 不做排版，模拟可见行上方的旧消息在同步编辑后增高 120px。
+        const grew = () => viewport.textContent?.includes(edited.body);
+        Object.defineProperties(viewport, {
+            clientHeight: { value: 500 },
+            scrollHeight: { get: () => grew() ? 1520 : 1400 },
+        });
+        vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 500));
+        viewport.scrollTop = atBottom ? 900 : 400;
+        vi.spyOn(anchor, "getBoundingClientRect").mockImplementation(() =>
+            new DOMRect(0, 560 + (grew() ? 120 : 0) - viewport.scrollTop, 600, 60));
+        if (!atBottom) fireEvent.wheel(viewport, { deltaY: -100 });
+        const before = anchor.getBoundingClientRect().top;
+        await act(() => emit("conversation_data_changed"));
+        await screen.findByText(remote.body);
+        if (atBottom) {
+            expect(viewport.scrollTop + viewport.clientHeight).toBe(viewport.scrollHeight);
+        } else {
+            expect(anchor).toBeInTheDocument();
+            expect(anchor.getBoundingClientRect().top).toBe(before);
+        }
+    });
+
+    it("should animate a live group reply once and skip opened and synced history", async () => {
+        const animation = await import("@/components/conversation/butlerBubbleAnimation");
+        const play = vi.spyOn(animation, "playButlerBubbleAnimation");
+        try {
+            const base = detail();
+            const synced = { ...base.messages[2], seq: 4, source_message_id: 9002, body: "历史补录" };
+            const live = { ...synced, seq: 5, source_message_id: 9003, body: "成员刚刚回复" };
+            api.getButlerGroup.mockResolvedValueOnce(base)
+                .mockResolvedValueOnce(detail({ messages: [...base.messages, synced] }))
+                .mockResolvedValue(detail({ messages: [...base.messages, synced, live] }));
+            renderChat();
+            await screen.findByText("初稿如下");
+            await act(() => emit("conversation_data_changed"));
+            await screen.findByText(synced.body);
+            expect(play).not.toHaveBeenCalled();
+            const notify = api.onButlerGroupChanged.mock.calls[0][0];
+            act(() => notify(7));
+            await screen.findByText(live.body);
+            await waitFor(() => expect(play).toHaveBeenCalledTimes(1));
+            expect(play.mock.calls[0][0].dataset.bubbleEntryId).toBe("9003");
+            act(() => notify(7));
+            await waitFor(() => expect(api.getButlerGroup).toHaveBeenCalledTimes(4));
+            expect(play).toHaveBeenCalledTimes(1);
+        } finally {
+            play.mockRestore();
+        }
+    });
+
     it("should focus the input on opening and restore only that group's unsent text", async () => {
         const drafts = createConversationDraftStore();
         drafts.set("7", "私聊草稿");
