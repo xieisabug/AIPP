@@ -1241,7 +1241,7 @@ function ButlerExperimentWindow() {
                             </div>
                         </div>
                     ) : mainConversationId && groupId !== null ? (
-                        <ButlerGroupChat permissions={[
+                        <ButlerGroupChat pluginList={pluginList} permissions={[
                             ...groupOperations.map(request => ({ key: `operation-${request.request_id}`, conversation: request.conversation_id!,
                                 content: <GroupOperationCard request={request} remove={removeOperation} /> })),
                             ...groupAgentPermissions.map(request => ({ key: `agent-${request.request_id}`, conversation: request.conversation_id!,

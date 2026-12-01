@@ -28,7 +28,7 @@ function renderRow(message: ButlerGroupMessage, quoted?: ButlerGroupMessage) {
     const setQuote = vi.fn<ButlerQuoteState["setQuote"]>();
     // 管家窗口在外层提供防泄露上下文，这里同样提供。
     render(<AntiLeakageProvider enabled={false}><ButlerQuoteContext.Provider value={{ quote: null, setQuote }}>
-        <ButlerGroupMessageRow groupId={7} message={message} quoted={quoted} />
+        <ButlerGroupMessageRow groupId={7} message={message} chatMessage={toChatMessage(7, message, quoted)} />
     </ButlerQuoteContext.Provider></AntiLeakageProvider>);
     return setQuote;
 }
@@ -56,7 +56,7 @@ describe("ButlerGroupMessageRow", () => {
         });
         const jump = vi.fn();
         render(<AntiLeakageProvider enabled={false}><ButlerQuoteJumpContext.Provider value={jump}>
-            <ButlerGroupMessageRow groupId={7} message={answer} quoted={question} />
+            <ButlerGroupMessageRow groupId={7} message={answer} chatMessage={toChatMessage(7, answer, question)} />
         </ButlerQuoteJumpContext.Provider></AntiLeakageProvider>);
         const label = document.querySelector('[data-aipp-slot="butler-message-quote"]') as HTMLElement;
         expect(label).toHaveTextContent("我：明天的评审几点开始？");

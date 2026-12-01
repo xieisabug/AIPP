@@ -44,6 +44,8 @@ interface VirtuosoMessageListProps extends UseMessageListElementsProps {
     /** True only after the host has loaded this conversation, even if it is empty. */
     historyLoaded?: boolean;
     butlerBubbleMotion?: boolean;
+    /** A persisted sync snapshot can add user turns from another device. */
+    syncedHistory?: boolean;
     /**
      * 列表数据的身份。默认按每条消息的 conversation_id 判断数据是否已属于当前会话
      * （切会话时旧数据还没换掉，不能拿它做打开贴底）。群聊等聚合视图的消息分属多个执行会话，
@@ -400,6 +402,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     transcriptKey,
     historyLoaded = false,
     butlerBubbleMotion = false,
+    syncedHistory = false,
     scrollContainerRef,
     pendingScrollMessageId,
     navigationRequest = 0,
@@ -409,7 +412,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     onScrollStateChange,
     ...messageListProps
 }) => {
-    useButlerReplyEntry(scrollContainerRef, conversationId, historyLoaded, butlerBubbleMotion, messageListProps.allDisplayMessages);
+    useButlerReplyEntry(scrollContainerRef, conversationId, historyLoaded, butlerBubbleMotion, messageListProps.allDisplayMessages, syncedHistory);
     const [listWidth, setListWidth] = useState<number | null>(null);
     const { renderItems } = useMessageListElements({
         ...messageListProps,
@@ -610,7 +613,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         if (
             previous?.conversationId === conversationId
             && previous.latestId !== latestUserMessageId
-            && (latestUserMessageId === null || previous.messages.some(
+            && (syncedHistory || latestUserMessageId === null || previous.messages.some(
                 (message) => message.message_type === "user" && rowIdentity(message) === latestUserMessageId,
             ))
         ) {
@@ -625,7 +628,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
             messages: messageListProps.allDisplayMessages,
         };
     }, [conversationId, hasCurrentConversationMessages, latestUserMessageId,
-        messageListProps.allDisplayMessages, stopSendScroll]);
+        messageListProps.allDisplayMessages, stopSendScroll, syncedHistory]);
 
     useEffect(() => {
         const container = effectiveScrollParent;
@@ -1286,12 +1289,18 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         retainHistory,
     ]);
 
+    const snapshotProps = {
+        wrapperRef: listWrapperRef, container: effectiveScrollParent, snapshotRef: sendLayoutSnapshotRef,
+        snapshotKey: `${conversationId}:${latestUserMessageId}`,
+        syncedMessages: syncedHistory ? messageListProps.allDisplayMessages : undefined,
+        onScrollStateChange,
+    };
     // live-only：不依赖 scrollParent，直接渲染（总管家短会话常见路径）
     // 与 retainHistory 分支保持同一 DOM 结构（wrapper > footer）：首轮转入 history 时
     // 不会整棵重挂载所有消息（那一下的主线程卡顿正好落在发送动画上），发送滑动也需要 wrapper。
     if (historyItems.length === 0) {
         return (
-            <SendLayoutSnapshot wrapperRef={listWrapperRef} container={effectiveScrollParent} snapshotRef={sendLayoutSnapshotRef} snapshotKey={`${conversationId}:${latestUserMessageId}`}>
+            <SendLayoutSnapshot {...snapshotProps}>
                 <VirtuosoLiveFooter context={{ liveItems }} />
             </SendLayoutSnapshot>
         );
@@ -1300,7 +1309,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     if (retainHistory) {
         return (
             <SendLayoutSnapshot
-                wrapperRef={listWrapperRef} container={effectiveScrollParent} snapshotRef={sendLayoutSnapshotRef} snapshotKey={`${conversationId}:${latestUserMessageId}`}
+                {...snapshotProps}
                 data-aipp-initial-bottom-positioning={shouldHideInitialBottomPositioning ? "true" : undefined}
                 style={initialBottomPositioningStyle}
             >
@@ -1321,12 +1330,12 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     // Virtuoso 只在 sizeTree 为空时采纳第一份非空 heightEstimates，之后的更新全部忽略；
     // 必须等拿到真实列表宽度再挂载，否则按默认宽度估算的高度会被永久固化。
     if (listWidth === null) {
-        return <SendLayoutSnapshot wrapperRef={listWrapperRef} container={effectiveScrollParent} snapshotRef={sendLayoutSnapshotRef} snapshotKey={`${conversationId}:${latestUserMessageId}`} style={initialBottomPositioningStyle} />;
+        return <SendLayoutSnapshot {...snapshotProps} style={initialBottomPositioningStyle} />;
     }
 
     return (
         <SendLayoutSnapshot
-            wrapperRef={listWrapperRef} container={effectiveScrollParent} snapshotRef={sendLayoutSnapshotRef} snapshotKey={`${conversationId}:${latestUserMessageId}`}
+            {...snapshotProps}
             data-aipp-initial-bottom-positioning={
                 shouldHideInitialBottomPositioning ? "true" : undefined
             }

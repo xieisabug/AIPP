@@ -1,3 +1,4 @@
+import { reuseEquivalentRows } from "@/utils/streamingMessageState";
 import { parseGroupTime, type ButlerGroupMember, type ButlerGroupMessage } from "@/data/ButlerGroup";
 
 /** 与后端 `EVERYONE_MENTIONS` 保持一致。 */
@@ -41,10 +42,13 @@ export function ownerMentionKey(message: ButlerGroupMessage, members: readonly B
 }
 
 /** 合并向上翻页加载的旧消息与最新一页，按序号去重。 */
-export function mergeMessages(older: ButlerGroupMessage[], latest: ButlerGroupMessage[]) {
+export function mergeMessages(older: ButlerGroupMessage[], latest: ButlerGroupMessage[], replaceHistory = false) {
     const bySeq = new Map<number, ButlerGroupMessage>();
-    for (const message of [...older, ...latest]) bySeq.set(message.seq, message);
-    return [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+    if (!replaceHistory) {
+        for (const message of older) bySeq.set(message.seq, message);
+    }
+    for (const message of latest) bySeq.set(message.seq, message);
+    return reuseEquivalentRows(older, [...bySeq.values()].sort((a, b) => a.seq - b.seq), message => message.seq);
 }
 
 const DIVIDER_GAP_MS = 5 * 60 * 1000;

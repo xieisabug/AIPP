@@ -14,6 +14,8 @@ import { useVaultInputRequests } from "@/hooks/useVaultInputRequests";
 import { VaultUseCard } from "@/components/conversation/VaultUseCard";
 import { VaultInputCard } from "@/components/conversation/VaultInputCard";
 import { useScrollManagement } from "@/hooks/useScrollManagement";
+import { usePluginMessageActions } from "@/components/conversation/usePluginMessageActions";
+import type { LoadedPlugin } from "@/services/PluginRuntime";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupMessageRow, { ButlerGroupSpeaker, toChatMessage } from "./ButlerGroupMessageRow";
 import { ButlerQuoteButton, ButlerQuoteJumpContext, quoteExcerpt } from "./ButlerQuote";
@@ -32,6 +34,7 @@ const NO_GENERATIONS = new Map<string, unknown>();
 const NO_VERSIONS = new Map<string, number>();
 const noop = () => {};
 const noGenerationControl = () => null;
+const NO_PLUGINS: LoadedPlugin[] = [];
 
 /** 系统提示与错误单独标类型：既不算用户发言（不进轮次导航、不开启新一轮），也不算成员回复。 */
 function toTranscriptMessage(groupId: number, message: ButlerGroupMessage, quoted?: ButlerGroupMessage): Message {
@@ -103,6 +106,8 @@ function MemberQuestion({ member, onShown, onPending }: { member: ButlerGroupMem
 
 interface Props {
     groupId: number;
+    pluginList?: LoadedPlugin[];
+    syncedHistory?: boolean;
     historyLoaded?: boolean;
     permissions?: GroupPermission[];
     sourceSeq?: number;
@@ -118,7 +123,8 @@ interface Props {
  * 发送滑动、引用/轮次跳转与高亮、左侧轮次导航、最后一轮布局都来自共享列表；
  * 群聊特有的发言人、时间分隔、系统提示通过自定义行接入，列表的改进会同时作用于私聊和群聊。
  */
-export default function ButlerGroupTranscript({ groupId, permissions, historyLoaded = false, messages, members, running, turns, sourceSeq, onSourceLocated }: Props) {
+export default function ButlerGroupTranscript({ groupId, pluginList = NO_PLUGINS, syncedHistory, permissions, historyLoaded = false, messages, members, running, turns, sourceSeq, onSourceLocated }: Props) {
+    const renderPluginActions = usePluginMessageActions(pluginList);
     const { messagesEndRef, scrollContainerRef, handleUserScrollIntent, syncScrollState, smartScroll } =
         useScrollManagement({ disableTailObservation: true });
     const [pendingScrollMessageId, setPendingScrollMessageId] = useState<number | null>(null);
@@ -133,10 +139,15 @@ export default function ButlerGroupTranscript({ groupId, permissions, historyLoa
 
     const bySeq = useMemo(() => new Map(messages.map(message => [message.seq, message])), [messages]);
     const membersById = useMemo(() => new Map(members.map(member => [member.id, member])), [members]);
-    const chatMessages = useMemo(
-        () => messages.map(message => toTranscriptMessage(groupId, message, message.reply_to ? bySeq.get(message.reply_to) : undefined)),
-        [bySeq, groupId, messages],
-    );
+    const projections = useMemo(() => new WeakMap<ButlerGroupMessage, { quoted?: ButlerGroupMessage; chat: Message }>(), [groupId]);
+    const chatMessages = useMemo(() => messages.map(message => {
+        const quoted = message.reply_to === null ? undefined : bySeq.get(message.reply_to);
+        const cached = projections.get(message);
+        if (cached && cached.quoted === quoted) return cached.chat;
+        const chat = toTranscriptMessage(groupId, message, quoted);
+        projections.set(message, { quoted, chat });
+        return chat;
+    }), [bySeq, groupId, messages, projections]);
     const groupMessageByChatId = useMemo(
         () => new Map(chatMessages.map((chat, index) => [chat.id, messages[index]])),
         [chatMessages, messages],
@@ -252,7 +263,7 @@ export default function ButlerGroupTranscript({ groupId, permissions, historyLoa
             {events}
             {time}
             <div data-group-reminder={mentionKeys.get(message.seq)}><ButlerGroupMessageRow groupId={groupId} message={message}
-                quoted={message.reply_to ? bySeq.get(message.reply_to) : undefined}
+                chatMessage={chat} renderPluginActions={renderPluginActions}
                 sender={message.sender_member ? membersById.get(message.sender_member) : undefined}
                 highlighted={shiningMessageIds.has(chat.id)} /></div>
             {permissionRows.bySeq.get(message.seq)?.map(renderPermission)}
@@ -271,7 +282,7 @@ export default function ButlerGroupTranscript({ groupId, permissions, historyLoa
                 </div>;
             })}
         </div>;
-    }, [permissionRows, renderPermission, mentionKeys, bySeq, dividerSeqs, groupId, groupMessageByChatId, membersById, shiningMessageIds, before, renderResult, useCards, inputCards, members, vault.respond, vaultInput.submit, vaultInput.decline]);
+    }, [permissionRows, renderPermission, mentionKeys, renderPluginActions, dividerSeqs, groupId, groupMessageByChatId, membersById, shiningMessageIds, before, renderResult, useCards, inputCards, members, vault.respond, vaultInput.submit, vaultInput.decline]);
 
     // 停在底部时跟到底部（与私聊收到新消息一致），上翻阅读时 smartScroll 不打扰。
     const follow = useCallback(() => {
@@ -360,6 +371,8 @@ export default function ButlerGroupTranscript({ groupId, permissions, historyLoa
                 <VirtuosoMessageList
                     conversationId={transcriptKey}
                     historyLoaded={historyLoaded}
+                    butlerBubbleMotion
+                    syncedHistory={syncedHistory}
                     transcriptKey={transcriptKey}
                     allDisplayMessages={chatMessages}
                     streamingMessages={NO_STREAMS}

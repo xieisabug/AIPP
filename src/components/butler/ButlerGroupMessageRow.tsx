@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import MessageItem from "@/components/MessageItem";
 import type { Message } from "@/data/Conversation";
+import type { usePluginMessageActions } from "@/components/conversation/usePluginMessageActions";
 import { isUserGroupMessage, parseGroupTime, type ButlerGroupMember, type ButlerGroupMessage } from "@/data/ButlerGroup";
 import { groupMessageExcerpt } from "./butlerGroupModel";
 import ButlerAvatar from "./ButlerAvatar";
@@ -63,24 +64,26 @@ export function toChatMessage(groupId: number, message: ButlerGroupMessage, quot
 interface Props {
     groupId: number;
     message: ButlerGroupMessage;
-    quoted?: ButlerGroupMessage;
+    chatMessage: Message;
+    renderPluginActions?: ReturnType<typeof usePluginMessageActions>;
     sender?: ButlerGroupMember;
     /** 从引用标签跳过来时短暂高亮。 */
     highlighted?: boolean;
 }
 
-function ButlerGroupMessageRow({ groupId, message, quoted, sender, highlighted = false }: Props) {
-    const chatMessage = useMemo(() => toChatMessage(groupId, message, quoted), [groupId, message, quoted]);
-    const quoteAction = useMemo(() => <ButlerQuoteButton variant="toolbar" target={{
+function ButlerGroupMessageRow({ groupId, message, chatMessage, renderPluginActions, sender, highlighted = false }: Props) {
+    const actions = useMemo(() => <>{renderPluginActions?.(chatMessage, {
+        groupId, groupMessageSeq: message.seq, sourceMessageId: message.source_message_id,
+    })}<ButlerQuoteButton variant="toolbar" target={{
         kind: "message", id: message.seq, label: groupSpeaker(message), excerpt: quoteExcerpt(groupMessageExcerpt(message)),
-    }} />, [message]);
+    }} /></>, [chatMessage, groupId, message, renderPluginActions]);
     // 和私聊一样运行/预览代码；成员发言在它自己的执行会话里运行，产物归属不变。
     const runCode = useCallback((lang: string, code: string) => {
         invoke("run_artifacts", { lang, inputStr: code, conversationId: message.source_conversation_id })
             .catch(error => toast.error(`运行失败：${String(error)}`));
     }, [message.source_conversation_id]);
     const item = <MessageItem message={chatMessage} conversationId={chatMessage.conversation_id}
-        onCodeRun={runCode} messageActions={quoteAction} shouldShowShineBorder={highlighted} />;
+        onCodeRun={runCode} messageActions={actions} shouldShowShineBorder={highlighted} />;
     if (isUserGroupMessage(message)) {
         return <div data-aipp-slot="butler-group-user-message">{item}</div>;
     }

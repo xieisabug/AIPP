@@ -4,6 +4,7 @@ import { useCodexComposerSettings } from "@/hooks/useCodexComposerSettings";
 import { useNextAgentPermissions } from "@/hooks/useNextAgentPermissions";
 import { composerKey, upsertPersistedRow, type ComposerReceipt } from "@/utils/composerMessage";
 import { afterSendMotion, isSendMotionRunning } from "./conversation/sendMotion";
+import { usePluginMessageActions } from "./conversation/usePluginMessageActions";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { useMobileResume } from "@/hooks/useMobileResume";
 import MobileRecoveryNotice from "./conversation/MobileRecoveryNotice";
@@ -309,12 +310,6 @@ const EMPTY_GROUP_ROOT_MESSAGE_IDS = new Map<string, number>();
 const showAllMessageVersions = () => ({ shouldShow: true });
 const persistedAgentActivitiesCache = new WeakMap<Message, AgentActivityEvent[]>();
 const MAX_PLUGIN_MESSAGE_ACTION_CACHE_ENTRIES = 500;
-
-interface PluginMessageActionCacheEntry {
-    messageType: string;
-    content: string;
-    rendered: React.ReactNode;
-}
 
 function readPersistedAgentActivities(message: Message): AgentActivityEvent[] {
     const cached = persistedAgentActivitiesCache.get(message);
@@ -2174,82 +2169,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             );
         }, [headerExtraActions, pluginHeaderActions]);
 
-        const pluginMessageActionCacheRef = useRef<{
-            pluginList: any[];
-            entries: Map<number, PluginMessageActionCacheEntry>;
-        }>({ pluginList, entries: new Map() });
-        const renderPluginMessageActions = useCallback((message: Message) => {
-            const cache = pluginMessageActionCacheRef.current;
-            if (cache.pluginList !== pluginList) {
-                cache.pluginList = pluginList;
-                cache.entries.clear();
-            }
-            const actionEntries = pluginList
-                .flatMap((plugin) =>
-                    (plugin.contributions?.actions ?? []).map((action: {
-                        id: string;
-                        location: string;
-                        order?: number | null;
-                    }) => ({ plugin, action }))
-                )
-                .filter(({ action }) => action.location === "conversation.message-actions")
-                .sort((left, right) => (left.action.order ?? 100) - (right.action.order ?? 100));
-
-            if (actionEntries.length === 0) {
-                return null;
-            }
-
-            // 缓存渲染结果，让历史消息的 messageActions 引用保持稳定，MessageItem 的 memo 才不会被击穿。
-            const cached = cache.entries.get(message.id);
-            if (
-                cached
-                && cached.messageType === message.message_type
-                && cached.content === message.content
-            ) {
-                return cached.rendered;
-            }
-
-            const actionContext = {
-                conversationId: message.conversation_id,
-                messageId: message.id,
-                messageType: message.message_type,
-                messageContent: message.content,
-            };
-
-            const rendered = actionEntries.map(({ plugin, action }) => {
-                const instance = plugin.instance as
-                    | { renderAction?: (actionId: string, context?: Record<string, unknown>) => React.ReactNode }
-                    | null;
-                if (typeof instance?.renderAction !== "function") {
-                    return null;
-                }
-                try {
-                    const node = instance.renderAction(action.id, actionContext);
-                    return node ? (
-                        <Fragment key={`${plugin.code}:${action.id}:${message.id}`}>{node}</Fragment>
-                    ) : null;
-                } catch (error) {
-                    console.error(
-                        `[ConversationUI] Failed to render message plugin action '${action.id}' from '${plugin.code}':`,
-                        error
-                    );
-                    return null;
-                }
-            });
-            cache.entries.delete(message.id);
-            cache.entries.set(message.id, {
-                messageType: message.message_type,
-                content: message.content,
-                rendered,
-            });
-            if (cache.entries.size > MAX_PLUGIN_MESSAGE_ACTION_CACHE_ENTRIES) {
-                const oldest = cache.entries.keys().next().value;
-                if (oldest !== undefined) {
-                    cache.entries.delete(oldest);
-                }
-            }
-            return rendered;
-        }, [pluginList]);
+        const renderPluginMessageActions = usePluginMessageActions(pluginList);
         // 按消息缓存管家引用按钮，保持历史消息的 messageActions 引用稳定。
         const quoteActionCacheRef = useRef(new Map<number, { plugin: React.ReactNode; content: string; rendered: React.ReactNode }>());
         const renderMessageActionsWithQuote = useCallback((message: Message) => {

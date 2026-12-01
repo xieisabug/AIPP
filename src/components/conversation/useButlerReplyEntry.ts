@@ -4,7 +4,7 @@ import { playButlerBubbleAnimation } from './butlerBubbleAnimation';
 
 /** Track message identity across DOM remounts; initial/async history is always a baseline. */
 export function useButlerReplyEntry(containerRef: RefObject<HTMLDivElement | null>, conversationId: string,
-    loaded: boolean, enabled: boolean, messages: Message[]) {
+    loaded: boolean, enabled: boolean, messages: Message[], syncedHistory = false) {
     const state = useRef({ conversationId: '', ready: false, known: new Set<number>(), pending: new Set<number>() });
     const animations = useRef(new Map<HTMLElement, () => void>());
     useLayoutEffect(() => {
@@ -19,7 +19,7 @@ export function useButlerReplyEntry(containerRef: RefObject<HTMLDivElement | nul
         const present = new Set(messages.map(message => message.id));
         current.pending.forEach(id => { if (!present.has(id)) current.pending.delete(id); });
         for (const message of messages) {
-            if (enabled && loaded && current.ready && !current.known.has(message.id) && ['response', 'assistant'].includes(message.message_type)) {
+            if (!syncedHistory && loaded && current.ready && !current.known.has(message.id) && ['response', 'assistant'].includes(message.message_type)) {
                 current.pending.add(message.id);
             }
             current.known.add(message.id);
@@ -45,7 +45,7 @@ export function useButlerReplyEntry(containerRef: RefObject<HTMLDivElement | nul
         const observer = new MutationObserver(scan);
         observer.observe(container, { childList: true, subtree: true, characterData: true });
         return () => observer.disconnect();
-    }, [containerRef, conversationId, loaded, enabled, messages]);
+    }, [containerRef, conversationId, loaded, enabled, messages, syncedHistory]);
     useLayoutEffect(() => () => {
         animations.current.forEach(stop => stop()); animations.current.clear();
     }, []);

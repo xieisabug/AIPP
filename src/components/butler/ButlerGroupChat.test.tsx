@@ -4,6 +4,9 @@ import type { ButlerGroupDetail } from "@/data/ButlerGroup";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ButlerGroupChat from "./ButlerGroupChat";
+import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
+import { emit } from "@tauri-apps/api/event";
+import type { LoadedPlugin } from "@/services/PluginRuntime";
 
 // 群聊用的是通用输入框 InputArea：光标坐标依赖真实排版，测试环境里固定掉。
 vi.mock("@/utils/caretCoordinates", () => ({ getCaretCoordinates: () => ({ cursorLeft: 0, cursorTop: 0 }) }));
@@ -119,6 +122,72 @@ beforeEach(() => {
 });
 
 describe("ButlerGroupChat", () => {
+    it("should focus the input on opening and restore only that group's unsent text", async () => {
+        const drafts = createConversationDraftStore();
+        drafts.set("7", "私聊草稿");
+        api.getButlerGroup.mockImplementation(async (id: number) => detail({ id }));
+        const view = (id: number) => <ConversationDraftContext.Provider value={drafts}>
+            <AntiLeakageProvider enabled={false}><ButlerGroupChat key={id} groupId={id}
+                chiefName="总管家" assistants={[]} onDeleted={() => {}} /></AntiLeakageProvider>
+        </ConversationDraftContext.Provider>;
+        const mounted = render(view(7));
+        let input = await screen.findByLabelText("群聊消息");
+        expect(input).toHaveFocus();
+        expect(input).toHaveValue("");
+        fireEvent.change(input, { target: { value: "甲群草稿" } });
+        mounted.rerender(view(8));
+        input = await screen.findByLabelText("群聊消息");
+        expect(input).toHaveFocus();
+        expect(input).toHaveValue("");
+        fireEvent.change(input, { target: { value: "乙群草稿" } });
+        mounted.rerender(view(7));
+        input = await screen.findByLabelText("群聊消息");
+        expect(input).toHaveValue("甲群草稿");
+        expect(input).toHaveFocus();
+        expect(drafts.get("7")).toBe("私聊草稿");
+        const header = screen.getByTitle("群聊信息");
+        header.focus();
+        await act(() => emit("conversation_data_changed"));
+        await waitFor(() => expect(api.getButlerGroup).toHaveBeenCalledTimes(4));
+        expect(header).toHaveFocus();
+    });
+
+    it("should defer a full sync during a reply and apply old edits and deletions once idle", async () => {
+        const base = detail({ routing: true });
+        api.getButlerGroup.mockResolvedValueOnce(base).mockResolvedValueOnce(detail())
+            .mockResolvedValue(detail({ messages: [{ ...base.messages[2], body: "同步后的初稿" }] }));
+        renderChat();
+        await screen.findByText("初稿如下");
+        await act(async () => {
+            await emit("conversation_data_changed");
+            await emit("conversation_data_changed");
+            await new Promise(resolve => setTimeout(resolve, 150));
+        });
+        expect(api.getButlerGroup).toHaveBeenCalledTimes(1);
+        act(() => api.onButlerGroupChanged.mock.calls[0][0](7));
+        expect(await screen.findByText("同步后的初稿")).toBeInTheDocument();
+        expect(screen.queryByText("帮我写周报")).toBeNull();
+        expect(api.getButlerGroup).toHaveBeenCalledTimes(3);
+    });
+
+    it("should run plugin actions beside quote with the member's source and group message identity", async () => {
+        const clicked = vi.fn();
+        const plugin: LoadedPlugin = {
+            pluginId: 1, code: "sample", name: "测试", version: "1", pluginType: [],
+            contributions: { actions: [{ id: "mark", location: "conversation.message-actions", title: "标记" }] },
+            instance: { onPluginLoad() {}, config: () => ({ name: "测试", type: [] }),
+                renderAction: (_, context) => <button onClick={() => clicked(context)}>标记</button> },
+        };
+        render(<AntiLeakageProvider enabled={false}><ButlerGroupChat pluginList={[plugin]}
+            groupId={7} chiefName="总管家" assistants={[]} onDeleted={() => {}} /></AntiLeakageProvider>);
+        fireEvent.contextMenu(await screen.findByText("初稿如下"), { clientX: 10, clientY: 10 });
+        const menu = within(await screen.findByRole("menu"));
+        expect(menu.getByRole("menuitem", { name: "引用回复" })).toBeInTheDocument();
+        fireEvent.click(menu.getByText("标记"));
+        expect(clicked).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 102, messageId: 9001,
+            messageContent: "初稿如下", groupId: 7, groupMessageSeq: 3 }));
+    });
+
     it("should reset member contexts only after confirmation and keep group messages visible", async () => {
         api.resetButlerGroupContext.mockResolvedValue({ stopped: 0, errors: [] });
         renderChat();

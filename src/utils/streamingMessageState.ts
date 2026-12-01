@@ -210,7 +210,7 @@ function equivalentMessageField(field: string, previous: unknown, next: unknown)
     return false;
 }
 
-function equivalentMessage(previous: Message, next: Message): boolean {
+function equivalentMessage(previous: object, next: object): boolean {
     const fields = new Set([...Object.keys(previous), ...Object.keys(next)]);
     for (const field of fields) {
         if (!equivalentMessageField(
@@ -234,11 +234,15 @@ function equivalentMessage(previous: Message, next: Message): boolean {
  * a no-op refresh does not re-render the list.
  */
 export function reuseEquivalentMessages(previous: Message[], next: Message[]): Message[] {
-    if (previous.length === 0) return next;
-    const previousById = new Map(previous.map((message) => [message.id, message] as const));
+    return reuseEquivalentRows(previous, next, message => message.id);
+}
+
+export function reuseEquivalentRows<T extends object>(previous: T[], next: T[], id: (row: T) => number): T[] {
+    if (previous.length === 0) return next.length ? next : previous;
+    const previousById = new Map(previous.map(row => [id(row), row]));
     let unchanged = previous.length === next.length;
     const result = next.map((message, index) => {
-        const old = previousById.get(message.id);
+        const old = previousById.get(id(message));
         const reused = old && (old === message || equivalentMessage(old, message)) ? old : message;
         if (reused !== previous[index]) unchanged = false;
         return reused;

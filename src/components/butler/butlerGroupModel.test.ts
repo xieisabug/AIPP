@@ -35,6 +35,19 @@ describe("butlerGroupModel", () => {
         expect(merged.map(m => [m.seq, m.body])).toEqual([[1, "消息 1"], [2, "新"], [3, "消息 3"]]);
     });
 
+    it("should reuse unchanged rows and apply edits, attachment changes and deletions in a sync snapshot", () => {
+        const file = { id: 8, attachment_type: "Text", attachment_url: "a.txt" };
+        const original = [message(1), message(2), message(3, { attachment_list: [file] }), message(4)];
+        expect(mergeMessages(original, structuredClone(original), true)).toBe(original);
+        const synced = mergeMessages(original, [message(1), message(2, { body: "改" }),
+            message(3, { attachment_list: [{ ...file, attachment_url: "b.txt" }] })], true);
+        expect(synced[0]).toBe(original[0]);
+        expect(synced[1].body).toBe("改");
+        expect(synced[2].attachment_list?.[0].attachment_url).toBe("b.txt");
+        expect(synced).toHaveLength(3);
+        expect(mergeMessages(original, [message(4)])).toBe(original);
+    });
+
     it("should show a time divider when messages are five minutes apart", () => {
         const first = message(1);
         expect(showTimeDivider(first)).toBe(true);

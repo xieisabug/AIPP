@@ -1,6 +1,5 @@
-import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Loader2, RefreshCw, Trash2, UserMinus, UserPlus, Users } from "lucide-react";
 import { toast } from "sonner";
 import IconButton from "@/components/IconButton";
@@ -8,7 +7,11 @@ import useFileManagement from "@/hooks/useFileManagement";
 import useFileDropHandler from "@/hooks/useFileDropHandler";
 import FileDropArea from "@/components/FileDropArea";
 import { AttachmentType } from "@/data/Conversation";
-import InputArea from "@/components/conversation/InputArea";
+import InputArea, { type InputAreaRef } from "@/components/conversation/InputArea";
+import { useConversationDraft } from "@/hooks/useConversationDraft";
+import { useDataRefresh } from "@/hooks/useDataRefresh";
+import { reuseEquivalentRows } from "@/utils/streamingMessageState";
+import type { LoadedPlugin } from "@/services/PluginRuntime";
 import type { MentionCandidate } from "@/components/conversation/AssistantCompletionList";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -38,6 +41,7 @@ import { groupReadKey, mentionTargets, mergeMessages } from "./butlerGroupModel"
 
 interface Props {
     groupId: number;
+    pluginList?: LoadedPlugin[];
     sourceSeq?: number;
     permissions?: GroupPermission[];
     onSourceLocated?: () => void;
@@ -49,12 +53,17 @@ interface Props {
 /** 打开群聊时一次取回全部历史（与私聊一样交给虚拟列表），不再分页“查看更早的消息”。 */
 const HISTORY_PAGE_SIZE = 200;
 
-export default function ButlerGroupChat({ groupId, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
-    const [detail, setDetail] = useState<ButlerGroupDetail | null>(null);
+export default function ButlerGroupChat({ groupId, pluginList, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
+    const [detail, setDetail] = useState<(ButlerGroupDetail & { synced: boolean }) | null>(null);
     const [loadError, setLoadError] = useState("");
     const { fileInfoList, composerAttachments, clearFileInfoList, returnFiles, handleChooseFile, handlePaste, handleDeleteFile, handleDropFiles, addLocalPaths } = useFileManagement();
     const { isDragging, setIsDragging, dropRef } = useFileDropHandler(handleDropFiles, addLocalPaths, !!detail);
-    const [draft, setDraft] = useState("");
+    const [draft, setDraft] = useConversationDraft(`butler-group-${groupId}`);
+    const inputRef = useRef<InputAreaRef>(null);
+    const openedGroupId = detail?.id;
+    useLayoutEffect(() => {
+        if (openedGroupId === groupId) inputRef.current?.focus();
+    }, [openedGroupId, groupId]);
     // 引用与私聊共用同一套组件：悬浮条/右键菜单的“引用回复”写入这里，输入框上方显示引用标签。id 是群消息序号。
     const [quote, setQuote] = useState<ButlerQuoteTarget | null>(null);
     const quoteState = useMemo(() => ({ quote, setQuote }), [quote]);
@@ -73,33 +82,54 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
     const historyLoaded = useRef(false);
     const loadedThrough = useRef(0);
     const revision = useRef(0);
+    const replying = !!detail && (detail.routing || detail.turns.length > 0);
 
-    const refresh = useCallback(async (replaceHistory = false) => {
-        if (replaceHistory) historyLoaded.current = false;
-        const loadFullHistory = !historyLoaded.current;
+    const refresh = useCallback(async (syncIsCurrent?: () => boolean) => {
+        const loadFullHistory = !!syncIsCurrent || !historyLoaded.current;
         const version = ++revision.current;
+        const current = () => version === revision.current && (!syncIsCurrent || syncIsCurrent());
         try {
             const next = await groups.getButlerGroup(groupId);
             const pages: ButlerGroupMessage[][] = [next.messages];
             let before = next.messages[0]?.seq ?? 0;
             while (next.has_more && before > 0 && (loadFullHistory || before > loadedThrough.current + 1)) {
-                if (version !== revision.current) return;
+                if (!current()) return false;
                 const page = await groups.listOlderButlerGroupMessages(groupId, before, HISTORY_PAGE_SIZE);
                 if (!page.length || page[0].seq >= before) break;
                 pages.push(page);
                 before = page[0].seq;
                 if (page.length < HISTORY_PAGE_SIZE) break;
             }
-            if (version !== revision.current) return;
+            if (syncIsCurrent) await new Promise<void>(resolve => afterSendMotion(resolve));
+            if (!current()) return false;
             const incoming = pages.reverse().flat();
             historyLoaded.current = true;
             loadedThrough.current = next.messages.at(-1)?.seq ?? 0;
-            setDetail(previous => ({ ...next, messages: mergeMessages(loadFullHistory ? [] : previous?.messages ?? [], incoming) }));
+            setDetail(previous => {
+                const messages = mergeMessages(previous?.messages ?? [], incoming, loadFullHistory);
+                return {
+                    ...next, messages,
+                    members: reuseEquivalentRows(previous?.members ?? [], next.members, member => member.id),
+                    synced: !!previous && !!syncIsCurrent && messages !== previous.messages,
+                };
+            });
             setLoadError("");
         } catch (error) {
-            if (version === revision.current) setLoadError(String(error));
+            if (!current()) return false;
+            if (syncIsCurrent) throw error;
+            setLoadError(String(error));
         }
+        return true;
     }, [groupId]);
+
+    const requestSync = useDataRefresh({
+        events: ["conversation_data_changed"], identity: groupId, paused: sending || replying,
+        refresh: async isCurrent => {
+            // A local group event can supersede the full read with a newer tail page.
+            // Retry the sync so older edits and deletions are still applied.
+            if (!await refresh(isCurrent) && isCurrent()) requestSync();
+        },
+    });
 
     useEffect(() => {
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -109,12 +139,7 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
             clearTimeout(timer);
             timer = setTimeout(() => afterSendMotion(() => void refresh()), 80);
         });
-        const sync = listen("conversation_data_changed", () => {
-            clearTimeout(timer);
-            void refresh(true);
-        });
         return () => {
-            void sync.then(stop => stop()).catch(console.warn);
             clearTimeout(timer);
             ++revision.current;
             void subscription.then(stop => stop()).catch(() => {});
@@ -146,7 +171,6 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
         const ids = new Set((detail?.turns ?? []).filter(turn => turn.state === "running").map(turn => turn.member_id));
         return members.filter(member => ids.has(member.id));
     }, [detail?.turns, members]);
-    const replying = !!detail && (detail.routing || detail.turns.length > 0);
 
     // @ 候选交给通用输入框过滤（支持拼音/首字母），这里只提供本群成员与头像。
     const mentionCandidates = useMemo<MentionCandidate[]>(() => mentionTargets(members).map(target => ({
@@ -184,7 +208,7 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
             // 用同一 request_key 将正式序号交给已经上屏的气泡；等发送动画结束再换，避免整表重渲染掉帧。
             afterSendMotion(() => {
                 setLocalPost(current => current?.request_key === requestKey ? undefined : current);
-                setDetail(previous => previous ? { ...previous, routing: true, messages: mergeMessages(previous.messages, [message]) } : previous);
+                setDetail(previous => previous ? { ...previous, routing: true, synced: false, messages: mergeMessages(previous.messages, [message]) } : previous);
                 void refresh();
             });
         } catch (error) {
@@ -243,6 +267,7 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
     const deleteGroup = async () => {
         try {
             await groups.deleteButlerGroup(groupId);
+            setDraft("");
             localStorage.removeItem(groupReadKey(groupId));
             onDeleted();
         } catch (error) {
@@ -307,10 +332,12 @@ export default function ButlerGroupChat({ groupId, chiefName, assistants, onDele
         <ButlerQuoteContext.Provider value={quoteState}>
         {/* 消息列表与私聊同一套（见 ButlerGroupTranscript）：输入框悬浮在列表底部之上，尾部空间由列表留出。 */}
         <ButlerGroupTranscript permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
+            pluginList={pluginList} syncedHistory={detail.synced && displayMessages === messages}
             sourceSeq={sourceSeq} onSourceLocated={onSourceLocated}
             messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} />
 
         <InputArea
+            ref={inputRef}
             permissionConversationIds={members.map(member => member.conversation_id)}
             allowAttachmentOnlySend
             fileInfoList={composerAttachments}
