@@ -838,18 +838,20 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     // 若随 cleanup 停止，动画会停在半路。这里只在用户接手 / 切会话 / 跳转 / 卸载时停止。
     useLayoutEffect(() => {
         const container = effectiveScrollParent;
-        if (!container || !hasCurrentConversationMessages || latestUserMessageId === null) {
+        if (!hasCurrentConversationMessages || latestUserMessageId === null) {
             return;
         }
 
-        if (pendingScrollMessageId !== null) {
-            stopSendScroll();
+        // 群聊可能先挂载完整历史、下一帧才拿到滚动容器。先记住已有用户消息，
+        // 避免容器就绪时把它当成新发送的一轮，抢占首次贴底。
+        if (renderedConversationRef.current !== conversationId && !messageListProps.allDisplayMessages.some(row => row.sendStatus === "sending")) {
             lastPinnedUserMessageIdRef.current = latestUserMessageId;
             return;
         }
 
-        // 本会话首次带消息渲染 = 打开会话，不是发送：交给初始贴底流程，不播动画
-        if (renderedConversationRef.current !== conversationId && !messageListProps.allDisplayMessages.some(row => row.sendStatus === "sending")) {
+        if (!container) return;
+        if (pendingScrollMessageId !== null) {
+            stopSendScroll();
             lastPinnedUserMessageIdRef.current = latestUserMessageId;
             return;
         }

@@ -1075,6 +1075,24 @@ describe("VirtuosoMessageList send ownership", () => {
         fixture.unmount();
     });
 
+    it("should open a loaded group at the bottom when its scroll container attaches after the list", () => {
+        const slide = vi.spyOn(sendSlide, "startSendScrollSequence");
+        const props = makeProps([
+            makeMessage({ id: -10, message_type: "user", conversation_id: 7 }),
+            makeMessage({ id: 42, conversation_id: 101 }),
+        ]);
+        const container = document.createElement("div");
+        Object.defineProperty(container, "scrollHeight", { value: 1600 });
+        Object.defineProperty(container, "clientHeight", { value: 400 });
+        const ref = { current: null as HTMLDivElement | null };
+        const view = render(<VirtuosoMessageList {...props} conversationId="group-7" transcriptKey="group-7" scrollContainerRef={ref} />);
+        ref.current = container;
+        act(() => { vi.advanceTimersByTime(500); });
+        expect(slide).not.toHaveBeenCalled();
+        expect(container.scrollTop).toBe(1200);
+        view.unmount();
+    });
+
     it("should open history after a conversation switch clears the list without a send animation", () => {
         const bubble = vi.spyOn(sentBubble, "playSentBubbleAnimation");
         const fixture = setup([makeMessage({ id: 1, message_type: "user" })]);
