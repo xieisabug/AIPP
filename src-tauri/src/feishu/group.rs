@@ -247,6 +247,36 @@ async fn patch_card(app: &AppHandle, config: &FeishuRuntimeConfig, message_id: &
     Ok(())
 }
 
+async fn recall_message(app: &AppHandle, config: &FeishuRuntimeConfig, message_id: &str) -> Result<(), String> {
+    let token = fetch_tenant_access_token(app, config).await?;
+    let url = format!("{}/open-apis/im/v1/messages/{message_id}", config.base_url.trim_end_matches('/'));
+    let body: Value = feishu_http_client(app)
+        .delete(url)
+        .header(AUTHORIZATION, format!("Bearer {token}"))
+        .send()
+        .await
+        .map_err(|e| format!("撤回飞书消息失败：{e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("解析飞书撤回结果失败：{e}"))?;
+    if body["code"].as_i64() != Some(0) {
+        return Err(format!("撤回飞书消息失败(code={}): {}", body["code"], body["msg"].as_str().unwrap_or("")));
+    }
+    Ok(())
+}
+
+/// 收起进度卡片：进度只在进行中有意义，结束后撤回，免得留在聊天记录里夹在回复上面。
+/// 撤回不成（超出企业设置的撤回时限、缺权限）时退回改成结束态卡片。
+async fn dismiss_status_card(app: &AppHandle, config: &FeishuRuntimeConfig, message_id: &str, title: &str, detail: &str) -> Result<(), String> {
+    let Err(recall_error) = recall_message(app, config, message_id).await else {
+        return Ok(());
+    };
+    debug!(message_id, %recall_error, "Feishu status card recall failed; marking it ended instead");
+    patch_card(app, config, message_id, &ended_card(title, detail))
+        .await
+        .map_err(|patch_error| format!("{recall_error}；{patch_error}"))
+}
+
 // ── 卡片 ────────────────────────────────────────────────────────────
 
 pub(super) fn member_template(assistant_id: Option<i64>) -> &'static str {
@@ -593,14 +623,14 @@ async fn unbind(app: &AppHandle, config: &FeishuRuntimeConfig, group_id: i64) ->
     };
     crate::api::butler_group::changed(app, group_id);
     if let Some(status) = binding.status_message_id.as_deref() {
-        if let Err(error) = patch_card(app, config, status, &ended_card("已解除对接", "不再同步进度")).await {
+        if let Err(error) = dismiss_status_card(app, config, status, "已解除对接", "不再同步进度").await {
             warn!(group_id, %error, "failed to close Feishu status card after unbinding");
         }
     }
     Ok(format!("已解除与管家群「{name}」的对接。之后 @机器人 仍由总管家回复，发送 /bind 可以重新对接。"))
 }
 
-/// 停止群里进行中的回复。先收起进度卡片的记录，避免同步任务同时把它改成“已结束”。
+/// 停止群里进行中的回复。先收起进度卡片的记录，避免同步任务同时也去收起它。
 async fn stop(app: &AppHandle, config: &FeishuRuntimeConfig, group_id: i64) -> Result<String, String> {
     let status = db(app, move |conn| {
         let card = store::binding_for_group(conn, group_id)?.and_then(|b| b.status_message_id);
@@ -610,7 +640,7 @@ async fn stop(app: &AppHandle, config: &FeishuRuntimeConfig, group_id: i64) -> R
     .await?;
     let summary = crate::api::butler_group::stop_butler_group_replies(app.clone(), group_id).await?;
     if let Some(message) = status {
-        if let Err(error) = patch_card(app, config, &message, &ended_card("已停止", "进行中的回复已停止")).await {
+        if let Err(error) = dismiss_status_card(app, config, &message, "已停止", "进行中的回复已停止").await {
             warn!(group_id, %error, "failed to update Feishu status card after stopping");
         }
     }
@@ -856,7 +886,7 @@ async fn refresh_status(app: &AppHandle, config: &FeishuRuntimeConfig, group_id:
         (Some(message), None) => {
             // 无论更新成功与否都收起记录，否则下一轮会在一张旧卡片上继续更新。
             db(app, move |conn| store::set_status_card(conn, group_id, None, None)).await?;
-            if let Err(error) = patch_card(app, config, message, &ended_card("已结束", "本轮回复已结束")).await {
+            if let Err(error) = dismiss_status_card(app, config, message, "已结束", "本轮回复已结束").await {
                 warn!(group_id, %error, "failed to close Feishu status card");
             }
         }
