@@ -28,7 +28,7 @@ class ResizeObserverMock {
 }
 
 const api = vi.hoisted(() => ({
-    markRepliesRead: vi.fn().mockResolvedValue(undefined), getButlerGroup: vi.fn(), listOlderButlerGroupMessages: vi.fn(), postButlerGroupMessage: vi.fn(),
+    markRepliesRead: vi.fn().mockResolvedValue(undefined), getButlerGroup: vi.fn(), listOlderButlerGroupMessages: vi.fn(), listButlerGroupMessagesAround: vi.fn(), postButlerGroupMessage: vi.fn(),
     stopButlerGroupReplies: vi.fn(), addButlerGroupMembers: vi.fn(), removeButlerGroupMember: vi.fn(),
     renameButlerGroup: vi.fn(), deleteButlerGroup: vi.fn(), resetButlerGroupContext: vi.fn(), onButlerGroupChanged: vi.fn(),
 }));
@@ -359,6 +359,16 @@ describe("ButlerGroupChat", () => {
         // 没有选择接收人、顺序讨论之类的控件
         expect(screen.queryByText(/顺序征求意见|各自独立判断|仅引用资料/)).toBeNull();
         expect(screen.getByText("2 位成员")).toBeInTheDocument();
+        expect(api.markRepliesRead).not.toHaveBeenCalled();
+        const viewport = screen.getByLabelText("群聊记录");
+        const bubble = screen.getByText("初稿如下").closest<HTMLElement>("[data-group-reply-seq]")!;
+        vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 300));
+        const rect = vi.spyOn(bubble, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 400, 400, 90));
+        fireEvent.scroll(viewport);
+        await act(async () => { await new Promise(requestAnimationFrame); });
+        expect(api.markRepliesRead).not.toHaveBeenCalled();
+        rect.mockReturnValue(new DOMRect(0, 20, 400, 90));
+        fireEvent.scroll(viewport);
         await waitFor(() => expect(api.markRepliesRead).toHaveBeenCalledWith(7, 3, true, [3]));
         focus.mockRestore();
     });
@@ -440,17 +450,38 @@ describe("ButlerGroupChat", () => {
         expect(within(rows[1] as HTMLElement).getByText("总管家")).toBeInTheDocument();
     });
 
-    it("should load the whole history at once when the group has older messages", async () => {
+    it("should show the latest page and input before backfilling older messages", async () => {
         const base = detail({ has_more: true });
         api.getButlerGroup.mockResolvedValue(base);
-        api.listOlderButlerGroupMessages.mockResolvedValue([
+        let finish!: (page: ButlerGroupDetail["messages"]) => void;
+        api.listOlderButlerGroupMessages.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        renderChat();
+        expect(await screen.findByLabelText("群聊消息")).toBeEnabled();
+        expect(screen.getByText("初稿如下")).toBeInTheDocument();
+        expect(api.listButlerGroupMessagesAround).not.toHaveBeenCalled();
+        await act(async () => finish([
             { group_id: 7, seq: 0, sender_member: null, sender_assistant: null, sender_name: "我", kind: "message", body: "很早以前的话",
                 reply_to: null, created_at: "2026-11-08 08:00:00", source_conversation_id: null, source_message_id: null },
-        ]);
-        renderChat();
+        ]));
         expect(await screen.findByText("很早以前的话")).toBeInTheDocument();
         expect(api.listOlderButlerGroupMessages).toHaveBeenCalledWith(7, 1, 200);
         expect(screen.queryByText("查看更早的消息")).toBeNull();
+    });
+
+    it("should request the first unread reply directly when it precedes the tail page", async () => {
+        const base = detail();
+        api.getButlerGroup.mockResolvedValue(detail({ has_more: true, first_unread_seq: 12345,
+            messages: [{ ...base.messages[2], seq: 999999 }] }));
+        api.listButlerGroupMessagesAround.mockResolvedValue([{ ...base.messages[2],
+            seq: 12345, source_message_id: 123, body: "较早的未读发言" }]);
+        let finish!: () => void;
+        api.listOlderButlerGroupMessages.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]); }));
+        renderChat();
+        expect(await screen.findByText("较早的未读发言")).toBeInTheDocument();
+        expect(api.listButlerGroupMessagesAround).toHaveBeenCalledWith(7, 12345);
+        expect(screen.getByLabelText("群聊消息")).toBeEnabled();
+        expect(api.markRepliesRead).not.toHaveBeenCalled();
+        await act(async () => finish());
     });
 
     it("should post a continuation when clicking send in an idle group with an empty draft", async () => {

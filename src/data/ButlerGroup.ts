@@ -55,6 +55,7 @@ export interface ButlerGroupTurn {
 
 export interface ButlerGroupDetail {
     id: number;
+    first_unread_seq?: number | null;
     name: string;
     members: ButlerGroupMember[];
     messages: ButlerGroupMessage[];

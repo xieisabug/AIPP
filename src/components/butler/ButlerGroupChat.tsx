@@ -28,7 +28,6 @@ import { useGroupResults } from "./butlerGroupResults";
 import ButlerGroupSidebar from "./ButlerGroupSidebar";
 import ButlerGroupTranscript from "./ButlerGroupTranscript";
 import { ButlerQuoteChip, ButlerQuoteContext, useButlerQuoteDraft } from "./ButlerQuote";
-import { useFocusedWindow } from "@/hooks/useFocusedWindow";
 import { FloatingWindowControls, WINDOW_HEADER_HEIGHT, WindowControls, dragRegionProps, useFramelessTitleBar } from "@/components/window/WindowTitleBar";
 import { OnboardingSetupChip } from "@/components/onboarding/OnboardingSetup";
 import { groupReadKey, mentionTargets, mergeMessages } from "./butlerGroupModel";
@@ -45,7 +44,7 @@ interface Props {
     onDeleted: () => void;
 }
 
-/** 打开群聊时一次取回全部历史（与私聊一样交给虚拟列表），不再分页“查看更早的消息”。 */
+/** 首屏就绪后在后台补齐历史。 */
 const HISTORY_PAGE_SIZE = 200;
 
 export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
@@ -81,16 +80,40 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
     const infoTriggerRef = useRef<HTMLButtonElement>(null);
     const [localPost, setLocalPost] = useState<ButlerGroupMessage>();
     const historyLoaded = useRef(false);
+    const openingSource = useRef(sourceSeq);
+    const [opening, setOpening] = useState<{ seq?: number; paged: boolean; gap?: number }>();
+    const [backfill, setBackfill] = useState<ButlerGroupDetail | null>(null);
+    const backfillOwner = useRef<ButlerGroupDetail | null>(null);
     const loadedThrough = useRef(0);
     const revision = useRef(0);
     const replying = !!detail && (detail.routing || detail.turns.length > 0);
 
     const refresh = useCallback(async (syncIsCurrent?: () => boolean) => {
-        const loadFullHistory = !!syncIsCurrent || !historyLoaded.current;
+        const loadFullHistory = !!syncIsCurrent;
         const version = ++revision.current;
         const current = () => version === revision.current && (!syncIsCurrent || syncIsCurrent());
         try {
             const next = await groups.getButlerGroup(groupId);
+            if (!current()) return false;
+            if (!historyLoaded.current) {
+                const seq = openingSource.current ?? next.first_unread_seq;
+                let messages = next.messages;
+                let gap: number | undefined;
+                if (seq != null && next.has_more && seq < (messages[0]?.seq ?? 0)) {
+                    const around = await groups.listButlerGroupMessagesAround(groupId, seq);
+                    if (!current()) return false;
+                    if (around.length && around.at(-1)!.seq < messages[0].seq) gap = messages[0].seq;
+                    messages = mergeMessages(around, messages);
+                }
+                historyLoaded.current = true;
+                loadedThrough.current = next.messages.at(-1)?.seq ?? 0;
+                setOpening({ seq: messages.some(row => row.seq === seq) ? seq ?? undefined : undefined, paged: next.has_more && next.messages.length >= 80, gap });
+                setDetail({ ...next, messages, synced: false });
+                backfillOwner.current = next.has_more ? next : null;
+                setBackfill(backfillOwner.current);
+                setLoadError("");
+                return true;
+            }
             const pages: ButlerGroupMessage[][] = [next.messages];
             let before = next.messages[0]?.seq ?? 0;
             while (next.has_more && before > 0 && (loadFullHistory || before > loadedThrough.current + 1)) {
@@ -103,6 +126,10 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
             }
             if (syncIsCurrent) await new Promise<void>(resolve => afterSendMotion(resolve));
             if (!current()) return false;
+            if (syncIsCurrent) {
+                backfillOwner.current = null;
+                setBackfill(null);
+            }
             const incoming = pages.reverse().flat();
             historyLoaded.current = true;
             loadedThrough.current = next.messages.at(-1)?.seq ?? 0;
@@ -122,6 +149,32 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
         }
         return true;
     }, [groupId]);
+
+    useEffect(() => {
+        if (!backfill) return;
+        let active = true;
+        const fill = async () => {
+            const pages = [backfill.messages];
+            let before = pages[0][0]?.seq ?? 0;
+            while (active && before > 0) {
+                const page = await groups.listOlderButlerGroupMessages(groupId, before, HISTORY_PAGE_SIZE);
+                if (!active || !page.length || page[0].seq >= before) break;
+                pages.push(page);
+                before = page[0].seq;
+                if (page.length < HISTORY_PAGE_SIZE) break;
+            }
+            if (!active || backfillOwner.current !== backfill) return;
+            const older = pages.reverse().flat();
+            setDetail(previous => previous && { ...previous, messages: mergeMessages(older, previous.messages), synced: true });
+            backfillOwner.current = null;
+            setBackfill(null);
+        };
+        const run = () => void fill().catch(error => {
+            if (active) toast.error(`读取较早群消息失败：${error}`, { action: { label: "重试", onClick: run } });
+        });
+        run();
+        return () => { active = false; };
+    }, [backfill, groupId]);
 
     const requestSync = useDataRefresh({
         events: ["conversation_data_changed"], identity: groupId, paused: sending || replying,
@@ -151,22 +204,6 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
     const displayMessages = useMemo(() =>
         localPost?.group_id === groupId && !messages.some(row => row.request_key === localPost.request_key)
             ? [...messages, localPost] : messages, [localPost, groupId, messages]);
-    const focused = useFocusedWindow();
-    const lastSeq = messages.length ? messages[messages.length - 1].seq : 0;
-    const marked = useRef(new Set<number>());
-    useEffect(() => { marked.current = new Set(); }, [groupId]);
-    useEffect(() => {
-        if (!lastSeq || !focused || !document.hasFocus() || document.hidden) return;
-        const receipts = marked.current;
-        const visible = messages.filter(m => m.sender_member != null && m.kind === "message" && !receipts.has(m.seq)).map(m => m.seq);
-        if (!visible.length) return;
-        for (const seq of visible) receipts.add(seq);
-        void groups.markRepliesRead(groupId, lastSeq, true, visible).catch(error => {
-            for (const seq of visible) receipts.delete(seq);
-            console.warn("记录群聊已读失败", error);
-        });
-    }, [groupId, messages, lastSeq, focused]);
-
     const members = useMemo(() => detail?.members ?? [], [detail?.members]);
     const speakers = useMemo(() => {
         const map = new Map(members.map(m => [m.conversation_id, m]));
@@ -348,7 +385,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
 
             <ButlerQuoteContext.Provider value={quoteState}>
             {/* 消息列表与私聊同一套（见 ButlerGroupTranscript）：输入框悬浮在列表底部之上，尾部空间由列表留出。 */}
-            <ButlerGroupTranscript results={results} speakers={speakers} permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
+            <ButlerGroupTranscript openingSeq={opening?.seq} pagedAtOpen={opening?.paged} gapBefore={backfill ? opening?.gap : undefined} results={results} speakers={speakers} permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
                 pluginList={pluginList} syncedHistory={detail.synced && displayMessages === messages}
                 sourceSeq={sidebarSeq ?? sourceSeq} onSourceLocated={sidebarSeq === undefined ? onSourceLocated : () => setSidebarSeq(undefined)}
                 messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} />

@@ -1,5 +1,8 @@
 import { type GroupResult, positionGroupResults, type GroupQuestion } from "./butlerGroupResults";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { useVisibleGroupReplies } from "./useVisibleGroupReplies";
 import { AskUserQuestionCard } from "@/components/InlineInteractionCards";
 import type { InlineInteractionItem } from "@/components/ConversationUI";
 import ConversationTurnRail, { makeTurnPreview, type TurnRailItem } from "@/components/conversation/ConversationTurnRail";
@@ -105,6 +108,9 @@ function MemberQuestion({ member, onShown, onPending }: { member: ButlerGroupMem
 }
 
 interface Props {
+    openingSeq?: number;
+    pagedAtOpen?: boolean;
+    gapBefore?: number;
     results: ReadonlyMap<number, GroupResult[]>;
     speakers: ReadonlyMap<number, ButlerGroupMember>;
     groupId: number;
@@ -125,12 +131,13 @@ interface Props {
  * 发送滑动、引用/轮次跳转与高亮、左侧轮次导航、最后一轮布局都来自共享列表；
  * 群聊特有的发言人、时间分隔、系统提示通过自定义行接入，列表的改进会同时作用于私聊和群聊。
  */
-export default function ButlerGroupTranscript({ results, speakers, groupId, pluginList = NO_PLUGINS, syncedHistory, permissions, historyLoaded = false, messages, members, running, turns, sourceSeq, onSourceLocated }: Props) {
+export default function ButlerGroupTranscript({ results, speakers, groupId, openingSeq, pagedAtOpen, gapBefore, pluginList = NO_PLUGINS, syncedHistory, permissions, historyLoaded = false, messages, members, running, turns, sourceSeq, onSourceLocated }: Props) {
     const renderPluginActions = usePluginMessageActions(pluginList);
-    const { messagesEndRef, scrollContainerRef, handleUserScrollIntent, syncScrollState, smartScroll } =
+    const { messagesEndRef, scrollContainerRef, handleUserScrollIntent, syncScrollState, smartScroll, scrollToBottomStable } =
         useScrollManagement({ disableTailObservation: true });
     const [pendingScrollMessageId, setPendingScrollMessageId] = useState<number | null>(null);
     const [navigationRequest, setNavigationRequest] = useState(0);
+    const readingUnread = useRef(openingSeq !== undefined);
     const startNavigation = useCallback(() => {
         handleUserScrollIntent();
         setNavigationRequest(previous => previous + 1);
@@ -231,7 +238,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, plug
     const renderMessageRow = useCallback((chat: Message) => {
         const message = groupMessageByChatId.get(chat.id);
         if (!message) return null;
-        const time = dividerSeqs.has(message.seq)
+        const time = message.seq === gapBefore ? <div role="status" className="text-center text-xs text-muted-foreground">正在读取中间的群消息…</div> : dividerSeqs.has(message.seq)
             ? <div className="py-1 text-center text-[11px] text-muted-foreground">{formatDivider(message.created_at)}</div>
             : null;
         const events = before.get(message.seq)?.map(renderResult);
@@ -253,7 +260,8 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, plug
         return <div data-group-message-seq={message.seq}>
             {events}
             {time}
-            <div data-group-reminder={mentionKeys.get(message.seq)}><ButlerGroupMessageRow groupId={groupId} message={message}
+            <div data-reading-anchor="" data-group-reply-seq={message.sender_member != null ? message.seq : undefined}
+                data-group-reminder={mentionKeys.get(message.seq)}><ButlerGroupMessageRow groupId={groupId} message={message}
                 chatMessage={chat} renderPluginActions={renderPluginActions}
                 sender={message.sender_member ? membersById.get(message.sender_member) : undefined}
                 highlighted={shiningMessageIds.has(chat.id)} /></div>
@@ -273,11 +281,11 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, plug
                 </div>;
             })}
         </div>;
-    }, [permissionRows, renderPermission, mentionKeys, renderPluginActions, dividerSeqs, groupId, groupMessageByChatId, membersById, shiningMessageIds, before, renderResult, useCards, inputCards, members, vault.respond, vaultInput.submit, vaultInput.decline]);
+    }, [permissionRows, renderPermission, mentionKeys, renderPluginActions, dividerSeqs, gapBefore, groupId, groupMessageByChatId, membersById, shiningMessageIds, before, renderResult, useCards, inputCards, members, vault.respond, vaultInput.submit, vaultInput.decline]);
 
     // 停在底部时跟到底部（与私聊收到新消息一致），上翻阅读时 smartScroll 不打扰。
     const follow = useCallback(() => {
-        requestAnimationFrame(() => smartScroll(false, "auto"));
+        requestAnimationFrame(() => { if (!readingUnread.current) smartScroll(false, "auto"); });
     }, [smartScroll]);
     // 成员回复与“正在输入”变化时跟随；用户自己的发言由列表的发送滑动接管，这里不抢。
     const lastReplyId = useMemo(() => {
@@ -287,6 +295,15 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, plug
         return null;
     }, [chatMessages]);
     const typingKey = running.map(member => member.id).join(",");
+    const latestReply = useMemo(() => {
+        for (let i = messages.length - 1; i >= 0; i--) {
+            if (messages[i].kind === "message" && messages[i].sender_member !== null) return messages[i];
+        }
+    }, [messages]);
+    const latestBelow = useVisibleGroupReplies(groupId, scrollContainerRef, latestReply?.seq);
+    useEffect(() => {
+        if (messages.some(m => m.sendStatus === "sending")) readingUnread.current = false;
+    }, [messages]);
     useEffect(() => {
         follow();
     }, [follow, lastReplyId, typingKey]);
@@ -355,6 +372,16 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, plug
         <GroupReminderButton key={groupId} groupId={groupId} items={reminders} container={scrollContainerRef}
             jumpToRow={jumpToQuoted} jumpingRow={pendingScrollMessageId !== null} stopFollowing={startNavigation} />
         <ConversationTurnRail turns={railTurns} scrollContainerRef={scrollContainerRef} onSelect={selectTurn} />
+        {latestBelow && latestReply && <Button type="button" variant="outline" size="sm"
+            className="absolute left-1/2 z-20 -translate-x-1/2 rounded-full bg-background shadow-sm"
+            style={{ bottom: "calc(8.5rem + var(--aipp-composer-grow, 0px) + var(--aipp-composer-footer, 0px) + env(safe-area-inset-bottom, 0px))" }}
+            onClick={() => {
+                readingUnread.current = false;
+                startNavigation();
+                setPendingScrollMessageId(null);
+                requestAnimationFrame(scrollToBottomStable);
+            }}>
+            <ArrowDown className="size-4" />查看最新回复</Button>}
         <div ref={scrollContainerRef} onWheelCapture={handleUserScrollIntent} onTouchMoveCapture={handleUserScrollIntent}
             className="conversation-scroll-transparent-track box-border flex h-full min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6"
             style={{ overflowAnchor: "none" }} aria-label="群聊记录" data-aipp-slot="butler-group-messages">
@@ -362,6 +389,9 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, plug
                 <VirtuosoMessageList
                     conversationId={transcriptKey}
                     historyLoaded={historyLoaded}
+                    openingMessageId={openingSeq === undefined ? undefined : chatIdBySeq.get(openingSeq)}
+                    openingSpacer={messagesEndRef}
+                    pagedAtOpen={pagedAtOpen}
                     butlerBubbleMotion
                     syncedHistory={syncedHistory}
                     transcriptKey={transcriptKey}
@@ -394,7 +424,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, plug
                     smartScroll={smartScroll}
                 />
             </ButlerQuoteJumpContext.Provider>
-            <div ref={messagesEndRef} data-aipp-slot="chat-messages-end-anchor" />
+            <div ref={messagesEndRef} className="shrink-0" data-aipp-slot="chat-messages-end-anchor" />
         </div>
     </div>;
 }

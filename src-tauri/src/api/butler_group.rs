@@ -130,6 +130,7 @@ pub struct GroupSummary {
 #[derive(Debug, Clone, Serialize)]
 pub struct GroupDetail {
     pub id: i64,
+    pub first_unread_seq: Option<i64>,
     pub name: String,
     pub members: Vec<MemberView>,
     pub messages: Vec<group::Message>,
@@ -150,8 +151,7 @@ fn member_views(members: Vec<group::Member>, roster: &HashMap<i64, RosterEntry>)
 async fn summary(app: &AppHandle, group_id: i64, roster: &HashMap<i64, RosterEntry>) -> Result<GroupSummary, String> {
     let (room, members, last, last_reply_seq, unread, turns) = database(app, "读取", move |conn| {
         Ok((group::get(conn, group_id)?, group::members(conn, group_id)?, group::last_message(conn, group_id)?,
-            conn.query_row("SELECT max(seq) FROM butler_chat_group_message WHERE group_id=?1 AND kind='message' AND sender_member IS NOT NULL", [group_id], |r| r.get(0))?, conn.query_row("SELECT EXISTS(SELECT 1 FROM butler_chat_group_message m WHERE m.group_id=?1 AND m.sender_member IS NOT NULL AND m.kind='message'
-                AND NOT EXISTS(SELECT 1 FROM butler_read_group_reply seen WHERE seen.message_id=m.id))", [group_id], |r| r.get(0))?, group::open_turns(conn, group_id)?))
+            conn.query_row("SELECT max(seq) FROM butler_chat_group_message WHERE group_id=?1 AND kind='message' AND sender_member IS NOT NULL", [group_id], |r| r.get(0))?, group::first_unread_reply(conn, group_id)?.is_some(), group::open_turns(conn, group_id)?))
     }).await?;
     Ok(GroupSummary {
         id: room.id, name: room.name, members: member_views(members, roster), last_message: last, last_reply_seq, unread, updated_at: room.updated_at,
@@ -213,27 +213,30 @@ pub async fn get_butler_group(app_handle: AppHandle, group_id: i64) -> Result<Gr
     desktop()?;
     let roster = roster(&app_handle).await?;
     sync_roster(&app_handle, group_id, &roster).await?;
-    let (room, members, mut messages, turns, interaction_turns, routing) = database(&app_handle, "读取", move |conn| {
+    let (room, members, mut messages, turns, interaction_turns, routing, first_unread_seq) = database(&app_handle, "读取", move |conn| {
         Ok((group::get(conn, group_id)?, group::members(conn, group_id)?,
             group::messages(conn, group_id, None, PAGE + 1)?, group::open_turns(conn, group_id)?,
-            group::interaction_turns(conn, group_id)?, group::has_pending_route(conn, group_id)?))
+            group::interaction_turns(conn, group_id)?, group::has_pending_route(conn, group_id)?, group::first_unread_reply(conn, group_id)?))
     }).await?;
     let has_more = messages.len() > PAGE;
     if has_more {
         messages.remove(0);
     }
     Ok(GroupDetail {
-        id: room.id, name: room.name, members: member_views(members, &roster), messages, has_more,
+        id: room.id, first_unread_seq, name: room.name, members: member_views(members, &roster), messages, has_more,
         turns: turns.into_iter().map(|t| TurnView { member_id: t.member_id, state: t.state, round: t.round, rounds: t.rounds }).collect(),
         interaction_turns, routing,
     })
 }
 
 #[tauri::command]
-pub async fn list_butler_group_messages(app_handle: AppHandle, group_id: i64, before: i64, limit: Option<usize>) -> Result<Vec<group::Message>, String> {
+pub async fn list_butler_group_messages(app_handle: AppHandle, group_id: i64, before: Option<i64>, around: Option<i64>, limit: Option<usize>) -> Result<Vec<group::Message>, String> {
     desktop()?;
     let limit = limit.unwrap_or(PAGE);
-    database(&app_handle, "读取消息", move |conn| group::messages(conn, group_id, Some(before), limit)).await
+    database(&app_handle, "读取消息", move |conn| match around {
+        Some(seq) => group::messages_around(conn, group_id, seq, limit),
+        None => group::messages(conn, group_id, before, limit),
+    }).await
 }
 
 async fn invited(app: &AppHandle, assistant_ids: &[i64], include_chief: bool) -> Result<Vec<(i64, String)>, String> {

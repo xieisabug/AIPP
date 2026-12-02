@@ -1,5 +1,6 @@
 import { rowIdentity } from "@/utils/composerMessage";
 import { useButlerReplyEntry } from "./useButlerReplyEntry";
+import { useOpeningMessage } from "./useOpeningMessage";
 import { SendLayoutSnapshot, type SendLayout } from "./SendLayoutSnapshot";
 import { flushSync } from "react-dom";
 import React, {
@@ -43,6 +44,9 @@ interface VirtuosoMessageListProps extends UseMessageListElementsProps {
     conversationId: string;
     /** True only after the host has loaded this conversation, even if it is empty. */
     historyLoaded?: boolean;
+    openingMessageId?: number;
+    openingSpacer?: React.RefObject<HTMLDivElement | null>;
+    pagedAtOpen?: boolean;
     butlerBubbleMotion?: boolean;
     /** A persisted sync snapshot can add user turns from another device. */
     syncedHistory?: boolean;
@@ -401,6 +405,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     conversationId,
     transcriptKey,
     historyLoaded = false,
+    openingMessageId, openingSpacer, pagedAtOpen = false,
     butlerBubbleMotion = false,
     syncedHistory = false,
     scrollContainerRef,
@@ -539,7 +544,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     // The path is chosen once when a transcript opens and kept while it stays open.
     // Re-deciding when a reply grows it past the budget would remount every row under
     // the reader and rerun Virtuoso's opening position, jumping the view after a send.
-    const fitsRetainedBudget = messageListProps.allDisplayMessages.length <= RETAINED_HISTORY_MAX_MESSAGES
+    const fitsRetainedBudget = !pagedAtOpen && messageListProps.allDisplayMessages.length <= RETAINED_HISTORY_MAX_MESSAGES
         && messageListProps.allDisplayMessages.reduce(
             (total, message) => total + (message.content?.length ?? 0), 0,
         ) <= RETAINED_HISTORY_MAX_CHARS;
@@ -604,6 +609,53 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     }, [navigationRequest, conversationId, stopSendScroll]);
 
     const effectiveScrollParent = scrollParent ?? scrollContainerRef.current;
+    const mountOpening = useCallback((id: number) => {
+        const index = historyItems.findIndex(item => itemMatchesMessageId(item, id));
+        if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "start", behavior: "auto" });
+    }, [historyItems]);
+    const openingReady = useOpeningMessage(effectiveScrollParent, openingMessageId, mountOpening, openingSpacer,
+        navigationRequest, messageListProps.allDisplayMessages.some(m => m.sendStatus === "sending"));
+    const cancelRestore = useRef<() => void>(undefined);
+    useLayoutEffect(() => () => cancelRestore.current?.(), [conversationId, navigationRequest]);
+    const restoreVirtualAnchor = (layout: SendLayout) => {
+        const container = effectiveScrollParent;
+        cancelRestore.current?.();
+        if (!container || !layout.anchorId || layout.anchorTop === undefined) return false;
+        if (layout.scrollHeight - layout.scrollTop - container.clientHeight <= 2 && openingMessageId === undefined) return false;
+        const id = Number(layout.anchorId);
+        if (!messageListProps.allDisplayMessages.some(m => m.id === id)) return false;
+        // Backfill can briefly put a virtual list at its estimated bottom. Once
+        // the reader has moved up, that estimate must not restart opening follow.
+        if (openingMessageId === undefined) {
+            initialBottomConversationRef.current = null;
+            userReleasedInitialScrollRef.current = conversationId;
+        }
+        const offset = layout.anchorTop;
+        let frame = 0;
+        let stable = 0;
+        let attempts = 0;
+        const stop = () => {
+            cancelAnimationFrame(frame);
+            delete container.dataset.restoringReading;
+            for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) container.removeEventListener(event, stop);
+            cancelRestore.current = undefined;
+        };
+        const align = () => {
+            const row = container.querySelector<HTMLElement>(`[data-message-item][data-message-id="${id}"]`);
+            if (row) {
+                const delta = row.getBoundingClientRect().top - container.getBoundingClientRect().top - offset;
+                if (Math.abs(delta) > 1) { container.scrollTop += delta; stable = 0; }
+                else stable++;
+            } else { mountOpening(id); stable = 0; }
+            if (stable >= 5 || ++attempts >= 90) { stop(); onScrollStateChange?.(container); }
+            else frame = requestAnimationFrame(align);
+        };
+        cancelRestore.current = stop;
+        container.dataset.restoringReading = "true";
+        for (const event of ["wheel", "touchstart", "pointerdown", "keydown"]) container.addEventListener(event, stop, { passive: true });
+        align();
+        return true;
+    };
 
     useLayoutEffect(() => {
         if (!hasCurrentConversationMessages && messageListProps.allDisplayMessages.length > 0) return;
@@ -669,6 +721,11 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
 
     useLayoutEffect(() => {
         const container = effectiveScrollParent;
+        if (openingMessageId !== undefined) {
+            initialBottomConversationRef.current = conversationId;
+            setInitialBottomVisibleConversationId(conversationId);
+            return;
+        }
         if (userReleasedInitialScrollRef.current === conversationId) {
             return;
         }
@@ -826,6 +883,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         hasCurrentConversationMessages,
         navigationRequest,
         // 仅用是否存在 history 区分 live-only / virtuoso；避免 live 长度抖动反复 cancel pin
+        openingMessageId,
         historyItems.length > 0,
         isSendScrollAnimating,
         onScrollStateChange,
@@ -1030,7 +1088,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         && pendingScrollMessageId === null
         && hasCurrentConversationMessages
         && initialBottomVisibleConversationId !== conversationId;
-    const initialBottomPositioningStyle = shouldHideInitialBottomPositioning
+    const initialBottomPositioningStyle = shouldHideInitialBottomPositioning || !openingReady
         ? {
             visibility: "hidden",
         } satisfies React.CSSProperties
@@ -1055,7 +1113,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         const opening = renderedConversationRef.current !== conversationId
             && hasCurrentConversationMessages
             && pendingScrollMessageId === null;
-        const start = opening ? retainedTailStart(renderItems, viewportHeight) : 0;
+        const start = opening && openingMessageId === undefined ? retainedTailStart(renderItems, viewportHeight) : 0;
         setRetainedWindow({ key: retainedKey, firstKey: start > 0 ? renderItems[start].key : null });
     } else if (retainedActive && retainedWindow.firstKey !== null && pendingScrollMessageId !== null) {
         // A jump needs its target mounted.
@@ -1293,6 +1351,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         wrapperRef: listWrapperRef, container: effectiveScrollParent, snapshotRef: sendLayoutSnapshotRef,
         snapshotKey: `${conversationId}:${latestUserMessageId}`,
         syncedMessages: syncedHistory ? messageListProps.allDisplayMessages : undefined,
+        restoreVirtualAnchor: pagedAtOpen ? restoreVirtualAnchor : undefined,
         onScrollStateChange,
     };
     // live-only：不依赖 scrollParent，直接渲染（总管家短会话常见路径）
@@ -1300,7 +1359,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
     // 不会整棵重挂载所有消息（那一下的主线程卡顿正好落在发送动画上），发送滑动也需要 wrapper。
     if (historyItems.length === 0) {
         return (
-            <SendLayoutSnapshot {...snapshotProps}>
+            <SendLayoutSnapshot {...snapshotProps} style={initialBottomPositioningStyle}>
                 <VirtuosoLiveFooter context={{ liveItems }} />
             </SendLayoutSnapshot>
         );
@@ -1351,7 +1410,10 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
                 components={virtuosoComponents}
                 context={context}
                 heightEstimates={heightEstimates}
-                initialTopMostItemIndex={{
+                initialTopMostItemIndex={openingMessageId !== undefined ? {
+                    index: Math.max(0, historyItems.findIndex(item => itemMatchesMessageId(item, openingMessageId))),
+                    align: "start",
+                } : {
                     index: "LAST",
                     align: "end",
                     offset: initialBottomOffsetPx,

@@ -28,6 +28,9 @@ export const getButlerGroup = (groupId: number) => invoke<ButlerGroupDetail>("ge
 export const listOlderButlerGroupMessages = (groupId: number, before: number, limit = 80) =>
     invoke<ButlerGroupMessage[]>("list_butler_group_messages", { groupId, before, limit });
 
+export const listButlerGroupMessagesAround = (groupId: number, around: number) =>
+    invoke<ButlerGroupMessage[]>("list_butler_group_messages", { groupId, around, limit: 80 });
+
 export const createButlerGroup = (name: string, assistantIds: number[], includeChief: boolean) =>
     invoke<ButlerGroupSummary>("create_butler_group", { name: name.trim() || null, assistantIds, includeChief });
 

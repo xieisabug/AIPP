@@ -10,6 +10,7 @@ export class SendLayoutSnapshot extends React.Component<React.HTMLAttributes<HTM
     container: HTMLDivElement | null;
     snapshotRef: React.RefObject<SendLayout | null>;
     syncedMessages?: Message[];
+    restoreVirtualAnchor?: (layout: SendLayout) => boolean;
     onScrollStateChange?: (container: HTMLDivElement) => void;
 }> {
     getSnapshotBeforeUpdate(previous: Readonly<typeof this.props>) {
@@ -39,6 +40,7 @@ export class SendLayoutSnapshot extends React.Component<React.HTMLAttributes<HTM
     componentDidUpdate(_previous: Readonly<typeof this.props>, _state: unknown, layout: SendLayout | null) {
         const { container, onScrollStateChange } = this.props;
         if (!layout || !container || container.dataset.sendPhase || isSendMotionRunning()) return;
+        if (this.props.restoreVirtualAnchor?.(layout)) return;
         // Keep the same visible message in place even if a remote edit above it changes height.
         if (layout.scrollHeight - layout.scrollTop - container.clientHeight <= 2) {
             container.scrollTop = container.scrollHeight - container.clientHeight;
@@ -52,7 +54,7 @@ export class SendLayoutSnapshot extends React.Component<React.HTMLAttributes<HTM
     }
     render() {
         const { wrapperRef, container: _container, snapshotRef: _snapshot, snapshotKey: _key,
-            syncedMessages: _messages, onScrollStateChange: _scroll, ...props } = this.props;
+            syncedMessages: _messages, restoreVirtualAnchor: _restore, onScrollStateChange: _scroll, ...props } = this.props;
         return <div {...props} ref={wrapperRef} />;
     }
 }

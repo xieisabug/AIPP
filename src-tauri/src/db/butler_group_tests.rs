@@ -41,6 +41,27 @@ fn run(conn: &mut Connection, id: i64) -> (Turn, Member, String) {
 }
 
 #[test]
+fn group_reading_opens_at_the_first_missing_receipt_and_pages_by_position() {
+    let mut conn = setup();
+    let (g, members) = group_with(&mut conn, &["甲"]);
+    let post = |sender, body| append(&conn, g.id, sender, "message", body, None, None, false).unwrap().seq;
+    post(Sender::User, "开场");
+    assert_eq!(first_unread_reply(&conn, g.id).unwrap(), None);
+    let first = post(Sender::Member(&members[0]), "第一条");
+    let second = post(Sender::Member(&members[0]), "第二条");
+    let third = post(Sender::Member(&members[0]), "第三条");
+    let seen = |seq| conn.execute("INSERT INTO butler_read_group_reply(message_id)
+        SELECT id FROM butler_chat_group_message WHERE group_id=?1 AND seq=?2", params![g.id,seq]).unwrap();
+    seen(third);
+    assert_eq!(first_unread_reply(&conn, g.id).unwrap(), Some(first));
+    assert_eq!(messages_around(&conn, g.id, second, 3).unwrap().iter().map(|m| m.seq).collect::<Vec<_>>(), vec![first,second,third]);
+    seen(first);
+    assert_eq!(first_unread_reply(&conn, g.id).unwrap(), Some(second));
+    seen(second);
+    assert_eq!(first_unread_reply(&conn, g.id).unwrap(), None);
+}
+
+#[test]
 fn test_group_create_gives_each_member_a_private_hidden_conversation() {
     let mut conn = setup();
     let (group, members) = group_with(&mut conn, &["张三", "李四"]);

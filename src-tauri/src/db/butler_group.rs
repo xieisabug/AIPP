@@ -489,6 +489,21 @@ pub fn messages(conn: &Connection, group: i64, before: Option<i64>, limit: usize
     message_page(conn, group, before, limit, true)
 }
 
+pub fn first_unread_reply(conn: &Connection, group: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row("SELECT MIN(m.seq) FROM butler_chat_group_message m
+        WHERE m.group_id=?1 AND m.kind='message' AND m.sender_member IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM butler_read_group_reply r WHERE r.message_id=m.id)",
+        [group], |row| row.get(0))?)
+}
+
+/// Sequence numbers are sparse across devices. Select neighbours by row count.
+pub fn messages_around(conn: &Connection, group: i64, seq: i64, limit: usize) -> Result<Vec<Message>> {
+    ensure!((1..=200).contains(&limit), "群消息分页参数无效：limit={limit}");
+    let end: Option<i64> = conn.query_row("SELECT MAX(seq) FROM (SELECT seq FROM butler_chat_group_message
+        WHERE group_id=?1 AND seq>=?2 ORDER BY seq LIMIT ?3)", params![group,seq,limit.div_ceil(2)], |r| r.get(0))?;
+    messages(conn, group, end.map(|n| n + 1), limit)
+}
+
 pub fn message_page(conn: &Connection, group: i64, before: Option<i64>, limit: usize, previews: bool) -> Result<Vec<Message>> {
     ensure!((1..=200).contains(&limit), "群消息分页参数无效：limit={limit}");
     let mut rows = collect(conn, &format!("{} WHERE group_id=?1 AND seq<?2 ORDER BY seq DESC LIMIT ?3", public_messages_sql()),
