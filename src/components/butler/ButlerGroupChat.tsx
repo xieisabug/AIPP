@@ -4,6 +4,7 @@ import { ChevronDown, Loader2, Users } from "lucide-react";
 import { toast } from "sonner";
 import useFileManagement from "@/hooks/useFileManagement";
 import useFileDropHandler from "@/hooks/useFileDropHandler";
+import { useSendButtonSlots } from "@/hooks/useSendButtonSlots";
 import FileDropArea from "@/components/FileDropArea";
 import { AttachmentType } from "@/data/Conversation";
 import InputArea, { type InputAreaRef } from "@/components/conversation/InputArea";
@@ -90,6 +91,17 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
     const revision = useRef(0);
     const reactionStore = useMemo(() => createGroupReactionStore(groupId), [groupId]);
     const replying = !!detail && (detail.routing || detail.turns.length > 0);
+    const { sendButtonVisual, sendButtonIcon } = useSendButtonSlots(detail ? pluginList : undefined, {
+        conversationId: groupId,
+        conversationName: detail?.name ?? "",
+        assistantId: null,
+        assistantName: "",
+        isResponding: replying,
+        inputText: draft,
+        fileCount: fileInfoList?.length ?? 0,
+        isMobile: false,
+        windowLabel: "butler_experiment",
+    });
 
     const refresh = useCallback(async (syncIsCurrent?: () => boolean) => {
         const loadFullHistory = !!syncIsCurrent;
@@ -420,7 +432,8 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
                 handleSend={handleSend}
                 aiIsResponsing={replying}
                 placement="bottom"
-                sendButtonIcon={sending || stopping ? <Loader2 size={20} className="animate-spin text-action-foreground" /> : undefined}
+                sendButtonVisual={sending || stopping ? undefined : sendButtonVisual}
+                sendButtonIcon={sending || stopping ? <Loader2 size={20} className="animate-spin text-action-foreground" /> : sendButtonIcon}
                 commandMode="butler"
                 onContextCommand={async command => {
                     if (!members.length) throw new Error("群聊没有成员");

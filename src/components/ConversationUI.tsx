@@ -71,7 +71,7 @@ interface AgentRuntimeInfo {
 
 // 导入新创建的 hooks
 import { usePluginManagement } from "@/hooks/usePluginManagement";
-import { pluginRuntime } from "@/services/PluginRuntime";
+import { useSendButtonSlots } from "@/hooks/useSendButtonSlots";
 import { useScrollManagement } from "@/hooks/useScrollManagement";
 import { useConversationDraft } from "@/hooks/useConversationDraft";
 import { previewMobile } from "@/mobile/navigation";
@@ -122,7 +122,6 @@ import { useExplicitArtifacts } from "@/hooks/useExplicitArtifacts";
 import { useContextList } from "@/hooks/useContextList";
 import { mergeMessagesWithStreamingState, reuseEquivalentMessages } from "@/utils/streamingMessageState";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
-import { useDisplayConfig } from "@/hooks/useDisplayConfig";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import { useMobileConversationDetails } from "@/hooks/useMobileConversationDetails";
 import { registerOfficeSelectionReceiver } from "@/services/officeSelectionReceiver";
@@ -577,8 +576,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             getConfigValue,
             loading: featureConfigLoading,
         } = useFeatureConfig();
-        const { config: displayConfig } = useDisplayConfig();
-        const activeTheme = displayConfig?.theme ?? "default";
         const continueOnToolErrorEnabled = featureConfigLoading
             ? true
             : !["false", "0"].includes(
@@ -1038,7 +1035,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             runtimeState?.is_running,
             conversationId,
         ]);
-        const attachedFileCount = Array.isArray(fileInfoList) ? fileInfoList.length : 0;
 
         const queuedDisplayMessages = useMemo<Message[]>(() => {
             return queuedMessages.map((queued) => {
@@ -2188,40 +2184,17 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             return rendered;
         }, [butlerQuoteAvailable, readOnly, renderPluginMessageActions]);
 
-        const sendButtonSlotContext = useMemo(
-            () => ({
-                conversationId: conversation?.id ?? null,
-                assistantId: conversation?.assistant_id ?? null,
-                conversationName: conversation?.name ?? "",
-                assistantName: conversation?.assistant_name ?? "",
-                isResponding: effectiveAiIsResponsing,
-                inputText,
-                fileCount: attachedFileCount,
-                placement: "bottom",
-                isMobile,
-                windowLabel,
-                activeTheme,
-            }),
-            [
-                activeTheme,
-                attachedFileCount,
-                conversation,
-                effectiveAiIsResponsing,
-                inputText,
-                isMobile,
-                windowLabel,
-            ]
-        );
-
-        const sendButtonVisualSlot = useMemo(
-            () => pluginRuntime.renderSendButtonSlot(pluginList, "chat.input.send-button-visual", sendButtonSlotContext),
-            [pluginList, sendButtonSlotContext]
-        );
-
-        const sendButtonIconSlot = useMemo(
-            () => pluginRuntime.renderSendButtonSlot(pluginList, "chat.input.send-button-icon", sendButtonSlotContext),
-            [pluginList, sendButtonSlotContext]
-        );
+        const sendButtonSlots = useSendButtonSlots(pluginList, {
+            conversationId: conversation?.id ?? null,
+            assistantId: conversation?.assistant_id ?? null,
+            conversationName: conversation?.name ?? "",
+            assistantName: conversation?.assistant_name ?? "",
+            isResponding: effectiveAiIsResponsing,
+            inputText,
+            fileCount: fileInfoList?.length ?? 0,
+            isMobile,
+            windowLabel,
+        });
 
         const acpHeaderActions = useMemo(() => {
             if (!isAcpAssistant) {
@@ -2637,8 +2610,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             placement="bottom"
                             isMobile={isMobile}
                             sidebarVisible={!isMobile && !hideSidebar && Boolean(viewConversationId)}
-                            sendButtonIcon={sendButtonIconSlot}
-                            sendButtonVisual={sendButtonVisualSlot}
+                            {...sendButtonSlots}
                             commandMode={windowLabel === "butler_experiment" ? "butler" : "chat"}
                             onContextCommand={async command => {
                                 if (!conversationId) throw new Error("请先打开已有会话");

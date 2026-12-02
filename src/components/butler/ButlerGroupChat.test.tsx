@@ -12,9 +12,10 @@ import { ConfirmHost } from "@/components/common/ConfirmHost";
 // 群聊用的是通用输入框 InputArea：光标坐标依赖真实排版，测试环境里固定掉。
 vi.mock("@/utils/caretCoordinates", () => ({ getCaretCoordinates: () => ({ cursorLeft: 0, cursorTop: 0 }) }));
 // 群聊记录走与私聊相同的消息列表。显示设置打开“合并助手消息”，用来确认群里不同成员的发言不会被并成一个气泡。
+const displayConfig = vi.hoisted(() => ({ theme: "default" }));
 vi.mock("@/hooks/useDisplayConfig", () => ({
     useDisplayConfig: () => ({
-        config: {}, isLoading: false, error: null, isUserMessageMarkdownEnabled: false,
+        config: displayConfig, isLoading: false, error: null, isUserMessageMarkdownEnabled: false,
         isMergeAssistantMessages: true, isShowThinking: false, isPreviewCodeShowToolbar: false, refreshConfig: () => {},
     }),
 }));
@@ -108,6 +109,7 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+    displayConfig.theme = "default";
     vi.clearAllMocks();
     clearAllMockHandlers();
     // 通用输入框加载的 ! / # / 斜杠 / 全部助手 补全源；群聊的 @ 只用本群成员，不能出现全部助手里的人。
@@ -266,6 +268,35 @@ describe("ButlerGroupChat", () => {
         expect(await screen.findByText("同步后的初稿")).toBeInTheDocument();
         expect(screen.queryByText("帮我写周报")).toBeNull();
         expect(api.getButlerGroup).toHaveBeenCalledTimes(3);
+    });
+
+    it.each(["visual", "icon"] as const)("should apply the active send button %s to the group composer", async slot => {
+        const plugin: LoadedPlugin = {
+            pluginId: 1, code: "composer", name: "按钮", version: "1", pluginType: ["interfaceType"],
+            contributions: { slots: [{ id: slot, location: `chat.input.send-button-${slot}` }] },
+            instance: { onPluginLoad() {}, config: () => ({ name: "按钮", type: ["interfaceType"] }),
+                renderSlot: (_, context) => context?.activeTheme === "leaf"
+                    ? <span>{context.isResponding ? "折扇" : "叶子"}</span> : null },
+        };
+        displayConfig.theme = "leaf";
+        const view = () => <AntiLeakageProvider enabled={false}><ButlerGroupChat pluginList={[plugin]}
+            groupId={7} chiefName="总管家" assistants={[]} onDeleted={() => {}} /></AntiLeakageProvider>;
+        const mounted = render(view());
+        const send = await screen.findByRole("button", { name: "发送" });
+        expect(within(send).getByText("叶子")).toBeInTheDocument();
+        expect(send.hasAttribute("data-custom-visual")).toBe(slot === "visual");
+        fireEvent.change(screen.getByLabelText("群聊消息"), { target: { value: "主题消息" } });
+        fireEvent.click(send);
+        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalled());
+
+        api.getButlerGroup.mockResolvedValue(detail({ routing: true }));
+        act(() => api.onButlerGroupChanged.mock.calls[0][0](7));
+        const stop = await screen.findByRole("button", { name: "停止" });
+        expect(within(stop).getByText("折扇")).toBeInTheDocument();
+        displayConfig.theme = "default";
+        mounted.rerender(view());
+        expect(within(stop).queryByText("折扇")).toBeNull();
+        expect(stop).not.toHaveAttribute("data-custom-visual");
     });
 
     it("should run plugin actions beside quote with the member's source and group message identity", async () => {
