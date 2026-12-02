@@ -359,7 +359,12 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
         return <div className="flex h-full select-none items-center justify-center p-6 text-sm text-muted-foreground" {...drag}>
             <FloatingWindowControls centerY={WINDOW_HEADER_HEIGHT / 2} right={12} />
             {loadError ? <div className="space-y-3 text-center"><p className="whitespace-pre-wrap text-destructive">{loadError}</p>
-                <Button variant="outline" size="sm" onClick={() => void refresh()}>重试</Button></div> : "正在打开群聊…"}
+                <Button variant="outline" size="sm" onClick={() => void refresh()}>重试</Button></div>
+                // 与私聊的 chat-loading-overlay 同一套：转圈图标 + 主色文案
+                : <div className="flex items-center justify-center gap-2" data-aipp-slot="chat-loading-overlay" role="status" aria-live="polite">
+                    <div className="loading-icon"></div>
+                    <div className="text-primary text-base font-medium">正在读取对话…</div>
+                </div>}
         </div>;
     }
 

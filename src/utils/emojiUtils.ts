@@ -93,6 +93,7 @@ export function resizeImage(file: File, maxWidth = 64, maxHeight = 64, quality =
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     const img = new Image();
+    const source = URL.createObjectURL(file);
 
     img.onload = () => {
       // 计算新的尺寸，保持宽高比
@@ -109,20 +110,24 @@ export function resizeImage(file: File, maxWidth = 64, maxHeight = 64, quality =
         }
       }
 
-      canvas.width = width;
-      canvas.height = height;
-
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, width, height);
-        const dataUrl = canvas.toDataURL('image/png', quality);
-        resolve(dataUrl);
-      } else {
-        reject(new Error('Canvas context not available'));
+      try {
+        if (!ctx) throw new Error('Canvas context not available');
+        canvas.width = Math.max(1, Math.round(width));
+        canvas.height = Math.max(1, Math.round(height));
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/png', quality));
+      } catch (error) {
+        reject(error);
+      } finally {
+        URL.revokeObjectURL(source);
       }
     };
 
-    img.onerror = () => reject(new Error('Failed to load image'));
-    img.src = URL.createObjectURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(source);
+      reject(new Error('Failed to load image'));
+    };
+    img.src = source;
   });
 }
 
