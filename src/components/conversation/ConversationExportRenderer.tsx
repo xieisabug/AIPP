@@ -1,194 +1,198 @@
-import React from "react";
-import { createRoot } from "react-dom/client";
+import React, { useEffect, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
-import remarkCodeBlockMeta from "@/react-markdown/remarkCodeBlockMeta";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import { invoke } from "@tauri-apps/api/core";
+import remarkCodeBlockMeta, { resolveCodeBlockMeta } from "@/react-markdown/remarkCodeBlockMeta";
+import { MarkdownLink } from "@/components/conversation/MarkdownLink";
 import type { ExportData, ConversationExportOptions } from "@/utils/exportFormatters";
-import { parseToolCalls, mapToolCallsToMessages, stripMcpToolCallMarkers, extractMcpToolCallHints, formatJsonContent } from "@/utils/exportFormatters";
-import { resolveCodeBlockMeta } from "@/react-markdown/remarkCodeBlockMeta";
+import {
+    parseToolCalls,
+    mapToolCallsToMessages,
+    stripMcpToolCallMarkers,
+    extractMcpToolCallHints,
+    formatJsonContent,
+} from "@/utils/exportFormatters";
 import { visibleText } from "@/utils/turnContext";
+import { resolveExportTheme, type ExportColorScheme } from "@/utils/exportTheme";
 
-// 导出专用的颜色方案 - 使用纯 RGB 值避免 oklch 兼容性问题
-const exportColors = {
-    light: {
-        background: "#ffffff",
-        foreground: "#0a0a0b",
-        muted: "#f4f4f5",
-        mutedForeground: "#71717a",
-        border: "#e4e4e7",
-        card: "#ffffff",
-        userBubble: "#f4f4f5",
-        assistantBubble: "#ffffff",
-        success: "#22c55e",
-        error: "#ef4444",
-        warning: "#f59e0b",
-        link: "#2563eb",
-        codeBg: "#f4f4f5",
-        codeText: "#0a0a0b",
-    },
-    dark: {
-        background: "#0a0a0b",
-        foreground: "#fafafa",
-        muted: "#27272a",
-        mutedForeground: "#a1a1aa",
-        border: "#27272a",
-        card: "#18181b",
-        userBubble: "#27272a",
-        assistantBubble: "#18181b",
-        success: "#22c55e",
-        error: "#ef4444",
-        warning: "#f59e0b",
-        link: "#60a5fa",
-        codeBg: "#27272a",
-        codeText: "#fafafa",
-    },
+const PLAIN_TEXT_LANGUAGES = new Set(["", "text", "txt", "plain", "plaintext"]);
+
+const ExportCodeBlock: React.FC<{
+    language: string;
+    code: string;
+    metaLabel: string | null;
+    isDark: boolean;
+}> = ({ language, code, metaLabel, isDark }) => {
+    const [highlightedHtml, setHighlightedHtml] = useState<string | null>(null);
+    const shouldHighlight = !PLAIN_TEXT_LANGUAGES.has(language.trim().toLowerCase());
+
+    useEffect(() => {
+        if (!shouldHighlight) return;
+        let cancelled = false;
+        void invoke<string>("highlight_code", {
+            lang: language || "text",
+            code,
+            isDark,
+            themeHint: null,
+        })
+            .then((html) => {
+                if (!cancelled && typeof html === "string" && html.trim()) {
+                    setHighlightedHtml(html);
+                }
+            })
+            .catch(() => undefined);
+        return () => {
+            cancelled = true;
+        };
+    }, [language, code, isDark, shouldHighlight]);
+
+    return (
+        <div className="my-3 overflow-hidden rounded-lg border border-border bg-muted">
+            {metaLabel && (
+                <div className="border-b border-border px-3 py-1.5 font-mono text-xs text-muted-foreground">
+                    {metaLabel}
+                </div>
+            )}
+            {highlightedHtml ? (
+                <div
+                    className="aipp-code-content overflow-x-auto font-mono text-[13px] leading-5"
+                    dangerouslySetInnerHTML={{ __html: highlightedHtml }}
+                />
+            ) : (
+                <pre className="!m-0 overflow-x-auto bg-transparent p-3 font-mono text-[13px] leading-5 text-foreground">
+                    <code className="whitespace-pre-wrap break-words bg-transparent p-0 text-inherit">
+                        {code}
+                    </code>
+                </pre>
+            )}
+        </div>
+    );
 };
 
-type ColorScheme = typeof exportColors.light;
-
-/**
- * 导出专用的 Markdown 组件配置
- * 使用内联样式避免 CSS 变量和 oklch 颜色
- */
-const createExportMarkdownComponents = (colors: ColorScheme) => ({
-    h1: ({ children, ...props }: any) => (
-        <h1 style={{ fontSize: "1.875em", fontWeight: 600, margin: "1em 0 0.5em", color: colors.foreground }} {...props}>{children}</h1>
+const createExportMarkdownComponents = (theme: ExportColorScheme) => ({
+    a: ({ node, ...props }: any) => (
+        <MarkdownLink node={node} enableLocalFileLinks={false} {...props} />
     ),
-    h2: ({ children, ...props }: any) => (
-        <h2 style={{ fontSize: "1.5em", fontWeight: 600, margin: "1em 0 0.5em", color: colors.foreground }} {...props}>{children}</h2>
-    ),
-    h3: ({ children, ...props }: any) => (
-        <h3 style={{ fontSize: "1.25em", fontWeight: 600, margin: "1em 0 0.5em", color: colors.foreground }} {...props}>{children}</h3>
-    ),
-    h4: ({ children, ...props }: any) => (
-        <h4 style={{ fontSize: "1.1em", fontWeight: 600, margin: "0.75em 0 0.5em", color: colors.foreground }} {...props}>{children}</h4>
-    ),
-    p: ({ children, ...props }: any) => (
-        <p style={{ margin: "0.75em 0", color: colors.foreground, lineHeight: 1.7 }} {...props}>{children}</p>
-    ),
-    ul: ({ children, ...props }: any) => (
-        <ul style={{ margin: "0.75em 0", paddingLeft: "1.5em", color: colors.foreground }} {...props}>{children}</ul>
-    ),
-    ol: ({ children, ...props }: any) => (
-        <ol style={{ margin: "0.75em 0", paddingLeft: "1.5em", color: colors.foreground }} {...props}>{children}</ol>
-    ),
-    li: ({ children, ...props }: any) => (
-        <li style={{ margin: "0.25em 0", color: colors.foreground }} {...props}>{children}</li>
-    ),
-    a: ({ children, href, ...props }: any) => (
-        <a style={{ color: colors.link, textDecoration: "underline" }} href={href} {...props}>{children}</a>
-    ),
-    blockquote: ({ children, ...props }: any) => (
-        <blockquote style={{
-            margin: "1em 0",
-            paddingLeft: "1em",
-            borderLeft: `4px solid ${colors.border}`,
-            color: colors.mutedForeground,
-            fontStyle: "italic"
-        }} {...props}>{children}</blockquote>
+    img: ({ node: _node, src, alt, style, ...props }: any) => (
+        <img
+            src={src}
+            alt={alt || ""}
+            loading="eager"
+            className="my-3 max-w-full rounded-lg border border-border object-contain"
+            style={style}
+            {...props}
+        />
     ),
     code: ({ className, children, node, ...props }: any) => {
-        const isBlock = className?.includes("language-");
+        const match = /language-([^\s]+)/.exec(className || "");
         const meta = resolveCodeBlockMeta(props as Record<string, unknown>, node);
-        const dataLanguage = typeof (props as Record<string, unknown>)["data-language"] === "string"
-            ? (props as Record<string, unknown>)["data-language"] as string
-            : undefined;
-        const language = className?.includes("language-")
-            ? className?.replace("language-", "")
-            : dataLanguage;
+        const dataLanguage =
+            typeof (props as Record<string, unknown>)["data-language"] === "string"
+                ? ((props as Record<string, unknown>)["data-language"] as string)
+                : undefined;
+        const language = match?.[1] ?? dataLanguage ?? "text";
+        const isBlock = Boolean(match || meta || dataLanguage);
         const metaLabel = meta
-            ? [meta.title || meta.filename, meta.line ? `line ${meta.line}` : null, meta.highlight ? `highlight ${meta.highlight}` : null]
+            ? [
+                meta.title || meta.filename,
+                meta.line ? `line ${meta.line}` : null,
+                meta.highlight ? `highlight ${meta.highlight}` : null,
+            ]
                 .filter(Boolean)
                 .join(" · ")
             : null;
-        if (isBlock || meta || dataLanguage) {
+
+        if (isBlock) {
             return (
-                <pre style={{
-                    backgroundColor: colors.codeBg,
-                    padding: "12px",
-                    borderRadius: "8px",
-                    overflow: "auto",
-                    margin: "0.75em 0",
-                    border: `1px solid ${colors.border}`,
-                }}>
-                    {metaLabel && (
-                        <div style={{ fontSize: "11px", color: colors.mutedForeground, marginBottom: "6px", fontFamily: "Consolas, Monaco, \"Courier New\", monospace" }}>
-                            {metaLabel}
-                        </div>
-                    )}
-                    <code style={{
-                        fontFamily: 'Consolas, Monaco, "Courier New", monospace',
-                        fontSize: "13px",
-                        color: colors.codeText,
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-word",
-                    }} data-language={language} {...props}>{children}</code>
-                </pre>
+                <ExportCodeBlock
+                    language={language}
+                    code={String(children).replace(/\n$/, "")}
+                    metaLabel={metaLabel}
+                    isDark={theme.isDark}
+                />
             );
         }
+
         return (
-            <code style={{
-                backgroundColor: colors.codeBg,
-                padding: "2px 6px",
-                borderRadius: "4px",
-                fontFamily: 'Consolas, Monaco, "Courier New", monospace',
-                fontSize: "0.9em",
-                color: colors.codeText,
-            }} {...props}>{children}</code>
+            <code className={className} {...props}>
+                {children}
+            </code>
         );
     },
-    pre: ({ children, ...props }: any) => (
-        <div {...props}>{children}</div>
+    pre: ({ children }: any) => <>{children}</>,
+    table: ({ node: _node, children, style, ...props }: any) => (
+        <table
+            {...props}
+            style={{
+                borderCollapse: "collapse",
+                width: "100%",
+                ...style,
+            }}
+        >
+            {children}
+        </table>
     ),
-    table: ({ children, ...props }: any) => (
-        <table style={{
-            borderCollapse: "collapse",
-            width: "100%",
-            margin: "1em 0",
-            border: `1px solid ${colors.border}`,
-        }} {...props}>{children}</table>
+    th: ({ node: _node, children, style, ...props }: any) => (
+        <th
+            {...props}
+            style={{
+                border: `1px solid ${theme.border}`,
+                padding: "8px 12px",
+                backgroundColor: theme.tableHeaderBg,
+                fontWeight: 600,
+                textAlign: "left",
+                color: theme.foreground,
+                ...style,
+            }}
+        >
+            {children}
+        </th>
     ),
-    th: ({ children, ...props }: any) => (
-        <th style={{
-            border: `1px solid ${colors.border}`,
-            padding: "8px 12px",
-            backgroundColor: colors.muted,
-            fontWeight: 600,
-            textAlign: "left",
-            color: colors.foreground,
-        }} {...props}>{children}</th>
-    ),
-    td: ({ children, ...props }: any) => (
-        <td style={{
-            border: `1px solid ${colors.border}`,
-            padding: "8px 12px",
-            color: colors.foreground,
-        }} {...props}>{children}</td>
-    ),
-    hr: (props: any) => (
-        <hr style={{ border: "none", borderTop: `1px solid ${colors.border}`, margin: "1.5em 0" }} {...props} />
-    ),
-    strong: ({ children, ...props }: any) => (
-        <strong style={{ fontWeight: 600, color: colors.foreground }} {...props}>{children}</strong>
-    ),
-    em: ({ children, ...props }: any) => (
-        <em style={{ fontStyle: "italic", color: colors.foreground }} {...props}>{children}</em>
+    td: ({ node: _node, children, style, ...props }: any) => (
+        <td
+            {...props}
+            style={{
+                border: `1px solid ${theme.border}`,
+                padding: "8px 12px",
+                color: theme.foreground,
+                ...style,
+            }}
+        >
+            {children}
+        </td>
     ),
 });
 
 /**
- * 导出专用的 Markdown 渲染器
+ * 导出专用的 Markdown 渲染器 — 直接复用当前页面主题、prose 排版与 MarkdownLink 图标
  */
-const ExportMarkdown: React.FC<{ children: string; colors: ColorScheme }> = ({ children, colors }) => {
-    const components = createExportMarkdownComponents(colors);
+const ExportMarkdown: React.FC<{ children: string; theme: ExportColorScheme }> = ({
+    children,
+    theme,
+}) => {
+    const components = createExportMarkdownComponents(theme);
     return (
-        <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkCodeBlockMeta]}
-            components={components}
-            urlTransform={(url) => /^data:image\/(png|jpeg|gif|webp);base64,/i.test(url) ? url : defaultUrlTransform(url)}
+        <div
+            className="prose prose-sm max-w-none text-foreground break-words [&>*:first-child]:mt-0 [&>*:last-child]:mb-0"
+            style={{ fontFamily: theme.fontFamily }}
         >
-            {children}
-        </ReactMarkdown>
+            <ReactMarkdown
+                remarkPlugins={[remarkMath, remarkBreaks, remarkGfm, remarkCodeBlockMeta]}
+                rehypePlugins={[rehypeKatex]}
+                components={components}
+                urlTransform={(url) =>
+                    /^data:image\/(png|jpeg|gif|webp);base64,/i.test(url)
+                        ? url
+                        : defaultUrlTransform(url)
+                }
+            >
+                {children}
+            </ReactMarkdown>
+        </div>
     );
 };
 
@@ -198,13 +202,11 @@ interface ConversationExportRendererProps {
     conversationName: string;
     assistantName: string;
     createdTime: Date;
-    isDarkMode?: boolean;
+    theme?: ExportColorScheme;
 }
 
 /**
- * 对话导出渲染器 - 用于 PDF/图片导出
- * 使用内联样式避免 oklch 颜色函数兼容性问题
- * 样式模仿实际对话界面：用户消息靠右，助手消息靠左
+ * 完整对话导出渲染器 — 使用当前激活主题样式与真实气泡排版，置于主题渐变背景相框内
  */
 const ConversationExportRenderer: React.FC<ConversationExportRendererProps> = ({
     data,
@@ -212,23 +214,23 @@ const ConversationExportRenderer: React.FC<ConversationExportRendererProps> = ({
     conversationName,
     assistantName,
     createdTime,
-    isDarkMode = false,
+    theme: providedTheme,
 }) => {
+    const theme = providedTheme ?? resolveExportTheme();
     const { conversation, toolCalls } = data;
     const { messages } = conversation;
-    const colors = isDarkMode ? exportColors.dark : exportColors.light;
 
-    // 构建工具调用映射
     const toolCallMap = mapToolCallsToMessages(toolCalls);
     const toolCallById = new Map<number, (typeof toolCalls)[number]>();
     for (const tc of toolCalls) {
         toolCallById.set(tc.id, tc);
     }
 
-    // 过滤消息
     const filteredMessages = messages.filter((msg) => {
         if (msg.message_type === "tool_result") return false;
-        if (msg.message_type === "user" && msg.content?.startsWith("Tool execution results:\n")) return false;
+        if (msg.message_type === "user" && msg.content?.startsWith("Tool execution results:\n")) {
+            return false;
+        }
         if (msg.message_type === "system") return options.includeSystemPrompt;
         if (msg.message_type === "reasoning") return options.includeReasoning;
         return true;
@@ -242,138 +244,6 @@ const ConversationExportRenderer: React.FC<ConversationExportRendererProps> = ({
             hour: "2-digit",
             minute: "2-digit",
         });
-    };
-
-    // 通用样式
-    const styles = {
-        container: {
-            width: "100%",
-            backgroundColor: colors.background,
-            color: colors.foreground,
-            padding: "24px",
-            fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Microsoft YaHei", sans-serif',
-            lineHeight: "1.6",
-            boxSizing: "border-box" as const,
-        },
-        header: {
-            marginBottom: "24px",
-            paddingBottom: "16px",
-            borderBottom: `1px solid ${colors.border}`,
-        },
-        title: {
-            fontSize: "24px",
-            fontWeight: 600,
-            margin: "0 0 8px 0",
-            color: colors.foreground,
-        },
-        subtitle: {
-            fontSize: "14px",
-            color: colors.mutedForeground,
-            margin: 0,
-        },
-        messageWrapper: {
-            display: "flex",
-            flexDirection: "column" as const,
-            marginBottom: "16px",
-        },
-        userMessageWrapper: {
-            alignItems: "flex-end" as const,
-        },
-        assistantMessageWrapper: {
-            alignItems: "flex-start" as const,
-        },
-        messageBubble: {
-            maxWidth: "75%",
-            padding: "8px 20px",
-            borderRadius: "16px",
-            boxSizing: "border-box" as const,
-        },
-        userBubble: {
-            backgroundColor: colors.userBubble,
-            border: `1px solid ${colors.border}`,
-        },
-        assistantBubble: {
-            backgroundColor: colors.assistantBubble,
-            border: `1px solid ${colors.border}`,
-        },
-        systemBubble: {
-            backgroundColor: colors.muted,
-            border: `1px solid ${colors.border}`,
-            maxWidth: "100%",
-        },
-        reasoningBubble: {
-            backgroundColor: colors.muted,
-            border: `1px dashed ${colors.border}`,
-            opacity: 0.9,
-        },
-        messageLabel: {
-            fontSize: "12px",
-            color: colors.mutedForeground,
-            marginBottom: "4px",
-            fontWeight: 500,
-        },
-        prose: {
-            fontSize: "15px",
-            lineHeight: "1.7",
-            color: colors.foreground,
-        },
-        toolCallBox: {
-            marginTop: "12px",
-            padding: "12px",
-            backgroundColor: colors.muted,
-            border: `1px solid ${colors.border}`,
-            borderRadius: "8px",
-        },
-        toolCallHeader: {
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            marginBottom: "8px",
-            fontSize: "13px",
-            fontWeight: 500,
-            color: colors.foreground,
-        },
-        toolCallBadge: {
-            fontSize: "11px",
-            padding: "2px 8px",
-            borderRadius: "4px",
-            backgroundColor: colors.background,
-            border: `1px solid ${colors.border}`,
-            color: colors.mutedForeground,
-        },
-        successBadge: {
-            backgroundColor: colors.success,
-            color: "#ffffff",
-            border: "none",
-        },
-        errorBadge: {
-            backgroundColor: colors.error,
-            color: "#ffffff",
-            border: "none",
-        },
-        codeBlock: {
-            fontSize: "12px",
-            fontFamily: 'Consolas, Monaco, "Courier New", monospace',
-            padding: "8px",
-            backgroundColor: colors.background,
-            borderRadius: "6px",
-            whiteSpace: "pre-wrap" as const,
-            wordBreak: "break-word" as const,
-            overflow: "auto",
-            maxHeight: "200px",
-            margin: 0,
-            color: colors.foreground,
-        },
-        imageContainer: {
-            marginTop: "12px",
-        },
-        image: {
-            maxWidth: "100%",
-            maxHeight: "300px",
-            objectFit: "contain" as const,
-            borderRadius: "8px",
-            border: `1px solid ${colors.border}`,
-        },
     };
 
     const getMessageLabel = (messageType: string) => {
@@ -392,188 +262,244 @@ const ConversationExportRenderer: React.FC<ConversationExportRendererProps> = ({
     const isSystemMessage = (type: string) => type === "system";
     const isReasoningMessage = (type: string) => type === "reasoning";
 
-    const getBubbleStyle = (messageType: string) => {
+    const getBubbleClassName = (messageType: string) => {
+        const base = "rounded-2xl border border-border px-5 py-4 text-foreground";
         if (isUserMessage(messageType)) {
-            return { ...styles.messageBubble, ...styles.userBubble };
+            return `${base} max-w-[82%] bg-secondary`;
         }
         if (isSystemMessage(messageType)) {
-            return { ...styles.messageBubble, ...styles.systemBubble };
+            return `${base} w-full bg-muted`;
         }
         if (isReasoningMessage(messageType)) {
-            return { ...styles.messageBubble, ...styles.reasoningBubble };
+            return `${base} max-w-[88%] border-dashed bg-muted/80 opacity-95`;
         }
-        return { ...styles.messageBubble, ...styles.assistantBubble };
+        return `${base} max-w-[88%] bg-background`;
     };
 
     return (
-        <div id="conversation-export-container" style={styles.container}>
+        <div
+            id="conversation-export-container"
+            className="w-full rounded-2xl border border-border bg-background p-6 text-foreground"
+            style={{
+                fontFamily: theme.fontFamily,
+                boxShadow: theme.backdrop.cardShadow,
+                boxSizing: "border-box",
+            }}
+        >
             {/* 标题区域 */}
-            <div style={styles.header}>
-                <h1 style={styles.title}>{conversationName}</h1>
-                <p style={styles.subtitle}>
+            <div className="mb-6 border-b border-border pb-4">
+                <h1 className="m-0 mb-2 text-2xl font-semibold text-foreground">
+                    {conversationName}
+                </h1>
+                <p className="m-0 text-sm text-muted-foreground">
                     助手: {assistantName} | 创建时间: {formatDate(createdTime)}
                 </p>
             </div>
 
             {/* 消息列表 */}
-            {filteredMessages.map((message, index) => {
-                const isUser = isUserMessage(message.message_type);
-                const isSystem = isSystemMessage(message.message_type);
+            <div className="flex flex-col gap-4">
+                {filteredMessages.map((message, index) => {
+                    const isUser = isUserMessage(message.message_type);
+                    const isSystem = isSystemMessage(message.message_type);
 
-                return (
-                    <div
-                        key={message.id || index}
-                        style={{
-                            ...styles.messageWrapper,
-                            ...(isUser ? styles.userMessageWrapper : styles.assistantMessageWrapper),
-                            ...(isSystem ? { alignItems: "stretch" as const } : {}),
-                        }}
-                    >
-                        {/* 消息标签 */}
-                        <div style={{
-                            ...styles.messageLabel,
-                            textAlign: isUser ? "right" : "left",
-                            marginBottom: "10px"
-                        }}>
-                            {getMessageLabel(message.message_type)}
-                        </div>
-
-                        {/* 消息气泡 */}
-                        <div style={getBubbleStyle(message.message_type)}>
-                            {/* 消息内容 */}
-                            <div style={styles.prose}>
-                                <ExportMarkdown colors={colors}>{stripMcpToolCallMarkers(visibleText(message.content || ""))}</ExportMarkdown>
+                    return (
+                        <div
+                            key={message.id || index}
+                            className={`flex flex-col ${
+                                isSystem
+                                    ? "items-stretch"
+                                    : isUser
+                                        ? "items-end"
+                                        : "items-start"
+                            }`}
+                        >
+                            {/* 消息标签 */}
+                            <div
+                                className={`mb-1.5 text-xs font-medium text-muted-foreground ${
+                                    isUser ? "text-right" : "text-left"
+                                }`}
+                            >
+                                {getMessageLabel(message.message_type)}
                             </div>
 
-                            {/* 图片附件 */}
-                            {message.attachment_list && message.attachment_list.length > 0 && (() => {
-                                const imageAttachments = message.attachment_list.filter(
-                                    (att: any) => att.attachment_type === "Image"
-                                );
-                                if (imageAttachments.length === 0) return null;
+                            {/* 消息气泡 */}
+                            <div className={getBubbleClassName(message.message_type)}>
+                                <ExportMarkdown theme={theme}>
+                                    {stripMcpToolCallMarkers(visibleText(message.content || ""))}
+                                </ExportMarkdown>
 
-                                return (
-                                    <div style={styles.imageContainer}>
-                                        {imageAttachments.map((att: any, attIndex: number) => (
-                                            <img
-                                                key={attIndex}
-                                                src={att.attachment_content || att.attachment_url}
-                                                alt="Attachment"
-                                                style={styles.image}
-                                            />
-                                        ))}
-                                    </div>
-                                );
-                            })()}
+                                {/* 图片附件 */}
+                                {message.attachment_list && message.attachment_list.length > 0 && (() => {
+                                    const imageAttachments = message.attachment_list.filter(
+                                        (att: any) => att.attachment_type === "Image",
+                                    );
+                                    if (imageAttachments.length === 0) return null;
 
-                            {/* 工具调用参数 */}
-                            {options.includeToolParams && (() => {
-                                const nativeToolCalls = message.tool_calls_json
-                                    ? parseToolCalls(message.tool_calls_json)
-                                    : [];
-                                const hintCalls = extractMcpToolCallHints(message.content || "");
-                                if (nativeToolCalls.length === 0 && hintCalls.length === 0) return null;
+                                    return (
+                                        <div className="mt-3 flex flex-col gap-2">
+                                            {imageAttachments.map((att: any, attIndex: number) => (
+                                                <img
+                                                    key={attIndex}
+                                                    src={att.attachment_content || att.attachment_url}
+                                                    alt="Attachment"
+                                                    loading="eager"
+                                                    className="max-h-[300px] max-w-full rounded-lg border border-border object-contain"
+                                                />
+                                            ))}
+                                        </div>
+                                    );
+                                })()}
 
-                                return (
-                                    <div style={{ marginTop: "12px" }}>
-                                        {nativeToolCalls.map((tc, tcIndex) => {
-                                            const parts = tc.fn_name.split("__");
-                                            const toolName = parts.length > 1 ? parts.slice(1).join("__") : tc.fn_name;
-                                            const serverName = parts[0] || "unknown";
+                                {/* 工具调用参数 */}
+                                {options.includeToolParams && (() => {
+                                    const nativeToolCalls = message.tool_calls_json
+                                        ? parseToolCalls(message.tool_calls_json)
+                                        : [];
+                                    const hintCalls = extractMcpToolCallHints(message.content || "");
+                                    if (nativeToolCalls.length === 0 && hintCalls.length === 0) return null;
 
-                                            return (
-                                                <div key={`native-${tcIndex}`} style={styles.toolCallBox}>
-                                                    <div style={styles.toolCallHeader}>
-                                                        <span>🔧</span>
-                                                        <span>{serverName}</span>
-                                                        <span style={{ color: colors.mutedForeground }}>-</span>
-                                                        <span>{toolName}</span>
-                                                        <span style={styles.toolCallBadge}>参数</span>
+                                    return (
+                                        <div className="mt-3 flex flex-col gap-2">
+                                            {nativeToolCalls.map((tc, tcIndex) => {
+                                                const parts = tc.fn_name.split("__");
+                                                const toolName =
+                                                    parts.length > 1 ? parts.slice(1).join("__") : tc.fn_name;
+                                                const serverName = parts[0] || "unknown";
+
+                                                return (
+                                                    <div
+                                                        key={`native-${tcIndex}`}
+                                                        className="rounded-lg border border-border bg-muted p-3"
+                                                    >
+                                                        <div className="mb-2 flex items-center gap-2 text-xs font-medium text-foreground">
+                                                            <span>🔧</span>
+                                                            <span>{serverName}</span>
+                                                            <span className="text-muted-foreground">-</span>
+                                                            <span>{toolName}</span>
+                                                            <span className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                                                                参数
+                                                            </span>
+                                                        </div>
+                                                        <pre className="m-0 max-h-[200px] overflow-auto rounded-md bg-background p-2 font-mono text-xs whitespace-pre-wrap break-words text-foreground">
+                                                            {JSON.stringify(tc.fn_arguments, null, 2)}
+                                                        </pre>
                                                     </div>
-                                                    <pre style={styles.codeBlock}>
-                                                        {JSON.stringify(tc.fn_arguments, null, 2)}
-                                                    </pre>
-                                                </div>
-                                            );
-                                        })}
-                                        {hintCalls.map((hint, hintIndex) => {
-                                            const fromDb = hint.call_id ? toolCallById.get(hint.call_id) : undefined;
-                                            const serverName = fromDb?.server_name ?? hint.server_name ?? "unknown";
-                                            const toolName = fromDb?.tool_name ?? hint.tool_name ?? "unknown";
-                                            const paramsText = fromDb?.parameters ?? hint.parameters ?? "{}";
-                                            return (
-                                                <div key={`hint-${hintIndex}`} style={styles.toolCallBox}>
-                                                    <div style={styles.toolCallHeader}>
-                                                        <span>🔧</span>
-                                                        <span>{serverName}</span>
-                                                        <span style={{ color: colors.mutedForeground }}>-</span>
-                                                        <span>{toolName}</span>
-                                                        <span style={styles.toolCallBadge}>参数</span>
+                                                );
+                                            })}
+                                            {hintCalls.map((hint, hintIndex) => {
+                                                const fromDb = hint.call_id
+                                                    ? toolCallById.get(hint.call_id)
+                                                    : undefined;
+                                                const serverName =
+                                                    fromDb?.server_name ?? hint.server_name ?? "unknown";
+                                                const toolName =
+                                                    fromDb?.tool_name ?? hint.tool_name ?? "unknown";
+                                                const paramsText =
+                                                    fromDb?.parameters ?? hint.parameters ?? "{}";
+                                                return (
+                                                    <div
+                                                        key={`hint-${hintIndex}`}
+                                                        className="rounded-lg border border-border bg-muted p-3"
+                                                    >
+                                                        <div className="mb-2 flex items-center gap-2 text-xs font-medium text-foreground">
+                                                            <span>🔧</span>
+                                                            <span>{serverName}</span>
+                                                            <span className="text-muted-foreground">-</span>
+                                                            <span>{toolName}</span>
+                                                            <span className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                                                                参数
+                                                            </span>
+                                                        </div>
+                                                        <pre className="m-0 max-h-[200px] overflow-auto rounded-md bg-background p-2 font-mono text-xs whitespace-pre-wrap break-words text-foreground">
+                                                            {formatJsonContent(paramsText)}
+                                                        </pre>
                                                     </div>
-                                                    <pre style={styles.codeBlock}>
-                                                        {formatJsonContent(paramsText)}
-                                                    </pre>
-                                                </div>
-                                            );
-                                        })}
-                                    </div>
-                                );
-                            })()}
+                                                );
+                                            })}
+                                        </div>
+                                    );
+                                })()}
 
-                            {/* 工具执行结果 */}
-                            {options.includeToolResults && (() => {
-                                const relatedById = new Map<number, (typeof toolCalls)[number]>();
-                                const mappedCalls = toolCallMap.get(message.id) || [];
-                                for (const tc of mappedCalls) {
-                                    relatedById.set(tc.id, tc);
-                                }
-                                const hintCalls = extractMcpToolCallHints(message.content || "");
-                                for (const hint of hintCalls) {
-                                    if (!hint.call_id) continue;
-                                    const call = toolCallById.get(hint.call_id);
-                                    if (call) {
-                                        relatedById.set(call.id, call);
+                                {/* 工具执行结果 */}
+                                {options.includeToolResults && (() => {
+                                    const relatedById = new Map<number, (typeof toolCalls)[number]>();
+                                    const mappedCalls = toolCallMap.get(message.id) || [];
+                                    for (const tc of mappedCalls) {
+                                        relatedById.set(tc.id, tc);
                                     }
-                                }
-                                const relatedCalls = Array.from(relatedById.values());
-                                if (relatedCalls.length === 0) return null;
+                                    const hintCalls = extractMcpToolCallHints(message.content || "");
+                                    for (const hint of hintCalls) {
+                                        if (!hint.call_id) continue;
+                                        const call = toolCallById.get(hint.call_id);
+                                        if (call) {
+                                            relatedById.set(call.id, call);
+                                        }
+                                    }
+                                    const relatedCalls = Array.from(relatedById.values());
+                                    if (relatedCalls.length === 0) return null;
 
-                                return (
-                                    <div style={{ marginTop: "12px" }}>
-                                        {relatedCalls.map((tc, tcIndex) => (
-                                            <div key={tcIndex} style={styles.toolCallBox}>
-                                                <div style={styles.toolCallHeader}>
-                                                    <span>🔧</span>
-                                                    <span>{tc.server_name}</span>
-                                                    <span style={{ color: colors.mutedForeground }}>-</span>
-                                                    <span>{tc.tool_name}</span>
-                                                    <span style={{
-                                                        ...styles.toolCallBadge,
-                                                        ...(tc.status === "success" ? styles.successBadge : {}),
-                                                        ...(tc.status === "failed" ? styles.errorBadge : {}),
-                                                    }}>
-                                                        {tc.status === "success" ? "成功" : tc.status === "failed" ? "失败" : "执行中"}
-                                                    </span>
-                                                </div>
-                                                {tc.status === "success" && tc.result && (
-                                                    <pre style={styles.codeBlock}>
-                                                        {formatJsonContent(tc.result)}
-                                                    </pre>
-                                                )}
-                                                {tc.status === "failed" && tc.error && (
-                                                    <div style={{ color: colors.error, fontSize: "13px", marginTop: "8px" }}>
-                                                        错误: {tc.error}
+                                    return (
+                                        <div className="mt-3 flex flex-col gap-2">
+                                            {relatedCalls.map((tc, tcIndex) => (
+                                                <div
+                                                    key={tcIndex}
+                                                    className="rounded-lg border border-border bg-muted p-3"
+                                                >
+                                                    <div className="mb-2 flex items-center gap-2 text-xs font-medium text-foreground">
+                                                        <span>🔧</span>
+                                                        <span>{tc.server_name}</span>
+                                                        <span className="text-muted-foreground">-</span>
+                                                        <span>{tc.tool_name}</span>
+                                                        <span
+                                                            className="rounded px-1.5 py-0.5 text-[11px]"
+                                                            style={
+                                                                tc.status === "success"
+                                                                    ? {
+                                                                        backgroundColor: theme.success,
+                                                                        color: "#ffffff",
+                                                                    }
+                                                                    : tc.status === "failed"
+                                                                        ? {
+                                                                            backgroundColor: theme.error,
+                                                                            color: "#ffffff",
+                                                                        }
+                                                                        : {
+                                                                            backgroundColor: theme.background,
+                                                                            color: theme.mutedForeground,
+                                                                            border: `1px solid ${theme.border}`,
+                                                                        }
+                                                            }
+                                                        >
+                                                            {tc.status === "success"
+                                                                ? "成功"
+                                                                : tc.status === "failed"
+                                                                    ? "失败"
+                                                                    : "执行中"}
+                                                        </span>
                                                     </div>
-                                                )}
-                                            </div>
-                                        ))}
-                                    </div>
-                                );
-                            })()}
+                                                    {tc.status === "success" && tc.result && (
+                                                        <pre className="m-0 max-h-[200px] overflow-auto rounded-md bg-background p-2 font-mono text-xs whitespace-pre-wrap break-words text-foreground">
+                                                            {formatJsonContent(tc.result)}
+                                                        </pre>
+                                                    )}
+                                                    {tc.status === "failed" && tc.error && (
+                                                        <div
+                                                            className="mt-2 text-xs"
+                                                            style={{ color: theme.error }}
+                                                        >
+                                                            错误: {tc.error}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            ))}
+                                        </div>
+                                    );
+                                })()}
+                            </div>
                         </div>
-                    </div>
-                );
-            })}
+                    );
+                })}
+            </div>
         </div>
     );
 };
@@ -581,68 +507,40 @@ const ConversationExportRenderer: React.FC<ConversationExportRendererProps> = ({
 interface SingleMessageExportRendererProps {
     content: string;
     messageType: string;
-    isDarkMode?: boolean;
+    theme?: ExportColorScheme;
 }
 
 const SingleMessageExportRenderer: React.FC<SingleMessageExportRendererProps> = ({
     content,
     messageType,
-    isDarkMode = false,
+    theme: providedTheme,
 }) => {
-    const colors = isDarkMode ? exportColors.dark : exportColors.light;
-    const messageLabels: Record<string, string> = {
+    const theme = providedTheme ?? resolveExportTheme();
+    const specialLabels: Record<string, string> = {
         system: "系统提示",
-        user: "用户",
-        assistant: "助手",
         reasoning: "推理过程",
-        response: "回复",
         error: "错误",
     };
-    const messageLabel = messageLabels[messageType] || messageType;
+    const specialLabel = specialLabels[messageType];
 
     return (
         <div
             id="single-message-export-container"
+            className="w-full rounded-2xl border border-border bg-background px-5 py-4 text-foreground"
             style={{
-                width: "100%",
-                backgroundColor: colors.background,
-                color: colors.foreground,
-                padding: "24px",
-                fontFamily:
-                    '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Microsoft YaHei", sans-serif',
+                fontFamily: theme.fontFamily,
+                boxShadow: theme.backdrop.cardShadow,
                 boxSizing: "border-box",
             }}
         >
-            <div
-                style={{
-                    border: `1px solid ${colors.border}`,
-                    borderRadius: "14px",
-                    backgroundColor: colors.card,
-                    padding: "18px",
-                    boxShadow: isDarkMode ? "none" : "0 1px 2px rgba(0, 0, 0, 0.06)",
-                }}
-            >
-                <div
-                    style={{
-                        display: "inline-block",
-                        fontSize: "12px",
-                        fontWeight: 500,
-                        color: colors.mutedForeground,
-                        backgroundColor: colors.muted,
-                        border: `1px solid ${colors.border}`,
-                        borderRadius: "999px",
-                        padding: "4px 10px",
-                        marginBottom: "10px",
-                    }}
-                >
-                    {messageLabel}
+            {specialLabel && (
+                <div className="mb-2.5 inline-flex items-center rounded-full border border-border bg-muted px-2.5 py-1 text-xs font-medium leading-none text-muted-foreground">
+                    {specialLabel}
                 </div>
-                <div style={{ fontSize: "14px", lineHeight: 1.7, color: colors.foreground }}>
-                    <ExportMarkdown colors={colors}>
-                        {stripMcpToolCallMarkers(content || "")}
-                    </ExportMarkdown>
-                </div>
-            </div>
+            )}
+            <ExportMarkdown theme={theme}>
+                {stripMcpToolCallMarkers(visibleText(content || ""))}
+            </ExportMarkdown>
         </div>
     );
 };
@@ -654,10 +552,9 @@ export function renderExportContent(
     container: HTMLElement,
     data: ExportData,
     options: ConversationExportOptions,
-): void {
-    // 检测当前是否为暗色模式
-    const isDarkMode = document.documentElement.classList.contains("dark");
-
+    theme?: ExportColorScheme,
+): Root {
+    const resolvedTheme = theme ?? resolveExportTheme();
     const root = createRoot(container);
     root.render(
         <ConversationExportRenderer
@@ -666,29 +563,31 @@ export function renderExportContent(
             conversationName={data.conversation.conversation.name}
             assistantName={data.conversation.conversation.assistant_name}
             createdTime={new Date(data.conversation.conversation.created_time)}
-            isDarkMode={isDarkMode}
-        />
+            theme={resolvedTheme}
+        />,
     );
+    return root;
 }
 
 /**
- * 渲染单条消息导出内容到指定 DOM 容器（用于图片导出）
+ * 渲染单条消息导出内容到指定 DOM 容器（当真实气泡不在 DOM 或处于折叠状态时的回退渲染）
  */
 export function renderSingleMessageExportContent(
     container: HTMLElement,
     content: string,
     messageType: string,
-): void {
-    const isDarkMode = document.documentElement.classList.contains("dark");
-
+    theme?: ExportColorScheme,
+): Root {
+    const resolvedTheme = theme ?? resolveExportTheme();
     const root = createRoot(container);
     root.render(
         <SingleMessageExportRenderer
             content={content}
             messageType={messageType}
-            isDarkMode={isDarkMode}
-        />
+            theme={resolvedTheme}
+        />,
     );
+    return root;
 }
 
 /**
@@ -750,29 +649,29 @@ export function renderPdfExportContent(
     // 简单的 Markdown 转 HTML（保留基本格式）
     const markdownToHtml = (md: string) => {
         let html = escapeHtml(md);
-        
+
         // 代码块 ```
         html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_match, _lang, code) => {
             return `<pre style="background: #f5f5f5; padding: 10px; border-radius: 4px; margin: 8px 0; border: 1px solid #e0e0e0; overflow-x: auto;"><code style="font-family: Consolas, Monaco, monospace; font-size: 11px; color: #333; white-space: pre-wrap; word-break: break-word;">${code}</code></pre>`;
         });
-        
+
         // 行内代码
         html = html.replace(/`([^`]+)`/g, '<code style="background: #f5f5f5; padding: 1px 4px; border-radius: 3px; font-family: Consolas, Monaco, monospace; font-size: 0.9em; color: #333;">$1</code>');
-        
+
         // 标题
         html = html.replace(/^### (.*$)/gm, '<h4 style="font-size: 13px; font-weight: 600; margin: 10px 0 5px; color: #111;">$1</h4>');
         html = html.replace(/^## (.*$)/gm, '<h3 style="font-size: 14px; font-weight: 600; margin: 10px 0 5px; color: #111;">$1</h3>');
         html = html.replace(/^# (.*$)/gm, '<h2 style="font-size: 15px; font-weight: 600; margin: 10px 0 5px; color: #111;">$1</h2>');
-        
+
         // 粗体和斜体
-        html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
-        html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-        html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
-        
+        html = html.replace(/\*\*\*(.+?)\*\*\*/g, "<strong><em>$1</em></strong>");
+        html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+        html = html.replace(/\*(.+?)\*/g, "<em>$1</em>");
+
         // 无序列表
         html = html.replace(/^\s*[-*+]\s+(.*)$/gm, '<li style="margin: 2px 0;">$1</li>');
         html = html.replace(/(<li[^>]*>.*<\/li>\n?)+/g, '<ul style="margin: 5px 0; padding-left: 18px;">$&</ul>');
-        
+
         // 有序列表
         html = html.replace(/^\s*\d+\.\s+(.*)$/gm, '<li style="margin: 2px 0;">$1</li>');
 
@@ -781,14 +680,14 @@ export function renderPdfExportContent(
             /!\[([^\]]*)\]\(([^)]+)\)/g,
             '<img src="$2" alt="$1" style="max-width: 100%; height: auto; border: 1px solid #e5e5e5; border-radius: 6px; margin: 8px 0;" />',
         );
-        
+
         // 链接
         html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" style="color: #2563eb; text-decoration: underline;">$1</a>');
-        
+
         // 换行
         html = html.replace(/\n\n/g, '</p><p style="margin: 5px 0;">');
-        html = html.replace(/\n/g, '<br>');
-        
+        html = html.replace(/\n/g, "<br>");
+
         return `<p style="margin: 5px 0;">${html}</p>`;
     };
 
@@ -799,7 +698,7 @@ export function renderPdfExportContent(
 
             let toolCallsHtml = "";
             let imageAttachmentsHtml = "";
-            
+
             // 工具调用参数
             if (options.includeToolParams) {
                 const parsedCalls = message.tool_calls_json ? parseToolCalls(message.tool_calls_json) : [];

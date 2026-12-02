@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
-import { Copy, Download, Edit2, GitBranch, Info, RefreshCw, Send, TextSelect } from "lucide-react";
+import { Copy, Download, Edit2, GitBranch, Image as ImageIcon, Info, RefreshCw, Send, TextSelect } from "lucide-react";
+import { conversationExportService } from "@/services/conversationExportService";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -50,6 +51,7 @@ export default function MessageContextMenu({ actions, children, renderHeader }: 
     const [menu, setMenu] = useState<MenuState | null>(null);
     const [tokenOpen, setTokenOpen] = useState(false);
     const [exportOpen, setExportOpen] = useState(false);
+    const [copyingImage, setCopyingImage] = useState(false);
 
     // 移动端长按留给系统文本选择；移动端操作已常驻在气泡底部。
     if (isMobile || !actions) return children;
@@ -92,6 +94,20 @@ export default function MessageContextMenu({ actions, children, renderHeader }: 
                             </DropdownMenuItem>
                         )}
                         <DropdownMenuItem onSelect={onCopy}><Copy className="h-4 w-4" />复制消息</DropdownMenuItem>
+                        {messageContent && (
+                            <DropdownMenuItem
+                                disabled={copyingImage}
+                                onSelect={afterMenuClosed(() => {
+                                    setCopyingImage(true);
+                                    void conversationExportService
+                                        .copySingleMessageAsImage(messageContent, messageType, { messageId })
+                                        .catch(() => undefined)
+                                        .finally(() => setCopyingImage(false));
+                                })}
+                            >
+                                <ImageIcon className="h-4 w-4" />复制为图片
+                            </DropdownMenuItem>
+                        )}
                         {showEditRegenerate && onEdit && (
                             <DropdownMenuItem onSelect={onEdit}><Edit2 className="h-4 w-4" />编辑消息</DropdownMenuItem>
                         )}
@@ -135,7 +151,7 @@ export default function MessageContextMenu({ actions, children, renderHeader }: 
             )}
             {tokenOpen && <MessageTokenStatsDialog messageId={messageId} open onOpenChange={setTokenOpen} />}
             {exportOpen && messageContent && (
-                <MessageExportDialog messageContent={messageContent} messageType={messageType}
+                <MessageExportDialog messageId={messageId} messageContent={messageContent} messageType={messageType}
                     open onOpenChange={setExportOpen} hideTrigger />
             )}
         </>

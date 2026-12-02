@@ -171,6 +171,7 @@ const MessageActionButtons: React.FC<MessageActionButtonsProps> = ({
                 )}
                 {messageContent && (
                     <MessageExportDialog
+                        messageId={messageId}
                         messageContent={messageContent}
                         messageType={messageType}
                         open={isMobileExportOpen}
@@ -219,6 +220,7 @@ const MessageActionButtons: React.FC<MessageActionButtonsProps> = ({
             />
             {messageContent && (
                 <MessageExportDialog
+                    messageId={messageId}
                     messageContent={messageContent}
                     messageType={messageType}
                     onOpenChange={setIsExportDialogOpen}

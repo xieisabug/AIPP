@@ -35,4 +35,27 @@ describe("conversation export data completeness", () => {
         const data = await conversationExportService.getExportData("1");
         expect(data.toolCalls).toEqual([{ id: 5, message_id: 10 }]);
     });
+
+    it("should render single message to PNG and copy image data URL to clipboard on desktop", async () => {
+        const fakeCanvas = {
+            toDataURL: vi.fn(() => "data:image/png;base64,iVBORw0KGgo="),
+        } as unknown as HTMLCanvasElement;
+        const renderSpy = vi
+            .spyOn(conversationExportService, "renderSingleMessageToCanvas")
+            .mockResolvedValue(fakeCanvas);
+        mockInvokeHandler("get_platform", () => "windows");
+        mockInvokeHandler("copy_image_to_clipboard", () => undefined);
+
+        try {
+            await expect(
+                conversationExportService.copySingleMessageAsImage("hello", "response", { messageId: 42 }),
+            ).resolves.toBe(true);
+            expect(renderSpy).toHaveBeenCalledWith("hello", "response", 800, { messageId: 42 });
+            expect(invoke).toHaveBeenCalledWith("copy_image_to_clipboard", {
+                imageData: "data:image/png;base64,iVBORw0KGgo=",
+            });
+        } finally {
+            renderSpy.mockRestore();
+        }
+    });
 });

@@ -3,7 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
-import { isAndroid, mobileFileAction, outputMobileFile, fileErrorMessage } from "./mobileFileService";
+import { isAndroid, mobileFileAction, outputMobileFile, fileErrorMessage, encodeMobileExport } from "./mobileFileService";
 import type {
     ConversationWithMessages,
     ConversationExportOptions,
@@ -20,6 +20,21 @@ import {
     renderExportContent,
     renderSingleMessageExportContent,
 } from "@/components/conversation/ConversationExportRenderer";
+import { resolveExportTheme } from "@/utils/exportTheme";
+import {
+    assertExportCanvasSize,
+    captureFrameToCanvas,
+    createExportFrameHost,
+    findLiveMessageBubble,
+    prepareClonedBubbleForExport,
+} from "@/utils/domExportCapture";
+
+export { assertExportCanvasSize };
+
+export interface SingleMessagePngExportOptions {
+    messageId?: number;
+    width?: number;
+}
 
 /**
  * 对话导出服务
@@ -155,54 +170,31 @@ export const conversationExportService = {
     },
 
     /**
-     * 使用 React 组件渲染并转换为 canvas
+     * 使用当前激活主题渲染完整对话并截取为高清 canvas（浏览器原生引擎 + 主题渐变背景）
      */
     async renderToCanvas(
         data: ExportData,
         options: ConversationExportOptions,
         width: number = 800,
     ): Promise<HTMLCanvasElement> {
-        const { default: html2canvas } = await import("html2canvas");
+        const theme = resolveExportTheme();
+        const { host, frame, slot } = createExportFrameHost(theme, width, {
+            paddingX: 36,
+            paddingY: 36,
+        });
+        document.body.appendChild(host);
 
-        // 检测当前是否为暗色模式
-        const isDarkMode = document.documentElement.classList.contains("dark");
-        // 使用明确的 RGB 背景色避免 oklch 兼容性问题
-        const backgroundColor = isDarkMode ? "#0a0a0b" : "#ffffff";
-
-        // 创建容器，使用固定定位但放在可见区域外
-        const container = document.createElement("div");
-        container.id = "export-render-container";
-        container.style.position = "fixed";
-        container.style.left = "-9999px";
-        container.style.top = "0";
-        container.style.width = `${width}px`;
-        container.style.background = backgroundColor;
-        container.style.color = isDarkMode ? "#fafafa" : "#0a0a0b";
-        container.style.minHeight = "100vh";
-        document.body.appendChild(container);
-
+        let root: ReturnType<typeof renderExportContent> | undefined;
         try {
-            // 使用 React 渲染内容
-            renderExportContent(container, data, options);
+            root = renderExportContent(slot, data, options, theme);
 
-            // 等待 React 渲染完成和代码高亮
-            await new Promise((resolve) => setTimeout(resolve, 800));
-            await waitForExportImages(container);
-            assertExportCanvasSize(container.scrollWidth, container.scrollHeight);
-
-            // 转换为 canvas，使用明确的背景色
-            const canvas = await html2canvas(container, {
-                scale: 2, // 提高清晰度
-                useCORS: true,
-                logging: false,
-                backgroundColor: backgroundColor,
-            });
-
-            return canvas;
+            // 等待 React 渲染完成与异步代码高亮落盘
+            await new Promise((resolve) => setTimeout(resolve, 450));
+            return await captureFrameToCanvas(frame, theme);
         } finally {
-            // 清理容器
-            if (container.parentNode) {
-                container.parentNode.removeChild(container);
+            root?.unmount();
+            if (host.parentNode) {
+                host.parentNode.removeChild(host);
             }
         }
     },
@@ -478,40 +470,54 @@ export const conversationExportService = {
     },
 
     /**
-     * 渲染单条消息到 canvas
+     * 渲染单条消息到 canvas：
+     * 优先直接克隆页面上已渲染的真实消息气泡 DOM（完整保留当前主题、插件样式、代码高亮、公式与链接图标），
+     * 套入根据当前主题色算法生成的渐变背景相框后，经浏览器原生引擎光栅化为 2x 高清图；
+     * 若气泡当前不可直接克隆（如已虚拟化离屏、折叠或分段），则回退到同主题真实 Markdown 渲染。
      */
     async renderSingleMessageToCanvas(
         content: string,
         messageType: string,
         width: number = 800,
+        options?: SingleMessagePngExportOptions,
     ): Promise<HTMLCanvasElement> {
-        const { default: html2canvas } = await import("html2canvas");
-        const isDarkMode = document.documentElement.classList.contains("dark");
-        const backgroundColor = isDarkMode ? "#0a0a0b" : "#ffffff";
+        const theme = resolveExportTheme();
+        const effectiveWidth = options?.width ?? width;
+        const liveBubble =
+            typeof options?.messageId === "number"
+                ? findLiveMessageBubble(options.messageId)
+                : null;
 
-        const container = document.createElement("div");
-        container.style.position = "fixed";
-        container.style.left = "-9999px";
-        container.style.top = "0";
-        container.style.width = `${width}px`;
-        container.style.background = backgroundColor;
-        document.body.appendChild(container);
+        if (liveBubble) {
+            const { element: clonedBubble, targetBubbleWidth } = prepareClonedBubbleForExport(
+                liveBubble,
+                theme,
+            );
+            const { host, frame, slot } = createExportFrameHost(theme, targetBubbleWidth);
+            slot.appendChild(clonedBubble);
+            document.body.appendChild(host);
+            try {
+                return await captureFrameToCanvas(frame, theme);
+            } finally {
+                if (host.parentNode) {
+                    host.parentNode.removeChild(host);
+                }
+            }
+        }
 
+        const { host, frame, slot } = createExportFrameHost(theme, effectiveWidth);
+        document.body.appendChild(host);
+
+        let root: ReturnType<typeof renderSingleMessageExportContent> | undefined;
         try {
-            renderSingleMessageExportContent(container, content, messageType);
+            root = renderSingleMessageExportContent(slot, content, messageType, theme);
 
-            await new Promise((resolve) => setTimeout(resolve, 400));
-            await waitForExportImages(container);
-            assertExportCanvasSize(container.scrollWidth, container.scrollHeight);
-            return await html2canvas(container, {
-                scale: 2,
-                useCORS: true,
-                logging: false,
-                backgroundColor,
-            });
+            await new Promise((resolve) => setTimeout(resolve, 350));
+            return await captureFrameToCanvas(frame, theme);
         } finally {
-            if (container.parentNode) {
-                container.parentNode.removeChild(container);
+            root?.unmount();
+            if (host.parentNode) {
+                host.parentNode.removeChild(host);
             }
         }
     },
@@ -548,9 +554,15 @@ export const conversationExportService = {
     async exportSingleMessageToPNG(
         content: string,
         messageType: string,
+        options?: SingleMessagePngExportOptions,
     ): Promise<boolean> {
         try {
-            const canvas = await this.renderSingleMessageToCanvas(content, messageType);
+            const canvas = await this.renderSingleMessageToCanvas(
+                content,
+                messageType,
+                options?.width ?? 800,
+                options,
+            );
             const blob = await new Promise<Blob>((resolve, reject) => {
                 canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("无法生成图片"))), "image/png");
             });
@@ -566,6 +578,48 @@ export const conversationExportService = {
         } catch (error) {
             const errorMessage = fileErrorMessage(error);
             toast.error(`PNG 导出失败: ${errorMessage}`);
+            throw error;
+        }
+    },
+
+    /**
+     * 将单条消息渲染为带主题与渐变背景的高清图片并直接复制到剪贴板
+     */
+    async copySingleMessageAsImage(
+        content: string,
+        messageType: string,
+        options?: SingleMessagePngExportOptions,
+    ): Promise<boolean> {
+        const toastId = toast.loading("正在生成图片…", { position: "bottom-right" });
+        try {
+            const canvas = await this.renderSingleMessageToCanvas(
+                content,
+                messageType,
+                options?.width ?? 800,
+                options,
+            );
+            if (await isAndroid()) {
+                const blob = await new Promise<Blob>((resolve, reject) => {
+                    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("无法生成图片"))), "image/png");
+                });
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                await mobileFileAction("copyImage", {
+                    name: `${this.singleMessageFilename(messageType)}.png`,
+                    mime: "image/png",
+                    data: encodeMobileExport(bytes),
+                });
+                toast.info("已写入图片剪贴板；仅支持可读取图片 URI 的应用，请在目标应用确认粘贴结果", {
+                    id: toastId,
+                });
+                return true;
+            }
+            const dataUrl = canvas.toDataURL("image/png");
+            await invoke("copy_image_to_clipboard", { imageData: dataUrl });
+            toast.success("已复制图片到剪贴板", { id: toastId, position: "bottom-right" });
+            return true;
+        } catch (error) {
+            const errorMessage = fileErrorMessage(error);
+            toast.error(`复制图片失败: ${errorMessage}`, { id: toastId, position: "bottom-right" });
             throw error;
         }
     },
@@ -595,23 +649,3 @@ export const conversationExportService = {
         return false;
     },
 };
-
-export function assertExportCanvasSize(width: number, height: number): void {
-    if (width * 2 > 8192 || height * 2 > 8192 || width * height * 4 > 16_000_000) {
-        throw new Error("内容超过 PNG 安全尺寸限制，请减少消息数量或改用 Markdown/Word；未生成截断图片");
-    }
-}
-
-async function waitForExportImages(container: HTMLElement): Promise<void> {
-    await document.fonts?.ready;
-    await Promise.all(Array.from(container.querySelectorAll("img")).map(async image => {
-        image.loading = "eager";
-        let timeout: ReturnType<typeof setTimeout> | undefined;
-        try {
-            await Promise.race([
-                image.decode(),
-                new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("导出图片加载超时，未生成缺图文件")), 10_000); }),
-            ]);
-        } finally { if (timeout) clearTimeout(timeout); }
-    }));
-}

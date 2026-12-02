@@ -502,41 +502,229 @@ pub async fn resume_global_shortcut(app: tauri::AppHandle) -> Result<(), String>
 /// image_data: base64 编码的图片数据（可以包含或不包含 data:image/xxx;base64, 前缀）
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 #[tauri::command]
-pub async fn copy_image_to_clipboard(image_data: String) -> Result<(), String> {
-    // 移除 data URL 前缀（如果存在）
-    let base64_data = if image_data.contains(",") {
-        image_data.split(",").last().unwrap_or(&image_data)
-    } else {
-        &image_data
-    };
+pub async fn copy_image_to_clipboard(
+    window: tauri::WebviewWindow,
+    image_data: String,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let owner_hwnd = window.hwnd().ok().map(|hwnd| hwnd.0 as isize).unwrap_or(0);
+    #[cfg(not(target_os = "windows"))]
+    let _ = &window;
 
-    // 解码 base64
-    let image_bytes = base64::engine::general_purpose::STANDARD
-        .decode(base64_data)
-        .map_err(|e| format!("Failed to decode base64: {}", e))?;
+    tokio::task::spawn_blocking(move || {
+        // 移除 data URL 前缀（如果存在）
+        let base64_data = if image_data.contains(',') {
+            image_data.rsplit(',').next().unwrap_or(&image_data)
+        } else {
+            &image_data
+        };
 
-    // 使用 image crate 解码图片
-    let img = image::load_from_memory(&image_bytes)
-        .map_err(|e| format!("Failed to load image: {}", e))?;
+        // 解码 base64
+        let image_bytes = base64::engine::general_purpose::STANDARD
+            .decode(base64_data)
+            .map_err(|e| format!("Failed to decode base64: {}", e))?;
 
-    let rgba = img.to_rgba8();
-    let (width, height) = rgba.dimensions();
+        // 使用 image crate 解码图片
+        let img = image::load_from_memory(&image_bytes)
+            .map_err(|e| format!("Failed to load image: {}", e))?;
 
-    // 使用 arboard 复制到剪贴板
-    let mut clipboard =
-        arboard::Clipboard::new().map_err(|e| format!("Failed to access clipboard: {}", e))?;
+        let rgba = img.to_rgba8();
+        let (width, height) = rgba.dimensions();
+        let rgba_raw = rgba.into_raw();
 
-    let img_data = arboard::ImageData {
-        width: width as usize,
-        height: height as usize,
-        bytes: std::borrow::Cow::Owned(rgba.into_raw()),
-    };
+        #[cfg(target_os = "windows")]
+        {
+            copy_image_to_clipboard_windows(owner_hwnd, &image_bytes, width, height, &rgba_raw)
+        }
 
-    clipboard
-        .set_image(img_data)
-        .map_err(|e| format!("Failed to copy image to clipboard: {}", e))?;
+        #[cfg(not(target_os = "windows"))]
+        {
+            copy_image_to_clipboard_arboard(width, height, rgba_raw)
+        }
+    })
+    .await
+    .map_err(|e| format!("Clipboard task failed: {}", e))?
+}
 
-    Ok(())
+#[cfg(all(not(any(target_os = "android", target_os = "ios")), not(target_os = "windows")))]
+fn copy_image_to_clipboard_arboard(
+    width: u32,
+    height: u32,
+    rgba_raw: Vec<u8>,
+) -> Result<(), String> {
+    let mut last_error = String::new();
+    for attempt in 0..5 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
+        }
+        match arboard::Clipboard::new().and_then(|mut clipboard| {
+            clipboard.set_image(arboard::ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: std::borrow::Cow::Borrowed(&rgba_raw),
+            })
+        }) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_error = format!("Failed to copy image to clipboard: {}", e),
+        }
+    }
+    Err(last_error)
+}
+
+#[cfg(target_os = "windows")]
+fn build_cf_dib_bytes(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    const BITMAPINFOHEADER_SIZE: usize = 40;
+    let pixel_bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| "Image dimensions overflow DIB buffer".to_string())?;
+    if rgba.len() < pixel_bytes {
+        return Err("Invalid RGBA image buffer length".to_string());
+    }
+
+    let mut dib = Vec::with_capacity(BITMAPINFOHEADER_SIZE + pixel_bytes);
+    dib.extend_from_slice(&(BITMAPINFOHEADER_SIZE as u32).to_le_bytes()); // biSize
+    dib.extend_from_slice(&(width as i32).to_le_bytes()); // biWidth
+    dib.extend_from_slice(&(height as i32).to_le_bytes()); // biHeight (positive = bottom-up)
+    dib.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+    dib.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+    dib.extend_from_slice(&0u32.to_le_bytes()); // biCompression = BI_RGB
+    dib.extend_from_slice(&(pixel_bytes as u32).to_le_bytes()); // biSizeImage
+    dib.extend_from_slice(&0i32.to_le_bytes()); // biXPelsPerMeter
+    dib.extend_from_slice(&0i32.to_le_bytes()); // biYPelsPerMeter
+    dib.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+    dib.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+
+    let row_stride = (width as usize) * 4;
+    for y in (0..height as usize).rev() {
+        let row = &rgba[y * row_stride..(y + 1) * row_stride];
+        for px in row.chunks_exact(4) {
+            dib.push(px[2]); // B
+            dib.push(px[1]); // G
+            dib.push(px[0]); // R
+            dib.push(px[3]); // A
+        }
+    }
+
+    Ok(dib)
+}
+
+#[cfg(target_os = "windows")]
+fn copy_image_to_clipboard_windows(
+    owner_hwnd: isize,
+    png_bytes: &[u8],
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    use std::ffi::c_void;
+
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    const CF_DIB: u32 = 8;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn OpenClipboard(h_wnd_new_owner: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
+        fn RegisterClipboardFormatW(lpsz_format: *const u16) -> u32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> *mut c_void;
+        fn GlobalLock(h_mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(h_mem: *mut c_void) -> i32;
+        fn GlobalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    struct ClipboardGuard;
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+
+    unsafe fn set_global_clipboard_format(format: u32, data: &[u8]) -> Result<(), std::io::Error> {
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, data.len());
+        if hmem.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            let err = std::io::Error::last_os_error();
+            GlobalFree(hmem);
+            return Err(err);
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+        GlobalUnlock(hmem);
+
+        let result = SetClipboardData(format, hmem);
+        if result.is_null() {
+            let err = std::io::Error::last_os_error();
+            GlobalFree(hmem);
+            return Err(err);
+        }
+        // On success, Windows owns `hmem` and must not be freed by us.
+        Ok(())
+    }
+
+    let dib_bytes = build_cf_dib_bytes(width, height, rgba)?;
+    let is_png = png_bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+    let png_format_name: [u16; 4] = [b'P' as u16, b'N' as u16, b'G' as u16, 0];
+    let cf_png = unsafe { RegisterClipboardFormatW(png_format_name.as_ptr()) };
+    let hwnd_ptr = owner_hwnd as *mut c_void;
+
+    let mut last_error = String::new();
+    for attempt in 0..8 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(25 * attempt));
+        }
+
+        // Wait briefly if another application (e.g. foreground paste) momentarily holds the clipboard.
+        let mut opened = false;
+        for _ in 0..12 {
+            if unsafe { OpenClipboard(hwnd_ptr) } != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !opened {
+            last_error = format!(
+                "Failed to open clipboard: {}",
+                std::io::Error::last_os_error()
+            );
+            continue;
+        }
+
+        let _guard = ClipboardGuard;
+
+        if unsafe { EmptyClipboard() } == 0 {
+            last_error = format!(
+                "Failed to empty clipboard: {}",
+                std::io::Error::last_os_error()
+            );
+            continue;
+        }
+
+        if let Err(err) = unsafe { set_global_clipboard_format(CF_DIB, &dib_bytes) } {
+            last_error = format!("Failed to set CF_DIB clipboard data: {}", err);
+            continue;
+        }
+
+        // Also offer lossless PNG format when source bytes are PNG (best-effort; CF_DIB is already set).
+        if is_png && cf_png != 0 {
+            let _ = unsafe { set_global_clipboard_format(cf_png, png_bytes) };
+        }
+
+        return Ok(());
+    }
+
+    Err(format!("Failed to copy image to clipboard: {}", last_error))
 }
 
 /// 复制图片到剪贴板 - 移动端不支持
@@ -711,5 +899,27 @@ mod mobile_unsupported_tests {
         let msg = super::mobile_unsupported_error("打开数据文件夹");
         assert!(msg.starts_with("MOBILE_UNSUPPORTED: "));
         assert!(msg.contains("打开数据文件夹"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn build_cf_dib_bytes_encodes_bottom_up_bgra_bitmap_header() {
+        // 2x2 RGBA: top row = [red, green], bottom row = [blue, white]
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, // top row (y=0)
+            0, 0, 255, 255, 255, 255, 255, 255, // bottom row (y=1)
+        ];
+        let dib = super::build_cf_dib_bytes(2, 2, &rgba).expect("dib should build");
+        assert_eq!(dib.len(), 40 + 16);
+        assert_eq!(u32::from_le_bytes(dib[0..4].try_into().unwrap()), 40);
+        assert_eq!(i32::from_le_bytes(dib[4..8].try_into().unwrap()), 2);
+        assert_eq!(i32::from_le_bytes(dib[8..12].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(dib[14..16].try_into().unwrap()), 32);
+        // Bottom row comes first in bottom-up DIB, in BGRA order: blue = (255, 0, 0, 255)
+        assert_eq!(&dib[40..44], &[255, 0, 0, 255]);
+        assert_eq!(&dib[44..48], &[255, 255, 255, 255]);
+        // Top row comes second, in BGRA order: red = (0, 0, 255, 255), green = (0, 255, 0, 255)
+        assert_eq!(&dib[48..52], &[0, 0, 255, 255]);
+        assert_eq!(&dib[52..56], &[0, 255, 0, 255]);
     }
 }

@@ -13,6 +13,7 @@ import { usePlatform } from "@/hooks/use-platform";
 import { Loader2, FileText, FileImage, File, FileType, Download } from "lucide-react";
 
 interface MessageExportDialogProps {
+    messageId?: number;
     messageContent: string;
     messageType: string;
     onOpenChange?: (open: boolean) => void;
@@ -23,6 +24,7 @@ interface MessageExportDialogProps {
 }
 
 const MessageExportDialog: React.FC<MessageExportDialogProps> = ({
+    messageId,
     messageContent,
     messageType,
     onOpenChange,
@@ -74,6 +76,7 @@ const MessageExportDialog: React.FC<MessageExportDialogProps> = ({
                             await conversationExportService.exportSingleMessageToPNG(
                                 messageContent,
                                 messageType,
+                                { messageId },
                             );
                         break;
                 }
@@ -86,7 +89,7 @@ const MessageExportDialog: React.FC<MessageExportDialogProps> = ({
                 setExporting(null);
             }
         },
-        [messageContent, messageType, handleOpenChange],
+        [messageId, messageContent, messageType, handleOpenChange],
     );
 
     const isExporting = exporting !== null;

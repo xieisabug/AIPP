@@ -1,11 +1,17 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import MessageContextMenu from "./MessageContextMenu";
 import type { MessageActionButtonsProps } from "./MessageActionButtons";
 
 const platformState = vi.hoisted(() => ({ mobile: false }));
+const copySingleMessageAsImage = vi.hoisted(() => vi.fn());
 vi.mock("@/hooks/use-platform", () => ({
     useIsMobilePlatform: () => platformState.mobile,
+}));
+vi.mock("@/services/conversationExportService", () => ({
+    conversationExportService: {
+        copySingleMessageAsImage,
+    },
 }));
 vi.mock("../token-statistics", () => ({
     MessageTokenStatsDialog: () => <div data-testid="token-dialog" />,
@@ -41,18 +47,32 @@ const menu = () => document.querySelector('[data-aipp-slot="message-context-menu
 describe("MessageContextMenu", () => {
     beforeEach(() => {
         platformState.mobile = false;
+        copySingleMessageAsImage.mockReset();
+        copySingleMessageAsImage.mockResolvedValue(true);
     });
 
     it("should offer the toolbar actions when right-clicking a message on desktop", () => {
         const actions = setup();
         fireEvent.contextMenu(screen.getByTestId("bubble"), { clientX: 20, clientY: 30 });
         expect(menu()).not.toBeNull();
-        for (const label of ["复制消息", "编辑消息", "重新生成", "分叉会话", "消息信息", "导出消息"]) {
+        for (const label of ["复制消息", "复制为图片", "编辑消息", "重新生成", "分叉会话", "消息信息", "导出消息"]) {
             expect(screen.getByRole("menuitem", { name: label })).toBeInTheDocument();
         }
+        const items = screen.getAllByRole("menuitem").map((el) => el.textContent?.trim());
+        expect(items.indexOf("复制为图片")).toBe(items.indexOf("复制消息") + 1);
         fireEvent.click(screen.getByRole("menuitem", { name: "重新生成" }));
         expect(actions.onRegenerate).toHaveBeenCalledTimes(1);
         expect(menu()).toBeNull();
+    });
+
+    it("should copy the rendered message image to clipboard from the context menu", async () => {
+        setup({ messageId: 7, messageContent: "hello world", messageType: "response" });
+        fireEvent.contextMenu(screen.getByTestId("bubble"));
+        fireEvent.click(screen.getByRole("menuitem", { name: "复制为图片" }));
+        expect(menu()).toBeNull();
+        await waitFor(() => {
+            expect(copySingleMessageAsImage).toHaveBeenCalledWith("hello world", "response", { messageId: 7 });
+        });
     });
 
     it("should close the menu after clicking a plugin action such as quote reply", () => {
