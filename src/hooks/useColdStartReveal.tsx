@@ -23,7 +23,7 @@ export const IDLE_WAIT_MS = 150;
  */
 export const ENTRANCE = {
     curtain: { scale: 0.85 },
-    window: { delay: 40, duration: 600, scale: 0.88, offsetY: 32 },
+    window: { delay: 40, duration: 600, scale: 0.94, offsetY: 32 },
     composer: { delay: 160, duration: 600, offsetY: 20 },
 } as const;
 const EXPO_OUT = "cubic-bezier(0.16, 1, 0.3, 1)";
