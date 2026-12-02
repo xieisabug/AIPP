@@ -24,6 +24,14 @@ use tauri::{AppHandle, Emitter};
 // Serialize the enabled check and ownership change with proposal acceptance.
 static OWNER_CHANGE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RunTier {
+    LightOnly,
+    Escalated,
+    DeepOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {

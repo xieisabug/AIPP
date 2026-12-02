@@ -132,11 +132,11 @@ fn test_proactive_cursor_isolation_and_scope() {
     let cfg = Config::default();
     let rows = delta::read(&db, &cfg, false).unwrap();
     assert_eq!(rows.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["我喜欢喝茶", "群消息"]);
-    delta::advance(&db, &rows, false).unwrap();
+    delta::advance(&db, &rows, RunTier::LightOnly).unwrap();
     assert!(delta::read(&db, &cfg, false).unwrap().is_empty());
     let digest = delta::read(&db, &cfg, true).unwrap();
     assert_eq!(digest.len(), 2);
-    delta::advance(&db, &digest, true).unwrap();
+    delta::advance(&db, &digest, RunTier::DeepOnly).unwrap();
     assert!(delta::read(&db, &cfg, true).unwrap().is_empty());
     assert_eq!(
         delta::read(&db, &Config { normal_chats: true, ..cfg }, true).unwrap()[0].text,
@@ -152,12 +152,68 @@ fn test_proactive_oversized_source_resumes_exactly_after_unicode_excerpt() {
     let cfg = Config::default();
     let first = delta::read(&db, &cfg, true).unwrap();
     assert_eq!(first[0].text.chars().count(), 16000);
-    delta::advance(&db, &first, true).unwrap();
+    delta::advance(&db, &first, RunTier::DeepOnly).unwrap();
     let second = delta::read(&db, &cfg, true).unwrap();
     assert_eq!(second[0].text, "周五复查");
     delta::verify(&db, &second[0]).unwrap();
-    delta::advance(&db, &second, true).unwrap();
+    delta::advance(&db, &second, RunTier::DeepOnly).unwrap();
     assert_eq!(delta::pending(&db, &cfg, false).unwrap().0, 0);
+}
+
+#[test]
+fn test_proactive_escalation_preserves_each_conversations_unreviewed_messages() {
+    let db = db();
+    let cfg = Config::default();
+    let initial = delta::read(&db, &cfg, true).unwrap();
+    delta::advance(&db, &initial, RunTier::DeepOnly).unwrap();
+
+    db.execute("INSERT INTO message(id,conversation_id,message_type,content) VALUES(5,10,'user','较早的事项')", []).unwrap();
+    let scout = delta::read(&db, &cfg, false).unwrap();
+    delta::advance(&db, &scout, RunTier::LightOnly).unwrap();
+    db.execute_batch(
+        "INSERT INTO message(id,conversation_id,message_type,content) VALUES(6,10,'user','需要升级的新进展');
+         INSERT INTO butler_chat_group_message(group_id,seq,kind,body) VALUES(12,2,'message','群里也有新进展');",
+    ).unwrap();
+    let escalated = delta::read(&db, &cfg, false).unwrap();
+    let positions = |rows: &[delta::Source]| {
+        rows.iter().map(|r| (r.conversation, r.position)).collect::<Vec<_>>()
+    };
+    assert_eq!(positions(&escalated), [(10, 6), (12, 2)]);
+    delta::advance(&db, &escalated, RunTier::Escalated).unwrap();
+
+    assert!(delta::read(&db, &cfg, false).unwrap().is_empty());
+    let digest = delta::read(&db, &cfg, true).unwrap();
+    assert_eq!(positions(&digest), [(10, 5), (10, 6)]);
+    delta::advance(&db, &digest, RunTier::DeepOnly).unwrap();
+    assert!(delta::read(&db, &cfg, true).unwrap().is_empty());
+}
+
+#[test]
+fn test_proactive_escalation_preserves_unreviewed_part_of_a_long_message() {
+    let db = db();
+    let cfg = Config { groups: false, ..Config::default() };
+    let middle = "乙".repeat(16_000);
+    let message = format!("{}{middle}尾", "甲".repeat(16_000));
+    db.execute("UPDATE message SET content=?1 WHERE id=1", [message]).unwrap();
+    let first = delta::read(&db, &cfg, true).unwrap();
+    delta::advance(&db, &first, RunTier::DeepOnly).unwrap();
+    let scout = delta::read(&db, &cfg, false).unwrap();
+    assert_eq!(scout[0].text, middle);
+    delta::advance(&db, &scout, RunTier::LightOnly).unwrap();
+    let escalated = delta::read(&db, &cfg, false).unwrap();
+    assert_eq!(escalated[0].text, "尾");
+    delta::advance(&db, &escalated, RunTier::Escalated).unwrap();
+    assert_eq!(delta::read(&db, &cfg, true).unwrap()[0].text, middle);
+}
+
+#[test]
+fn test_proactive_due_work_skips_the_chat_idle_wait() {
+    for kind in ["milestone", "patrol", "digest"] {
+        assert_eq!(runner::chat_idle_requirements(kind, true), None);
+    }
+    assert_eq!(runner::chat_idle_requirements("manual", false), None);
+    assert_eq!(runner::chat_idle_requirements("idle_after_chat", false), Some((4, 1200)));
+    assert_eq!(runner::chat_idle_requirements("digest", false), Some((0, 600)));
 }
 
 #[test]

@@ -181,20 +181,6 @@ pub(super) fn pending(db: &Connection, cfg: &Config) -> Result<bool> {
     )?)
 }
 
-pub(super) fn review_before_delivery(db: &Connection, cfg: &Config) -> Result<bool> {
-    let dated: bool = db.query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM butler_proactive_delivery_queue q
-        JOIN butler_proactive_item i ON i.id=q.item_id JOIN conversation c ON c.id=i.source_conversation_id
-        WHERE q.status='queued' AND q.delivered_at IS NULL AND i.status='active' AND i.event_date IS NOT NULL
-        AND q.deliver_after<=unixepoch() AND {SCOPE})"
-        ),
-        params![cfg.private_chats, cfg.normal_chats, cfg.groups],
-        |r| r.get(0),
-    )?;
-    Ok(dated && delta::unread_digest(db, cfg)?)
-}
-
 /// 收集本次需要唤醒复核/预研的事项及其已关联原话，交给 Proactive Agent 自主处理。
 pub(super) fn waking_jobs(db: &Connection, cfg: &Config, item: Option<i64>) -> Result<(Vec<(String, i64)>, Vec<Value>)> {
     let today = Local::now().date_naive().to_string();

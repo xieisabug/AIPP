@@ -161,7 +161,6 @@ struct Reminder {
     lunar_date: Option<String>,
     high_priority: bool,
     morning: bool,
-    dated: bool,
     summary: String,
 }
 
@@ -222,16 +221,16 @@ pub(super) fn backoff(conn: &Connection) -> Result<bool> {
     Ok(conn.query_row(&sql, [], |r| r.get(0))?)
 }
 
-fn due(conn: &Connection, research: bool, review_pending: bool) -> Result<Vec<Reminder>> {
+fn due(conn: &Connection, now: i64) -> Result<Vec<Reminder>> {
     let mut stmt=conn.prepare("SELECT q.id,i.id,i.owner_assistant_id,i.title,i.kind,i.revision,i.prep_message_id,i.source_conversation_id,
         coalesce(i.source_message_id,(SELECT seq FROM butler_chat_group_message WHERE id=i.source_group_post_id),i.source_position),
-        q.stage,q.occurrence,i.uuid,CASE WHEN i.calendar_type='lunar' THEN i.event_date END,i.high_priority,q.morning,q.summary,(i.event_date IS NOT NULL AND q.delivered_at IS NULL) FROM butler_proactive_delivery_queue q JOIN butler_proactive_item i ON i.id=q.item_id
-        WHERE q.status='queued' AND q.deliver_after<=unixepoch() AND i.status='active'
-        AND (NOT ?2 OR i.event_date IS NULL OR q.delivered_at IS NOT NULL)
-        AND (NOT ?1 OR q.researched=1 OR q.delivered_at IS NOT NULL OR
+        q.stage,q.occurrence,i.uuid,CASE WHEN i.calendar_type='lunar' THEN i.event_date END,i.high_priority,q.morning,q.summary
+        FROM butler_proactive_delivery_queue q JOIN butler_proactive_item i ON i.id=q.item_id
+        WHERE q.status='queued' AND q.deliver_after<=?1 AND i.status='active'
+        AND (q.researched=1 OR q.delivered_at IS NOT NULL OR
              (q.stage!='prepare' AND (i.kind!='prep_topic' OR (i.event_date IS NULL AND i.tracking_summary=''))))
         ORDER BY q.deliver_after,q.id LIMIT 64")?;
-    let rows = stmt.query_map([research,review_pending], |r| {
+    let rows = stmt.query_map([now], |r| {
         Ok(Reminder {
             queue: r.get(0)?,
             item: r.get(1)?,
@@ -248,8 +247,7 @@ fn due(conn: &Connection, research: bool, review_pending: bool) -> Result<Vec<Re
             lunar_date: r.get(12)?,
             high_priority: r.get(13)?,
             morning: r.get(14)?,
-            summary:r.get(15)?,
-            dated:r.get(16)?,
+            summary: r.get(15)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -269,7 +267,7 @@ fn publish(
         OR (conversation_kind='butler_main' AND id IN (SELECT butler_conversation_id FROM butler_main_state))))",[target],|r|r.get(0))?;
     ensure!(current, "目标管家会话 #{target} 已归档或删除");
     let stamp = chrono::Utc::now();
-    ensure!(ready_to_publish(&tx,rows,cfg,today)?, "投递时间或跟进上下文已变化，保留排队提醒");
+    ensure!(can_publish(cfg, today, Local::now()), "当前不在投递时段，提醒保留在队列中");
     let mut cards = Vec::new();
     for row in rows {
         let mut card = row.card(reason.is_some());
@@ -445,11 +443,39 @@ fn can_publish(cfg: &Config, day: NaiveDate, now: chrono::DateTime<Local>) -> bo
         && !(cfg.quiet_start != cfg.quiet_end && time >= cfg.quiet_end && time < cfg.release)
 }
 
-fn ready_to_publish(db: &Connection, rows: &[Reminder], cfg: &Config, today: NaiveDate) -> Result<bool> {
-    if !can_publish(cfg, today, Local::now()) {
-        return Ok(false);
-    }
-    Ok(!rows.iter().any(|r| r.dated) || !super::delta::unread_digest(db, cfg)?)
+pub(super) fn update_pending_reminder(
+    conn: &Connection,
+    item_id: i64,
+    summary: &str,
+    deliver_after: i64,
+    morning: bool,
+) -> Result<bool> {
+    let updated = conn.execute(
+        "UPDATE butler_proactive_delivery_queue SET summary=?2, researched=1, status='queued',
+             deliver_after=?3, morning=(morning OR ?4)
+         WHERE id=(SELECT id FROM butler_proactive_delivery_queue WHERE item_id=?1
+             AND status IN ('queued','quiet') AND delivered_at IS NULL ORDER BY id LIMIT 1)",
+        params![item_id, summary, deliver_after, morning],
+    )?;
+    Ok(updated == 1)
+}
+
+fn cancel_expired(conn: &Connection, today: NaiveDate) -> Result<()> {
+    // 旧版即时简报把创建日记作事项日期。跨夜排队时，至少保留到安排送达的当天。
+    conn.execute(
+        "UPDATE butler_proactive_delivery_queue AS q SET status='cancelled'
+         WHERE q.status='queued' AND EXISTS (
+             SELECT 1 FROM butler_proactive_item i WHERE i.id=q.item_id AND CASE
+                 WHEN i.status IN ('done','dismissed') THEN 1
+                 WHEN q.delivered_at IS NOT NULL THEN 0
+                 WHEN q.stage='prepare' THEN q.occurrence<=?1
+                 WHEN i.kind='milestone' THEN q.occurrence<?1
+                 WHEN i.kind='prep_topic' AND i.event_date IS NOT NULL THEN
+                     q.occurrence<?1 AND (q.morning=0 OR date(q.deliver_after,'unixepoch','localtime')<?1)
+                 ELSE 0 END)",
+        [today.to_string()],
+    )?;
+    Ok(())
 }
 
 pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Result<()> {
@@ -458,9 +484,7 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
     {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         schedule(&tx, now, cfg)?;
-        tx.execute("UPDATE butler_proactive_delivery_queue SET status='cancelled' WHERE status='queued' AND (item_id IN
-            (SELECT id FROM butler_proactive_item WHERE status IN ('done','dismissed')) OR (((stage='prepare' AND occurrence<=?1)
-            OR (occurrence<?1 AND item_id IN (SELECT id FROM butler_proactive_item WHERE kind IN ('milestone','prep_topic')))) AND delivered_at IS NULL))",[today.to_string()])?;
+        cancel_expired(&tx, today)?;
         tx.commit()?;
     }
     let time = now.format("%H:%M").to_string();
@@ -471,7 +495,7 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
         return Ok(());
     }
     let mut groups: Vec<(Option<i64>, bool, Vec<Reminder>)> = Vec::new();
-    for row in due(conn, true, super::topics::review_before_delivery(conn, cfg)?)? {
+    for row in due(conn, now.timestamp())? {
         let blessing = row.blessing(today);
         if let Some(group) = groups.iter_mut().find(|g| g.0 == row.owner && g.1 == blessing) {
             group.2.push(row)
@@ -514,7 +538,7 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
         let (target, message, name, wording) = if let Some(value) = delivered {
             value
         } else {
-            if !ready_to_publish(conn, &rows, cfg, today)? {
+            if !can_publish(cfg, today, Local::now()) {
                 break;
             }
             let target = crate::api::butler_api::active_butler_main_conversation_id(app)

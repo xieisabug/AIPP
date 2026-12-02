@@ -1,4 +1,4 @@
-use super::Config;
+use super::{Config, RunTier};
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -187,13 +187,21 @@ pub fn pending(conn: &Connection, config: &Config, deep: bool) -> Result<(usize,
     )?)
 }
 
-pub(super) fn unread_digest(db: &Connection, cfg: &Config) -> Result<bool> {
-    let sql = format!("SELECT EXISTS({})", source_query(true, Selection::Increment));
-    Ok(db.query_row(&sql, params![cfg.private_chats, cfg.normal_chats, cfg.groups], |r| r.get(0))?)
-}
-
-pub fn advance(conn: &Connection, rows: &[Source], deep: bool) -> Result<()> {
-    for row in rows {
+pub(super) fn advance(conn: &Connection, rows: &[Source], tier: RunTier) -> Result<()> {
+    // read 按会话、位置排序，每个会话的最后一个片段就是本批读到的边界。
+    for thread in rows.chunk_by(|a, b| a.conversation == b.conversation) {
+        let row = &thread[thread.len() - 1];
+        let deep = match tier {
+            RunTier::LightOnly => false,
+            RunTier::DeepOnly => true,
+            // 升级沿用轻巡检的输入。两个起点相同时，这批内容才与此前的深度复盘连续。
+            RunTier::Escalated => conn.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM butler_proactive_cursor WHERE conversation_id=?1
+                 AND (pulse_position!=digest_position OR pulse_offset!=digest_offset))",
+                [row.conversation],
+                |r| r.get::<_, bool>(0),
+            )?,
+        };
         for prefix in if deep { &["pulse", "digest"][..] } else { &["pulse"][..] } {
             let pos = format!("{prefix}_position");
             let offset = format!("{prefix}_offset");

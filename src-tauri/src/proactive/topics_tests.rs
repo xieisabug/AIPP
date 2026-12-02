@@ -1,5 +1,5 @@
 use super::*;
-use crate::proactive::{delivery, tests::db};
+use crate::proactive::{delivery, tests::db, RunTier};
 use chrono::Duration;
 use rusqlite::params;
 
@@ -27,7 +27,7 @@ fn test_proactive_wake_without_delta_and_quiet_result_survives_next_tick() {
     let _id = trip(&db);
     let cfg = Config::default();
     let all = delta::read(&db, &cfg, true).unwrap();
-    delta::advance(&db, &all, true).unwrap();
+    delta::advance(&db, &all, RunTier::DeepOnly).unwrap();
     delivery::schedule(&db, Local::now(), &cfg).unwrap();
     assert!(delta::read(&db, &cfg, true).unwrap().is_empty());
     assert!(pending(&db, &cfg).unwrap());
@@ -74,25 +74,6 @@ fn test_proactive_reschedule_during_wake_preserves_replacement_stage() {
     }
     finalize_woken(&db, &snapshot).unwrap();
     assert!(!pending(&db, &cfg).unwrap());
-}
-
-#[test]
-fn test_proactive_release_waits_for_messages_since_last_digest() {
-    let db = db();
-    let cfg = Config::default();
-    trip(&db);
-    delivery::schedule(&db, Local::now(), &cfg).unwrap();
-    db.execute("UPDATE butler_proactive_delivery_queue SET researched=1,deliver_after=0", [])
-        .unwrap();
-    let rows = delta::read(&db, &cfg, true).unwrap();
-    delta::advance(&db, &rows, true).unwrap();
-    assert!(!review_before_delivery(&db, &cfg).unwrap());
-    db.execute(
-        "INSERT INTO butler_chat_group_message(group_id,seq,kind,body) VALUES(12,2,'message','成都之行取消')",
-        [],
-    )
-    .unwrap();
-    assert!(review_before_delivery(&db, &cfg).unwrap());
 }
 
 #[test]

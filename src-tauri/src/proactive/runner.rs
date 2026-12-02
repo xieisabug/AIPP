@@ -4,7 +4,7 @@
 //! 3. 深度运行与持续关注巡检统一交给 `agent::execute`（支持普通模型无头循环与原生 Agent），
 //!    由 AI 自主翻看对话/任务、核查外部真实状态并维护关注清单（Watchlist）；
 //! 4. 推进双水位线与巡检周期、收尾唤醒事项、按节律投递桌面卡片与管家飞书提醒。
-use super::{agent, config, connection, delivery, delta, lunar, prompt, proposal, tools, topics, watch, Config};
+use super::{agent, config, connection, delivery, delta, lunar, prompt, proposal, tools, topics, watch, Config, RunTier};
 use anyhow::{ensure, Context, Result};
 use chrono::{Duration, Local, NaiveDate};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -68,6 +68,16 @@ fn trigger(conn: &Connection, cfg: &Config, manual: bool) -> Result<Option<&'sta
         return Ok(Some("pulse"));
     }
     Ok(Some("idle_after_chat"))
+}
+
+pub(super) fn chat_idle_requirements(kind: &str, has_due_work: bool) -> Option<(usize, i64)> {
+    if has_due_work || kind == "manual" {
+        return None;
+    }
+    match kind {
+        "idle_after_chat" => Some((4, 20 * 60)),
+        _ => Some((0, 10 * 60)),
+    }
 }
 
 fn collect_context_snapshot(
@@ -177,7 +187,7 @@ fn enrich_run_trace(
     tx: &Connection,
     run_id: &str,
     sessions: &[i64],
-    tier: &str,
+    tier: RunTier,
     tool_calls_total: usize,
 ) {
     let raw: String = tx
@@ -303,7 +313,7 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
     let Some(base_kind) = trigger(&conn, &cfg, manual)? else {
         return Ok(String::new());
     };
-    let waking = topics::pending(&conn, &cfg)? || topics::review_before_delivery(&conn, &cfg)?;
+    let waking = topics::pending(&conn, &cfg)?;
     let has_due_watches = target_watch_id.is_some() || watch::has_due(&conn, now_ts)?;
     let kind = if target_watch_id.is_some() {
         "patrol"
@@ -325,7 +335,21 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
     if matches!(kind, "idle_after_chat" | "pulse") && light_selection.is_none() {
         return Ok(String::new());
     }
-    let deep_cursor = matches!(kind, "digest" | "manual" | "milestone" | "patrol");
+    let deep_cursor = light_selection.is_none();
+    if let Some((min_messages, min_idle)) = chat_idle_requirements(kind, waking || has_due_watches) {
+        if !app
+            .state::<crate::ConversationActivityManager>()
+            .list_running_conversation_ids()
+            .await
+            .is_empty()
+        {
+            return Ok(String::new());
+        }
+        let (pending, latest) = delta::pending(&conn, &cfg, deep_cursor)?;
+        if pending < min_messages || now_ts - latest < min_idle {
+            return Ok(String::new());
+        }
+    }
     let rows = delta::read(&conn, &cfg, deep_cursor)?;
     let assistant_names = tools::load_assistant_names(app);
     let recent_conversations = delta::list_conversations(&conn, &cfg, &assistant_names, None, 12)?;
@@ -342,28 +366,6 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
         }
         due
     };
-    if !manual {
-        if !app
-            .state::<crate::ConversationActivityManager>()
-            .list_running_conversation_ids()
-            .await
-            .is_empty()
-        {
-            return Ok(String::new());
-        }
-        let (pending, latest) = delta::pending(&conn, &cfg, deep_cursor)?;
-        let min_idle = match kind {
-            "idle_after_chat" => 1200,
-            "patrol" => 180,
-            _ => 600,
-        };
-        if now_ts - latest < min_idle {
-            return Ok(String::new());
-        }
-        if kind == "idle_after_chat" && pending < 4 && !waking && !has_due_watches {
-            return Ok(String::new());
-        }
-    }
     let has_work = !rows.is_empty()
         || waking
         || !due_watches.is_empty()
@@ -413,7 +415,7 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
     let today = Local::now().date_naive();
 
     let mut used_sessions = vec![session];
-    let (tier, output, advanced_deep) = if let Some(light_sel) = light_selection {
+    let (tier, output) = if let Some(light_sel) = light_selection {
         let scout_system = prompt::light_scout_prompt(&cfg, kind);
         let scout_input = prompt::user_input(
             today,
@@ -498,15 +500,14 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
                 }
             };
             (
-                "escalated",
+                RunTier::Escalated,
                 agent::ExecutionOutput {
                     final_text: deep_out.final_text,
                     tool_calls_total: scout_out.tool_calls_total + deep_out.tool_calls_total,
                 },
-                true,
             )
         } else {
-            ("light_only", scout_out, deep_cursor)
+            (RunTier::LightOnly, scout_out)
         }
     } else {
         let system_prompt = prompt::system_prompt(&cfg, kind);
@@ -535,13 +536,13 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
                 return Err(e.context(format!("主动整理 {run_id}，会话 #{session}")));
             }
         };
-        ("deep_only", deep_out, deep_cursor)
+        (RunTier::DeepOnly, deep_out)
     };
 
     let persisted = (|| -> Result<String> {
         ensure!(config(app)? == stored, "整理期间设置已改变，本批次保留待重新扫描");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        delta::advance(&tx, &rows, advanced_deep)?;
+        delta::advance(&tx, &rows, tier)?;
         topics::finalize_woken(&tx, &waking_stages)?;
         watch::advance_unmodified_due(&tx, &patrolled_watch_revs, Local::now().timestamp())?;
         enrich_run_trace(&tx, &run_id, &used_sessions, tier, output.tool_calls_total);

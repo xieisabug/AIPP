@@ -1345,12 +1345,7 @@ fn handle_notify(
             tx.execute("UPDATE butler_proactive_item SET owner_assistant_id=NULL WHERE id=?1", [existing_id])?;
         }
         // 优先更新该事项已存在且未送达的队列行，避免重复投递
-        let updated = tx.execute(
-            "UPDATE butler_proactive_delivery_queue SET summary=?2,researched=1,status='queued',deliver_after=min(deliver_after,?3)
-             WHERE id=(SELECT id FROM butler_proactive_delivery_queue WHERE item_id=?1 AND status IN ('queued','quiet') AND delivered_at IS NULL ORDER BY id ASC LIMIT 1)",
-            params![existing_id, summary, deliver_after],
-        )?;
-        if updated == 0 {
+        if !delivery::update_pending_reminder(&tx, existing_id, summary, deliver_after, morning)? {
             let occ_key = format!("{item_uuid}/{}/notify-{}", today, uuid::Uuid::new_v4());
             tx.execute(
                 "INSERT INTO butler_proactive_delivery_queue(item_id,occurrence,stage,status,deliver_after,morning,researched,summary,occurrence_key)
@@ -1374,12 +1369,11 @@ fn handle_notify(
         tx.execute(
             "INSERT INTO butler_proactive_item(uuid,kind,title,detail,source_conversation_id,source_position,owner_assistant_id,
              event_date,yearly,calendar_type,lead_days,next_check_at,action_prompt,updated_at,source_message_id,source_group_post_id,high_priority)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,0,'solar',0,NULL,'',unixepoch(),
-                CASE WHEN ?9!='butler_group' AND ?9!='watch' AND ?6>0 THEN ?6 END,
-                CASE WHEN ?9='butler_group' THEN (SELECT id FROM butler_chat_group_message WHERE group_id=?5 AND seq=?6) END,?10)",
+             VALUES(?1,?2,?3,?4,?5,?6,?7,NULL,0,'solar',0,NULL,'',unixepoch(),
+                CASE WHEN ?8!='butler_group' AND ?8!='watch' AND ?6>0 THEN ?6 END,
+                CASE WHEN ?8='butler_group' THEN (SELECT id FROM butler_chat_group_message WHERE group_id=?5 AND seq=?6) END,?9)",
             params![
-                item_uuid, kind, title, brief, src_conv, src_pos, owner,
-                today.to_string(), src_kind, high_priority
+                item_uuid, kind, title, brief, src_conv, src_pos, owner, src_kind, high_priority
             ],
         )?;
         let new_id = tx.last_insert_rowid();
