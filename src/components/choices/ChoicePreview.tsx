@@ -17,13 +17,54 @@ import { hasActionablePreviewResources } from "@/utils/previewExternalResources"
 import type { Candidate, ChoiceCard } from "@/utils/presentChoices";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import runtimeUrl from "./projectRuntime.ts?worker&url";
-import { Code, Eye, Loader2 } from "lucide-react";
+import { Code, Eye, Globe, Loader2 } from "lucide-react";
 import { cn } from "@/utils/utils";
 import { PROJECT_BUILD_CONFIRM, withConsent, type Consent } from "@/utils/consent";
 import { ChoiceSegmented, type SegmentOption } from "./ChoiceControls";
 import { FitFrame, FRAME_HEIGHT_SCRIPT } from "./FitFrame";
 
 const PREVIEW_FRAME_HEIGHT = "h-[min(75vh,max(24rem,70vh))]";
+
+const MARKDOWN_PREVIEW_STYLE = `<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 14px 18px;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+  line-height: 1.65;
+  color: #1f2328;
+  background: #ffffff;
+  word-wrap: break-word;
+}
+body > :first-child { margin-top: 0; }
+body > :last-child { margin-bottom: 0; }
+h1, h2, h3, h4, h5, h6 { margin: 1.2em 0 0.5em; font-weight: 600; line-height: 1.35; }
+h1 { font-size: 1.4em; }
+h2 { font-size: 1.2em; }
+h3 { font-size: 1.05em; }
+p, ul, ol, blockquote, pre, table { margin: 0.75em 0; }
+ul, ol { padding-left: 1.5em; }
+li + li { margin-top: 0.25em; }
+blockquote { margin-left: 0; padding: 0.1em 0.9em; color: #57606a; border-left: 3px solid #d0d7de; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.88em; background: #f6f8fa; padding: 0.15em 0.35em; border-radius: 4px; }
+pre { padding: 10px 12px; overflow: auto; background: #f6f8fa; border-radius: 6px; }
+pre code { padding: 0; background: transparent; }
+table { border-collapse: collapse; width: 100%; font-size: 0.92em; }
+th, td { border: 1px solid #d8dee4; padding: 6px 10px; text-align: left; }
+th { background: #f6f8fa; font-weight: 600; }
+hr { border: 0; border-top: 1px solid #d8dee4; margin: 1.25em 0; }
+img { max-width: 100%; height: auto; border-radius: 6px; }
+</style>`;
+
+function PreviewAlert({ message }: { message: string }) {
+    return (
+        <div role="alert" className="bg-destructive/5 px-3 py-2 text-xs leading-5 text-destructive">
+            {message}
+        </div>
+    );
+}
 
 function PreviewLoading({ label, className }: { label: string; className?: string }) {
     return (
@@ -32,7 +73,7 @@ function PreviewLoading({ label, className }: { label: string; className?: strin
             aria-live="polite"
             aria-label={label}
             className={cn(
-                "relative flex w-full flex-col overflow-hidden rounded-md border bg-muted/20 p-5",
+                "relative flex w-full flex-col overflow-hidden bg-muted/15 p-5",
                 PREVIEW_FRAME_HEIGHT,
                 className
             )}
@@ -117,7 +158,7 @@ export function SavedChoicePreview({ reference, readOnly }: { reference: ChoiceR
         };
     }, [reference.conversationId, reference.requestId, reference.candidateId]);
     return error ? (
-        <p role="alert">{error}</p>
+        <PreviewAlert message={error} />
     ) : candidate ? (
         <ChoicePreview candidate={candidate} reference={reference} readOnly={readOnly} />
     ) : (
@@ -136,7 +177,7 @@ export function CollectedChoicePreview({ collectionId }: { collectionId: number 
             .catch(reason => { if (active) setError(String(reason)); });
         return () => { active = false; };
     }, [collectionId]);
-    if (error) return <p role="alert">{error}</p>;
+    if (error) return <PreviewAlert message={error} />;
     if (!snapshot) return <PreviewLoading label="正在读取收藏快照…" />;
     return <ChoicePreview candidate={snapshot.candidate} reference={{ collectionId }} projectFiles={snapshot.files ?? undefined} />;
 }
@@ -172,7 +213,7 @@ export function PreparedFrame({ ready, scripts, title, fill = false }: {
             if (token) close(token);
         };
     }, [ready, scripts]);
-    if (error) return <p role="alert">{error}</p>;
+    if (error) return <PreviewAlert message={error} />;
     if (!src) return <PreviewLoading label="正在准备预览…" />;
     if (fill) return <iframe title={title} className="min-h-0 w-full flex-1 border-0 bg-white" sandbox="allow-scripts" referrerPolicy="no-referrer" src={src}/>;
     return (
@@ -197,7 +238,7 @@ function MarkupPreview({ candidate, reference, files }: { candidate: Candidate; 
         if (candidate.type !== "markdown") return candidate.content || " ";
         const entry = candidate.entry_file;
         // 补齐 doctype：怪异模式下 <html> 撑满视口，预览框只能变高不能变矮。
-        return "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>" + renderToStaticMarkup(
+        return `<!doctype html><html><head><meta charset="utf-8">${MARKDOWN_PREVIEW_STYLE}</head><body>` + renderToStaticMarkup(
             <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 skipHtml
@@ -242,14 +283,23 @@ export function DesktopMarkupPreview({ code, title, scripts, conversationId, fil
             active = false;
         };
     }, [code, conversationId]);
-    if (error) return <p role="alert">{error}</p>;
+    if (error) return <PreviewAlert message={error} />;
     if (!ready) return <PreviewLoading label="正在准备预览…" />;
     return (
         <>
             {hasActionablePreviewResources(ready.externalResources) && (
-                <Button variant="outline" size="sm" onClick={() => setAuth(true)}>
-                    加载外部资源
-                </Button>
+                <div className="flex shrink-0 items-center justify-end border-b border-border/60 bg-muted/20 px-2 py-1">
+                    <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                        onClick={() => setAuth(true)}
+                    >
+                        <Globe className="size-3.5" />
+                        加载外部资源
+                    </Button>
+                </div>
             )}
             <PreviewExternalResourcesDialog<PreviewCodeRequestEvent, unknown>
                 open={auth}
@@ -298,9 +348,11 @@ export function ReadOnlyDrawioPreview({ title, content, fill = false }: { title:
             src="https://embed.diagrams.net/?embed=1&ui=min&proto=json&noSaveBtn=1&noExitBtn=1"
         />
     ) : (
-        <Button className={fill ? "m-auto" : undefined} size="sm" variant="outline" onClick={() => setAllowed(true)}>
-            允许将此图交给 diagrams.net 预览
-        </Button>
+        <div className={cn("flex items-center justify-center bg-muted/20 p-6", fill && "min-h-0 flex-1")}>
+            <Button size="sm" variant="outline" onClick={() => setAllowed(true)}>
+                允许将此图交给 diagrams.net 预览
+            </Button>
+        </div>
     );
 }
 function ProjectRuntimeFrame({ title, doc, files, entry }: { title: string; doc: string; files: Files; entry: string }) {
@@ -325,7 +377,7 @@ function ProjectRuntimeFrame({ title, doc, files, entry }: { title: string; doc:
         };
     }, [entry, files]);
     return <>
-        {error && <p role="alert">{error}</p>}
+        {error && <PreviewAlert message={error} />}
         <FitFrame frameRef={frame} title={title} className={cn(PREVIEW_FRAME_HEIGHT, "bg-white")}
             sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={doc} />
     </>;
@@ -382,7 +434,7 @@ function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { cand
             }
         }
     }, [files, candidate.entry_file]);
-    if (error) return <p role="alert">{error}</p>;
+    if (error) return <PreviewAlert message={error} />;
     if (!files) return <PreviewLoading label="正在读取工程…" />;
     const url = new URL(runtimeUrl, window.location.href).href;
     const diagram = /\.(?:mmd|mermaid)$/i.test(candidate.entry_file || "")
@@ -391,7 +443,7 @@ function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { cand
     const doc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${url} ${diagram} 'nonce-${nonce}' 'unsafe-eval'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"><div id="root"></div><pre id="error" role="alert"></pre>${diagram ? `<script src="${diagram}"></script>` : ""}<script src="${url}"></script><script nonce="${nonce}">${FRAME_HEIGHT_SCRIPT}</script>`;
     return (
         <>
-            <div className="mb-2 flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs">
                 <ChoiceSegmented
                     label="工程视图"
                     value={showSource ? "source" : "preview"}
@@ -403,7 +455,10 @@ function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { cand
                         <SelectTrigger
                             aria-label="工程文件"
                             size={mobile ? "default" : "sm"}
-                            className={cn("max-w-full bg-background px-2", mobile && "data-[size=default]:h-11")}
+                            className={cn(
+                                "max-w-full border-border/70 bg-background px-2 text-xs shadow-none",
+                                mobile ? "data-[size=default]:h-11 text-sm" : "data-[size=sm]:h-6",
+                            )}
                         >
                             <SelectValue />
                         </SelectTrigger>
@@ -418,50 +473,56 @@ function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { cand
                 )}
             </div>
             {!mobile && !readOnly && !buildView && files["package.json"] && (
-                <details className="my-2">
-                    <summary>工程构建</summary>
-                    <label>
-                        构建输出目录{" "}
-                        <Input
-                            aria-label="构建输出目录"
-                            className="inline-flex h-8 w-32"
-                            value={output}
-                            onChange={(e) => setOutput(e.target.value)}
-                        />
-                    </label>
-                    <Button
-                        size="sm"
-                        disabled={building || !output.trim()}
-                        onClick={async () => {
-                            setBuilding(true);
-                            setBuildError("");
-                            try {
-                                const built = await withConsent(
-                                    (confirmedPrompt) => invoke<Consent<null>>(
-                                        reference.collectionId !== undefined ? "build_collected_choice" : "build_choice_project",
-                                        { ...reference, outputDir: output, confirmedPrompt },
-                                    ),
-                                    PROJECT_BUILD_CONFIRM,
-                                );
-                                if (!built) return;
-                                setGeneration((v) => v + 1);
-                                setShowSource(false);
-                            } catch (e) {
-                                setBuildError(String(e));
-                            } finally {
-                                setBuilding(false);
-                            }
-                        }}
-                    >
-                        {building ? "正在构建…" : "用 Bun 安装依赖并构建"}
-                    </Button>
+                <details className="border-b border-border/60 bg-muted/15 px-3 py-1.5 text-xs text-muted-foreground">
+                    <summary className="cursor-pointer select-none font-medium text-foreground/80 hover:text-foreground">
+                        工程构建
+                    </summary>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5">
+                            <span>构建输出目录</span>
+                            <Input
+                                aria-label="构建输出目录"
+                                className="inline-flex h-7 w-32 bg-background text-xs"
+                                value={output}
+                                onChange={(e) => setOutput(e.target.value)}
+                            />
+                        </label>
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-xs"
+                            disabled={building || !output.trim()}
+                            onClick={async () => {
+                                setBuilding(true);
+                                setBuildError("");
+                                try {
+                                    const built = await withConsent(
+                                        (confirmedPrompt) => invoke<Consent<null>>(
+                                            reference.collectionId !== undefined ? "build_collected_choice" : "build_choice_project",
+                                            { ...reference, outputDir: output, confirmedPrompt },
+                                        ),
+                                        PROJECT_BUILD_CONFIRM,
+                                    );
+                                    if (!built) return;
+                                    setGeneration((v) => v + 1);
+                                    setShowSource(false);
+                                } catch (e) {
+                                    setBuildError(String(e));
+                                } finally {
+                                    setBuilding(false);
+                                }
+                            }}
+                        >
+                            {building ? "正在构建…" : "用 Bun 安装依赖并构建"}
+                        </Button>
+                    </div>
                 </details>
             )}
-            {buildError && <p role="alert">{buildError}</p>}
+            {buildError && <PreviewAlert message={buildError} />}
             {showSource ? (
-                <pre className="max-h-96 overflow-auto whitespace-pre-wrap">
+                <div className="max-h-96 overflow-auto bg-muted/30 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-foreground">
                     {files[file] !== undefined ? source(files, file) : ""}
-                </pre>
+                </div>
             ) : buildView ? (
                 <FitFrame
                     title={candidate.title}
@@ -473,11 +534,19 @@ function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { cand
             ) : html !== undefined ? (
                 <MarkupPreview candidate={{ ...candidate, type: "html", content: html }} reference={reference} files={files} />
             ) : /\.drawio$/i.test(candidate.entry_file || "") ? (
-                mobile ? <p>此 Drawio 工程可在桌面端授权预览，也可切换到源码视图查看文件。</p> : <ReadOnlyDrawioPreview title={candidate.title} content={candidate.content} />
+                mobile ? (
+                    <div className="px-3 py-3 text-xs leading-5 text-muted-foreground">
+                        此 Drawio 工程可在桌面端授权预览，也可切换到源码视图查看文件。
+                    </div>
+                ) : (
+                    <ReadOnlyDrawioPreview title={candidate.title} content={candidate.content} />
+                )
             ) : /\.(md|markdown)$/i.test(candidate.entry_file || "") ? (
                 <MarkupPreview candidate={{ ...candidate, type: "markdown" }} reference={reference} files={files} />
             ) : !/\.(?:html?|[cm]?[jt]sx?|vue|svg|mmd|mermaid|txt)$/i.test(candidate.entry_file || "") ? (
-                <pre className="max-h-96 overflow-auto whitespace-pre-wrap">{candidate.content}</pre>
+                <div className="max-h-96 overflow-auto bg-muted/30 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-foreground">
+                    {candidate.content}
+                </div>
             ) : (
                 <ProjectRuntimeFrame title={candidate.title} doc={doc} files={files} entry={candidate.entry_file!} />
             )}
@@ -487,12 +556,14 @@ function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { cand
 export function ChoicePreview({ candidate, reference, projectFiles, readOnly }: { candidate: Candidate; reference: PreviewRef; projectFiles?: Files; readOnly?: boolean }) {
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
-    if (reference.collectionId !== undefined && candidate.content == null) return <p role="alert">收藏缺少候选内容。</p>;
+    if (reference.collectionId !== undefined && candidate.content == null) return <PreviewAlert message="收藏缺少候选内容。" />;
     if (candidate.url && candidate.content == null)
         return (
-            <div>
-                <p className="break-all">{candidate.url}</p>
+            <div className="space-y-2 px-3 py-3 text-xs">
+                <div className="break-all text-muted-foreground">{candidate.url}</div>
                 <Button
+                    size="sm"
+                    variant="outline"
                     disabled={busy || readOnly}
                     onClick={async () => {
                         setBusy(true);
@@ -507,19 +578,30 @@ export function ChoicePreview({ candidate, reference, projectFiles, readOnly }: 
                 >
                     允许读取此来源
                 </Button>
-                {error && <p role="alert">{error}</p>}
+                {error && <PreviewAlert message={error} />}
             </div>
         );
     if (candidate.type === "artifact") return <ProjectPreview key={JSON.stringify(reference)} candidate={candidate} reference={reference} projectFiles={projectFiles} readOnly={readOnly} />;
     if (candidate.type === "image")
         return (
-            <img
-                className="max-h-[75vh] max-w-full object-contain"
-                alt={candidate.title}
-                src={candidate.content?.startsWith("data:image/") ? candidate.content : undefined}
-            />
+            <div className="flex justify-center bg-muted/30 p-2">
+                <img
+                    className="my-0! max-h-[75vh] max-w-full rounded-md object-contain"
+                    alt={candidate.title}
+                    src={candidate.content?.startsWith("data:image/") ? candidate.content : undefined}
+                />
+            </div>
         );
     if (candidate.type === "html" || candidate.type === "markdown")
         return <MarkupPreview key={candidate.content} candidate={candidate} reference={reference} />;
-    return <pre className="max-h-96 overflow-auto whitespace-pre-wrap">{candidate.content}</pre>;
+    return (
+        <div
+            className={cn(
+                "max-h-96 overflow-auto px-3 py-2.5 whitespace-pre-wrap break-words text-foreground",
+                candidate.language ? "bg-muted/30 font-mono text-xs leading-5" : "text-sm leading-6",
+            )}
+        >
+            {candidate.content}
+        </div>
+    );
 }

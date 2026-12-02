@@ -8,15 +8,20 @@ import {
     BookmarkPlus,
     Check,
     ChevronDown,
-    ChevronUp,
+    CircleCheck,
     Columns2,
     Copy,
     Diff,
     ExternalLink,
+    FileText,
+    Globe,
+    ImageIcon,
+    Layers,
     LayoutGrid,
     Loader2,
     Maximize2,
     Monitor,
+    Package,
     PanelRightOpen,
     PanelTop,
     RefreshCw,
@@ -27,7 +32,7 @@ import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { CompactDialogHeader, Dialog, DialogContent } from "@/components/ui/dialog";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { cn } from "@/utils/utils";
@@ -55,6 +60,35 @@ const VIEWPORTS: SegmentOption<"desktop" | "phone">[] = [
     { value: "desktop", label: "桌面宽度", icon: <Monitor /> },
     { value: "phone", label: "手机宽度", icon: <Smartphone /> },
 ];
+
+/** 与 PreviewFileCard / AskUserQuestionCard 统一的外观：细边框 + 紧凑两栏结构，避免 .prose 标签样式干扰。 */
+const CARD_CLASS =
+    "my-2 w-full max-w-5xl min-w-0 overflow-hidden rounded-lg border border-border bg-card text-card-foreground";
+const CARD_HEADER_CLASS =
+    "space-y-1.5 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground";
+const CARD_FOOTER_CLASS = "flex flex-wrap items-center gap-2 border-t border-border/60 px-3 py-2";
+const PILL_CLASS = "inline-flex shrink-0 items-center rounded-md text-xs transition-colors";
+const pillState = (active: boolean) =>
+    active
+        ? "bg-background font-medium text-foreground shadow-2xs"
+        : "text-muted-foreground hover:bg-background/50 hover:text-foreground";
+const MULTI_GRID_CLASS =
+    "grid grid-cols-2 gap-0 bg-card [&>*:nth-child(odd)]:border-r [&>*:nth-child(odd)]:border-border/60 [&>*:nth-child(n+3)]:border-t [&>*:nth-child(n+3)]:border-border/60";
+const INLINE_ERROR_MAX_LEN = 24;
+const LONG_TAB_TITLE_LEN = 14;
+
+function candidateTypeIcon(type?: Candidate["type"]) {
+    switch (type) {
+        case "image":
+            return <ImageIcon className="size-3.5 shrink-0" />;
+        case "html":
+            return <Globe className="size-3.5 shrink-0" />;
+        case "artifact":
+            return <Package className="size-3.5 shrink-0" />;
+        default:
+            return <FileText className="size-3.5 shrink-0" />;
+    }
+}
 
 type ChoicesCardProps = McpToolComponentProps & { requestId?: string };
 
@@ -88,7 +122,7 @@ function CandidateList({
     // 始终用同一个容器元素：作答前后（流式 → 可选）切换时不能重挂候选，否则预览 iframe 会重新加载。
     // 不作单选时去掉 radiogroup 语义（Radix 让传入的 role 覆盖默认值）。
     return (
-        <RadioGroup className={className || "block"} value={value} onValueChange={onValueChange}
+        <RadioGroup className={className || "block gap-0"} value={value} onValueChange={onValueChange}
             role={radio ? undefined : "presentation"}>
             {children}
         </RadioGroup>
@@ -229,7 +263,7 @@ function ChoicesCard(props: ChoicesCardProps) {
         if (!record || c.content == null) return null;
         const ref = { conversationId: cid!, requestId: record.request_id, candidateId: c.id };
         return (
-            <div className="flex shrink-0 items-center">
+            <div className="flex shrink-0 items-center gap-0.5">
                 <ChoiceIconButton
                     label={c.type === "artifact" ? "复制入口源码" : "复制"}
                     onClick={() => void run(() => writeText(c.content!), "已复制")}
@@ -268,79 +302,51 @@ function ChoicesCard(props: ChoicesCardProps) {
             </div>
         );
     }
-    function candidateAt(i: number) {
-        const c = candidates[i];
-        if (!c)
-            return (
-                <p key={i} className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                    <Loader2 className="size-3 animate-spin" />
-                    {title(i)} · 等待生成…
-                </p>
-            );
-        const ref = { conversationId: cid!, requestId: record?.request_id ?? "", candidateId: c.id };
-        const picked = chosen.includes(c.id);
-        // 正式快照稍后才分配 request_id；流式阶段和快照使用同一工具调用下的候选身份。
-        const candidateKey = JSON.stringify([c.id, c.type]);
-        return (
-            <article
-                key={candidateKey}
-                className={cn("min-w-0 space-y-2 rounded-md border p-3", picked && "border-foreground/40")}
-            >
-                <div className="flex min-w-0 items-center gap-2">
-                    <label className={cn("flex min-w-0 flex-1 items-center gap-2", actions && "cursor-pointer")}>
-                        {actions &&
-                            (req.selection_mode === "multiple" ? (
-                                <Checkbox
-                                    aria-label={"选择 " + title(i)}
-                                    checked={picked}
-                                    onCheckedChange={() => select(c.id)}
-                                />
-                            ) : (
-                                <RadioGroupItem aria-label={"选择 " + title(i)} value={c.id} />
-                            ))}
-                        <strong className="min-w-0 break-words">{title(i)}</strong>
-                        {picked && !actions && (
-                            <span className="inline-flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground">
-                                <Check className="size-3" />
-                                已选
-                            </span>
-                        )}
-                    </label>
-                    {candidateActions(c)}
-                </div>
-                {c.summary && <p className="text-sm text-muted-foreground">{c.summary}</p>}
-                <div className={phone ? "mx-auto max-w-[390px]" : "w-full"}>
-                    {record ||
-                    (i < (partial.completedCount ?? 0) && c.content != null && c.type !== "artifact") ? (
-                        <ChoicePreview candidate={c} reference={ref} />
-                    ) : c.type === "markdown" ? (
-                        <ReactMarkdown
-                            skipHtml
-                            components={{
-                                img: ({ alt }) => <span>{alt}</span>,
-                                a: ({ children }) => <span>{children}</span>,
-                            }}
-                        >
-                            {c.content ?? ""}
-                        </ReactMarkdown>
-                    ) : (
-                        <pre className="max-h-72 overflow-auto whitespace-pre-wrap">
-                            {c.type === "image" || c.type === "artifact"
-                                ? "正在准备候选…"
-                                : c.content || "生成中…"}
-                        </pre>
-                    )}
-                </div>
-            </article>
-        );
+    const canDiff = candidates.filter((c) => ["markdown", "text"].includes(c.type)).length >= 2;
+    const visual = candidates.some((c) => c.type !== "text");
+    const showInlineComparison = (!done || expanded) && !large;
+    const splitRight = active === other && count > 1 ? (active + 1) % count : other;
+    const shownIndices =
+        mode === "grid"
+            ? Array.from({ length: count }, (_, i) => i)
+            : mode === "split"
+              ? count > 1
+                  ? [active, splitRight]
+                  : count === 1
+                    ? [0]
+                    : []
+              : [active];
+    const errorMessage = error || terminal || "";
+    const inlineError = Boolean(
+        errorMessage && errorMessage.length <= INLINE_ERROR_MAX_LEN && !errorMessage.includes("\n"),
+    );
+    const blockError = Boolean(errorMessage && !inlineError);
+
+    function pickLeft(n: number) {
+        if (mode === "split" && n === splitRight) setOther(active);
+        setActive(n);
     }
-    function picker(label: string, value: number, change: (n: number) => void) {
+    function pickRight(n: number) {
+        if (mode === "split" && n === active) setActive(splitRight);
+        setOther(n);
+    }
+    function swapSides() {
+        const right = mode === "split" ? splitRight : other;
+        setActive(right);
+        setOther(active);
+    }
+
+    function picker(label: string, value: number, change: (n: number) => void, className?: string) {
         return (
             <Select value={String(value)} onValueChange={(v) => change(Number(v))}>
                 <SelectTrigger
                     aria-label={label}
                     size={mobile ? "default" : "sm"}
-                    className={cn("max-w-48 bg-background px-2", mobile && "data-[size=default]:h-11")}
+                    className={cn(
+                        "max-w-48 border-border/70 bg-background px-2 text-xs shadow-none",
+                        mobile ? "data-[size=default]:h-11 text-sm" : "data-[size=sm]:h-6",
+                        className,
+                    )}
                 >
                     <SelectValue />
                 </SelectTrigger>
@@ -354,235 +360,499 @@ function ChoicesCard(props: ChoicesCardProps) {
             </Select>
         );
     }
-    function candidateTabs() {
-        const pending = (i: number) => !record && !terminal && i >= (partial.completedCount ?? 0);
+
+    function candidateAt(i: number, slot: number) {
+        const c = candidates[i];
+        if (!c)
+            return (
+                <div
+                    key={i}
+                    className="flex min-h-24 items-center justify-center gap-1.5 bg-card px-3 py-6 text-xs text-muted-foreground"
+                >
+                    <Loader2 className="size-3.5 animate-spin" />
+                    <span>{title(i)} · 等待生成…</span>
+                </div>
+            );
+        const ref = { conversationId: cid!, requestId: record?.request_id ?? "", candidateId: c.id };
+        const picked = chosen.includes(c.id);
+        // 正式快照稍后才分配 request_id；流式阶段和快照使用同一工具调用下的候选身份。
+        const candidateKey = JSON.stringify([c.id, c.type]);
+        const fullTitle = title(i);
+        const showFullTitleInCaption = mode === "tabs" && fullTitle.length > LONG_TAB_TITLE_LEN;
+        const showColumnHeader = mode !== "tabs";
+        const isSplit = mode === "split";
         return (
-            <div
-                role="tablist"
-                aria-label="候选版本"
-                className="flex max-w-full gap-0.5 overflow-x-auto rounded-md bg-muted p-0.5"
-            >
-                {Array.from({ length: count }, (_, i) => {
-                    const id = candidates[i]?.id;
-                    return (
-                        <button
-                            type="button"
-                            role="tab"
-                            key={i}
-                            aria-selected={i === active}
-                            onClick={() => setActive(i)}
-                            className={cn(
-                                "inline-flex shrink-0 items-center gap-1 rounded px-3 text-sm text-muted-foreground transition-colors hover:text-foreground",
-                                mobile ? "h-10" : "h-7",
-                                i === active && "bg-background text-foreground shadow-sm"
-                            )}
-                        >
-                            {pending(i) ? (
-                                <Loader2 className="size-3 animate-spin" />
-                            ) : id && chosen.includes(id) ? (
-                                <Check className="size-3" />
-                            ) : null}
-                            {title(i)}
-                        </button>
-                    );
-                })}
-            </div>
-        );
-    }
-    function comparison(inDialog: boolean) {
-        const canDiff = candidates.filter((c) => ["markdown", "text"].includes(c.type)).length >= 2;
-        const visual = candidates.some((c) => c.type !== "text");
-        return (
-            <div className="space-y-3">
-                {req.prompt && <p>{req.prompt}</p>}
-                {record?.recovered && actions && (
-                    <p className="text-sm text-muted-foreground">
-                        这是重启前的请求。提交后，管家将按本次回答继续。
-                    </p>
+            <article key={candidateKey} className="flex min-w-0 flex-col bg-card">
+                {showColumnHeader && (
+                    <div
+                        className={cn(
+                            "flex min-w-0 items-center gap-2 border-b border-border/60 px-3 py-1.5 text-xs text-muted-foreground transition-colors",
+                            picked && "bg-muted/45",
+                        )}
+                    >
+                        {isSplit ? (
+                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                {actions &&
+                                    (req.selection_mode === "multiple" ? (
+                                        <Checkbox
+                                            aria-label={"选择 " + fullTitle}
+                                            checked={picked}
+                                            onCheckedChange={() => select(c.id)}
+                                        />
+                                    ) : (
+                                        <RadioGroupItem aria-label={"选择 " + fullTitle} value={c.id} />
+                                    ))}
+                                {picker(
+                                    slot === 0 ? "版本" : "对照版本",
+                                    slot === 0 ? active : splitRight,
+                                    slot === 0 ? pickLeft : pickRight,
+                                    "min-w-0 max-w-56 font-medium text-foreground",
+                                )}
+                                {slot === 0 && count > 1 && (
+                                    <ChoiceIconButton label="交换两侧版本" onClick={swapSides}>
+                                        <ArrowLeftRight />
+                                    </ChoiceIconButton>
+                                )}
+                                {picked && !actions && (
+                                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+                                        <Check className="size-3" />
+                                        已选
+                                    </span>
+                                )}
+                            </div>
+                        ) : (
+                            <label className={cn("flex min-w-0 flex-1 items-center gap-2", actions && "cursor-pointer")}>
+                                {actions &&
+                                    (req.selection_mode === "multiple" ? (
+                                        <Checkbox
+                                            aria-label={"选择 " + fullTitle}
+                                            checked={picked}
+                                            onCheckedChange={() => select(c.id)}
+                                        />
+                                    ) : (
+                                        <RadioGroupItem aria-label={"选择 " + fullTitle} value={c.id} />
+                                    ))}
+                                {!actions && candidateTypeIcon(c.type)}
+                                <span className="min-w-0 truncate font-medium text-foreground">{fullTitle}</span>
+                                {picked && !actions && (
+                                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+                                        <Check className="size-3" />
+                                        已选
+                                    </span>
+                                )}
+                            </label>
+                        )}
+                        {candidateActions(c)}
+                    </div>
                 )}
-                {(!narrow || record) && (
-                    <div className="flex flex-wrap items-center gap-2">
-                        {!narrow && (
-                            <ChoiceSegmented label="视图布局" value={mode} options={LAYOUTS} onChange={setLayout} />
+                <div className={cn("min-w-0", phone ? "bg-muted/25 p-3" : "w-full")}>
+                    <div
+                        className={cn(
+                            "min-w-0",
+                            phone
+                                ? "mx-auto max-w-[390px] overflow-hidden rounded-md border border-border/60 bg-background shadow-2xs"
+                                : "w-full",
                         )}
-                        {record && visual && (
-                            <ChoiceSegmented
-                                label="预览宽度"
-                                value={phone ? "phone" : "desktop"}
-                                options={VIEWPORTS}
-                                onChange={(v) => setPhone(v === "phone")}
-                            />
-                        )}
-                        {record && canDiff && (
-                            <ChoiceToggle label="对比差异" pressed={diff} onPressedChange={setDiff}>
-                                <Diff />
-                            </ChoiceToggle>
-                        )}
-                        {record && !inDialog && (
-                            <div className="ml-auto">
-                                <ChoiceIconButton label="全屏对比" onClick={() => setLarge(true)}>
-                                    <Maximize2 />
-                                </ChoiceIconButton>
+                    >
+                        {record ||
+                        (i < (partial.completedCount ?? 0) && c.content != null && c.type !== "artifact") ? (
+                            <ChoicePreview candidate={c} reference={ref} />
+                        ) : c.type === "markdown" ? (
+                            <div className="prose prose-sm max-w-none px-3 py-2.5 dark:prose-invert [&>:first-child]:mt-0! [&>:last-child]:mb-0!">
+                                <ReactMarkdown
+                                    skipHtml
+                                    components={{
+                                        img: ({ alt }) => <span>{alt}</span>,
+                                        a: ({ children }) => <span>{children}</span>,
+                                    }}
+                                >
+                                    {c.content ?? ""}
+                                </ReactMarkdown>
+                            </div>
+                        ) : (
+                            <div className="max-h-72 overflow-auto bg-muted/20 px-3 py-2.5 text-sm leading-6 whitespace-pre-wrap break-words text-muted-foreground">
+                                {c.type === "image" || c.type === "artifact"
+                                    ? "正在准备候选…"
+                                    : c.content || "生成中…"}
                             </div>
                         )}
                     </div>
+                </div>
+                {(c.summary || showFullTitleInCaption) && (
+                    <div className="mt-auto border-t border-border/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
+                        {showFullTitleInCaption && (
+                            <span className="font-medium text-foreground">
+                                {fullTitle}
+                                {c.summary ? " — " : ""}
+                            </span>
+                        )}
+                        {c.summary}
+                    </div>
                 )}
-                {(diff || mode === "split") && (
-                    <div className="flex flex-wrap items-center gap-1">
+            </article>
+        );
+    }
+
+    function candidateTabsBar() {
+        const pending = (i: number) => !record && !terminal && i >= (partial.completedCount ?? 0);
+        return (
+            <div className="flex min-w-0 items-center gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5">
+                <div
+                    role="tablist"
+                    aria-label="候选版本"
+                    className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
+                >
+                    {Array.from({ length: count }, (_, i) => {
+                        const c = candidates[i];
+                        const id = c?.id;
+                        const isActive = i === active;
+                        const picked = Boolean(id && chosen.includes(id));
+                        return (
+                            <div
+                                key={i}
+                                className={cn(PILL_CLASS, mobile ? "h-9" : "h-6", pillState(isActive))}
+                            >
+                                {actions && c && (
+                                    <span className="inline-flex shrink-0 items-center pl-1.5">
+                                        {req.selection_mode === "multiple" ? (
+                                            <Checkbox
+                                                aria-label={"选择 " + title(i)}
+                                                checked={picked}
+                                                onCheckedChange={() => select(c.id)}
+                                                className="size-3.5"
+                                            />
+                                        ) : (
+                                            <RadioGroupItem
+                                                aria-label={"选择 " + title(i)}
+                                                value={c.id}
+                                                className="size-3.5"
+                                            />
+                                        )}
+                                    </span>
+                                )}
+                                <button
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={isActive}
+                                    onClick={() => setActive(i)}
+                                    className={cn(
+                                        "inline-flex h-full items-center gap-1 text-xs",
+                                        actions && c ? "pl-1.5 pr-2" : "px-2",
+                                    )}
+                                >
+                                    {pending(i) ? (
+                                        <Loader2 className="size-3 animate-spin" />
+                                    ) : !actions && picked ? (
+                                        <Check className="size-3" />
+                                    ) : !actions ? (
+                                        candidateTypeIcon(c?.type)
+                                    ) : null}
+                                    <span className="max-w-[180px] truncate">{title(i)}</span>
+                                </button>
+                            </div>
+                        );
+                    })}
+                </div>
+                {current && candidateActions(current)}
+            </div>
+        );
+    }
+
+    function toolbar(inDialog: boolean) {
+        const hasLayout = !narrow;
+        const hasViewport = Boolean(record && visual);
+        const hasDiff = Boolean(record && canDiff);
+        const hasFullscreen = Boolean(record && !inDialog);
+        if (!hasLayout && !hasViewport && !hasDiff && !hasFullscreen) return null;
+        return (
+            <div className="flex flex-wrap items-center gap-3">
+                {hasLayout && (
+                    <ChoiceSegmented label="视图布局" value={mode} options={LAYOUTS} onChange={setLayout} />
+                )}
+                {hasViewport && (
+                    <ChoiceSegmented
+                        label="预览宽度"
+                        value={phone ? "phone" : "desktop"}
+                        options={VIEWPORTS}
+                        onChange={(v) => setPhone(v === "phone")}
+                    />
+                )}
+                {hasDiff && (
+                    <ChoiceToggle label="对比差异" pressed={diff} onPressedChange={setDiff}>
+                        <Diff />
+                    </ChoiceToggle>
+                )}
+                {hasFullscreen && (
+                    <ChoiceIconButton label="全屏对比" onClick={() => setLarge(true)}>
+                        <Maximize2 />
+                    </ChoiceIconButton>
+                )}
+            </div>
+        );
+    }
+
+    function comparisonBody(inDialog: boolean) {
+        const showDialogIntro = inDialog && Boolean(blockError || req.prompt || (record?.recovered && actions));
+        return (
+            <div className="min-w-0">
+                {showDialogIntro && (
+                    <div className="space-y-1 border-b border-border/60 px-4 py-2 text-xs leading-5 text-muted-foreground">
+                        {blockError && (
+                            <div role="alert" className="text-destructive">
+                                {errorMessage}
+                            </div>
+                        )}
+                        {req.prompt && <div>{req.prompt}</div>}
+                        {record?.recovered && actions && (
+                            <div>这是重启前的请求。提交后，管家将按本次回答继续。</div>
+                        )}
+                    </div>
+                )}
+                {diff && (
+                    <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs">
                         {picker("版本", active, setActive)}
-                        <ChoiceIconButton
-                            label="交换两侧版本"
-                            onClick={() => {
-                                setActive(other);
-                                setOther(active);
-                            }}
-                        >
+                        <ChoiceIconButton label="交换两侧版本" onClick={swapSides}>
                             <ArrowLeftRight />
                         </ChoiceIconButton>
                         {picker("对照版本", other, setOther)}
                     </div>
                 )}
-                {mode === "tabs" && !diff && candidateTabs()}
                 {diff ? (
                     differs ? (
-                        <pre className="overflow-auto whitespace-pre-wrap">
+                        <div className="max-h-[65vh] overflow-auto bg-muted/20 py-1 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-foreground">
                             {diffRows.map((r, i) => (
                                 <div
                                     key={i}
-                                    className={
+                                    className={cn(
+                                        "px-3 py-0.5",
                                         r.kind === "add"
-                                            ? "bg-green-500/15"
+                                            ? "bg-emerald-500/12"
                                             : r.kind === "remove"
-                                              ? "bg-red-500/15"
-                                              : ""
-                                    }
+                                              ? "bg-rose-500/12"
+                                              : "",
+                                    )}
                                 >
-                                    {r.kind === "add" ? "+ " : r.kind === "remove" ? "− " : "  "}
-                                    {r.parts ? r.parts.map((part, j) => part.kind === "remove"
-                                        ? <del key={j} className="bg-red-500/35">{part.text}</del>
-                                        : part.kind === "add"
-                                          ? <ins key={j} className="bg-green-500/35">{part.text}</ins>
-                                          : part.text) : r.text}
+                                    <span className="select-none text-muted-foreground">
+                                        {r.kind === "add" ? "+ " : r.kind === "remove" ? "− " : "  "}
+                                    </span>
+                                    {r.parts
+                                        ? r.parts.map((part, j) =>
+                                              part.kind === "remove" ? (
+                                                  <del key={j} className="rounded-[2px] bg-rose-500/25 px-0.5 no-underline">
+                                                      {part.text}
+                                                  </del>
+                                              ) : part.kind === "add" ? (
+                                                  <ins key={j} className="rounded-[2px] bg-emerald-500/25 px-0.5 no-underline">
+                                                      {part.text}
+                                                  </ins>
+                                              ) : (
+                                                  part.text
+                                              ),
+                                          )
+                                        : r.text}
                                 </div>
                             ))}
-                        </pre>
+                        </div>
                     ) : (
-                        <p>请选择两个不同的文本版本。</p>
+                        <div className="px-3 py-4 text-xs text-muted-foreground">请选择两个不同的文本版本。</div>
                     )
                 ) : (
                     <CandidateList
-                        className={mode === "tabs" ? "" : "grid grid-cols-2 gap-2"}
+                        className="block gap-0"
                         radio={actions && req.selection_mode !== "multiple"}
                         value={chosen[0] ?? ""}
                         onValueChange={select}
                     >
-                        {(mode === "grid"
-                            ? Array.from({ length: count }, (_, i) => i)
-                            : mode === "split"
-                              ? [...new Set([active, other])]
-                              : [active]
-                        ).map(candidateAt)}
+                        {mode === "tabs" && candidateTabsBar()}
+                        <div className={mode !== "tabs" && shownIndices.length > 1 ? MULTI_GRID_CLASS : "block"}>
+                            {shownIndices.map((idx, slot) => candidateAt(idx, slot))}
+                        </div>
                     </CandidateList>
                 )}
                 {!record && !terminal && (
-                    <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <div className="flex items-center gap-1.5 border-t border-border/60 px-3 py-2 text-xs text-muted-foreground">
                         <Loader2 className="size-3 animate-spin" />
-                        {!props.isStreaming
-                            ? "正在准备候选…"
-                            : req.expected_count || req.candidate_titles?.length
-                              ? `已生成 ${partial.completedCount ?? 0} / ${count}`
-                              : "正在生成下一个方案…"}
-                    </p>
-                )}
-                {actions && (
-                    <div className="flex flex-wrap items-center gap-2">
-                        {req.allow_feedback && (
-                            <Input
-                                className={cn("min-w-48 flex-1", mobile && "h-11")}
-                                aria-label="补充意见"
-                                placeholder="补充意见（选填）"
-                                value={feedback}
-                                onChange={(e) => setFeedback(e.target.value)}
-                            />
-                        )}
-                        <div className="ml-auto flex flex-wrap gap-2">
-                            <Button
-                                className={touch}
-                                variant="ghost"
-                                disabled={busy}
-                                onClick={() => void submit("cancelled")}
-                            >
-                                取消
-                            </Button>
-                            <Button
-                                className={touch}
-                                variant="outline"
-                                disabled={busy || unready}
-                                onClick={() => void submit("rejected")}
-                            >
-                                <RefreshCw />
-                                重新生成
-                            </Button>
-                            <Button
-                                className={touch}
-                                disabled={busy || !selected.length || unready}
-                                onClick={() => void submit("selected")}
-                            >
-                                <Check />
-                                确认选择{selected.length > 1 ? `（${selected.length}）` : ""}
-                            </Button>
-                        </div>
+                        <span>
+                            {!props.isStreaming
+                                ? "正在准备候选…"
+                                : req.expected_count || req.candidate_titles?.length
+                                  ? `已生成 ${partial.completedCount ?? 0} / ${count}`
+                                  : "正在生成下一个方案…"}
+                        </span>
                     </div>
                 )}
             </div>
         );
     }
-    return (
-        <section className="my-2 min-w-0 space-y-2 rounded-lg border bg-card p-3" aria-label="候选方案对比">
-            <div className="flex items-center gap-2">
-                <strong className="min-w-0 flex-1 break-words">{req.title || "选择方案"}</strong>
-                {done && (
-                    <ChoiceIconButton
-                        label={expanded ? "收起候选" : `展开全部候选（${count}）`}
-                        onClick={() => setExpanded(!expanded)}
-                    >
-                        {expanded ? <ChevronUp /> : <ChevronDown />}
-                    </ChoiceIconButton>
+
+    function actionsFooter(className?: string) {
+        return (
+            <footer className={cn(CARD_FOOTER_CLASS, className)}>
+                {req.allow_feedback && (
+                    <Input
+                        className={cn("h-8 min-w-48 flex-1 text-xs", mobile && "h-11 text-sm")}
+                        aria-label="补充意见"
+                        placeholder="补充意见（选填）"
+                        value={feedback}
+                        onChange={(e) => setFeedback(e.target.value)}
+                    />
                 )}
-            </div>
+                <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                    <Button
+                        size="sm"
+                        className={cn("text-muted-foreground", touch)}
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void submit("cancelled")}
+                    >
+                        取消
+                    </Button>
+                    <Button
+                        size="sm"
+                        className={touch}
+                        variant="outline"
+                        disabled={busy || unready}
+                        onClick={() => void submit("rejected")}
+                    >
+                        <RefreshCw className="size-3.5" />
+                        重新生成
+                    </Button>
+                    <Button
+                        size="sm"
+                        className={touch}
+                        disabled={busy || !selected.length || unready}
+                        onClick={() => void submit("selected")}
+                    >
+                        <Check className="size-3.5" />
+                        确认选择{selected.length > 1 ? `（${selected.length}）` : ""}
+                    </Button>
+                </div>
+            </footer>
+        );
+    }
+
+    const hasBodyBelowHeader = Boolean(done || showInlineComparison);
+
+    return (
+        <section className={CARD_CLASS} aria-label="候选方案对比">
+            <header className={cn(CARD_HEADER_CLASS, !hasBodyBelowHeader && "border-b-0")}>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                        {done?.status === "selected" ? (
+                            <CircleCheck className="size-3.5 shrink-0" />
+                        ) : (
+                            <Layers className="size-3.5 shrink-0" />
+                        )}
+                        <span className="min-w-0 truncate font-medium text-foreground">
+                            {req.title || "选择方案"}
+                        </span>
+                        {inlineError && (
+                            <span
+                                role="alert"
+                                title={errorMessage}
+                                className="inline-flex max-w-full shrink-0 items-center truncate rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive"
+                            >
+                                {errorMessage}
+                            </span>
+                        )}
+                    </div>
+                    <div className="ml-auto flex shrink-0 items-center gap-2.5">
+                        {showInlineComparison && toolbar(false)}
+                        {done && (
+                            <ChoiceIconButton
+                                label={expanded ? "收起候选" : `展开全部候选（${count}）`}
+                                onClick={() => setExpanded(!expanded)}
+                            >
+                                <ChevronDown className={cn("transition-transform", expanded && "rotate-180")} />
+                            </ChoiceIconButton>
+                        )}
+                    </div>
+                </div>
+                {blockError && (
+                    <div role="alert" className="text-xs leading-5 text-destructive">
+                        {errorMessage}
+                    </div>
+                )}
+                {showInlineComparison && req.prompt && (
+                    <div className="text-xs leading-5 text-muted-foreground">{req.prompt}</div>
+                )}
+                {showInlineComparison && record?.recovered && actions && (
+                    <div className="text-xs leading-5 text-muted-foreground">
+                        这是重启前的请求。提交后，管家将按本次回答继续。
+                    </div>
+                )}
+            </header>
             {done && (
-                <div className="space-y-1 text-sm">
+                <div
+                    className={cn(
+                        "space-y-1 px-3 py-2 text-xs",
+                        showInlineComparison && "border-b border-border/60 bg-muted/20",
+                    )}
+                >
                     {done.status === "selected" ? (
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                             <span className="text-muted-foreground">已选择</span>
                             {candidates
                                 .filter((c) => chosen.includes(c.id))
                                 .map((c) => (
-                                    <span key={c.id} className="inline-flex min-w-0 items-center gap-1">
-                                        <span className="font-medium">{c.title}</span>
+                                    <span
+                                        key={c.id}
+                                        className="inline-flex min-w-0 items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 text-foreground"
+                                    >
+                                        <span className="truncate font-medium">{c.title}</span>
                                         {!expanded && candidateActions(c)}
                                     </span>
                                 ))}
                         </div>
                     ) : (
-                        <p className="text-muted-foreground">
+                        <div className="text-muted-foreground">
                             {done.status === "rejected" ? "已要求重新生成" : "已取消"}
-                        </p>
+                        </div>
                     )}
-                    {done.feedback && <p className="text-muted-foreground">补充意见：{done.feedback}</p>}
+                    {done.feedback && (
+                        <div className="leading-5 text-muted-foreground">补充意见：{done.feedback}</div>
+                    )}
                 </div>
             )}
-            {(error || terminal) && (
-                <p role="alert" className="text-destructive">
-                    {error || terminal}
-                </p>
+            {showInlineComparison && (
+                <>
+                    {comparisonBody(false)}
+                    {actions && actionsFooter()}
+                </>
             )}
-            {(!done || expanded) && !large && comparison(false)}
             {large && (
                 <Dialog open onOpenChange={setLarge}>
-                    <DialogContent className="max-h-[96dvh] overflow-auto sm:max-w-[95vw]">
-                        <DialogTitle>{req.title}</DialogTitle>
-                        {comparison(true)}
+                    <DialogContent
+                        aria-describedby={undefined}
+                        showCloseButton={false}
+                        className="flex h-[94dvh] w-[96vw] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-none"
+                    >
+                        <CompactDialogHeader
+                            icon={
+                                done?.status === "selected" ? (
+                                    <CircleCheck className="size-4" />
+                                ) : (
+                                    <Layers className="size-4" />
+                                )
+                            }
+                            title={req.title || "选择方案"}
+                            subtitle={
+                                inlineError ? (
+                                    <span
+                                        role="alert"
+                                        title={errorMessage}
+                                        className="inline-flex items-center rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-medium text-destructive"
+                                    >
+                                        {errorMessage}
+                                    </span>
+                                ) : undefined
+                            }
+                            actions={toolbar(true)}
+                        />
+                        <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+                            {comparisonBody(true)}
+                        </div>
+                        {actions && actionsFooter("shrink-0 bg-card px-4 py-2.5")}
                     </DialogContent>
                 </Dialog>
             )}

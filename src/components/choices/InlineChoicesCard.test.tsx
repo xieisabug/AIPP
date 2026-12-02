@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { it, expect, vi, beforeEach } from "vitest";
 import InlineChoicesCard from "./InlineChoicesCard";
 import type { ChoiceCard, ChoiceDecision, ChoiceRequest } from "@/utils/presentChoices";
@@ -88,7 +88,7 @@ it("should submit only the chosen stable ID and feedback when two versions have 
     render(<InlineChoicesCard conversationId={7} callId={12} />);
     await screen.findByText("第一稿");
     fireEvent.click(screen.getAllByRole("tab", { name: "开篇" })[1]);
-    fireEvent.click(screen.getByRole("radio", { name: "选择 开篇" }));
+    fireEvent.click(screen.getAllByRole("radio", { name: "选择 开篇" })[1]);
     fireEvent.change(screen.getByRole("textbox", { name: "补充意见" }), { target: { value: "保留开头" } });
     fireEvent.click(screen.getByRole("button", { name: "确认选择" }));
     await waitFor(() =>
@@ -142,4 +142,82 @@ it("should switch layout, swap sides and toggle diff through icon controls when 
     fireEvent.click(diff);
     expect(diff).toHaveAttribute("aria-pressed", "true");
     expect(screen.queryAllByRole("article")).toHaveLength(0);
+});
+
+it("should open fullscreen comparison with compact dialog header and avoid prose-styled chrome tags", async () => {
+    const record: ChoiceCard = {
+        request_id: "request-C",
+        recovered: false,
+        request: {
+            title: "选方案",
+            prompt: "请比较两种表达方式",
+            selection_mode: "single",
+            layout: "tabs",
+            allow_feedback: true,
+            candidates: [
+                { type: "text", id: "a", title: "方案甲", summary: "偏正式", content: "正文甲" },
+                { type: "text", id: "b", title: "方案乙", summary: "偏口语", content: "正文乙" },
+            ],
+        },
+    };
+    invoke.mockImplementation(async (name: string) => (name === "get_present_choices" ? structuredClone(record) : undefined));
+    const { container } = render(<InlineChoicesCard conversationId={7} callId={14} />);
+    await screen.findByText("正文甲");
+
+    // 卡片骨架避免 p / strong / pre，防止落入消息气泡 .prose 时产生错位外边距。
+    expect(container.querySelectorAll("p, strong, pre")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "全屏对比" }));
+    const dialog = screen.getByRole("dialog", { name: "选方案" });
+    expect(within(dialog).getByRole("radiogroup", { name: "视图布局" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "确认选择" })).toBeInTheDocument();
+    expect(within(dialog).getByText("正文甲")).toBeVisible();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText("正文甲")).toBeVisible();
+});
+
+it("should collapse short error into header badge and show tab actions inline without a duplicate title bar", async () => {
+    const record: ChoiceCard = {
+        request_id: "request-D",
+        recovered: false,
+        error: "选择请求所属执行已中断",
+        request: {
+            title: "基于方案 C 的 4 个迭代简图",
+            prompt: "重点解决四个核心问题",
+            selection_mode: "single",
+            layout: "tabs",
+            allow_feedback: false,
+            candidates: [
+                {
+                    type: "text",
+                    id: "c1",
+                    title: "C1: 原需求速览 + 每条直出「改前 / 改后」结果",
+                    summary: "顶部加原需求速览，依据支持就地预览。",
+                    content: "简图内容一",
+                },
+                {
+                    type: "text",
+                    id: "c2",
+                    title: "C2: 双栏审阅台",
+                    content: "简图内容二",
+                },
+            ],
+        },
+    };
+    invoke.mockImplementation(async (name: string) => (name === "get_present_choices" ? structuredClone(record) : undefined));
+    const { container } = render(<InlineChoicesCard conversationId={7} callId={15} />);
+    await screen.findByText("简图内容一");
+
+    const header = container.querySelector("header")!;
+    expect(within(header).getByRole("alert")).toHaveTextContent("选择请求所属执行已中断");
+    expect(within(header).getByText("重点解决四个核心问题")).toBeInTheDocument();
+
+    // 标签页模式下，复制动作就在标签栏右侧，且候选正文保留完整标题与摘要（无独立重复标题栏）。
+    const tabBar = screen.getByRole("tablist", { name: "候选版本" }).parentElement!;
+    expect(within(tabBar).getByRole("button", { name: "复制" })).toBeInTheDocument();
+    const article = screen.getByRole("article");
+    expect(within(article).getByText(/C1: 原需求速览 \+ 每条直出「改前 \/ 改后」结果/)).toBeInTheDocument();
+    expect(within(article).getByText(/顶部加原需求速览，依据支持就地预览。/)).toBeInTheDocument();
 });
