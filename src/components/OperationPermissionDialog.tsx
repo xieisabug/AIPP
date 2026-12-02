@@ -137,7 +137,7 @@ function PermissionSurface({ conversationId, open, inline, width, title, actions
     if (!open) return null;
     if (inline || host) {
         const card = (
-            <div className="grid min-w-0 gap-2 rounded-xl border bg-background px-3 py-2 text-sm shadow-lg">
+            <div data-reminder-card="" className="grid min-w-0 gap-2 rounded-xl border bg-background px-3 py-2 text-sm shadow-lg">
                 <details open className="min-w-0">
                     <summary className="cursor-pointer font-semibold"><span className="inline-flex items-center gap-2 align-middle">{title}</span></summary>
                     <div className="mt-2">{children}</div>

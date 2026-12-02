@@ -62,7 +62,7 @@ export function VaultUseCard({ request, onRespond }: VaultUseCardProps) {
     const origin = request.destination.origin;
 
     return (
-        <div className="my-2 rounded-xl border border-border bg-card p-4 shadow-sm" role="group" aria-label="保险箱使用确认">
+        <div data-reminder-card="" className="my-2 rounded-xl border border-border bg-card p-4 shadow-sm" role="group" aria-label="保险箱使用确认">
             <div className="flex items-start gap-3">
                 <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
                 <div className="min-w-0 flex-1 space-y-2">

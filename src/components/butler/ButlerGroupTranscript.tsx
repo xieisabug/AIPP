@@ -143,6 +143,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
         setNavigationRequest(previous => previous + 1);
     }, [handleUserScrollIntent]);
     const [pendingScrollAlign, setPendingScrollAlign] = useState<MessageScrollAlign>("center");
+    const [highlightScrollRow, setHighlightScrollRow] = useState(true);
     const [shiningMessageIds, setShiningMessageIds] = useState<Set<number>>(() => new Set());
     const transcriptKey = `butler-group-${groupId}`;
 
@@ -328,13 +329,15 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
     const selectTurn = useCallback((messageId: number) => {
         // 先停掉贴底跟随，避免刚跳过去就被拉回底部；轮次导航把这一轮的发言顶到视口顶部。
         handleUserScrollIntent();
+        setHighlightScrollRow(true);
         setPendingScrollAlign("start");
         setPendingScrollMessageId(messageId);
     }, [handleUserScrollIntent]);
     // 引用标签里存的是群消息序号，换成列表里的消息 id 后走与私聊相同的跳转 + 闪烁高亮。
-    const jumpToQuoted = useCallback((seq: number) => {
+    const jumpToGroupMessage = useCallback((seq: number, highlightRow = true) => {
         const messageId = chatIdBySeq.get(seq);
         if (messageId === undefined) return;
+        setHighlightScrollRow(highlightRow);
         setPendingScrollAlign("center");
         setPendingScrollMessageId(messageId);
     }, [chatIdBySeq]);
@@ -342,10 +345,10 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
     useEffect(() => {
         if (historyLoaded && sourceSeq && chatIdBySeq.has(sourceSeq)) {
             startNavigation();
-            jumpToQuoted(sourceSeq);
+            jumpToGroupMessage(sourceSeq);
             onSourceLocated?.();
         }
-    }, [historyLoaded, sourceSeq, chatIdBySeq, startNavigation, jumpToQuoted, onSourceLocated]);
+    }, [historyLoaded, sourceSeq, chatIdBySeq, startNavigation, jumpToGroupMessage, onSourceLocated]);
 
     const reminders = useMemo(() => {
         const items: GroupReminder[] = [];
@@ -372,7 +375,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
         </p>}
         {members.map(member => <MemberAskListener key={member.conversation_id} conversationId={member.conversation_id} onChange={onQuestion} />)}
         <GroupReminderButton key={groupId} groupId={groupId} items={reminders} container={scrollContainerRef}
-            jumpToRow={jumpToQuoted} jumpingRow={pendingScrollMessageId !== null} stopFollowing={startNavigation} />
+            jumpToRow={seq => jumpToGroupMessage(seq, false)} jumpingRow={pendingScrollMessageId !== null} stopFollowing={startNavigation} />
         <ConversationTurnRail turns={railTurns} scrollContainerRef={scrollContainerRef} onSelect={selectTurn} />
         {latestBelow && latestReply && <Button type="button" variant="outline" size="sm"
             className="absolute left-1/2 z-20 -translate-x-1/2 rounded-full bg-background shadow-sm"
@@ -387,7 +390,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
         <div ref={scrollContainerRef} onWheelCapture={handleUserScrollIntent} onTouchMoveCapture={handleUserScrollIntent}
             className="conversation-scroll-transparent-track box-border flex h-full min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6"
             style={{ overflowAnchor: "none" }} aria-label="群聊记录" data-aipp-slot="butler-group-messages">
-            <ButlerQuoteJumpContext.Provider value={jumpToQuoted}>
+            <ButlerQuoteJumpContext.Provider value={jumpToGroupMessage}>
                 <VirtuosoMessageList
                     conversationId={transcriptKey}
                     historyLoaded={historyLoaded}
@@ -421,7 +424,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
                     navigationRequest={navigationRequest}
                     pendingScrollAlign={pendingScrollAlign}
                     clearPendingScrollMessageId={setPendingScrollMessageId}
-                    setShiningMessageIds={setShiningMessageIds}
+                    setShiningMessageIds={highlightScrollRow ? setShiningMessageIds : noop}
                     onScrollStateChange={syncScrollState}
                     smartScroll={smartScroll}
                 />

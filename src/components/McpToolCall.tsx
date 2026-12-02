@@ -547,7 +547,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
     };
 
     return (
-        <MotionToolCard animateEntrance={isRunning || isStreaming}>
+        <MotionToolCard data-reminder-card="" animateEntrance={isRunning || isStreaming}>
             {(isRunning || isStreaming) && (
                 <ShineBorder
                     shineColor={DEFAULT_SHINE_BORDER_CONFIG.shineColor}

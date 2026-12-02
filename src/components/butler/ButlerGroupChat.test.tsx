@@ -46,7 +46,7 @@ vi.mock("@/hooks/useInlineInteraction", async importOriginal => ({ ...await impo
 } }));
 vi.mock("@/components/InlineInteractionCards", async importOriginal => ({
     ...await importOriginal<typeof import("@/components/InlineInteractionCards")>(),
-    AskUserQuestionCard: ({ request }: { request: { questions: { question: string }[] } }) => <div>{request.questions[0].question}</div>,
+    AskUserQuestionCard: ({ request }: { request: { questions: { question: string }[] } }) => <section data-reminder-card="">{request.questions[0].question}</section>,
 }));
 const elicitation = vi.hoisted(() => vi.fn((_: { conversationId: number }) => ({ questionRequest: null, decisionError: null })));
 vi.mock("@/hooks/useAcpElicitation", () => ({ useAcpElicitation: elicitation }));
@@ -364,7 +364,7 @@ describe("ButlerGroupChat", () => {
                 viewMode: "questionnaire", handleSubmit: submit } : { isDialogOpen: false });
         const view = (groupId: number) => <AntiLeakageProvider enabled={false}>
             <ButlerGroupChat key={groupId} groupId={groupId} chiefName="总管家" assistants={[]} onDeleted={() => {}}
-                permissions={[{ key: "approve377", conversation: 101, content: <button onClick={approve}>同意这次申请</button> }]} />
+                permissions={[{ key: "approve377", conversation: 101, content: <div data-reminder-card=""><button onClick={approve}>同意这次申请</button></div> }]} />
         </AntiLeakageProvider>;
         const mounted = render(view(7));
         const next = () => screen.getByRole("button", { name: /群主提醒/ });
@@ -375,9 +375,12 @@ describe("ButlerGroupChat", () => {
         expect(next()).toHaveTextContent("2");
         fireEvent.click(next());
         expect(mentionBubble).not.toHaveAttribute("data-group-reminder-highlight");
-        expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("确认哪一版");
+        const question = screen.getByText("确认哪一版？");
+        expect(within(question).getByTestId("shine")).toBeInTheDocument();
         fireEvent.click(next());
-        expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("同意这次申请");
+        const approval = screen.getByRole("button", { name: "同意这次申请" }).closest<HTMLElement>("[data-reminder-card]")!;
+        expect(within(approval).getByTestId("shine")).toBeInTheDocument();
+        expect(within(question).queryByTestId("shine")).toBeNull();
         fireEvent.click(next());
         expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("确认哪一版");
         expect(next()).toHaveTextContent("2");

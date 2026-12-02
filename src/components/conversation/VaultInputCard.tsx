@@ -54,6 +54,7 @@ export function VaultInputCard({ request, onSubmit, onDecline }: VaultInputCardP
 
     return (
         <form
+            data-reminder-card=""
             className="my-2 rounded-xl border border-border bg-card p-4 shadow-sm"
             aria-label="填写保险箱"
             onSubmit={(event) => {

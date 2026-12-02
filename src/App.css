@@ -796,14 +796,5 @@ html.aipp-mobile-platform[data-aipp-keyboard-open="true"] [data-aipp-slot="chat-
 
 
 [data-group-reminder-highlight] {
-    outline: 2px solid hsl(var(--ring) / 0.8);
-    outline-offset: 2px;
-}
-
-[data-group-reminder-highlight][data-bubble-entry-id] {
-    background-color: color-mix(in srgb, hsl(var(--ring)) 10%, hsl(var(--background)));
-}
-
-[data-group-reminder-highlight]:not([data-bubble-entry-id]) {
-    border-radius: var(--radius);
+    position: relative;
 }

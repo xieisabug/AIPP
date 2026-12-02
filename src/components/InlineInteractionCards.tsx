@@ -398,7 +398,7 @@ export function AskUserQuestionCard({
             data-message-type="ui_interaction_ask_user_question"
             data-request-id={request.request_id}
         >
-            <section className={CARD_CLASS}>
+            <section data-reminder-card="" className={CARD_CLASS}>
                 <header className={CARD_HEADER_CLASS}>
                     <MessageCircleQuestion className="h-3.5 w-3.5 shrink-0" />
                     {hasMultipleQuestions ? (
