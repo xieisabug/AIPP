@@ -73,7 +73,10 @@ pub(super) async fn local_quota(proxy: Option<&str>) -> Result<Vec<QuotaWindow>,
     }
     let mut cmd = tokio::process::Command::from(background_command(executable));
     cmd.args(["--settings", r#"{"disableSlashCommands":false}"#, "-p", "/usage", "--output-format", "json"])
-        .current_dir(directory.path()).stdin(Stdio::null()).kill_on_drop(true);
+        .current_dir(directory.path()).stdin(Stdio::null()).kill_on_drop(true)
+        // When its 15-minute check is due, agy spawns a detached updater whose child gets a new
+        // visible console on Windows, so every manual refresh would flash a terminal.
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     if let Some(proxy) = proxy {
         let mut env = HashMap::new();
         apply_network_proxy_to_env_vars(&mut env, proxy);
