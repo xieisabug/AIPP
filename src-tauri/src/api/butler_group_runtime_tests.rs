@@ -3,7 +3,7 @@ use super::*;
 fn turn(round: i64, rounds: i64) -> group::Turn {
     group::Turn {
         id: 1, group_id: 1, member_id: 1, trigger_seq: 1, origin_seq: 1, depth: 0, round, rounds, state: "running".into(),
-        input_through: Some(1), input_message_id: None, reply_seq: None, error: None,
+        input_through: Some(1), input_message_id: None, reply_seq: None, error: None, pending_interjection: None,
     }
 }
 

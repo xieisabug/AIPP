@@ -240,14 +240,17 @@ async fn execute_proxy_tool(
     let server = db.get_mcp_server(server_id).map_err(|error| error.to_string())?;
     let parameters = serde_json::to_string(&arguments).map_err(|error| error.to_string())?;
     let access = crate::mcp::assistant_access::Restrictions::conversation(app_handle,Some(conversation_id))?;
+    let kind = crate::mcp::butler_tools::conversation_kind(app_handle, Some(conversation_id)).map_err(|e| e.to_string())?;
     {
         let db = crate::db::conversation_db::ConversationDatabase::new(app_handle).map_err(|error| error.to_string())?;
         let conn = db.get_connection().map_err(|error| error.to_string())?;
         prompt.validate_connection(&conn)?;
+        if kind == crate::db::butler_group::MEMBER_KIND && crate::db::butler_group::interjection::tool_displaced(
+            &conn, conversation_id, Some(prompt.source_message_id())).map_err(|error| error.to_string())? {
+            return Err("群里有新的用户插话，本次工具尚未执行，请先处理插话。".into());
+        }
     }
-    let is_proactive = crate::mcp::butler_tools::conversation_kind(app_handle, Some(conversation_id))
-        .map(|k| k == crate::proactive::tools::PROACTIVE_RUN_KIND)
-        .unwrap_or(false);
+    let is_proactive = kind == crate::proactive::tools::PROACTIVE_RUN_KIND;
     prompt.ensure_active()?;
     let exempt_prompt = prompt.clone();
     let execute = dynamic::dispatch(&db, server, tool_name, &parameters, conversation_id, &access, |target| async move {

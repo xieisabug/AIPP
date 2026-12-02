@@ -11,6 +11,8 @@ use super::butler_group::{changed, database, roster, sync_roster, RosterEntry};
 use super::butler_group_router::Plan;
 use crate::db::butler_group::{self as group, Evidence, Outcome};
 
+mod interjection;
+
 static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 pub fn wake() {
@@ -24,6 +26,7 @@ const IDLE_GRACE: Duration = Duration::from_secs(15);
 struct Runtime {
     routing: HashSet<(i64, i64)>,
     dispatching: HashSet<i64>,
+    checking: HashMap<i64, Option<i64>>,
     idle: HashMap<i64, Instant>,
 }
 
@@ -76,6 +79,15 @@ async fn settle(app: &AppHandle, state: &Shared, turn: group::Turn) -> anyhow::R
         Ok((group::evidence(conn, &snapshot)?, group::member(conn, snapshot.member_id)?.conversation_id))
     }).await.map_err(anyhow::Error::msg)?;
     let working = busy(app, conversation).await?;
+    if !working && evidence == Evidence::Pending && turn.input_message_id.is_some() {
+        // A declined/skipped tool batch may have no generic continuation. Its
+        // recorded output can still be used to resume the group's original work.
+        let id = turn.id;
+        let resumed = database(app, "检查工具结束后的插话", move |conn| {
+            group::interjection::resume_idle_tools(conn, id)
+        }).await.map_err(anyhow::Error::msg)?;
+        if resumed { changed(app, turn.group_id); return Ok(()); }
+    }
     let outcome = match evidence {
         Evidence::Failed(reason) => Some(Outcome::Failed(reason)),
         Evidence::Answer(body) if !working => Some(Outcome::Reply(body)),
@@ -303,11 +315,23 @@ async fn record_failure(app: &AppHandle, id: i64, group_id: i64, reason: String)
 
 async fn tick(app: &AppHandle, state: &Shared) -> anyhow::Result<()> {
     // 关闭管家只阻止新的回复；已经开始的回复照常结算。
-    for turn in database(app, "读取进行中的回复", |conn| group::running_turns(conn)).await.map_err(anyhow::Error::msg)? {
+    let running = database(app, "读取进行中的回复", |conn| group::running_turns(conn)).await.map_err(anyhow::Error::msg)?;
+    for turn in running {
         let id = turn.id;
-        if let Err(error) = settle(app, state, turn).await {
-            tracing::warn!(turn = id, error = %format!("{error:#}"), "group turn settle failed; will retry");
-        }
+        let pending = turn.pending_interjection;
+        // A post may wake this loop while an earlier check is still running.
+        // Keep that wake for the member instead of waiting for the polling timer.
+        if lock(state).checking.insert(id, pending).is_some() { continue; }
+        let (app, state) = (app.clone(), state.clone());
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = interjection::deliver(&app, &turn).await {
+                tracing::warn!(turn = id, %error, "group interjection delivery failed; will recheck");
+            }
+            if let Err(error) = settle(&app, &state, turn).await {
+                tracing::warn!(turn = id, error = %format!("{error:#}"), "group turn settle failed; will retry");
+            }
+            if lock(&state).checking.remove(&id).flatten() > pending { wake(); }
+        });
     }
     if super::butler_api::ensure_butler_enabled(app).await.is_err() {
         return Ok(());

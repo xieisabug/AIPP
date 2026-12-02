@@ -396,6 +396,15 @@ impl ConversationActivityManager {
         .await;
     }
 
+    /// A displaced tool continuation may finish after a newer input has started.
+    pub async fn finish_continuation(&self, app: &tauri::AppHandle, conversation: i64, source: i64) {
+        self.update_state(app, conversation, |activity| {
+            if activity.streaming_message_id == Some(source) {
+                activity.streaming_message_id = None;
+            }
+        }).await;
+    }
+
     /// 清除消息焦点但保留/同步 MCP 执行焦点（流式结束时使用）
     pub async fn clear_message_focus_keep_mcp(
         &self,

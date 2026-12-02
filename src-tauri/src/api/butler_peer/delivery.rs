@@ -155,7 +155,7 @@ pub(super) async fn admit(app: &AppHandle, dest: i64, id: i64, leg: &str, point:
         // on the displaced input must never report that prose as the result.
         let displaced: Option<i64> = conn.query_row("SELECT max(id) FROM butler_peer_exchange WHERE target=?1 AND input_id=?2 AND state='waiting'",
             rusqlite::params![dest,input], |r| r.get(0))?;
-        halt_turn_for_delivery(app, dest, if leg == "request" { ex.recipient } else { ex.sender }, Some(id)).await?;
+        halt_turn_for_delivery(app, dest, if leg == "request" { ex.recipient } else { ex.sender }, Some(&format!("协作 #{id}"))).await?;
         if let Some(old) = displaced.filter(|old| !(leg == "reply" && Some(*old) == ex.parent)) {
             peer::fail_if_state(&conn, old, &format!("协作 #{id} 接手了当前回合，原请求未完成"), Some("waiting"))?;
         }

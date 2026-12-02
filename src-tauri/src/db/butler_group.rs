@@ -12,6 +12,8 @@ use serde::Serialize;
 use crate::utils::reply_quote;
 use super::conversation_db::{bind_message_attachment, AttachmentType, MessageAttachment};
 
+pub mod interjection;
+
 pub const GROUP_KIND: &str = "butler_group";
 pub const MEMBER_KIND: &str = "butler_group_member";
 pub const MAX_MEMBERS: usize = 30;
@@ -195,6 +197,9 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     ensure_column(conn, "butler_chat_group_turn", "rounds", "INTEGER NOT NULL DEFAULT 1")?;
     ensure_column(conn, "butler_chat_group_turn", "relay_confirmation_seq", "INTEGER")?;
     ensure_column(conn, "butler_chat_group_turn", "reaction_feedback", "TEXT")?;
+    ensure_column(conn, "butler_chat_group_turn", "pending_interjection", "INTEGER")?;
+    ensure_column(conn, "butler_chat_group_turn", "interjection_of", "INTEGER")?;
+    ensure_column(conn, "butler_chat_group_turn", "interjection_input_id", "INTEGER")?;
     ensure_column(conn, "butler_chat_group_turn", "relay_confirmed", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "butler_chat_group_turn", "relay_review_pending", "INTEGER NOT NULL DEFAULT 0")?;
     // 成员发言对应它执行会话里的那条最终回复，界面据此复用私聊的消息信息、代码预览与附件。
@@ -325,6 +330,8 @@ pub struct Turn {
     pub input_message_id: Option<i64>,
     pub reply_seq: Option<i64>,
     pub error: Option<String>,
+    #[serde(skip)]
+    pub pending_interjection: Option<i64>,
 }
 
 /// Stable public-message anchor for a credential request in a member execution conversation.
@@ -352,7 +359,7 @@ pub fn credential_request_anchor(conn: &Connection, conversation: i64, source_me
 const GROUP_COLUMNS: &str = "id,name,seq,created_at,updated_at";
 const MEMBER_COLUMNS: &str = "id,group_id,assistant_id,name,conversation_id,joined_after,delivered_through,active";
 const MESSAGE_COLUMNS: &str = "group_id,seq,sender_member,sender_assistant,sender_name,kind,body,reply_to,created_at,source_conversation_id,source_message_id,request_key";
-const TURN_COLUMNS: &str = "id,group_id,member_id,trigger_seq,origin_seq,depth,round,rounds,state,input_through,input_message_id,reply_seq,error";
+const TURN_COLUMNS: &str = "id,group_id,member_id,trigger_seq,origin_seq,depth,round,rounds,state,input_through,input_message_id,reply_seq,error,pending_interjection";
 
 fn group_row(r: &Row<'_>) -> rusqlite::Result<Group> {
     Ok(Group { id: r.get(0)?, name: r.get(1)?, seq: r.get(2)?, created_at: r.get(3)?, updated_at: r.get(4)? })
@@ -375,7 +382,7 @@ fn turn_row(r: &Row<'_>) -> rusqlite::Result<Turn> {
     Ok(Turn {
         id: r.get(0)?, group_id: r.get(1)?, member_id: r.get(2)?, trigger_seq: r.get(3)?, origin_seq: r.get(4)?,
         depth: r.get(5)?, round: r.get(6)?, rounds: r.get(7)?, state: r.get(8)?, input_through: r.get(9)?,
-        input_message_id: r.get(10)?, reply_seq: r.get(11)?, error: r.get(12)?,
+        input_message_id: r.get(10)?, reply_seq: r.get(11)?, error: r.get(12)?, pending_interjection: r.get(13)?,
     })
 }
 
@@ -577,7 +584,9 @@ pub fn runnable_turns(conn: &Connection) -> Result<Vec<Turn>> {
         JOIN butler_chat_group_member m ON m.id=t.member_id AND m.active=1
         WHERE t.state='queued' AND t.relay_confirmation_seq IS NULL
           AND NOT EXISTS(SELECT 1 FROM butler_chat_group_turn o WHERE o.member_id=t.member_id
-              AND (o.state='running' OR (o.state='queued' AND o.relay_confirmation_seq IS NULL AND o.id<t.id)))
+              AND (o.state='running' OR (o.state='queued' AND o.relay_confirmation_seq IS NULL
+                  AND ((o.interjection_of IS NOT NULL) > (t.interjection_of IS NOT NULL)
+                    OR ((o.interjection_of IS NULL) = (t.interjection_of IS NULL) AND o.id<t.id)))))
         ORDER BY t.id", TURN_COLUMNS.split(',').map(|c| format!("t.{c}")).collect::<Vec<_>>().join(",")), [], turn_row)
 }
 
@@ -835,6 +844,10 @@ pub fn post_user_files(conn: &mut Connection, group: i64, request_key: &str, bod
             params![group, seq, state])? == 1
     } else { false };
     let mut result = append(&tx, group, Sender::User, "message", body, reply_to, Some(key), !answered)?;
+    if !answered {
+        tx.execute("UPDATE butler_chat_group_turn SET pending_interjection=?2 WHERE group_id=?1 AND state='running'",
+            params![group, result.seq])?;
+    }
     if !files.is_empty() {
         tx.execute("INSERT INTO message(conversation_id,message_type,content,created_time,token_count,input_token_count,output_token_count)
             VALUES(?1,'user',?2,?3,0,0,0)", params![group,body,Utc::now()])?;
@@ -1042,7 +1055,12 @@ pub fn start_turn(conn: &mut Connection, id: i64) -> Result<Start> {
         tx.commit()?;
         return Ok(Start::Skipped);
     }
-    let (input, attachment_ids) = format_input(&tx, &room, &delta, t.trigger_seq, background_through, m.joined_after)?;
+    let interjected_after: Option<i64> = tx.query_row("SELECT p.input_through FROM butler_chat_group_turn t
+        LEFT JOIN butler_chat_group_turn p ON p.id=t.interjection_of WHERE t.id=?1", [id], |r| r.get(0))?;
+    let (mut input, attachment_ids) = format_input(&tx, &room, &delta, t.trigger_seq, background_through, m.joined_after, interjected_after)?;
+    if interjected_after.is_some() {
+        input.insert_str(0, "上一段执行尚未向群里交付。请接着已有结果处理原任务。如果有操作被中断，先核对实际结果，避免重复执行。\n\n");
+    }
     tx.execute("UPDATE butler_chat_group_turn SET state='running', input_through=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1",
         params![id, room.seq])?;
     let started = turn(&tx, id)?;
@@ -1154,7 +1172,9 @@ fn confirm_delivery(conn: &Connection, t: &Turn) -> Result<()> {
 
 /// 空回复占位和本地报错都不能证明收到输入。只查看该成员这次输入至下一次输入之间的输出。
 fn received_input(conn: &Connection, t: &Turn, m: &Member) -> Result<bool> {
-    let Some(input) = t.input_message_id else { return Ok(false); };
+    let Some(first) = t.input_message_id else { return Ok(false); };
+    let input: i64 = conn.query_row("SELECT coalesce(interjection_input_id,?2) FROM butler_chat_group_turn WHERE id=?1",
+        params![t.id, first], |r| r.get(0))?;
     Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM message WHERE conversation_id=?1 AND id>?2
         AND id<coalesce((SELECT min(input_message_id) FROM butler_chat_group_turn
             WHERE member_id=?3 AND input_message_id>?2),9223372036854775807)
@@ -1185,6 +1205,10 @@ pub fn finish_turn(conn: &mut Connection, id: i64, outcome: Outcome) -> Result<O
         return Ok(None);
     }
     let mut finished = Finished::default();
+    if !matches!(outcome, Outcome::Failed(_)) && interjection::handoff(&tx, &t)? {
+        tx.commit()?;
+        return Ok(Some(finished));
+    }
     if !matches!(outcome, Outcome::Failed(_)) || received_input(&tx, &t, &m)? {
         confirm_delivery(&tx, &t)?;
     }
@@ -1342,11 +1366,15 @@ pub fn reset_context(conn: &mut Connection, group: i64, expected: &[i64]) -> Res
 pub fn recover(conn: &mut Connection) -> Result<Vec<i64>> {
     let mut groups = Vec::new();
     for t in running_turns(conn)? {
-        let outcome = match evidence(conn, &t)? {
-            Evidence::Answer(body) => Outcome::Reply(body),
-            Evidence::Silent => Outcome::Silent,
-            Evidence::Failed(reason) => Outcome::Failed(reason),
-            Evidence::Pending => Outcome::Failed("应用重启时这次回复还没有完成，结果无法确认，没有自动重试".into()),
+        let outcome = if interjection::pending(conn, t.id)?.is_some() {
+            Outcome::Failed("应用重启时仍有待处理的用户插话，旧答复未发布".into())
+        } else {
+            match evidence(conn, &t)? {
+                Evidence::Answer(body) => Outcome::Reply(body),
+                Evidence::Silent => Outcome::Silent,
+                Evidence::Failed(reason) => Outcome::Failed(reason),
+                Evidence::Pending => Outcome::Failed("应用重启时这次回复还没有完成，结果无法确认，没有自动重试".into()),
+            }
         };
         if finish_turn(conn, t.id, outcome)?.is_some() && !groups.contains(&t.group_id) {
             groups.push(t.group_id);
@@ -1415,11 +1443,12 @@ fn clip_body(body: &str) -> String {
 }
 
 /// 成员看到的是一段普通的聊天记录：谁说了什么、回复了谁。不包含任何调度字段。
-fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq: i64, background_through: Option<i64>, joined_after: i64) -> Result<(String, Vec<i64>)> {
+fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq: i64, background_through: Option<i64>, joined_after: i64, interjected_after: Option<i64>) -> Result<(String, Vec<i64>)> {
     let mut blocks = Vec::new();
     let mut size = 0usize;
     for message in delta.iter().rev() {
         let mut files = Vec::new();
+        let interjection = message.from_user() && interjected_after.is_some_and(|through| message.seq > through);
         let block = if message.kind == "message" {
             let quote = match message.reply_to.filter(|seq| *seq > joined_after) {
                 Some(seq) => match message_or_none(conn, group.id, seq)? {
@@ -1432,15 +1461,19 @@ fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq
                 None => String::new(),
             };
             files.extend(message.attachment_list.iter().map(|f| f.id));
-            format!("{}{quote}：{}", speaker(message), clip_body(&message.body_with_files()))
+            if interjection {
+                format!("用户插话{quote}：{}\n如果与你无关请忽略。", message.body_with_files())
+            } else {
+                format!("{}{quote}：{}", speaker(message), clip_body(&message.body_with_files()))
+            }
         } else {
             // 系统提示是写给用户看的（“你邀请…”）；成员读到的“你”应当指用户，而不是它自己。
             let body = message.body.strip_prefix('你').map(|rest| format!("用户{rest}")).unwrap_or_else(|| message.body.clone());
             format!("〔系统〕{body}")
         };
         let chars = block.chars().count();
-        if !blocks.is_empty() && message.seq != trigger_seq && (blocks.len() >= INPUT_MESSAGE_LIMIT || size + chars > INPUT_CHAR_LIMIT) {
-            if message.seq < trigger_seq { break; }
+        if !blocks.is_empty() && message.seq != trigger_seq && !interjection && (blocks.len() >= INPUT_MESSAGE_LIMIT || size + chars > INPUT_CHAR_LIMIT) {
+            if message.seq < trigger_seq && interjected_after.is_none() { break; }
             continue;
         }
         size += chars;
@@ -1448,7 +1481,11 @@ fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq
     }
     let omitted = delta.len() - blocks.len();
     blocks.reverse();
-    let mut text = format!("群聊「{}」的新消息：\n\n", group.name);
+    let mut text = if interjected_after.is_some() {
+        String::new()
+    } else {
+        format!("群聊「{}」的新消息：\n\n", group.name)
+    };
     if omitted > 0 {
         text.push_str(&format!("（更早的 {omitted} 条群消息未展开）\n\n"));
     }

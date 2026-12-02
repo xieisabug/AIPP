@@ -54,6 +54,8 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 群成员专用的 `read_group_history` 按当前执行会话和有效成员身份读取入群后的本群公开发言，提供向前分页与原词查询。群成员读取位置以实际输出确认，本地写入输入仍可能遇到通道初始化失败。群聊与管家私聊的显式消息引用向模型提供完整可见正文，一行摘录仅供界面展示。
 
+群聊用户插话绑定发送时正在执行的每位成员。Pi/Codex 优先向活动回合追加文本。其他原生通道、含附件或追加失败时立即请求取消，确认原回合结束后在同一成员会话接续。普通模型正在生成时取消请求，已开始的工具在结果返回后带上插话继续。公开答复与检查待处理插话共用事务。排队成员开工时读取最新群消息，按已确认读取位置跳过重复回复。实现见 `db/butler_group/interjection.rs` 和 `api/butler_group_runtime/interjection.rs`。
+
 **聊天界面只有一套**（Ask 是单轮弹窗，只共用输入框）：
 - 输入框：ChatUI、管家私聊/总管家（经 `ConversationUI`）、Ask、管家群聊都直接用 `src/components/conversation/InputArea.tsx`，输入相关新功能加在这里即全部生效；各场景差异用能力 props 表达（不传 `handleChooseFile` = 不支持附件；`mentionCandidates` 替换 @ 候选，群聊传本群成员与“所有人”；`topChip` 引用条），不要再为某个场景手写输入框。发送语义各场景自理，但发送键约定一致：有内容即发送（回复中可插话/排队），空输入且在回复时为停止，空闲时点击空输入框的发送按钮会发送「继续你的工作」。
 - 会话命令共用输入框的菜单和发送处理。普通聊天与管家支持 `/compact`，管家另有 `/reload`。普通模型复用摘要检查点，Agent 走原生压缩；群聊按成员执行会话处理。提示词构建与普通回合共用，入口在 `api/ai_api/context_commands.rs`。

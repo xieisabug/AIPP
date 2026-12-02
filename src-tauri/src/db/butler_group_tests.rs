@@ -442,6 +442,127 @@ fn test_group_turn_for_already_delivered_trigger_is_skipped() {
 }
 
 #[test]
+fn test_group_interjection_reaches_each_running_member_once_and_waiters_read_at_start() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲", "乙", "丙"]);
+    let first = post_user(&mut conn, room.id, "first", "核对文件", None).unwrap();
+    let ids = route(&mut conn, room.id, first.seq, &members.iter().map(|m| m.id).collect::<Vec<_>>(), 1).unwrap();
+    let (a, _, _) = run(&mut conn, ids[0]);
+    let (b, _, _) = run(&mut conn, ids[1]);
+    let one = post_user(&mut conn, room.id, "one", "@甲 改看 B", None).unwrap();
+    let two = post_user(&mut conn, room.id, "two", "保留原件", Some(first.seq)).unwrap();
+    let duplicate = route(&mut conn, room.id, one.seq, &[members[0].id], 1).unwrap()[0];
+    for (t, m) in [(&a, &members[0]), (&b, &members[1])] {
+        let input = t.input_message_id;
+        assert!(interjection::tool_displaced(&conn, m.conversation_id, input).unwrap());
+        assert!(!interjection::after_tools(&mut conn, m.conversation_id, input).unwrap());
+        assert!(!interjection::after_tools(&mut conn, m.conversation_id, input).unwrap());
+        let (count, text): (i64, String) = conn.query_row("SELECT count(*),content FROM message
+            WHERE conversation_id=?1 AND json_extract(metadata_json,'$.origin')='butler_group_interjection'",
+            [m.conversation_id], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(count, 1);
+        assert!(text.contains("如果与你无关请忽略。") && text.contains("核对文件"));
+        assert!(text.find("@甲 改看 B").unwrap() < text.find("保留原件").unwrap());
+        assert_eq!(turn(&conn,t.id).unwrap().input_through, Some(two.seq));
+        finish_turn(&mut conn,t.id,Outcome::Reply("核对完毕".into())).unwrap();
+    }
+    assert!(matches!(start_turn(&mut conn, duplicate).unwrap(), Start::Skipped));
+    let (_, _, text) = run(&mut conn, ids[2]);
+    assert!(text.contains("保留原件") && !text.contains("如果与你无关请忽略。"));
+}
+
+#[test]
+fn test_group_interjection_before_publish_preserves_files_and_precedes_routed_reply() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let first = post_user(&mut conn, room.id, "first", "看旧图", None).unwrap();
+    let original = route(&mut conn, room.id, first.seq, &[members[0].id], 1).unwrap()[0];
+    let (t, member, _) = run(&mut conn, original);
+    conn.execute("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url) VALUES(9,-1,1,'new.png')", []).unwrap();
+    let post = post_user_files(&mut conn, room.id, "file", "看这张", None, &[9]).unwrap();
+    let routed = route(&mut conn, room.id, post.seq, &[member.id], 1).unwrap()[0];
+    assert!(interjection::live_text(&conn,&t,post.seq).unwrap().is_none());
+    let old = finish_turn(&mut conn, original, Outcome::Reply("旧图结论".into())).unwrap().unwrap();
+    assert!(old.reply.is_none());
+    let next = runnable_turns(&conn).unwrap();
+    assert_eq!(next.len(), 1);
+    assert_ne!(next[0].id, routed);
+    let Start::Run { input, attachment_ids, turn: next, .. } = start_turn(&mut conn,next[0].id).unwrap() else { panic!() };
+    assert!(input.contains("用户插话：看这张"));
+    assert_eq!(attachment_ids, [9]);
+    write_turn_input(&mut conn,next.id,member.conversation_id,&input,None,None,&mut []).unwrap();
+    assert!(interjection::after_tools(&mut conn,member.conversation_id,t.input_message_id).unwrap());
+    finish_turn(&mut conn,next.id,Outcome::Reply("新图结论".into())).unwrap();
+    assert!(matches!(start_turn(&mut conn,routed).unwrap(),Start::Skipped));
+}
+
+#[test]
+fn test_group_interjection_native_ack_preserves_later_post_and_stop_cancels_handoff() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let first = post_user(&mut conn,room.id,"a","开始",None).unwrap();
+    let id = route(&mut conn,room.id,first.seq,&[members[0].id],1).unwrap()[0];
+    let (t,m,_) = run(&mut conn,id);
+    let one = post_user(&mut conn,room.id,"b","第一句",None).unwrap();
+    let text = interjection::live_text(&conn,&t,one.seq).unwrap().unwrap();
+    let two = post_user(&mut conn,room.id,"c","第二句",None).unwrap();
+    interjection::record_live_text(&mut conn,&t,one.seq,&text).unwrap();
+    assert_eq!(interjection::pending(&conn,id).unwrap(),Some(two.seq));
+    let response = reply(&conn,m.conversation_id,"工具完成");
+    conn.execute("UPDATE message SET metadata_json=?2 WHERE id=?1",
+        params![response,r#"{"agent_activities":[{"kind":"file_write","status":"executing"}]}"#]).unwrap();
+    let input = t.input_message_id.unwrap();
+    assert!(interjection::after_interrupt(&mut conn,id,input).unwrap());
+    assert!(!interjection::after_interrupt(&mut conn,id,input).unwrap());
+    let queued = runnable_turns(&conn).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].trigger_seq, two.seq);
+    stop(&mut conn,room.id).unwrap();
+    assert!(runnable_turns(&conn).unwrap().is_empty());
+}
+
+#[test]
+fn test_group_interrupt_before_first_output_keeps_original_request_and_latest_posts() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let first = post_user(&mut conn, room.id, "a", "核对原件", None).unwrap();
+    let id = route(&mut conn, room.id, first.seq, &[members[0].id], 1).unwrap()[0];
+    let (t, member, _) = run(&mut conn, id);
+    post_user(&mut conn, room.id, "b", "改看附件", None).unwrap();
+    let last = post_user(&mut conn, room.id, "c", "只读", None).unwrap();
+    assert!(interjection::after_interrupt(&mut conn, id, t.input_message_id.unwrap()).unwrap());
+    assert!(super::member(&conn, member.id).unwrap().delivered_through < first.seq);
+    let next = runnable_turns(&conn).unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].trigger_seq, last.seq);
+    let (continued, same_member, text) = run(&mut conn, next[0].id);
+    assert_eq!(same_member.conversation_id, member.conversation_id);
+    assert!(text.contains("核对原件") && text.find("改看附件").unwrap() < text.find("只读").unwrap());
+    assert!(!text.contains("用户插话：核对原件"));
+    assert_eq!(text.matches("如果与你无关请忽略。").count(), 2);
+    post_user(&mut conn, room.id, "d", "停一下", None).unwrap();
+    stop(&mut conn, room.id).unwrap();
+    assert!(!interjection::after_interrupt(&mut conn, continued.id, continued.input_message_id.unwrap()).unwrap());
+    assert!(runnable_turns(&conn).unwrap().is_empty());
+}
+
+#[test]
+fn test_group_interjection_failed_continuation_keeps_unconfirmed_post_available() {
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let initial = post_user(&mut conn, room.id, "start", "开始", None).unwrap();
+    let id = route(&mut conn, room.id, initial.seq, &[members[0].id], 1).unwrap()[0];
+    let (t, member, _) = run(&mut conn, id);
+    let source = reply(&conn, member.conversation_id, "工具执行结果");
+    let extra = post_user(&mut conn, room.id, "extra", "改用 B", None).unwrap();
+    let next = route(&mut conn, room.id, extra.seq, &[member.id], 1).unwrap()[0];
+    assert!(!interjection::after_tools(&mut conn, member.conversation_id, Some(source)).unwrap());
+    finish_turn(&mut conn, t.id, Outcome::Failed("模型请求失败".into())).unwrap();
+    assert_eq!(super::member(&conn,member.id).unwrap().delivered_through, initial.seq);
+    assert!(run(&mut conn,next).2.contains("改用 B"));
+}
+
+#[test]
 fn test_group_member_mentions_review_each_tenth_relay_and_only_pause_confirmed_branch() {
     let mut conn = setup();
     let (group, members) = group_with(&mut conn, &["张三", "李四", "王五"]);
@@ -633,9 +754,9 @@ fn test_group_recover_publishes_finished_answer_and_reports_unknown() {
     let (group, members) = group_with(&mut conn, &["张三", "李四"]);
     let question = post_user(&mut conn, group.id, "q", "你好", None).unwrap();
     let turns = route(&mut conn, group.id, question.seq, &[members[0].id], 1).unwrap();
+    let other = post_user(&mut conn, group.id, "q2", "@李四 在吗", None).unwrap();
     let (_, zhang, _) = run(&mut conn, turns[0]);
     reply(&conn, zhang.conversation_id, "已经答完");
-    let other = post_user(&mut conn, group.id, "q2", "@李四 在吗", None).unwrap();
     let pending = route(&mut conn, group.id, other.seq, &[members[1].id], 1).unwrap();
     run(&mut conn, pending[0]);
     assert_eq!(recover(&mut conn).unwrap(), vec![group.id]);
@@ -768,12 +889,13 @@ fn test_group_member_quote_marker_becomes_reply_to_visible_message() {
     let turns = route(&mut conn, group.id, sheet.seq, &[zhang.id], 1).unwrap();
     let (turn, _, _) = run(&mut conn, turns[0]);
     // 张三开始回复之后才出现的消息，他没看到，不能被他引用
-    let later = post_user(&mut conn, group.id, "q3", "评审几点开始我也想知道", None).unwrap();
+    append(&conn, group.id, Sender::Member(li), "message", "评审几点开始我也想知道", None, None, false).unwrap();
     let published = finish_turn(&mut conn, turn.id, Outcome::Reply("[[QUOTE:评审几点开始]]\n下午两点。".into()))
         .unwrap().unwrap().reply.unwrap();
     assert_eq!(published.reply_to, Some(review.seq));
     assert_eq!(published.body, "下午两点。", "引用标记不出现在群消息正文里");
     // 其他成员读到的聊天记录里能看出张三回复的是哪一条
+    let later = post_user(&mut conn, group.id, "q3", "@李四 看看", None).unwrap();
     let again = route(&mut conn, group.id, later.seq, &[li.id], 1).unwrap();
     let (_, _, input) = run(&mut conn, again[0]);
     assert!(input.contains("张三（回复 用户：「明天的评审几点开始？」）：下午两点。"), "{input}");
@@ -800,6 +922,7 @@ fn test_credential_anchor_is_stable_for_running_turn_and_exact_for_published_rep
     assert_eq!(credential_request_anchor(&conn, member.conversation_id, source).unwrap(), Some(anchor.clone()));
     assert!(credential_request_anchor(&conn, members[1].conversation_id, source).unwrap().is_none());
     assert!(credential_request_anchor(&conn, member.conversation_id, source + 1000).unwrap().is_none());
+    assert!(!interjection::after_tools(&mut conn, member.conversation_id, Some(source)).unwrap());
     let final_source = reply(&conn, member.conversation_id, "synthetic final reply");
     let published = finish_turn(&mut conn, active.id, Outcome::Reply("synthetic final reply".into())).unwrap().unwrap().reply.unwrap();
     assert_eq!(credential_request_anchor(&conn, member.conversation_id, final_source).unwrap(),

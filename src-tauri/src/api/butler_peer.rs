@@ -712,11 +712,11 @@ pub(crate) async fn halt_turn(app: &AppHandle, conversation: i64, assistant: Str
     halt_turn_for_delivery(app, conversation, assistant, None).await
 }
 
-async fn halt_turn_for_delivery(app: &AppHandle, conversation: i64, assistant: String, exchange: Option<i64>) -> anyhow::Result<HaltReport> {
+pub(super) async fn halt_turn_for_delivery(app: &AppHandle, conversation: i64, assistant: String, owner: Option<&str>) -> anyhow::Result<HaltReport> {
     use crate::mcp::builtin_mcp::{interaction::InteractionState, OperationState};
     let mut report = HaltReport { conversation_id: conversation, assistant, ..Default::default() };
     report.model_cancelled = app.state::<ConversationActivityManager>().get_runtime_state(conversation).await.is_running;
-    if exchange.is_some() {
+    if owner.is_some() {
         // A retained idle native session can coexist with a newer API-model
         // turn. Cancel its token before resolving questions or rejecting tools.
         app.state::<crate::state::message_token::MessageTokenManager>().cancel_request(conversation).await;
@@ -761,12 +761,12 @@ async fn halt_turn_for_delivery(app: &AppHandle, conversation: i64, assistant: S
         }
     }
     if let Some(session) = crate::api::ai::agent_driver::lifecycle::lookup_session(app, conversation).await? {
-        if let Some(exchange) = exchange {
-            super::ai_api::native_queue::cancel_for_peer(app, conversation, exchange, &session).await?;
+        if let Some(owner) = owner {
+            super::ai_api::native_queue::cancel_for_handoff(app, conversation, owner, &session).await?;
         } else {
             session.handle.cancel_current_prompt().await.map_err(|e| anyhow!(e.to_string()))?;
         }
-    } else if exchange.is_none() {
+    } else if owner.is_none() {
         app.state::<crate::state::message_token::MessageTokenManager>().cancel_request(conversation).await;
     }
     crate::mcp::execution_api::cancel_mcp_tool_calls_by_conversation(app, conversation)

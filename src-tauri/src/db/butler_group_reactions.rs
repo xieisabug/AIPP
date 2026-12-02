@@ -257,9 +257,11 @@ pub fn set_user(conn: &mut Connection, group: i64, seq: i64, emoji: &str, active
 pub fn set_member(conn: &mut Connection, conversation: i64, input: i64, assistant: i64, identity: &str, request: MemberRequest) -> Result<(Update, bool)> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (group, name, joined, trigger, through): (i64,String,i64,i64,i64) = tx.query_row(
-        "SELECT t.group_id,m.name,m.joined_after,t.trigger_seq,t.input_through
+        "SELECT t.group_id,m.name,m.joined_after,
+            CASE WHEN t.input_message_id=?2 THEN t.trigger_seq ELSE t.input_through END,t.input_through
         FROM butler_chat_group_member m JOIN butler_chat_group_turn t ON t.member_id=m.id
-        WHERE m.conversation_id=?1 AND t.input_message_id=?2 AND m.assistant_id=?3 AND m.active=1 AND t.state='running'",
+        WHERE m.conversation_id=?1 AND (t.input_message_id=?2 OR t.interjection_input_id=?2)
+            AND m.assistant_id=?3 AND m.active=1 AND t.state='running'",
         params![conversation,input,assistant], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))
         .optional()?.with_context(|| format!("群成员会话 #{conversation} 的原回复已结束、被停止或成员已移出"))?;
     let seq = request.seq.unwrap_or(trigger);

@@ -135,11 +135,13 @@ fn ensure_direct_user(conn: &Connection, conversation: i64, task: bool, message:
 
 /// 群成员这次回复是否直接回应了用户发言，且仍在进行。返回群里那条用户发言作为来源。
 fn group_turn_source(conn: &Connection, group: i64, member: i64, message: i64, meta: &Value) -> Result<Source> {
-    ensure!(meta["origin"] == "butler_group", "消息 #{message} 不是群聊投递给成员的输入，不能写入群记忆");
+    let interjection = meta["origin"] == "butler_group_interjection";
+    ensure!(interjection || meta["origin"] == "butler_group", "消息 #{message} 不是群聊投递给成员的输入，不能写入群记忆");
     let turn_id = meta["turn_id"].as_i64().with_context(|| format!("群聊输入 #{message} 缺少回复编号"))?;
     let (turn_group, turn_member, trigger, state, input): (i64, i64, i64, String, Option<i64>) = conn.query_row(
-        "SELECT group_id, member_id, trigger_seq, state, input_message_id FROM butler_chat_group_turn WHERE id=?1",
-        [turn_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?
+        "SELECT group_id, member_id, CASE WHEN ?2 THEN input_through ELSE trigger_seq END, state,
+            CASE WHEN ?2 THEN interjection_input_id ELSE input_message_id END FROM butler_chat_group_turn WHERE id=?1",
+        params![turn_id, interjection], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?
         .with_context(|| format!("群回复 #{turn_id} 已不存在"))?;
     ensure!(turn_group == group && turn_member == member && input == Some(message),
         "群回复 #{turn_id} 与当前成员会话不一致（群 #{group}，成员 #{member}，输入 #{message}）");

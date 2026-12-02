@@ -38,7 +38,11 @@ pub(crate) async fn finish_turn(app: &tauri::AppHandle, window: &tauri::Window, 
     }
 }
 
-fn active(session: &AgentSessionLookup) -> Result<bool, AppError> {
+pub(crate) fn supports_live_steer(driver: &str) -> bool {
+    matches!(driver, "pi" | "codex_app_server")
+}
+
+pub(crate) fn active(session: &AgentSessionLookup) -> Result<bool, AppError> {
     session.snapshot.get("has_active_prompt").or_else(|| session.snapshot.get("is_busy"))
         .and_then(serde_json::Value::as_bool)
         .ok_or_else(|| AppError::ProviderError(format!("{} session {} omitted active-turn state", session.handle.metadata().id, session.run_id)))
@@ -50,7 +54,7 @@ pub(crate) async fn bound_turn_active(app: &tauri::AppHandle, conversation: i64)
     active(&session)
 }
 
-pub(super) fn pi_permission_changed(app: &tauri::AppHandle, session: &AgentSessionLookup) -> Result<bool, AppError> {
+pub(crate) fn pi_permission_changed(app: &tauri::AppHandle, session: &AgentSessionLookup) -> Result<bool, AppError> {
     if session.handle.metadata().id != "pi" { return Ok(false); }
     let binding = session.binding.as_ref().ok_or_else(|| AppError::ProviderError("Pi 会话缺少提供商绑定".into()))?;
     let conn = ConversationDatabase::new(app)?.get_connection()?;
@@ -89,22 +93,22 @@ async fn wait_for_interrupted_turn(
 }
 
 /// Use the same terminal acknowledgement as a composer handoff. The caller holds
-/// conversation admission until the replacement peer input has been persisted.
-pub(crate) async fn cancel_for_peer(app: &tauri::AppHandle, conversation: i64, exchange: i64, session: &AgentSessionLookup) -> Result<(), AppError> {
+/// conversation admission while cancelling the displaced turn.
+pub(crate) async fn cancel_for_handoff(app: &tauri::AppHandle, conversation: i64, owner: &str, session: &AgentSessionLookup) -> Result<(), AppError> {
     if !active(session)? { return Ok(()); }
     let stop = CancellationToken::new();
     let (terminal, settled) = tokio::sync::oneshot::channel();
     {
         let mut pending = HANDOFFS.lock().unwrap();
         if pending.contains_key(&conversation) {
-            return Err(AppError::ProviderError(format!("会话 {conversation} 正在切换回合，协作 #{exchange} 未打断当前回合")));
+            return Err(AppError::ProviderError(format!("会话 {conversation} 正在切换回合，{owner} 未打断当前回合")));
         }
         pending.insert(conversation, Handoff { queue_id: None, stop: stop.clone(), run: session.run_id.clone(), terminal: Some(terminal) });
     }
     let result = async {
         let current = lifecycle::lookup_session(app, conversation).await?;
         let Some(current) = current.filter(|current| current.run_id == session.run_id) else {
-            return Err(AppError::ProviderError(format!("协作 #{exchange} 打断前原生通道已切换 [run={}]", session.run_id)));
+            return Err(AppError::ProviderError(format!("{owner} 打断前原生通道已切换 [run={}]", session.run_id)));
         };
         if !active(&current)? { return Ok(()); }
         wait_for_interrupted_turn(current.handle.cancel_current_prompt(), settled, &stop,
@@ -125,7 +129,7 @@ pub(super) async fn interrupt(app: &tauri::AppHandle, window: &tauri::Window, ro
     let driver = session.handle.metadata().id;
     let db = ConversationDatabase::new(app)?;
     let owner = db.conversation_repo()?.read(conversation)?.and_then(|c| c.assistant_id);
-    let steer = matches!(driver, "pi" | "codex_app_server") && owner == Some(row.assistant_id)
+    let steer = supports_live_steer(driver) && owner == Some(row.assistant_id)
         && !pi_permission_changed(app, &session)?;
     let stop = CancellationToken::new();
     let (terminal, settled) = tokio::sync::oneshot::channel();

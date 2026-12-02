@@ -1239,6 +1239,34 @@ fn broadcast_mcp_tool_call_update(app_handle: &tauri::AppHandle, tool_call: &MCP
     }
 }
 
+/// A group interjection invalidates outstanding tool proposals on this input.
+/// The database claim leaves calls that have already begun alone.
+pub(crate) async fn skip_group_tool_proposals(app: &tauri::AppHandle, conversation: i64, input: i64) -> Result<bool> {
+    let db = MCPDatabase::new(app)?;
+    let conn = ConversationDatabase::new(app)?.get_connection()?;
+    let mut executing = false;
+    for call in db.get_mcp_tool_calls_by_conversation(conversation)? {
+        let source = call.assistant_message_id.or(call.message_id);
+        if !matches!(call.status.as_str(), "pending" | "executing") || !source.is_some_and(|id| id >= input)
+            || !crate::db::butler_group::interjection::tool_displaced(&conn, conversation, source)? {
+            continue;
+        }
+        if call.status == "executing" {
+            executing = true;
+            continue;
+        }
+        if db.skip_unstarted_mcp_tool_call(call.id, crate::db::mcp_db::UNSTARTED_TOOL_CALL_SKIP_REASON)? {
+            let _ = crate::mcp::tool_review::cancel_tool_review(call.id).await;
+            let updated = db.get_mcp_tool_call(call.id)?;
+            broadcast_mcp_tool_call_update(app, &updated);
+            app.state::<ConversationActivityManager>().finish_mcp_call(app, conversation, call.id).await;
+        } else if db.get_mcp_tool_call(call.id)?.status == "executing" {
+            executing = true;
+        }
+    }
+    Ok(executing)
+}
+
 fn continuation_anchor_message_id(tool_call: &MCPToolCall) -> Option<i64> {
     tool_call.assistant_message_id.or(tool_call.message_id)
 }
@@ -2401,10 +2429,18 @@ async fn execute_mcp_tool_call_on_current_thread(
 
     // Recheck after asynchronous hooks and immediately before committing an operation.
     let goal_conn=ConversationDatabase::new(&app_handle).map_err(|e|e.to_string())?.get_connection().map_err(|e|e.to_string())?;
-    let current=crate::db::butler_goal::assert_message_current(&goal_conn,tool_call.conversation_id,tool_call.assistant_message_id.or(tool_call.message_id));
+    let source = tool_call.assistant_message_id.or(tool_call.message_id);
+    let current=crate::db::butler_goal::assert_message_current(&goal_conn,tool_call.conversation_id,source);
+    let interjected = kind == crate::db::butler_group::MEMBER_KIND
+        && crate::db::butler_group::interjection::tool_displaced(&goal_conn, tool_call.conversation_id, source)
+            .map_err(|error| error.to_string())?;
     drop(goal_conn);
     if let Err(error)=current {
         return handle_tool_execution_result(&app_handle,&state,&feature_config_state,&window,call_id,tool_call,Err(error.to_string()),is_retry,false).await;
+    }
+    if interjected {
+        return handle_tool_execution_result(&app_handle, &state, &feature_config_state, &window, call_id, tool_call,
+            Err(crate::db::mcp_db::UNSTARTED_TOOL_CALL_SKIP_REASON.to_string()), is_retry, false).await;
     }
     // 执行工具
     let cancel_token = register_cancel_token(call_id).await;

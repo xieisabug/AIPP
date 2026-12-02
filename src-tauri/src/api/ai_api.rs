@@ -2523,7 +2523,9 @@ pub(crate) async fn tool_result_continue_ask_ai_impl(
     let _ =
         window.emit(format!("conversation_event_{}", conversation_id_i64).as_str(), update_event);
 
-    if try_dispatch_queued_message(&app_handle, &window, conversation_id_i64, true).await
+    if (_conversation.conversation_kind == crate::db::butler_group::MEMBER_KIND
+        && yield_to_group_interjection(&app_handle, &db, conversation_id_i64, source_message_id).await?)
+        || try_dispatch_queued_message(&app_handle, &window, conversation_id_i64, true).await
         || crate::api::butler_peer::after_model_tools(&app_handle, conversation_id_i64, source_message_id).await? {
         info!(
             conversation_id = conversation_id_i64,
@@ -2932,7 +2934,9 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         return Err(AppError::NoModelFound);
     }
 
-    if try_dispatch_queued_message(&app_handle, &window, conversation_id, true).await
+    if (_conversation.conversation_kind == crate::db::butler_group::MEMBER_KIND
+        && yield_to_group_interjection(&app_handle, &db, conversation_id, source_message_id).await?)
+        || try_dispatch_queued_message(&app_handle, &window, conversation_id, true).await
         || crate::api::butler_peer::after_model_tools(&app_handle, conversation_id, source_message_id).await? {
         info!(
             conversation_id,
@@ -5276,6 +5280,18 @@ fn validate_continuation_identity(conn: &rusqlite::Connection, conversation: i64
         return Err(AppError::UnknownError("工具结果缺少原始回合身份".into()));
     }
     Ok(())
+}
+
+async fn yield_to_group_interjection(app: &tauri::AppHandle, db: &ConversationDatabase, conversation: i64,
+    source: Option<i64>) -> Result<bool, AppError> {
+    if !crate::db::butler_group::interjection::after_tools(&mut db.get_connection()?, conversation, source)? {
+        return Ok(false);
+    }
+    if let Some(source) = source {
+        app.state::<ConversationActivityManager>().finish_continuation(app, conversation, source).await;
+    }
+    crate::api::butler_group_runtime::wake();
+    Ok(true)
 }
 
 fn prepare_queued_goal(conn: &rusqlite::Connection, conversation: i64, intent: Option<&str>, prompt: &str) -> Result<Option<i64>, AppError> {

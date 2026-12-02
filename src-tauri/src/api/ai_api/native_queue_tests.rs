@@ -3,6 +3,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+#[test]
+fn test_native_queue_uses_live_steer_only_for_implemented_drivers() {
+    for driver in ["codex_app_server", "pi"] {
+        assert!(super::supports_live_steer(driver), "{driver}");
+    }
+    for driver in ["claude_sdk", "acp", "cursor", "opencode", "kiro", "antigravity"] {
+        assert!(!super::supports_live_steer(driver), "{driver}");
+    }
+}
+
 #[tokio::test]
 async fn test_native_queue_interrupt_waits_for_terminal_after_cancel_ack() {
     let (terminal, settled) = oneshot::channel();
