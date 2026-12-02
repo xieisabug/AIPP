@@ -14,14 +14,16 @@ interface SendButtonContext {
     windowLabel: string;
 }
 
-export function useSendButtonSlots(plugins: LoadedPlugin[] | undefined, {
+export function useSendButtonSlots(plugins: LoadedPlugin[] | null | undefined, {
     conversationId, conversationName, assistantId, assistantName, isResponding, inputText, fileCount, isMobile, windowLabel,
 }: SendButtonContext) {
     const { config } = useDisplayConfig();
-    const activeTheme = config?.theme ?? "default";
+    const activeTheme = config && (config.theme || "default");
     return useMemo(() => {
+        // null 表示窗口还在加载插件；空列表表示加载结束且没有插件。
+        if (plugins === null || (!activeTheme && plugins?.length)) return { sendButtonPending: true };
         const context = {
-            activeTheme, conversationId, conversationName, assistantId, assistantName,
+            activeTheme: activeTheme ?? "default", conversationId, conversationName, assistantId, assistantName,
             isResponding, inputText, fileCount, placement: "bottom", isMobile, windowLabel,
         };
         return {

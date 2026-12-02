@@ -279,9 +279,12 @@ describe("ButlerGroupChat", () => {
                     ? <span>{context.isResponding ? "折扇" : "叶子"}</span> : null },
         };
         displayConfig.theme = "leaf";
-        const view = () => <AntiLeakageProvider enabled={false}><ButlerGroupChat pluginList={[plugin]}
+        const view = (plugins: LoadedPlugin[] | null) => <AntiLeakageProvider enabled={false}><ButlerGroupChat pluginList={plugins}
             groupId={7} chiefName="总管家" assistants={[]} onDeleted={() => {}} /></AntiLeakageProvider>;
-        const mounted = render(view());
+        const mounted = render(view(null));
+        await screen.findByLabelText("群聊消息");
+        expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
+        mounted.rerender(view([plugin]));
         const send = await screen.findByRole("button", { name: "发送" });
         expect(within(send).getByText("叶子")).toBeInTheDocument();
         expect(send.hasAttribute("data-custom-visual")).toBe(slot === "visual");
@@ -294,7 +297,7 @@ describe("ButlerGroupChat", () => {
         const stop = await screen.findByRole("button", { name: "停止" });
         expect(within(stop).getByText("折扇")).toBeInTheDocument();
         displayConfig.theme = "default";
-        mounted.rerender(view());
+        mounted.rerender(view([plugin]));
         expect(within(stop).queryByText("折扇")).toBeNull();
         expect(stop).not.toHaveAttribute("data-custom-visual");
     });

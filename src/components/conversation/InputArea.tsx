@@ -118,6 +118,7 @@ interface InputAreaProps {
     sidebarVisible?: boolean;
     sendButtonIcon?: ReactNode;
     sendButtonVisual?: ReactNode;
+    sendButtonPending?: boolean;
     commandMode?: "chat" | "butler";
     onContextCommand?: (command: ContextCommand) => Promise<void>;
     acpAvailableCommands?: AcpAvailableCommand[];
@@ -176,6 +177,7 @@ const InputArea = React.memo(
                 sidebarVisible = false,
                 sendButtonIcon,
                 sendButtonVisual,
+                sendButtonPending,
                 commandMode,
                 onContextCommand,
                 acpAvailableCommands = EMPTY_ACP_COMMANDS,
@@ -1637,7 +1639,7 @@ const InputArea = React.memo(
                             }
                         />
                     ) : null}
-                    <CircleButton
+                    {!sendButtonPending && <CircleButton
                         size={isMobile ? "medium" : placement === "bottom" ? "large" : "medium"}
                         disabled={waitingForAttachments}
                         onClick={event => submit(!aiIsResponsing && !hasInput ? "继续你的工作" : undefined, event.ctrlKey || event.metaKey)}
@@ -1657,7 +1659,7 @@ const InputArea = React.memo(
                                 ? { right: sendButtonRight }
                                 : undefined
                         }
-                    />
+                    />}
 
                     <SlashCompletionList
                         visible={slashListVisible}

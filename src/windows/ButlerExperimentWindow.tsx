@@ -100,7 +100,7 @@ import { useApprovalSurface } from "@/hooks/useApprovalAttention";
 import { useNotificationDestination } from "@/hooks/useNotificationDestination";
 import { useAcpElicitation } from "@/hooks/useAcpElicitation";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
-import { pluginRuntime } from "@/services/PluginRuntime";
+import { pluginRuntime, type LoadedPlugin } from "@/services/PluginRuntime";
 
 type ButlerScheduledTask = Pick<ScheduledTask, "id" | "needsAttention" | "butlerMode">;
 
@@ -156,7 +156,7 @@ function ButlerExperimentWindow() {
     const mainLoadRequestRef = useRef(0);
     const resettingMainConversationRef = useRef(false);
     const mainConversationIdRef = useRef("");
-    const [pluginList, setPluginList] = useState<any[]>([]);
+    const [pluginList, setPluginList] = useState<LoadedPlugin[] | null>(null);
     const [assistants, setAssistants] = useState<AssistantListItem[]>([]);
     const [mainConversationId, setMainConversationId] = useState<string>("");
     const [tasks, setTasks] = useState<ButlerTaskListItem[]>([]);
@@ -313,24 +313,25 @@ function ButlerExperimentWindow() {
     }, [activePreview]);
     const selectContact = useCallback(async (assistant?: AssistantListItem) => {
         restoreContact.current = false;
-        setHistoryView(null);
-        setGroupId(null);
-        localStorage.removeItem("butler-last-group");
         const request = ++contactRequest.current;
-        if (!assistant) {
-            localStorage.removeItem("butler-last-contact");
-            setContact(null);
-            return;
-        }
         try {
-            const conversationId = await invoke<number>("open_butler_contact", { assistantId: assistant.id });
-            if (request === contactRequest.current) {
-                localStorage.setItem("butler-last-contact", String(assistant.id));
+            const conversationId = assistant
+                ? await invoke<number>("open_butler_contact", { assistantId: assistant.id })
+                : null;
+            if (request !== contactRequest.current) return;
+            setHistoryView(null);
+            setGroupId(null);
+            localStorage.removeItem("butler-last-group");
+            if (assistant && conversationId !== null) {
                 setContact({ assistantId: assistant.id, conversationId });
+                localStorage.setItem("butler-last-contact", String(assistant.id));
                 void loadPreviews();
+            } else {
+                setContact(null);
+                localStorage.removeItem("butler-last-contact");
             }
         } catch (error) {
-            if (request === contactRequest.current) toast.error(`无法打开${assistant.name}的私聊：${error}`);
+            if (assistant && request === contactRequest.current) toast.error(`无法打开${assistant.name}的私聊：${error}`);
         }
     }, [loadPreviews]);
     const selectGroup = useCallback((group: Pick<ButlerGroupSummary, "id">) => {
@@ -374,11 +375,12 @@ function ButlerExperimentWindow() {
                 return;
             }
             const conversationId = String(conversation);
-            setGroupId(null);
             if (position) setPendingScroll({ conversationId, messageId: position });
             if (conversationId === mainConversationId) { void selectContact(undefined); return; }
             const target = assistants.find(a => a.id === previews.find(p => p.conversationId === conversation)?.assistantId);
             if (target) { void selectContact(target); return; }
+            ++contactRequest.current;
+            setGroupId(null);
             setHistoryView({ conversationId, title: "查看会话" });
         };
         window.addEventListener("butler-proactive-open", open);
@@ -406,6 +408,7 @@ function ButlerExperimentWindow() {
             return;
         }
         // 已归档主会话、派工任务（以及已删除助手的私聊）在管家窗口内只读打开
+        ++contactRequest.current;
         setGroupId(null);
         setHistoryView({ conversationId, title: hit.conversation_name });
         if (hit.message_id) setPendingScroll({ conversationId, messageId: hit.message_id });
@@ -1176,7 +1179,7 @@ function ButlerExperimentWindow() {
                     data-aipp-slot="butler-task-rail"
                 >
                     <ButlerContactList chief={butlerDisplayName} contacts={assistants} selected={contact?.assistantId}
-                        focused={focused} ready={!!mainConversationId} previews={previews} plugins={pluginList} activity={contactActivity}
+                        focused={focused} ready={!!mainConversationId} previews={previews} plugins={pluginList ?? []} activity={contactActivity}
                         error={rosterError} onRefresh={loadAssistants} onSelect={selectContact}
                         onSearch={() => setSearchOpen(true)} onOpenSettings={handleOpenSettings}
                         onOpenProactive={proactive.saved?.enabled ? () => setProactiveCenterOpen(true) : undefined}

@@ -72,6 +72,7 @@ interface AgentRuntimeInfo {
 // 导入新创建的 hooks
 import { usePluginManagement } from "@/hooks/usePluginManagement";
 import { useSendButtonSlots } from "@/hooks/useSendButtonSlots";
+import type { LoadedPlugin } from "@/services/PluginRuntime";
 import { useScrollManagement } from "@/hooks/useScrollManagement";
 import { useColdStartHold } from "@/hooks/useColdStartReveal";
 import { useConversationDraft } from "@/hooks/useConversationDraft";
@@ -270,12 +271,13 @@ function AcpConfigSelect({ option, disabled, onChange }: AcpConfigSelectProps) {
 }
 
 const EMPTY_STREAMS = new Map();
+const EMPTY_PLUGINS: LoadedPlugin[] = [];
 
 interface ConversationUIProps {
     assistantRoster?: AssistantListItem[];
     conversationId: string;
     onChangeConversationId: (conversationId: string) => void;
-    pluginList: any[];
+    pluginList: any[] | null;
     isMobile?: boolean;
     hideHeader?: boolean;
     hideSidebar?: boolean;
@@ -339,7 +341,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             conversationId,
             assistantRoster,
             onChangeConversationId,
-            pluginList,
+            pluginList: loadedPlugins,
             isMobile = false,
             hideHeader = false,
             hideSidebar = false,
@@ -361,6 +363,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         },
         ref
     ) => {
+        const pluginList = loadedPlugins ?? EMPTY_PLUGINS;
         const resultOnly = windowLabel === "butler_experiment" && !showExecutionDetails;
         const framelessTitleBar = useFramelessTitleBar();
         const rejectReadOnlyAction = useCallback(() => {
@@ -2187,7 +2190,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             return rendered;
         }, [butlerQuoteAvailable, readOnly, renderPluginMessageActions]);
 
-        const sendButtonSlots = useSendButtonSlots(pluginList, {
+        const sendButtonSlots = useSendButtonSlots(loadedPlugins, {
             conversationId: conversation?.id ?? null,
             assistantId: conversation?.assistant_id ?? null,
             conversationName: conversation?.name ?? "",

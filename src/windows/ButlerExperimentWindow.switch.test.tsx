@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ButlerExperimentWindow from "./ButlerExperimentWindow";
 
@@ -11,10 +11,13 @@ vi.mock("@/services/PluginRuntime", () => ({ pluginRuntime: { loadPlugins: async
 vi.mock("@/components/ConversationUI", () => ({
     default: ({ conversationId }: { conversationId: string }) => <output aria-label="聊天视图">{conversationId}</output>,
 }));
+vi.mock("@/components/butler/ButlerGroupChat", () => ({
+    default: ({ groupId }: { groupId: number }) => <output aria-label="群聊视图">{groupId}</output>,
+}));
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("在联系人列表中切换和返回时保留同一个聊天视图", async () => {
+beforeEach(() => {
     const storage = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null,
         setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) });
@@ -30,10 +33,28 @@ it("在联系人列表中切换和返回时保留同一个聊天视图", async (
     mockInvokeHandler("open_butler_contact", () => 20);
     mockInvokeHandler("take_notification_destination", () => null);
     mockInvokeHandler("get_platform", () => "windows");
+});
+
+it("在联系人列表中切换和返回时保留同一个聊天视图", async () => {
     render(<ButlerExperimentWindow />);
     const main = await screen.findByText("10", { selector: "output" });
     fireEvent.click(await screen.findByRole("button", { name: /测试联系人/ }));
     expect(await screen.findByText("20", { selector: "output" })).toBe(main);
     fireEvent.click(screen.getByRole("button", { name: "总管家" }));
     expect(await screen.findByText("10", { selector: "output" })).toBe(main);
+});
+
+it("从群聊切到联系人时保留群聊直到目标私聊就绪", async () => {
+    const group = { id: 7, name: "测试小组", members: [], typing: [], last_message: null };
+    mockInvokeHandler("list_butler_groups", () => [group]);
+    let openContact!: (id: number) => void;
+    mockInvokeHandler("open_butler_contact", () => new Promise<number>(resolve => { openContact = resolve; }));
+    render(<ButlerExperimentWindow />);
+    fireEvent.click(await screen.findByRole("button", { name: /^测试小组/ }));
+    const groupView = await screen.findByLabelText("群聊视图");
+    fireEvent.click(screen.getByRole("button", { name: /^测试联系人/ }));
+    expect(groupView).toBeInTheDocument();
+    expect(screen.queryByLabelText("聊天视图")).toBeNull();
+    await act(async () => openContact(20));
+    expect(await screen.findByLabelText("聊天视图")).toHaveTextContent("20");
 });

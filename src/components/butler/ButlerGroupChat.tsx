@@ -39,7 +39,7 @@ import { groupReadKey, mentionTargets, mergeMessages } from "./butlerGroupModel"
 interface Props {
     ref?: Ref<{ toggleSidebar: () => void }>;
     groupId: number;
-    pluginList?: LoadedPlugin[];
+    pluginList?: LoadedPlugin[] | null;
     sourceSeq?: number;
     permissions?: GroupPermission[];
     onSourceLocated?: () => void;
@@ -94,7 +94,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
     const revision = useRef(0);
     const reactionStore = useMemo(() => createGroupReactionStore(groupId), [groupId]);
     const replying = !!detail && (detail.routing || detail.turns.length > 0);
-    const { sendButtonVisual, sendButtonIcon } = useSendButtonSlots(detail ? pluginList : undefined, {
+    const { sendButtonVisual, sendButtonIcon, sendButtonPending } = useSendButtonSlots(detail ? pluginList : undefined, {
         conversationId: groupId,
         conversationName: detail?.name ?? "",
         assistantId: null,
@@ -416,7 +416,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
             {/* 消息列表与私聊同一套（见 ButlerGroupTranscript）：输入框悬浮在列表底部之上，尾部空间由列表留出。 */}
             <GroupEmojiProvider><GroupReactionContext.Provider value={reactionStore}>
             <ButlerGroupTranscript openingSeq={opening?.seq} pagedAtOpen={opening?.paged} gapBefore={backfill ? opening?.gap : undefined} results={results} speakers={speakers} permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
-                pluginList={pluginList} syncedHistory={detail.synced && displayMessages === messages}
+                pluginList={pluginList ?? undefined} syncedHistory={detail.synced && displayMessages === messages}
                 sourceSeq={sidebarSeq ?? sourceSeq} onSourceLocated={sidebarSeq === undefined ? onSourceLocated : () => setSidebarSeq(undefined)}
                 messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} />
             </GroupReactionContext.Provider></GroupEmojiProvider>
@@ -435,6 +435,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
                 handleSend={handleSend}
                 aiIsResponsing={replying}
                 placement="bottom"
+                sendButtonPending={sendButtonPending}
                 sendButtonVisual={sending || stopping ? undefined : sendButtonVisual}
                 sendButtonIcon={sending || stopping ? <Loader2 size={20} className="animate-spin text-action-foreground" /> : sendButtonIcon}
                 commandMode="butler"
