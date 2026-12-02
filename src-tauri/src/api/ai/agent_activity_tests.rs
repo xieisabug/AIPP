@@ -78,6 +78,32 @@ fn test_agent_activity_mcp_and_unknown_tools_are_not_misclassified() {
 }
 
 #[test]
+fn test_native_activity_checkpoint_survives_an_unfinished_turn() {
+    let repo = MessageRepository::new(database_fixture::create_test_db());
+    let message = repo.create(&database_fixture::create_test_message(1, "response", "", None, None)).unwrap();
+    let running = json!({"item_id":"first","status":"executing","order":0,"content_offset":2});
+    let done = json!({"item_id":"first","status":"success","order":0,"content_offset":2,"output":"ok"});
+    let next = json!({"item_id":"second","status":"executing","order":1,"content_offset":2});
+
+    repo.checkpoint_agent_activities(message.id, "开始", &[&running]).unwrap();
+    let read_history = || {
+        let saved = repo.read(message.id).unwrap().unwrap();
+        let metadata: Value = serde_json::from_str(saved.metadata_json.as_deref().unwrap()).unwrap();
+        (saved, metadata)
+    };
+    assert_eq!(read_history().1["agent_activities"], json!([running]));
+    repo.update_agent_usage(message.id, 10, 2, &json!({"usage_source":"reported"})).unwrap();
+    repo.checkpoint_agent_activities(message.id, "开始", &[&done]).unwrap();
+    assert_eq!(read_history().1["agent_activities"], json!([done]));
+    repo.checkpoint_agent_activities(message.id, "开始", &[&done, &next]).unwrap();
+    let (saved, metadata) = read_history();
+    assert!(saved.finish_time.is_none());
+    assert_eq!(saved.content, "开始");
+    assert_eq!(metadata["usage_source"], "reported");
+    assert_eq!(metadata["agent_activities"], json!([done, next]));
+}
+
+#[test]
 fn test_agent_activity_history_round_trip_preserves_other_metadata_and_order() {
     let repo = MessageRepository::new(database_fixture::create_test_db());
     let mut message = database_fixture::create_test_message(1, "response", "answer", None, None);

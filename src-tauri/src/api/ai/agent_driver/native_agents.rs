@@ -444,13 +444,13 @@ fn is_native_output(frame: &Value) -> bool {
     }
 }
 
-struct ActiveTurn { id: i64, wire_turn: String, text: String, window: tauri::Window, activities: HashMap<String, Value>, usage: Option<TurnUsage>, _mcp_prompt: Option<crate::acp_mcp_bridge::provenance::NativeMcpPrompt>, questions: Vec<tauri::async_runtime::JoinHandle<()>> }
+struct ActiveTurn { id: i64, wire_turn: String, text: String, window: tauri::Window, activities: HashMap<String, Value>, last_activity_save: tokio::time::Instant, usage: Option<TurnUsage>, _mcp_prompt: Option<crate::acp_mcp_bridge::provenance::NativeMcpPrompt>, questions: Vec<tauri::async_runtime::JoinHandle<()>> }
 impl Drop for ActiveTurn { fn drop(&mut self) { for task in &self.questions { task.abort(); } } }
 
 impl ActiveTurn {
     fn new(id: i64, wire_turn: String, window: tauri::Window) -> Self {
         Self { id, wire_turn, window, text: String::new(), activities: HashMap::new(),
-            usage: None, _mcp_prompt: None, questions: Vec::new() }
+            last_activity_save: tokio::time::Instant::now(), usage: None, _mcp_prompt: None, questions: Vec::new() }
     }
 
     fn begin(&mut self, app: &tauri::AppHandle, identity: &mut AgentEventIdentity, prepared: &Prepared,
@@ -478,6 +478,7 @@ async fn run_actor(app: tauri::AppHandle, cid: i64, run: String, mut prepared: P
     let supports_wake = matches!(driver.0, "pi" | "opencode");
     let mut pending_prompt: Option<ActiveTurn> = None;
     let mut previous: Option<(String, i64, tauri::Window)> = None;
+    let mut failure_stage = AgentFailureStage::NativeSession;
     // A user may reserve the actor just before its unsolicited wake reaches Rust.
     let mut user_reserved = false;
     let mut process = None;
@@ -535,9 +536,15 @@ async fn run_actor(app: tauri::AppHandle, cid: i64, run: String, mut prepared: P
         loop {
             tokio::select! {
                 command = commands.recv() => {
-                    let Some(command) = command else { break; };
+                    let command = command.unwrap_or(Command::Shutdown);
                     let mut wire = match command {
-                        Command::Shutdown => break,
+                        Command::Shutdown => {
+                            if active.is_some() || pending_prompt.is_some() {
+                                failure_stage = AgentFailureStage::Shutdown;
+                                return Err("本地智能体会话已关闭，本轮执行中断".into());
+                            }
+                            break;
+                        }
                         Command::Prompt { id, text, attachments, window } => {
                             let prompt = ActiveTurn::new(id, id.to_string(), window);
                             if supports_wake {
@@ -673,7 +680,14 @@ async fn run_actor(app: tauri::AppHandle, cid: i64, run: String, mut prepared: P
                             activity["item_id"] = json!(format!("{}:{id}", turn.id));
                             activity["agent_kind"] = json!(driver.0);
                             activity["session_id"] = json!(native_session);
-                            turn.activities.insert(id, activity.clone());
+                            let previous = turn.activities.insert(id, activity.clone());
+                            if should_save_activity(previous.as_ref(), &activity, turn.last_activity_save.elapsed()) {
+                                let db = ConversationDatabase::new(&app).map_err(|e| e.to_string())?;
+                                let repo = db.message_repo().map_err(|e| e.to_string())?;
+                                repo.checkpoint_agent_activities(turn.id, &turn.text, &ordered_activities(&turn.activities))
+                                    .map_err(|e| format!("保存智能体执行记录失败：{e}"))?;
+                                turn.last_activity_save = tokio::time::Instant::now();
+                            }
                             let _ = emit_to_window(&turn.window, identity.clone(), ConversationEvent { r#type:"agent_activity".into(), data:activity });
                         }
                         Some("permission") => {
@@ -742,11 +756,12 @@ async fn run_actor(app: tauri::AppHandle, cid: i64, run: String, mut prepared: P
         if let Some(ready) = ready { let _ = ready.send(Err(format!("{detail} [driver={}, conversation_id={cid}, run_id={run}]; {:?}", driver.0, diagnostics.diagnostics(None, None)))); }
         for mut turn in active.into_iter().chain(pending_prompt) {
             for activity in turn.activities.values_mut() {
-                if settle_activity(activity, false, Some(&detail)) {
+                let interrupted = failure_stage == AgentFailureStage::Shutdown;
+                if settle_activity(activity, interrupted, if interrupted { None } else { Some(&detail) }) {
                     let _ = emit_to_window(&turn.window, identity.clone(), ConversationEvent { r#type:"agent_activity".into(), data:activity.clone() });
                 }
             }
-            let failure = AgentFailure::new(identity.clone().with_response_message(turn.id), AgentFailureStage::NativeSession, detail.clone())
+            let failure = AgentFailure::new(identity.clone().with_response_message(turn.id), failure_stage, detail.clone())
                 .with_process_diagnostics(diagnostics.diagnostics(process.as_mut().and_then(|p|p.try_wait().ok().flatten()).map(|s|s.to_string()), None));
             let activities = ordered_activities(&turn.activities);
             if let Err(error) = emit_normalized_failure_to_sink(&app, &WindowEventSink(&turn.window), failure, driver.metadata().display_name, Some(&activities)) {
@@ -860,6 +875,13 @@ pub(crate) async fn light_text(driver: &str, mut config: NativeConfig, cwd: &std
         usage.get_or_insert_with(TurnUsage::default).add(driver, report);
     }
     Ok(crate::api::ai::light_model::Reply { text, usage: usage.map(|u| u.as_usage()).unwrap_or_default(), stop_reason: None })
+}
+
+// Save starts and outcomes immediately. Coalesce streaming output between state changes.
+fn should_save_activity(previous: Option<&Value>, activity: &Value, elapsed: Duration) -> bool {
+    previous.is_none_or(|item| item["status"] != activity["status"])
+        || activity["finished_at"].is_string()
+        || elapsed >= Duration::from_secs(1)
 }
 
 fn publish_text(identity: &AgentEventIdentity, turn: &ActiveTurn, done: bool) {

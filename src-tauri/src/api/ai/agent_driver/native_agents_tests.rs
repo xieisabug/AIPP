@@ -2,6 +2,19 @@ use crate::api::ai::agent_driver::capabilities::AttachmentInput;
 use super::*;
 
 #[test]
+fn test_native_activity_checkpoint_timing() {
+    let running = merge_activity(None, &json!({"id":"cmd","status":"running"}), 0, 0);
+    let progress = merge_activity(Some(&running), &json!({"id":"cmd","output":"partial"}), 0, 0);
+    assert!(should_save_activity(None, &running, Duration::ZERO));
+    assert!(!should_save_activity(Some(&running), &progress, Duration::from_millis(10)));
+    assert!(should_save_activity(Some(&running), &progress, Duration::from_secs(1)));
+    for status in ["success", "failed", "cancelled"] {
+        let done = merge_activity(Some(&progress), &json!({"id":"cmd","status":status}), 0, 0);
+        assert!(should_save_activity(Some(&progress), &done, Duration::ZERO));
+    }
+}
+
+#[test]
 fn test_next_permissions_launch_changes_only_for_startup_settings() {
     let signature = |driver, runtime, key: &str, value: &str| {
         let mut config = configuration(&[], &[], None).unwrap();

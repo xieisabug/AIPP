@@ -567,7 +567,12 @@ const MessageItem = React.memo<MessageItemProps>(
 
         // 早期返回：错误类型消息
         if (message.message_type === "error") {
-            return <ErrorMessage content={message.content} messageId={message.id} superseded={message.isSupersededError} />;
+            return (
+                <>
+                    {agentActivities?.length ? renderAgentActivities(agentActivities) : null}
+                    <ErrorMessage content={message.content} messageId={message.id} superseded={message.isSupersededError} />
+                </>
+            );
         }
 
         if (message.message_type === "agent_plan") {

@@ -143,6 +143,18 @@ it('should interleave ordinary reasoning and tool operations before response tex
     expect(container.querySelector('[data-agent-activity-list]')?.textContent).not.toContain('reasoning');
 });
 
+it('shows completed tool calls before the error that interrupted the turn', () => {
+    const activity: AgentActivityEvent = {
+        conversation_id: 1, response_message_id: 1, agent_kind: 'pi', item_id: 'tool', sequence: 2,
+        kind: 'command', title: 'echo hi', status: 'success',
+    };
+    const message = createMessage({ message_type: 'error', content: '本轮执行中断' });
+    const { container } = render(<MessageItem message={message} agentActivities={[activity]} />);
+    expect(screen.getByText('本轮执行中断')).toBeInTheDocument();
+    expect(container.querySelector('[data-agent-activity-list]')).toHaveTextContent('echo hi');
+    expect(container.textContent!.indexOf('echo hi')).toBeLessThan(container.textContent!.indexOf('本轮执行中断'));
+});
+
 describe('DeepSeek historical responses', () => {
     it('should render each saved server call as a web tool card that focuses its own sources', async () => {
         const url = 'https://example.org/source';

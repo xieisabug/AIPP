@@ -1217,6 +1217,21 @@ impl MessageRepository {
         })
     }
 
+    /// Keep the text used by activity offsets and the corresponding ordered history in one write.
+    pub(crate) fn checkpoint_agent_activities(&self, id: i64, content: &str, activities: &[&JsonValue]) -> Result<()> {
+        let activities = serde_json::to_string(activities)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        self.with_serialized_write(|conn| {
+            conn.execute(
+                "UPDATE message SET content=?2,
+                 metadata_json=json_set(COALESCE(metadata_json, '{}'), '$.agent_activities', json(?3))
+                 WHERE id=?1 AND finish_time IS NULL",
+                params![id, content, activities],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Atomically claim an unfinished response for Agent failure publication.
     /// The existing message row is the terminal authority, not a second run map.
     pub(crate) fn finish_agent_failure(
