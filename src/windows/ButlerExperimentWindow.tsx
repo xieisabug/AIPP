@@ -93,6 +93,7 @@ import { vaultInputInlineItems } from "../components/conversation/VaultInputCard
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useTheme } from "@/hooks/useTheme";
+import { useColdStartHold } from "@/hooks/useColdStartReveal";
 import { useAcpPermission, useOperationPermission } from "@/hooks/useOperationPermission";
 import { GroupAgentCard, GroupOperationCard } from "@/components/butler/GroupPermissionCard";
 import { useApprovalSurface } from "@/hooks/useApprovalAttention";
@@ -446,6 +447,8 @@ function ButlerExperimentWindow() {
     const [scheduledTasks, setScheduledTasks] = useState<ButlerScheduledTask[]>([]);
     const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
     const onboardingAutoTriggeredRef = useRef(false);
+    // 冷启动加载画面盖到主会话 id 拿到（或出错 / 打开向导）为止；之后由 ConversationUI 接着登记读消息与排版
+    useColdStartHold(!(mainConversationId || loadError || !loadingMain || isOnboardingOpen));
 
     useNotificationDestination(!!mainConversationId, target => {
         if (target.kind === "chat") return;

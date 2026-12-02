@@ -31,6 +31,7 @@ import {
 } from "../components/InlineInteractionCards";
 import { Conversation, ConversationSearchHit } from "../data/Conversation";
 import { useTheme } from "../hooks/useTheme";
+import { useColdStartHold } from "../hooks/useColdStartReveal";
 import { useIsMobile } from "../hooks/use-mobile";
 import { useIsMobilePlatform, usePlatform } from "../hooks/use-platform";
 import {
@@ -206,6 +207,8 @@ const EMPTY_INLINE_INTERACTION_ITEMS: InlineInteractionItem[] = [];
 function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: React.ReactNode } = {}) {
     // 集成主题系统
     useTheme("chat_ui");
+    // 窗口已挂载即就绪；打开的会话由 ConversationUI 自己登记，读完排好版后冷启动加载画面才淡出
+    useColdStartHold(false);
 
     // 防泄露模式配置
     const { getConfigValue } = useFeatureConfig();

@@ -25,6 +25,7 @@ import { useApprovalSurface } from "../hooks/useApprovalAttention";
 import { AcpPermissionDialog, OperationPermissionDialog } from "../components/OperationPermissionDialog";
 import { pluginRuntime } from "../services/PluginRuntime";
 import { describeAskAiError } from "../lib/askAiError";
+import { useColdStartHold } from "../hooks/useColdStartReveal";
 const appWindow = getCurrentWebviewWindow();
 
 interface AiResponse {
@@ -35,6 +36,7 @@ interface AiResponse {
 function AskWindow() {
     // 集成主题系统
     useTheme("ask");
+    useColdStartHold(false);
 
     const [missingModel, setMissingModel] = useState(false);
     useDataRefresh({events:["llm_provider_changed","assistant_list_changed"], initial:true, refresh:async current => {

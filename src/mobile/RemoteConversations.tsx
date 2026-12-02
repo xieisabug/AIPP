@@ -9,6 +9,7 @@ import type { Message } from "@/data/Conversation";
 import type { PairedHost } from "./MobileEnvironmentChat";
 import { registerMobileBackHandler } from "./navigation";
 import RemoteComposer, { chatAction } from "./RemoteComposer";
+import { useColdStartHold } from "@/hooks/useColdStartReveal";
 
 interface Conversation { id: number; name: string; kind: "normal" | "butler_main" | "butler_contact"; assistantId: number | null }
 interface Directory { protocolVersion: number; capabilities: string[]; conversations: Conversation[]; butler: boolean; assistants?: {id:number;name:string}[] }
@@ -103,6 +104,7 @@ function Transcript({ host, conversation, writable, onAccepted }: { host: Paired
 }
 
 export default function RemoteConversations({ host, switcher }: { host: PairedHost; switcher: ReactNode }) {
+    useColdStartHold(false);
     const location = `aipp.mobile.host.${host.id}`;
     const [selected, setSelected] = useState(() => Number(localStorage.getItem(location)) || null);
     const [mode, setMode] = useState(() => localStorage.getItem(location + ".mode") === "butler" ? "butler" : "chat");

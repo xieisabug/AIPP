@@ -4,6 +4,7 @@ import "./App.css";
 import "./mobile/mobile.css";
 import { useIsMobilePlatform } from "./hooks/use-platform";
 import { useVisualViewportInsets } from "./hooks/useVisualViewportInsets";
+import { ColdStartProvider, ColdStartSuspense } from "./hooks/useColdStartReveal";
 import MobileShell from "./mobile/MobileShell";
 import LoadingScreen from "./components/LoadingScreen";
 import { Toaster } from "./components/ui/sonner.tsx";
@@ -28,40 +29,44 @@ const windowLoaders: Record<string, () => Promise<{ default: React.ComponentType
     sidebar: () => import("./windows/SidebarWindow"),
 };
 
+const COLD_START_WINDOW_LABELS = new Set(["chat_ui", "butler_experiment", "ask"]);
+
+function resolveInitialWindowLabel(): string {
+    try {
+        const win = getCurrentWebviewWindow();
+        if (win?.label) {
+            return win.label;
+        }
+    } catch (err) {
+        console.error("Failed to get current webview window label, fallback to chat_ui", err);
+    }
+    return "chat_ui";
+}
+
 function App() {
     const isMobilePlatform = useIsMobilePlatform();
     useVisualViewportInsets(isMobilePlatform);
-    const [winLabel, setWinLabel] = useState<string>("chat_ui");
+    const [winLabel] = useState<string>(resolveInitialWindowLabel);
 
     // 助手的 office_edit 在应用窗口里的 Office 组件中执行；任一窗口认领即可
     useEffect(() => startOfficeEditRunner(), []);
-
-    useEffect(() => {
-        try {
-            const win = getCurrentWebviewWindow();
-            if (win?.label) {
-                setWinLabel(win.label);
-            }
-        } catch (err) {
-            console.error("Failed to get current webview window label, fallback to chat_ui", err);
-            setWinLabel("chat_ui");
-        }
-    }, []);
 
     const WindowComponent = useMemo(() => {
         const loader = windowLoaders[winLabel];
         return loader ? lazy(loader) : null;
     }, [winLabel]);
 
+    const coldStartEnabled = isMobilePlatform || COLD_START_WINDOW_LABELS.has(winLabel);
+
     return (
-        <>
-            <Suspense fallback={<LoadingScreen />}>{isMobilePlatform ? <MobileShell /> : WindowComponent ? <WindowComponent /> : <div>未知窗口类型: {winLabel}</div>}</Suspense>
+        <ColdStartProvider enabled={coldStartEnabled}>
+            <ColdStartSuspense fallback={<LoadingScreen />}>{isMobilePlatform ? <MobileShell /> : WindowComponent ? <WindowComponent /> : <div>未知窗口类型: {winLabel}</div>}</ColdStartSuspense>
             <Suspense fallback={null}>
                 <OfficePreviewModal />
             </Suspense>
             <Toaster richColors />
             <ConfirmHost />
-        </>
+        </ColdStartProvider>
     );
 }
 

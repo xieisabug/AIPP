@@ -9,6 +9,7 @@ import FileDropArea from "@/components/FileDropArea";
 import { AttachmentType } from "@/data/Conversation";
 import InputArea, { type InputAreaRef } from "@/components/conversation/InputArea";
 import { useConversationDraft, useConversationDraftStore } from "@/hooks/useConversationDraft";
+import { useColdStartHold } from "@/hooks/useColdStartReveal";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { reuseEquivalentRows } from "@/utils/streamingMessageState";
 import type { LoadedPlugin } from "@/services/PluginRuntime";
@@ -53,6 +54,8 @@ const HISTORY_PAGE_SIZE = 200;
 export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
     const [detail, setDetail] = useState<(ButlerGroupDetail & { synced: boolean }) | null>(null);
     const [loadError, setLoadError] = useState("");
+    // 管家窗口冷启动可能直接恢复到群聊：历史读完前继续盖着加载画面
+    useColdStartHold(!detail && !loadError);
     const draftKey = `butler-group-${groupId}`;
     const draftStore = useConversationDraftStore();
     const composer = draftStore.butlerComposer(draftKey);

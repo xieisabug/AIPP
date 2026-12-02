@@ -73,6 +73,7 @@ interface AgentRuntimeInfo {
 import { usePluginManagement } from "@/hooks/usePluginManagement";
 import { useSendButtonSlots } from "@/hooks/useSendButtonSlots";
 import { useScrollManagement } from "@/hooks/useScrollManagement";
+import { useColdStartHold } from "@/hooks/useColdStartReveal";
 import { useConversationDraft } from "@/hooks/useConversationDraft";
 import { previewMobile } from "@/mobile/navigation";
 import { useTextSelection } from "@/hooks/useTextSelection";
@@ -385,6 +386,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // 对话加载状态
         const [isLoadingShow, setIsLoadingShow] = useState(false);
         const [renderingConversationId, setRenderingConversationId] = useState<string | null>(null);
+        // 冷启动时盖住窗口的加载画面等这里读完、排好版再淡出，免得淡出动画和读消息、排版挤在同一段时间里
+        useColdStartHold(!!conversationId && (isLoadingShow || renderingConversationId === conversationId || String(conversation?.id) !== conversationId));
         const readingPositions = useRef(new Map<string, number>());
 
         useEffect(() => {

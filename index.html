@@ -171,6 +171,13 @@
             transition: opacity 0.3s ease, background-color 0.2s ease;
         }
 
+        /* 冷启动淡出时整体缩放这一层（转圈自己的 transform 在做旋转，不能直接缩放它） */
+        .aipp-loading-content {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
         .aipp-loading-spinner {
             width: 42px;
             height: 42px;
@@ -212,10 +219,15 @@
             }
         }
 
-        #root:not(:empty)+#loading {
+        #root:not(:empty)+#loading:not([data-aipp-held]) {
             opacity: 0;
             pointer-events: none;
             visibility: hidden;
+        }
+
+        /* 冷启动交接：主窗口首屏就绪前继续盖着（见 src/hooks/useColdStartReveal.tsx），压在界面浮层之上 */
+        #loading[data-aipp-held] {
+            z-index: 60;
         }
     </style>
 </head>
@@ -223,9 +235,11 @@
 <body spellcheck="false" autocorrect="off" autocapitalize="none">
     <div id="root"></div>
     <div id="loading" class="aipp-loading-screen" role="status" aria-live="polite">
-        <div class="aipp-loading-spinner" aria-hidden="true"></div>
-        <p class="aipp-loading-title">正在准备你的 AI 助手</p>
-        <p class="aipp-loading-description">请稍等，马上就能开始对话</p>
+        <div class="aipp-loading-content">
+            <div class="aipp-loading-spinner" aria-hidden="true"></div>
+            <p class="aipp-loading-title">正在准备你的 AI 助手</p>
+            <p class="aipp-loading-description">请稍等，马上就能开始对话</p>
+        </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>
 </body>

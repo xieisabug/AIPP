@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import LoadingScreen from "../components/LoadingScreen";
+import { useColdStartHolding } from "../hooks/useColdStartReveal";
 import { isKeyboardCompact, isKeyboardOpen } from "./keyboardViewport";
 import { isMobileRoute, MobileRoute, MobilePreview, runMobileBackHandlers, cancelMobileConfigNavigation } from "./navigation";
 
@@ -120,6 +121,7 @@ export default function MobileShell() {
             delete shell.dataset.aippKeyboardCompact;
         };
     }, []);
+    const curtainHolding = useColdStartHolding();
     const current = stack.at(-1);
     useLayoutEffect(() => {
         const restore = () => positions.current.get(current!)?.forEach(({ element, top, left }) => {
@@ -131,7 +133,7 @@ export default function MobileShell() {
     }, [current]);
     return <div ref={shellRef} className="h-screen overflow-hidden" data-aipp-mobile-shell>
         {visited.map(route => <div key={route} ref={element => { if (element) pageRefs.current.set(route, element); else pageRefs.current.delete(route); }} hidden={current !== route} className="h-full">
-            <Suspense fallback={<LoadingScreen title={route === "chat_ui" ? "正在准备你的 AI 助手" : "正在打开页面"} />}>
+            <Suspense fallback={route === "chat_ui" && curtainHolding ? null : <LoadingScreen title={route === "chat_ui" ? "正在准备你的 AI 助手" : "正在打开页面"} />}>
                 {route === "chat_ui" ? <Chat /> : route === "config" ? <Config /> : route === "collections" ? <Collections /> : preview && <Preview preview={preview} />}
             </Suspense>
         </div>)}
