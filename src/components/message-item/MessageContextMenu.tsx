@@ -15,6 +15,7 @@ import type { MessageActionButtonsProps } from "./MessageActionButtons";
 import { MessageActionSurfaceContext } from "./messageActionSurface";
 
 interface Props {
+    renderHeader?: (close: () => void) => React.ReactNode;
     /** 与悬浮操作条同一份参数：右键菜单与悬浮条的可用操作始终一致。null 时不接管右键。 */
     actions: MessageActionButtonsProps | null;
     children: React.ReactElement<React.HTMLAttributes<HTMLElement>>;
@@ -44,7 +45,7 @@ const afterMenuClosed = (action: () => void) => () => window.setTimeout(action, 
  * 用受控 DropdownMenu + 光标处的不可见锚点实现，而不是 Radix ContextMenu：
  * 插件操作（含管家「引用回复」）是任意按钮节点，受控 open 才能在点击它们后关闭菜单。
  */
-export default function MessageContextMenu({ actions, children }: Props) {
+export default function MessageContextMenu({ actions, children, renderHeader }: Props) {
     const isMobile = useIsMobilePlatform();
     const [menu, setMenu] = useState<MenuState | null>(null);
     const [tokenOpen, setTokenOpen] = useState(false);
@@ -80,8 +81,11 @@ export default function MessageContextMenu({ actions, children }: Props) {
                         </DropdownMenuTrigger>,
                         document.body,
                     )}
-                    <DropdownMenuContent align="start" side="bottom" sideOffset={2} className="min-w-40"
+                    <DropdownMenuContent align="start" side="bottom" sideOffset={2} collisionPadding={6}
+                        className={renderHeader ? "min-w-40 max-w-[calc(100vw-12px)] border-0 bg-transparent p-1.5 shadow-none" : "min-w-40"}
                         data-aipp-slot="message-context-menu" onCloseAutoFocus={(event) => event.preventDefault()}>
+                        {renderHeader?.(() => setMenu(null))}
+                        <div className={renderHeader ? "ms-2 mt-1.5 w-48 max-w-full rounded-lg border bg-popover p-1 shadow-md" : "contents"}>
                         {menu.selection && (
                             <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(menu.selection)}>
                                 <TextSelect className="h-4 w-4" />复制选中内容
@@ -125,6 +129,7 @@ export default function MessageContextMenu({ actions, children }: Props) {
                                 </div>
                             </>
                         )}
+                        </div>
                     </DropdownMenuContent>
                 </DropdownMenu>
             )}

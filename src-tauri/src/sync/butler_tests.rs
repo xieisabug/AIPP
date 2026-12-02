@@ -129,6 +129,8 @@ impl Device {
                     | "conversation.group_turn"
                     | "conversation.read_reply"
                     | "conversation.read_group_reply"
+                    | "conversation.group_reaction"
+                    | "conversation.group_emoji"
             )
         }) {
             let (snapshots, _) = read_local_snapshots_from_db(
@@ -178,6 +180,43 @@ impl Device {
             .unwrap();
         assert_eq!(error, None);
     }
+}
+
+#[test]
+fn test_group_reaction_concurrent_devices_and_out_of_order_removal() {
+    use crate::db::butler_group_reactions as reactions;
+    let mut a = Device::new();
+    let mut b = Device::new();
+    a.db.execute("INSERT INTO assistant VALUES(13,'设计助手')", []).unwrap();
+    let group = group::create(&mut a.db, "评审", &[(13, "设计助手".into())]).unwrap();
+    let post = group::post_user(&mut a.db, group.id, "post", "请评审", None).unwrap();
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(8,8).write_to(&mut bytes,image::ImageFormat::Png).unwrap();
+    let asset = reactions::save_asset(&mut a.db,"猫探头",&format!("data:image/png;base64,{}",STANDARD.encode(bytes.into_inner()))).unwrap();
+    b.db.execute("INSERT INTO conversation(id,name,conversation_kind) VALUES(42,'其他','normal')", []).unwrap();
+    b.receive(&a.changes());
+    let other = group::list(&b.db).unwrap().remove(0);
+    let imported = reactions::assets(&b.db).unwrap().remove(0);
+    assert_eq!((&imported.key,&imported.name,&imported.image),(&asset.key,&asset.name,&asset.image));
+    let seq = group::messages(&b.db, other.id, None, 10).unwrap().last().unwrap().seq;
+    assert_ne!(other.id, group.id);
+    reactions::set_user(&mut a.db, group.id, post.seq, "👍", true).unwrap();
+    reactions::set_user(&mut b.db, other.id, seq, "👍", true).unwrap();
+    let changes = |device: &Device| device.changes().into_iter()
+        .filter(|c| c.object_type == reactions::SYNC_TYPE).collect::<Vec<_>>();
+    let first = changes(&a);
+    a.receive(&changes(&b));
+    b.receive(&first);
+    assert_eq!(reactions::details(&a.db,group.id,post.seq).unwrap().len(), 1);
+    assert_eq!(reactions::details(&b.db,other.id,seq).unwrap().len(), 1);
+    reactions::set_user(&mut b.db, other.id, seq, "👍", false).unwrap();
+    let mut updates = changes(&b);
+    updates.reverse();
+    a.receive(&updates);
+    a.receive(&first);
+    assert!(reactions::details(&a.db,group.id,post.seq).unwrap().is_empty());
+    assert!(!group::has_pending_route(&b.db,other.id).unwrap());
 }
 
 #[test]

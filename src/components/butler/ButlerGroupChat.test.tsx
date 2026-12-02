@@ -31,6 +31,7 @@ const api = vi.hoisted(() => ({
     markRepliesRead: vi.fn().mockResolvedValue(undefined), getButlerGroup: vi.fn(), listOlderButlerGroupMessages: vi.fn(), listButlerGroupMessagesAround: vi.fn(), postButlerGroupMessage: vi.fn(),
     stopButlerGroupReplies: vi.fn(), addButlerGroupMembers: vi.fn(), removeButlerGroupMember: vi.fn(),
     renameButlerGroup: vi.fn(), deleteButlerGroup: vi.fn(), resetButlerGroupContext: vi.fn(), onButlerGroupChanged: vi.fn(),
+    onGroupReactionsChanged: vi.fn().mockResolvedValue(() => {}),
 }));
 vi.mock("@/services/butlerGroupService", () => api);
 vi.mock("@/services/butlerMemoryService", () => ({
@@ -131,6 +132,7 @@ beforeEach(() => {
         return { ...current, messages: [...current.messages, ...posted] };
     });
     api.onButlerGroupChanged.mockResolvedValue(() => {});
+    api.onGroupReactionsChanged.mockResolvedValue(() => {});
     api.postButlerGroupMessage.mockImplementation(async (_group: number, request_key: string, body: string, replyTo: number | null) => {
         const message = { request_key, group_id: 7, seq: 4 + posted.length, sender_member: null, sender_assistant: null, sender_name: "我",
             kind: "message" as const, body, reply_to: replyTo, created_at: "2026-11-09 08:03:00", source_conversation_id: null, source_message_id: null };
@@ -141,6 +143,23 @@ beforeEach(() => {
 });
 
 describe("ButlerGroupChat", () => {
+    it("should update an old badge without fetching history or replacing either message", async () => {
+        renderChat();
+        const body = await screen.findByText("帮我写周报");
+        const other = screen.getByText("初稿如下");
+        const fetches = api.getButlerGroup.mock.calls.length;
+        const update = api.onGroupReactionsChanged.mock.calls[0][0];
+        const send = (group_id: number, version: number, count: number) => act(() =>
+            update({group_id,seq:2,reactions:{version,items:[{emoji:"👍",count,mine:true}]}}));
+        send(7, 2, 3);
+        expect(await screen.findByLabelText("👍 3 人回应")).toHaveAttribute("aria-pressed","true");
+        send(7, 1, 1);
+        send(8, 3, 4);
+        expect(screen.getByLabelText("👍 3 人回应")).toBeInTheDocument();
+        expect(screen.getByText("帮我写周报")).toBe(body);
+        expect(screen.getByText("初稿如下")).toBe(other);
+        expect(api.getButlerGroup).toHaveBeenCalledTimes(fetches);
+    });
     it.each([false, true])("should preserve the group reading position across sync (at bottom: %s)", async atBottom => {
         const base = detail();
         const edited = { ...base.messages[1], body: "同步后加长的旧消息" };

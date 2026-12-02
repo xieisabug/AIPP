@@ -23,6 +23,140 @@ fn group_with(conn: &mut Connection, names: &[&str]) -> (Group, Vec<Member>) {
     (group, members)
 }
 
+#[test]
+fn test_group_reaction_keeps_assistant_identity_across_reset_and_rejects_removed_members() {
+    use crate::db::butler_group_reactions as reactions;
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲"]);
+    let first = post_user(&mut conn, room.id, "first", "方案", None).unwrap();
+    let member = &members[0];
+    let turn = route(&mut conn, room.id, first.seq, &[member.id], 1).unwrap()[0];
+    let (started, _, _) = run(&mut conn, turn);
+    let input = started.input_message_id.unwrap();
+    let request = || reactions::MemberRequest { emoji:"❤️".into(), seq:Some(first.seq), active:None };
+    assert!(reactions::set_member(&mut conn,member.conversation_id,input,member.assistant_id,"same-assistant",request()).unwrap().1);
+    let fresh = reset_member_context(&mut conn,room.id,member.assistant_id).unwrap().new_member;
+    assert!(reactions::set_member(&mut conn,member.conversation_id,input,member.assistant_id,"same-assistant",request()).is_err());
+    let next = post_user(&mut conn,room.id,"follow","再看看",None).unwrap();
+    let id = route(&mut conn,room.id,next.seq,&[fresh.id],1).unwrap()[0];
+    let (started, _, _) = run(&mut conn,id);
+    let input = started.input_message_id.unwrap();
+    let again = reactions::set_member(&mut conn,fresh.conversation_id,input,fresh.assistant_id,"same-assistant",request()).unwrap();
+    assert!(!again.1);
+    assert_eq!(again.0.reactions.items[0].count,1);
+    remove_member(&mut conn,room.id,fresh.id,"移出").unwrap();
+    assert!(reactions::set_member(&mut conn,fresh.conversation_id,input,fresh.assistant_id,"same-assistant",request()).is_err());
+    let rows = reactions::details(&conn,room.id,first.seq).unwrap();
+    assert_eq!(rows[0].name,"甲");
+}
+
+#[test]
+fn test_group_reaction_feedback_per_member_retry_and_withdrawal() {
+    use crate::db::butler_group_reactions as reactions;
+    let mut conn = setup();
+    let (room,members) = group_with(&mut conn,&["甲","乙"]);
+    let target = append(&conn,room.id,Sender::Member(&members[0]),"message","蓝色版本",None,None,false).unwrap();
+    reactions::set_user(&mut conn,room.id,target.seq,"💪",true).unwrap();
+    reactions::set_user(&mut conn,room.id,target.seq,"😭",true).unwrap();
+    reactions::set_user(&mut conn,room.id,target.seq,"😭",false).unwrap();
+    let next = post_user(&mut conn,room.id,"ask","接着聊",None).unwrap();
+    let ids = route(&mut conn,room.id,next.seq,&[members[0].id,members[1].id],1).unwrap();
+    for (i, id) in ids.into_iter().enumerate() {
+        let (turn,member,_) = run(&mut conn,id);
+        let block = reactions::feedback(&mut conn,turn.id,member.conversation_id).unwrap().unwrap();
+        assert!(block.contains("💪") && block.contains("甲") && !block.contains("😭") && !block.contains("蓝色版本"));
+        let text = crate::utils::turn_context::append("群消息", crate::utils::turn_context::wrap([block]).as_deref());
+        assert_eq!(crate::utils::turn_context::visible(&text),"群消息");
+        let original = read_history(&conn, member.conversation_id,serde_json::from_value(serde_json::json!({"seq":target.seq})).unwrap()).unwrap();
+        assert_eq!(original["messages"][0]["body"],"蓝色版本");
+        if i == 0 { finish_turn(&mut conn,id,Outcome::Silent).unwrap(); }
+        else { finish_turn(&mut conn,id,Outcome::Failed("通道未启动".into())).unwrap(); }
+    }
+    let next = post_user(&mut conn,room.id,"ask2","再看看",None).unwrap();
+    let ids = route(&mut conn,room.id,next.seq,&[members[0].id,members[1].id],1).unwrap();
+    for id in ids {
+        let (_,member,_) = run(&mut conn,id);
+        let feedback = reactions::feedback(&mut conn,id,member.conversation_id).unwrap();
+        assert_eq!(feedback.is_some(),member.id == members[1].id);
+        finish_turn(&mut conn,id,Outcome::Silent).unwrap();
+    }
+    reactions::set_user(&mut conn,room.id,target.seq,"💪",false).unwrap();
+    let next = post_user(&mut conn,room.id,"ask3","换一个",None).unwrap();
+    let id = route(&mut conn,room.id,next.seq,&[members[0].id],1).unwrap()[0];
+    run(&mut conn,id);
+    assert!(reactions::feedback(&mut conn,id,members[0].conversation_id).unwrap().unwrap().contains("撤销"));
+}
+
+#[test]
+fn test_group_reaction_custom_image_catalog_and_legacy_post() {
+    use crate::db::butler_group_reactions as reactions;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let mut conn = setup();
+    let (room,members) = group_with(&mut conn,&["甲"]);
+    let post = post_user(&mut conn,room.id,"p","原文",None).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(16,16).write_to(&mut png,image::ImageFormat::Png).unwrap();
+    let image = format!("data:image/png;base64,{}",STANDARD.encode(png.into_inner()));
+    assert!(reactions::save_asset(&mut conn,"损坏","data:image/png;base64,AAAA").is_err());
+    let asset = reactions::save_asset(&mut conn,"小猫探头",&image).unwrap();
+    assert_eq!(asset.key,reactions::save_asset(&mut conn,"小猫探头",&image).unwrap().key);
+    let catalog = reactions::member_catalog(&conn,members[0].conversation_id).unwrap();
+    assert_eq!(catalog["defaults"].as_array().unwrap().len(),15);
+    assert_eq!(catalog["custom"][0]["emoji"],asset.key);
+    assert!(!catalog.to_string().contains("base64"));
+    assert!(reactions::set_user(&mut conn,room.id,post.seq,&asset.key,true).unwrap().1);
+    assert!(reactions::set_user(&mut conn,room.id,post.seq,"🐝",true).is_err());
+    conn.execute("INSERT INTO butler_group_reaction(operation_id,message_id,actor_key,name,emoji,active,revision,reacted_at)
+        SELECT 'old',id,'user','我','🐝',1,1,'now' FROM butler_chat_group_message WHERE group_id=?1 AND seq=?2",params![room.id,post.seq]).unwrap();
+    assert!(reactions::set_user(&mut conn,room.id,post.seq,"🐝",false).unwrap().1);
+}
+
+#[test]
+fn test_group_reaction_user_and_members_share_one_badge_and_silent_turn() {
+    use crate::db::butler_group_reactions as reactions;
+    let mut conn = setup();
+    let (room, members) = group_with(&mut conn, &["甲", "乙"]);
+    let group = room.id;
+    let post = post_user(&mut conn, group, "emoji", "看看这一版", None).unwrap();
+    let turns = route(&mut conn, group, post.seq, &[members[0].id, members[1].id], 1).unwrap();
+    let tail = get(&conn, group).unwrap().seq;
+    let (first, changed) = reactions::set_user(&mut conn, group, post.seq, "👍", true).unwrap();
+    assert!(changed);
+    let (same, repeated) = reactions::set_user(&mut conn, group, post.seq, "👍", true).unwrap();
+    assert!(!repeated);
+    assert_eq!(same.reactions, first.reactions);
+    for id in turns {
+        let (turn, member, _) = run(&mut conn, id);
+        let input = turn.input_message_id.unwrap();
+        let actor = format!("test-assistant-{}", member.assistant_id);
+        let react = |conn: &mut Connection, seq| reactions::set_member(conn, member.conversation_id,
+            input, member.assistant_id, &actor, reactions::MemberRequest { emoji: "👍".into(), seq, active: None });
+        assert!(react(&mut conn, Some(post.seq + 1)).is_err());
+        assert!(react(&mut conn, None).unwrap().1);
+        reply(&conn, member.conversation_id, "[[NO_REPLY]]");
+        assert_eq!(evidence(&conn, &turn).unwrap(), Evidence::Silent);
+        assert!(finish_turn(&mut conn, id, Outcome::Silent).unwrap().unwrap().reply.is_none());
+        assert!(react(&mut conn, None).is_err());
+    }
+    assert_eq!(get(&conn, group).unwrap().seq, tail);
+    assert!(!has_pending_route(&conn, group).unwrap());
+    let list = reactions::details(&conn, group, post.seq).unwrap();
+    assert_eq!(list.len(), 3);
+    assert_eq!(list.iter().filter(|d| d.mine).count(), 1);
+    assert!(list.iter().all(|d| !d.reacted_at.is_empty()));
+    let page = messages_around(&conn, group, post.seq, 8).unwrap();
+    assert_eq!(page.last().unwrap().reactions.as_ref().unwrap().items[0].count, 3);
+    let (removed, _) = reactions::set_user(&mut conn, group, post.seq, "👍", false).unwrap();
+    assert_eq!(removed.reactions.items[0].count, 2);
+    assert!(!removed.reactions.items[0].mine);
+    let (heart, _) = reactions::set_user(&mut conn, group, post.seq, "❤", true).unwrap();
+    assert_eq!(heart.reactions.items[1].emoji, "❤️");
+    assert!(reactions::set_user(&mut conn, group, post.seq, "两个👍", true).is_err());
+    assert!(reactions::set_user(&mut conn, group, 1, "👍", true).is_err());
+    conn.execute("DELETE FROM butler_chat_group_message WHERE group_id=?1 AND seq=?2",params![group,post.seq]).unwrap();
+    assert_eq!(conn.query_row("SELECT count(*) FROM butler_group_reaction", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+}
+
 fn reply(conn: &Connection, conversation: i64, body: &str) -> i64 {
     conn.execute("INSERT INTO message(conversation_id,message_type,content,finish_time) VALUES(?1,'response',?2,CURRENT_TIMESTAMP)",
         params![conversation, body]).unwrap();
@@ -449,7 +583,7 @@ fn test_group_history_limits_search_and_paging_to_visible_statements() {
     let (other, _) = group_with(&mut conn, &["丙"]);
     post_user(&mut conn, other.id, "else", "Keyword 其他群", None).unwrap();
     let search = |conn: &Connection, cid, query: Option<&str>, before_seq, limit| read_history(conn, cid, HistoryRequest {
-        query:query.map(str::to_owned), before_seq, limit:Some(limit)
+        query:query.map(str::to_owned), before_seq, limit:Some(limit), seq:None
     });
     let page = search(&conn,m.conversation_id,None,None,1).unwrap();
     assert_eq!(page["messages"][0]["seq"], second.seq);

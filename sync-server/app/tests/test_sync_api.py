@@ -56,6 +56,22 @@ def test_status_requires_bearer_token() -> None:
     assert response.status_code == 401
 
 
+def test_group_reactions_are_backfilled_for_v5_readers() -> None:
+    client = make_client()
+    event = sample_event("reaction-event", "reaction-1")
+    event["object_type"] = "conversation.group_reaction"
+    asset = dict(sample_event("upload-event", "custom-image"), object_type="conversation.group_emoji")
+    response = client.post("/v1/sync/push", headers=auth_headers(),
+                           json={"device_id": "device-a", "events": [event, asset]})
+    assert response.status_code == 200
+    headers = auth_headers(device_id="device-b")
+    assert not client.get("/v1/sync/pull?butler_history_v4=true", headers=headers).json()["changes"]
+    changes = client.get("/v1/sync/pull?butler_history_v5=true", headers=headers).json()["changes"]
+    assert [c["object_type"] for c in changes] == ["conversation.group_reaction"]
+    changes = client.get("/v1/sync/pull?butler_history_v6=true", headers=headers).json()["changes"]
+    assert [c["object_type"] for c in changes] == ["conversation.group_reaction", "conversation.group_emoji"]
+
+
 def test_push_is_idempotent_by_event_id() -> None:
     client = make_client()
     body = {"device_id": "device-a", "events": [sample_event("event-1", "conv-1")]}

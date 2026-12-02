@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import MessageItem from "@/components/MessageItem";
@@ -8,6 +8,8 @@ import { isUserGroupMessage, parseGroupTime, type ButlerGroupMember, type Butler
 import { groupMessageExcerpt } from "./butlerGroupModel";
 import ButlerAvatar from "./ButlerAvatar";
 import { ButlerQuoteButton, quoteExcerpt } from "./ButlerQuote";
+import { GroupReactionActions, GroupReactionFooter, GroupReactionMenu, useToggleGroupReaction, type ReactionPanel } from "./GroupMessageReactions";
+import { useGroupReactionSummary } from "./groupReactionStore";
 
 export const groupSpeaker = (message: ButlerGroupMessage) => isUserGroupMessage(message) ? "我" : message.sender_name;
 
@@ -67,28 +69,45 @@ interface Props {
     chatMessage: Message;
     renderPluginActions?: ReturnType<typeof usePluginMessageActions>;
     sender?: ButlerGroupMember;
+    chiefAssistantId?: number;
     /** 从引用标签跳过来时短暂高亮。 */
     highlighted?: boolean;
 }
 
-function ButlerGroupMessageRow({ groupId, message, chatMessage, renderPluginActions, sender, highlighted = false }: Props) {
+function ButlerGroupMessageRow({ groupId, message, chatMessage, renderPluginActions, sender, chiefAssistantId, highlighted = false }: Props) {
+    const row = useRef<HTMLDivElement>(null);
+    const [panel, setPanel] = useState<ReactionPanel | null>(null);
+    const summary = useGroupReactionSummary(message.seq, message.reactions);
+    const canReact = message.kind === "message" && !message.sendStatus;
+    const toggle = useToggleGroupReaction(groupId, message.seq, summary);
+    const renderMenuHeader = useCallback((dismiss: () => void) =>
+        <GroupReactionMenu summary={summary} choose={emoji => { void toggle(emoji); dismiss(); }} />, [summary,toggle]);
+    const open = useCallback((anchor?: HTMLElement, emoji?: string) => {
+        const target = anchor ?? row.current?.querySelector<HTMLElement>("[data-bubble-entry-id]");
+        if (target) setPanel({ anchor: target, emoji });
+    }, []);
+    const close = useCallback(() => setPanel(null), []);
+    const hasReactions = !!summary?.items.length;
     const actions = useMemo(() => <>{renderPluginActions?.(chatMessage, {
         groupId, groupMessageSeq: message.seq, sourceMessageId: message.source_message_id,
-    })}<ButlerQuoteButton variant="toolbar" target={{
+    })}{canReact && <GroupReactionActions open={open} hasReactions={hasReactions} />}<ButlerQuoteButton variant="toolbar" target={{
         kind: "message", id: message.seq, label: groupSpeaker(message), excerpt: quoteExcerpt(groupMessageExcerpt(message)),
-    }} /></>, [chatMessage, groupId, message, renderPluginActions]);
+    }} /></>, [chatMessage, groupId, message, renderPluginActions, canReact, open, hasReactions]);
     // 和私聊一样运行/预览代码；成员发言在它自己的执行会话里运行，产物归属不变。
     const runCode = useCallback((lang: string, code: string) => {
         invoke("run_artifacts", { lang, inputStr: code, conversationId: message.source_conversation_id })
             .catch(error => toast.error(`运行失败：${String(error)}`));
     }, [message.source_conversation_id]);
     const item = <MessageItem message={chatMessage} conversationId={chatMessage.conversation_id}
+        renderContextMenuHeader={canReact ? renderMenuHeader : undefined}
+        bubbleFooter={canReact && <GroupReactionFooter groupId={groupId} seq={message.seq} summary={summary}
+            panel={panel} open={open} close={close} toggle={toggle} chiefAssistantId={chiefAssistantId} />}
         onCodeRun={runCode} messageActions={actions} shouldShowShineBorder={highlighted} />;
     if (isUserGroupMessage(message)) {
-        return <div data-aipp-slot="butler-group-user-message">{item}</div>;
+        return <div ref={row} data-aipp-slot="butler-group-user-message">{item}</div>;
     }
     // 与私聊同宽：气泡贴左边缘按整行宽度排版，只在上方多一行发言人（小头像 + 助手名）。
-    return <div data-aipp-slot="butler-group-member-message">
+    return <div ref={row} data-aipp-slot="butler-group-member-message">
         <ButlerGroupSpeaker assistantId={message.sender_assistant ?? 0} chief={sender?.is_chief ?? false} label={message.sender_name} />
         {item}
     </div>;

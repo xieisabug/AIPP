@@ -96,10 +96,10 @@ fn parse_metadata(id: i64, metadata: Option<String>) -> Result<Value> {
 }
 
 /// 从本轮的模型输出（或用户消息本身）沿 parent 找到触发这一轮的用户消息。
-fn turn_input(conn: &Connection, conversation: i64, anchor: i64) -> Result<(i64, Value)> {
+pub(super) fn turn_input(conn: &Connection, conversation: i64, anchor: i64) -> Result<(i64, Value)> {
     let mut next = Some(anchor);
     for _ in 0..100 {
-        let id = next.context("找不到触发本轮的用户消息，不能写入记忆")?;
+        let id = next.context("找不到触发本轮的用户消息")?;
         let (parent, kind, metadata): (Option<i64>, String, Option<String>) = conn.query_row(
             "SELECT parent_id, message_type, metadata_json FROM message WHERE id=?1 AND conversation_id=?2",
             params![id, conversation], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?

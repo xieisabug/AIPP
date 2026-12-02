@@ -27,6 +27,8 @@ import type { GroupPermission } from "./GroupPermissionCard";
 import { useGroupResults } from "./butlerGroupResults";
 import ButlerGroupSidebar from "./ButlerGroupSidebar";
 import ButlerGroupTranscript from "./ButlerGroupTranscript";
+import { createGroupReactionStore, GroupReactionContext } from "./groupReactionStore";
+import { GroupEmojiProvider } from "./GroupEmojiCatalog";
 import { ButlerQuoteChip, ButlerQuoteContext, useButlerQuoteDraft } from "./ButlerQuote";
 import { FloatingWindowControls, WINDOW_HEADER_HEIGHT, WindowControls, dragRegionProps, useFramelessTitleBar } from "@/components/window/WindowTitleBar";
 import { OnboardingSetupChip } from "@/components/onboarding/OnboardingSetup";
@@ -86,6 +88,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
     const backfillOwner = useRef<ButlerGroupDetail | null>(null);
     const loadedThrough = useRef(0);
     const revision = useRef(0);
+    const reactionStore = useMemo(() => createGroupReactionStore(groupId), [groupId]);
     const replying = !!detail && (detail.routing || detail.turns.length > 0);
 
     const refresh = useCallback(async (syncIsCurrent?: () => boolean) => {
@@ -187,18 +190,24 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
 
     useEffect(() => {
         let timer: ReturnType<typeof setTimeout> | undefined;
-        void refresh();
+        let mounted = true;
+        const reactions = groups.onGroupReactionsChanged(reactionStore.apply);
+        // Subscribe before the first read so a reaction committed during loading is retained.
+        void reactions.catch(error => { if (mounted) toast.error(`订阅表情回应失败：${error}`); })
+            .then(() => { if (mounted) void refresh(); });
         const subscription = groups.onButlerGroupChanged(changed => {
             if (changed !== groupId) return;
             clearTimeout(timer);
             timer = setTimeout(() => afterSendMotion(() => void refresh()), 80);
         });
         return () => {
+            mounted = false;
+            void reactions.then(stop => stop()).catch(() => {});
             clearTimeout(timer);
             ++revision.current;
             void subscription.then(stop => stop()).catch(() => {});
         };
-    }, [groupId, refresh]);
+    }, [groupId, refresh, reactionStore]);
 
     const messages = detail?.messages ?? [];
     const displayMessages = useMemo(() =>
@@ -385,10 +394,12 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
 
             <ButlerQuoteContext.Provider value={quoteState}>
             {/* 消息列表与私聊同一套（见 ButlerGroupTranscript）：输入框悬浮在列表底部之上，尾部空间由列表留出。 */}
+            <GroupEmojiProvider><GroupReactionContext.Provider value={reactionStore}>
             <ButlerGroupTranscript openingSeq={opening?.seq} pagedAtOpen={opening?.paged} gapBefore={backfill ? opening?.gap : undefined} results={results} speakers={speakers} permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
                 pluginList={pluginList} syncedHistory={detail.synced && displayMessages === messages}
                 sourceSeq={sidebarSeq ?? sourceSeq} onSourceLocated={sidebarSeq === undefined ? onSourceLocated : () => setSidebarSeq(undefined)}
                 messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} />
+            </GroupReactionContext.Provider></GroupEmojiProvider>
 
             <InputArea
                 ref={inputRef}

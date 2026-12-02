@@ -148,6 +148,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
 
     const bySeq = useMemo(() => new Map(messages.map(message => [message.seq, message])), [messages]);
     const membersById = useMemo(() => new Map(members.map(member => [member.id, member])), [members]);
+    const chiefAssistantId = useMemo(() => members.find(member => member.is_chief)?.assistant_id, [members]);
     const projections = useMemo(() => new WeakMap<ButlerGroupMessage, { quoted?: ButlerGroupMessage; chat: Message }>(), [groupId]);
     const chatMessages = useMemo(() => messages.map(message => {
         const quoted = message.reply_to === null ? undefined : bySeq.get(message.reply_to);
@@ -263,6 +264,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
             <div data-reading-anchor="" data-group-reply-seq={message.sender_member != null ? message.seq : undefined}
                 data-group-reminder={mentionKeys.get(message.seq)}><ButlerGroupMessageRow groupId={groupId} message={message}
                 chatMessage={chat} renderPluginActions={renderPluginActions}
+                chiefAssistantId={chiefAssistantId}
                 sender={message.sender_member ? membersById.get(message.sender_member) : undefined}
                 highlighted={shiningMessageIds.has(chat.id)} /></div>
             {permissionRows.bySeq.get(message.seq)?.map(renderPermission)}
@@ -281,7 +283,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
                 </div>;
             })}
         </div>;
-    }, [permissionRows, renderPermission, mentionKeys, renderPluginActions, dividerSeqs, gapBefore, groupId, groupMessageByChatId, membersById, shiningMessageIds, before, renderResult, useCards, inputCards, members, vault.respond, vaultInput.submit, vaultInput.decline]);
+    }, [permissionRows, renderPermission, mentionKeys, renderPluginActions, dividerSeqs, gapBefore, groupId, groupMessageByChatId, membersById, shiningMessageIds, before, renderResult, useCards, inputCards, chiefAssistantId, vault.respond, vaultInput.submit, vaultInput.decline]);
 
     // 停在底部时跟到底部（与私聊收到新消息一致），上翻阅读时 smartScroll 不打扰。
     const follow = useCallback(() => {

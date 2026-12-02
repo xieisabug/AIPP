@@ -8,7 +8,28 @@ export interface ButlerGroupMember {
     is_chief: boolean;
 }
 
+export interface GroupReactionSummary {
+    version: number;
+    items: { emoji: string; count: number; mine: boolean }[];
+}
+
+export interface GroupReactionUpdate {
+    group_id: number;
+    seq: number;
+    reactions: GroupReactionSummary;
+}
+
+export interface GroupReactionDetail {
+    id: string;
+    emoji: string;
+    mine: boolean;
+    name: string;
+    assistant_id: number | null;
+    reacted_at: string;
+}
+
 export interface ButlerGroupMessage {
+    reactions?: GroupReactionSummary;
     request_key?: string;
     attachment_list?: {
         id: number;

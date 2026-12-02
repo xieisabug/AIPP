@@ -490,6 +490,7 @@ fn test_review_exempt_tools_require_builtin_identity() {
         ("aipp:agent", "spawn_task_conversation"), ("aipp:agent", "preview_message"),
         ("aipp:agent", "search_own_history"), ("aipp:agent", "search_bot_history"),
         ("aipp:agent", "read_bot_message_context"), ("aipp:agent", "read_group_history"),
+        ("aipp:agent", "react_to_group_message"),
         ("aipp:agent", "read_work_context"), ("aipp:agent", "list_assistants"),
         ("aipp:agent", "get_assistant_details"), ("aipp:agent", "get_assistant_exchange"),
         ("aipp:ui_interaction", "preview_code"), ("aipp:ui_interaction", "preview_file"),

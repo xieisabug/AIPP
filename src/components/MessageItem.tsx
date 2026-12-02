@@ -65,6 +65,8 @@ interface MessageItemProps {
     allowFeishuDebugResend?: boolean;
     mergedMode?: boolean; // 合并模式：不渲染外层气泡包装
     messageActions?: React.ReactNode;
+    bubbleFooter?: React.ReactNode;
+    renderContextMenuHeader?: (close: () => void) => React.ReactNode;
     agentActivities?: AgentActivityEvent[]; // Codex 等 Agent 的活动事件（收进气泡内展示）
     canActOnAgentPlan?: boolean;
     agentPlanModeSwitching?: boolean;
@@ -327,6 +329,8 @@ const MessageItem = React.memo<MessageItemProps>(
         allowFeishuDebugResend = false,
         mergedMode = false,
         messageActions,
+        bubbleFooter,
+        renderContextMenuHeader,
         agentActivities,
         canActOnAgentPlan = false,
         agentPlanModeSwitching = false,
@@ -619,7 +623,7 @@ const MessageItem = React.memo<MessageItemProps>(
         };
 
         const bubbleElement = (
-            <MessageContextMenu actions={message.sendStatus ? null : actionProps}>
+            <MessageContextMenu actions={message.sendStatus ? null : actionProps} renderHeader={renderContextMenuHeader}>
             <div
                 data-bubble-entry-id={message.id}
                 className={`group relative inline-block ${isMobilePlatform ? "aipp-mobile-message-bubble max-w-[92%] min-w-0 px-3 py-2" : "max-w-[65%] px-5 py-4"} rounded-2xl border border-border bg-background text-foreground transition-all duration-200`}
@@ -687,6 +691,7 @@ const MessageItem = React.memo<MessageItemProps>(
                     messageId={message.id}
                 />
 
+                {bubbleFooter}
                 {!message.sendStatus && <MessageActionButtons {...actionProps} />}
             </div>
             </MessageContextMenu>
@@ -773,6 +778,8 @@ const areEqual = (prevProps: MessageItemProps, nextProps: MessageItemProps) => {
     if (prevProps.mergedMode !== nextProps.mergedMode) return false;
     if (prevProps.allowFeishuDebugResend !== nextProps.allowFeishuDebugResend) return false;
     if (prevProps.messageActions !== nextProps.messageActions) return false;
+    if (prevProps.bubbleFooter !== nextProps.bubbleFooter) return false;
+    if (prevProps.renderContextMenuHeader !== nextProps.renderContextMenuHeader) return false;
 
     // Agent 活动数组引用比较：无活动的消息传 undefined 保持稳定，
     // 有活动的消息随流式更新重建数组引用，需要重新渲染

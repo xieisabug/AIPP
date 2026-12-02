@@ -110,9 +110,11 @@ fn test_butler_group_history_tool_only_in_group_member_sessions() {
     for kind in ["butler_group_member", "butler_main", "butler_contact", "butler_task", "scheduled_run", "normal"] {
         let mut configured = vec![server(1, "aipp:agent")];
         merge_tools(&mut configured, vec![server(1, "aipp:agent")], kind);
-        let visible = configured[0].tools.iter().any(|t| t.name == "read_group_history");
-        assert_eq!(visible, kind == "butler_group_member", "{kind}");
-        assert_eq!(is_direct_tool(kind, Some("aipp:agent"), "read_group_history"), visible);
+        for name in ["read_group_history", "react_to_group_message", "list_group_emojis"] {
+            let visible = configured[0].tools.iter().any(|t| t.name == name);
+            assert_eq!(visible, kind == "butler_group_member", "{kind}: {name}");
+            assert_eq!(is_direct_tool(kind, Some("aipp:agent"), name), visible);
+        }
     }
 }
 

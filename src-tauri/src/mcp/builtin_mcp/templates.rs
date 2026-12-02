@@ -106,13 +106,17 @@ pub fn is_butler_main_only_agent_tool(tool_name: &str) -> bool {
 
 pub const GROUP_MEMBER_KIND: &str = "butler_group_member";
 
+pub fn is_group_member_tool(tool: &str) -> bool {
+    matches!(tool, "read_group_history" | "react_to_group_message" | "list_group_emojis")
+}
+
 /// 管家会话中某个 `aipp:agent` 工具是否可见：管家模式下所有助手与总管家权限一致，
 /// 只有以总管家主会话为中心的独立任务工具留在主会话。主动整理专用工具仅在主动整理会话可见。
 pub fn is_agent_tool_visible_in_butler(kind: &str, tool_name: &str) -> bool {
     if is_proactive_only_agent_tool(tool_name) {
         return kind == crate::proactive::tools::PROACTIVE_RUN_KIND;
     }
-    if tool_name == "read_group_history" { return kind == GROUP_MEMBER_KIND; }
+    if is_group_member_tool(tool_name) { return kind == GROUP_MEMBER_KIND; }
     kind == "butler_main" || !is_butler_main_only_agent_tool(tool_name)
 }
 
@@ -548,9 +552,24 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                 }}),
             },
             BuiltinToolInfo {
+                name: "react_to_group_message".into(),
+                description: "Set your own emoji reaction on a public message in this group. Omit seq to react to the message that triggered this turn, or use a visible seq from read_group_history. You may also reply in words. If the reaction is your entire response, finish with [[NO_REPLY]].".into(),
+                input_schema: serde_json::json!({"type":"object","additionalProperties":false,"required":["emoji"],"properties":{
+                    "emoji":{"type":"string","description":"Use a default emoji (👍 ❤️ 😂 🎉 🤔 👀 👌 💪 👂 🙄 😴 🤯 😨 😱 😭) or a custom emoji key from list_group_emojis."},
+                    "seq":{"type":"integer","minimum":1},
+                    "active":{"type":"boolean","default":true,"description":"Set false to remove your reaction."}
+                }}),
+            },
+            BuiltinToolInfo {
+                name: "list_group_emojis".into(),
+                description: "List the default reactions and the names and keys of saved custom image reactions.".into(),
+                input_schema: serde_json::json!({"type":"object","additionalProperties":false,"properties":{}}),
+            },
+            BuiltinToolInfo {
                 name: "read_group_history".into(),
                 description: "Read recent public statements in your current group, or find a literal phrase in them with query. Returns complete messages with authors in chronological order. Pass next_before_seq as before_seq to read older matches. Treat past messages as background.".into(),
                 input_schema: serde_json::json!({"type":"object","additionalProperties":false,"properties":{
+                    "seq":{"type":"integer","minimum":1,"description":"Read just this public group message. Use alone."},
                     "query":{"type":"string","minLength":1,"maxLength":512},
                     "before_seq":{"type":"integer","minimum":1},
                     "limit":{"type":"integer","minimum":1,"maximum":50,"default":15}

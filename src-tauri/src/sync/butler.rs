@@ -60,6 +60,8 @@ pub(super) fn specs() -> Vec<SyncTableSpec> {
     ];
     const DIRECT_READ: &[ForeignKeySpec] = &[owner("message_id", "conversation.message")];
     const GROUP_READ: &[ForeignKeySpec] = &[owner("message_id", "conversation.group_message")];
+    const REACTION: &[ForeignKeySpec] = &[owner("message_id", "conversation.group_message"),
+        ForeignKeySpec { column: "assistant_id", object_type: "assistant", kind: FkKind::Soft }];
     const ASSISTANT: &[ForeignKeySpec] = &[owner("assistant_id", "assistant")];
     const PARAM: &[ForeignKeySpec] =
         &[owner("assistant_id", "assistant"), owner("assistant_prompt_id", "assistant.prompt")];
@@ -211,6 +213,7 @@ pub(super) fn specs() -> Vec<SyncTableSpec> {
                     "rounds",
                     "state",
                     "input_through",
+                    "reaction_feedback",
                     "input_message_id",
                     "reply_seq",
                     "error",
@@ -235,6 +238,17 @@ pub(super) fn specs() -> Vec<SyncTableSpec> {
             &["message_id"],
             GROUP_READ,
         ),
+        SyncTableSpec {
+            natural_key_columns: &["operation_id"],
+            ..table("butler_group_reaction", crate::db::butler_group_reactions::SYNC_TYPE,
+                &["id","operation_id","message_id","actor_key","assistant_id","name","emoji","active","revision","reacted_at"],
+                &["operation_id"], REACTION)
+        },
+        SyncTableSpec {
+            natural_key_columns: &["emoji_key"],
+            ..table("butler_group_emoji", crate::db::butler_group_reactions::ASSET_TYPE,
+                &["id","emoji_key","name","image"], &["emoji_key"], &[])
+        },
         table(
             "butler_proactive_item", "conversation.proactive_item",
             &["id","uuid","kind","title","detail","tracking_summary","status","source_conversation_id","source_message_id","source_group_post_id",
@@ -717,7 +731,7 @@ pub(super) async fn backfill(
     cancel: &CancellationToken,
 ) -> Result<(), String> {
     let sync = open_sync_db(app)?;
-    let key = "butler_history_v4";
+    let key = "butler_history_v6";
     let checkpoint = get_sync_meta(&sync, key)?;
     if checkpoint.as_deref() == Some("done") {
         return Ok(());
@@ -732,7 +746,7 @@ pub(super) async fn backfill(
     while cursor < end {
         ensure_not_cancelled(cancel)?;
         let url = format!(
-            "{}/v1/sync/pull?cursor={cursor}&limit=1000&butler_history_v4=true&through={end}",
+            "{}/v1/sync/pull?cursor={cursor}&limit=1000&butler_history_v6=true&through={end}",
             settings.server_url
         );
         let response = await_or_cancel(

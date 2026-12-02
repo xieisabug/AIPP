@@ -1827,6 +1827,8 @@ impl SyncUiDomains {
                 t if t.starts_with("assistant.") => domains.assistant = true,
                 t if t.starts_with("mcp.") => domains.mcp = true,
                 t if t.starts_with("llm.") => domains.llm = true,
+                crate::db::butler_group_reactions::SYNC_TYPE => {} // Refreshed by public message after applying the operation.
+                crate::db::butler_group_reactions::ASSET_TYPE => {}
                 t if t.starts_with("conversation.") => domains.conversation = true,
                 t if t.starts_with("vault.") => domains.vault = true,
                 _ => {}
@@ -3067,7 +3069,7 @@ fn required_sync_owner(object_type: &str, column: &str) -> bool {
             | ("conversation.proactive_occurrence","item_id")
             | ("conversation.proactive_source","item_id")
             | ("conversation.proactive_source","conversation_id")
-            | ("conversation.read_reply" | "conversation.read_group_reply", "message_id")
+            | ("conversation.read_reply" | "conversation.read_group_reply" | crate::db::butler_group_reactions::SYNC_TYPE, "message_id")
             | ("assistant.model", "provider_id")
             | ("mcp.server_tool", "server_id")
             | ("mcp.app_connection", "server_id")
@@ -3371,11 +3373,27 @@ fn apply_change(
     if spec.object_type == vault::CONNECTION_TYPE { crate::mcp::apps::init(&conn)?; }
     // Only secret rows need the passphrase state; avoid touching system.db per message.
     let secret_state = if vault_sync::encrypted_type(spec.object_type) { Some(load_secret_state(app_handle)?) } else { None };
+    let reaction_target = || -> Result<Option<(i64,i64)>, String> {
+        if spec.object_type != crate::db::butler_group_reactions::SYNC_TYPE { return Ok(None); }
+        let keys = natural_values_for_object(sync_conn, spec.object_type, &change.object_id)?;
+        let Some(key) = keys.as_ref().and_then(|v| v.first()) else { return Ok(None); };
+        conn.query_row("SELECT m.group_id,m.seq FROM butler_group_reaction r JOIN butler_chat_group_message m ON m.id=r.message_id
+            WHERE r.operation_id=?1", [key], |r| Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e| e.to_string())
+    };
+    let removed = if change.operation == "delete" { reaction_target()? } else { None };
     secrets::with_state(secret_state, || {
         apply_change_to_db(sync_conn, &conn, &spec, change, local_device_id, |fields| {
             maybe_fork_before_message_insert(app_handle, sync_conn, &conn, fields)
         })
-    })
+    })?;
+    if let Some((group, seq)) = if change.operation == "delete" { removed } else { reaction_target()? } {
+        let update = crate::db::butler_group_reactions::summary(&conn, group, seq).map_err(|e| e.to_string())?;
+        crate::api::butler_group::emit_reactions(app_handle, &update);
+    }
+    if spec.object_type == crate::db::butler_group_reactions::ASSET_TYPE {
+        let _ = app_handle.emit("group_emoji_catalog_changed", ());
+    }
+    Ok(())
 }
 
 fn apply_change_to_db(
@@ -5770,6 +5788,17 @@ fn set_cursor(app_handle: &AppHandle, cursor: i64) -> Result<(), String> {
 pub(crate) fn conversation_sync_id(app: &AppHandle, id: i64) -> Result<String, String> {
     let data = open_data_db(&get_db_path(app, "conversation.db")?)?;
     crate::db::conversation_identity::get(&data, id).map_err(|err| format!("读取 conversation.db 会话 {id} 的 UUID 失败: {err}"))
+}
+
+pub(crate) fn assistant_sync_id(app: &AppHandle, id: i64) -> Result<String, String> {
+    ensure_sync_db(app)?;
+    let sync = open_sync_db(app)?;
+    let spec = specs().into_iter().find(|s| s.object_type == "assistant").expect("assistant sync spec");
+    if spec.seed_official_ids.contains(&id) {
+        upsert_official_object_map(&sync, spec.object_type, spec.table, id)
+    } else {
+        ensure_object_id(&sync, spec.object_type, spec.table, id)
+    }
 }
 
 fn map_conversation_identity(data: &Connection, sync: &Connection, id: i64) -> Result<String, String> {

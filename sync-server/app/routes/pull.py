@@ -22,6 +22,8 @@ def pull_changes(
     butler_history_v2: bool = False,
     butler_history_v3: bool = False,
     butler_history_v4: bool = False,
+    butler_history_v5: bool = False,
+    butler_history_v6: bool = False,
     through: int | None = Query(default=None, ge=0),
     auth: AuthContext = Depends(require_auth),
     device_id: str = Depends(require_device_id),
@@ -30,18 +32,24 @@ def pull_changes(
     ensure_device(db, auth, device_id)
 
     query = select(SyncChange).where(SyncChange.account_id == auth.account_id, SyncChange.seq > cursor)
-    if butler_history or butler_history_v2 or butler_history_v3 or butler_history_v4:
+    history_flags = (butler_history, butler_history_v2, butler_history_v3, butler_history_v4, butler_history_v5, butler_history_v6)
+    history_version = max((v for v, enabled in enumerate(history_flags, start=1) if enabled), default=0)
+    if history_version:
         kinds = (
             "assistant.appearance", "conversation.group_member", "conversation.group_message",
             "conversation.group_turn", "conversation.read_reply", "conversation.read_group_reply",
         )
-        if butler_history_v2 or butler_history_v3 or butler_history_v4:
+        if history_version >= 2:
             kinds += ("assistant.skill", "assistant.prompt_param", "conversation.butler_memory",
                       "conversation.butler_main", "conversation.butler_goal")
-        if butler_history_v3 or butler_history_v4:
+        if history_version >= 3:
             kinds += ("conversation.proactive_item", "conversation.proactive_occurrence")
-        if butler_history_v4:
+        if history_version >= 4:
             kinds += ("conversation.proactive_source",)
+        if history_version >= 5:
+            kinds += ("conversation.group_reaction",)
+        if history_version >= 6:
+            kinds += ("conversation.group_emoji",)
         query = query.where(SyncChange.object_type.in_(kinds))
     if through is not None:
         query = query.where(SyncChange.seq <= through)

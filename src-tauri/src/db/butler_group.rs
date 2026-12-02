@@ -194,6 +194,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     ensure_column(conn, "butler_chat_group_turn", "round", "INTEGER NOT NULL DEFAULT 1")?;
     ensure_column(conn, "butler_chat_group_turn", "rounds", "INTEGER NOT NULL DEFAULT 1")?;
     ensure_column(conn, "butler_chat_group_turn", "relay_confirmation_seq", "INTEGER")?;
+    ensure_column(conn, "butler_chat_group_turn", "reaction_feedback", "TEXT")?;
     ensure_column(conn, "butler_chat_group_turn", "relay_confirmed", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "butler_chat_group_turn", "relay_review_pending", "INTEGER NOT NULL DEFAULT 0")?;
     // 成员发言对应它执行会话里的那条最终回复，界面据此复用私聊的消息信息、代码预览与附件。
@@ -203,6 +204,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         ensure_column(conn, "message_attachment", "group_file_order", "INTEGER")?;
     }
     install_sync_schema(conn)?;
+    super::butler_group_reactions::schema(conn)?;
     if !table_exists(conn, "butler_group_event")? {
         return Ok(());
     }
@@ -260,6 +262,8 @@ pub struct GroupFile {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Message {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<super::butler_group_reactions::Summary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_key: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -361,6 +365,7 @@ fn member_row(r: &Row<'_>) -> rusqlite::Result<Member> {
 }
 fn message_row(r: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
+        reactions: None,
         group_id: r.get(0)?, seq: r.get(1)?, sender_member: r.get(2)?, sender_assistant: r.get(3)?,
         sender_name: r.get(4)?, kind: r.get(5)?, body: r.get(6)?, reply_to: r.get(7)?, created_at: r.get(8)?,
         source_conversation_id: r.get(9)?, source_message_id: r.get(10)?, request_key: r.get(11)?, attachment_list: Vec::new(),
@@ -396,6 +401,7 @@ pub fn members(conn: &Connection, group: i64) -> Result<Vec<Member>> {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HistoryRequest {
+    seq: Option<i64>,
     query: Option<String>,
     before_seq: Option<i64>,
     limit: Option<usize>,
@@ -406,6 +412,15 @@ pub fn read_history(conn: &Connection, conversation: i64, request: HistoryReques
         "SELECT group_id,joined_after FROM butler_chat_group_member WHERE conversation_id=?1 AND active=1",
         [conversation], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.context("只有当前群的在群成员可以查看发言")?;
     let limit = request.limit.unwrap_or(15);
+    if let Some(seq) = request.seq {
+        ensure!(seq > 0 && request.query.is_none() && request.before_seq.is_none(), "精确读取请只指定群消息序号 seq");
+        let sql = format!("{} WHERE group_id=?1 AND seq=?2 AND seq>?3 AND kind='message'", public_messages_sql());
+        let row = conn.query_row(&sql, params![group,seq,joined_after], public_message_row).optional()?
+            .context("该消息不存在或不在成员可见范围内")?;
+        let row = load_files(conn,row,false)?;
+        return Ok(serde_json::json!({"messages":[{"seq":row.seq,"speaker":speaker(&row),"body":row.body_with_files(),
+            "reply_to":row.reply_to,"created_at":row.created_at}],"next_before_seq":null}));
+    }
     ensure!((1..=50).contains(&limit), "limit 须为 1 至 50");
     let before = request.before_seq.unwrap_or(i64::MAX);
     ensure!(before > 0, "before_seq 须为正整数");
@@ -486,7 +501,9 @@ pub(super) fn public_body(published: String, source: Option<String>, metadata: O
 
 /// 按时间正序返回最新一页；`before` 用于向上翻页。
 pub fn messages(conn: &Connection, group: i64, before: Option<i64>, limit: usize) -> Result<Vec<Message>> {
-    message_page(conn, group, before, limit, true)
+    let mut rows = message_page(conn, group, before, limit, true)?;
+    super::butler_group_reactions::attach(conn, group, &mut rows)?;
+    Ok(rows)
 }
 
 pub fn first_unread_reply(conn: &Connection, group: i64) -> Result<Option<i64>> {
@@ -1127,6 +1144,8 @@ pub enum Outcome {
 
 fn confirm_delivery(conn: &Connection, t: &Turn) -> Result<()> {
     if let (Some(_), Some(through)) = (t.input_message_id, t.input_through) {
+        conn.execute("UPDATE butler_chat_group_turn SET reaction_feedback=json_object('delivered',reaction_feedback->'$.pending')
+            WHERE id=?1 AND json_type(reaction_feedback,'$.pending')='array'", [t.id])?;
         conn.execute("UPDATE butler_chat_group_member SET delivered_through=max(delivered_through,?2) WHERE id=?1",
             params![t.member_id, through])?;
     }

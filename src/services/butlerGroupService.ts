@@ -2,9 +2,19 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
     ButlerGroupDetail, ButlerGroupMessage, ButlerGroupStopSummary, ButlerGroupSummary,
+    GroupReactionDetail, GroupReactionUpdate,
 } from "@/data/ButlerGroup";
 
 export const BUTLER_GROUP_CHANGED_EVENT = "butler_group_changed";
+
+export const setGroupReaction = (groupId: number, seq: number, emoji: string, active: boolean) =>
+    invoke<GroupReactionUpdate>("set_butler_group_reaction", { groupId, seq, emoji, active });
+
+export const listGroupReactions = (groupId: number, seq: number) =>
+    invoke<GroupReactionDetail[]>("list_butler_group_reactions", { groupId, seq });
+
+export const onGroupReactionsChanged = (callback: (update: GroupReactionUpdate) => void) =>
+    listen<GroupReactionUpdate>("butler_group_reactions_changed", ({ payload }) => callback(payload));
 
 export const markRepliesRead = (conversationId: number, through: number, group: boolean, visibleSeqs?: number[]) =>
     invoke<void>("mark_butler_replies_read", { conversationId, through, group, visibleSeqs });

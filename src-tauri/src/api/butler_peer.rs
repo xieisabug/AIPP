@@ -74,7 +74,7 @@ pub fn is_peer_tool(name: &str) -> bool {
     super::butler_assistant_tools::is_tool(name) || super::butler_work::is_tool(name) || matches!(
         name,
         "message_bot" | "search_own_history" | "search_bot_history" | "read_bot_message_context"
-            | "preview_message" | "report_progress" | "read_group_history"
+            | "preview_message" | "report_progress" | "read_group_history" | "react_to_group_message" | "list_group_emojis"
     )
 }
 
@@ -143,6 +143,21 @@ pub async fn tool(
     if super::butler_work::is_tool(name) {
         return super::butler_work::tool(app, current, name, args).await;
     }
+    if name == "react_to_group_message" {
+        ensure!(owner.conversation_kind == crate::db::butler_group::MEMBER_KIND, "只有当前群成员能以助手身份回应群消息");
+        let assistant = owner.assistant_id.context("群成员会话缺少助手身份")?;
+        let anchor = TOOL_MESSAGE.try_with(|id| *id).ok().flatten().context("表情回应缺少本轮来源消息")?;
+        let request = serde_json::from_value(args.clone())?;
+        let handle = app.clone();
+        let result = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let mut conn = db.get_connection()?;
+            let (input, _) = super::butler_memory::turn_input(&conn, current, anchor)?;
+            let actor = crate::sync::assistant_sync_id(&handle, assistant).map_err(anyhow::Error::msg)?;
+            crate::db::butler_group_reactions::set_member(&mut conn, current, input, assistant, &actor, request)
+        }).await??;
+        let update = super::butler_group::reaction_result(app, result);
+        return Ok(json!({"seq": update.seq, "ok": true}));
+    }
     if name == "read_group_history" {
         ensure!(owner.conversation_kind == crate::db::butler_group::MEMBER_KIND, "只有群成员能查本群发言");
         let request = serde_json::from_value(args.clone())?;
@@ -153,6 +168,10 @@ pub async fn tool(
             tx.commit()?;
             Ok(result)
         }).await?;
+    }
+    if name == "list_group_emojis" {
+        ensure!(owner.conversation_kind == crate::db::butler_group::MEMBER_KIND, "只有群成员能查询群表情");
+        return tokio::task::spawn_blocking(move || crate::db::butler_group_reactions::member_catalog(&db.get_connection()?, current)).await?;
     }
     let names = bot_names(app).await?;
     match name {

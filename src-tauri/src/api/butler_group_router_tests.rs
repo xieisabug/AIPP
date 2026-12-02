@@ -24,6 +24,7 @@ fn member(id: i64, name: &str) -> Member {
 
 fn message(seq: i64, sender: Option<&Member>, body: &str) -> Message {
     Message {
+        reactions: None,
         request_key: None, attachment_list: Vec::new(),
         group_id: 1, seq, sender_member: sender.map(|m| m.id), sender_assistant: sender.map(|m| m.assistant_id),
         sender_name: sender.map(|m| m.name.clone()).unwrap_or_else(|| "我".into()), kind: "message".into(),

@@ -5,6 +5,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
 use crate::db::{assistant_db::AssistantDatabase, butler_group as group, conversation_db::ConversationDatabase};
+use crate::db::butler_group_reactions as reactions;
 
 fn desktop() -> Result<(), String> {
     if !cfg!(desktop) {
@@ -39,6 +40,46 @@ pub(super) fn changed(app: &AppHandle, group_id: i64) {
     let _ = app.emit("butler_group_changed", serde_json::json!({ "group_id": group_id }));
     crate::sync::schedule_sync_after_local_change(app);
     super::butler_group_runtime::wake();
+}
+
+pub(crate) fn emit_reactions(app: &AppHandle, update: &reactions::Update) {
+    let _ = app.emit("butler_group_reactions_changed", update);
+}
+
+pub(super) fn reaction_result(app: &AppHandle, (update, changed): (reactions::Update, bool)) -> reactions::Update {
+    if changed {
+        emit_reactions(app, &update);
+        crate::sync::schedule_sync_after_local_change(app);
+    }
+    update
+}
+
+#[tauri::command]
+pub async fn list_group_custom_emoji(app_handle: AppHandle) -> Result<Vec<reactions::CustomEmoji>, String> {
+    desktop()?;
+    database(&app_handle, "读取自定义表情", |conn| reactions::assets(conn)).await
+}
+
+#[tauri::command]
+pub async fn save_group_custom_emoji(app_handle: AppHandle, name: String, image: String) -> Result<reactions::CustomEmoji, String> {
+    enabled(&app_handle).await?;
+    let asset = database(&app_handle, "保存自定义表情", move |conn| reactions::save_asset(conn, &name, &image)).await?;
+    let _ = app_handle.emit("group_emoji_catalog_changed", ());
+    crate::sync::schedule_sync_after_local_change(&app_handle);
+    Ok(asset)
+}
+
+#[tauri::command]
+pub async fn set_butler_group_reaction(app_handle: AppHandle, group_id: i64, seq: i64, emoji: String, active: bool) -> Result<reactions::Update, String> {
+    enabled(&app_handle).await?;
+    let result = database(&app_handle, "设置表情回应", move |conn| reactions::set_user(conn, group_id, seq, &emoji, active)).await?;
+    Ok(reaction_result(&app_handle, result))
+}
+
+#[tauri::command]
+pub async fn list_butler_group_reactions(app_handle: AppHandle, group_id: i64, seq: i64) -> Result<Vec<reactions::Detail>, String> {
+    desktop()?;
+    database(&app_handle, "读取表情回应", move |conn| reactions::details(conn, group_id, seq)).await
 }
 
 /// 助手名册：总管家使用配置的显示名。

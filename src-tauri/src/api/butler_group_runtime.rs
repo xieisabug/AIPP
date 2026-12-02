@@ -217,7 +217,7 @@ fn context_prefix(room: &group::Group, me: &group::Member, members: &[group::Mem
         }
     }).collect::<Vec<_>>().join("、");
     let situation = turn_situation(turn, peers).map(|line| format!("{line}\n")).unwrap_or_default();
-    format!("<group_chat name=\"{}\" you=\"{}\">\n当前成员：{names}\n{situation}{STYLE_REMINDER}\n{QUOTE_REMINDER}\n</group_chat>", room.name, me.name)
+    format!("<group_chat name=\"{}\" you=\"{}\">\n当前成员：{names}\n{situation}{STYLE_REMINDER}\n{QUOTE_REMINDER}\n你可以用 react_to_group_message 给群里的一条发言点表情。按你对那条消息的真实反应和自己的说话风格决定要不要点、用哪个表情。可以再用文字接着聊，只想点个表情就用 [[NO_REPLY]] 结束本轮。\n</group_chat>", room.name, me.name)
 }
 
 async fn dispatch(app: &AppHandle, turn: &group::Turn, member: &group::Member, room: &group::Group, input: String, attachment_ids: Vec<i64>, peers: Vec<String>) -> Result<(), String> {

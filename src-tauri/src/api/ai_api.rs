@@ -364,6 +364,7 @@ fn build_turn_context(
     conversation_id: Option<i64>,
     caller_prefix: Option<&str>,
     referenced_artifacts: &[String],
+    group_turn: Option<i64>,
     goal_conversation: bool,
     work_prefix: Option<&str>,
     memory_text: &str,
@@ -382,6 +383,12 @@ fn build_turn_context(
     }
     sections.extend(caller_prefix.map(str::to_owned));
     sections.extend(referenced_artifacts.iter().cloned());
+    if let Some(turn) = group_turn {
+        let mut conn = db.get_connection()?;
+        let feedback = crate::db::butler_group_reactions::feedback(&mut conn, turn, id)
+            .map_err(|e| AppError::UnknownError(format!("读取群成员的表情反馈失败：{e:#}")))?;
+        sections.extend(feedback);
+    }
     if !butler && !goal_conversation && work_prefix.is_none() {
         return Ok(crate::utils::turn_context::wrap(sections));
     }
@@ -1679,6 +1686,7 @@ pub async fn ask_ai(
         processed_request.conversation_id.parse::<i64>().ok(),
         runtime_user_prompt_prefix.as_deref(),
         &artifact_reference_sections,
+        group_turn,
         butler_goal_conversation,
         work_context.prefix.as_deref(),
         &processed_request.prompt,
