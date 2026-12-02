@@ -40,9 +40,10 @@ export default function GroupReminderButton({ groupId, items, container, jumpToR
         const root = container.current;
         if (!pending.some(item => item.key === jump.key)) { setJump(null); return; }
         const locate = () => {
-            const target = Array.from(root.querySelectorAll<HTMLElement>("[data-group-reminder]"))
+            const row = Array.from(root.querySelectorAll<HTMLElement>("[data-group-reminder]"))
                 .find(node => node.dataset.groupReminder === jump.key);
-            if (!target) return false;
+            if (!row) return false;
+            const target = jump.mention ? row.querySelector<HTMLElement>("[data-bubble-entry-id]") ?? row : row;
             target.scrollIntoView({ block: target.offsetHeight > root.clientHeight / 2 ? "start" : "center", behavior: "instant" });
             clearTimeout(timer.current);
             highlighted.current?.removeAttribute("data-group-reminder-highlight");

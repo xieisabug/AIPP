@@ -370,9 +370,11 @@ describe("ButlerGroupChat", () => {
         const next = () => screen.getByRole("button", { name: /群主提醒/ });
         await screen.findByRole("button", { name: /群主提醒，3 条/ });
         fireEvent.click(next());
-        expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("@群主");
+        const mentionBubble = screen.getByText("@群主 请看这里").closest("[data-bubble-entry-id]");
+        expect(mentionBubble).toHaveAttribute("data-group-reminder-highlight");
         expect(next()).toHaveTextContent("2");
         fireEvent.click(next());
+        expect(mentionBubble).not.toHaveAttribute("data-group-reminder-highlight");
         expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("确认哪一版");
         fireEvent.click(next());
         expect(document.querySelector("[data-group-reminder-highlight]")).toHaveTextContent("同意这次申请");
