@@ -5,6 +5,15 @@ fn mention(key: &str, name: &str, open_id: &str) -> IncomingMention {
 }
 
 #[test]
+fn test_unbound_mentions_only_match_current_bot_open_id() {
+    let others = [mention("@_user_1", "总管家", "ou_member")];
+    assert!(!super::super::events::mentions_bot(&others, Some("ou_bot")));
+    assert!(!super::super::events::mentions_bot(&others, None));
+    let mixed = [others[0].clone(), mention("@_user_2", "机器人", "ou_bot")];
+    assert!(super::super::events::mentions_bot(&mixed, Some("ou_bot")));
+}
+
+#[test]
 fn test_parse_command_recognizes_group_commands() {
     assert_eq!(parse_command(" /bind "), Some(Command::Bind));
     assert_eq!(parse_command("绑定群聊。"), Some(Command::Bind));

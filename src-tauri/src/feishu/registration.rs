@@ -36,8 +36,8 @@ struct Candidate {
 
 #[derive(Serialize)]
 pub(crate) struct Ticket {
-    url: String,
-    svg: String,
+    pub(super) url: String,
+    pub(super) svg: String,
     interval: u64,
 }
 
@@ -89,7 +89,7 @@ async fn request(client: &Client, platform: &str, form: &[(&str, &str)]) -> Resu
 }
 
 // See larksuite/oapi-sdk-python, scene/registration: addons is gzip JSON in unpadded base64url.
-fn verification_url(uri: &str, group_mentions: bool) -> Result<Url, String> {
+fn verification_url(uri: &str, update: Option<(&str, &[&str])>) -> Result<Url, String> {
     let mut url = Url::parse(uri).map_err(|_| "飞书确认链接无效")?;
     let trusted = url.host_str().is_some_and(|h| {
         ["feishu.cn", "larksuite.com"]
@@ -100,32 +100,32 @@ fn verification_url(uri: &str, group_mentions: bool) -> Result<Url, String> {
     {
         return Err("飞书确认链接的来源无效".into());
     }
-    let mut scopes = vec!["im:message.p2p_msg:readonly", "im:message:send_as_bot"];
-    if group_mentions {
-        // 对接管家群的飞书群里不必 @ 机器人，需要读取群内全部消息（敏感权限，企业可能需管理员审批）。
-        scopes.extend(["im:message.group_at_msg:readonly", "im:message.group_msg"]);
-    }
-    let addons = json!({
-        "preset":false,
-        "scopes":{"tenant":scopes},
-        "events":{"items":{"tenant":["im.message.receive_v1","application.bot.menu_v6"]}},
-        "callbacks":{"items":["card.action.trigger"]}
-    });
+    let addons = match update {
+        Some((_, scopes)) => json!({"scopes":{"tenant":scopes}}),
+        None => json!({
+            "preset":false,
+            "scopes":{"tenant":["im:message.p2p_msg:readonly","im:message:send_as_bot","im:message.group_at_msg:readonly"]},
+            "events":{"items":{"tenant":["im.message.receive_v1","application.bot.menu_v6"]}},
+            "callbacks":{"items":["card.action.trigger"]}
+        }),
+    };
     let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
     gzip.write_all(addons.to_string().as_bytes()).map_err(|e| e.to_string())?;
     let encoded = URL_SAFE_NO_PAD.encode(gzip.finish().map_err(|e| e.to_string())?);
-    let presets = [
+    let mut presets = vec![
         ("from", "sdk"),
         ("tp", "sdk"),
         ("source", "aipp"),
-        ("createOnly", "true"),
-        ("name", "AIPP 总管家"),
-        ("desc", "通过飞书与 AIPP 总管家对话"),
         ("addons", encoded.as_str()),
     ];
+    if let Some((app_id, _)) = update {
+        presets.push(("clientID", app_id));
+    } else {
+        presets.extend([("createOnly", "true"), ("name", "AIPP 总管家"), ("desc", "通过飞书与 AIPP 总管家对话")]);
+    }
     let original: Vec<_> = url
         .query_pairs()
-        .filter(|(k, _)| !presets.iter().any(|(p, _)| k == *p))
+        .filter(|(k, _)| k != "createOnly" && k != "clientID" && !presets.iter().any(|(p, _)| k == *p))
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
     url.query_pairs_mut().clear().extend_pairs(original).extend_pairs(presets);
@@ -160,24 +160,18 @@ async fn start(
     });
 }
 
-#[tauri::command]
-pub(crate) async fn begin_feishu_registration(
-    app: AppHandle,
-    id: String,
-    group_mentions: bool,
-) -> Result<Ticket, String> {
-    start(&app, &id, FEISHU, None, group_mentions).await;
+pub(super) async fn begin_device_flow(platform: &str) -> Result<Value, String> {
     let client = client()?;
-    let init = request(&client, FEISHU, &[("action", "init")]).await?;
+    let init = request(&client, platform, &[("action", "init")]).await?;
     if !init["supported_auth_methods"]
         .as_array()
         .is_some_and(|v| v.iter().any(|x| x == "client_secret"))
     {
         return Err("飞书未提供可用的扫码注册方式，请重试或使用已有应用。".into());
     }
-    let data = request(
+    request(
         &client,
-        FEISHU,
+        platform,
         &[
             ("action", "begin"),
             ("archetype", "PersonalAgent"),
@@ -185,16 +179,31 @@ pub(crate) async fn begin_feishu_registration(
             ("request_user_info", "open_id"),
         ],
     )
-    .await?;
+    .await
+}
+
+pub(super) fn make_ticket(data: &Value, update: Option<(&str, &[&str])>) -> Result<Ticket, String> {
     let url = verification_url(
         data["verification_uri_complete"].as_str().ok_or("飞书未返回确认链接")?,
-        group_mentions,
+        update,
     )?;
     let svg = qrcode::QrCode::new(url.as_str())
         .map_err(|_| "生成飞书二维码失败")?
         .render::<qrcode::render::svg::Color>()
         .min_dimensions(320, 320)
         .build();
+    Ok(Ticket { url: url.into(), svg, interval: data["interval"].as_u64().unwrap_or(5).clamp(1, 120) })
+}
+
+#[tauri::command]
+pub(crate) async fn begin_feishu_registration(
+    app: AppHandle,
+    id: String,
+    group_mentions: bool,
+) -> Result<Ticket, String> {
+    start(&app, &id, FEISHU, None, group_mentions).await;
+    let data = begin_device_flow(FEISHU).await?;
+    let ticket = make_ticket(&data, None)?;
     let state = app.state::<FeishuButlerState>();
     let mut slot = state.registration.lock().await;
     let s = active(&mut slot, &id)?;
@@ -203,7 +212,7 @@ pub(crate) async fn begin_feishu_registration(
     s.interval = data["interval"].as_u64().unwrap_or(5).clamp(1, 120);
     s.deadline =
         Instant::now() + Duration::from_secs(data["expires_in"].as_u64().unwrap_or(600).min(3600));
-    Ok(Ticket { url: url.into(), svg, interval: s.interval })
+    Ok(ticket)
 }
 
 #[tauri::command]
@@ -267,7 +276,7 @@ fn apply_poll_result(
     Ok(Progress::Waiting { interval: s.interval })
 }
 
-fn valid_owner(id: &str) -> bool {
+pub(super) fn valid_owner(id: &str) -> bool {
     id.strip_prefix("ou_")
         .is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
@@ -395,11 +404,10 @@ fn persist_registration(
     let same =
         current == candidate.app_id && current_platform.as_deref().unwrap_or(FEISHU) == platform;
     let owner = candidate.owner.as_deref().unwrap_or("");
-    let enabled = same || !owner.is_empty();
     let mut settings = vec![
         ("butler_feishu_app_id", candidate.app_id.as_str()),
         ("butler_feishu_base_url", platform),
-        ("butler_feishu_enabled", if enabled { "true" } else { "false" }),
+        ("butler_feishu_enabled", "true"),
     ];
     if !same {
         settings.extend([
@@ -408,7 +416,6 @@ fn persist_registration(
             ("butler_feishu_allowed_chat_ids", ""),
             ("butler_feishu_receive_group", if group_mentions { "true" } else { "false" }),
             ("butler_feishu_receive_p2p", "true"),
-            ("butler_feishu_group_require_mention", "true"),
             ("butler_feishu_only_reply_feishu_originated", "true"),
         ]);
     }
@@ -429,6 +436,7 @@ fn persist_registration(
             [metadata.to_string()]).map_err(|e| e.to_string())?;
     if !same {
         db.delete_system_config("feishu_verified_app").map_err(|e| e.to_string())?;
+        db.delete_system_config("feishu_verified_sender").map_err(|e| e.to_string())?;
     }
     let fresh = settings
         .iter()
@@ -521,32 +529,30 @@ mod tests {
         db.conn.execute_batch("DROP TRIGGER deny_scope").unwrap();
         save(&bot, "cli_one").unwrap();
         assert_eq!(setting("butler_feishu_allowed_open_ids"), "");
-        assert_eq!(setting("butler_feishu_enabled"), "false");
+        assert_eq!(setting("butler_feishu_enabled"), "true");
         assert_eq!(setting("butler_feishu_owner_required"), "true");
     }
 
     #[test]
     fn official_confirmation_contains_exact_permissions_events_and_callbacks() {
-        for groups in [false, true] {
-            let url = verification_url(
-                "https://open.feishu.cn/setup?user_code=test&addons=stale",
-                groups,
-            )
-            .unwrap();
+        for app_id in [None, Some("cli_existing")] {
+            let extra: &[&str] = &["im:message.group_msg"];
+            let url = verification_url("https://open.feishu.cn/setup?user_code=test&addons=stale&createOnly=true&clientID=stale", app_id.map(|id| (id, extra))).unwrap();
             let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
             assert_eq!(params["user_code"], "test");
-            assert_eq!(params["createOnly"], "true");
+            assert_eq!(params.get("clientID").map(|v| v.as_ref()), app_id);
+            assert_eq!(params.contains_key("createOnly"), app_id.is_none());
             let bytes = URL_SAFE_NO_PAD.decode(params["addons"].as_bytes()).unwrap();
             let mut raw = String::new();
             flate2::read::GzDecoder::new(&bytes[..]).read_to_string(&mut raw).unwrap();
             let data: Value = serde_json::from_str(&raw).unwrap();
-            let mut scopes = vec!["im:message.p2p_msg:readonly", "im:message:send_as_bot"];
-            if groups {
-                scopes.extend(["im:message.group_at_msg:readonly", "im:message.group_msg"]);
+            if app_id.is_some() {
+                assert_eq!(data, json!({"scopes":{"tenant":extra}}));
+                continue;
             }
             assert_eq!(
                 data,
-                json!({"preset":false,"scopes":{"tenant":scopes},
+                json!({"preset":false,"scopes":{"tenant":["im:message.p2p_msg:readonly","im:message:send_as_bot","im:message.group_at_msg:readonly"]},
                 "events":{"items":{"tenant":["im.message.receive_v1","application.bot.menu_v6"]}},
                 "callbacks":{"items":["card.action.trigger"]}})
             );
@@ -555,11 +561,11 @@ mod tests {
 
     #[test]
     fn registration_accepts_only_official_https_confirmation_pages() {
-        assert!(verification_url("https://open.larksuite.com/setup", false).is_ok());
+        assert!(verification_url("https://open.larksuite.com/setup", None).is_ok());
         for url in
             ["http://open.feishu.cn/setup", "https://feishu.cn.example.org/setup", "file:///setup"]
         {
-            assert!(verification_url(url, false).is_err());
+            assert!(verification_url(url, None).is_err());
         }
     }
 }

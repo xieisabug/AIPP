@@ -69,11 +69,19 @@ export const onButlerGroupChanged = (callback: (groupId: number) => void) =>
     listen<{ group_id: number }>(BUTLER_GROUP_CHANGED_EVENT, ({ payload }) => callback(payload.group_id));
 
 /** 管家群与飞书群的同步状态；`unavailable` 是当前不能同步的原因。 */
+export interface FeishuPermissionTicket {
+    app_id: string;
+    missing: string[];
+    url: string;
+    svg: string;
+}
+
 export interface GroupFeishuState {
+    authorization?: FeishuPermissionTicket | null;
     bound: boolean;
     unavailable: string | null;
 }
 
 export const getGroupFeishu = (groupId: number) => invoke<GroupFeishuState>("get_butler_group_feishu", { groupId });
-export const syncGroupToFeishu = (groupId: number) => invoke<GroupFeishuState>("sync_butler_group_to_feishu", { groupId });
+export const syncGroupToFeishu = (groupId: number, expectedApp?: string) => invoke<GroupFeishuState>("sync_butler_group_to_feishu", { groupId, expectedApp });
 export const unbindGroupFeishu = (groupId: number) => invoke<GroupFeishuState>("unbind_butler_group_feishu", { groupId });

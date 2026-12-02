@@ -1166,6 +1166,8 @@ pub fn run() {
             save_feature_config,
             save_butler_feishu_secret,
             feishu::registration::begin_feishu_registration,
+            feishu::verified_user::confirm_feishu_group_user,
+            feishu::group_permissions::check_feishu_mention_permission,
             feishu::registration::poll_feishu_registration,
             feishu::registration::cancel_feishu_registration,
             feishu::registration::apply_feishu_registration,

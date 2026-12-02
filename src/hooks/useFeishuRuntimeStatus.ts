@@ -6,6 +6,9 @@ import { getErrorMessage } from "@/utils/error";
 export interface FeishuRuntimeStatus {
     bot_name?: string | null;
     messaging_verified?: boolean;
+    verified_user?: { open_id: string; verified_at: string } | null;
+    group_user_configured?: boolean;
+    pairing_only?: boolean;
     butler_enabled: boolean;
     enabled: boolean;
     configured: boolean;

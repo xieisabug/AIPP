@@ -12,9 +12,12 @@ pub(super) fn build_status(config: &FeishuRuntimeConfig) -> FeishuRuntimeStatus 
     FeishuRuntimeStatus {
         bot_name: None,
         messaging_verified: false,
+        verified_user: None,
+        group_user_configured: !config.allowed_open_ids.is_empty(),
+        pairing_only: config.pairing_only,
         trial_anchor: None,
         butler_enabled: config.butler_enabled,
-        enabled: config.enabled,
+        enabled: config.enabled || config.pairing_only,
         configured: !config.app_id.trim().is_empty() && !config.app_secret.trim().is_empty(),
         secret_configured: !config.app_secret.trim().is_empty(),
         running: false,
@@ -23,7 +26,7 @@ pub(super) fn build_status(config: &FeishuRuntimeConfig) -> FeishuRuntimeStatus 
         base_url: Some(config.base_url.clone()),
         allow_p2p: config.allow_p2p,
         allow_group: config.allow_group,
-        group_require_mention: config.group_require_mention,
+        group_require_mention: true,
         last_error: None,
         last_event_at: None,
         last_status_at: Some(now_string()),
@@ -85,14 +88,14 @@ pub(crate) async fn get_runtime_status(
     }
     read_bot_status(app_handle, &config, &mut status)?;
     status.butler_enabled = config.butler_enabled;
-    status.enabled = config.enabled;
+    status.enabled = config.enabled || config.pairing_only;
     status.configured = !config.app_id.trim().is_empty() && !config.app_secret.trim().is_empty();
     status.secret_configured = !config.app_secret.trim().is_empty();
     status.app_id = (!config.app_id.trim().is_empty()).then(|| config.app_id);
     status.base_url = Some(config.base_url);
     status.allow_p2p = config.allow_p2p;
     status.allow_group = config.allow_group;
-    status.group_require_mention = config.group_require_mention;
+    status.group_require_mention = true;
     status.last_error = merge_runtime_errors(status.last_error, super::journal::latest_problem(app_handle)?);
     Ok(status)
 }
@@ -145,7 +148,7 @@ pub(crate) async fn refresh_runtime(app_handle: &AppHandle) -> Result<FeishuRunt
         replace_status(app_handle, status.clone()).await;
         return Ok(status);
     }
-    if !config.enabled {
+    if !config.enabled && !config.pairing_only {
         status.status_text = "飞书机器人未启用".to_string();
         replace_status(app_handle, status.clone()).await;
         return Ok(status);
@@ -157,7 +160,7 @@ pub(crate) async fn refresh_runtime(app_handle: &AppHandle) -> Result<FeishuRunt
         return Ok(status);
     }
 
-    *state.relay_enabled.write().await = true;
+    *state.relay_enabled.write().await = !config.pairing_only;
 
     status.running = true;
     status.status_text = "正在连接飞书长连接".to_string();
@@ -201,25 +204,39 @@ fn read_bot_status(app: &AppHandle, config: &FeishuRuntimeConfig, status: &mut F
     }
     status.messaging_verified = !config.app_id.is_empty() && db.get_config("feishu_verified_app")
         .map_err(|e| e.to_string())? == config.app_id;
+    status.group_user_configured = !config.allowed_open_ids.is_empty();
+    status.pairing_only = config.pairing_only;
+    status.verified_user = if status.messaging_verified && !status.group_user_configured {
+        let history = crate::db::conversation_db::ConversationDatabase::new(app).map_err(|e| e.to_string())?;
+        match super::verified_user::candidate(&history, &db, &config.app_id) {
+            Ok(user) => user,
+            Err(error) => {
+                warn!(%error, "unable to recover Feishu verification account");
+                None
+            }
+        }
+    } else { None };
     Ok(())
 }
 
-pub(super) async fn verify_reply(app: &AppHandle, app_id: &str, anchor: &str) {
+pub(super) async fn verify_reply(app: &AppHandle, app_id: &str, anchor: &str, open_id: &str) -> Result<(), String> {
     let state = app.state::<FeishuButlerState>();
     let mut status = state.status.lock().await;
-    if status.messaging_verified || status.app_id.as_deref() != Some(app_id) || status.trial_anchor.as_deref() != Some(anchor) {
-        return;
+    if status.app_id.as_deref() != Some(app_id) || status.trial_anchor.as_deref() != Some(anchor) {
+        return Ok(());
     }
-    let result = crate::db::system_db::SystemDatabase::new(app).and_then(|db| db.conn.execute(
-        "INSERT INTO system_config(key,value) SELECT 'feishu_verified_app',?1 WHERE EXISTS
-         (SELECT 1 FROM feature_config WHERE feature_code='experimental' AND key='butler_feishu_app_id' AND value=?1)
-         ON CONFLICT(key) DO UPDATE SET value=excluded.value", [app_id]));
-    if matches!(result, Ok(1)) {
+    let db = crate::db::system_db::SystemDatabase::new(app).map_err(|e| e.to_string())?;
+    if super::verified_user::record(&db, app_id, open_id).map_err(|e| e.to_string())? {
+        if !status.group_user_configured {
+            let history = crate::db::conversation_db::ConversationDatabase::new(app).map_err(|e| e.to_string())?;
+            status.verified_user = super::verified_user::candidate(&history, &db, app_id)?;
+        }
         status.messaging_verified = true;
         status.trial_anchor = None;
         status.last_status_at = Some(now_string());
         let _ = app.emit("butler_feishu_status_changed", &*status);
     }
+    Ok(())
 }
 
 pub(crate) async fn stop_runtime(app_handle: &AppHandle) -> Result<FeishuRuntimeStatus, String> {
@@ -277,11 +294,11 @@ async fn run_runtime_loop(app_handle: AppHandle, config: FeishuRuntimeConfig) {
         let connected = async move {
             mutate_status(&connected_app, mark_connected).await;
             // 断开期间管家群里的新消息在重新连上后补发到对接的飞书群。
-            super::group::flush_all(&connected_app);
+            if !config.pairing_only { super::group::flush_all(&connected_app); }
         };
         let result = tokio::select! {
             result = super::websocket::listen(&client, &ws_config, sender, connected) => result,
-            _ = process_payload_loop(app_handle.clone(), &mut pending.receiver) => {
+            _ = process_payload_loop(app_handle.clone(), &config.app_id, &mut pending.receiver) => {
                 Err("飞书事件处理通道已结束".into())
             }
         };
@@ -323,6 +340,7 @@ impl Drop for PendingPayloads {
 
 async fn process_payload_loop(
     app_handle: AppHandle,
+    connected_app_id: &str,
     payload_rx: &mut mpsc::UnboundedReceiver<Vec<u8>>,
 ) {
     while let Some(payload) = payload_rx.recv().await {
@@ -358,7 +376,7 @@ async fn process_payload_loop(
             }
         };
 
-        if !config.butler_enabled || !config.enabled {
+        if !config.butler_enabled || (!config.enabled && !config.pairing_only) || config.app_id != connected_app_id {
             debug!("ignore Feishu payload because runtime is disabled by latest config");
             let _ = event_guard.complete(Err("stage=configuration: 飞书已停用，事件未处理".to_string()));
             continue;

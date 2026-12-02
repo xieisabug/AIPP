@@ -3,6 +3,7 @@ mod config;
 mod debug;
 mod events;
 pub(crate) mod group;
+pub(crate) mod group_permissions;
 pub(crate) mod group_store;
 mod interaction;
 mod journal;
@@ -11,6 +12,7 @@ pub(crate) mod registration;
 mod relay;
 mod runtime;
 mod types;
+pub(crate) mod verified_user;
 mod websocket;
 
 // ── Public re-exports ──────────────────────────────────────────────

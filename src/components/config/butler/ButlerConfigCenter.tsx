@@ -1,3 +1,5 @@
+import { FeishuMentionPermission } from "@/components/butler/FeishuPermissionPrompt";
+import { Input } from "@/components/ui/input";
 import { FeishuConnectionGuide, FeishuPermissionNotes, feishuAppConsoleUrl } from "@/components/butler/steps/StepFeishuGuide";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
@@ -22,7 +24,6 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Form, FormControl, FormItem, FormMessage } from "@/components/ui/form";
-import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -162,10 +163,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     const trustAllWorkspaces = isEnabledValue(watched.butler_trust_all_workspaces);
     const trustedPathsRaw = String(watched.butler_trusted_workspaces || "");
     const feishuGroupOn = isEnabledValue(watched.butler_feishu_receive_group);
-    // 以已保存值判断，避免输入过程中输入框消失。
-    const feishuOwnerMissing = featureConfig.get("experimental")?.get("butler_feishu_owner_required") === "true" &&
-        !(featureConfig.get("experimental")?.get("butler_feishu_allowed_open_ids") || "").split(/[\s,;]+/).some(id => /^ou_[A-Za-z0-9_]+$/.test(id));
-
     const { models, loading: modelsLoading, error: modelsError } = useFilteredModels(0, butlerEnabled);
     const agents = useFilteredModels(4, butlerEnabled);
     const { models: dispatchModels, loading: dispatchModelsLoading } = useModels(butlerEnabled, {
@@ -279,12 +276,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         setIsSaving(true);
         try {
             const values = form.getValues();
-            if (isEnabledValue(values.butler_feishu_enabled) &&
-                featureConfig.get("experimental")?.get("butler_feishu_owner_required") === "true" &&
-                !String(values.butler_feishu_allowed_open_ids).split(/[\s,;]+/).some(id => /^ou_[A-Za-z0-9_]+$/.test(id))) {
-                setTab("feishu");
-                throw new Error("此应用尚需指定允许私聊的用户。请填写该应用下的用户 Open ID 后再启用。");
-            }
             const baseline = JSON.parse(baselineFormRef.current) as ExperimentalConfigFormState;
             if (!await saveButlerModel(butlerModelId, () => saveExperimentalConfigValues(saveFeatureConfig, values, "butler", baseline))) {
                 form.setValue("butler_model_id", featureConfig.get("experimental")?.get("butler_model_id") || "");
@@ -841,23 +832,10 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                             {feishuStatus?.app_id && <>
                                 <SettingsGroup title="接入设置">
                                     {renderToggleRow("butler_feishu_enabled", "启用飞书接入", "关闭后保留机器人，暂停收发消息。")}
-                                    {feishuOwnerMissing && (
-                                        <Controller
-                                            control={form.control}
-                                            name="butler_feishu_allowed_open_ids"
-                                            render={({ field }) => (
-                                                <FormItem className={stackedRowClassName}>
-                                                    <SettingRowText
-                                                        label="还差一步：填写你的 Open ID"
-                                                        description="这个应用需要指定谁能和机器人对话。可在开放平台「API 调试台」查看自己在该应用下的 Open ID，填写后保存即可启用。"
-                                                    />
-                                                    <Input {...field} value={String(field.value || "")} placeholder="ou_ 开头，多个用逗号分隔" />
-                                                </FormItem>
-                                            )}
-                                        />
-                                    )}
                                     {renderToggleRow("butler_feishu_receive_p2p", "私聊", "允许的用户可以私聊机器人。")}
-                                    {renderToggleRow("butler_feishu_receive_group", "群聊", "在群里 @ 机器人或回复它的消息时处理。")}
+                                    {renderToggleRow("butler_feishu_receive_group", "在未绑定的群里，@ 机器人时回复", "已绑定的管家群单独同步。")}
+                                    {feishuGroupOn && feishuStatus.enabled && feishuStatus.app_id &&
+                                        <FeishuMentionPermission key={feishuStatus.app_id} appId={feishuStatus.app_id} />}
                                 </SettingsGroup>
 
                                 <Collapsible>
@@ -867,31 +845,26 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                     </CollapsibleTrigger>
                                     <CollapsibleContent className="space-y-5 pt-3">
                                         <SettingsGroup title="范围与回发">
-                                            {!feishuOwnerMissing && (
-                                                <Controller
-                                                    control={form.control}
-                                                    name="butler_feishu_allowed_open_ids"
-                                                    render={({ field }) => (
-                                                        <FormItem className={stackedRowClassName}>
-                                                            <SettingRowText label="允许的用户 Open ID" description="默认只有扫码创建机器人的人。每行一个，留空表示不限制。" />
-                                                            <Textarea {...field} value={String(field.value || "")} placeholder="ou_ 开头" rows={2} />
-                                                        </FormItem>
-                                                    )}
-                                                />
-                                            )}
-                                            {feishuGroupOn && renderToggleRow("butler_feishu_group_require_mention", "仅处理 @ 或回复机器人的群消息", "只对没有对接管家群的群生效；关闭后这些群的普通消息也交给总管家。对接管家群的群始终不需要 @。")}
-                                            {feishuGroupOn && (
-                                                <Controller
-                                                    control={form.control}
-                                                    name="butler_feishu_allowed_chat_ids"
-                                                    render={({ field }) => (
-                                                        <FormItem className={stackedRowClassName}>
-                                                            <SettingRowText label="允许的群 Chat ID" description="每行一个，留空表示不限制。" />
-                                                            <Textarea {...field} value={String(field.value || "")} placeholder="oc_ 开头" rows={2} />
-                                                        </FormItem>
-                                                    )}
-                                                />
-                                            )}
+                                            <Controller
+                                                control={form.control}
+                                                name="butler_feishu_allowed_open_ids"
+                                                render={({ field }) => (
+                                                    <FormItem className={stackedRowClassName}>
+                                                        <SettingRowText label="允许的用户 Open ID" description="每行一个。群同步仅允许名单中的用户操作。" />
+                                                        <Textarea {...field} value={String(field.value || "")} placeholder="ou_ 开头" rows={2} />
+                                                    </FormItem>
+                                                )}
+                                            />
+                                            <Controller
+                                                control={form.control}
+                                                name="butler_feishu_allowed_chat_ids"
+                                                render={({ field }) => (
+                                                    <FormItem className={stackedRowClassName}>
+                                                        <SettingRowText label="允许的群 Chat ID" description="每行一个，留空表示不限制。" />
+                                                        <Textarea {...field} value={String(field.value || "")} placeholder="oc_ 开头" rows={2} />
+                                                    </FormItem>
+                                                )}
+                                            />
                                             {renderToggleRow("butler_feishu_only_reply_feishu_originated", "仅回发飞书发起的对话", "关闭后，桌面上的总管家答复也会尽量同步到飞书。")}
                                         </SettingsGroup>
 

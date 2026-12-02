@@ -62,6 +62,9 @@ impl FeishuButlerState {
 pub struct FeishuRuntimeStatus {
     pub bot_name: Option<String>,
     pub messaging_verified: bool,
+    pub verified_user: Option<super::verified_user::VerifiedUser>,
+    pub group_user_configured: bool,
+    pub pairing_only: bool,
     #[serde(skip)]
     pub(super) trial_anchor: Option<String>,
     pub butler_enabled: bool,
@@ -84,6 +87,7 @@ pub struct FeishuRuntimeStatus {
 
 #[derive(Debug, Clone)]
 pub(super) struct FeishuRuntimeConfig {
+    pub(super) pairing_only: bool,
     pub(super) butler_enabled: bool,
     pub(super) enabled: bool,
     pub(super) app_id: String,
@@ -91,7 +95,6 @@ pub(super) struct FeishuRuntimeConfig {
     pub(super) base_url: String,
     pub(super) allow_p2p: bool,
     pub(super) allow_group: bool,
-    pub(super) group_require_mention: bool,
     pub(super) only_reply_feishu_originated: bool,
     pub(super) allowed_open_ids: HashSet<String>,
     pub(super) allowed_chat_ids: HashSet<String>,
@@ -207,7 +210,6 @@ pub(super) struct IncomingTextEvent {
     pub(super) chat_type: String,
     pub(super) parent_id: Option<String>,
     pub(super) root_id: Option<String>,
-    pub(super) has_mentions: bool,
     /// 消息里的 @：正文中是 `@_user_1` 这样的占位符，这里给出占位符对应的人。
     pub(super) mentions: Vec<IncomingMention>,
 }

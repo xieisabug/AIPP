@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GroupFeishuRow } from "./ButlerGroupInfoDialog";
+import { openSettings } from "@/lib/pendingSettingsRoute";
+vi.mock("@/lib/pendingSettingsRoute", () => ({ openSettings: vi.fn(async () => {}) }));
 
 const api = vi.hoisted(() => ({
     getGroupFeishu: vi.fn(), syncGroupToFeishu: vi.fn(), unbindGroupFeishu: vi.fn(),
@@ -39,11 +41,31 @@ describe("GroupFeishuRow", () => {
         expect(screen.getByText(/已与飞书群双向同步/)).toBeInTheDocument();
     });
 
-    it("should explain why syncing is unavailable and disable the button", async () => {
-        api.getGroupFeishu.mockResolvedValue({ bound: false, unavailable: "飞书接入未开启群聊：在「管家设置 → 飞书接入」中打开群聊。" });
+    it("should resume the same group and app after permission confirmation", async () => {
+        api.getGroupFeishu.mockResolvedValue({ bound: false, unavailable: null });
+        const authorization = { app_id: "cli_original", url: "https://open.feishu.cn/test", svg: "<svg/>", missing: ["im:message.group_msg"] };
+        api.syncGroupToFeishu.mockResolvedValueOnce({ bound: false, authorization })
+            .mockResolvedValueOnce({ bound: false, authorization })
+            .mockResolvedValueOnce({ bound: true });
         render(<GroupFeishuRow groupId={7} />);
-        expect(await screen.findByText(/飞书接入未开启群聊/)).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "同步到飞书" })).toBeDisabled();
+        const sync = screen.getByRole("button", { name: "同步到飞书" });
+        await waitFor(() => expect(sync).toBeEnabled());
+        fireEvent.click(sync);
+        expect(await screen.findByAltText("当前飞书机器人的补授权二维码")).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: "已授权，继续同步" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent("飞书尚未授予");
+        expect(api.syncGroupToFeishu).toHaveBeenCalledWith(7, "cli_original");
+        await waitFor(() => expect(screen.getByRole("button", { name: "已授权，继续同步" })).toBeEnabled());
+        fireEvent.click(screen.getByRole("button", { name: "已授权，继续同步" }));
+        expect(await screen.findByRole("button", { name: "解除同步" })).toBeVisible();
+    });
+
+    it("opens Feishu settings from a blocked group", async () => {
+        api.getGroupFeishu.mockResolvedValue({ bound: false, unavailable: "飞书接入未启用。" });
+        render(<GroupFeishuRow groupId={7} />);
+        expect(await screen.findByText(/飞书接入未启用/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "打开飞书接入" }));
+        expect(openSettings).toHaveBeenCalledWith("butler-config", "feishu#butler-feishu");
     });
 
     it("should show the backend error when creating the Feishu group fails", async () => {

@@ -1,14 +1,17 @@
 import { useEffect, useState, type ReactNode, type RefObject } from "react";
 import { Link2, Link2Off, Loader2, Pencil, RefreshCw, Trash2, UserMinus, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { listen } from "@tauri-apps/api/event";
+import { openSettings } from "@/lib/pendingSettingsRoute";
 import { Input } from "@/components/ui/input";
 import { Dialog, CompactDialogContent, CompactDialogHeader } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import type { ButlerGroupMember } from "@/data/ButlerGroup";
+import { FeishuPermissionPrompt } from "./FeishuPermissionPrompt";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupAvatar from "./ButlerGroupAvatar";
 import ButlerMemoryPanel from "./ButlerMemoryPanel";
-import { getGroupFeishu, onButlerGroupChanged, syncGroupToFeishu, unbindGroupFeishu, type GroupFeishuState } from "@/services/butlerGroupService";
+import { getGroupFeishu, onButlerGroupChanged, syncGroupToFeishu, unbindGroupFeishu, type GroupFeishuState, type FeishuPermissionTicket } from "@/services/butlerGroupService";
 
 interface Props {
     groupId: number;
@@ -43,22 +46,29 @@ const errorText = (reason: unknown) => reason instanceof Error ? reason.message 
 export function GroupFeishuRow({ groupId }: { groupId: number }) {
     const [state, setState] = useState<GroupFeishuState | null>(null);
     const [busy, setBusy] = useState(false);
+    const [ticket, setTicket] = useState<FeishuPermissionTicket | null>(null);
     const [error, setError] = useState("");
     useEffect(() => {
         let alive = true;
+        setTicket(null);
         const load = () => getGroupFeishu(groupId)
-            .then(next => { if (alive) setState(next); })
+            .then(next => { if (alive) { setState(next); if (next.bound) setTicket(null); } })
             .catch(reason => { if (alive) setError(`读取飞书同步状态失败：${errorText(reason)}`); });
         void load();
         const unlisten = onButlerGroupChanged(changed => { if (changed === groupId) void load(); });
-        return () => { alive = false; void unlisten.then(stop => stop()); };
+        const settings = listen("feature_config_changed", load);
+        return () => { alive = false; void unlisten.then(stop => stop()); void settings.then(stop => stop()); };
     }, [groupId]);
     async function toggle() {
         if (!state || busy) return;
         setBusy(true);
         setError("");
         try {
-            setState(await (state.bound ? unbindGroupFeishu(groupId) : syncGroupToFeishu(groupId)));
+            const next = state.bound ? await unbindGroupFeishu(groupId)
+                : ticket ? await syncGroupToFeishu(groupId, ticket.app_id) : await syncGroupToFeishu(groupId);
+            setState(next);
+            setTicket(next.authorization ?? null);
+            if (ticket && next.authorization) setError("飞书尚未授予所需权限，请在授权页确认或等待组织审批后再试。");
         } catch (reason) {
             setError(errorText(reason));
         } finally {
@@ -67,15 +77,21 @@ export function GroupFeishuRow({ groupId }: { groupId: number }) {
     }
     const description = !state ? "正在读取…"
         : state.bound ? "已与飞书群双向同步：在飞书群里直接说话就会交给群成员，成员的回复也会发到飞书。"
-        : state.unavailable ?? "机器人新建一个同名飞书群并拉你进去，之后两边的消息同步。也可以自己在飞书拉群、加入机器人后发送 /bind。";
+        : state.unavailable ?? "机器人新建一个同名飞书群并拉你进去，之后两边的消息同步。也可以自己在飞书拉群、加入机器人后 @ 它并发送 /bind。";
     return <div>
         <SettingRow title="飞书群" description={description}>
-            <Button variant="outline" size="sm" className="shrink-0" onClick={() => void toggle()}
-                disabled={!state || busy || (!state.bound && !!state.unavailable)}>
+            {state?.unavailable && !state.bound ? <Button variant="outline" size="sm" className="shrink-0"
+                onClick={() => void openSettings("butler-config", "feishu#butler-feishu").catch(e => setError(errorText(e)))}>打开飞书接入</Button>
+            : <Button variant="outline" size="sm" className="shrink-0" onClick={() => void toggle()}
+                disabled={!state || busy}>
                 {busy ? <Loader2 className="animate-spin" /> : state?.bound ? <Link2Off /> : <Link2 />}
-                {state?.bound ? "解除同步" : "同步到飞书"}
-            </Button>
+                {state?.bound ? "解除同步" : ticket ? "已授权，继续同步" : "同步到飞书"}
+            </Button>}
         </SettingRow>
+        {ticket && !state?.bound && <div className="space-y-1 px-4 pb-3">
+            <FeishuPermissionPrompt ticket={ticket} />
+            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setTicket(null); setError(""); }}>取消</Button>
+        </div>}
         {error && <p role="alert" className="-mt-1 break-words px-4 pb-3 text-xs text-destructive">{error}</p>}
     </div>;
 }
@@ -180,7 +196,7 @@ export default function ButlerGroupInfoDialog({ groupId, name, members, returnFo
                 </TabsContent>
                 <TabsContent value="settings" className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
                     <div className="divide-y divide-border rounded-lg border border-border">
-                        <GroupFeishuRow groupId={groupId} />
+                        <GroupFeishuRow key={groupId} groupId={groupId} />
                         <SettingRow title="重置成员上下文"
                             description="每位成员在本群有独立的对话上下文。重置后从新的上下文开始，群消息和群记忆保留。">
                             <Button variant="outline" size="sm" className="shrink-0" disabled={!canReset} onClick={onReset}>

@@ -20,6 +20,7 @@ use super::api::{
     feishu_http_client, fetch_tenant_access_token, send_message_request, send_reply_message_request,
 };
 use super::config::load_runtime_config;
+use super::group_permissions::{permission_ticket, GroupAccess, PermissionTicket};
 use super::group_store::{self as store, Activity};
 use super::relay::find_latest_feishu_target;
 use super::runtime::mutate_status;
@@ -66,7 +67,7 @@ fn trusted(config: &FeishuRuntimeConfig, open_id: &str) -> bool {
 
 fn untrusted_reply(config: &FeishuRuntimeConfig) -> &'static str {
     if config.allowed_open_ids.is_empty() {
-        "还没有设置允许的飞书用户，暂时不能对接管家群。请先在 AIPP「管家设置 → 飞书接入 → 高级设置」里填写允许的用户。"
+        "请先在 AIPP「管家设置 → 飞书接入」确认私聊账号，再对接管家群。"
     } else {
         "只有在 AIPP 里允许的飞书用户才能对接管家群或让群里的助手干活。"
     }
@@ -119,7 +120,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-async fn bot_open_id(app: &AppHandle, config: &FeishuRuntimeConfig) -> Option<String> {
+pub(super) async fn bot_open_id(app: &AppHandle, config: &FeishuRuntimeConfig) -> Option<String> {
     if let Some((app_id, open_id)) = lock(&BOT_OPEN_ID).clone() {
         if app_id == config.app_id {
             return Some(open_id);
@@ -421,15 +422,16 @@ pub(super) enum Inbound {
     Unbound,
 }
 
-pub(super) async fn handle_incoming(app: &AppHandle, config: &FeishuRuntimeConfig, event: &IncomingTextEvent) -> Result<Inbound, String> {
+pub(super) async fn handle_incoming(
+    app: &AppHandle, config: &FeishuRuntimeConfig, event: &IncomingTextEvent, bot: Option<&str>,
+) -> Result<Inbound, String> {
     if !cfg!(desktop) || event.chat_type == "p2p" {
         return Ok(Inbound::Unbound);
     }
     let Some(chat_id) = event.chat_id.clone().filter(|id| !id.trim().is_empty()) else {
         return Ok(Inbound::Unbound);
     };
-    let bot = bot_open_id(app, config).await;
-    let text = clean_text(&event.text, &event.mentions, bot.as_deref());
+    let text = clean_text(&event.text, &event.mentions, bot);
     let command = parse_command(&text);
     let lookup = chat_id.clone();
     let binding = db(app, move |conn| store::binding_for_chat(conn, &lookup)).await?;
@@ -540,6 +542,22 @@ pub(super) async fn handle_card_action(app: &AppHandle, config: &FeishuRuntimeCo
         return Ok(());
     }
     let action = value[CARD_ACTION_KEY].as_str().unwrap_or_default();
+    if matches!(action, "bind" | "create") {
+        let chat = chat_id.as_deref().ok_or("对接卡片缺少飞书群标识")?;
+        match permission_ticket(app, config, GroupAccess::Bind).await {
+            Ok(Some(ticket)) => {
+                let instructions = format!("绑定管家群需要读取群内用户消息。请打开飞书授权链接，确认后回到群内再次点击原卡片继续绑定。\n{}", ticket.url);
+                super::api::send_text_message_to_open_id(app, config, &operator, &instructions).await?;
+                say(app, config, chat, None, "已私聊发送授权链接。完成授权后，请再次点击这张对接卡片。").await?;
+                return Ok(());
+            }
+            Err(error) => {
+                say(app, config, chat, None, &format!("暂时无法检查群消息权限：{error}。请稍后重试原卡片。")).await?;
+                return Ok(());
+            }
+            Ok(None) => {}
+        }
+    }
     match action {
         "bind" => {
             let chat = chat_id.ok_or("对接卡片缺少飞书群标识")?;
@@ -564,7 +582,7 @@ pub(super) async fn handle_card_action(app: &AppHandle, config: &FeishuRuntimeCo
         }
         "dismiss" => {
             if let Some(message) = card_message {
-                let card = ended_card("暂不对接", "之后在群里 @机器人 仍由总管家回复；发送 /bind 可以再次对接。");
+                let card = ended_card("暂不对接", "之后可以在群里 @机器人 并发送 /bind 再次对接。");
                 patch_card(app, config, &message, &card).await?;
             }
             Ok(())
@@ -627,7 +645,7 @@ async fn unbind(app: &AppHandle, config: &FeishuRuntimeConfig, group_id: i64) ->
             warn!(group_id, %error, "failed to close Feishu status card after unbinding");
         }
     }
-    Ok(format!("已解除与管家群「{name}」的对接。之后 @机器人 仍由总管家回复，发送 /bind 可以重新对接。"))
+    Ok(format!("已解除与管家群「{name}」的对接。需要重新对接时，在群里 @ 机器人并发送 /bind。"))
 }
 
 /// 停止群里进行中的回复。先收起进度卡片的记录，避免同步任务同时也去收起它。
@@ -944,17 +962,16 @@ pub(super) fn with_speaker(mut card: Value, speaker: Option<&(String, i64)>) -> 
 #[derive(Debug, Clone, Serialize)]
 pub struct GroupFeishuState {
     pub bound: bool,
-    /// 不能同步到飞书的原因（未启用飞书接入、未开启群聊、没有允许的用户）。
+    /// 不能同步到飞书的原因（未启用飞书接入或没有允许的用户）。
     pub unavailable: Option<String>,
+    pub authorization: Option<PermissionTicket>,
 }
 
 fn unavailable(config: &FeishuRuntimeConfig) -> Option<String> {
-    if !config.enabled || !config.butler_enabled {
+    if (!config.enabled && !config.pairing_only) || !config.butler_enabled {
         Some("飞书接入未启用：在「管家设置 → 飞书接入」中连接机器人后才能同步。".into())
-    } else if !config.allow_group {
-        Some("飞书接入未开启群聊：在「管家设置 → 飞书接入」中打开群聊。".into())
     } else if config.allowed_open_ids.is_empty() {
-        Some("还没有设置允许的飞书用户：在「飞书接入 → 高级设置」中填写后才能同步。".into())
+        Some("请先在「管家设置 → 飞书接入」确认私聊账号，再同步这个群。".into())
     } else {
         None
     }
@@ -963,7 +980,7 @@ fn unavailable(config: &FeishuRuntimeConfig) -> Option<String> {
 async fn state(app: &AppHandle, group_id: i64) -> Result<GroupFeishuState, String> {
     let config = load_runtime_config(app).await?;
     let bound = db(app, move |conn| store::binding_for_group(conn, group_id)).await?.is_some();
-    Ok(GroupFeishuState { bound, unavailable: unavailable(&config) })
+    Ok(GroupFeishuState { bound, unavailable: unavailable(&config), authorization: None })
 }
 
 #[tauri::command]
@@ -973,14 +990,20 @@ pub async fn get_butler_group_feishu(app_handle: AppHandle, group_id: i64) -> Re
 
 /// 桌面“同步到飞书”：机器人建一个同名飞书群并拉入允许的用户，然后对接。需要建群权限。
 #[tauri::command]
-pub async fn sync_butler_group_to_feishu(app_handle: AppHandle, group_id: i64) -> Result<GroupFeishuState, String> {
+pub async fn sync_butler_group_to_feishu(app_handle: AppHandle, group_id: i64, expected_app: Option<String>) -> Result<GroupFeishuState, String> {
     let app = &app_handle;
     let config = load_runtime_config(app).await?;
+    if expected_app.as_deref().is_some_and(|app_id| config.app_id != app_id) {
+        return Err("飞书机器人已更换，请重新开始同步。".into());
+    }
     if let Some(reason) = unavailable(&config) {
         return Err(reason);
     }
     if db(app, move |conn| store::binding_for_group(conn, group_id)).await?.is_some() {
         return state(app, group_id).await;
+    }
+    if let Some(ticket) = permission_ticket(app, &config, GroupAccess::CreateChat).await? {
+        return Ok(GroupFeishuState { bound: false, unavailable: None, authorization: Some(ticket) });
     }
     let name = db(app, move |conn| Ok(group::get(conn, group_id)?.name)).await?;
     let mut users = config.allowed_open_ids.iter().cloned().collect::<Vec<_>>();
@@ -1008,7 +1031,7 @@ pub async fn sync_butler_group_to_feishu(app_handle: AppHandle, group_id: i64) -
         .map_err(|e| format!("解析飞书建群结果失败：{e}"))?;
     if response["code"].as_i64() != Some(0) {
         return Err(format!(
-            "创建飞书群失败(code={}): {}。机器人需要「创建群」权限（im:chat:create）：在飞书开放平台为应用开通并发布新版本后再试；也可以自己在飞书里拉群并把机器人加进去，在群里发送 /bind。",
+            "创建飞书群失败(code={}): {}",
             response["code"],
             response["msg"].as_str().unwrap_or("")
         ));

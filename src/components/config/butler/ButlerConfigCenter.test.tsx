@@ -27,7 +27,7 @@ it.each([false, true])("opens Feishu onboarding from Butler settings with Butler
     expect(screen.getByLabelText("App ID")).toBeVisible();
 });
 
-it("should keep raw Feishu IDs under advanced settings and surface the Open ID only when the app requires one", async () => {
+it("keeps manual Open ID entry in advanced settings even when an app needs account confirmation", async () => {
     const feishu = (ownerRequired: boolean) => [
         { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
         { feature_code: "experimental", key: "butler_feishu_app_id", value: "cli_test" },
@@ -45,10 +45,11 @@ it("should keep raw Feishu IDs under advanced settings and surface the Open ID o
     expect(screen.queryByText("App ID ·", { exact: false })).toBeNull();
     fireEvent.click(screen.getByText("高级设置"));
     expect(await screen.findByText("允许的用户 Open ID")).toBeVisible();
-    expect(screen.queryByText("允许的群 Chat ID")).toBeNull();
+    expect(screen.getByText("允许的群 Chat ID")).toBeVisible();
     unmount();
 
     mockInvokeHandler("get_all_feature_config", () => feishu(true));
     render(<ButlerConfigCenter subNav="feishu" />);
-    expect(await screen.findByText("还差一步：填写你的 Open ID")).toBeVisible();
+    expect(await screen.findByText("给机器人发一句「你好」")).toBeVisible();
+    expect(screen.queryByText("允许的用户 Open ID")).toBeNull();
 });

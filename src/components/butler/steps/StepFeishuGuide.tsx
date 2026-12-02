@@ -37,7 +37,7 @@ export function FeishuPermissionNotes({ consoleUrl, onOpenError }: { consoleUrl:
                 <dd className="min-w-0 break-words">{value}</dd>
             </div>)}
         </dl>
-        <p>改完需在开放平台发布版本；组织要求审批的，审批通过后点「重连」。扫码创建的机器人已自动配好建群以外的项目。</p>
+        <p>改完需在开放平台发布版本；组织要求审批的，审批通过后点「重连」。首次扫码包含私聊、卡片和群内 @ 权限。绑定管家群时按需补充权限。</p>
         <Button type="button" size="sm" variant="outline" onClick={() => void openUrl(consoleUrl).catch(e => onOpenError?.(getErrorMessage(e)))}>
             打开开放平台
         </Button>
@@ -89,6 +89,22 @@ export function FeishuConnectionGuide({ connection }: { connection: ReturnType<t
     const [ticket, setTicket] = useState<Ticket | null>(null);
     const [busy, setBusy] = useState("");
     const [error, setError] = useState("");
+    const [confirming, setConfirming] = useState(false);
+    const [accountError, setAccountError] = useState("");
+    useEffect(() => setAccountError(""), [status?.app_id, status?.verified_user?.open_id]);
+    async function confirmAccount() {
+        if (!status?.app_id || !status.verified_user || confirming) return;
+        setConfirming(true);
+        setAccountError("");
+        try {
+            await invoke("confirm_feishu_group_user", { appId: status.app_id, openId: status.verified_user.open_id });
+        } catch (e) {
+            setAccountError(getErrorMessage(e));
+        } finally {
+            await refresh();
+            setConfirming(false);
+        }
+    }
     const [candidate, setCandidate] = useState<{ app: string; previous: string } | null>(null);
     const session = useRef<string | null>(null);
     const company = status?.base_url === "https://open.larksuite.com" ? "larksuite.com" : "feishu.cn";
@@ -182,7 +198,7 @@ export function FeishuConnectionGuide({ connection }: { connection: ReturnType<t
             <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-sm font-medium">用飞书扫一扫</p>
                 <p className="text-xs text-muted-foreground">
-                    在手机上确认组织和权限，完成后这里会自动继续。{groupMentions ? "创建后你可以私聊或在群内 @ 机器人。" : "创建后仅你本人可以私聊机器人。"}
+                    在手机上确认组织和权限，完成后这里会自动继续。{groupMentions ? "创建后可私聊，也可在未绑定群里 @ 机器人。" : "创建后可私聊，之后可在设置中开启群内 @ 回复。"}
                 </p>
                 <Button type="button" variant="link" size="sm" className="h-auto px-0" onClick={() => void link(ticket.url)}>无法扫码？在浏览器中打开</Button>
                 {busy && <p role="status" className="pt-2 text-sm">{busy}</p>}
@@ -201,7 +217,7 @@ export function FeishuConnectionGuide({ connection }: { connection: ReturnType<t
             </div>
             <label className="flex w-fit items-center gap-2 text-sm text-muted-foreground">
                 <Checkbox checked={groupMentions} onCheckedChange={value => setGroupMentions(value === true)} />
-                也允许在群内 @ 机器人
+                在未绑定的群里，@ 机器人时回复
             </label>
         </>}
         {!inFlight && manual && <div className="grid gap-3 rounded-lg border p-4">
@@ -218,7 +234,7 @@ export function FeishuConnectionGuide({ connection }: { connection: ReturnType<t
             {(!status?.configured || status.app_id !== appId.trim()) && <label className="grid gap-1.5 text-sm">
                 <span>你的 Open ID <span className="text-muted-foreground">（可选）</span></span>
                 <Input value={owner} onChange={e => setOwner(e.target.value)} placeholder="ou_ 开头" />
-                <span className="text-xs text-muted-foreground">只允许这个人私聊机器人。不知道可以先留空，保存后再在设置里补上并启用。</span>
+                <span className="text-xs text-muted-foreground">可以留空。连接后给机器人发私聊，再回到这里确认账号。</span>
             </label>}
             <Collapsible>
                 <CollapsibleTrigger className="group flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
@@ -254,7 +270,9 @@ export function FeishuConnectionGuide({ connection }: { connection: ReturnType<t
     }
     const consoleUrl = feishuAppConsoleUrl(status?.app_id || "", company === "larksuite.com");
     const connected = !showSetup && Boolean(status?.connected);
-    const verified = connected && Boolean(status?.messaging_verified);
+    const verified = !showSetup && Boolean(status?.messaging_verified);
+    const account = verified && !status?.group_user_configured ? status?.verified_user : null;
+    const needsMessage = verified && status?.group_user_configured === false && !account;
 
     return <div className="min-w-0 space-y-3">
         {readError && <div className="space-y-2">
@@ -290,9 +308,21 @@ export function FeishuConnectionGuide({ connection }: { connection: ReturnType<t
                 last
                 state={verified ? "done" : connected ? "active" : "todo"}
                 title={verified ? "消息收发已验证" : "给机器人发一句「你好」"}
-                detail={verified ? "可以在飞书里使用总管家了。" : "在飞书里打开机器人对话发消息，收到回复即完成验证。"}
+                detail={!showSetup && status?.allow_p2p === false && (!verified || needsMessage)
+                    ? "请先在接入设置中开启私聊并保存。"
+                    : needsMessage ? "旧版验证记录未能匹配到唯一账号。再发一条私聊，收到回复后可在这里确认。"
+                    : verified ? (status?.group_user_configured ? "已设置群同步账号。" : undefined)
+                    : status?.pairing_only ? "给机器人发一条私聊，它会回复账号尾号。回到这里确认后就能使用助手。"
+                    : "在飞书里打开机器人对话发消息，收到回复即完成验证。"}
             >
-                {connected && <Button type="button" size="sm" variant={verified ? "outline" : "default"} onClick={() => void openUrl(`https://applink.${company}/client/bot/open?appId=${encodeURIComponent(status?.app_id || "")}`)
+                {account && <div className="space-y-2">
+                    <p className="text-xs text-muted-foreground">验证私聊的账号尾号为 <strong className="text-foreground">{account.open_id.slice(-6)}</strong>，回复时间为 {new Date(account.verified_at.replace(" ", "T") + "Z").toLocaleString()}。确认后，这个账号可以在对接群中使用助手，私聊也将仅对允许的用户开放。</p>
+                    <Button type="button" size="sm" disabled={confirming} onClick={() => void confirmAccount()}>
+                        {confirming ? "正在保存…" : "允许这个账号使用群同步"}
+                    </Button>
+                </div>}
+                {accountError && <p role="alert" className="text-xs text-destructive">{accountError}</p>}
+                {connected && status?.allow_p2p !== false && <Button type="button" size="sm" variant={verified ? "outline" : "default"} onClick={() => void openUrl(`https://applink.${company}/client/bot/open?appId=${encodeURIComponent(status?.app_id || "")}`)
                     .catch(() => setError(`无法打开对话，请在飞书中搜索「${status?.bot_name || "应用名称"}」。`))}>打开机器人对话</Button>}
             </SetupStep>
         </ol>

@@ -8,6 +8,33 @@ import StepFeishuGuide from "./StepFeishuGuide";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
+it("restores a verified account, waits for desktop confirmation and lets the user retry", async () => {
+    vi.mocked(listen).mockResolvedValue(() => {});
+    let confirmed = false;
+    let attempts = 0;
+    vi.mocked(invoke).mockImplementation(async command => {
+        if (command === "get_butler_feishu_runtime_status") return {
+            configured: true, connected: true, enabled: true, butler_enabled: true, app_id: "cli_app",
+            messaging_verified: true, group_user_configured: confirmed,
+            verified_user: confirmed ? null : { open_id: "ou_person", verified_at: "2026-12-02 08:16:00" },
+        };
+        if (command === "confirm_feishu_group_user") {
+            if (attempts++ === 0) throw new Error("保存失败");
+            confirmed = true;
+        }
+    });
+    render(<StepFeishuGuide />);
+    const button = await screen.findByRole("button", { name: "允许这个账号使用群同步" });
+    expect(attempts).toBe(0);
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("保存失败");
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(invoke).toHaveBeenCalledWith("confirm_feishu_group_user", { appId: "cli_app", openId: "ou_person" });
+    expect(await screen.findByText("已设置群同步账号。")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "允许这个账号使用群同步" })).toBeNull();
+});
+
 it("shows handshake errors and keeps the recovered idle connection when an older read finishes", async () => {
     let emit!: (payload: Partial<FeishuRuntimeStatus>) => void;
     vi.mocked(listen).mockImplementation(async (_name, handler) => {
@@ -28,7 +55,24 @@ it("shows handshake errors and keeps the recovered idle connection when an older
     expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("requests group mentions only on selection and never applies a late registration after cancellation", async () => {
+it("requires a new private reply only when the legacy account could not be identified", async () => {
+    const saved = { configured: true, connected: true, enabled: true, butler_enabled: true,
+        app_id: "cli_app", messaging_verified: true, group_user_configured: false };
+    let emit!: (payload: Partial<FeishuRuntimeStatus>) => void;
+    vi.mocked(listen).mockImplementation(async (_name, handler) => {
+        emit = payload => handler({ event: "butler_feishu_status_changed", id: 1, payload } as Parameters<typeof handler>[0]);
+        return () => {};
+    });
+    vi.mocked(invoke).mockResolvedValue(saved);
+    render(<StepFeishuGuide />);
+    expect(await screen.findByText(/再发一条私聊/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "允许这个账号使用群同步" })).toBeNull();
+    act(() => emit({ ...saved, verified_user: { open_id: "ou_person", verified_at: "2026-12-02 08:16:00" } }));
+    expect(screen.getByRole("button", { name: "允许这个账号使用群同步" })).toBeEnabled();
+    expect(screen.queryByText(/再发一条私聊/)).toBeNull();
+});
+
+it("enables replies to unbound group mentions on selection and never applies a late registration after cancellation", async () => {
     vi.mocked(listen).mockResolvedValue(() => {});
     let finishPoll!: (value: unknown) => void;
     vi.mocked(invoke).mockImplementation(async command => {
@@ -38,7 +82,7 @@ it("requests group mentions only on selection and never applies a late registrat
     });
     render(<StepFeishuGuide />);
     await screen.findByText("未配置");
-    const group = screen.getByRole("checkbox", { name: /群内/ });
+    const group = screen.getByRole("checkbox", { name: /在未绑定的群里/ });
     expect(group.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(group);
     fireEvent.click(screen.getByRole("button", { name: "扫码创建机器人" }));

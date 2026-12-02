@@ -264,10 +264,13 @@ pub(super) async fn load_runtime_config_inner(
         Some(s) => s.to_string(),
         None => load_feishu_secret(app_handle)?.unwrap_or_default(),
     };
+    let enabled = parse_bool_flag(&get("butler_feishu_enabled"));
+    let allowed_open_ids = split_allowlist(&get("butler_feishu_allowed_open_ids"));
+    let pairing_only = enabled && parse_bool_flag(&get("butler_feishu_owner_required")) && allowed_open_ids.is_empty();
     Ok(FeishuRuntimeConfig {
+        pairing_only,
         butler_enabled: parse_bool_flag(&get("butler_experiment_enabled")),
-        enabled: parse_bool_flag(&get("butler_feishu_enabled")) &&
-            (!parse_bool_flag(&get("butler_feishu_owner_required")) || !split_allowlist(&get("butler_feishu_allowed_open_ids")).is_empty()),
+        enabled: enabled && !pairing_only,
         app_id: get("butler_feishu_app_id"),
         app_secret,
         base_url: {
@@ -280,15 +283,11 @@ pub(super) async fn load_runtime_config_inner(
         },
         allow_p2p: !matches!(get("butler_feishu_receive_p2p").as_str(), "false" | "0"),
         allow_group: !matches!(get("butler_feishu_receive_group").as_str(), "false" | "0"),
-        group_require_mention: !matches!(
-            get("butler_feishu_group_require_mention").as_str(),
-            "false" | "0"
-        ),
         only_reply_feishu_originated: matches!(
             get("butler_feishu_only_reply_feishu_originated").as_str(),
             "true" | "1"
         ),
-        allowed_open_ids: split_allowlist(&get("butler_feishu_allowed_open_ids")),
+        allowed_open_ids,
         allowed_chat_ids: split_allowlist(&get("butler_feishu_allowed_chat_ids")),
     })
 }

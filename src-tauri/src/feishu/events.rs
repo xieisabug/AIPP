@@ -23,7 +23,7 @@ use super::interaction::{
 };
 use super::relay::{
     create_relay_scope, external_message_exists,
-    get_latest_message_id, insert_external_link, linked_to_outbound_message,
+    get_latest_message_id, insert_external_link,
     spawn_feishu_relay_scope_worker, update_external_link_local_message,
 };
 use super::runtime::mutate_status;
@@ -42,6 +42,19 @@ pub(super) async fn handle_payload(
             return Err(format!("stage=parse_payload: {error}"));
         }
     };
+    if config.pairing_only {
+        if envelope.header.event_type == "im.message.receive_v1" {
+            if let Some(event) = parse_incoming_text_event(config, envelope)? {
+                if event.chat_type == "p2p" && super::registration::valid_owner(&event.sender_open_id) {
+                    mutate_status(app_handle, |s| s.trial_anchor = Some(event.message_id.clone())).await;
+                    reply_text_message(app_handle, config, &event.message_id,
+                        &format!("私聊收发验证成功。请在 AIPP「飞书接入」确认尾号 {} 的账号。", account_suffix(&event.sender_open_id))).await?;
+                    super::runtime::verify_reply(app_handle, &config.app_id, &event.message_id, &event.sender_open_id).await?;
+                }
+            }
+        }
+        return Ok(());
+    }
     if envelope.header.event_type == "application.bot.menu_v6" {
         info!(
             event_type = %envelope.header.event_type,
@@ -92,6 +105,10 @@ pub(super) async fn handle_payload(
 }
 
 // ── Bot menu events ────────────────────────────────────────────────
+
+fn account_suffix(open_id: &str) -> &str {
+    &open_id[open_id.len().saturating_sub(6)..]
+}
 
 pub(super) fn parse_bot_menu_click_event(
     raw_event: &Value,
@@ -412,6 +429,10 @@ async fn handle_card_action_trigger(
 
 // ── Incoming text messages ─────────────────────────────────────────
 
+pub(super) fn mentions_bot(mentions: &[IncomingMention], bot: Option<&str>) -> bool {
+    bot.is_some_and(|id| !id.is_empty() && mentions.iter().any(|mention| mention.open_id == id))
+}
+
 pub(super) fn parse_incoming_text_event(
     config: &FeishuRuntimeConfig,
     envelope: EventEnvelope,
@@ -435,9 +456,6 @@ pub(super) fn parse_incoming_text_event(
 
     let chat_type = event.message.chat_type.trim().to_string();
     if chat_type == "p2p" && !config.allow_p2p {
-        return Ok(None);
-    }
-    if chat_type != "p2p" && !config.allow_group {
         return Ok(None);
     }
 
@@ -464,7 +482,6 @@ pub(super) fn parse_incoming_text_event(
         chat_type,
         parent_id: event.message.parent_id,
         root_id: event.message.root_id,
-        has_mentions: !mentions.is_empty(),
         mentions: mentions.iter().filter_map(IncomingMention::parse).collect(),
     }))
 }
@@ -677,17 +694,19 @@ async fn process_incoming_text_message(
         return Ok(());
     }
 
-    // 已对接管家群的飞书群不需要 @ 机器人；绑定、解绑指令在未绑定的群里也直接处理。
-    if super::group::handle_incoming(app_handle, config, event).await? == super::group::Inbound::Handled {
-        return Ok(());
-    }
-
-    if event.chat_type != "p2p" && config.group_require_mention {
-        let replied_to_bot = linked_to_outbound_message(
-            app_handle,
-            event.parent_id.as_deref().or(event.root_id.as_deref()),
-        )?;
-        if !event.has_mentions && !replied_to_bot {
+    if event.chat_type != "p2p" {
+        let bot = if event.mentions.is_empty() {
+            None
+        } else {
+            super::group::bot_open_id(app_handle, config).await
+        };
+        // 已绑定群和显式绑定指令独立于未绑定群的回复开关。
+        if super::group::handle_incoming(app_handle, config, event, bot.as_deref()).await?
+            == super::group::Inbound::Handled
+        {
+            return Ok(());
+        }
+        if !config.allow_group || !mentions_bot(&event.mentions, bot.as_deref()) {
             return Ok(());
         }
     }
@@ -701,7 +720,7 @@ async fn process_incoming_text_message(
 
     mutate_status(app_handle, |status| {
         status.status_text = "总管家正在处理飞书消息".to_string();
-        if !status.messaging_verified && event.chat_type == "p2p" && status.app_id.as_deref() == Some(&config.app_id) {
+        if (!status.messaging_verified || config.allowed_open_ids.is_empty()) && event.chat_type == "p2p" && status.app_id.as_deref() == Some(&config.app_id) {
             status.trial_anchor = Some(event.message_id.clone());
         }
         status.status_detail =

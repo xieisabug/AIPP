@@ -726,7 +726,9 @@ async fn flush_feishu_relay_scope(
                 delivered_count += 1;
             }
             if scope.origin == RELAY_ORIGIN_FEISHU && matches!(message.message_type.as_str(), "assistant" | "response") {
-                super::runtime::verify_reply(app_handle, &config.app_id, &scope.anchor_external_message_id).await;
+                if let Some(sender) = scope.external_user_id.as_deref() {
+                    super::runtime::verify_reply(app_handle, &config.app_id, &scope.anchor_external_message_id, sender).await?;
+                }
             }
         }
 
@@ -753,29 +755,6 @@ pub(super) fn external_message_exists(
         .query_row(
             "SELECT 1 FROM external_channel_message_link WHERE channel = ?1 AND external_message_id = ?2 LIMIT 1",
             params![channel, external_message_id],
-            |row| row.get::<_, i64>(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    Ok(result.is_some())
-}
-
-pub(super) fn linked_to_outbound_message(
-    app_handle: &AppHandle,
-    external_message_id: Option<&str>,
-) -> Result<bool, String> {
-    let Some(external_message_id) = external_message_id else {
-        return Ok(false);
-    };
-    let db = ConversationDatabase::new(app_handle).map_err(|e| e.to_string())?;
-    let conn = db.get_connection().map_err(|e| e.to_string())?;
-    let result = conn
-        .query_row(
-            "SELECT 1
-             FROM external_channel_message_link
-             WHERE channel = ?1 AND external_message_id = ?2 AND direction = 'outbound'
-             LIMIT 1",
-            params![CHANNEL_FEISHU, external_message_id],
             |row| row.get::<_, i64>(0),
         )
         .optional()

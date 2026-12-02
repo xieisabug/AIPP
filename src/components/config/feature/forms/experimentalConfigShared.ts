@@ -27,7 +27,6 @@ export const EXPERIMENTAL_CONFIG_DEFAULT_VALUES = {
     butler_feishu_base_url: "https://open.feishu.cn",
     butler_feishu_receive_p2p: "true",
     butler_feishu_receive_group: "true",
-    butler_feishu_group_require_mention: "true",
     butler_feishu_only_reply_feishu_originated: "false",
     butler_feishu_allowed_open_ids: "",
     butler_feishu_allowed_chat_ids: "",
@@ -109,8 +108,6 @@ export function buildExperimentalConfigFormValues(
             experimentalConfig?.get("butler_feishu_receive_p2p") || "true",
         butler_feishu_receive_group:
             experimentalConfig?.get("butler_feishu_receive_group") || "true",
-        butler_feishu_group_require_mention:
-            experimentalConfig?.get("butler_feishu_group_require_mention") || "true",
         butler_feishu_only_reply_feishu_originated:
             experimentalConfig?.get("butler_feishu_only_reply_feishu_originated") || "false",
         butler_feishu_allowed_open_ids:
@@ -159,9 +156,6 @@ export async function saveExperimentalConfigValues(
         butler_feishu_enabled: String(values.butler_feishu_enabled),
         butler_feishu_receive_p2p: String(values.butler_feishu_receive_p2p),
         butler_feishu_receive_group: String(values.butler_feishu_receive_group),
-        butler_feishu_group_require_mention: String(
-            values.butler_feishu_group_require_mention
-        ),
         butler_feishu_only_reply_feishu_originated: String(
             values.butler_feishu_only_reply_feishu_originated
         ),
