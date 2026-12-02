@@ -66,7 +66,7 @@ function PreviewAlert({ message }: { message: string }) {
     );
 }
 
-function PreviewLoading({ label, className }: { label: string; className?: string }) {
+function PreviewLoading({ label, fill = false, className }: { label: string; fill?: boolean; className?: string }) {
     return (
         <div
             role="status"
@@ -74,7 +74,7 @@ function PreviewLoading({ label, className }: { label: string; className?: strin
             aria-label={label}
             className={cn(
                 "relative flex w-full flex-col overflow-hidden bg-muted/15 p-5",
-                PREVIEW_FRAME_HEIGHT,
+                fill ? "min-h-48 flex-1" : PREVIEW_FRAME_HEIGHT,
                 className
             )}
         >
@@ -181,8 +181,11 @@ export function CollectedChoicePreview({ collectionId }: { collectionId: number 
     if (!snapshot) return <PreviewLoading label="正在读取收藏快照…" />;
     return <ChoicePreview candidate={snapshot.candidate} reference={{ collectionId }} projectFiles={snapshot.files ?? undefined} />;
 }
-export function PreparedFrame({ ready, scripts, title, fill = false }: {
-    ready: Pick<PreviewCodeRequestEvent,"code"|"externalResources">; scripts: boolean; title: string; fill?: boolean;
+export type PreviewSizing = "inline" | "grow" | "fill";
+const GROW_FRAME_MAX_HEIGHT = "max-h-[2400px]";
+
+export function PreparedFrame({ ready, scripts, title, fill = false, unbounded = false }: {
+    ready: Pick<PreviewCodeRequestEvent,"code"|"externalResources">; scripts: boolean; title: string; fill?: boolean; unbounded?: boolean;
 }) {
     const [src, setSrc] = useState(""),
         [frameReady, setFrameReady] = useState(false),
@@ -214,14 +217,14 @@ export function PreparedFrame({ ready, scripts, title, fill = false }: {
         };
     }, [ready, scripts]);
     if (error) return <PreviewAlert message={error} />;
-    if (!src) return <PreviewLoading label="正在准备预览…" />;
+    if (!src) return <PreviewLoading label="正在准备预览…" fill={fill} />;
     if (fill) return <iframe title={title} className="min-h-0 w-full flex-1 border-0 bg-white" sandbox="allow-scripts" referrerPolicy="no-referrer" src={src}/>;
     return (
-        <div className="relative w-full">
+        <div className="relative flex w-full flex-auto flex-col bg-white">
             {/* 文档 CSP（document.rs）决定哪些脚本可运行：不允许脚本的候选只运行测高脚本。 */}
             <FitFrame
                 title={title}
-                className={cn(PREVIEW_FRAME_HEIGHT, "bg-white", !frameReady && "opacity-0")}
+                className={cn(PREVIEW_FRAME_HEIGHT, unbounded && GROW_FRAME_MAX_HEIGHT, "bg-white", !frameReady && "opacity-0")}
                 sandbox="allow-scripts"
                 referrerPolicy="no-referrer"
                 src={src}
@@ -232,8 +235,10 @@ export function PreparedFrame({ ready, scripts, title, fill = false }: {
         </div>
     );
 }
-function MarkupPreview({ candidate, reference, files }: { candidate: Candidate; reference: PreviewRef; files?: Files }) {
+function MarkupPreview({ candidate, reference, files, sizing = "inline" }: { candidate: Candidate; reference: PreviewRef; files?: Files; sizing?: PreviewSizing }) {
     const mobile = useIsMobilePlatform();
+    const fill = sizing === "fill";
+    const unbounded = sizing === "grow";
     const code = useMemo(() => {
         if (candidate.type !== "markdown") return candidate.content || " ";
         const entry = candidate.entry_file;
@@ -252,14 +257,20 @@ function MarkupPreview({ candidate, reference, files }: { candidate: Candidate; 
         ) + "</body></html>";
     }, [candidate.content, candidate.type, candidate.entry_file, files]);
     const mobileDocument = useMemo(() => mobile ? staticPreviewDocument(code, FRAME_HEIGHT_SCRIPT) : "", [mobile, code]);
-    if (mobile) return <FitFrame title={candidate.title} sandbox="allow-scripts" referrerPolicy="no-referrer"
-        className={cn(PREVIEW_FRAME_HEIGHT, "bg-white")} srcDoc={mobileDocument} />;
-    return <DesktopMarkupPreview code={code} title={candidate.title} scripts={candidate.type !== "markdown"} conversationId={reference.conversationId} />;
+    if (mobile) {
+        if (fill) {
+            return <iframe title={candidate.title} sandbox="allow-scripts" referrerPolicy="no-referrer"
+                className="min-h-0 w-full flex-1 border-0 bg-white" srcDoc={mobileDocument} />;
+        }
+        return <FitFrame title={candidate.title} sandbox="allow-scripts" referrerPolicy="no-referrer"
+            className={cn(PREVIEW_FRAME_HEIGHT, unbounded && GROW_FRAME_MAX_HEIGHT, "bg-white")} srcDoc={mobileDocument} />;
+    }
+    return <DesktopMarkupPreview code={code} title={candidate.title} scripts={candidate.type !== "markdown"} conversationId={reference.conversationId} fill={fill} unbounded={unbounded} />;
 }
 
 /** 桌面 HTML 预览在独立文档中运行脚本，外部资源沿用预览授权。 */
-export function DesktopMarkupPreview({ code, title, scripts, conversationId, fill }: {
-    code: string; title: string; scripts: boolean; conversationId?: number; fill?: boolean;
+export function DesktopMarkupPreview({ code, title, scripts, conversationId, fill, unbounded }: {
+    code: string; title: string; scripts: boolean; conversationId?: number; fill?: boolean; unbounded?: boolean;
 }) {
     const [ready, setReady] = useState<PreviewCodeRequestEvent>();
     const [error, setError] = useState("");
@@ -284,7 +295,7 @@ export function DesktopMarkupPreview({ code, title, scripts, conversationId, fil
         };
     }, [code, conversationId]);
     if (error) return <PreviewAlert message={error} />;
-    if (!ready) return <PreviewLoading label="正在准备预览…" />;
+    if (!ready) return <PreviewLoading label="正在准备预览…" fill={fill} />;
     return (
         <>
             {hasActionablePreviewResources(ready.externalResources) && (
@@ -309,7 +320,7 @@ export function DesktopMarkupPreview({ code, title, scripts, conversationId, fil
                     if (r.previewCode) setReady(r.previewCode);
                 }}
             />
-            <PreparedFrame ready={ready} scripts={scripts} title={title} fill={fill} />
+            <PreparedFrame ready={ready} scripts={scripts} title={title} fill={fill} unbounded={unbounded} />
         </>
     );
 }
@@ -355,7 +366,7 @@ export function ReadOnlyDrawioPreview({ title, content, fill = false }: { title:
         </div>
     );
 }
-function ProjectRuntimeFrame({ title, doc, files, entry }: { title: string; doc: string; files: Files; entry: string }) {
+function ProjectRuntimeFrame({ title, doc, files, entry, sizing = "inline" }: { title: string; doc: string; files: Files; entry: string; sizing?: PreviewSizing }) {
     const frame = useRef<HTMLIFrameElement>(null);
     const delivered = useRef(false);
     const [error, setError] = useState("");
@@ -378,11 +389,22 @@ function ProjectRuntimeFrame({ title, doc, files, entry }: { title: string; doc:
     }, [entry, files]);
     return <>
         {error && <PreviewAlert message={error} />}
-        <FitFrame frameRef={frame} title={title} className={cn(PREVIEW_FRAME_HEIGHT, "bg-white")}
-            sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={doc} />
+        {sizing === "fill" ? (
+            <iframe
+                ref={frame}
+                title={title}
+                className="min-h-0 w-full flex-1 border-0 bg-white"
+                sandbox="allow-scripts"
+                referrerPolicy="no-referrer"
+                srcDoc={doc}
+            />
+        ) : (
+            <FitFrame frameRef={frame} title={title} className={cn(PREVIEW_FRAME_HEIGHT, sizing === "grow" && GROW_FRAME_MAX_HEIGHT, "bg-white")}
+                sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={doc} />
+        )}
     </>;
 }
-function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { candidate: Candidate; reference: PreviewRef; projectFiles?: Files; readOnly?: boolean }) {
+function ProjectPreview({ candidate, reference, projectFiles, readOnly, sizing = "inline" }: { candidate: Candidate; reference: PreviewRef; projectFiles?: Files; readOnly?: boolean; sizing?: PreviewSizing }) {
     const [loadedFiles, setFiles] = useState<Files>();
     const files = projectFiles ?? loadedFiles;
     const [error, setError] = useState("");
@@ -434,16 +456,18 @@ function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { cand
             }
         }
     }, [files, candidate.entry_file]);
+    const fill = sizing === "fill";
+    const unbounded = sizing === "grow";
     if (error) return <PreviewAlert message={error} />;
-    if (!files) return <PreviewLoading label="正在读取工程…" />;
+    if (!files) return <PreviewLoading label="正在读取工程…" fill={fill} />;
     const url = new URL(runtimeUrl, window.location.href).href;
     const diagram = /\.(?:mmd|mermaid)$/i.test(candidate.entry_file || "")
         ? new URL(mermaidUrl, window.location.href).href
         : "";
     const doc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${url} ${diagram} 'nonce-${nonce}' 'unsafe-eval'; img-src data: blob:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'"><div id="root"></div><pre id="error" role="alert"></pre>${diagram ? `<script src="${diagram}"></script>` : ""}<script src="${url}"></script><script nonce="${nonce}">${FRAME_HEIGHT_SCRIPT}</script>`;
     return (
-        <>
-            <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs">
+        <div className={cn("flex min-w-0 flex-col", fill ? "min-h-0 flex-1" : "flex-auto")}>
+            <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs">
                 <ChoiceSegmented
                     label="工程视图"
                     value={showSource ? "source" : "preview"}
@@ -473,7 +497,7 @@ function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { cand
                 )}
             </div>
             {!mobile && !readOnly && !buildView && files["package.json"] && (
-                <details className="border-b border-border/60 bg-muted/15 px-3 py-1.5 text-xs text-muted-foreground">
+                <details className="shrink-0 border-b border-border/60 bg-muted/15 px-3 py-1.5 text-xs text-muted-foreground">
                     <summary className="cursor-pointer select-none font-medium text-foreground/80 hover:text-foreground">
                         工程构建
                     </summary>
@@ -520,46 +544,57 @@ function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { cand
             )}
             {buildError && <PreviewAlert message={buildError} />}
             {showSource ? (
-                <div className="max-h-96 overflow-auto bg-muted/30 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-foreground">
+                <div className={cn("overflow-auto bg-muted/30 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-foreground", fill ? "min-h-0 flex-1" : unbounded ? "flex-auto" : "flex-auto max-h-96")}>
                     {files[file] !== undefined ? source(files, file) : ""}
                 </div>
             ) : buildView ? (
-                <FitFrame
-                    title={candidate.title}
-                    sandbox="allow-scripts"
-                    referrerPolicy="no-referrer"
-                    src={buildView.url}
-                    className={cn(PREVIEW_FRAME_HEIGHT, "bg-white")}
-                />
+                fill ? (
+                    <iframe
+                        title={candidate.title}
+                        sandbox="allow-scripts"
+                        referrerPolicy="no-referrer"
+                        src={buildView.url}
+                        className="min-h-0 w-full flex-1 border-0 bg-white"
+                    />
+                ) : (
+                    <FitFrame
+                        title={candidate.title}
+                        sandbox="allow-scripts"
+                        referrerPolicy="no-referrer"
+                        src={buildView.url}
+                        className={cn(PREVIEW_FRAME_HEIGHT, unbounded && GROW_FRAME_MAX_HEIGHT, "bg-white")}
+                    />
+                )
             ) : html !== undefined ? (
-                <MarkupPreview candidate={{ ...candidate, type: "html", content: html }} reference={reference} files={files} />
+                <MarkupPreview candidate={{ ...candidate, type: "html", content: html }} reference={reference} files={files} sizing={sizing} />
             ) : /\.drawio$/i.test(candidate.entry_file || "") ? (
                 mobile ? (
                     <div className="px-3 py-3 text-xs leading-5 text-muted-foreground">
                         此 Drawio 工程可在桌面端授权预览，也可切换到源码视图查看文件。
                     </div>
                 ) : (
-                    <ReadOnlyDrawioPreview title={candidate.title} content={candidate.content} />
+                    <ReadOnlyDrawioPreview title={candidate.title} content={candidate.content} fill={fill} />
                 )
             ) : /\.(md|markdown)$/i.test(candidate.entry_file || "") ? (
-                <MarkupPreview candidate={{ ...candidate, type: "markdown" }} reference={reference} files={files} />
+                <MarkupPreview candidate={{ ...candidate, type: "markdown" }} reference={reference} files={files} sizing={sizing} />
             ) : !/\.(?:html?|[cm]?[jt]sx?|vue|svg|mmd|mermaid|txt)$/i.test(candidate.entry_file || "") ? (
-                <div className="max-h-96 overflow-auto bg-muted/30 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-foreground">
+                <div className={cn("overflow-auto bg-muted/30 px-3 py-2.5 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-foreground", fill ? "min-h-0 flex-1" : unbounded ? "flex-auto" : "flex-auto max-h-96")}>
                     {candidate.content}
                 </div>
             ) : (
-                <ProjectRuntimeFrame title={candidate.title} doc={doc} files={files} entry={candidate.entry_file!} />
+                <ProjectRuntimeFrame title={candidate.title} doc={doc} files={files} entry={candidate.entry_file!} sizing={sizing} />
             )}
-        </>
+        </div>
     );
 }
-export function ChoicePreview({ candidate, reference, projectFiles, readOnly }: { candidate: Candidate; reference: PreviewRef; projectFiles?: Files; readOnly?: boolean }) {
+export function ChoicePreview({ candidate, reference, projectFiles, readOnly, fill = false, sizing: sizingProp }: { candidate: Candidate; reference: PreviewRef; projectFiles?: Files; readOnly?: boolean; fill?: boolean; sizing?: PreviewSizing }) {
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
+    const sizing: PreviewSizing = sizingProp ?? (fill ? "fill" : "inline");
     if (reference.collectionId !== undefined && candidate.content == null) return <PreviewAlert message="收藏缺少候选内容。" />;
     if (candidate.url && candidate.content == null)
         return (
-            <div className="space-y-2 px-3 py-3 text-xs">
+            <div className="flex-auto space-y-2 px-3 py-3 text-xs">
                 <div className="break-all text-muted-foreground">{candidate.url}</div>
                 <Button
                     size="sm"
@@ -581,23 +616,27 @@ export function ChoicePreview({ candidate, reference, projectFiles, readOnly }: 
                 {error && <PreviewAlert message={error} />}
             </div>
         );
-    if (candidate.type === "artifact") return <ProjectPreview key={JSON.stringify(reference)} candidate={candidate} reference={reference} projectFiles={projectFiles} readOnly={readOnly} />;
+    if (candidate.type === "artifact") return <ProjectPreview key={JSON.stringify(reference)} candidate={candidate} reference={reference} projectFiles={projectFiles} readOnly={readOnly} sizing={sizing} />;
     if (candidate.type === "image")
         return (
-            <div className="flex justify-center bg-muted/30 p-2">
+            <div className={cn("flex items-center justify-center bg-muted/30 p-2", sizing === "fill" ? "h-full min-h-0 flex-1" : "flex-auto")}>
                 <img
-                    className="my-0! max-h-[75vh] max-w-full rounded-md object-contain"
+                    className={cn(
+                        "my-0! max-w-full rounded-md object-contain",
+                        sizing === "fill" ? "max-h-full" : sizing === "grow" ? "max-h-[85vh]" : "max-h-[75vh]",
+                    )}
                     alt={candidate.title}
                     src={candidate.content?.startsWith("data:image/") ? candidate.content : undefined}
                 />
             </div>
         );
     if (candidate.type === "html" || candidate.type === "markdown")
-        return <MarkupPreview key={candidate.content} candidate={candidate} reference={reference} />;
+        return <MarkupPreview key={candidate.content} candidate={candidate} reference={reference} sizing={sizing} />;
     return (
         <div
             className={cn(
-                "max-h-96 overflow-auto px-3 py-2.5 whitespace-pre-wrap break-words text-foreground",
+                "overflow-auto px-3 py-2.5 whitespace-pre-wrap break-words text-foreground",
+                sizing === "fill" ? "min-h-0 flex-1" : sizing === "grow" ? "flex-auto" : "flex-auto max-h-[75vh]",
                 candidate.language ? "bg-muted/30 font-mono text-xs leading-5" : "text-sm leading-6",
             )}
         >

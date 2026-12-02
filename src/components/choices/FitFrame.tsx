@@ -48,7 +48,7 @@ export function FitFrame({
         <iframe
             {...props}
             ref={ref}
-            className={cn("block min-h-16 max-h-[75vh] w-full border-0", className)}
+            className={cn("block min-h-16 max-h-[75vh] w-full flex-auto border-0", className)}
             style={height === undefined ? style : { ...style, height }}
         />
     );

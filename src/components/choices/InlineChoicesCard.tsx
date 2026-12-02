@@ -46,7 +46,7 @@ import {
     type ChoiceRequest,
     type Candidate,
 } from "@/utils/presentChoices";
-import { ChoicePreview, previewReference } from "./ChoicePreview";
+import { ChoicePreview, previewReference, type PreviewSizing } from "./ChoicePreview";
 import { ChoiceIconButton, ChoiceSegmented, ChoiceToggle, type SegmentOption } from "./ChoiceControls";
 import SaveArtifactDialog from "@/components/SaveArtifactDialog";
 
@@ -361,13 +361,18 @@ function ChoicesCard(props: ChoicesCardProps) {
         );
     }
 
-    function candidateAt(i: number, slot: number) {
+    function candidateAt(i: number, slot: number, inDialog: boolean) {
         const c = candidates[i];
+        const previewSizing: PreviewSizing = !inDialog ? "inline" : mode === "grid" ? "grow" : "fill";
+        const isFill = previewSizing === "fill";
         if (!c)
             return (
                 <div
                     key={i}
-                    className="flex min-h-24 items-center justify-center gap-1.5 bg-card px-3 py-6 text-xs text-muted-foreground"
+                    className={cn(
+                        "flex min-h-24 items-center justify-center gap-1.5 bg-card px-3 py-6 text-xs text-muted-foreground",
+                        isFill && "min-h-0 flex-1",
+                    )}
                 >
                     <Loader2 className="size-3.5 animate-spin" />
                     <span>{title(i)} · 等待生成…</span>
@@ -381,12 +386,13 @@ function ChoicesCard(props: ChoicesCardProps) {
         const showFullTitleInCaption = mode === "tabs" && fullTitle.length > LONG_TAB_TITLE_LEN;
         const showColumnHeader = mode !== "tabs";
         const isSplit = mode === "split";
+        const previewFlex = isFill ? "min-h-0 flex-1" : "flex-auto";
         return (
-            <article key={candidateKey} className="flex min-w-0 flex-col bg-card">
+            <article key={candidateKey} className={cn("flex min-w-0 flex-col bg-card", isFill && "min-h-0 flex-1")}>
                 {showColumnHeader && (
                     <div
                         className={cn(
-                            "flex min-w-0 items-center gap-2 border-b border-border/60 px-3 py-1.5 text-xs text-muted-foreground transition-colors",
+                            "flex shrink-0 min-w-0 items-center gap-2 border-b border-border/60 px-3 py-1.5 text-xs text-muted-foreground transition-colors",
                             picked && "bg-muted/45",
                         )}
                     >
@@ -445,20 +451,26 @@ function ChoicesCard(props: ChoicesCardProps) {
                         {candidateActions(c)}
                     </div>
                 )}
-                <div className={cn("min-w-0", phone ? "bg-muted/25 p-3" : "w-full")}>
+                <div className={cn("flex min-w-0 flex-col", previewFlex, phone ? "bg-muted/25 p-3" : "w-full")}>
                     <div
                         className={cn(
-                            "min-w-0",
+                            "flex min-w-0 flex-col",
+                            previewFlex,
                             phone
-                                ? "mx-auto max-w-[390px] overflow-hidden rounded-md border border-border/60 bg-background shadow-2xs"
+                                ? "mx-auto w-full max-w-[390px] overflow-hidden rounded-md border border-border/60 bg-background shadow-2xs"
                                 : "w-full",
                         )}
                     >
                         {record ||
                         (i < (partial.completedCount ?? 0) && c.content != null && c.type !== "artifact") ? (
-                            <ChoicePreview candidate={c} reference={ref} />
+                            <ChoicePreview candidate={c} reference={ref} sizing={previewSizing} />
                         ) : c.type === "markdown" ? (
-                            <div className="prose prose-sm max-w-none px-3 py-2.5 dark:prose-invert [&>:first-child]:mt-0! [&>:last-child]:mb-0!">
+                            <div
+                                className={cn(
+                                    "prose prose-sm max-w-none overflow-auto px-3 py-2.5 dark:prose-invert [&>:first-child]:mt-0! [&>:last-child]:mb-0!",
+                                    previewFlex,
+                                )}
+                            >
                                 <ReactMarkdown
                                     skipHtml
                                     components={{
@@ -470,7 +482,13 @@ function ChoicesCard(props: ChoicesCardProps) {
                                 </ReactMarkdown>
                             </div>
                         ) : (
-                            <div className="max-h-72 overflow-auto bg-muted/20 px-3 py-2.5 text-sm leading-6 whitespace-pre-wrap break-words text-muted-foreground">
+                            <div
+                                className={cn(
+                                    "overflow-auto bg-muted/20 px-3 py-2.5 text-sm leading-6 whitespace-pre-wrap break-words text-muted-foreground",
+                                    previewFlex,
+                                    !inDialog && "max-h-72",
+                                )}
+                            >
                                 {c.type === "image" || c.type === "artifact"
                                     ? "正在准备候选…"
                                     : c.content || "生成中…"}
@@ -479,7 +497,7 @@ function ChoicesCard(props: ChoicesCardProps) {
                     </div>
                 </div>
                 {(c.summary || showFullTitleInCaption) && (
-                    <div className="mt-auto border-t border-border/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
+                    <div className="shrink-0 border-t border-border/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
                         {showFullTitleInCaption && (
                             <span className="font-medium text-foreground">
                                 {fullTitle}
@@ -496,7 +514,7 @@ function ChoicesCard(props: ChoicesCardProps) {
     function candidateTabsBar() {
         const pending = (i: number) => !record && !terminal && i >= (partial.completedCount ?? 0);
         return (
-            <div className="flex min-w-0 items-center gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5">
+            <div className="flex shrink-0 min-w-0 items-center gap-2 border-b border-border/60 bg-muted/20 px-3 py-1.5">
                 <div
                     role="tablist"
                     aria-label="候选版本"
@@ -593,10 +611,26 @@ function ChoicesCard(props: ChoicesCardProps) {
 
     function comparisonBody(inDialog: boolean) {
         const showDialogIntro = inDialog && Boolean(blockError || req.prompt || (record?.recovered && actions));
+        const isMulti = mode !== "tabs" && shownIndices.length > 1;
+        const dialogGridScrolls = inDialog && !diff && mode === "grid";
+        const listContainerClass = inDialog
+            ? isMulti
+                ? dialogGridScrolls
+                    ? cn(MULTI_GRID_CLASS, "flex-1")
+                    : cn(MULTI_GRID_CLASS, "min-h-0 flex-1 grid-rows-[minmax(0,1fr)]")
+                : "flex min-h-0 flex-1 flex-col"
+            : isMulti
+              ? MULTI_GRID_CLASS
+              : "block";
         return (
-            <div className="min-w-0">
+            <div
+                className={cn(
+                    "min-w-0",
+                    inDialog && (dialogGridScrolls ? "flex min-h-full flex-col" : "flex min-h-0 flex-1 flex-col"),
+                )}
+            >
                 {showDialogIntro && (
-                    <div className="space-y-1 border-b border-border/60 px-4 py-2 text-xs leading-5 text-muted-foreground">
+                    <div className="shrink-0 space-y-1 border-b border-border/60 px-4 py-2 text-xs leading-5 text-muted-foreground">
                         {blockError && (
                             <div role="alert" className="text-destructive">
                                 {errorMessage}
@@ -609,7 +643,7 @@ function ChoicesCard(props: ChoicesCardProps) {
                     </div>
                 )}
                 {diff && (
-                    <div className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs">
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/60 bg-muted/20 px-3 py-1.5 text-xs">
                         {picker("版本", active, setActive)}
                         <ChoiceIconButton label="交换两侧版本" onClick={swapSides}>
                             <ArrowLeftRight />
@@ -619,7 +653,12 @@ function ChoicesCard(props: ChoicesCardProps) {
                 )}
                 {diff ? (
                     differs ? (
-                        <div className="max-h-[65vh] overflow-auto bg-muted/20 py-1 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-foreground">
+                        <div
+                            className={cn(
+                                "overflow-auto bg-muted/20 py-1 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-foreground",
+                                inDialog ? "min-h-0 flex-1" : "max-h-[65vh]",
+                            )}
+                        >
                             {diffRows.map((r, i) => (
                                 <div
                                     key={i}
@@ -658,19 +697,25 @@ function ChoicesCard(props: ChoicesCardProps) {
                     )
                 ) : (
                     <CandidateList
-                        className="block gap-0"
+                        className={
+                            inDialog
+                                ? dialogGridScrolls
+                                    ? "flex flex-1 flex-col gap-0"
+                                    : "flex min-h-0 flex-1 flex-col gap-0"
+                                : "block gap-0"
+                        }
                         radio={actions && req.selection_mode !== "multiple"}
                         value={chosen[0] ?? ""}
                         onValueChange={select}
                     >
                         {mode === "tabs" && candidateTabsBar()}
-                        <div className={mode !== "tabs" && shownIndices.length > 1 ? MULTI_GRID_CLASS : "block"}>
-                            {shownIndices.map((idx, slot) => candidateAt(idx, slot))}
+                        <div className={listContainerClass}>
+                            {shownIndices.map((idx, slot) => candidateAt(idx, slot, inDialog))}
                         </div>
                     </CandidateList>
                 )}
                 {!record && !terminal && (
-                    <div className="flex items-center gap-1.5 border-t border-border/60 px-3 py-2 text-xs text-muted-foreground">
+                    <div className="flex shrink-0 items-center gap-1.5 border-t border-border/60 px-3 py-2 text-xs text-muted-foreground">
                         <Loader2 className="size-3 animate-spin" />
                         <span>
                             {!props.isStreaming
@@ -849,7 +894,12 @@ function ChoicesCard(props: ChoicesCardProps) {
                             }
                             actions={toolbar(true)}
                         />
-                        <div className="min-h-0 min-w-0 flex-1 overflow-auto">
+                        <div
+                            className={cn(
+                                "min-h-0 min-w-0 flex-1",
+                                !diff && mode === "grid" ? "overflow-y-auto" : "flex flex-col overflow-hidden",
+                            )}
+                        >
                             {comparisonBody(true)}
                         </div>
                         {actions && actionsFooter("shrink-0 bg-card px-4 py-2.5")}

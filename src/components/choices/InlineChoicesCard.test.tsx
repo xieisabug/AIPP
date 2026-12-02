@@ -221,3 +221,49 @@ it("should collapse short error into header badge and show tab actions inline wi
     expect(within(article).getByText(/C1: 原需求速览 \+ 每条直出「改前 \/ 改后」结果/)).toBeInTheDocument();
     expect(within(article).getByText(/顶部加原需求速览，依据支持就地预览。/)).toBeInTheDocument();
 });
+
+it("should fill remaining height in fullscreen tabs, split and grid while keeping summary at bottom", async () => {
+    const record: ChoiceCard = {
+        request_id: "request-E",
+        recovered: false,
+        request: {
+            title: "全屏自适应",
+            selection_mode: "single",
+            layout: "tabs",
+            allow_feedback: false,
+            candidates: [
+                { type: "html", id: "a", title: "方案甲", summary: "甲的说明", content: "<div>A</div>" },
+                { type: "html", id: "b", title: "方案乙", summary: "乙的说明", content: "<div>B</div>" },
+                { type: "html", id: "c", title: "方案丙", summary: "丙的说明", content: "<div>C</div>" },
+            ],
+        },
+    };
+    invoke.mockImplementation(async (name: string, args?: { request?: { code?: string } }) => {
+        if (name === "get_present_choices") return structuredClone(record);
+        if (name === "prepare_preview_code_request_for_ui") return { title: "t", renderer: "html", code: args?.request?.code ?? "" };
+        if (name === "create_choice_document") return "doc-token";
+        return undefined;
+    });
+
+    render(<InlineChoicesCard conversationId={7} callId={16} />);
+    await screen.findByTitle("方案甲");
+
+    fireEvent.click(screen.getByRole("button", { name: "全屏对比" }));
+    const dialog = screen.getByRole("dialog", { name: "全屏自适应" });
+    const tabsFrame = await within(dialog).findByTitle("方案甲");
+    expect(tabsFrame.className).toContain("flex-1");
+    expect(tabsFrame.className).not.toContain("max-h-[75vh]");
+    const tabsArticle = within(dialog).getByRole("article");
+    expect(tabsArticle.lastElementChild).toHaveTextContent("甲的说明");
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: "并排" }));
+    const splitFrameB = await within(dialog).findByTitle("方案乙");
+    expect(splitFrameB.className).toContain("flex-1");
+    expect(within(dialog).getAllByRole("article")).toHaveLength(2);
+
+    fireEvent.click(within(dialog).getByRole("radio", { name: "网格" }));
+    const gridFrameC = await within(dialog).findByTitle("方案丙");
+    expect(gridFrameC.className).toContain("flex-auto");
+    expect(gridFrameC.className).toContain("max-h-[2400px]");
+    expect(within(dialog).getAllByRole("article")).toHaveLength(3);
+});
