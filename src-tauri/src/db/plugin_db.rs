@@ -259,8 +259,42 @@ impl PluginDatabase {
             )",
             [],
         )?;
+        self.create_lifecycle_tables()?;
         debug!("Plugin database tables ensured");
         Ok(())
+    }
+
+    pub(crate) fn create_lifecycle_tables(&self) -> Result<()> {
+        self.conn.execute_batch("CREATE TABLE IF NOT EXISTS PluginLifecycle (
+            plugin_id INTEGER PRIMARY KEY REFERENCES Plugins(plugin_id), isolated INTEGER NOT NULL,
+            permissions TEXT, retained_source TEXT
+        );
+        CREATE TABLE IF NOT EXISTS PluginFileCommit (name TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS PluginLegacyStorageOwner (code TEXT PRIMARY KEY, plugin_id INTEGER NOT NULL);")
+    }
+
+    pub(crate) fn grant(&self, id: i64) -> Result<Option<(bool, Option<String>)>> {
+        self.conn.query_row("SELECT isolated, permissions FROM PluginLifecycle WHERE plugin_id=?",
+            [id], |row| Ok((row.get(0)?, row.get(1)?))).optional()
+    }
+
+    pub(crate) fn set_grant(&self, id: i64, isolated: bool, permissions: Option<&str>) -> Result<()> {
+        self.conn.execute("INSERT INTO PluginLifecycle(plugin_id,isolated,permissions) VALUES (?1,?2,?3)
+            ON CONFLICT(plugin_id) DO UPDATE SET isolated=excluded.isolated,permissions=excluded.permissions",
+            params![id, isolated, permissions])?;
+        Ok(())
+    }
+
+    pub(crate) fn restore_retained(&self, code: &str, source: &str) -> Result<Option<i64>> {
+        self.conn.query_row("UPDATE PluginLifecycle SET retained_source=NULL
+            WHERE retained_source=?2 AND plugin_id IN (SELECT plugin_id FROM Plugins WHERE folder_name=?1)
+            RETURNING plugin_id", params![code,source], |r| r.get(0)).optional()
+    }
+
+    pub(crate) fn uses_legacy_storage(&self, code: &str, id: i64) -> Result<bool> {
+        self.conn.execute("INSERT OR IGNORE INTO PluginLegacyStorageOwner VALUES (?1,?2)", params![code,id])?;
+        self.conn.query_row("SELECT plugin_id=?2 FROM PluginLegacyStorageOwner WHERE code=?1",
+            params![code,id], |row| row.get(0))
     }
 
     pub fn upsert_plugin_install_source(&self, record: &PluginInstallSource) -> Result<()> {
@@ -333,7 +367,7 @@ impl PluginDatabase {
     #[instrument(level = "debug", skip(self))]
     pub fn get_plugins(&self) -> Result<Vec<Plugin>> {
         let mut stmt = self.conn.prepare(
-            "SELECT plugin_id, name, version, folder_name, description, author, created_at, updated_at FROM Plugins ORDER BY created_at DESC",
+            "SELECT plugin_id, name, version, folder_name, description, author, created_at, updated_at FROM Plugins WHERE plugin_id NOT IN (SELECT plugin_id FROM PluginLifecycle WHERE retained_source IS NOT NULL) ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(Plugin {
@@ -356,7 +390,7 @@ impl PluginDatabase {
     pub fn get_plugin(&self, plugin_id: i64) -> Result<Option<Plugin>> {
         let plugin = self.conn
             .query_row(
-                "SELECT plugin_id, name, version, folder_name, description, author, created_at, updated_at FROM Plugins WHERE plugin_id = ?",
+                "SELECT plugin_id, name, version, folder_name, description, author, created_at, updated_at FROM Plugins WHERE plugin_id = ? AND plugin_id NOT IN (SELECT plugin_id FROM PluginLifecycle WHERE retained_source IS NOT NULL)",
                 [plugin_id],
                 |row| {
                     Ok(Plugin {

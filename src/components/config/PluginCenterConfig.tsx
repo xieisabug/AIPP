@@ -19,7 +19,9 @@ import { Notice } from './catalog/DetailParts';
 import PluginCard, { OfficialBadge, PluginTypeIcon } from './plugins/PluginCard';
 import PluginDetailSheet, { type PluginDetailActions } from './plugins/PluginDetailSheet';
 import PluginSourceInstallDialog from './plugins/PluginSourceInstallDialog';
-import { contributionSummary } from './plugins/pluginDescribe';
+import { hasPluginPermission } from '@/services/plugins/pluginPermissions';
+import { confirmDialog } from '@/components/common/ConfirmHost';
+import { contributionSummary, describePermissions } from './plugins/pluginDescribe';
 import { readOfficialCatalog, saveOfficialCatalog } from './plugins/officialCatalogCache';
 import {
     buildPluginEntries, matchesPluginQuery, pluginDisplayStatus, pluginTypeLabel, PLUGIN_TYPES, sourceLabel,
@@ -129,10 +131,19 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
         install: async (entry, useProxy = false) => {
             const item = entry.official;
             if (!item?.source) { toast.error(`${entry.name} 缺少安装来源`); return; }
+            const previous = entry.installed;
+            const added = item.permissions.filter(p => !entry.verifiedOfficial || !hasPluginPermission(previous?.permissions,p));
+            const replacingSource = !!previous && !entry.verifiedOfficial;
+            if (previous && (added.length || replacingSource) && !await confirmDialog({
+                title: replacingSource ? `改装「${entry.name}」的官方版本` : `更新「${entry.name}」的权限`,
+                description: `${replacingSource ? '更换来源后单独保存数据，原数据保留。' : ''}新增权限：${describePermissions(added).join('、') || '无'}。更新后${previous.isActive ? '继续启用' : '保持停用'}。`,
+                confirmText: replacingSource ? '改装官方版本' : '同意新增权限并更新', cancelText: '暂不更新',
+            })) return;
             setInstalls(prev => ({ ...prev, [entry.code]: { status: 'installing' } }));
             try {
                 await invoke('install_plugin_archive_source', {
                     source: item.source, selections: item.dirs ?? [], expectedSha256: item.sha256 ?? null, useProxy, enableAfterInstall: true, officialId: item.id,
+                    approvedPermissions: Object.fromEntries((item.dirs ?? []).map(dir => [dir.to, added])),
                 });
                 setInstalls(prev => { const next = { ...prev }; delete next[entry.code]; return next; });
                 toast.success(`${entry.installed ? '已更新' : '已安装'}：${entry.name}`);
@@ -142,18 +153,22 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
             }
         },
         toggle: async plugin => {
+            if (!plugin.isActive && plugin.requiresConsent && !await confirmDialog({
+                title: `启用「${plugin.name}」`, description: `所需权限：${describePermissions(plugin.permissions).join('、') || '无'}`,
+                confirmText: '同意并启用',
+            })) return;
             setBusy(true);
             try {
-                await invoke(plugin.isActive ? 'disable_plugin' : 'enable_plugin', { pluginId: plugin.pluginId });
+                await invoke(plugin.isActive ? 'disable_plugin' : 'enable_plugin', { pluginId: plugin.pluginId, approvedPermissions: plugin.permissions ?? [] });
                 await loadInstalled();
             } catch (error) {
                 toast.error(`${plugin.isActive ? '停用' : '启用'}插件失败：${String(error)}`);
             } finally { setBusy(false); }
         },
-        uninstall: async plugin => {
+        uninstall: async (plugin, clearData) => {
             setBusy(true);
             try {
-                await invoke('uninstall_plugin', { pluginId: plugin.pluginId });
+                await invoke('uninstall_plugin', { pluginId: plugin.pluginId, clearData });
                 toast.success(`已卸载插件：${plugin.name}`);
                 await loadInstalled();
             } catch (error) {

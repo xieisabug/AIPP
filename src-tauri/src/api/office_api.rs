@@ -239,7 +239,7 @@ pub fn office_plugin_version_satisfies(installed: &str, required: &str) -> bool 
 static OFFICE_PLUGIN_INSTALL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 官方插件目录不可用时的兜底下载地址（插件发布到 GitHub Releases，避开 Cloudflare 单文件上限）。
-const OFFICE_PLUGIN_FALLBACK_URL: &str =
+pub(super) const OFFICE_PLUGIN_FALLBACK_URL: &str =
     "https://github.com/xieisabug/AIPP/releases/download/plugin-office-preview-plugin-v0.3.0/office-preview-plugin-0.3.0.aipp-plugin.zip";
 
 /// 插件运行时需要的文件；本地开发安装只复制这些，不带 node_modules / 源码。
@@ -307,6 +307,11 @@ fn read_office_plugin_status(app_handle: &AppHandle) -> Result<OfficePreviewPlug
     let db = PluginDatabase::new(app_handle).map_err(|e| format!("打开插件数据库失败：{}", e))?;
     sync_registry(&db, app_handle)?;
     let record = find_office_plugin_record(&db)?;
+    let trusted = match record.as_ref() {
+        Some(p) => db.grant(p.plugin_id).map_err(|e|e.to_string())?.is_some_and(|g|!g.0),
+        None => false,
+    };
+    let viewer_ready = viewer_ready && trusted;
     let is_active = match &record {
         Some(plugin) => db
             .get_plugin_status(plugin.plugin_id)
@@ -420,7 +425,7 @@ async fn download_office_plugin(app_handle: &AppHandle, use_proxy: bool) -> Resu
         ),
     };
 
-    install_plugin_archive_source(app_handle.clone(), source, dirs, expected_sha256, use_proxy, true, official_id)
+    install_plugin_archive_source(app_handle.clone(), source, dirs, expected_sha256, use_proxy, true, official_id, None)
         .await
         .map(|_| ())
 }
@@ -464,6 +469,10 @@ pub async fn install_office_preview_plugin(
             );
             let plugin_root = get_plugin_root_path(&app_handle)?;
             install_office_plugin_from_local_dir(&dev_dir, &plugin_root)?;
+            let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+            sync_registry(&db, &app_handle)?;
+            let plugin = find_office_plugin_record(&db)?.ok_or("Office 预览组件注册失败")?;
+            db.set_grant(plugin.plugin_id, false, Some("[]")).map_err(|e| e.to_string())?;
         } else {
             let use_proxy = match use_proxy {
                 Some(flag) => flag,
@@ -471,7 +480,9 @@ pub async fn install_office_preview_plugin(
             };
             download_office_plugin(&app_handle, use_proxy).await?;
         }
-        set_office_plugin_active(&app_handle, "office-plugin-installed")?;
+        if !current.installed || current.enabled {
+            set_office_plugin_active(&app_handle, "office-plugin-installed")?;
+        }
         let status = read_office_plugin_status(&app_handle)?;
         if !status.viewer_ready {
             return Err(

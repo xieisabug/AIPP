@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { pluginRuntime, type LoadedPlugin } from "@/services/PluginRuntime";
 import PluginCenterConfig from "./PluginCenterConfig";
+import { ConfirmHost } from "@/components/common/ConfirmHost";
 
 vi.mock("@/services/PluginRuntime", () => ({ pluginRuntime: { reloadPlugins: vi.fn(), listThemeVariablesOf: vi.fn(() => []) } }));
 
@@ -124,6 +125,39 @@ describe("插件页", () => {
         await waitFor(() => expect(invoke).toHaveBeenCalledWith("install_plugin_archive_source", expect.objectContaining({
             officialId: "dir", expectedSha256: "abc", selections: [{ from: ".", to: "dir" }],
         })));
+    });
+
+    it("should preserve the disabled version when an update permission is declined", async () => {
+        mockInvokeHandler("list_plugins", () => [{...installed,isActive:false,permissions:["plugin.storage"]}]);
+        mockInvokeHandler("fetch_official_plugins", () => [{...catalogEntry, id:"theme",code:"theme",name:"朱砂",version:"2",
+            dirs:[{from:".",to:"theme"}], permissions:["plugin.storage","conversation.read"]}]);
+        mockInvokeHandler("install_plugin_archive_source", () => ({installedPlugins:[]}));
+        render(<><PluginCenterConfig pluginList={[]} /><ConfirmHost /></>);
+        const sheet = await openRow("朱砂");
+        fireEvent.click(within(sheet).getByRole("button",{name:/更新到/}));
+        const question = await screen.findByRole("alertdialog");
+        expect(question).toHaveTextContent("新增权限：读取对话内容");
+        expect(question).toHaveTextContent("保持停用");
+        fireEvent.click(within(question).getByText("暂不更新"));
+        expect(invoke).not.toHaveBeenCalledWith("install_plugin_archive_source",expect.anything());
+        fireEvent.click(within(sheet).getByRole("button",{name:/更新到/}));
+        fireEvent.click(within(await screen.findByRole("alertdialog")).getByText("同意新增权限并更新"));
+        await waitFor(()=>expect(invoke).toHaveBeenCalledWith("install_plugin_archive_source",expect.objectContaining({
+            approvedPermissions:{theme:["conversation.read"]},
+        })));
+    });
+
+    it.each([false,true])("should uninstall with the selected data choice (%s)", async clearData => {
+        mockInvokeHandler("list_plugins", () => [{...installed,isInstalled:false}]);
+        mockInvokeHandler("uninstall_plugin", () => null);
+        render(<PluginCenterConfig pluginList={[]} />);
+        const sheet = await openRow("朱砂");
+        fireEvent.click(within(sheet).getByRole("button",{name:"卸载"}));
+        const dialog = await screen.findByRole("alertdialog");
+        expect(within(dialog).getByRole("checkbox")).not.toBeChecked();
+        if (clearData) fireEvent.click(within(dialog).getByRole("checkbox"));
+        fireEvent.click(within(dialog).getByRole("button",{name: clearData ? "卸载并清除数据" : "卸载并保留数据"}));
+        await waitFor(()=>expect(invoke).toHaveBeenCalledWith("uninstall_plugin",{pluginId:1,clearData}));
     });
 
     it("should show the saved catalog immediately and replace it when the background request completes", async () => {

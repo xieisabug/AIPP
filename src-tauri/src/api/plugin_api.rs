@@ -9,7 +9,7 @@ use crate::NameCacheState;
 use chrono::Utc;
 use base64::Engine;
 use futures::StreamExt;
-use rusqlite::{Connection, OpenFlags, ToSql};
+use rusqlite::{Connection, OpenFlags, ToSql, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
@@ -65,6 +65,9 @@ const IGNORED_PLUGIN_DISCOVERY_SEGMENTS: &[&str] = &[
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginListItem {
+    #[serde(default)]
+    pub isolated: bool,
+    pub requires_consent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_access_error: Option<String>,
     #[serde(default)]
@@ -358,6 +361,7 @@ struct PluginRegistryChangedEvent {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PluginManifest {
+    min_aipp_version: Option<String>,
     id: Option<String>,
     code: Option<String>,
     name: Option<String>,
@@ -385,6 +389,7 @@ struct PluginManifest {
 
 #[derive(Debug, Clone)]
 struct DiscoveredPlugin {
+    permissions: Vec<String>,
     code: String,
     name: String,
     version: String,
@@ -759,6 +764,8 @@ pub struct PluginInstallPlanPlugin {
     pub permissions: Vec<String>,
     pub runtime: PluginRuntimeManifest,
     pub contributions: PluginContributions,
+    pub added_permissions: Vec<String>,
+    pub source_changed: bool,
     pub will_replace: bool,
     pub installed_version: Option<String>,
     pub validation: PluginInstallValidation,
@@ -930,6 +937,14 @@ fn permission_matches(granted: &str, required: &str) -> bool {
     false
 }
 
+fn was_granted(permissions: &[String], required: &str) -> bool {
+    permissions.iter().any(|grant| if required.starts_with("hook.") {
+        grant == required
+    } else {
+        permission_matches(grant, required)
+    })
+}
+
 fn assert_plugin_permission(
     app_handle: &tauri::AppHandle,
     plugin_id: i64,
@@ -938,6 +953,10 @@ fn assert_plugin_permission(
     ensure_mobile_plugin(app_handle, plugin_id)?;
     let db = PluginDatabase::new(app_handle).map_err(|e| e.to_string())?;
     sync_registry(&db, app_handle)?;
+    authorized_manifest(&db, app_handle, plugin_id, permission)
+}
+
+fn authorized_manifest(db: &PluginDatabase, app_handle: &tauri::AppHandle, plugin_id: i64, permission: &str) -> Result<ResolvedPluginManifest,String> {
     let plugin = db
         .get_plugin(plugin_id)
         .map_err(|e| e.to_string())?
@@ -955,7 +974,9 @@ fn assert_plugin_permission(
     let required = permission.trim().to_ascii_lowercase();
     let has_permission =
         manifest.permissions.iter().any(|granted| permission_matches(granted, &required));
-    if !has_permission {
+    let approved: Vec<String> = db.grant(plugin_id).map_err(|e|e.to_string())?
+        .and_then(|g|g.1).map(|json|serde_json::from_str(&json)).transpose().map_err(|e|e.to_string())?.unwrap_or_default();
+    if !has_permission || !approved.iter().any(|p| permission_matches(p,&required)) {
         return Err(format!(
             "Plugin '{}' lacks required permission '{}'",
             plugin.folder_name, required
@@ -1191,19 +1212,43 @@ fn validate_plugin_code_for_storage(code: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn private_storage_path(db: &PluginDatabase, dir: &Path, code: &str, id: i64) -> Result<PathBuf, String> {
+    validate_target_dir_name(code)?;
+    if db.uses_legacy_storage(code, id).map_err(|e| e.to_string())? {
+        Ok(dir.join(format!("{code}.db")))
+    } else {
+        Ok(dir.join("instances").join(format!("{id}.db")))
+    }
+}
+
+fn source_key(source: Option<&PluginInstallSource>) -> String {
+    match source {
+        Some(s) => format!("{}:{}", s.kind, s.official_id.as_deref().unwrap_or(&s.source_label)),
+        None => "directory".into(),
+    }
+}
+
 fn open_plugin_storage_database(
-    app_handle: &tauri::AppHandle,
+    db: &PluginDatabase, app_handle: &tauri::AppHandle,
     manifest: &ResolvedPluginManifest,
 ) -> Result<Connection, String> {
     validate_plugin_code_for_storage(&manifest.code)?;
     let app_data_dir = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;
     let storage_dir = app_data_dir.join("plugin_data");
     fs::create_dir_all(&storage_dir).map_err(|e| e.to_string())?;
-    let db_path = storage_dir.join(format!("{}.db", manifest.code));
+    let id = manifest.plugin_id.ok_or("插件未注册")?;
+    let db_path = private_storage_path(db, &storage_dir, &manifest.code, id)?;
+    fs::create_dir_all(db_path.parent().ok_or("插件数据目录无效")?).map_err(|e| e.to_string())?;
     let conn = Connection::open(db_path)
         .map_err(|e| format!("Failed to open plugin private storage database: {}", e))?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
         .map_err(|e| format!("Failed to initialize plugin private storage database: {}", e))?;
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Attach { .. } | AuthAction::Detach { .. } | AuthAction::CreateVtable { .. } => Authorization::Deny,
+        AuthAction::Pragma { pragma_name, .. } if !pragma_name.eq_ignore_ascii_case("table_info") => Authorization::Deny,
+        _ => Authorization::Allow,
+    }));
     Ok(conn)
 }
 
@@ -1848,7 +1893,7 @@ fn validate_plugin_install_dirs(
     for dir in dirs {
         validate_relative_source_path(&dir.from)?;
         validate_target_dir_name(&dir.to)?;
-        if !seen_targets.insert(dir.to.clone()) {
+        if !seen_targets.insert(dir.to.to_lowercase()) {
             return Err(format!("Duplicate plugin target directory: {}", dir.to));
         }
     }
@@ -1913,8 +1958,8 @@ fn validate_relative_source_path(path: &str) -> Result<(), String> {
 
 fn validate_target_dir_name(path: &str) -> Result<(), String> {
     let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("Plugin target directory cannot be empty".to_string());
+    if trimmed.is_empty() || trimmed != path || trimmed.ends_with('.') || trimmed.contains(['/', '\\', ':']) {
+        return Err(format!("无效的插件目录名：{path}"));
     }
     let mut components = Path::new(trimmed).components();
     match (components.next(), components.next()) {
@@ -2070,12 +2115,24 @@ fn manifest_declared_code(manifest: &PluginManifest, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+fn check_host_version(minimum: Option<&str>, current: &str) -> Result<(), String> {
+    let Some(minimum) = minimum else { return Ok(()) };
+    let required = semver::Version::parse(minimum.trim().trim_start_matches('v'))
+        .map_err(|_| format!("插件声明的最低 AIPP 版本无效：{minimum}"))?;
+    let installed = semver::Version::parse(current).map_err(|e| e.to_string())?;
+    if installed.cmp_precedence(&required).is_lt() {
+        return Err(format!("此插件需要 AIPP {minimum} 或更高版本，当前为 {current}。请升级 AIPP 或改选兼容的安装包。"));
+    }
+    Ok(())
+}
+
 fn build_plan_plugin(
     from: &str,
     to: &str,
     source_dir: &Path,
     plugin_root: &Path,
 ) -> Result<PluginInstallPlanPlugin, String> {
+    validate_target_dir_name(to)?;
     let manifest_path = source_dir.join("plugin.json");
     let manifest = read_plugin_manifest(&manifest_path)
         .ok_or_else(|| format!("插件目录 {} 缺少有效 plugin.json", from))?;
@@ -2094,6 +2151,10 @@ fn build_plan_plugin(
     let mut warnings = Vec::new();
     let mut errors = Vec::new();
 
+    if let Err(reason) = check_host_version(manifest.min_aipp_version.as_deref(), env!("CARGO_PKG_VERSION")) {
+        errors.push(reason);
+    }
+    validate_relative_source_path(&runtime.entry)?;
     if declared_code != to {
         errors.push(format!("插件目录名与 plugin.json code 不一致：目录 {}，manifest {}", to, declared_code));
     }
@@ -2124,8 +2185,10 @@ fn build_plan_plugin(
         }
     }
 
-    let installed_version =
-        resolve_plugin_manifest_from_dir(&plugin_root.join(to), to).map(|manifest| manifest.version);
+    let installed = resolve_plugin_manifest_from_dir(&plugin_root.join(to), to);
+    let added_permissions = permissions.iter().filter(|p| installed.as_ref()
+        .is_none_or(|old| !was_granted(&old.permissions,p))).cloned().collect();
+    let installed_version = installed.map(|old| old.version);
     let preview = build_plugin_preview(source_dir, manifest.description.clone())?;
     let detected_entry_file = Path::new(&runtime.entry)
         .file_name()
@@ -2148,6 +2211,8 @@ fn build_plan_plugin(
         permissions,
         runtime,
         contributions: manifest.contributions,
+        added_permissions,
+        source_changed: false,
         will_replace: plugin_root.join(to).exists(),
         installed_version,
         validation: PluginInstallValidation {
@@ -2214,8 +2279,7 @@ fn calculate_file_sha256(path: &Path) -> Result<String, String> {
     Ok(format!("sha256:{}", hex::encode(Sha256::digest(&bytes))))
 }
 
-fn discover_plugins(app_handle: &tauri::AppHandle) -> Result<Vec<DiscoveredPlugin>, String> {
-    let plugin_root = get_plugin_root_path(app_handle)?;
+fn discover_plugins(plugin_root: &Path) -> Result<Vec<DiscoveredPlugin>, String> {
     let mut discovered = Vec::new();
     let entries = fs::read_dir(&plugin_root).map_err(|e| plugin_file_error(&plugin_root, e))?;
 
@@ -2237,6 +2301,7 @@ fn discover_plugins(app_handle: &tauri::AppHandle) -> Result<Vec<DiscoveredPlugi
         };
 
         discovered.push(DiscoveredPlugin {
+            permissions: manifest.permissions,
             code,
             name: manifest.name,
             version: manifest.version,
@@ -2513,43 +2578,16 @@ fn emit_conversation_event(
     }
 }
 
-fn ensure_default_plugins(
-    db: &PluginDatabase,
-    app_handle: &tauri::AppHandle,
-) -> Result<(), String> {
-    let defaults: [(&str, &str, &str); 2] =
-        [("代码生成", "0.0.0", "code-generate"), ("DeepResearch", "0.0.0", "deepresearch")];
-    let existing = db.get_plugins().map_err(|e| e.to_string())?;
-    let by_code: HashMap<String, Plugin> =
-        existing.into_iter().map(|plugin| (plugin.folder_name.clone(), plugin)).collect();
-
-    for (name, version, code) in defaults {
-        if !plugin_entry_exists(app_handle, code) {
-            continue;
-        }
-        if let Some(plugin) = by_code.get(code) {
-            if db.get_plugin_status(plugin.plugin_id).map_err(|e| e.to_string())?.is_none() {
-                db.upsert_plugin_status(plugin.plugin_id, !cfg!(mobile), None).map_err(|e| e.to_string())?;
-            }
-        } else {
-            let plugin_id = db
-                .add_plugin(name, version, code, Some("AIPP builtin plugin"), Some("AIPP"))
-                .map_err(|e| e.to_string())?;
-            db.upsert_plugin_status(plugin_id, !cfg!(mobile), None).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
-}
-
 fn sync_discovered_plugins(
     db: &PluginDatabase,
-    app_handle: &tauri::AppHandle,
+    root: &Path,
 ) -> Result<(), String> {
-    let discovered = discover_plugins(app_handle)?;
+    let discovered = discover_plugins(root)?;
     let plugins = db.get_plugins().map_err(|e| e.to_string())?;
     let by_code: HashMap<String, Plugin> =
         plugins.into_iter().map(|plugin| (plugin.folder_name.clone(), plugin)).collect();
 
+    let sources = db.get_plugin_install_sources().map_err(|e| e.to_string())?;
     for discovered_plugin in discovered {
         let plugin_id = if let Some(mut existing) = by_code.get(&discovered_plugin.code).cloned() {
             existing.name = discovered_plugin.name.clone();
@@ -2560,19 +2598,31 @@ fn sync_discovered_plugins(
             db.update_plugin(&existing).map_err(|e| e.to_string())?;
             existing.plugin_id
         } else {
-            db.add_plugin(
-                &discovered_plugin.name,
-                &discovered_plugin.version,
-                &discovered_plugin.code,
-                discovered_plugin.description.as_deref(),
-                discovered_plugin.author.as_deref(),
-            )
-            .map_err(|e| e.to_string())?
+            let source = sources.iter().find(|s| s.folder_name == discovered_plugin.code);
+            match db.restore_retained(&discovered_plugin.code, &source_key(source)).map_err(|e| e.to_string())? {
+                Some(id) => id,
+                None => db.add_plugin(&discovered_plugin.name, &discovered_plugin.version, &discovered_plugin.code,
+                    discovered_plugin.description.as_deref(), discovered_plugin.author.as_deref()).map_err(|e| e.to_string())?,
+            }
         };
-
-        if db.get_plugin_status(plugin_id).map_err(|e| e.to_string())?.is_none() {
-            let default_active = !cfg!(mobile) || discovered_plugin.runtime.runtime_type == "declarative";
-            db.upsert_plugin_status(plugin_id, default_active, None).map_err(|e| e.to_string())?;
+        let existed = by_code.contains_key(&discovered_plugin.code);
+        let grant = db.grant(plugin_id).map_err(|e| e.to_string())?;
+        let current = serde_json::to_string(&discovered_plugin.permissions).map_err(|e| e.to_string())?;
+        if grant.is_none() {
+            // Existing registrations retain their previous execution mode and consent.
+            db.set_grant(plugin_id, !existed, existed.then_some(current.as_str())).map_err(|e| e.to_string())?;
+        }
+        let requires_consent = match &grant {
+            None => !existed,
+            Some((_, None)) => true,
+            Some((isolated, Some(json))) => {
+                let approved: Vec<String> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+                (*isolated && !matches!(discovered_plugin.runtime.runtime_type.as_str(), "js" | "declarative"))
+                    || discovered_plugin.permissions.iter().any(|p| !was_granted(&approved,p))
+            }
+        };
+        if requires_consent || db.get_plugin_status(plugin_id).map_err(|e| e.to_string())?.is_none() {
+            db.upsert_plugin_status(plugin_id, !requires_consent && !cfg!(mobile), None).map_err(|e| e.to_string())?;
         }
 
         let plugin_type_value = plugin_types_to_json(&discovered_plugin.plugin_type)?;
@@ -2602,8 +2652,9 @@ fn sync_discovered_plugins(
 }
 
 pub(crate) fn sync_registry(db: &PluginDatabase, app_handle: &tauri::AppHandle) -> Result<(), String> {
-    ensure_default_plugins(db, app_handle)?;
-    sync_discovered_plugins(db, app_handle)
+    let tx = Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    sync_discovered_plugins(db, &get_plugin_root_path(app_handle)?)?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 fn dedupe_plugins_by_code(plugins: Vec<Plugin>) -> Vec<Plugin> {
@@ -2622,7 +2673,12 @@ fn plugin_to_item(
     let code = plugin.folder_name.clone();
     let manifest = resolve_plugin_manifest_for_code(app_handle, &code);
     let entry = probe_plugin_entry(&get_plugin_root_path(app_handle)?.join(&code));
+    let grant = db.grant(plugin.plugin_id).map_err(|e| e.to_string())?;
+    let approved: Option<Vec<String>> = grant.as_ref().and_then(|g| g.1.as_ref())
+        .map(|json| serde_json::from_str(json)).transpose().map_err(|e| e.to_string())?;
     Ok(PluginListItem {
+        requires_consent: approved.is_none() || manifest.as_ref().is_some_and(|m| m.permissions.iter().any(|p| !approved.as_ref().is_some_and(|a| was_granted(a,p)))),
+        isolated: grant.is_some_and(|g| g.0),
         is_installed: entry.as_ref().copied().unwrap_or(true),
         entry_access_error: entry.err(),
         mobile_unavailable_reason: manifest.as_ref().and_then(crate::plugin::mobile::compatibility_issue),
@@ -2737,7 +2793,26 @@ pub async fn inspect_plugin_archive_source(
         proxy_url.as_deref(),
     )
     .await?;
-    let plugins = build_archive_plan_plugins(dirs.as_deref(), &archive.repo_root, &plugin_root)?;
+    let mut plugins = build_archive_plan_plugins(dirs.as_deref(), &archive.repo_root, &plugin_root)?;
+    let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    sync_registry(&db, &app_handle)?;
+    let installed = db.get_plugins().map_err(|e|e.to_string())?;
+    let sources = db.get_plugin_install_sources().map_err(|e|e.to_string())?;
+    for p in &mut plugins {
+        let same_source = sources.iter().any(|s| s.folder_name == p.to && s.kind == install_source_kind(&source) && s.source_label == source.source_label());
+        p.source_changed = p.will_replace && !same_source;
+        let previous = installed.iter().find(|item| item.folder_name == p.to);
+        let grant = previous.map(|item|db.grant(item.plugin_id)).transpose().map_err(|e|e.to_string())?.flatten();
+        let isolated = !same_source || !grant.as_ref().is_some_and(|g| !g.0);
+        if isolated && (p.code.eq_ignore_ascii_case(super::office_api::OFFICE_PREVIEW_PLUGIN_CODE) || !matches!(p.runtime.runtime_type.as_str(),"js"|"declarative")) {
+            p.validation.is_installable = false;
+            p.validation.errors.push("此插件需要通过官方来源安装".into());
+        }
+        let prior: Vec<String> = if same_source {
+            grant.and_then(|g|g.1).map(|s|serde_json::from_str(&s)).transpose().map_err(|e|e.to_string())?.unwrap_or_default()
+        } else { Vec::new() };
+        p.added_permissions = p.permissions.iter().filter(|perm| !was_granted(&prior,perm)).cloned().collect();
+    }
     Ok(PluginArchiveInspection {
         source: source.clone(),
         source_label: source.source_label(),
@@ -2757,6 +2832,7 @@ pub async fn install_plugin_archive_source(
     use_proxy: bool,
     enable_after_install: bool,
     official_id: Option<String>,
+    approved_permissions: Option<HashMap<String, Vec<String>>>,
 ) -> Result<PluginArchiveInstallResult, String> {
     validate_plugin_install_dirs(&selections, false)?;
     // 从市场安装时由后端重新拉取官方目录核对；对不上直接报错，不会退化成普通来源安装。
@@ -2779,16 +2855,7 @@ pub async fn install_plugin_archive_source(
         proxy_url.as_deref(),
     )
     .await?;
-    let plugins = build_archive_plan_plugins(Some(&selections), &archive.repo_root, &plugin_root)?;
-    let invalid = plugins.iter().find(|plugin| !plugin.validation.is_installable);
-    if let Some(plugin) = invalid {
-        return Err(format!(
-            "插件 {} 不可安装：{}",
-            plugin.to,
-            plugin.validation.errors.join("；")
-        ));
-    }
-
+    let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     if let Some(code) = progress_code.as_deref() {
         let _ = app_handle.emit(
             "plugin_install_progress",
@@ -2803,36 +2870,8 @@ pub async fn install_plugin_archive_source(
         );
     }
 
-    for plugin in &plugins {
-        let source_dir = resolve_plugin_recipe_dir(&archive.repo_root, &plugin.from)?;
-        install_plugin_dir_atomic(&source_dir, &plugin_root, &plugin.to)?;
-    }
-
-    let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-    let installed_at = Utc::now();
-    for plugin in &plugins {
-        db.upsert_plugin_install_source(&PluginInstallSource {
-            folder_name: plugin.to.clone(),
-            kind: if official_id.is_some() { "official" } else { install_source_kind(&source) }.to_string(),
-            official_id: official_id.clone(),
-            source_label: source.source_label(),
-            archive_sha256: Some(archive.archive_sha256.clone()),
-            installed_at,
-        })
-        .map_err(|e| format!("插件已写入目录，但记录安装来源失败：{}", e))?;
-    }
-    sync_registry(&db, &app_handle)?;
-    if enable_after_install {
-        let all_plugins = db.get_plugins().map_err(|e| e.to_string())?;
-        for installed in &plugins {
-            if let Some(plugin) = all_plugins.iter().find(|item| item.folder_name == installed.to) {
-                if cfg!(mobile) && ensure_mobile_plugin(&app_handle, plugin.plugin_id).is_err() {
-                    continue; // Keep the installed record and its explicit compatibility reason; do not auto-enable.
-                }
-                db.upsert_plugin_status(plugin.plugin_id, true, None).map_err(|e| e.to_string())?;
-            }
-        }
-    }
+    let plugins = apply_archive(&db, &plugin_root, &archive, &source, &selections, official_id,
+        approved_permissions.as_ref(), enable_after_install)?;
     emit_plugin_registry_changed(&app_handle, "archive-installed");
 
     if let Some(code) = progress_code.as_deref() {
@@ -2857,6 +2896,85 @@ pub async fn install_plugin_archive_source(
         archive_sha256: archive.archive_sha256,
         installed_plugins: plugins,
     })
+}
+
+fn apply_archive(
+    db: &PluginDatabase, plugin_root: &Path, archive: &DownloadedPluginArchive, source: &PluginInstallRecipeSource,
+    selections: &[PluginInstallRecipeDir], official_id: Option<String>,
+    approved_permissions: Option<&HashMap<String, Vec<String>>>, enable_after_install: bool,
+) -> Result<Vec<PluginInstallPlanPlugin>, String> {
+    let tx = Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    sync_discovered_plugins(db, plugin_root)?;
+    let previous = db.get_plugins().map_err(|e| e.to_string())?;
+    let previous_sources = db.get_plugin_install_sources().map_err(|e| e.to_string())?;
+    let plugins = build_archive_plan_plugins(Some(selections), &archive.repo_root, plugin_root)?;
+    let invalid = plugins.iter().find(|plugin| !plugin.validation.is_installable);
+    if let Some(plugin) = invalid {
+        return Err(format!(
+            "插件 {} 不可安装：{}",
+            plugin.to,
+            plugin.validation.errors.join("；")
+        ));
+    }
+
+    let mut changes = PluginFileChanges::new(plugin_root.parent().ok_or("插件目录无效")?)?;
+    for plugin in &plugins {
+        if previous.iter().any(|p| p.folder_name != plugin.to && p.folder_name.eq_ignore_ascii_case(&plugin.to)) {
+            return Err(format!("插件目录 {} 与已安装插件仅大小写不同",plugin.to));
+        }
+        let old = previous.iter().find(|p| p.folder_name == plugin.to);
+        let source_record = PluginInstallSource {
+            folder_name: plugin.to.clone(),
+            kind: if official_id.is_some() { "official" } else { install_source_kind(&source) }.to_owned(),
+            official_id: official_id.clone(), source_label: source.source_label(),
+            archive_sha256: Some(archive.archive_sha256.clone()), installed_at: Utc::now(),
+        };
+        let prior_source = previous_sources.iter().find(|s| s.folder_name == plugin.to);
+        let same_source = source_key(prior_source) == source_key(Some(&source_record));
+        let old_grant = old.map(|p| db.grant(p.plugin_id)).transpose().map_err(|e| e.to_string())?.flatten();
+        let builtin_viewer = plugin.code == super::office_api::OFFICE_PREVIEW_PLUGIN_CODE
+            && plugin.runtime.runtime_type == "viewer" && source.url.as_deref() == Some(super::office_api::OFFICE_PLUGIN_FALLBACK_URL)
+            && source.source_type == PluginInstallRecipeSourceType::Zip;
+        let isolated = !builtin_viewer && official_id.is_none() && !(same_source && old_grant.as_ref().is_some_and(|g| !g.0));
+        if isolated && (plugin.code.eq_ignore_ascii_case(super::office_api::OFFICE_PREVIEW_PLUGIN_CODE) || !matches!(plugin.runtime.runtime_type.as_str(), "js" | "declarative")) {
+            return Err(format!("第三方插件不支持 {} 运行方式", plugin.runtime.runtime_type));
+        }
+        let approved = approved_permissions.and_then(|all| all.get(&plugin.to))
+            .map(|values| normalize_permissions(values)).unwrap_or_default();
+        let prior: Vec<String> = if same_source {
+            old_grant.and_then(|g|g.1).map(|s|serde_json::from_str(&s)).transpose().map_err(|e|e.to_string())?.unwrap_or_default()
+        } else { Vec::new() };
+        if plugin.permissions.iter().any(|p| !was_granted(&prior,p) && !was_granted(&approved,p)) {
+            return Err(format!("{} 的权限已变化，请重新读取安装包并确认权限", plugin.name));
+        }
+        let was_active = old.map(|p| db.get_plugin_status(p.plugin_id)).transpose().map_err(|e| e.to_string())?
+            .flatten().map(|s| s.is_active);
+        let target = plugin_root.join(&plugin.to);
+        changes.stage(&target)?;
+        let source_dir = resolve_plugin_recipe_dir(&archive.repo_root, &plugin.from)?;
+        copy_dir_recursive(&source_dir, &target)?;
+        db.upsert_plugin_install_source(&source_record).map_err(|e| e.to_string())?;
+        let id = match old {
+            Some(old) if same_source => old.plugin_id,
+            other => {
+                if let Some(old) = other {
+                    retain_plugin(db, old, prior_source)?;
+                }
+                match db.restore_retained(&plugin.to, &source_key(Some(&source_record))).map_err(|e| e.to_string())? {
+                    Some(id) => id,
+                    None => db.add_plugin(&plugin.name,&plugin.version,&plugin.to,plugin.description.as_deref(),plugin.author.as_deref()).map_err(|e| e.to_string())?,
+                }
+            }
+        };
+        db.set_grant(id, isolated, Some(&serde_json::to_string(&plugin.permissions).map_err(|e| e.to_string())?)).map_err(|e| e.to_string())?;
+        let active = was_active.unwrap_or(enable_after_install)
+            && (!cfg!(mobile) || resolve_plugin_manifest_from_dir(&target,&plugin.to)
+                .is_some_and(|m| crate::plugin::mobile::compatibility_issue(&m).is_none()));
+        db.upsert_plugin_status(id,active,None).map_err(|e| e.to_string())?;
+    }
+    sync_discovered_plugins(db, plugin_root)?;
+    changes.commit(tx)?;
+    Ok(plugins)
 }
 
 #[tauri::command]
@@ -2968,6 +3086,49 @@ pub async fn verify_plugin_entry_checksum(
         }
     }
     verify_runtime_entry_checksum(&entry_path, manifest.runtime.checksum.as_deref())
+}
+
+#[tauri::command]
+pub fn validate_isolated_plugin_access(app_handle: tauri::AppHandle, plugin_id: i64, permission: String) -> Result<(),String> {
+    let db = PluginDatabase::new(&app_handle).map_err(|e|e.to_string())?;
+    if !db.grant(plugin_id).map_err(|e|e.to_string())?.is_some_and(|g|g.0) {
+        return Err("插件运行方式已改变，请重新加载".into());
+    }
+    authorized_manifest(&db,&app_handle,plugin_id,&permission).map(|_| ())
+}
+
+#[tauri::command]
+pub async fn read_plugin_script(app_handle: tauri::AppHandle, plugin_id: i64, entry: String, isolated: bool, permissions: Vec<String>) -> Result<String, String> {
+    let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    let tx = Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    let plugin = db.get_plugin(plugin_id).map_err(|e| e.to_string())?.ok_or("插件已卸载")?;
+    let grant = db.grant(plugin_id).map_err(|e| e.to_string())?;
+    if !grant.as_ref().is_some_and(|(mode, approved)| *mode == isolated && approved.is_some()) || !db.get_plugin_status(plugin_id).map_err(|e| e.to_string())?.is_some_and(|s|s.is_active) {
+        return Err("插件未启用或未授权".into());
+    }
+    validate_relative_source_path(&entry)?;
+    let dir = get_plugin_root_path(&app_handle)?.join(&plugin.folder_name);
+    let manifest = resolve_plugin_manifest_from_dir(&dir,&plugin.folder_name).ok_or("无法读取插件清单")?;
+    if manifest.runtime.runtime_type != "js" || manifest.runtime.entry != entry { return Err("插件入口已更改，请重新扫描".into()); }
+    if manifest.permissions != permissions { return Err("插件权限已更改，请重新扫描".into()); }
+    let approved: Vec<String> = serde_json::from_str(grant.as_ref().and_then(|g|g.1.as_deref()).ok_or("插件尚未授权")?).map_err(|e|e.to_string())?;
+    if permissions.iter().any(|p| !was_granted(&approved,p)) { return Err("插件需要确认新增权限".into()); }
+    if cfg!(mobile) {
+        if let Some(reason) = crate::plugin::mobile::compatibility_issue(&manifest) { return Err(reason); }
+    }
+    let root = dir.canonicalize().map_err(|e| plugin_file_error(&dir,e))?;
+    let path = root.join(entry).canonicalize().map_err(|e| plugin_file_error(&root,e))?;
+    if !path.starts_with(&root) { return Err("插件脚本超出插件目录".into()); }
+    let registry_root = get_plugin_root_path(&app_handle)?.canonicalize().map_err(|e| e.to_string())?;
+    if root.parent() != Some(registry_root.as_path()) || !app_handle.asset_protocol_scope().is_allowed(&path) {
+        return Err("AIPP 的本地资源访问策略阻止了插件入口".into());
+    }
+    let source = fs::read_to_string(&path).map_err(|e| plugin_file_error(&path,e))?;
+    if let Some(expected) = manifest.runtime.checksum.filter(|s| !s.trim().is_empty()) {
+        verify_sha256_value(&hex::encode(Sha256::digest(source.as_bytes())), &expected)?;
+    }
+    tx.commit().map_err(|e|e.to_string())?;
+    Ok(source)
 }
 
 #[tauri::command]
@@ -3097,6 +3258,8 @@ pub async fn install_plugin(
     }
 
     let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    let tx = Transaction::new_unchecked(&db.conn,TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+    sync_discovered_plugins(&db, &get_plugin_root_path(&app_handle)?)?;
     let plugins = db.get_plugins().map_err(|e| e.to_string())?;
     let now = Utc::now();
     let plugin_id =
@@ -3113,12 +3276,6 @@ pub async fn install_plugin(
                 .map_err(|e| e.to_string())?
         };
 
-    let manifest_for_install = resolve_plugin_manifest_for_code(&app_handle, &code);
-    let default_active = !cfg!(mobile)
-        || manifest_for_install
-            .as_ref()
-            .is_some_and(|m| m.runtime.runtime_type == "declarative");
-    db.upsert_plugin_status(plugin_id, default_active, None).map_err(|e| e.to_string())?;
     let plugin_types =
         normalize_plugin_types(&plugin_type.unwrap_or_else(|| vec!["assistantType".to_string()]));
     let plugin_types_json = plugin_types_to_json(&plugin_types)?;
@@ -3139,37 +3296,76 @@ pub async fn install_plugin(
             .map_err(|e| e.to_string())?;
     }
 
+    tx.commit().map_err(|e|e.to_string())?;
     emit_plugin_registry_changed(&app_handle, "installed");
     Ok(plugin_id)
 }
 
-#[tauri::command]
-pub async fn uninstall_plugin(app_handle: tauri::AppHandle, plugin_id: i64) -> Result<(), String> {
-    let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-    let plugin = db
-        .get_plugin(plugin_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Plugin not found: {}", plugin_id))?;
 
-    let plugin_dir = get_plugin_root_path(&app_handle)?.join(&plugin.folder_name);
-    if plugin_dir.exists() {
-        fs::remove_dir_all(&plugin_dir).map_err(|e| {
-            format!("Failed to remove plugin folder '{}': {}", plugin.folder_name, e)
-        })?;
-    }
+#[path = "plugin_file_changes.rs"]
+pub(crate) mod file_changes;
+use file_changes::PluginFileChanges;
 
-    db.delete_plugin(plugin_id).map_err(|e| e.to_string())?;
-    db.delete_plugin_install_source(&plugin.folder_name).map_err(|e| e.to_string())?;
-
-    emit_plugin_registry_changed(&app_handle, "uninstalled");
+fn retain_plugin(db: &PluginDatabase, plugin: &Plugin, source: Option<&PluginInstallSource>) -> Result<(), String> {
+    let id = plugin.plugin_id;
+    db.uses_legacy_storage(&plugin.folder_name,id).map_err(|e| e.to_string())?;
+    db.set_grant(id, true, None).map_err(|e| e.to_string())?;
+    db.upsert_plugin_status(id,false,None).map_err(|e| e.to_string())?;
+    db.conn.execute("UPDATE PluginLifecycle SET retained_source=?1 WHERE plugin_id=?2",
+        rusqlite::params![source_key(source),id]).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn enable_plugin(app_handle: tauri::AppHandle, plugin_id: i64) -> Result<(), String> {
+pub async fn uninstall_plugin(app_handle: tauri::AppHandle, plugin_id: i64, clear_data: Option<bool>) -> Result<(), String> {
+    let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    remove_installed(&db, &get_plugin_root_path(&app_handle)?, plugin_id, clear_data.unwrap_or(false))?;
+    emit_plugin_registry_changed(&app_handle, "uninstalled");
+    Ok(())
+}
+
+fn remove_installed(db: &PluginDatabase, root: &Path, plugin_id: i64, clear_data: bool) -> Result<(), String> {
+    let tx = Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    let plugin = db.get_plugin(plugin_id).map_err(|e| e.to_string())?.ok_or("插件已卸载")?;
+    validate_target_dir_name(&plugin.folder_name)?;
+    let app_data = root.parent().ok_or("插件目录无效")?;
+    let mut changes = PluginFileChanges::new(app_data)?;
+    changes.stage(&root.join(&plugin.folder_name))?;
+    if clear_data {
+        let private = private_storage_path(db, &app_data.join("plugin_data"), &plugin.folder_name, plugin_id)?;
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut name = private.as_os_str().to_owned(); name.push(suffix);
+            changes.stage(Path::new(&name))?;
+        }
+        db.conn.execute("DELETE FROM PluginLifecycle WHERE plugin_id=?", [plugin_id]).map_err(|e| e.to_string())?;
+        db.delete_plugin(plugin_id).map_err(|e| e.to_string())?;
+    } else {
+        let sources = db.get_plugin_install_sources().map_err(|e| e.to_string())?;
+        retain_plugin(db,&plugin,sources.iter().find(|s| s.folder_name == plugin.folder_name))?;
+    }
+    db.delete_plugin_install_source(&plugin.folder_name).map_err(|e| e.to_string())?;
+    changes.commit(tx)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn enable_plugin(app_handle: tauri::AppHandle, plugin_id: i64, approved_permissions: Option<Vec<String>>) -> Result<(), String> {
     let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     ensure_mobile_plugin(&app_handle, plugin_id)?;
+    let tx = Transaction::new_unchecked(&db.conn, TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+    let plugin = db.get_plugin(plugin_id).map_err(|e| e.to_string())?.ok_or("插件不存在")?;
+    let manifest = resolve_plugin_manifest_for_code(&app_handle,&plugin.folder_name).ok_or("插件文件不存在")?;
+    let (isolated, prior) = db.grant(plugin_id).map_err(|e| e.to_string())?.unwrap_or((false,None));
+    if isolated && (plugin.folder_name.eq_ignore_ascii_case(super::office_api::OFFICE_PREVIEW_PLUGIN_CODE) || !matches!(manifest.runtime.runtime_type.as_str(), "js" | "declarative")) {
+        return Err("该插件运行方式不支持权限隔离".into());
+    }
+    let permissions = serde_json::to_string(&manifest.permissions).map_err(|e| e.to_string())?;
+    if prior.as_deref() != Some(&permissions) && approved_permissions.as_ref() != Some(&manifest.permissions) {
+        return Err("插件权限已变化，请重新确认".into());
+    }
+    db.set_grant(plugin_id,isolated,Some(&permissions)).map_err(|e| e.to_string())?;
     db.upsert_plugin_status(plugin_id, true, None).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
     emit_plugin_registry_changed(&app_handle, "enabled");
     Ok(())
 }
@@ -3371,6 +3567,14 @@ pub async fn plugin_update_assistant_prompt(
     Ok(updated_prompt)
 }
 
+fn check_plugin_data_access(db: &PluginDatabase, app: &tauri::AppHandle, id: i64) -> Result<(), String> {
+    db.get_plugin(id).map_err(|e|e.to_string())?.ok_or("插件已卸载")?;
+    if db.grant(id).map_err(|e|e.to_string())?.is_some_and(|g|g.0) {
+        authorized_manifest(db,app,id,"plugin.storage")?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn get_plugin_data(
     app_handle: tauri::AppHandle,
@@ -3378,7 +3582,10 @@ pub async fn get_plugin_data(
     session_id: String,
 ) -> Result<Vec<PluginDataItem>, String> {
     let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    let tx = Transaction::new_unchecked(&db.conn,TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+    check_plugin_data_access(&db,&app_handle,plugin_id)?;
     let data = db.get_plugin_data_by_session(plugin_id, &session_id).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e|e.to_string())?;
     Ok(data
         .into_iter()
         .map(|item| PluginDataItem {
@@ -3402,11 +3609,14 @@ pub async fn set_plugin_data(
     value: Option<String>,
 ) -> Result<i64, String> {
     let db = PluginDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    let tx = Transaction::new_unchecked(&db.conn,TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+    check_plugin_data_access(&db,&app_handle,plugin_id)?;
     let existing =
         db.get_plugin_data_by_session(plugin_id, &session_id).map_err(|e| e.to_string())?;
     if let Some(item) = existing.into_iter().find(|entry| entry.data_key == key) {
         db.update_plugin_data(item.data_id, value.as_deref(), Utc::now())
             .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e|e.to_string())?;
         return Ok(item.data_id);
     }
 
@@ -3420,7 +3630,9 @@ pub async fn set_plugin_data(
         created_at: now,
         updated_at: now,
     };
-    db.add_plugin_data(&data).map_err(|e| e.to_string())
+    let id = db.add_plugin_data(&data).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e|e.to_string())?;
+    Ok(id)
 }
 
 #[tauri::command]
@@ -3477,15 +3689,25 @@ pub async fn plugin_data_schema(
     read_database_schema(&conn, database)
 }
 
+fn with_private_storage<T>(app: &tauri::AppHandle, id: i64, operation: impl FnOnce(&Connection) -> Result<T,String>) -> Result<T,String> {
+    ensure_mobile_plugin(app,id)?;
+    let db = PluginDatabase::new(app).map_err(|e|e.to_string())?;
+    let tx = Transaction::new_unchecked(&db.conn,TransactionBehavior::Immediate).map_err(|e|e.to_string())?;
+    let manifest = authorized_manifest(&db,app,id,"plugin.storage")?;
+    let conn = open_plugin_storage_database(&db,app,&manifest)?;
+    let result = operation(&conn)?;
+    drop(conn);
+    tx.commit().map_err(|e|e.to_string())?;
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn plugin_storage_query(
     app_handle: tauri::AppHandle,
     plugin_id: i64,
     request: PluginStorageQueryRequest,
 ) -> Result<PluginSqlQueryResult, String> {
-    let manifest = assert_plugin_permission(&app_handle, plugin_id, "plugin.storage")?;
-    let conn = open_plugin_storage_database(&app_handle, &manifest)?;
-    execute_readonly_query(&conn, &request.sql, request.params, clamp_query_max_rows(request.max_rows))
+    with_private_storage(&app_handle, plugin_id, |conn| execute_readonly_query(conn, &request.sql, request.params, clamp_query_max_rows(request.max_rows)))
 }
 
 #[tauri::command]
@@ -3494,9 +3716,7 @@ pub async fn plugin_storage_execute(
     plugin_id: i64,
     request: PluginStorageExecuteRequest,
 ) -> Result<PluginSqlExecuteResult, String> {
-    let manifest = assert_plugin_permission(&app_handle, plugin_id, "plugin.storage")?;
-    let conn = open_plugin_storage_database(&app_handle, &manifest)?;
-    execute_storage_statement(&conn, &request.sql, request.params)
+    with_private_storage(&app_handle, plugin_id, |conn| execute_storage_statement(conn, &request.sql, request.params))
 }
 
 #[tauri::command]
@@ -3504,9 +3724,7 @@ pub async fn plugin_storage_schema(
     app_handle: tauri::AppHandle,
     plugin_id: i64,
 ) -> Result<PluginDatabaseSchema, String> {
-    let manifest = assert_plugin_permission(&app_handle, plugin_id, "plugin.storage")?;
-    let conn = open_plugin_storage_database(&app_handle, &manifest)?;
-    read_database_schema(&conn, "plugin-storage")
+    with_private_storage(&app_handle, plugin_id, |conn| read_database_schema(conn, "plugin-storage"))
 }
 
 #[tauri::command]
@@ -3904,6 +4122,10 @@ async fn execute_plugin_image_task(
 pub async fn plugin_execute_image_task(app_handle: tauri::AppHandle, plugin_id: i64, request: PluginImageTaskRequest) -> Result<PluginImageTaskResult, String> {
     execute_plugin_image_task(&app_handle, plugin_id, request).await
 }
+
+#[cfg(test)]
+#[path = "tests/plugin_lifecycle_tests.rs"]
+mod plugin_lifecycle_tests;
 
 #[cfg(test)]
 mod tests {

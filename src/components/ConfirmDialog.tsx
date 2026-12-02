@@ -5,13 +5,16 @@ import { Button } from './ui/button';
 
 interface ConfirmDialogProps {
     title: string;
+    children?: React.ReactNode;
+    confirmLabel?: string;
+    busy?: boolean;
     confirmText: string;
     onConfirm: () => void;
     onCancel: () => void;
     isOpen: boolean;
 }
 
-const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, confirmText, onConfirm, onCancel, isOpen }) => {
+const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, confirmText, onConfirm, onCancel, isOpen, children, confirmLabel, busy }) => {
     if (!isOpen) return null;
 
     return (
@@ -27,10 +30,11 @@ const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ title, confirmText, onCon
                     <AlertDialogDescription className="text-sm leading-relaxed text-muted-foreground">
                         {confirmText}
                     </AlertDialogDescription>
+                    {children}
                 </div>
                 <AlertDialogFooter className="flex-row items-center justify-end gap-2 border-t border-border bg-background px-4 pt-2.5 pb-[calc(0.625rem+env(safe-area-inset-bottom))] sm:px-5">
-                    <Button onClick={onCancel} variant="outline" className="min-h-11 px-4 sm:min-h-9" data-aipp-slot="confirm-dialog-cancel">取消</Button>
-                    <Button onClick={onConfirm} variant="destructive" className="min-h-11 px-5 sm:min-h-9" data-aipp-slot="confirm-dialog-confirm">确认</Button>
+                    <Button disabled={busy} onClick={onCancel} variant="outline" className="min-h-11 px-4 sm:min-h-9" data-aipp-slot="confirm-dialog-cancel">取消</Button>
+                    <Button disabled={busy} onClick={onConfirm} variant="destructive" className="min-h-11 px-5 sm:min-h-9" data-aipp-slot="confirm-dialog-confirm">{confirmLabel ?? '确认'}</Button>
                 </AlertDialogFooter>
             </AlertDialogContent>
         </AlertDialog>

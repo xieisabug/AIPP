@@ -108,7 +108,7 @@ use crate::api::plugin_api::{
     plugin_storage_query, plugin_storage_schema, plugin_update_assistant_prompt,
     plugin_update_message_metadata, plugin_comfyui_test_connection,
     plugin_comfyui_generate_and_attach, plugin_execute_image_task, set_plugin_assistant_config, set_plugin_config,
-    set_plugin_data, submit_js_plugin_hook_result, uninstall_plugin, verify_plugin_entry_checksum,
+    set_plugin_data, submit_js_plugin_hook_result, uninstall_plugin, verify_plugin_entry_checksum, read_plugin_script, validate_isolated_plugin_access,
 };
 use crate::api::scheduled_task_api::{
     create_scheduled_task, delete_scheduled_task, get_scheduled_task, list_scheduled_task_logs,
@@ -896,6 +896,8 @@ pub fn run() {
             assistant_db.create_tables()?;
             conversation_db.create_tables()?;
             plugin_db.create_tables()?;
+            api::plugin_api::file_changes::recover(&plugin_db, &app_handle.path().app_data_dir()?)
+                .map_err(std::io::Error::other)?;
             mcp_db.create_tables()?;
             scheduled_task_db.create_tables()?;
             api::assistant_api::type_switch::recover_revisions(&app_handle)?;
@@ -1651,6 +1653,8 @@ pub fn run() {
             get_plugin_detail,
             get_plugin_preview_image,
             get_plugin_avatar_assets,
+            validate_isolated_plugin_access,
+            read_plugin_script,
             verify_plugin_entry_checksum,
             list_plugins,
             get_enabled_plugins,

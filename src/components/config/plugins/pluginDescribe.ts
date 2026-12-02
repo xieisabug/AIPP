@@ -16,7 +16,9 @@ export function describePermission(permission: string): string {
         case 'assistant.prompt.write': return '修改助手提示词';
         case 'plugin.storage': return '使用插件自己的本地数据库';
         case 'markdown.register': return '自定义消息里某些内容的显示方式';
-        case 'bang.register': return '注册 ! 快捷命令';
+        case 'bang.register': return '添加可调用工具的 ! 快捷命令';
+        case '*': return '申请所有通用插件权限';
+        case 'mcp.tool-component.register': return '显示自定义工具调用卡片';
     }
     if (p.startsWith('data.read.')) {
         const target = p.slice('data.read.'.length);
@@ -26,7 +28,12 @@ export function describePermission(permission: string): string {
         const target = p.slice('network.'.length);
         return target === 'comfyui' ? '访问你配置的 ComfyUI 服务' : `访问网络（${target}）`;
     }
-    if (p.startsWith('hook.')) return '在发送消息、请求模型等对话环节运行';
+    const hooks: Record<string, string> = {
+        'hook.chat.beforesend': '在发送消息前读取或处理本轮内容',
+        'hook.chat.beforemodelrequest': '在请求模型前读取或更改请求内容',
+        'hook.chat.afterresponsecompleted': '在回复完成后读取或处理结果',
+    };
+    if (p.startsWith('hook.')) return hooks[p.toLowerCase()] ?? `在对话环节运行（${p.slice(5)}）`;
     return p;
 }
 

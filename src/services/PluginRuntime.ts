@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { hasPluginPermission } from "./plugins/pluginPermissions";
 import { createPluginInvoke } from "./mobilePluginInvoke";
 import { emit, listen } from "@tauri-apps/api/event";
 import { appDataDir } from "@tauri-apps/api/path";
@@ -36,6 +37,7 @@ import { avatarRegistry } from "@/components/avatar/avatarRegistry";
 type PluginConstructor = new () => AippPlugin | AippAssistantTypePlugin;
 
 interface BackendPluginItem {
+    isolated?: boolean;
     pluginId: number;
     name: string;
     version: string;
@@ -365,8 +367,10 @@ export interface LoadedPlugin {
 class PluginFilePermissionError extends Error {}
 
 class PluginRuntime {
+    private readonly isolatedStops = new Map<string, () => void>();
     private plugins: LoadedPlugin[] = [];
     private loadPromise: Promise<LoadedPlugin[]> | null = null;
+    private refreshQueued = false;
     private loadedScripts = new Set<string>();
     private pluginThemes = new Map<string, RegisteredPluginTheme>();
     private hookHandlers = new Map<string, PluginHookHandler>();
@@ -377,10 +381,21 @@ class PluginRuntime {
             return this.plugins;
         }
         if (this.loadPromise) {
+            if (forceReload) this.refreshQueued = true;
             return this.loadPromise;
         }
 
-        this.loadPromise = this.loadPluginsInternal(forceReload).finally(() => {
+        const load = async () => {
+            let force = forceReload;
+            let result: LoadedPlugin[];
+            do {
+                this.refreshQueued = false;
+                result = await this.loadPluginsInternal(force);
+                force = true;
+            } while (this.refreshQueued);
+            return result;
+        };
+        this.loadPromise = load().finally(() => {
             this.loadPromise = null;
         });
         return this.loadPromise;
@@ -402,6 +417,9 @@ class PluginRuntime {
         const normalizedBaseDir = baseDir.endsWith("/") ? baseDir.slice(0, -1) : baseDir;
         const loaded: LoadedPlugin[] = [];
 
+        for (const [code, stop] of this.isolatedStops) {
+            if (forceReload || !activeCodes.has(code)) { stop(); this.isolatedStops.delete(code); }
+        }
         if (forceReload) {
             this.plugins.forEach((loadedPlugin) => this.clearPluginThemesForPlugin(loadedPlugin.code));
             this.plugins.forEach((loadedPlugin) => this.clearMarkdownTagsForPlugin(loadedPlugin.code));
@@ -456,6 +474,51 @@ class PluginRuntime {
     ): Promise<LoadedPlugin> {
         const entry = plugin.runtime?.entry || "dist/main.js";
         const pluginScriptPath = `${normalizedBaseDir}/plugin/${plugin.code}/${entry}`;
+        const readSource = () => invoke<string>("read_plugin_script", {
+            pluginId: plugin.pluginId, entry, isolated: !!plugin.isolated, permissions: plugin.permissions,
+        });
+        if (plugin.isolated) {
+            const { startIsolatedPlugin } = await import("./plugins/isolatedPlugin");
+            const source = await readSource();
+            const api = this.createSystemApi(plugin, normalizedBaseDir);
+            type Method = (...args: never[]) => unknown;
+            const methods = new Map<string, Method>();
+            const expose = (permission: string, entries: Record<string, Method>) => {
+                if (hasPluginPermission(plugin.permissions, permission)) {
+                    for (const [name, method] of Object.entries(entries)) {
+                        methods.set(name, async (...args) => {
+                            await invoke("validate_isolated_plugin_access", { pluginId: plugin.pluginId, permission });
+                            return method(...args);
+                        });
+                    }
+                }
+            };
+            expose("plugin.storage", { getData: api.getData, getAllData: api.getAllData, setData: api.setData,
+                "storage.query": api.storage.query, "storage.execute": api.storage.execute, "storage.schema": api.storage.schema });
+            expose("assistant.config", { "assistantConfig.get": api.assistantConfig.get, "assistantConfig.getAll": api.assistantConfig.getAll, "assistantConfig.set": api.assistantConfig.set });
+            expose("assistant.read", { "assistants.getDetail": api.assistants.getDetail, listAssistants: api.listAssistants });
+            expose("assistant.prompt.write", { "assistants.updatePrompt": api.assistants.updatePrompt });
+            expose("conversation.read", { "conversations.getWithMessages": api.conversations.getWithMessages });
+            expose("conversation.write", { "actions.createConversation": api.actions.createConversation, "actions.appendMessage": api.actions.appendMessage,
+                "actions.updateMessageMetadata": api.actions.updateMessageMetadata });
+            for (const p of plugin.permissions.filter(p => p === "*" || p.startsWith("data.read.") || p === "data.*")) {
+                expose(p, { "data.query": api.data.query, "data.schema": api.data.schema });
+            }
+            expose("network.comfyui", { "comfyui.testConnection": api.comfyui.testConnection, "comfyui.generateAndAttach": api.comfyui.generateAndAttach });
+            expose("network.image-generation", { "imageGeneration.executeTask": api.imageGeneration.executeTask });
+            const sandbox = await startIsolatedPlugin(plugin, source, methods);
+            try {
+                for (const name of sandbox.hookNames) {
+                    this.registerHookHandler(plugin,name, context => sandbox.hook(name, context) as Promise<PluginHookResult>);
+                }
+            } catch (error) {
+                sandbox.stop();
+                this.clearHookHandlersForPlugin(plugin.code);
+                throw error;
+            }
+            this.isolatedStops.set(plugin.code, sandbox.stop);
+            return { ...plugin, instance: sandbox.instance };
+        }
         if (forceReload) {
             this.loadedScripts.delete(pluginScriptPath);
             this.removeInjectedScripts(pluginScriptPath);
@@ -463,18 +526,14 @@ class PluginRuntime {
 
         if (!this.loadedScripts.has(pluginScriptPath)) {
             this.clearPluginGlobals(plugin);
-            const cacheBustKey = forceReload
-                ? `${plugin.code}-${plugin.version}-${Date.now()}`
-                : `${plugin.code}-${plugin.version}`;
             try {
-                await invoke("verify_plugin_entry_checksum", { code: plugin.code, entry });
+                this.injectScript(pluginScriptPath, await readSource());
             } catch (error) {
                 if (typeof error === "string" && error.startsWith("PLUGIN_FILE_PERMISSION_DENIED:")) {
                     throw new PluginFilePermissionError(error);
                 }
                 throw error;
             }
-            await this.injectScript(pluginScriptPath, cacheBustKey);
             this.loadedScripts.add(pluginScriptPath);
         }
 
@@ -1135,20 +1194,7 @@ class PluginRuntime {
 
     private assertPluginPermission(plugin: BackendPluginItem, permission: string): void {
         const required = String(permission || "").trim().toLowerCase();
-        const permissions = Array.isArray(plugin.permissions)
-            ? plugin.permissions.map((item) => String(item || "").trim().toLowerCase())
-            : [];
-        const hasPermission = permissions.some((granted) => {
-            if (granted === "*" || granted === required) {
-                return true;
-            }
-            if (granted.endsWith(".*")) {
-                const prefix = granted.slice(0, -2);
-                return required.startsWith(`${prefix}.`);
-            }
-            return false;
-        });
-        if (hasPermission) {
+        if (hasPluginPermission(plugin.permissions, required)) {
             return;
         }
         throw new Error(`plugin '${plugin.code}' lacks required permission '${required}'`);
@@ -1443,26 +1489,14 @@ class PluginRuntime {
         return dataMap;
     }
 
-    private injectScript(pluginScriptPath: string, cacheBustKey?: string): Promise<void> {
-        return new Promise((resolve, reject) => {
-            const script = document.createElement("script");
-            // Tauri replaces the bootstrap nonce for each packaged page. Grant it only
-            // to the manifest entry checked above, keeping other asset URLs out of script-src.
-            const bootstrap = document.querySelector<HTMLScriptElement>("script#aipp-bootstrap");
-            if (bootstrap?.nonce) script.nonce = bootstrap.nonce;
-            const src = convertFileSrc(pluginScriptPath);
-            const withCacheBust = cacheBustKey
-                ? `${src}${src.includes("?") ? "&" : "?"}v=${encodeURIComponent(cacheBustKey)}`
-                : src;
-            script.src = withCacheBust;
-            script.dataset.pluginScriptPath = pluginScriptPath;
-            script.onload = () => resolve();
-            script.onerror = () => {
-                script.remove();
-                reject(new Error(`WebView 未能加载插件脚本，加载事件未提供底层原因。URL: ${withCacheBust}`));
-            };
-            document.body.appendChild(script);
-        });
+    private injectScript(pluginScriptPath: string, source: string): void {
+        // Use the exact bytes verified under the registry lock, even if an update already replaced the directory.
+        const script = document.createElement("script");
+        const bootstrap = document.querySelector<HTMLScriptElement>("script#aipp-bootstrap");
+        if (bootstrap?.nonce) script.nonce = bootstrap.nonce;
+        script.textContent = source;
+        script.dataset.pluginScriptPath = pluginScriptPath;
+        document.body.appendChild(script);
     }
 
     private findPluginConstructor(plugin: BackendPluginItem): PluginConstructor | null {

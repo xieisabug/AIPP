@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { usePlatform } from '@/hooks/use-platform';
 import type { LoadedPlugin } from '@/services/PluginRuntime';
 import { ConfigSheetBody } from '@/components/common/ConfigSaveFooter';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -30,7 +31,7 @@ const tabClass = '-mb-px h-9 flex-none rounded-none border-0 border-b-2 border-t
 export interface PluginDetailActions {
     install: (entry: PluginEntry, useProxy?: boolean) => Promise<void>;
     toggle: (plugin: InstalledPlugin) => Promise<void>;
-    uninstall: (plugin: InstalledPlugin) => Promise<void>;
+    uninstall: (plugin: InstalledPlugin, clearData: boolean) => Promise<void>;
     retryLoad: (plugin: InstalledPlugin) => Promise<void>;
     openFolder: () => void;
 }
@@ -128,6 +129,7 @@ export default function PluginDetailSheet({ entry, install, loaded, mobile, busy
     onClose: () => void;
 }) {
     const [tab, setTab] = useState('overview');
+    const [clearData, setClearData] = useState(false);
     const [uninstalling, setUninstalling] = useState(false);
     const [confirmUninstall, setConfirmUninstall] = useState(false);
     const plugin = entry?.installed;
@@ -155,7 +157,7 @@ export default function PluginDetailSheet({ entry, install, loaded, mobile, busy
         if (!plugin.isInstalled) return <Notice tone="error" icon={<AlertTriangle />} title="插件目录缺失" actions={<>
             {official && <Button size="sm" variant="outline" disabled={!canInstallOfficial} onClick={() => installOfficial()}>重新安装</Button>}
             {!mobile && <Button size="sm" variant="ghost" onClick={actions.openFolder}><FolderOpen className="h-4 w-4" />打开插件文件夹</Button>}
-            <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => setConfirmUninstall(true)}>卸载</Button>
+            <Button size="sm" variant="ghost" className="text-destructive hover:text-destructive" onClick={() => { setClearData(false); setConfirmUninstall(true); }}>卸载</Button>
         </>}>plugin/{plugin.code} 不存在，插件不会加载。可以重新安装，或卸载这条记录。</Notice>;
         if (problem) return <Notice tone="error" icon={<AlertTriangle />} title={problem.fileAccessDenied ? '系统拒绝读取插件文件' : '插件加载失败'} actions={<>
             <Button size="sm" variant="outline" disabled={busy} onClick={() => void actions.retryLoad(plugin)}>{busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCcw className="h-4 w-4" />}重试加载</Button>
@@ -164,7 +166,7 @@ export default function PluginDetailSheet({ entry, install, loaded, mobile, busy
         if (blockedOnDevice) return <Notice icon={<CircleSlash />} title="此设备不能运行">{plugin.mobileUnavailableReason}。配置仍保留。</Notice>;
         if (entry.updateVersion) return <Notice tone="warn" icon={<ArrowUpRight />} title={`${entry.updateVersion} 可更新`} actions={
             <Button size="sm" disabled={!canInstallOfficial} onClick={() => installOfficial()}>{installing && <Loader2 className="h-4 w-4 animate-spin" />}更新到 {entry.updateVersion}</Button>}>
-            更新会保留插件配置与数据。</Notice>;
+            更新后{plugin?.isActive ? '继续启用' : '保持停用'}，{entry.verifiedOfficial ? '保留插件配置与数据。' : '官方来源将单独保存数据。'}</Notice>;
         if (entry.thirdPartyShadowsOfficial || (plugin.installSource && plugin.installSource.kind !== 'official')) return <Notice icon={<ShieldAlert />} title="非官方插件" actions={
             <>{repo && <Button size="sm" variant="outline" onClick={openRepo}>前往仓库<ArrowUpRight className="h-4 w-4" /></Button>}
                 {entry.thirdPartyShadowsOfficial && <Button size="sm" variant="ghost" disabled={!canInstallOfficial} onClick={() => installOfficial()}>改装官方版本</Button>}</>}>
@@ -192,7 +194,7 @@ export default function PluginDetailSheet({ entry, install, loaded, mobile, busy
                 <DropdownMenuContent align="end">
                     {menu}
                     {plugin && <>{menu.length > 0 && <DropdownMenuSeparator />}
-                        <DropdownMenuItem className="text-destructive" disabled={busy} onSelect={() => setConfirmUninstall(true)}><Trash2 className="h-4 w-4" />卸载插件</DropdownMenuItem></>}
+                        <DropdownMenuItem className="text-destructive" disabled={busy} onSelect={() => { setClearData(false); setConfirmUninstall(true); }}><Trash2 className="h-4 w-4" />卸载插件</DropdownMenuItem></>}
                 </DropdownMenuContent>
             </DropdownMenu>}
         </div>;
@@ -265,12 +267,16 @@ export default function PluginDetailSheet({ entry, install, loaded, mobile, busy
             </SheetContent>
         </Sheet>
         <ConfirmDialog isOpen={confirmUninstall && !!plugin} title="卸载插件"
-            confirmText={`卸载后会删除插件「${plugin?.name ?? ''}」的文件夹和数据库记录，且不可恢复。`}
+            busy={uninstalling} confirmLabel={clearData ? '卸载并清除数据' : '卸载并保留数据'}
+            confirmText={`卸载「${plugin?.name ?? ''}」后，其功能入口将移除。默认保留通过 AIPP 保存的插件设置和本机数据，从同一来源重新安装后可继续使用。`}
             onCancel={() => { if (!uninstalling) setConfirmUninstall(false); }}
             onConfirm={() => {
                 if (!plugin || uninstalling) return;
                 setUninstalling(true);
-                void actions.uninstall(plugin).then(() => { setConfirmUninstall(false); close(); }).finally(() => setUninstalling(false));
-            }} />
+                void actions.uninstall(plugin, clearData).then(() => { setConfirmUninstall(false); close(); }).catch(() => {}).finally(() => setUninstalling(false));
+            }}>
+            <label className="mt-4 flex items-center gap-2 text-sm"><Checkbox checked={clearData} disabled={uninstalling}
+                onCheckedChange={value => setClearData(value === true)} />同时永久清除插件设置和本机数据</label>
+        </ConfirmDialog>
     </>;
 }

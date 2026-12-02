@@ -86,7 +86,9 @@ fn create_test_db() -> Connection {
     )
     .unwrap();
 
-    conn
+    let db = PluginDatabase { conn };
+    db.create_lifecycle_tables().unwrap();
+    db.conn
 }
 
 // ============================================================================

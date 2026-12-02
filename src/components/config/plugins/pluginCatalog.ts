@@ -23,6 +23,7 @@ export interface PluginContributionsSummary {
 }
 
 export interface InstalledPlugin {
+    requiresConsent?: boolean;
     entryAccessError?: string | null;
     mobileUnavailableReason?: string | null;
     pluginId: number;

@@ -6,11 +6,14 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
-import { Dialog, CompactDialogBody, CompactDialogContent, CompactDialogHeader } from '@/components/ui/dialog';
+import { Dialog, CompactDialogBody, CompactDialogContent, CompactDialogHeader, CompactDialogFooter } from '@/components/ui/dialog';
 import { PluginTypeIcon } from './PluginCard';
 import { parsePluginSourceInput, pluginTypeLabel, primaryPluginType, type PluginInstallRecipeDir, type PluginInstallRecipeSource } from './pluginCatalog';
+import { describePermissions } from './pluginDescribe';
 
 interface PlanPlugin {
+    addedPermissions: string[];
+    sourceChanged?: boolean;
     from: string;
     to: string;
     code: string;
@@ -65,25 +68,31 @@ export default function PluginSourceInstallDialog({ open: isOpen, onOpenChange, 
             // 带上读取时的 sha256：装进去的必须就是刚才看过的那个包。
             const result = await invoke<{ installedPlugins: PlanPlugin[] }>('install_plugin_archive_source', {
                 source: inspection.source, selections, expectedSha256: inspection.archiveSha256, useProxy, enableAfterInstall: true, officialId: null,
+                approvedPermissions: Object.fromEntries(inspection.plugins.filter(p => selected.has(p.to)).map(p => [p.to, p.addedPermissions])),
             });
             toast.success(`已安装 ${result.installedPlugins.length} 个插件`);
             await onInstalled();
-            setBusy(''); close(false);
+            setBusy(''); reset(); setInput(''); onOpenChange(false);
         } catch (e) {
             setError(`安装失败：${String(e)}`);
             setBusy('');
         }
     };
 
-    const count = selected.size;
+    const plans = inspection?.plugins.filter(p => selected.has(p.to)) ?? [];
+    const hasNew = plans.some(p => !p.willReplace);
+    const hasUpdate = plans.some(p => p.willReplace);
+    let confirmLabel = '安装';
+    if (hasNew) confirmLabel = hasUpdate ? '确认安装与更新' : '同意并安装启用';
+    else if (hasUpdate) confirmLabel = plans.some(p => p.addedPermissions.length) ? '同意新增权限并更新' : '更新';
     return <Dialog open={isOpen} onOpenChange={close}>
-        <CompactDialogContent className={`sm:max-w-xl ${mobile ? '[&_button]:min-h-11' : ''}`}>
-            <CompactDialogHeader icon={<PackagePlus className="h-4 w-4" />} title="从来源安装" subtitle="GitHub 仓库、ZIP 链接或本地 ZIP"
-                description="非官方插件不会经过 AIPP 审核，请只安装可信来源。" />
+        <CompactDialogContent className={`h-[min(29rem,90dvh)] sm:max-w-xl ${mobile ? '[&_button]:min-h-11' : ''}`}>
+            <CompactDialogHeader icon={<PackagePlus className="h-4 w-4" />} title="从来源安装"
+                description="读取安装包后，选择插件并确认所需权限。" />
             <CompactDialogBody className="space-y-4">
                 <div className="flex gap-2">
                     <Input aria-label="插件来源" placeholder="owner/repo#main 或 https://…/plugin.zip" value={input} disabled={!!busy}
-                        onChange={e => { setInput(e.target.value); setError(''); }} onKeyDown={e => { if (e.key === 'Enter') void read(); }} />
+                        onChange={e => { setInput(e.target.value); reset(); }} onKeyDown={e => { if (e.key === 'Enter') void read(); }} />
                     <Button variant="outline" disabled={!!busy || !input.trim()} onClick={() => void read()}>{busy === 'reading' && <Loader2 className="h-4 w-4 animate-spin" />}读取</Button>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -104,20 +113,25 @@ export default function PluginSourceInstallDialog({ open: isOpen, onOpenChange, 
                             <PluginTypeIcon type={primaryPluginType(plan.pluginType)} />
                             <span className="min-w-0 flex-1">
                                 <span className="block truncate text-sm font-medium">{plan.name} <span className="font-normal text-muted-foreground">{plan.version}</span></span>
-                                <span className={`block truncate text-xs ${installable ? 'text-muted-foreground' : 'text-destructive'}`}>
+                                <span className={`block break-words text-xs ${installable ? 'text-muted-foreground' : 'text-destructive'}`}>
                                     {installable ? [pluginTypeLabel(primaryPluginType(plan.pluginType)), ...plan.validation.warnings].join(' · ') : plan.validation.errors.join('；')}
                                 </span>
+                                {installable && <span className="mt-1 block text-xs">
+                                    {plan.willReplace ? '新增权限' : '所需权限'} · {describePermissions(plan.willReplace ? plan.addedPermissions : plan.permissions).join('、') || '无'}
+                                </span>}
+                                {plan.sourceChanged && <small className="block text-muted-foreground">更换来源后单独保存数据，原数据保留。</small>}
+                                {plan.willReplace && installable && <small className="text-muted-foreground">更新后保留当前启停状态</small>}
                             </span>
                             <span className={`shrink-0 text-xs ${plan.willReplace && installable ? 'text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}>{state}</span>
                         </label>;
                     })}</div>
                 </section>}
                 {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
-                <div className="flex justify-end gap-2 pt-1">
-                    <Button variant="outline" disabled={!!busy} onClick={() => close(false)}>取消</Button>
-                    <Button disabled={!inspection || !count || !!busy} onClick={() => void install()}>{busy === 'installing' && <Loader2 className="h-4 w-4 animate-spin" />}{count ? `安装 ${count} 个插件` : '安装'}</Button>
-                </div>
             </CompactDialogBody>
+            <CompactDialogFooter>
+                    <Button variant="outline" disabled={!!busy} onClick={() => close(false)}>取消</Button>
+                    <Button disabled={!plans.length || !!busy} onClick={() => void install()}>{busy === 'installing' && <Loader2 className="h-4 w-4 animate-spin" />}{confirmLabel}</Button>
+            </CompactDialogFooter>
         </CompactDialogContent>
     </Dialog>;
 }
