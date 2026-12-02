@@ -93,7 +93,7 @@ export function readPreviewReference(code: string): ChoiceRef | null {
         return null;
     }
 }
-export function SavedChoicePreview({ reference }: { reference: ChoiceRef }) {
+export function SavedChoicePreview({ reference, readOnly }: { reference: ChoiceRef; readOnly?: boolean }) {
     const [candidate, setCandidate] = useState<Candidate>();
     const [error, setError] = useState("");
     useEffect(() => {
@@ -119,7 +119,7 @@ export function SavedChoicePreview({ reference }: { reference: ChoiceRef }) {
     return error ? (
         <p role="alert">{error}</p>
     ) : candidate ? (
-        <ChoicePreview candidate={candidate} reference={reference} />
+        <ChoicePreview candidate={candidate} reference={reference} readOnly={readOnly} />
     ) : (
         <PreviewLoading label="正在读取快照…" />
     );
@@ -211,18 +211,26 @@ function MarkupPreview({ candidate, reference, files }: { candidate: Candidate; 
         ) + "</body></html>";
     }, [candidate.content, candidate.type, candidate.entry_file, files]);
     const mobileDocument = useMemo(() => mobile ? staticPreviewDocument(code, FRAME_HEIGHT_SCRIPT) : "", [mobile, code]);
+    if (mobile) return <FitFrame title={candidate.title} sandbox="allow-scripts" referrerPolicy="no-referrer"
+        className={cn(PREVIEW_FRAME_HEIGHT, "bg-white")} srcDoc={mobileDocument} />;
+    return <DesktopMarkupPreview code={code} title={candidate.title} scripts={candidate.type !== "markdown"} conversationId={reference.conversationId} />;
+}
+
+/** 桌面 HTML 预览在独立文档中运行脚本，外部资源沿用预览授权。 */
+export function DesktopMarkupPreview({ code, title, scripts, conversationId, fill }: {
+    code: string; title: string; scripts: boolean; conversationId?: number; fill?: boolean;
+}) {
     const [ready, setReady] = useState<PreviewCodeRequestEvent>();
     const [error, setError] = useState("");
     const [auth, setAuth] = useState(false);
-    const getTitle = useEffectEvent(() => candidate.title);
+    const getTitle = useEffectEvent(() => title);
     useEffect(() => {
         let active = true;
         setReady(undefined);
         setError("");
-        if (mobile) return;
         invoke<PreviewCodeRequestEvent>("prepare_preview_code_request_for_ui", {
-            conversationId: reference.conversationId,
-            request: { title: getTitle(), renderer: "html", code: code || " " },
+            conversationId,
+            request: { title: getTitle(), renderer: "html", code: code.trim() ? code : "<!doctype html>" },
         })
             .then((r) => {
                 if (active) setReady(r);
@@ -233,10 +241,7 @@ function MarkupPreview({ candidate, reference, files }: { candidate: Candidate; 
         return () => {
             active = false;
         };
-    }, [code, reference.conversationId, mobile]);
-    // 静态文档只放行带 nonce 的测高脚本；不加 allow-same-origin，内容仍是独立源。
-    if (mobile) return <FitFrame title={candidate.title} sandbox="allow-scripts" referrerPolicy="no-referrer"
-        className={cn(PREVIEW_FRAME_HEIGHT, "bg-white")} srcDoc={mobileDocument} />;
+    }, [code, conversationId]);
     if (error) return <p role="alert">{error}</p>;
     if (!ready) return <PreviewLoading label="正在准备预览…" />;
     return (
@@ -254,7 +259,7 @@ function MarkupPreview({ candidate, reference, files }: { candidate: Candidate; 
                     if (r.previewCode) setReady(r.previewCode);
                 }}
             />
-            <PreparedFrame ready={ready} scripts={candidate.type !== "markdown"} title={candidate.title} />
+            <PreparedFrame ready={ready} scripts={scripts} title={title} fill={fill} />
         </>
     );
 }
@@ -325,7 +330,7 @@ function ProjectRuntimeFrame({ title, doc, files, entry }: { title: string; doc:
             sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={doc} />
     </>;
 }
-function ProjectPreview({ candidate, reference, projectFiles }: { candidate: Candidate; reference: PreviewRef; projectFiles?: Files }) {
+function ProjectPreview({ candidate, reference, projectFiles, readOnly }: { candidate: Candidate; reference: PreviewRef; projectFiles?: Files; readOnly?: boolean }) {
     const [loadedFiles, setFiles] = useState<Files>();
     const files = projectFiles ?? loadedFiles;
     const [error, setError] = useState("");
@@ -412,7 +417,7 @@ function ProjectPreview({ candidate, reference, projectFiles }: { candidate: Can
                     </Select>
                 )}
             </div>
-            {!mobile && !buildView && files["package.json"] && (
+            {!mobile && !readOnly && !buildView && files["package.json"] && (
                 <details className="my-2">
                     <summary>工程构建</summary>
                     <label>
@@ -479,7 +484,7 @@ function ProjectPreview({ candidate, reference, projectFiles }: { candidate: Can
         </>
     );
 }
-export function ChoicePreview({ candidate, reference, projectFiles }: { candidate: Candidate; reference: PreviewRef; projectFiles?: Files }) {
+export function ChoicePreview({ candidate, reference, projectFiles, readOnly }: { candidate: Candidate; reference: PreviewRef; projectFiles?: Files; readOnly?: boolean }) {
     const [error, setError] = useState("");
     const [busy, setBusy] = useState(false);
     if (reference.collectionId !== undefined && candidate.content == null) return <p role="alert">收藏缺少候选内容。</p>;
@@ -488,7 +493,7 @@ export function ChoicePreview({ candidate, reference, projectFiles }: { candidat
             <div>
                 <p className="break-all">{candidate.url}</p>
                 <Button
-                    disabled={busy}
+                    disabled={busy || readOnly}
                     onClick={async () => {
                         setBusy(true);
                         try {
@@ -505,7 +510,7 @@ export function ChoicePreview({ candidate, reference, projectFiles }: { candidat
                 {error && <p role="alert">{error}</p>}
             </div>
         );
-    if (candidate.type === "artifact") return <ProjectPreview key={JSON.stringify(reference)} candidate={candidate} reference={reference} projectFiles={projectFiles} />;
+    if (candidate.type === "artifact") return <ProjectPreview key={JSON.stringify(reference)} candidate={candidate} reference={reference} projectFiles={projectFiles} readOnly={readOnly} />;
     if (candidate.type === "image")
         return (
             <img

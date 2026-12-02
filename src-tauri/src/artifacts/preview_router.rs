@@ -9,6 +9,7 @@ use crate::artifacts::code_utils::{
     extract_component_name, extract_vue_component_name, is_react_component, is_vue_component,
 };
 use crate::artifacts::react_preview::{create_react_preview, create_react_preview_for_artifact};
+use crate::artifacts::versions::ArtifactVersionRef;
 use crate::artifacts::vue_preview::create_vue_preview_for_artifact;
 use crate::artifacts::workspace::list_published_artifacts;
 use crate::artifacts::{applescript::run_applescript, powershell::run_powershell};
@@ -16,8 +17,8 @@ use crate::errors::AppError;
 use crate::utils::bun_utils::BunUtils;
 
 // 缓存最后一次预览的 artifact 信息，用于刷新恢复
-#[derive(Debug, Clone)]
-struct LastArtifactCache {
+#[derive(Debug, Clone, Default)]
+struct ArtifactPreviewInput {
     lang: String,
     input_str: String,
     db_id: Option<String>,
@@ -26,41 +27,46 @@ struct LastArtifactCache {
     artifact_key: Option<String>,
     entry_file: Option<String>,
     version: Option<i64>,
+    read_only: bool,
     source_window: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ResolvedArtifactPreviewInput {
-    lang: String,
-    input_str: String,
-    db_id: Option<String>,
-    assistant_id: Option<i64>,
-    conversation_id: Option<i64>,
-    artifact_key: Option<String>,
-    entry_file: Option<String>,
-    version: Option<i64>,
-    source_window: Option<String>,
-}
-
-impl From<&LastArtifactCache> for ResolvedArtifactPreviewInput {
-    fn from(cache: &LastArtifactCache) -> Self {
-        Self {
-            lang: cache.lang.clone(),
-            input_str: cache.input_str.clone(),
-            db_id: cache.db_id.clone(),
-            assistant_id: cache.assistant_id,
-            conversation_id: cache.conversation_id,
-            artifact_key: cache.artifact_key.clone(),
-            entry_file: cache.entry_file.clone(),
-            version: cache.version,
-            source_window: cache.source_window.clone(),
+impl ArtifactPreviewInput {
+    fn for_pop_out(displayed: Option<ArtifactVersionRef>, cached: Option<&Self>) -> Option<Self> {
+        if let Some(snapshot) = displayed {
+            return Some(Self {
+                conversation_id: Some(snapshot.conversation_id),
+                artifact_key: Some(snapshot.artifact_key),
+                version: Some(snapshot.version),
+                ..Self::default()
+            });
         }
+        let mut input = cached?.clone();
+        input.source_window = None;
+        Some(input)
+    }
+
+    async fn open(self, app_handle: tauri::AppHandle) -> Result<String, String> {
+        run_artifacts(
+            app_handle,
+            &self.lang,
+            &self.input_str,
+            self.source_window,
+            self.conversation_id,
+            self.db_id,
+            self.assistant_id,
+            self.artifact_key,
+            self.entry_file,
+            self.version,
+        )
+        .await
+        .map_err(|error| error.to_string())
     }
 }
 
 // 使用 LazyLock 延迟初始化全局状态
 use std::sync::LazyLock;
-static LAST_ARTIFACT_CACHE: LazyLock<Arc<Mutex<HashMap<String, LastArtifactCache>>>> =
+static LAST_ARTIFACT_CACHE: LazyLock<Arc<Mutex<HashMap<String, ArtifactPreviewInput>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(HashMap::new())));
 
 pub(crate) fn resolve_preview_language<'a>(lang: &'a str, input: &str) -> &'a str {
@@ -115,6 +121,15 @@ fn is_embedded_preview(source_window: Option<&str>) -> bool {
     preview_cache_key(source_window) != "artifact_preview"
 }
 
+/// 这些类型由查看器直接展示，历史原生脚本只发送源码。
+fn viewer_only_type(lang: &str, multi_file: bool, read_only: bool) -> Option<&str> {
+    if read_only && matches!(lang, "powershell" | "applescript") {
+        Some(lang)
+    } else {
+        multi_file.then_some("project")
+    }
+}
+
 fn cached_artifact_matches(
     artifact_key: &str,
     cached_entry_file: Option<&str>,
@@ -137,15 +152,14 @@ fn cached_artifact_matches(
     }
 }
 
-fn resolve_cached_artifact_input(
+fn refresh_published_artifact_input(
     app_handle: &tauri::AppHandle,
-    cache: &LastArtifactCache,
-) -> Result<ResolvedArtifactPreviewInput, String> {
-    let mut resolved = ResolvedArtifactPreviewInput::from(cache);
-    let Some(conversation_id) = cache.conversation_id else {
+    mut resolved: ArtifactPreviewInput,
+) -> Result<ArtifactPreviewInput, String> {
+    let Some(conversation_id) = resolved.conversation_id else {
         return Ok(resolved);
     };
-    let Some(artifact_key) = cache.artifact_key.as_deref() else {
+    let Some(artifact_key) = resolved.artifact_key.as_deref() else {
         return Ok(resolved);
     };
 
@@ -153,7 +167,7 @@ fn resolve_cached_artifact_input(
     if let Some(item) = artifacts.into_iter().find(|item| {
         cached_artifact_matches(
             artifact_key,
-            cache.entry_file.as_deref(),
+            resolved.entry_file.as_deref(),
             &item.artifact_key,
             &item.entry_file,
         )
@@ -271,20 +285,15 @@ pub async fn run_artifacts(
     if version.is_some() && pinned.is_none() {
         return Err(AppError::RunCodeError("该 Artifact 版本已不存在".into()));
     }
-    let identity = pinned.as_ref().map(|detail| {
-        serde_json::json!({
-            "artifact_key": detail.artifact_key,
-            "version": detail.summary.version,
-            "name": detail.summary.title,
-            "entry_file": detail.summary.entry_file,
-            "multi_file": detail.summary.multi_file,
-        })
-    });
     let pinned_code = match &pinned {
         Some(detail) => Some(detail.entry_code().map_err(|e| AppError::RunCodeError(format!("{e:#}")))?),
         None => None,
     };
     let pinned_lang = pinned.as_ref().map(|detail| detail.summary.language.clone());
+    let (db_id, assistant_id) = match &pinned {
+        Some(detail) => (detail.db_id.clone(), detail.assistant_id),
+        None => (db_id, assistant_id),
+    };
     let version = pinned.as_ref().map(|detail| detail.summary.version);
     let is_project = pinned.as_ref().is_some_and(|detail| detail.summary.multi_file);
     let input_str: &str = pinned_code.as_deref().unwrap_or(input_str);
@@ -298,6 +307,23 @@ pub async fn run_artifacts(
     }
     let target_window = preview_cache_key(source_window.as_deref());
     let request_id = Uuid::new_v4().to_string();
+
+    // 新窗口挂载时可能立即请求恢复，先登记本次打开的版本。
+    LAST_ARTIFACT_CACHE.lock().await.insert(
+        target_window.to_string(),
+        ArtifactPreviewInput {
+            lang: lang.to_string(),
+            input_str: input_str.to_string(),
+            db_id: db_id.clone(),
+            assistant_id,
+            conversation_id,
+            artifact_key,
+            entry_file,
+            version,
+            read_only: pinned.as_ref().is_some_and(|detail| detail.read_only),
+            source_window: source_window.clone(),
+        },
+    );
 
     if !is_embedded_preview(source_window.as_deref()) {
         let _ = crate::window::open_artifact_preview_window_inner(app_handle.clone()).await;
@@ -322,41 +348,35 @@ pub async fn run_artifacts(
     // Avoid first-open race by waiting for the front-end ready event
     let _ = wait_for_artifact_preview_ready(&app_handle, target_window).await;
 
-    // 缓存当前 artifact 信息，用于刷新恢复
-    {
-        let mut cache = LAST_ARTIFACT_CACHE.lock().await;
-        cache.insert(
-            target_window.to_string(),
-            LastArtifactCache {
-                lang: lang.to_string(),
-                input_str: input_str.to_string(),
-                db_id: db_id.clone(),
-                assistant_id,
+    // 窗口准备期间可能发布新版。执行本机脚本前重新确认，过期脚本仅显示源码。
+    let read_only = match (&pinned, conversation_id) {
+        (Some(detail), Some(conversation_id)) if matches!(lang, "powershell" | "applescript") => {
+            let snapshot = ArtifactVersionRef {
                 conversation_id,
-                artifact_key,
-                entry_file,
-                version,
-                source_window: source_window.clone(),
-            },
-        );
-        tracing::debug!(
-            "Cached artifact for {}: lang={}, input_len={}, conversation_id={:?}, source_window={:?}",
-            target_window,
-            lang,
-            input_str.len(),
-            conversation_id,
-            source_window
-        );
-    }
-
-    // 多文件版本：前端按版本读取全部文件，在工程运行时里加载（不经单文件模板）
-    if is_project {
+                artifact_key: detail.artifact_key.clone(),
+                version: detail.summary.version,
+            };
+            let (read_only, _) = snapshot.access(&app_handle).map_err(AppError::RunCodeError)?;
+            read_only
+        }
+        (Some(detail), _) => detail.read_only,
+        _ => false,
+    };
+    let identity = pinned.as_ref().map(|detail| serde_json::json!({
+        "artifact_key": detail.artifact_key,
+        "version": detail.summary.version,
+        "name": detail.summary.title,
+        "entry_file": detail.summary.entry_file,
+        "multi_file": detail.summary.multi_file,
+        "read_only": read_only,
+    }));
+    if let Some(viewer_type) = viewer_only_type(lang, is_project, read_only) {
         if let Some(window) = app_handle.get_webview_window(target_window) {
             let _ = window.emit_to(window.label(), 
                 "artifact-preview-data",
                 with_identity(
                     serde_json::json!({
-                        "type": "project",
+                        "type": viewer_type,
                         "original_code": input_str,
                         "language": lang,
                         "conversation_id": conversation_id,
@@ -657,7 +677,7 @@ pub async fn run_artifacts(
                         let _ = window.emit_to(window.label(), "environment-check", serde_json::json!({
                             "tool": "bun",
                             "message": "Vue 预览需要 bun 环境，但系统中未安装 bun。是否要自动安装？",
-                            "lang": "vue",
+                            "lang": lang,
                             "input_str": input_str,
                             "request_id": request_id
                         }));
@@ -717,7 +737,7 @@ pub async fn run_artifacts(
                         let _ = window.emit_to(window.label(), "environment-check", serde_json::json!({
                             "tool": "bun",
                             "message": "React 预览需要 bun 环境，但系统中未安装 bun。是否要自动安装？",
-                            "lang": "react",
+                            "lang": lang,
                             "input_str": input_str,
                             "request_id": request_id
                         }));
@@ -893,40 +913,27 @@ pub async fn retry_preview_after_install(
     }
 }
 
-/// 恢复上一次的 artifact 预览（用于窗口刷新后恢复）
-///
-/// 从后端缓存中读取最后一次预览的 artifact 信息，重新执行预览流程
-/// 把嵌入式预览（聊天窗口分栏、侧栏）当前的内容移到独立预览窗口打开。
+/// 在独立窗口打开分栏正在显示的版本。未记录版本的预览沿用来源窗口缓存。
 #[tauri::command]
 pub async fn pop_out_artifact_preview(
     app_handle: tauri::AppHandle,
     source_window: String,
+    preview_version: Option<ArtifactVersionRef>,
 ) -> Result<Option<String>, String> {
-    let cached = LAST_ARTIFACT_CACHE.lock().await.get(preview_cache_key(Some(&source_window))).cloned();
-    let Some(mut artifact) = cached else { return Ok(None) };
-    artifact.source_window = None;
-    let resolved = resolve_cached_artifact_input(&app_handle, &artifact)?;
-    run_artifacts(
-        app_handle,
-        &resolved.lang,
-        &resolved.input_str,
-        None,
-        resolved.conversation_id,
-        resolved.db_id,
-        resolved.assistant_id,
-        resolved.artifact_key,
-        resolved.entry_file,
-        resolved.version,
-    )
-    .await
-    .map(Some)
-    .map_err(|e| e.to_string())
+    let input = {
+        let cache = LAST_ARTIFACT_CACHE.lock().await;
+        ArtifactPreviewInput::for_pop_out(preview_version, cache.get(preview_cache_key(Some(&source_window))))
+    };
+    let Some(input) = input else { return Ok(None) };
+    input.open(app_handle).await.map(Some)
 }
 
+/// 窗口刷新时恢复其版本，收到新的发布事件时才重新读取发布清单。
 #[tauri::command]
 pub async fn restore_artifact_preview(
     app_handle: tauri::AppHandle,
     source_window: Option<String>,
+    follow_latest: Option<bool>,
 ) -> Result<Option<String>, String> {
     let cache_key = preview_cache_key(source_window.as_deref()).to_string();
     let cache = LAST_ARTIFACT_CACHE.lock().await;
@@ -936,7 +943,15 @@ pub async fn restore_artifact_preview(
     };
     drop(cache);
 
-    let resolved = resolve_cached_artifact_input(&app_handle, &artifact)?;
+    let resolved = if follow_latest == Some(true) {
+        // 切窗前的发布通知可能晚到，此时应保留刚打开的历史版本。
+        if artifact.read_only {
+            return Ok(None);
+        }
+        refresh_published_artifact_input(&app_handle, artifact)?
+    } else {
+        artifact
+    };
     tracing::info!(
         "Restoring artifact preview for {}: lang={}, input_len={}, conversation_id={:?}, source_window={:?}",
         cache_key,
@@ -946,23 +961,9 @@ pub async fn restore_artifact_preview(
         resolved.source_window
     );
 
-    match run_artifacts(
-        app_handle,
-        &resolved.lang,
-        &resolved.input_str,
-        resolved.source_window,
-        resolved.conversation_id,
-        resolved.db_id,
-        resolved.assistant_id,
-        resolved.artifact_key,
-        resolved.entry_file,
-        resolved.version,
-    )
-    .await
-    {
-        Ok(_) => Ok(Some(format!("Restored {} preview", resolved.lang))),
-        Err(e) => Err(e.to_string()),
-    }
+    let message = format!("Restored {} preview", resolved.lang);
+    resolved.open(app_handle).await?;
+    Ok(Some(message))
 }
 
 #[cfg(test)]

@@ -50,11 +50,18 @@ export interface ArtifactMetadata {
 }
 
 // Artifact Bridge Types
+export interface ArtifactVersionRef {
+    conversation_id: number;
+    artifact_key: string;
+    version: number;
+}
+
 export interface ArtifactBridgeConfig {
     db_id?: string;
     assistant_id?: number;
     artifact_id?: number;
     artifact_name?: string;
+    read_only?: boolean;
 }
 
 export interface DbQueryResult {

@@ -12,6 +12,7 @@ async fn build_version(
 ) -> Result<Consent<()>> {
     let detail = crate::artifacts::versions::get_version(app, conversation_id, artifact_key, Some(version))?
         .with_context(|| format!("找不到 {artifact_key} 的 v{version}"))?;
+    ensure!(!detail.read_only, crate::artifacts::versions::READ_ONLY_MESSAGE);
     ensure!(detail.summary.multi_file, "只有多文件版本可以构建");
     let candidate = Candidate {
         id: "artifact".into(),
@@ -30,7 +31,7 @@ async fn build_version(
     };
     ensure!(
         crate::artifacts::versions::set_build(app, conversation_id, artifact_key, version, &output)?,
-        "构建期间该版本已被删除"
+        "构建期间该版本已被替换或删除"
     );
     Ok(Consent::Done { value: () })
 }

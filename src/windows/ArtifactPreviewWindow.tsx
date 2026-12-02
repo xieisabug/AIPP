@@ -1,6 +1,6 @@
 import { SavedChoicePreview, readPreviewReference } from "@/components/choices/ChoicePreview";
 import { useArtifactVersionBuild } from "@/hooks/useArtifactVersionBuild";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Bot, Database, Settings2 } from "lucide-react";
 import "../styles/ArtifactPreviewWIndow.css";
@@ -32,15 +32,15 @@ const CACHE_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const WINDOW_LABEL = "artifact_preview";
 
 type RuntimeConfig = { db_id?: string; assistant_id?: number };
+type ArtifactToSave = Omit<ComponentProps<typeof SaveArtifactDialog>, "isOpen" | "onClose">;
 
 /** 「artifact_preview」窗口：聊天里点开的 Artifact 在这里预览。 */
 export default function ArtifactPreviewWindow() {
     useTheme(WINDOW_LABEL);
 
-    const [conversationIdForConfig, setConversationIdForConfig] = useState<number | undefined>(undefined);
     const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfig>({});
     const [assistants, setAssistants] = useState<AssistantBasicInfo[]>([]);
-    const [showSaveDialog, setShowSaveDialog] = useState(false);
+    const [artifactToSave, setArtifactToSave] = useState<ArtifactToSave | null>(null);
 
     const handleData = useCallback((data: ArtifactData) => {
         try {
@@ -49,7 +49,10 @@ export default function ArtifactPreviewWindow() {
             /* 存储不可用时只是无法在刷新后恢复 */
         }
         const convId = typeof data.conversation_id === "number" ? data.conversation_id : undefined;
-        setConversationIdForConfig(convId);
+        if (data.read_only) {
+            setRuntimeConfig({ db_id: data.db_id ?? undefined, assistant_id: data.assistant_id ?? undefined });
+            return;
+        }
         // 数据里带绑定时优先，否则沿用本会话的临时配置
         const sessionConfig = loadArtifactRuntimeConfig(convId);
         const hasOverride = Boolean(data.db_id) || typeof data.assistant_id === "number";
@@ -113,7 +116,7 @@ export default function ArtifactPreviewWindow() {
     const updateRuntimeConfig = (patch: Partial<RuntimeConfig>) => {
         setRuntimeConfig((prev) => {
             const next = { ...prev, ...patch };
-            persistArtifactRuntimeConfig(next, conversationIdForConfig);
+            persistArtifactRuntimeConfig(next, session.conversationId);
             return next;
         });
     };
@@ -122,15 +125,11 @@ export default function ArtifactPreviewWindow() {
     // 多文件版本按完整工程收藏（后端打包），其余按入口代码收藏
     const canSave =
         content !== null && ["vue", "react", "html", "svg", "markdown", "md", "mermaid", "project"].includes(content.type);
-    const saveSource =
-        content && conversationIdForConfig !== undefined && session.artifactKey && session.currentVersion !== undefined
-            ? { conversation_id: conversationIdForConfig, artifact_key: session.artifactKey, version: session.currentVersion }
-            : null;
     const conversationId = session.conversationId;
 
     const actions = content && (
         <>
-            <Popover>
+            {!session.readOnly && <Popover>
                 <PopoverTrigger asChild>
                     <Button variant="ghost" size="icon" iconLabel="数据库与助手绑定">
                         <Settings2 className="h-4 w-4" />
@@ -189,9 +188,20 @@ export default function ArtifactPreviewWindow() {
                         </div>
                     </div>
                 </PopoverContent>
-            </Popover>
+            </Popover>}
             {canSave && (
-                <Button variant="outline" size="sm" onClick={() => setShowSaveDialog(true)}>
+                <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setArtifactToSave({
+                        artifactType: content.type === "md" ? "markdown" : content.type === "project" ? "html" : content.type,
+                        code: content.code,
+                        choiceReference,
+                        initialDbId: runtimeConfig.db_id,
+                        initialAssistantId: runtimeConfig.assistant_id,
+                        source: session.previewVersion,
+                    })}
+                >
                     收藏
                 </Button>
             )}
@@ -220,8 +230,10 @@ export default function ArtifactPreviewWindow() {
                     title={content?.data.name}
                     buildLogs={session.logs}
                     bridgeConfig={runtimeConfig}
+                    previewVersion={session.previewVersion}
+                    readOnly={session.readOnly}
                     actions={actions}
-                    previewOverride={choiceReference ? <SavedChoicePreview reference={choiceReference} /> : undefined}
+                    previewOverride={choiceReference ? <SavedChoicePreview reference={choiceReference} readOnly={session.readOnly} /> : undefined}
                     onFixWithAI={
                         conversationId !== undefined
                             ? (report, attachments) => requestArtifactFix(conversationId, report, attachments)
@@ -235,23 +247,14 @@ export default function ArtifactPreviewWindow() {
                     versions={session.versions}
                     currentVersion={session.currentVersion}
                     onSelectVersion={session.selectVersion}
-                loadVersionFiles={session.loadVersionFiles}
+                    loadVersionFiles={session.loadVersionFiles}
                 />
             </div>
 
             <EnvironmentInstallDialog {...session.environmentDialog} />
 
-            {content && (
-                <SaveArtifactDialog
-                    isOpen={showSaveDialog}
-                    onClose={() => setShowSaveDialog(false)}
-                    artifactType={content.type === "md" ? "markdown" : content.type === "project" ? "html" : content.type}
-                    code={content.code}
-                    choiceReference={choiceReference}
-                    initialDbId={runtimeConfig.db_id}
-                    initialAssistantId={runtimeConfig.assistant_id}
-                    source={saveSource}
-                />
+            {artifactToSave && (
+                <SaveArtifactDialog {...artifactToSave} isOpen onClose={() => setArtifactToSave(null)} />
             )}
         </div>
     );

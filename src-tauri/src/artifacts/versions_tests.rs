@@ -41,9 +41,11 @@ fn identical_content_reuses_the_latest_version() {
 
     let versions = list_versions_in(&conn, 7, "ui/card").unwrap();
     assert_eq!(versions.iter().map(|v| v.version).collect::<Vec<_>>(), vec![2, 1]);
-    let old = get_version_in(&conn, 7, "ui/card", Some(1)).unwrap().unwrap();
+    let old = get_version_in(&conn, 7, "ui/card", Some(1), false).unwrap().unwrap();
+    assert!(old.read_only);
     assert_eq!(old.entry_code().unwrap(), "<p>a</p>");
-    let latest = get_version_in(&conn, 7, "ui/card", None).unwrap().unwrap();
+    let latest = get_version_in(&conn, 7, "ui/card", None, false).unwrap().unwrap();
+    assert!(!latest.read_only);
     assert_eq!(latest.summary.version, 2);
     let overview = latest_versions_in(&conn, 7).unwrap();
     assert_eq!(overview["ui/card"], LatestVersion { version: 2, count: 2, multi_file: false });
@@ -113,6 +115,40 @@ fn build_output_is_stored_per_version() {
     let stored: Project = serde_json::from_str(&get_build_in(&conn, 7, "ui/card", first.version).unwrap().unwrap()).unwrap();
     assert_eq!(stored, output);
     assert!(!set_build_in(&conn, 7, "ui/card", 99, &output).unwrap());
+}
+
+#[test]
+fn historical_version_uses_its_own_binding_and_built_files_in_collections() {
+    use crate::artifacts::collection_api::version_content;
+    use crate::mcp::builtin_mcp::choices::archive::Archive;
+
+    let conn = conn();
+    let files = |body| project(&[("index.html", "<script src='./main.js'></script>"), ("main.js", body)]);
+    let mut version = new_version("index.html");
+    version.db_id = Some("first-db");
+    version.assistant_id = Some(11);
+    record_version_in(&conn, files("one"), version, "t1").unwrap();
+    let first_build = project(&[("index.html", "<p>first build</p>")]);
+    set_build_in(&conn, 7, "ui/card", 1, &first_build).unwrap();
+    let first = ArtifactVersionRef { conversation_id: 7, artifact_key: "ui/card".into(), version: 1 };
+    assert_eq!(first.access_in(&conn).unwrap(), (false, Some("first-db".into())));
+
+    let mut version = new_version("index.html");
+    version.db_id = Some("second-db");
+    version.assistant_id = Some(22);
+    record_version_in(&conn, files("two"), version, "t2").unwrap();
+    assert_eq!(first.access_in(&conn).unwrap(), (true, Some("first-db".into())));
+    let second_build = project(&[("index.html", "<p>second build</p>")]);
+    assert!(!set_build_in(&conn, 7, "ui/card", 1, &second_build).unwrap());
+    assert!(set_build_in(&conn, 7, "ui/card", 2, &second_build).unwrap());
+    let old = get_version_in(&conn, 7, "ui/card", Some(1), true).unwrap().unwrap();
+    assert_eq!(old.assistant_id, Some(11));
+    let (_, archived) = version_content(old, "html").unwrap();
+    assert_eq!(Archive::decode(&archived).unwrap().build, Some(first_build));
+    let latest = get_version_in(&conn, 7, "ui/card", None, true).unwrap().unwrap();
+    let (_, updated) = version_content(latest, "html").unwrap();
+    assert_eq!(Archive::decode(&updated).unwrap().build, Some(second_build));
+    assert!(get_version_in(&conn, 7, "ui/card", Some(1), false).unwrap().unwrap().build.is_none());
 }
 
 #[test]

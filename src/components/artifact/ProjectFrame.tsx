@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import mermaidUrl from "mermaid/dist/mermaid.min.js?url";
 import runtimeUrl from "@/components/choices/projectRuntime.ts?worker&url";
 import { projectHtml } from "@/components/choices/projectHtml";
+import { DesktopMarkupPreview } from "@/components/choices/ChoicePreview";
 import { randomNonce } from "@/mobile/previewDocument";
 import { inlineConsoleScript, injectConsoleScript } from "./artifactRuntime";
 
@@ -12,6 +13,7 @@ interface ProjectFrameProps {
     title: string;
     files: ProjectFiles;
     entry: string;
+    conversationId?: number;
 }
 
 /**
@@ -21,7 +23,7 @@ interface ProjectFrameProps {
  *   运行时只提供 react、react-dom/client、vue 与工程内文件。
  * 两种方式都先注入诊断脚本，报错进查看器的控制台。
  */
-export default function ProjectFrame({ title, files, entry }: ProjectFrameProps) {
+export default function ProjectFrame({ title, files, entry, conversationId }: ProjectFrameProps) {
     const html = useMemo(() => {
         if (!/\.html?$/i.test(entry)) return undefined;
         try {
@@ -33,12 +35,7 @@ export default function ProjectFrame({ title, files, entry }: ProjectFrameProps)
 
     if (html !== undefined) {
         return (
-            <iframe
-                srcDoc={injectConsoleScript(html)}
-                className="flex-1 w-full min-h-0 border-0 bg-white"
-                sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-                title={title}
-            />
+            <DesktopMarkupPreview code={injectConsoleScript(html)} title={title} conversationId={conversationId} scripts fill />
         );
     }
     return <RuntimeFrame title={title} files={files} entry={entry} />;

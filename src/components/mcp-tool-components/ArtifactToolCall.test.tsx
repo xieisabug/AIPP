@@ -134,12 +134,8 @@ describe("ArtifactToolCall", () => {
         expect(mockInvoke).toHaveBeenCalledWith("list_conversation_artifacts", { conversationId: 9 });
     });
 
-    it("should open the exact version this call published", async () => {
-        mockInvoke.mockImplementation(async (command: string) =>
-            command === "list_conversation_artifacts"
-                ? [{ artifact_key: "tools/ledger", title: "记账本", language: "tsx", preview_type: "tsx", entry_file: "App.tsx", code: "x", updated_at: "" }]
-                : "ok",
-        );
+    it("should open the exact saved version even after it is removed from the sidebar", async () => {
+        mockInvoke.mockResolvedValue("ok");
         const versioned = JSON.stringify([
             { type: "json", json: { artifact_key: "tools/ledger", title: "记账本", preview_type: "tsx", version: 3 } },
         ]);
@@ -149,6 +145,8 @@ describe("ArtifactToolCall", () => {
         await waitFor(() =>
             expect(mockInvoke).toHaveBeenCalledWith("run_artifacts", expect.objectContaining({ artifactKey: "tools/ledger", version: 3 })),
         );
+        expect(mockInvoke).not.toHaveBeenCalledWith("list_conversation_artifacts", expect.anything());
+        expect(mockInvoke.mock.calls[0][1]).not.toHaveProperty("dbId");
     });
 
     it("should tell the user when the artifact no longer exists", async () => {

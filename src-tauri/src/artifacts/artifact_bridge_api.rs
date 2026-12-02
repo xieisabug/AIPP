@@ -3,6 +3,7 @@ use serde_json::Value as JsonValue;
 use tauri::State;
 
 use super::artifact_data_db::{ArtifactDataDatabase, ExecuteResult, QueryResult, TableInfo};
+use super::versions::{ArtifactVersionRef, READ_ONLY_MESSAGE};
 use crate::api::ai::config::{get_network_proxy_from_config, get_request_timeout_from_config};
 use crate::api::butler_api::is_butler_system_assistant;
 use crate::api::genai_client;
@@ -36,13 +37,38 @@ pub struct DbBatchExecuteRequest {
     pub sql: String,
 }
 
+fn database_for_read(
+    app: &tauri::AppHandle, db_id: &str, version: Option<&ArtifactVersionRef>,
+) -> Result<ArtifactDataDatabase, String> {
+    if let Some(version) = version {
+        let (read_only, bound_db) = version.access(app)?;
+        if read_only {
+            if bound_db.as_deref() != Some(db_id) {
+                return Err("只能读取该版本发布时绑定的数据库".into());
+            }
+            return ArtifactDataDatabase::open_read_only(app, db_id);
+        }
+    }
+    ArtifactDataDatabase::new(app, db_id)
+}
+
+fn require_writable_version(app: &tauri::AppHandle, version: Option<&ArtifactVersionRef>) -> Result<(), String> {
+    if let Some(version) = version {
+        if version.access(app)?.0 {
+            return Err(READ_ONLY_MESSAGE.into());
+        }
+    }
+    Ok(())
+}
+
 /// 执行 SQL 查询语句 (SELECT)
 #[tauri::command]
 pub fn artifact_db_query(
     app_handle: tauri::AppHandle,
     request: DbQueryRequest,
+    preview_version: Option<ArtifactVersionRef>,
 ) -> Result<QueryResult, String> {
-    let db = ArtifactDataDatabase::new(&app_handle, &request.db_id)?;
+    let db = database_for_read(&app_handle, &request.db_id, preview_version.as_ref())?;
     db.query(&request.sql, request.params)
 }
 
@@ -51,7 +77,9 @@ pub fn artifact_db_query(
 pub fn artifact_db_execute(
     app_handle: tauri::AppHandle,
     request: DbExecuteRequest,
+    preview_version: Option<ArtifactVersionRef>,
 ) -> Result<ExecuteResult, String> {
+    require_writable_version(&app_handle, preview_version.as_ref())?;
     let db = ArtifactDataDatabase::new(&app_handle, &request.db_id)?;
     db.execute(&request.sql, request.params)
 }
@@ -61,7 +89,9 @@ pub fn artifact_db_execute(
 pub fn artifact_db_batch_execute(
     app_handle: tauri::AppHandle,
     request: DbBatchExecuteRequest,
+    preview_version: Option<ArtifactVersionRef>,
 ) -> Result<(), String> {
+    require_writable_version(&app_handle, preview_version.as_ref())?;
     let db = ArtifactDataDatabase::new(&app_handle, &request.db_id)?;
     db.execute_batch(&request.sql)
 }
@@ -71,8 +101,9 @@ pub fn artifact_db_batch_execute(
 pub fn artifact_db_get_tables(
     app_handle: tauri::AppHandle,
     db_id: String,
+    preview_version: Option<ArtifactVersionRef>,
 ) -> Result<Vec<TableInfo>, String> {
-    let db = ArtifactDataDatabase::new(&app_handle, &db_id)?;
+    let db = database_for_read(&app_handle, &db_id, preview_version.as_ref())?;
     db.get_tables()
 }
 
@@ -82,8 +113,9 @@ pub fn artifact_db_get_columns(
     app_handle: tauri::AppHandle,
     db_id: String,
     table_name: String,
+    preview_version: Option<ArtifactVersionRef>,
 ) -> Result<Vec<String>, String> {
-    let db = ArtifactDataDatabase::new(&app_handle, &db_id)?;
+    let db = database_for_read(&app_handle, &db_id, preview_version.as_ref())?;
     db.get_table_columns(&table_name)
 }
 
@@ -200,7 +232,9 @@ pub async fn artifact_ai_ask(
     app_handle: tauri::AppHandle,
     feature_config_state: State<'_, FeatureConfigState>,
     request: AiAskRequest,
+    preview_version: Option<ArtifactVersionRef>,
 ) -> Result<AiAskResponse, String> {
+    require_writable_version(&app_handle, preview_version.as_ref())?;
     // 使用 assistant_api::get_assistant 获取完整的助手信息
     let assistant_detail =
         crate::api::assistant_api::get_assistant(app_handle.clone(), request.assistant_id)

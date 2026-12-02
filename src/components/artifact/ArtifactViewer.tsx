@@ -31,7 +31,8 @@ import {
 import ArtifactPreviewCodeBlock from "@/components/ArtifactPreviewCodeBlock";
 import { useArtifactBridge } from "@/hooks/useArtifactBridge";
 import type { LogLine } from "@/hooks/useArtifactEvents";
-import type { ArtifactBridgeConfig } from "@/data/ArtifactCollection";
+import type { ArtifactBridgeConfig, ArtifactVersionRef } from "@/data/ArtifactCollection";
+import { DesktopMarkupPreview, ReadOnlyDrawioPreview } from "@/components/choices/ChoicePreview";
 import type { ArtifactProjectBuild } from "@/hooks/useArtifactVersionBuild";
 import { cn } from "@/utils/utils";
 import MermaidPreview from "./MermaidPreview";
@@ -69,6 +70,8 @@ export interface ArtifactViewerProps {
     /** 后端构建/启动日志。 */
     buildLogs: LogLine[];
     bridgeConfig?: ArtifactBridgeConfig;
+    previewVersion?: ArtifactVersionRef;
+    readOnly?: boolean;
     /** 侧栏等窄空间：工具栏只留图标。 */
     compact?: boolean;
     /** 宿主专属按钮（保存、临时配置等），放在工具栏右侧。 */
@@ -129,12 +132,14 @@ export default function ArtifactViewer({
     title,
     buildLogs,
     bridgeConfig,
+    previewVersion,
+    readOnly: readOnlyAtOpen,
     compact = false,
     actions,
     toolbarEnd,
     previewOverride,
     loadingHeader,
-    onFixWithAI,
+    onFixWithAI: requestFix,
     onCaptureElement,
     onOpenInWindow,
     onCodeChange,
@@ -149,7 +154,9 @@ export default function ArtifactViewer({
     const rootRef = useRef<HTMLDivElement | null>(null);
     const previewAreaRef = useRef<HTMLDivElement | null>(null);
     const urlIframeRef = useRef<HTMLIFrameElement | null>(null);
-    const [view, setView] = useState<ArtifactViewerView>("preview");
+    const [selectedView, setView] = useState<ArtifactViewerView>("preview");
+    const sourceOnly = type === "powershell" || type === "applescript";
+    const view = sourceOnly ? "code" : selectedView;
     const [runtimeEntries, setRuntimeEntries] = useState<ArtifactConsoleEntry[]>([]);
     const [reloadNonce, setReloadNonce] = useState(0);
     const [isFullscreen, setIsFullscreen] = useState(false);
@@ -172,15 +179,18 @@ export default function ArtifactViewer({
     const onCaptureElementRef = useRef(onCaptureElement);
     onCaptureElementRef.current = onCaptureElement;
 
+    const readOnly = readOnlyAtOpen ?? (currentVersion !== undefined && versions.length > 0 && currentVersion < versions[0].version);
+    const onFixWithAI = readOnly ? undefined : requestFix;
     const { sendConfig } = useArtifactBridge({
         iframeRef: urlIframeRef,
-        config: bridgeConfig ?? {},
+        config: readOnly ? { ...bridgeConfig, read_only: true } : bridgeConfig ?? {},
+        previewVersion,
         allowedOrigins: ["http://localhost", "http://127.0.0.1"],
     });
 
     useEffect(() => {
         sendConfig();
-    }, [sendConfig, bridgeConfig?.db_id, bridgeConfig?.assistant_id]);
+    }, [sendConfig, bridgeConfig?.db_id, bridgeConfig?.assistant_id, readOnly]);
 
     // 新内容：回到预览、清空运行时输出
     useEffect(() => {
@@ -511,6 +521,7 @@ export default function ArtifactViewer({
             case "md":
                 return <MarkdownPreview code={code} />;
             case "drawio":
+                if (readOnly) return <ReadOnlyDrawioPreview key={contentKey} title={title || "Draw.io"} content={code} fill />;
                 return (
                     <DrawioPreview
                         key={contentKey}
@@ -520,6 +531,16 @@ export default function ArtifactViewer({
                     />
                 );
             case "html":
+                return (
+                    <DesktopMarkupPreview
+                        key={`${contentKey}-${reloadNonce}`}
+                        code={htmlDocument}
+                        conversationId={previewVersion?.conversation_id}
+                        scripts
+                        fill
+                        title={title || "Artifact"}
+                    />
+                );
             case "svg":
             case "xml":
                 return (
@@ -550,6 +571,7 @@ export default function ArtifactViewer({
                         key={`${contentKey}-${reloadNonce}`}
                         title={title || "Artifact"}
                         files={projectFiles!}
+                        conversationId={previewVersion?.conversation_id}
                         entry={entryFile ?? projectFileNames[0] ?? ""}
                     />
                 );
@@ -739,7 +761,7 @@ export default function ArtifactViewer({
                         <DropdownMenuTrigger asChild>
                             <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" aria-label="切换版本">
                                 v{currentVersion}
-                                {currentVersion !== versions[0]?.version && <span className="text-muted-foreground">（旧版）</span>}
+                                {readOnly && <span className="text-muted-foreground">（旧版只读）</span>}
                                 <ChevronDown className="h-3.5 w-3.5" />
                             </Button>
                         </DropdownMenuTrigger>
@@ -760,6 +782,7 @@ export default function ArtifactViewer({
                         </DropdownMenuContent>
                     </DropdownMenu>
                 )}
+                {readOnly && versions.length < 2 && <span className="text-xs text-muted-foreground">旧版只读</span>}
                 {actions}
                 {type && code && (
                     <>
@@ -808,13 +831,13 @@ export default function ArtifactViewer({
                         <RotateCw className={iconSize} />
                     </Button>
                 )}
-                {previewUrl && needsDevServer(type) && !compact && (
+                {previewUrl && needsDevServer(type) && !compact && !readOnly && (
                     <Button variant="ghost" size="icon" iconLabel="在浏览器中打开" onClick={() => void openUrl(previewUrl)}>
                         <ExternalLink className={iconSize} />
                     </Button>
                 )}
                 {onOpenInWindow ? (
-                    <Button variant="ghost" size="icon" iconLabel="在预览窗口打开" onClick={onOpenInWindow}>
+                    <Button variant="ghost" size="icon" iconLabel="在预览窗口打开" onClick={onOpenInWindow} disabled={!type && buildLogs.length === 0}>
                         <PanelTopOpen className={iconSize} />
                     </Button>
                 ) : (
@@ -827,7 +850,7 @@ export default function ArtifactViewer({
                         {isFullscreen ? <Minimize2 className={iconSize} /> : <Maximize2 className={iconSize} />}
                     </Button>
                 )}
-                <Tabs value={view} onValueChange={(value) => setView(value as ArtifactViewerView)}>
+                {!sourceOnly && <Tabs value={view} onValueChange={(value) => setView(value as ArtifactViewerView)}>
                     <TabsList className={compact ? "h-8" : undefined}>
                         <TabsTrigger value="preview">预览</TabsTrigger>
                         <TabsTrigger value="code" disabled={!code && !projectFiles}>
@@ -842,12 +865,12 @@ export default function ArtifactViewer({
                             )}
                         </TabsTrigger>
                     </TabsList>
-                </Tabs>
+                </Tabs>}
                 {toolbarEnd}
             </div>
 
             <div ref={previewAreaRef} className="relative flex flex-1 flex-col min-h-0">
-                {view === "preview" && type === "project" && projectBuild && !projectBuild.url && projectFiles?.["package.json"] && (
+                {view === "preview" && type === "project" && !readOnly && projectBuild && !projectBuild.url && projectFiles?.["package.json"] && (
                     <form
                         className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
                         data-aipp-slot="artifact-viewer-build"
@@ -877,7 +900,7 @@ export default function ArtifactViewer({
                     </form>
                 )}
                 {/* 预览始终挂载，切到代码/控制台不重载页面、不丢运行状态 */}
-                <div className={cn("flex flex-1 flex-col min-h-0", view !== "preview" && "hidden")}>{renderPreview()}</div>
+                {!sourceOnly && <div className={cn("flex flex-1 flex-col min-h-0", view !== "preview" && "hidden")}>{renderPreview()}</div>}
                 {view === "code" && renderCode()}
                 {view === "console" && renderConsole()}
 

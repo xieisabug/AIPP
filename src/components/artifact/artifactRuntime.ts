@@ -11,6 +11,8 @@ export type ArtifactPreviewType =
     | "markdown"
     | "md"
     | "drawio"
+    | "powershell"
+    | "applescript"
     /** 多文件版本：按工程在浏览器内加载（见 ProjectFrame）。 */
     | "project";
 
@@ -24,6 +26,8 @@ const PREVIEW_TYPES: readonly ArtifactPreviewType[] = [
     "markdown",
     "md",
     "drawio",
+    "powershell",
+    "applescript",
     "project",
 ];
 
@@ -110,6 +114,9 @@ export function codeLanguageFor(type: ArtifactPreviewType | null): string {
             return "mermaid";
         case "html":
             return "html";
+        case "powershell":
+        case "applescript":
+            return type;
         case "svg":
         case "xml":
         case "drawio":
@@ -139,6 +146,8 @@ export function codeLanguageForFile(name: string): string {
         md: "markdown",
         svg: "xml",
         xml: "xml",
+        ps1: "powershell",
+        applescript: "applescript",
     };
     return map[ext] ?? "text";
 }
@@ -154,6 +163,8 @@ export function sourceFileExtension(type: ArtifactPreviewType): string {
             return "md";
         case "mermaid":
             return "mmd";
+        case "powershell":
+            return "ps1";
         case "project":
             return "txt";
         default:
@@ -171,6 +182,8 @@ const TYPE_LABELS: Record<ArtifactPreviewType, string> = {
     markdown: "Markdown",
     md: "Markdown",
     drawio: "Draw.io",
+    powershell: "PowerShell",
+    applescript: "AppleScript",
     project: "多文件工程",
 };
 

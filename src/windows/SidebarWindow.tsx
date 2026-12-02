@@ -12,7 +12,7 @@ import EmbeddedArtifactPreview from "../components/EmbeddedArtifactPreview";
 import RawTextRenderer from "../components/RawTextRenderer";
 import UnifiedMarkdown from "../components/UnifiedMarkdown";
 import { cn } from "../utils/utils";
-import { buildPreviewPayloadFromContextItem, hydrateContextPreview } from "../components/chat-sidebar/contextPreview";
+import { hydrateContextPreview } from "../components/chat-sidebar/contextPreview";
 import { pluginRuntime, type LoadedPlugin } from "../services/PluginRuntime";
 
 // Preview mode: 'artifact' shows EmbeddedArtifactPreview, 'context' shows context details
@@ -68,14 +68,6 @@ function SidebarWindow() {
     });
     const [previewMode, setPreviewMode] = useState<PreviewMode>('none');
     const [contextPreview, setContextPreview] = useState<ContextPreview | null>(null);
-    const [previewPayload, setPreviewPayload] = useState<{
-        lang: string;
-        inputStr: string;
-        dbId?: string;
-        assistantId?: number;
-        artifactKey?: string;
-        entryFile?: string;
-    } | null>(null);
     const [dataReceived, setDataReceived] = useState(false);
     const [hasAutoPreviewedLatest, setHasAutoPreviewedLatest] = useState(false);
     const [pluginList, setPluginList] = useState<LoadedPlugin[]>([]);
@@ -163,14 +155,6 @@ function SidebarWindow() {
             // Auto-preview it
             setPreviewMode('artifact');
             setContextPreview(null);
-            setPreviewPayload({
-                lang: latestArtifact.language,
-                inputStr: latestArtifact.code,
-                dbId: latestArtifact.dbId,
-                assistantId: latestArtifact.assistantId,
-                artifactKey: latestArtifact.artifactKey,
-                entryFile: latestArtifact.entryFile,
-            });
             setHasAutoPreviewedLatest(true);
 
             const conversationId = sidebarData.conversationId ? parseInt(sidebarData.conversationId, 10) : undefined;
@@ -255,14 +239,6 @@ function SidebarWindow() {
         // Switch to artifact preview mode
         setPreviewMode('artifact');
         setContextPreview(null);
-        setPreviewPayload({
-            lang: artifact.language,
-            inputStr: artifact.code,
-            dbId: artifact.dbId,
-            assistantId: artifact.assistantId,
-            artifactKey: artifact.artifactKey,
-            entryFile: artifact.entryFile,
-        });
         
         // Call run_artifacts to start the preview
         const conversationId = sidebarData.conversationId ? parseInt(sidebarData.conversationId, 10) : undefined;
@@ -298,7 +274,6 @@ function SidebarWindow() {
             context: item,
             loading: item.previewStatus === 'needs_load',
         });
-        setPreviewPayload(buildPreviewPayloadFromContextItem(item));
 
         if (item.previewStatus !== 'needs_load') {
             return;
@@ -315,7 +290,6 @@ function SidebarWindow() {
                 context: hydratedItem,
                 loading: false,
             });
-            setPreviewPayload(buildPreviewPayloadFromContextItem(hydratedItem));
         } catch (error) {
             if (requestId !== contextRequestIdRef.current) {
                 return;
@@ -329,7 +303,6 @@ function SidebarWindow() {
                 loading: false,
                 error: error instanceof Error ? error.message : String(error),
             });
-            setPreviewPayload(null);
         }
     }, [cacheContextItem]);
 
@@ -372,26 +345,7 @@ function SidebarWindow() {
     const handleClearPreview = useCallback(() => {
         setPreviewMode('none');
         setContextPreview(null);
-        setPreviewPayload(null);
     }, []);
-
-    const handleOpenInPreviewWindow = useCallback(() => {
-        if (!previewPayload) return;
-        const conversationId = sidebarData.conversationId ? parseInt(sidebarData.conversationId, 10) : undefined;
-        invoke("run_artifacts", {
-            lang: previewPayload.lang,
-            inputStr: previewPayload.inputStr,
-            conversationId,
-            dbId: previewPayload.dbId,
-            assistantId: previewPayload.assistantId,
-            artifactKey: previewPayload.artifactKey,
-            entryFile: previewPayload.entryFile,
-        }).catch((error) => {
-            console.error("Failed to open preview in preview window:", error);
-        });
-    }, [previewPayload, sidebarData.conversationId]);
-
-    const canOpenInPreviewWindow = !!previewPayload;
 
     const handleOpenUrl = useCallback((url?: string) => {
         if (!url) return;
@@ -580,12 +534,7 @@ function SidebarWindow() {
 
         if (previewMode === 'artifact') {
             // Use embedded artifact preview component
-            return (
-                <EmbeddedArtifactPreview
-                    className="flex-1"
-                    onOpenInWindow={canOpenInPreviewWindow ? handleOpenInPreviewWindow : undefined}
-                />
-            );
+            return <EmbeddedArtifactPreview className="flex-1" />;
         }
 
         if (previewMode === 'context' && contextPreview) {

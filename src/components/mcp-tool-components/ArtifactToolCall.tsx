@@ -78,6 +78,14 @@ function artifactKindLabel(language?: string): string {
 }
 
 export async function openPublishedArtifact(conversationId: number, result: ShowArtifactResult) {
+    if (result.version != null) {
+        await invoke("run_artifacts", {
+            conversationId, artifactKey: result.artifact_key, version: result.version,
+            lang: result.language ?? result.preview_type ?? "", inputStr: "",
+            ...artifactPreviewTarget(),
+        });
+        return;
+    }
     const items = await invoke<ConversationArtifactItem[]>("list_conversation_artifacts", { conversationId });
     const item = items.find((candidate) => candidate.artifact_key === result.artifact_key);
     if (!item) {
@@ -92,7 +100,6 @@ export async function openPublishedArtifact(conversationId: number, result: Show
         assistantId: item.assistant_id ?? undefined,
         artifactKey: item.artifact_key,
         entryFile: item.entry_file,
-        version: result.version,
         ...artifactPreviewTarget(),
     });
 }

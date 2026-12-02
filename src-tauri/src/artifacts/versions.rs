@@ -38,12 +38,23 @@ pub struct ArtifactVersionSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArtifactVersionRef {
+    pub conversation_id: i64,
+    pub artifact_key: String,
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtifactVersionDetail {
     #[serde(flatten)]
     pub summary: ArtifactVersionSummary,
     pub artifact_key: String,
     pub db_id: Option<String>,
     pub assistant_id: Option<i64>,
+    pub read_only: bool,
+    /// 只在打包收藏时读取，普通预览不传输构建产物。
+    #[serde(skip)]
+    pub build: Option<Project>,
     /// 文件名 → base64 原始字节（与比选工程快照同格式）。
     pub files: Project,
 }
@@ -99,7 +110,7 @@ pub(crate) fn schema(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// 保存某个版本的构建输出（文件名 → base64）。版本不存在时返回 false。
+/// 仅给当前版本保存构建输出；构建期间发布了新版或删除了原版时返回 false。
 pub(crate) fn set_build_in(
     conn: &Connection,
     conversation_id: i64,
@@ -108,7 +119,8 @@ pub(crate) fn set_build_in(
     build: &Project,
 ) -> Result<bool> {
     let changed = conn.execute(
-        "UPDATE artifact_version SET build=?4 WHERE conversation_id=?1 AND artifact_key=?2 AND version=?3",
+        "UPDATE artifact_version SET build=?4 WHERE conversation_id=?1 AND artifact_key=?2 AND version=?3
+         AND version=(SELECT MAX(version) FROM artifact_version WHERE conversation_id=?1 AND artifact_key=?2)",
         params![conversation_id, artifact_key, version, serde_json::to_string(build)?],
     )?;
     Ok(changed > 0)
@@ -363,24 +375,27 @@ pub(crate) fn get_version_in(
     conversation_id: i64,
     artifact_key: &str,
     version: Option<i64>,
+    include_build: bool,
 ) -> Result<Option<ArtifactVersionDetail>> {
     let row = conn
         .query_row(
             &format!(
-                "SELECT {SUMMARY_COLUMNS}, files, db_id, assistant_id FROM artifact_version
+                "SELECT {SUMMARY_COLUMNS}, files, db_id, assistant_id, {IS_HISTORICAL}, CASE WHEN ?4 THEN build END FROM artifact_version
                  WHERE conversation_id=?1 AND artifact_key=?2 AND (?3 IS NULL OR version=?3)
                  ORDER BY version DESC LIMIT 1"
             ),
-            params![conversation_id, artifact_key, version],
-            |r| Ok((read_summary(r)?, r.get::<_, String>(8)?, r.get(9)?, r.get(10)?)),
+            params![conversation_id, artifact_key, version, include_build],
+            |r| Ok((read_summary(r)?, r.get::<_, String>(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get::<_, Option<String>>(12)?)),
         )
         .optional()?;
-    let Some((summary, files, db_id, assistant_id)) = row else { return Ok(None) };
+    let Some((summary, files, db_id, assistant_id, read_only, build)) = row else { return Ok(None) };
     Ok(Some(ArtifactVersionDetail {
         summary,
         artifact_key: artifact_key.to_string(),
         db_id,
         assistant_id,
+        read_only,
+        build: build.as_deref().map(serde_json::from_str).transpose()?,
         files: serde_json::from_str(&files)?,
     }))
 }
@@ -399,7 +414,31 @@ pub fn get_version(
     artifact_key: &str,
     version: Option<i64>,
 ) -> Result<Option<ArtifactVersionDetail>> {
-    get_version_in(&db(app)?, conversation_id, artifact_key, version)
+    get_version_in(&db(app)?, conversation_id, artifact_key, version, false)
+}
+
+pub fn get_version_for_collection(
+    app: &AppHandle, conversation_id: i64, artifact_key: &str, version: Option<i64>,
+) -> Result<Option<ArtifactVersionDetail>> {
+    get_version_in(&db(app)?, conversation_id, artifact_key, version, true)
+}
+
+const IS_HISTORICAL: &str = "version < (SELECT MAX(version) FROM artifact_version WHERE conversation_id=?1 AND artifact_key=?2)";
+pub const READ_ONLY_MESSAGE: &str = "旧版仅供查看，请切换到最新版后再操作";
+
+/// 每次访问绑定资源时重新检查，以覆盖预览打开后发布了新版或原版本已清理的情况。
+impl ArtifactVersionRef {
+    pub fn access(&self, app: &AppHandle) -> Result<(bool, Option<String>), String> {
+        self.access_in(&db(app).map_err(|e| e.to_string())?)
+    }
+
+    fn access_in(&self, conn: &Connection) -> Result<(bool, Option<String>), String> {
+        conn.query_row(
+            &format!("SELECT {IS_HISTORICAL}, db_id FROM artifact_version WHERE conversation_id=?1 AND artifact_key=?2 AND version=?3"),
+            params![self.conversation_id, self.artifact_key, self.version],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional().map_err(|e| e.to_string())?.ok_or_else(|| "该 Artifact 版本已不存在".to_string())
+    }
 }
 
 /// 某个 Artifact 的最新版本概况。

@@ -24,6 +24,8 @@
  */
 
 export interface ArtifactConfig {
+    /** 历史版本只能读取已绑定的数据。 */
+    read_only?: boolean;
     db_id?: string;
     assistant_id?: number;
     artifact_id?: number;

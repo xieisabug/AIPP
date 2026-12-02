@@ -40,6 +40,7 @@ export interface ArtifactData {
     /** 会话 Artifact 的身份（由后端按版本快照附上）。 */
     artifact_key?: string;
     version?: number;
+    read_only?: boolean;
     entry_file?: string;
     multi_file?: boolean;
     language?: string;

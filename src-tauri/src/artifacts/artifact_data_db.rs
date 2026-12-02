@@ -71,6 +71,26 @@ impl ArtifactDataDatabase {
         Ok(ArtifactDataDatabase { conn })
     }
 
+    pub(super) fn open_read_only(app_handle: &tauri::AppHandle, db_id: &str) -> Result<Self, String> {
+        Self::validate_db_id(db_id)?;
+        let path = Self::get_artifact_data_dir(app_handle)?.join(format!("{db_id}.db"));
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| format!("无法以只读方式打开此版本的数据库：{e}"))?;
+        Ok(Self::with_read_only_authorizer(conn))
+    }
+
+    fn with_read_only_authorizer(conn: Connection) -> Self {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
+            AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive | AuthAction::Function { .. } => Authorization::Allow,
+            AuthAction::Pragma { pragma_name, pragma_value } if
+                matches!(pragma_name.to_ascii_lowercase().as_str(), "table_info" | "table_xinfo" | "table_list" | "index_list" | "index_info" | "index_xinfo" | "foreign_key_list")
+                || (pragma_name.eq_ignore_ascii_case("user_version") && pragma_value.is_none()) => Authorization::Allow,
+            _ => Authorization::Deny,
+        }));
+        Self { conn }
+    }
+
     /// 执行查询语句 (SELECT)
     pub fn query(&self, sql: &str, params: Vec<JsonValue>) -> Result<QueryResult, String> {
         let mut stmt =
@@ -254,15 +274,5 @@ fn row_value_to_json(row: &rusqlite::Row, idx: usize) -> Result<JsonValue, Strin
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_validate_db_id() {
-        assert!(ArtifactDataDatabase::validate_db_id("my-app").is_ok());
-        assert!(ArtifactDataDatabase::validate_db_id("my_app_123").is_ok());
-        assert!(ArtifactDataDatabase::validate_db_id("").is_err());
-        assert!(ArtifactDataDatabase::validate_db_id("../evil").is_err());
-        assert!(ArtifactDataDatabase::validate_db_id("a".repeat(65).as_str()).is_err());
-    }
-}
+#[path = "artifact_data_db_tests.rs"]
+mod tests;

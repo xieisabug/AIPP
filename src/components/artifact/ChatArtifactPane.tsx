@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { toast } from "sonner";
 import EmbeddedArtifactPreview from "@/components/EmbeddedArtifactPreview";
 import { WindowControls } from "@/components/window/WindowTitleBar";
 import { ARTIFACT_PANE_WINDOW, closeArtifactPane } from "./artifactPane";
@@ -65,12 +63,6 @@ export default function ChatArtifactPane() {
         [available],
     );
 
-    const popOut = useCallback(() => {
-        invoke("pop_out_artifact_preview", { sourceWindow: ARTIFACT_PANE_WINDOW })
-            .then(() => closeArtifactPane())
-            .catch((error) => toast.error(`在预览窗口打开失败：${String(error)}`));
-    }, []);
-
     return (
         <div ref={rootRef} className="relative flex h-full shrink-0" style={{ width }} data-aipp-slot="chat-artifact-pane">
             <div
@@ -87,7 +79,7 @@ export default function ChatArtifactPane() {
                     className="flex-1"
                     windowLabel={ARTIFACT_PANE_WINDOW}
                     stopOnWindowClose={false}
-                    onOpenInWindow={popOut}
+                    onPoppedOut={closeArtifactPane}
                     onClose={closeArtifactPane}
                     trailing={<WindowControls />}
                 />

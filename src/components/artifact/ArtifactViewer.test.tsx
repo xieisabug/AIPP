@@ -1,7 +1,9 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ArtifactViewer from "./ArtifactViewer";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -34,11 +36,24 @@ function postFromFrame(frame: HTMLIFrameElement | null, level: string, message: 
     });
 }
 
+function previewFrame() {
+    return waitFor(() => {
+        const frame = document.querySelector("iframe");
+        if (!frame) throw new Error("等待预览文档");
+        return frame;
+    });
+}
+
 describe("ArtifactViewer", () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.mocked(convertFileSrc).mockImplementation((path) => `about:blank#${path}`);
+        mockInvokeHandler("prepare_preview_code_request_for_ui", (args) => args?.request);
+        mockInvokeHandler("create_choice_document", () => "preview-document");
+        mockInvokeHandler("close_choice_document", () => undefined);
     });
     afterEach(() => {
+        clearAllMockHandlers();
         vi.restoreAllMocks();
     });
 
@@ -58,18 +73,27 @@ describe("ArtifactViewer", () => {
 
     it("collects runtime errors only from its own iframe and hands them to the AI", async () => {
         const onFixWithAI = vi.fn().mockResolvedValue(true);
-        const { container } = render(
+        render(
             <ArtifactViewer
                 type="html"
-                code="<p>hi</p>"
+                code="<button onclick='this.textContent=1'>0</button>"
                 contentKey={1}
                 title="卡片"
                 buildLogs={[]}
                 onFixWithAI={onFixWithAI}
             />,
         );
-        const frame = container.querySelector("iframe");
-        expect(frame?.getAttribute("srcdoc")).toContain("__aippConsoleInstalled");
+        const frame = await previewFrame();
+        expect(convertFileSrc).toHaveBeenCalledWith("preview-document", "aipp-choice");
+        expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+        expect(frame).toHaveAttribute("src");
+        expect(frame).not.toHaveAttribute("srcdoc");
+        expect(invoke).toHaveBeenCalledWith("create_choice_document", expect.objectContaining({
+            scripts: true, html: expect.stringContaining("__aippConsoleInstalled"),
+        }));
+        expect(invoke).toHaveBeenCalledWith("create_choice_document", expect.objectContaining({
+            html: expect.stringContaining("this.textContent=1"),
+        }));
 
         // 其他来源的消息不计入
         postFromFrame(null, "error", "foreign error");
@@ -88,26 +112,26 @@ describe("ArtifactViewer", () => {
         expect(report).not.toContain("foreign error");
     });
 
-    it("clears runtime output when new content arrives", () => {
-        const { container, rerender } = render(
+    it("clears runtime output when new content arrives", async () => {
+        const { rerender } = render(
             <ArtifactViewer type="html" code="<p>a</p>" contentKey={1} buildLogs={[]} />,
         );
-        postFromFrame(container.querySelector("iframe"), "error", "old error");
+        postFromFrame(await previewFrame(), "error", "old error");
         expect(screen.getByText("页面运行出现 1 个错误")).toBeTruthy();
 
         rerender(<ArtifactViewer type="html" code="<p>b</p>" contentKey={2} buildLogs={[]} />);
         expect(screen.queryByText(/页面运行出现/)).toBeNull();
     });
 
-    it("hides the fix action when no conversation can receive it", () => {
-        const { container } = render(<ArtifactViewer type="html" code="<p>a</p>" contentKey={1} buildLogs={[]} />);
-        postFromFrame(container.querySelector("iframe"), "error", "boom");
+    it("hides the fix action when no conversation can receive it", async () => {
+        render(<ArtifactViewer type="html" code="<p>a</p>" contentKey={1} buildLogs={[]} />);
+        postFromFrame(await previewFrame(), "error", "boom");
         expect(screen.queryByRole("button", { name: /让 AI 修复/ })).toBeNull();
     });
 
     it("should fill an element edit request into the conversation after picking an element", async () => {
         const onFixWithAI = vi.fn().mockResolvedValue(true);
-        const { container } = render(
+        render(
             <ArtifactViewer
                 type="html"
                 code="<button>开始</button>"
@@ -119,7 +143,7 @@ describe("ArtifactViewer", () => {
                 onFixWithAI={onFixWithAI}
             />,
         );
-        const frame = container.querySelector("iframe")!;
+        const frame = await previewFrame();
         const postToFrame = vi.spyOn(frame.contentWindow!, "postMessage");
 
         fireEvent.click(screen.getByRole("button", { name: "选择元素修改" }));
@@ -156,7 +180,7 @@ describe("ArtifactViewer", () => {
     it("should attach the element screenshot captured in the background", async () => {
         const onFixWithAI = vi.fn().mockResolvedValue(true);
         const onCaptureElement = vi.fn().mockResolvedValue("C:/tmp/element.png");
-        const { container } = render(
+        render(
             <ArtifactViewer
                 type="html"
                 code="<button>开始</button>"
@@ -166,7 +190,7 @@ describe("ArtifactViewer", () => {
                 onCaptureElement={onCaptureElement}
             />,
         );
-        const frame = container.querySelector("iframe")!;
+        const frame = await previewFrame();
         fireEvent.click(screen.getByRole("button", { name: "选择元素修改" }));
         await act(async () => {
             window.dispatchEvent(
@@ -186,11 +210,12 @@ describe("ArtifactViewer", () => {
         expect(onFixWithAI).toHaveBeenCalledWith(expect.stringContaining("截图：见附件"), ["C:/tmp/element.png"]);
     });
 
-    it("should leave pick mode on Escape while focus is still in the host page", () => {
-        const { container } = render(
+    it("should leave pick mode on Escape while focus is still in the host page", async () => {
+        render(
             <ArtifactViewer type="html" code="<p>a</p>" contentKey={1} buildLogs={[]} onFixWithAI={vi.fn()} />,
         );
-        const postToFrame = vi.spyOn(container.querySelector("iframe")!.contentWindow!, "postMessage");
+        const frame = await previewFrame();
+        const postToFrame = vi.spyOn(frame.contentWindow!, "postMessage");
         fireEvent.click(screen.getByRole("button", { name: "选择元素修改" }));
         expect(screen.getByText(/点击页面中想修改的元素/)).toBeTruthy();
 
@@ -222,7 +247,7 @@ describe("ArtifactViewer", () => {
         );
         const trigger = screen.getByRole("button", { name: "切换版本" });
         expect(trigger.textContent).toContain("v2");
-        expect(trigger.textContent).toContain("旧版");
+        expect(trigger.textContent).toContain("旧版只读");
     });
 
     it("should offer a Bun build for multi-file versions with package.json and preview the build output", () => {
@@ -255,6 +280,18 @@ describe("ArtifactViewer", () => {
             />,
         );
         expect(screen.queryByRole("button", { name: "用 Bun 安装依赖并构建" })).toBeNull();
+    });
+
+    it("marks a historical project read-only before history loads and keeps its saved build viewable", () => {
+        const build = vi.fn();
+        const props = { type: "project" as const, code: "", contentKey: 1, buildLogs: [], entryFile: "index.html",
+            projectFiles: { "package.json": btoa("{}"), "index.html": btoa("<p>v1</p>") }, readOnly: true, onFixWithAI: vi.fn() };
+        const { container, rerender } = render(<ArtifactViewer {...props} projectBuild={{ url: null, building: false, error: "", build }} />);
+        expect(screen.getByText("旧版只读")).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "用 Bun 安装依赖并构建" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "选择元素修改" })).toBeNull();
+        rerender(<ArtifactViewer {...props} projectBuild={{ url: "about:blank#built-v1", building: false, error: "", build }} />);
+        expect(container.querySelector("iframe")).toHaveAttribute("src", "about:blank#built-v1");
     });
 
     it("should compare the code with the previous version", async () => {
@@ -336,6 +373,17 @@ describe("ArtifactViewer", () => {
         await user.click(await screen.findByRole("option", { name: "B.tsx" }));
         expect(files).toHaveTextContent("B.tsx");
         expect(screen.getByTestId("code")).toHaveTextContent("export default 1");
+    });
+
+    it.each(["powershell", "applescript"] as const)("shows historical %s source without a runnable preview", (type) => {
+        const code = type === "powershell" ? 'Write-Output "hello"' : 'return "hello"';
+        const { container } = render(
+            <ArtifactViewer type={type} code={code} contentKey={1} buildLogs={[]} readOnly />,
+        );
+        expect(screen.getByTestId("code")).toHaveTextContent(code);
+        expect(screen.getByText("旧版只读")).toBeVisible();
+        expect(screen.queryByRole("tab", { name: "预览" })).toBeNull();
+        expect(container.querySelector("iframe")).toBeNull();
     });
 
     it("uses the override instead of the default preview", () => {

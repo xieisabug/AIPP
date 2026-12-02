@@ -1,6 +1,7 @@
 import { SavedChoicePreview, readPreviewReference } from "@/components/choices/ChoicePreview";
 import { useArtifactVersionBuild } from "@/hooks/useArtifactVersionBuild";
 import { invoke } from "@tauri-apps/api/core";
+import { toast } from "sonner";
 import EnvironmentInstallDialog from "@/components/EnvironmentInstallDialog";
 import ArtifactViewer from "@/components/artifact/ArtifactViewer";
 import { previewInstanceId } from "@/components/artifact/artifactRuntime";
@@ -16,8 +17,8 @@ interface EmbeddedArtifactPreviewProps {
     className?: string;
     /** 所在窗口标签：侧栏窗口 `sidebar`，聊天窗口分栏 `chat_ui`。后端按它投递预览、区分 React/Vue 预览实例。 */
     windowLabel?: string;
-    /** 在独立预览窗口打开当前内容。 */
-    onOpenInWindow?: () => void;
+    /** 当前内容已在独立窗口打开后通知宿主。 */
+    onPoppedOut?: () => void;
     /** 关闭面板（聊天窗口分栏）。 */
     onClose?: () => void;
     /** 工具栏最右侧的额外内容（聊天窗口分栏放 Windows 窗口按钮）。 */
@@ -30,7 +31,7 @@ interface EmbeddedArtifactPreviewProps {
 export default function EmbeddedArtifactPreview({
     className,
     windowLabel = "sidebar",
-    onOpenInWindow,
+    onPoppedOut,
     onClose,
     trailing,
     stopOnWindowClose,
@@ -50,7 +51,21 @@ export default function EmbeddedArtifactPreview({
     const choiceReference = content && content.type === "html" ? readPreviewReference(content.code) : null;
     const bridgeConfig = content ? { db_id: content.data.db_id, assistant_id: content.data.assistant_id } : undefined;
 
-
+    const popOut = async () => {
+        try {
+            const result = await invoke<string | null>("pop_out_artifact_preview", {
+                sourceWindow: windowLabel,
+                previewVersion: session.previewVersion,
+            });
+            if (result === null) {
+                toast.error("未找到当前预览，请重新打开后再试");
+                return;
+            }
+            onPoppedOut?.();
+        } catch (error) {
+            toast.error(`在预览窗口打开失败：${String(error)}`);
+        }
+    };
     // 多文件版本的 Bun 构建（只在看多文件版本时打开）
     const projectBuild = useArtifactVersionBuild({
         conversationId: session.conversationId,
@@ -69,8 +84,10 @@ export default function EmbeddedArtifactPreview({
                 title={content?.data.name}
                 buildLogs={session.logs}
                 bridgeConfig={bridgeConfig}
-                previewOverride={choiceReference ? <SavedChoicePreview reference={choiceReference} /> : undefined}
-                onOpenInWindow={onOpenInWindow}
+                previewVersion={session.previewVersion}
+                readOnly={session.readOnly}
+                previewOverride={choiceReference ? <SavedChoicePreview reference={choiceReference} readOnly={session.readOnly} /> : undefined}
+                onOpenInWindow={popOut}
                 toolbarEnd={
                     onClose || trailing ? (
                         <>

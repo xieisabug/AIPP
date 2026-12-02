@@ -17,6 +17,7 @@ use super::artifacts_db::{
 use crate::utils::bun_utils::BunUtils;
 
 pub use super::artifacts_db::ArtifactCollectionItem;
+pub use super::versions::ArtifactVersionRef as CollectionSource;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct SaveArtifactRequest {
@@ -35,20 +36,13 @@ pub struct SaveArtifactRequest {
     pub source: Option<CollectionSource>,
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct CollectionSource {
-    pub conversation_id: i64,
-    pub artifact_key: String,
-    pub version: i64,
-}
-
 /// 收藏某个版本时实际写入的类型与内容：单文件存入口代码，多文件存比选同款工程归档。
 fn pinned_version_content(
     app_handle: &tauri::AppHandle,
     source: &CollectionSource,
     requested_type: &str,
 ) -> Result<(String, String), String> {
-    let detail = crate::artifacts::versions::get_version(
+    let detail = crate::artifacts::versions::get_version_for_collection(
         app_handle,
         source.conversation_id,
         &source.artifact_key,
@@ -59,7 +53,7 @@ fn pinned_version_content(
     version_content(detail, requested_type)
 }
 
-fn version_content(
+pub(super) fn version_content(
     detail: crate::artifacts::versions::ArtifactVersionDetail,
     single_file_type: &str,
 ) -> Result<(String, String), String> {
@@ -81,7 +75,7 @@ fn version_content(
             entry_file: Some(detail.summary.entry_file.clone()),
         },
         files: Some(detail.files),
-        build: None,
+        build: detail.build,
     };
     Ok(("html".to_string(), archive.encode().map_err(|e| format!("{e:#}"))?))
 }
@@ -190,7 +184,7 @@ pub fn update_collection_from_source(app_handle: tauri::AppHandle, id: i64) -> R
         .as_deref()
         .and_then(collection_source::parse_source)
         .ok_or("这个收藏没有记录来源会话")?;
-    let detail = crate::artifacts::versions::get_version(&app_handle, source.conversation_id, &source.artifact_key, None)
+    let detail = crate::artifacts::versions::get_version_for_collection(&app_handle, source.conversation_id, &source.artifact_key, None)
         .map_err(|e| format!("读取 Artifact 版本：{e:#}"))?
         .ok_or("原会话里已找不到这个 Artifact")?;
     let latest = detail.summary.version;

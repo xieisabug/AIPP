@@ -43,7 +43,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7.11", features = ["compat"] }
 async-trait = "0.1"
 which = "6"
-rusqlite = { version = "0.31.0", features = ["bundled", "chrono", "functions"] }
+rusqlite = { version = "0.31.0", features = ["bundled", "chrono", "functions", "hooks"] }
 config = "0.14.0"
 futures = "0.3.30"
 chrono = { version = "0.4", features = ["serde"] }
@@ -124,7 +124,6 @@ arboard = { version = "3.4", features = ["image-data"] }
 tauri-plugin-updater = "2"
 
 [dev-dependencies]
-rusqlite = { version = "0.31.0", features = ["hooks"] }
 rstest = "0.18"
 tokio-test = "0.4"
 wat = "1"

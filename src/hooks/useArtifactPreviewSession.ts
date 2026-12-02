@@ -5,6 +5,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useArtifactEvents, type ArtifactData, type EnvironmentCheckData } from "@/hooks/useArtifactEvents";
 import { toPreviewType, type ArtifactPreviewType } from "@/components/artifact/artifactRuntime";
 import type { ProjectFiles } from "@/components/artifact/ProjectFrame";
+import type { ArtifactVersionRef } from "@/data/ArtifactCollection";
 
 /** 后端 `list_artifact_versions` 的一项。 */
 export interface ArtifactVersionSummary {
@@ -108,6 +109,8 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
 
     const handleReset = useCallback(() => {
         void stopRuntime(contentRef.current);
+        pendingInstallRef.current = { lang: "", inputStr: "", installing: false };
+        setEnvironment((prev) => prev.open ? { ...prev, open: false } : prev);
         setContent(null);
         setPreviewUrl(null);
     }, [stopRuntime]);
@@ -172,6 +175,9 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
     const conversationId = typeof content?.data.conversation_id === "number" ? content.data.conversation_id : undefined;
     const artifactKey = content?.data.artifact_key;
     const currentVersion = content?.data.version;
+    const previewVersion: ArtifactVersionRef | undefined = conversationId !== undefined && artifactKey && currentVersion !== undefined
+        ? { conversation_id: conversationId, artifact_key: artifactKey, version: currentVersion }
+        : undefined;
 
     // 版本列表：打开的是会话 Artifact 时读取，重新发布后刷新
     const [versions, setVersions] = useState<ArtifactVersionSummary[]>([]);
@@ -200,7 +206,7 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
 
     // 多文件版本：读取该版本的全部文件交给工程运行时
     const [projectFiles, setProjectFiles] = useState<ProjectFiles | null>(null);
-    const isProject = content?.type === "project";
+    const isProject = content?.type === "project" || content?.data.multi_file === true;
     useEffect(() => {
         setProjectFiles(null);
         if (!isProject || conversationId === undefined || !artifactKey) return;
@@ -247,8 +253,6 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
                 inputStr: "",
                 sourceWindow,
                 conversationId,
-                dbId: data.db_id,
-                assistantId: data.assistant_id,
                 artifactKey,
                 entryFile: data.entry_file,
                 version,
@@ -259,8 +263,9 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
     useEffect(() => {
         if (!followManifestUpdates || conversationId === undefined) return;
         const subscription = listen<{ conversation_id: number }>("artifact-manifest-updated", (event) => {
-            if (event.payload.conversation_id !== conversationId) return;
-            invoke("restore_artifact_preview", { sourceWindow: readyWindow ?? sourceWindow }).catch((error) =>
+            const displayed = contentRef.current?.data;
+            if (!displayed || displayed.conversation_id !== event.payload.conversation_id || displayed.read_only) return;
+            invoke("restore_artifact_preview", { sourceWindow: readyWindow ?? sourceWindow, followLatest: true }).catch((error) =>
                 console.warn("[ArtifactPreviewSession] refresh after manifest update failed", error),
             );
         });
@@ -295,6 +300,8 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
         conversationId,
         artifactKey,
         currentVersion,
+        previewVersion,
+        readOnly: content?.data.read_only === true,
         versions,
         selectVersion,
         loadVersionFiles,

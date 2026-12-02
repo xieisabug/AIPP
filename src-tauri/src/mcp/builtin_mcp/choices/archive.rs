@@ -3,6 +3,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
+use crate::artifacts::{collection_source, versions};
 use crate::utils::consent::Consent;
 
 pub const PREFIX: &str = "AIPP_CHOICE_ARCHIVE_V1\n";
@@ -37,6 +38,23 @@ impl Archive {
         }
         Ok(archive)
     }
+
+    /// 早期收藏缺少构建产物。仅当本机原版本的源码和入口仍与收藏一致时补回。
+    fn missing_build(
+        &self, source: Option<&str>,
+        load_version: impl FnOnce(&versions::ArtifactVersionRef) -> Result<Option<versions::ArtifactVersionDetail>>,
+    ) -> Result<Option<Project>> {
+        let Some(files) = self.files.as_ref() else { return Ok(None) };
+        let Some(origin) = source.and_then(collection_source::parse_source) else { return Ok(None) };
+        if self.build.is_some() || origin.version <= 0 || self.candidate.artifact_key.as_deref() != Some(origin.artifact_key.as_str()) {
+            return Ok(None);
+        }
+        let Some(detail) = load_version(&origin)? else { return Ok(None) };
+        if self.candidate.entry_file.as_deref() == Some(detail.summary.entry_file.as_str()) && *files == detail.files {
+            return Ok(detail.build);
+        }
+        Ok(None)
+    }
 }
 
 pub fn capture(app: &AppHandle, code: &str) -> Result<String> {
@@ -66,12 +84,35 @@ fn capture_from(conn: &Connection, code: &str) -> Result<String> {
 
 fn stored(app: &AppHandle, id: i64) -> Result<(String, Archive)> {
     let db = crate::artifacts::artifacts_db::ArtifactsDatabase::new(app)?;
-    let raw: String = db.conn.query_row(
-        "SELECT code FROM artifacts_collection WHERE id=?1 AND artifact_type='html'",
-        [id], |row| row.get(0),
-    ).context("找不到该收藏")?;
-    let archive = Archive::decode(&raw)?;
-    Ok((raw, archive))
+    let read = || db.conn.query_row(
+        "SELECT code,source FROM artifacts_collection WHERE id=?1 AND artifact_type='html'",
+        [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+    ).context("找不到该收藏");
+    let (raw, source) = read()?;
+    let mut archive = Archive::decode(&raw)?;
+    let build = archive.missing_build(source.as_deref(), |origin| {
+        versions::get_version_for_collection(app, origin.conversation_id, &origin.artifact_key, Some(origin.version))
+    });
+    match build {
+        Ok(None) => return Ok((raw, archive)),
+        Err(error) => {
+            tracing::warn!(id, %error, "Could not recover original Artifact build");
+            return Ok((raw, archive));
+        }
+        Ok(Some(build)) => archive.build = Some(build),
+    }
+    let repaired = archive.encode()?;
+    let changed = db.conn.execute(
+        "UPDATE artifacts_collection SET code=?1 WHERE id=?2 AND code=?3 AND source=?4",
+        params![repaired, id, raw, source],
+    )?;
+    if changed > 0 {
+        crate::sync::schedule_sync_after_local_change(app);
+        return Ok((repaired, archive));
+    }
+    let (current, _) = read()?;
+    let archive = Archive::decode(&current)?;
+    Ok((current, archive))
 }
 
 #[tauri::command]

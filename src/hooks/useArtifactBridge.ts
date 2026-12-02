@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type {
     ArtifactBridgeConfig,
+    ArtifactVersionRef,
     DbQueryResult,
     DbExecuteResult,
     DbTableInfo,
@@ -27,6 +28,8 @@ export interface UseArtifactBridgeOptions {
     iframeRef: React.RefObject<HTMLIFrameElement | null>;
     /** artifact 配置 */
     config: ArtifactBridgeConfig;
+    /** 宿主选择的会话版本，仅由宿主传给后端。 */
+    previewVersion?: ArtifactVersionRef;
     /** 允许的 origin（默认 localhost） */
     allowedOrigins?: string[];
 }
@@ -87,14 +90,21 @@ export function iframeTargetOrigin(iframe: HTMLIFrameElement | null, allowedOrig
  * 通过 postMessage 接收请求，调用 Tauri 命令，返回结果
  */
 export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifactBridgeReturn {
-    const { iframeRef, config, allowedOrigins = ['http://localhost', 'https://localhost'] } = options;
+    const { iframeRef, config, previewVersion, allowedOrigins = ['http://localhost', 'https://localhost'] } = options;
     const [isConnected, setIsConnected] = useState(false);
     const configRef = useRef(config);
+    const versionRef = useRef(previewVersion);
 
     // 保持 config 最新
-    useEffect(() => {
+    useLayoutEffect(() => {
         configRef.current = config;
-    }, [config]);
+        versionRef.current = previewVersion;
+    }, [config, previewVersion]);
+
+    const invokeForPreview = useCallback(<T>(command: string, args: Record<string, unknown>) => {
+        const version = versionRef.current;
+        return invoke<T>(command, version ? { ...args, previewVersion: version } : args);
+    }, []);
 
     // 验证消息来源
     const isValidOrigin = useCallback((origin: string): boolean => {
@@ -103,34 +113,34 @@ export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifac
 
     // 处理数据库查询
     const handleDbQuery = useCallback(async (dbId: string, sql: string, params: unknown[]): Promise<DbQueryResult> => {
-        return invoke<DbQueryResult>('artifact_db_query', {
+        return invokeForPreview<DbQueryResult>('artifact_db_query', {
             request: { db_id: dbId, sql, params }
         });
-    }, []);
+    }, [invokeForPreview]);
 
     // 处理数据库执行
     const handleDbExecute = useCallback(async (dbId: string, sql: string, params: unknown[]): Promise<DbExecuteResult> => {
-        return invoke<DbExecuteResult>('artifact_db_execute', {
+        return invokeForPreview<DbExecuteResult>('artifact_db_execute', {
             request: { db_id: dbId, sql, params }
         });
-    }, []);
+    }, [invokeForPreview]);
 
     // 处理批量执行
     const handleDbBatchExecute = useCallback(async (dbId: string, sql: string): Promise<void> => {
-        return invoke<void>('artifact_db_batch_execute', {
+        return invokeForPreview<void>('artifact_db_batch_execute', {
             request: { db_id: dbId, sql }
         });
-    }, []);
+    }, [invokeForPreview]);
 
     // 获取表列表
     const handleDbGetTables = useCallback(async (dbId: string): Promise<DbTableInfo[]> => {
-        return invoke<DbTableInfo[]>('artifact_db_get_tables', { dbId });
-    }, []);
+        return invokeForPreview<DbTableInfo[]>('artifact_db_get_tables', { dbId });
+    }, [invokeForPreview]);
 
     // 获取列信息
     const handleDbGetColumns = useCallback(async (dbId: string, tableName: string): Promise<string[]> => {
-        return invoke<string[]>('artifact_db_get_columns', { dbId, tableName });
-    }, []);
+        return invokeForPreview<string[]>('artifact_db_get_columns', { dbId, tableName });
+    }, [invokeForPreview]);
 
     // 调用 AI 助手
     const handleAiAsk = useCallback(async (
@@ -139,7 +149,7 @@ export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifac
         context?: string,
         systemPrompt?: string
     ): Promise<AiAskResponse> => {
-        return invoke<AiAskResponse>('artifact_ai_ask', {
+        return invokeForPreview<AiAskResponse>('artifact_ai_ask', {
             request: {
                 assistant_id: assistantId,
                 prompt,
@@ -147,7 +157,7 @@ export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifac
                 system_prompt: systemPrompt
             }
         });
-    }, []);
+    }, [invokeForPreview]);
 
     // 获取助手列表
     const handleGetAssistants = useCallback(async (): Promise<AssistantBasicInfo[]> => {
@@ -176,6 +186,9 @@ export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifac
             const currentConfig = configRef.current;
             const dbId = currentConfig.db_id;
             const assistantId = currentConfig.assistant_id;
+            if (currentConfig.read_only && ['db_execute', 'db_batch_execute', 'ai_ask'].includes(message.type)) {
+                throw new Error('旧版仅供查看，请切换到最新版后再操作');
+            }
 
             switch (message.type) {
                 case 'db_query': {
@@ -260,8 +273,8 @@ export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifac
         }
 
         // 发送响应回 iframe
-        if (iframeRef.current?.contentWindow) {
-            iframeRef.current.contentWindow.postMessage(response, event.origin);
+        if (iframeRef.current?.contentWindow === iframeWindow) {
+            iframeWindow.postMessage(response, event.origin);
         }
     }, [isValidOrigin, handleDbQuery, handleDbExecute, handleDbBatchExecute, handleDbGetTables, handleDbGetColumns, handleAiAsk, handleGetAssistants, iframeRef]);
 

@@ -115,6 +115,32 @@ describe("useArtifactBridge", () => {
         expect(contentWindow.postMessage.mock.calls[0][0]).toMatchObject({ id: "c", success: false });
     });
 
+    it("reads the historical binding and rejects writes and assistant calls in a historical preview", async () => {
+        const query = vi.fn(() => ({ rows: [[42]], columns: ["amount"], row_count: 1 }));
+        const change = vi.fn();
+        mockInvokeHandler("artifact_db_query", query);
+        for (const command of ["artifact_db_execute", "artifact_db_batch_execute", "artifact_ai_ask"]) {
+            mockInvokeHandler(command, change);
+        }
+        const { iframe, contentWindow } = fakeIframe("http://localhost:4100/");
+        const previewVersion = { conversation_id: 7, artifact_key: "ledger", version: 1 };
+        renderHook(() => useArtifactBridge({
+            iframeRef: { current: iframe }, config: { db_id: "old-db", assistant_id: 11, read_only: true },
+            previewVersion, allowedOrigins: ORIGINS,
+        }));
+        for (const type of ["db_query", "db_execute", "db_batch_execute", "ai_ask"]) {
+            dispatchFromFrame(contentWindow, { id: type, type, payload: { sql: "SELECT 42", previewVersion: { version: 2 } } });
+        }
+        await waitFor(() => expect(contentWindow.postMessage).toHaveBeenCalledTimes(4));
+        expect(query).toHaveBeenCalledWith({ request: { db_id: "old-db", sql: "SELECT 42", params: [] }, previewVersion });
+        expect(change).not.toHaveBeenCalled();
+        for (const id of ["db_execute", "db_batch_execute", "ai_ask"]) {
+            expect(contentWindow.postMessage).toHaveBeenCalledWith(
+                expect.objectContaining({ id, success: false, error: expect.stringContaining("旧版") }), "http://localhost:4100",
+            );
+        }
+    });
+
     it("should ignore messages from other frames", async () => {
         const query = vi.fn();
         mockInvokeHandler("artifact_db_query", query);
