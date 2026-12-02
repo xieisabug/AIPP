@@ -44,7 +44,7 @@
     },
     "productName": "Aipp",
     "mainBinaryName": "Aipp",
-    "version": "1.7.4",
+    "version": "1.8.0",
     "identifier": "com.xieisabug.aipp",
     "plugins": {
         "updater": {
