@@ -105,6 +105,7 @@ function memoryStorage() {
 // 先卸载组件再恢复全局对象，避免卸载前的异步刷新写入未替换的 localStorage。
 afterEach(() => {
     cleanup();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
 });
 
@@ -718,19 +719,21 @@ describe("ButlerGroupChat", () => {
     });
 
     it("should restore the reporting member's words when opening an active group", async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        const now = Date.now();
         api.getButlerGroup.mockResolvedValue(detail({ turns: [
             { member_id: 1, state: "running", round: 1, rounds: 1 },
             { member_id: 2, state: "running", round: 1, rounds: 1 },
         ] }));
         mockInvokeHandler("get_butler_progress_summary", args => args?.conversationId === 102
-            ? { conversation_id: 102, epoch: 1, reports: [{ text: "我先整理本周的交付。", anchor: 12, request_id: "report-1" }], helper: { text: "正在核对交付记录", steps: [] } }
-            : { conversation_id: 101, epoch: 1, reports: [], helper: { text: "正在查看任务安排", steps: [] } });
+            ? { conversation_id: 102, epoch: 1, reports: [{ text: "我先整理本周的交付。", anchor: 12, request_id: "report-1" }], helper: { text: "正在核对交付记录", steps: [], turn_started_at_ms: now - 17_000 } }
+            : { conversation_id: 101, epoch: 1, reports: [], helper: { text: "正在查看任务安排", steps: [], turn_started_at_ms: now - 62_000 } });
         renderChat();
         const writer = await screen.findByRole("status", { name: "写作助手 正在输入" });
         expect(await within(writer).findByText("我先整理本周的交付。")).toBeInTheDocument();
         expect(screen.getAllByText("我先整理本周的交付。")).toHaveLength(1);
         const chief = screen.getByRole("status", { name: "总管家 正在输入" });
-        for (const [member, name, text] of [[writer, "写作助手", "正在核对交付记录"], [chief, "总管家", "正在查看任务安排"]] as const) {
+        for (const [member, name, text] of [[writer, "写作助手", "正在核对交付记录· 17s"], [chief, "总管家", "正在查看任务安排· 1m 2s"]] as const) {
             const summary = await within(member).findByRole("status");
             expect(summary).toHaveClass("justify-start");
             expect(summary).toHaveTextContent(`${name}·${text}`);

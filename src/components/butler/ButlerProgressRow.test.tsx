@@ -1,23 +1,49 @@
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { useContactAvatarActivity } from "@/components/avatar/useContactAvatarActivity";
 import { emit } from "@tauri-apps/api/event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ButlerProgressRow, { LiveReportBubbles } from "./ButlerProgressRow";
 import { BUTLER_PROGRESS_EVENT } from "./butlerProgress";
 
-const snapshot = (latest: { source: string; conversation_id: number; epoch: number; text: string; steps: unknown[] }, reports: string[] = []) => ({
+const snapshot = (latest: { source: string; conversation_id: number; epoch: number; text: string; steps: unknown[]; turn_started_at_ms?: number }, reports: string[] = []) => ({
     ...latest, reports: (latest.source === "report_progress" ? [...reports, latest.text] : reports)
         .map((text, i) => ({ text, request_id: String(i), anchor: 2 })),
     helper: latest.source === "helper_summary" ? latest : null,
 });
 
-const summary = (conversation_id: number, epoch: number, text: string) => snapshot({
-    source: "helper_summary", conversation_id, epoch, text, steps: [{ label: "web_search 竞品定价", status: "success" }, { label: "read_file 报价.xlsx", status: "executing" }],
+const summary = (conversation_id: number, epoch: number, text: string, startedAtMs = Date.now()) => snapshot({
+    source: "helper_summary", conversation_id, epoch, text, turn_started_at_ms: startedAtMs, steps: [{ label: "web_search 竞品定价", status: "success" }, { label: "read_file 报价.xlsx", status: "executing" }],
 });
 
 describe("ButlerProgressRow", () => {
-    afterEach(() => clearAllMockHandlers());
+    afterEach(() => {
+        vi.useRealTimers();
+        clearAllMockHandlers();
+    });
+
+    it("should preserve elapsed time across conversation switches and summary updates until a new turn", async () => {
+        vi.useFakeTimers();
+        const start = Date.now();
+        const first = summary(3, 1, "正在核对", start);
+        const other = summary(4, 1, "正在整理", start - 30_000);
+        mockInvokeHandler("get_butler_progress_summary", args => args?.conversationId === 3 ? first : other);
+        mockInvokeHandler("get_conversation_runtime_state", () => null);
+
+        const view = render(<ButlerProgressRow conversationId={3} />);
+        await act(async () => {});
+        await act(async () => { vi.advanceTimersByTime(12_000); });
+        expect(screen.getByRole("status")).toHaveTextContent("正在核对· 12s");
+        await act(async () => { view.rerender(<ButlerProgressRow conversationId={4} />); });
+        expect(screen.getByRole("status")).toHaveTextContent("正在整理· 42s");
+        await act(async () => { vi.advanceTimersByTime(5_000); });
+        await act(async () => { view.rerender(<ButlerProgressRow conversationId={3} />); });
+        expect(screen.getByRole("status")).toHaveTextContent("正在核对· 17s");
+        await act(async () => { await emit(BUTLER_PROGRESS_EVENT, summary(3, 1, "正在整理结果", start)); });
+        expect(screen.getByRole("status")).toHaveTextContent("正在整理结果· 17s");
+        await act(async () => { await emit(BUTLER_PROGRESS_EVENT, summary(3, 2, "新一轮", Date.now())); });
+        expect(screen.getByRole("status")).toHaveTextContent("新一轮· 0s");
+    });
 
     it("should show the same cached and live progress in chat and contacts when a turn is running", async () => {
         const runtime = { conversation_id: 3, is_running: true, phase: "assistant_streaming", epoch: 2, revision: 1 };
@@ -106,7 +132,7 @@ describe("ButlerProgressRow", () => {
         render(<ButlerProgressRow conversationId={7} />);
         expect(await screen.findByText("我先核对。")).toHaveClass("butler-peer-bubble");
         await act(async () => {
-            await emit(BUTLER_PROGRESS_EVENT, snapshot({ source: "helper_summary", conversation_id: 7, epoch: 3, text: "已核对两份配置", steps: [] }, ["我先核对。"]));
+            await emit(BUTLER_PROGRESS_EVENT, snapshot({ source: "helper_summary", conversation_id: 7, epoch: 3, text: "已核对两份配置", turn_started_at_ms: Date.now(), steps: [] }, ["我先核对。"]));
         });
         expect(screen.getByText("我先核对。")).toHaveClass("butler-peer-bubble");
         expect(screen.getByRole("status")).toHaveClass("items-center");

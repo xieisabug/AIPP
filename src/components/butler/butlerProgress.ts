@@ -8,7 +8,8 @@ export const BUTLER_PROGRESS_EVENT = "butler_progress_summary";
 export interface ButlerProgressStep { label: string; status: string }
 export interface ButlerProgressSummary { source: "report_progress" | "helper_summary"; conversation_id: number; epoch: number; text: string; steps: ButlerProgressStep[] }
 
-export interface ProgressSnapshot extends ButlerProgressSummary { reports: ButlerReport[]; helper: ButlerProgressSummary | null }
+export interface ButlerHelperSummary extends ButlerProgressSummary { source: "helper_summary"; turn_started_at_ms: number }
+export interface ProgressSnapshot extends ButlerProgressSummary { reports: ButlerReport[]; helper: ButlerHelperSummary | null }
 
 /** 当前会话这一轮的进度摘要；只接受不早于已知轮次的结果，避免上一轮遗留的摘要回写。 */
 export function useButlerProgress(conversationId: number): ProgressSnapshot | undefined {

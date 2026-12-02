@@ -1,17 +1,16 @@
 import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import type { ButlerReport, PublishedButlerReport } from "@/data/Conversation";
-import { useButlerProgress, type ButlerProgressSummary } from "./butlerProgress";
+import { useButlerProgress, type ButlerHelperSummary } from "./butlerProgress";
 import { useButlerLiveStatus } from "./useButlerLiveStatus";
 
-function useElapsedSeconds() {
-    const [start] = useState(() => Date.now());
-    const [now, setNow] = useState(start);
+function useElapsedSeconds(startedAtMs: number) {
+    const [now, setNow] = useState(Date.now);
     useEffect(() => {
         const timer = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(timer);
     }, []);
-    return Math.floor((now - start) / 1000);
+    return Math.max(0, Math.floor((now - startedAtMs) / 1000));
 }
 
 const formatElapsed = (seconds: number) => seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
@@ -46,8 +45,8 @@ export default function ButlerProgressRow({ conversationId, publishedReports }: 
     </>;
 }
 
-export function HelperSummaryRow({ summary, memberName }: { summary: ButlerProgressSummary; memberName?: string }) {
-    const elapsed = useElapsedSeconds();
+export function HelperSummaryRow({ summary, memberName }: { summary: ButlerHelperSummary; memberName?: string }) {
+    const elapsed = useElapsedSeconds(summary.turn_started_at_ms);
     return <div role="status" data-aipp-slot="butler-processing"
         className={`butler-exchange flex items-center text-xs text-muted-foreground ${memberName ? "justify-start" : "justify-center"}`}>
         <div className={`flex max-w-full items-center gap-1.5 py-1 ${memberName ? "" : "px-2"}`}>
