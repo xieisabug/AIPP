@@ -32,6 +32,102 @@ fn test_proactive_note_persists_in_its_run() {
 }
 
 #[test]
+fn test_proactive_watch_only_records_per_watch_results_in_a_mixed_patrol() {
+    let mut db = crate::proactive::tests::db();
+    db.execute("INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at)
+        VALUES('patrol','patrol','running',13,1)", []).unwrap();
+    let register = |target: &str| json!({
+        "action":"upsert", "watch_kind":"project", "target_ref":target, "title":target, "check_immediately":true
+    });
+    let start = 1_750_000_000;
+    let first = handle_watch(&mut db, 13, start, &register("项目发布")).unwrap()["watch"]["id"].as_i64().unwrap();
+    let second = handle_watch(&mut db, 13, start, &register("等待审批")).unwrap()["watch"]["id"].as_i64().unwrap();
+    let due = watch::due(&db, start, 8).unwrap();
+    assert_eq!(due.len(), 2);
+    let tx = db.transaction().unwrap();
+    watch::begin_checks(&tx, &due, "patrol", start).unwrap();
+    tx.commit().unwrap();
+
+    let success_at = start + 60;
+    let result = handle_watch(&mut db, 13, success_at, &json!({
+        "action":"update", "id":first, "revision":1, "last_state_json":"[]", "last_summary":"已查，无新发布"
+    })).unwrap();
+    assert_eq!(result["watch"]["last_checked_at"], success_at);
+    assert_eq!(result["watch"]["next_check_at"], success_at + 6 * 3600);
+    assert!(result["watch"]["check_status"].is_null());
+
+    handle_watch(&mut db, 13, start + 90, &json!({
+        "action":"upsert", "watch_kind":"project", "target_ref":"等待审批", "title":"审批进度",
+        "last_state_json":"{ }", "last_summary":" "
+    })).unwrap();
+    handle_watch(&mut db, 13, start + 120, &json!({
+        "action":"update", "id":second, "revision":2, "check_interval_hours":4, "last_state_json":"null"
+    })).unwrap();
+    handle_note(&mut db, 13, &json!({"summary":"审批系统查询超时"})).unwrap();
+    let pending = watch::pending_checks(&db, "patrol").unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, second);
+    assert_eq!(pending[0].revision, 3);
+    assert_eq!(pending[0].last_checked_at, None);
+    assert_eq!(pending[0].next_check_at, start + 15 * 60);
+    let checked: String = db.query_row("SELECT trace_json FROM butler_proactive_run WHERE id='patrol'", [], |r| r.get(0)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&checked).unwrap()["checked_watches"], json!([{"id":first,"label":"项目发布"}]));
+
+    db.execute("UPDATE butler_proactive_run SET status='failed' WHERE id='patrol'", []).unwrap();
+    assert!(handle_watch(&mut db, 13, start + 160, &json!({
+        "action":"update", "id":second, "revision":3, "last_summary":"旧会话迟到的结果"
+    })).is_err());
+    assert_eq!(db.query_row("SELECT scanned FROM butler_proactive_run WHERE id='patrol'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(watch::get(&db, second).unwrap().unwrap().check_status.as_deref(), Some("retry"));
+    assert_eq!(watch::get(&db, first).unwrap().unwrap().last_checked_at, Some(success_at));
+    db.execute("INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at)
+        VALUES('retry','patrol','running',14,2)", []).unwrap();
+    let tx = db.transaction().unwrap();
+    watch::begin_checks(&tx, &pending, "retry", start + 15 * 60).unwrap();
+    tx.commit().unwrap();
+    let verified_at = start + 16 * 60;
+    let result = handle_watch(&mut db, 14, verified_at, &json!({
+        "action":"update", "id":second, "revision":3, "last_summary":"已核实，仍待审批"
+    })).unwrap();
+    assert_eq!(result["watch"]["last_checked_at"], verified_at);
+    assert_eq!(result["watch"]["next_check_at"], verified_at + 4 * 3600);
+    assert!(result["watch"]["check_status"].is_null());
+    assert!(watch::pending_checks(&db, "retry").unwrap().is_empty());
+}
+
+#[test]
+fn test_proactive_watch_early_patrol_preserves_earlier_due_time_and_concurrent_pause() {
+    let mut db = crate::proactive::tests::db();
+    db.execute("INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at)
+        VALUES('manual','patrol','running',13,1)", []).unwrap();
+    let created = handle_watch(&mut db, 13, 1_750_000_000, &json!({
+        "action":"upsert", "watch_kind":"project", "target_ref":"审批", "title":"审批", "last_summary":"待审批"
+    })).unwrap();
+    let id = created["watch"]["id"].as_i64().unwrap();
+    let original = watch::get(&db, id).unwrap().unwrap();
+    let tx = db.transaction().unwrap();
+    watch::begin_checks(&tx, std::slice::from_ref(&original), "manual", original.next_check_at - 120).unwrap();
+    tx.commit().unwrap();
+    let attempted = watch::get(&db, id).unwrap().unwrap();
+    assert_eq!(attempted.next_check_at, original.next_check_at);
+    assert_eq!(attempted.last_checked_at, original.last_checked_at);
+
+    let tx = db.transaction().unwrap();
+    watch::apply_action(&tx, original.next_check_at, id, original.revision, "pause").unwrap();
+    tx.commit().unwrap();
+    let stale = handle_watch(&mut db, 13, original.next_check_at + 30, &json!({
+        "action":"update", "id":id, "revision":original.revision, "last_summary":"已批准"
+    }));
+    assert!(stale.is_err());
+    let paused = watch::get(&db, id).unwrap().unwrap();
+    assert_eq!(paused.status, "paused");
+    assert_eq!(paused.last_summary, "待审批");
+    assert!(paused.check_status.is_none());
+    assert!(watch::pending_checks(&db, "manual").unwrap().is_empty());
+    assert!(!watch::has_due(&db, original.next_check_at).unwrap());
+}
+
+#[test]
 fn test_proactive_escalate_records_handoff_in_run_trace() {
     let mut db = crate::proactive::tests::db();
     db.execute("INSERT INTO conversation(id,assistant_id,conversation_kind) VALUES(13,8,?1)", [PROACTIVE_RUN_KIND]).unwrap();

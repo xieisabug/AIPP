@@ -287,14 +287,41 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
         crate::sync::proactive_owner(app, true).await.map_err(anyhow::Error::msg)?;
     }
     let mut conn = connection(app)?;
-    let cfg = super::effective_config(&conn, stored.clone())?;
-    conn.execute(
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let result = run_batch(app, &mut conn, stored, manual, target_watch_id, &run_id).await;
+    if let Err(e) = &result {
+        let changed = conn.execute(
+            "UPDATE butler_proactive_run SET status='failed',summary=?2,finished_at=unixepoch()
+             WHERE id=?1 AND status='running'",
+            params![run_id, format!("{e:#}")],
+        )?;
+        if changed > 0 {
+            let _ = app.emit("butler_proactive_changed", ());
+            cleanup(&mut conn)?;
+        }
+    }
+    result
+}
+
+async fn run_batch(
+    app: &AppHandle,
+    conn: &mut Connection,
+    stored: Config,
+    manual: bool,
+    target_watch_id: Option<i64>,
+    run_id: &str,
+) -> Result<String> {
+    let cfg = super::effective_config(conn, stored.clone())?;
+    let interrupted = conn.execute(
         "UPDATE butler_proactive_run SET status='failed',finished_at=unixepoch(),summary='上次整理在提交结果前中断，保留原扫描位置'
          WHERE status='running'",
         [],
     )?;
+    if interrupted > 0 {
+        let _ = app.emit("butler_proactive_changed", ());
+    }
     if let Err(e) = proposal::recover(app).await {
-        record_failure(&conn, "proposal", &e)?;
+        record_failure(conn, "proposal", &e)?;
     }
     {
         let tx = conn.transaction()?;
@@ -302,19 +329,19 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
         tx.commit()?;
     }
     if cfg.allow_notifications {
-        if let Err(e) = delivery::flush(app, &mut conn, &cfg).await {
-            record_failure(&conn, "delivery", &e)?;
+        if let Err(e) = delivery::flush(app, conn, &cfg).await {
+            record_failure(conn, "delivery", &e)?;
         }
         if let Err(e) = delivery::external(app, &cfg).await {
-            record_failure(&conn, "feishu", &e)?;
+            record_failure(conn, "feishu", &e)?;
         }
     }
     let now_ts = Local::now().timestamp();
-    let Some(base_kind) = trigger(&conn, &cfg, manual)? else {
+    let Some(base_kind) = trigger(conn, &cfg, manual)? else {
         return Ok(String::new());
     };
-    let waking = topics::pending(&conn, &cfg)?;
-    let has_due_watches = target_watch_id.is_some() || watch::has_due(&conn, now_ts)?;
+    let waking = topics::pending(conn, &cfg)?;
+    let has_due_watches = target_watch_id.is_some() || watch::has_due(conn, now_ts)?;
     let kind = if target_watch_id.is_some() {
         "patrol"
     } else if waking && !matches!(base_kind, "digest" | "manual") {
@@ -345,31 +372,31 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
         {
             return Ok(String::new());
         }
-        let (pending, latest) = delta::pending(&conn, &cfg, deep_cursor)?;
+        let (pending, latest) = delta::pending(conn, &cfg, deep_cursor)?;
         if pending < min_messages || now_ts - latest < min_idle {
             return Ok(String::new());
         }
     }
-    let rows = delta::read(&conn, &cfg, deep_cursor)?;
+    let rows = delta::read(conn, &cfg, deep_cursor)?;
     let assistant_names = tools::load_assistant_names(app);
-    let recent_conversations = delta::list_conversations(&conn, &cfg, &assistant_names, None, 12)?;
-    let active_watches = watch::list(&conn, false)?;
+    let recent_conversations = delta::list_conversations(conn, &cfg, &assistant_names, None, 12)?;
     let due_watches = if let Some(wid) = target_watch_id {
-        match watch::get(&conn, wid)? {
-            Some(w) => vec![w],
+        match watch::get(conn, wid)? {
+            Some(w) if w.status == "active" => vec![w],
+            Some(_) => anyhow::bail!("关注对象 #{wid} 已暂停或闭环"),
             None => anyhow::bail!("关注对象 #{wid} 不存在"),
         }
     } else {
-        let mut due = watch::due(&conn, now_ts, 8)?;
+        let mut due = watch::due(conn, now_ts, 8)?;
         if due.is_empty() && manual {
-            due = active_watches.iter().take(8).cloned().collect();
+            due = watch::list(conn, false)?.into_iter().take(8).collect();
         }
         due
     };
     let has_work = !rows.is_empty()
         || waking
         || !due_watches.is_empty()
-        || (manual && (!recent_conversations.is_empty() || !active_watches.is_empty()));
+        || (manual && !recent_conversations.is_empty());
     if !has_work {
         if kind == "digest" {
             conn.execute(
@@ -384,9 +411,7 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
         .map_err(anyhow::Error::msg)?
         .context("请先配置总管家主会话")?;
     let chief: i64 = conn.query_row("SELECT assistant_id FROM conversation WHERE id=?1", [main], |r| r.get(0))?;
-    let run_id = uuid::Uuid::new_v4().to_string();
-    let scanned_count = rows.len() + due_watches.len();
-    let session = {
+    let (session, due_watches) = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO conversation(name,assistant_id,conversation_kind,is_hidden_from_normal_chat_list)
@@ -394,24 +419,30 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
             [chief],
         )?;
         let session = tx.last_insert_rowid();
+        watch::begin_checks(&tx, &due_watches, run_id, now_ts)?;
         tx.execute(
             "INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at,scanned)
              VALUES(?1,?2,'running',?3,unixepoch(),?4)",
-            params![run_id, kind, session, scanned_count],
+            params![run_id, kind, session, rows.len()],
         )?;
+        let due_watches = watch::pending_checks(&tx, run_id)?;
+        ensure!(target_watch_id.is_none() || !due_watches.is_empty(), "关注对象已变更，请刷新后重试");
         tx.commit()?;
-        session
+        (session, due_watches)
     };
+    if !due_watches.is_empty() {
+        let _ = app.emit("butler_proactive_changed", ());
+    }
 
+    let active_watches = watch::list(conn, false)?;
     let (memories, tracked, existing_schedules, recent_notes) =
-        collect_context_snapshot(&conn, &cfg, chief, &rows)?;
+        collect_context_snapshot(conn, &cfg, chief, &rows)?;
     let (waking_stages, waking_items) = if deep_cursor {
-        topics::waking_jobs(&conn, &cfg, None)?
+        topics::waking_jobs(conn, &cfg, None)?
     } else {
         (Vec::new(), Vec::new())
     };
-    let recent_activity = delta::enrich_sources(&conn, &rows, &assistant_names);
-    let patrolled_watch_revs: Vec<(i64, i64)> = due_watches.iter().map(|w| (w.id, w.revision)).collect();
+    let recent_activity = delta::enrich_sources(conn, &rows, &assistant_names);
     let today = Local::now().date_naive();
 
     let mut used_sessions = vec![session];
@@ -431,7 +462,7 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
             &waking_items,
             None,
         );
-        let scout_out = match agent::execute_light_scout(
+        let scout_out = agent::execute_light_scout(
             app,
             session,
             &light_sel,
@@ -441,19 +472,9 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
             &scout_input,
         )
         .await
-        {
-            Ok(out) => out,
-            Err(e) => {
-                conn.execute(
-                    "UPDATE butler_proactive_run SET status='failed',summary=?2,finished_at=unixepoch() WHERE id=?1",
-                    params![run_id, format!("{e:#}")],
-                )?;
-                cleanup(&mut conn)?;
-                return Err(e.context(format!("主动整理轻量侦察 {run_id}，会话 #{session}")));
-            }
-        };
+        .with_context(|| format!("主动整理轻量侦察 {run_id}，会话 #{session}"))?;
 
-        if let Some(handoff) = tools::read_escalation_handoff(&conn, session) {
+        if let Some(handoff) = tools::read_escalation_handoff(conn, session) {
             // 轻量侦察显式要求升级：创建干净的深度会话交由主力整理执行者接力深挖
             let deep_session = {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -471,15 +492,16 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
                 sid
             };
             used_sessions.push(deep_session);
-            let refreshed_watches = watch::list(&conn, false)?;
-            let (m2, t2, s2, n2) = collect_context_snapshot(&conn, &cfg, chief, &rows)?;
+            let refreshed_watches = watch::list(conn, false)?;
+            let remaining_checks = watch::pending_checks(conn, run_id)?;
+            let (m2, t2, s2, n2) = collect_context_snapshot(conn, &cfg, chief, &rows)?;
             let deep_system = prompt::system_prompt(&cfg, kind);
             let deep_input = prompt::user_input(
                 today,
                 kind,
                 &recent_activity,
                 &recent_conversations,
-                &due_watches,
+                &remaining_checks,
                 &refreshed_watches,
                 &m2,
                 &t2,
@@ -488,17 +510,9 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
                 &waking_items,
                 Some(&handoff),
             );
-            let deep_out = match agent::execute(app, deep_session, &cfg, chief, &deep_system, &deep_input).await {
-                Ok(out) => out,
-                Err(e) => {
-                    conn.execute(
-                        "UPDATE butler_proactive_run SET status='failed',summary=?2,finished_at=unixepoch() WHERE id=?1",
-                        params![run_id, format!("{e:#}")],
-                    )?;
-                    cleanup(&mut conn)?;
-                    return Err(e.context(format!("主动整理深度接力 {run_id}，会话 #{deep_session}")));
-                }
-            };
+            let deep_out = agent::execute(app, deep_session, &cfg, chief, &deep_system, &deep_input)
+                .await
+                .with_context(|| format!("主动整理深度接力 {run_id}，会话 #{deep_session}"))?;
             (
                 RunTier::Escalated,
                 agent::ExecutionOutput {
@@ -525,31 +539,23 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
             &waking_items,
             None,
         );
-        let deep_out = match agent::execute(app, session, &cfg, chief, &system_prompt, &user_prompt).await {
-            Ok(out) => out,
-            Err(e) => {
-                conn.execute(
-                    "UPDATE butler_proactive_run SET status='failed',summary=?2,finished_at=unixepoch() WHERE id=?1",
-                    params![run_id, format!("{e:#}")],
-                )?;
-                cleanup(&mut conn)?;
-                return Err(e.context(format!("主动整理 {run_id}，会话 #{session}")));
-            }
-        };
+        let deep_out = agent::execute(app, session, &cfg, chief, &system_prompt, &user_prompt)
+            .await
+            .with_context(|| format!("主动整理 {run_id}，会话 #{session}"))?;
         (RunTier::DeepOnly, deep_out)
     };
 
-    let persisted = (|| -> Result<String> {
+    let summary = (|| -> Result<String> {
         ensure!(config(app)? == stored, "整理期间设置已改变，本批次保留待重新扫描");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         delta::advance(&tx, &rows, tier)?;
         topics::finalize_woken(&tx, &waking_stages)?;
-        watch::advance_unmodified_due(&tx, &patrolled_watch_revs, Local::now().timestamp())?;
-        enrich_run_trace(&tx, &run_id, &used_sessions, tier, output.tool_calls_total);
+        let pending_count = watch::pending_checks(&tx, run_id)?.len();
+        enrich_run_trace(&tx, run_id, &used_sessions, tier, output.tool_calls_total);
         let recorded_summary: String = tx
-            .query_row("SELECT summary FROM butler_proactive_run WHERE id=?1", [&run_id], |r| r.get(0))
+            .query_row("SELECT summary FROM butler_proactive_run WHERE id=?1", [run_id], |r| r.get(0))
             .unwrap_or_default();
-        let summary = if !recorded_summary.trim().is_empty() {
+        let mut summary = if !recorded_summary.trim().is_empty() {
             recorded_summary
         } else {
             let excerpt: String = output
@@ -562,18 +568,20 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
                 .collect();
             if excerpt.is_empty() || delta::sensitive(&excerpt) {
                 format!(
-                    "翻看 {} 条新增对话、巡检 {} 个关注对象，执行 {} 次工具调用。",
+                    "翻看 {} 条新增对话，执行 {} 次工具调用。",
                     rows.len(),
-                    patrolled_watch_revs.len(),
                     output.tool_calls_total
                 )
             } else {
                 excerpt
             }
         };
+        if pending_count > 0 {
+            summary.push_str(&format!("\n{pending_count} 个关注对象未取得本轮结果，已安排补查。"));
+        }
         let status = if kind == "digest" && delta::pending(&tx, &cfg, true)?.0 > 0 {
             "partial"
-        } else if output.tool_calls_total == 0 && waking_stages.is_empty() && patrolled_watch_revs.is_empty() {
+        } else if output.tool_calls_total == 0 && waking_stages.is_empty() {
             "quiet"
         } else {
             "acted"
@@ -583,33 +591,24 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
             params![run_id, status, summary],
         )?;
         tx.commit()?;
-        Ok(summary)
-    })();
-
-    let summary = match persisted {
-        Ok(s) => s,
-        Err(e) => {
-            conn.execute(
-                "UPDATE butler_proactive_run SET status='failed',summary=?2,finished_at=unixepoch() WHERE id=?1",
-                params![run_id, format!("{e:#}")],
-            )?;
-            cleanup(&mut conn)?;
-            return Err(e.context(format!("主动整理提交 {run_id}，会话 #{session}")));
+        if target_watch_id.is_some() && pending_count > 0 {
+            return Ok("本轮未取得巡检结果，已安排补查".into());
         }
-    };
+        Ok(summary)
+    })().with_context(|| format!("主动整理提交 {run_id}，会话 #{session}"))?;
 
     crate::sync::schedule_sync_after_local_change(app);
     let _ = app.emit(crate::api::butler_memory::CHANGED_EVENT, ());
     let _ = app.emit("butler_proactive_changed", ());
     if cfg.allow_notifications {
-        if let Err(e) = delivery::flush(app, &mut conn, &cfg).await {
-            record_failure(&conn, "delivery", &e)?;
+        if let Err(e) = delivery::flush(app, conn, &cfg).await {
+            record_failure(conn, "delivery", &e)?;
         }
         if let Err(e) = delivery::external(app, &cfg).await {
-            record_failure(&conn, "feishu", &e)?;
+            record_failure(conn, "feishu", &e)?;
         }
     }
-    cleanup(&mut conn)?;
+    cleanup(conn)?;
     Ok(summary)
 }
 

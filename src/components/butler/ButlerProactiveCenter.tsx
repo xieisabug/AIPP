@@ -128,9 +128,9 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
 
     async function patrolWatch(id: number) {
         setPatrollingWatchId(id);
-        try { toast.success(await runWatchNow(id) || "巡检完成"); await reload(); }
+        try { toast.message(await runWatchNow(id) || "本轮巡检已结束"); }
         catch (e) { toast.error(`巡检失败：${getErrorMessage(e)}`); }
-        finally { setPatrollingWatchId(undefined); }
+        finally { await reload(); setPatrollingWatchId(undefined); }
     }
 
     const active = content?.items.filter(i => i.status === "active") ?? [];
@@ -144,20 +144,24 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
                 <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="secondary" className="font-normal">{label(w.watch_kind)}</Badge>
                     <span className="font-medium">{w.title}</span>
+                    {w.check_status && <Badge variant="outline" className="font-normal">
+                        {w.check_status === "checking" ? "巡检中" : "待补查"}
+                    </Badge>}
                     {w.status !== "active" && <Badge variant="outline" className="font-normal">{label(w.status)}</Badge>}
                 </div>
                 <p className="truncate font-mono text-xs text-muted-foreground" title={w.target_ref}>{w.target_ref}</p>
                 <p className="text-xs text-muted-foreground">
                     每 {w.check_interval_hours} 小时巡检
-                    {w.last_checked_at ? ` · 上次检查 ${new Date(w.last_checked_at * 1000).toLocaleString()}` : " · 尚未巡检"}
-                    {w.status === "active" ? ` · 下次 ${new Date(w.next_check_at * 1000).toLocaleString()}` : ""}
+                    {w.last_checked_at != null ? ` · 上次检查 ${new Date(w.last_checked_at * 1000).toLocaleString()}` : " · 暂无检查结果"}
+                    {w.status === "active" && w.check_status !== "checking"
+                        && ` · ${w.check_status === "retry" ? "预计补查" : "下次"} ${new Date(w.next_check_at * 1000).toLocaleString()}`}
                 </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-0.5">
                 {w.source_conversation_id && <Button size="sm" variant="ghost"
                     onClick={() => showConversation(w.source_conversation_id!, w.source_message_id ?? undefined)}>来源</Button>}
                 {w.status === "active" && <>
-                    <Button size="sm" variant="ghost" disabled={!enabled || running || patrollingWatchId !== undefined}
+                    <Button size="sm" variant="ghost" disabled={!enabled || running || w.check_status === "checking" || patrollingWatchId !== undefined}
                         onClick={() => void patrolWatch(w.id)}>
                         {patrollingWatchId === w.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}立即巡检
                     </Button>

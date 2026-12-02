@@ -378,8 +378,9 @@ pub async fn upsert_butler_proactive_watch(
     (|| -> Result<Value> {
         let mut conn = connection(&app)?;
         let now_ts = Local::now().timestamp();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (w, created) = watch::upsert(
-            &mut conn,
+            &tx,
             now_ts,
             watch::UpsertWatchInput {
                 watch_kind: &watch_kind,
@@ -387,14 +388,14 @@ pub async fn upsert_butler_proactive_watch(
                 target_ref: &target_ref,
                 check_instruction: check_instruction.as_deref().unwrap_or(""),
                 check_interval_hours: check_interval_hours.unwrap_or(watch::DEFAULT_INTERVAL_HOURS),
-                last_state_json: None,
-                last_summary: None,
+                result: watch::CheckResult::default(),
                 source_conversation_id: None,
                 source_message_id: None,
                 owner_assistant_id: None,
                 check_immediately: true,
             },
         )?;
+        tx.commit()?;
         let _ = app.emit("butler_proactive_changed", ());
         Ok(json!({ "watch": w, "created": created }))
     })()
@@ -410,7 +411,9 @@ pub async fn update_butler_proactive_watch(
 ) -> Result<(), String> {
     (|| -> Result<()> {
         let mut conn = connection(&app)?;
-        watch::apply_action(&mut conn, Local::now().timestamp(), id, revision, &action)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        watch::apply_action(&tx, Local::now().timestamp(), id, revision, &action)?;
+        tx.commit()?;
         let _ = app.emit("butler_proactive_changed", ());
         Ok(())
     })()

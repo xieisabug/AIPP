@@ -206,7 +206,7 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                     "last_summary": {
                         "type": "string",
                         "maxLength": 1000,
-                        "description": "最近一次检查的人类可读结论摘要"
+                        "description": "本轮成功核查该对象后的结论，包括已核实无变化。未查询或查询失败时省略快照和摘要，失败原因写入 proactive_note。"
                     },
                     "source_conversation_id": {
                         "type": "integer",
@@ -714,7 +714,13 @@ pub async fn dispatch(app: &AppHandle, conversation_id: i64, tool_name: &str, ar
             let hits = delta::search_all(&conn, &cfg, &names, query, assistant_filter, conv_filter, limit)?;
             Ok(json!({ "hits": hits, "count": hits.len() }))
         }
-        TOOL_WATCH => handle_watch(app, &mut conn, conversation_id, args),
+        TOOL_WATCH => {
+            let result = handle_watch(&mut conn, conversation_id, Local::now().timestamp(), args)?;
+            if args["action"] != "list" {
+                let _ = app.emit("butler_proactive_changed", ());
+            }
+            Ok(result)
+        }
         TOOL_MEMORY => handle_memory(app, &mut conn, &cfg, chief, args),
         TOOL_TRACK => handle_track(app, &mut conn, &cfg, conversation_id, args),
         TOOL_NOTIFY => handle_notify(app, &mut conn, &cfg, conversation_id, args),
@@ -725,28 +731,26 @@ pub async fn dispatch(app: &AppHandle, conversation_id: i64, tool_name: &str, ar
     }
 }
 
-fn update_run_trace<F>(conn: &Connection, session: i64, mutate: F)
+fn update_run_trace<F>(conn: &mut Connection, session: i64, mutate: F) -> Result<()>
 where
     F: FnOnce(&mut Value),
 {
-    let raw: String = conn
-        .query_row(
-            "SELECT trace_json FROM butler_proactive_run WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
-            [session],
-            |r| r.get(0),
-        )
-        .unwrap_or_else(|_| "{}".into());
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let raw: String = tx.query_row(
+        "SELECT trace_json FROM butler_proactive_run WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
+        [session], |r| r.get(0),
+    )?;
     let mut doc = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
     if !doc.is_object() {
         doc = json!({});
     }
     mutate(&mut doc);
-    if let Ok(encoded) = serde_json::to_string(&doc) {
-        let _ = conn.execute(
-            "UPDATE butler_proactive_run SET trace_json=?2 WHERE conversation_id=?1",
-            params![session, encoded],
-        );
-    }
+    tx.execute(
+        "UPDATE butler_proactive_run SET trace_json=?2 WHERE conversation_id=?1",
+        params![session, serde_json::to_string(&doc)?],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub(super) fn read_escalation_handoff(conn: &Connection, session: i64) -> Option<Value> {
@@ -809,7 +813,7 @@ fn handle_read_thread(
         if let Some(arr) = list.as_array_mut() {
             push_unique_labeled(arr, cid, &display);
         }
-    });
+    })?;
     Ok(serde_json::to_value(page)?)
 }
 
@@ -863,15 +867,33 @@ async fn handle_list_assistants(app: &AppHandle) -> Result<Value> {
     }))
 }
 
-fn handle_watch(app: &AppHandle, conn: &mut Connection, session: i64, args: &Value) -> Result<Value> {
+fn record_checked_watch(tx: &rusqlite::Transaction<'_>, session: i64, w: &watch::Watch) -> Result<()> {
+    tx.execute(
+        "UPDATE butler_proactive_run SET scanned=scanned+1,
+             trace_json=json_set(trace_json,'$.checked_watches',
+                 json_insert(COALESCE(json_extract(trace_json,'$.checked_watches'),'[]'),
+                             '$[#]',json_object('id',?2,'label',?3)))
+         WHERE conversation_id=?1 AND COALESCE(json_array_length(trace_json,'$.checked_watches'),0)<24
+           AND NOT EXISTS(SELECT 1 FROM json_each(trace_json,'$.checked_watches') WHERE json_extract(value,'$.id')=?2)",
+        params![session, w.id, w.title],
+    )?;
+    Ok(())
+}
+
+fn handle_watch(conn: &mut Connection, session: i64, now_ts: i64, args: &Value) -> Result<Value> {
     let action = args["action"].as_str().context("缺少 action")?;
-    let now_ts = Local::now().timestamp();
-    match action {
-        "list" => {
-            let include_closed = args["include_closed"].as_bool().unwrap_or(false);
-            let watches = watch::list(conn, include_closed)?;
-            Ok(json!({ "watches": watches, "count": watches.len() }))
-        }
+    if action == "list" {
+        let include_closed = args["include_closed"].as_bool().unwrap_or(false);
+        let watches = watch::list(conn, include_closed)?;
+        return Ok(json!({ "watches": watches, "count": watches.len() }));
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let running: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM butler_proactive_run WHERE conversation_id=?1 AND status='running')",
+        [session], |r| r.get(0),
+    )?;
+    ensure!(running, "本轮巡检已结束或已交接，无法写入关注对象");
+    let receipt = match action {
         "upsert" => {
             let watch_kind = args["watch_kind"].as_str().context("upsert 缺少 watch_kind")?;
             let title = args["title"].as_str().context("upsert 缺少 title")?;
@@ -881,14 +903,13 @@ fn handle_watch(app: &AppHandle, conn: &mut Connection, session: i64, args: &Val
                 .as_u64()
                 .map(|v| v as u32)
                 .unwrap_or(watch::DEFAULT_INTERVAL_HOURS);
-            let last_state_json = args["last_state_json"].as_str();
-            let last_summary = args["last_summary"].as_str();
+            let result = watch::CheckResult::new(args["last_state_json"].as_str(), args["last_summary"].as_str())?;
             let source_conversation_id = args["source_conversation_id"].as_i64().filter(|&v| v > 0);
             let source_message_id = args["source_message_id"].as_i64().filter(|&v| v > 0);
             let owner_assistant_id = args["owner_assistant_id"].as_i64().filter(|&v| v > 0);
             let check_immediately = args["check_immediately"].as_bool().unwrap_or(false);
             let (w, created) = watch::upsert(
-                conn,
+                &tx,
                 now_ts,
                 watch::UpsertWatchInput {
                     watch_kind,
@@ -896,32 +917,24 @@ fn handle_watch(app: &AppHandle, conn: &mut Connection, session: i64, args: &Val
                     target_ref,
                     check_instruction,
                     check_interval_hours,
-                    last_state_json,
-                    last_summary,
+                    result,
                     source_conversation_id,
                     source_message_id,
                     owner_assistant_id,
                     check_immediately,
                 },
             )?;
-            update_run_trace(conn, session, |doc| {
-                let list = doc
-                    .as_object_mut()
-                    .unwrap()
-                    .entry("checked_watches")
-                    .or_insert_with(|| json!([]));
-                if let Some(arr) = list.as_array_mut() {
-                    push_unique_labeled(arr, w.id, &w.title);
-                }
-            });
-            let _ = app.emit("butler_proactive_changed", ());
-            Ok(json!({ "watch": w, "created": created }))
+            if result.reported() {
+                record_checked_watch(&tx, session, &w)?;
+            }
+            json!({ "watch": w, "created": created })
         }
-        "update" => {
-            let id = args["id"].as_i64().context("update 缺少 id")?;
-            let revision = args["revision"].as_i64().context("update 缺少 revision")?;
+        "update" | "resolve" => {
+            let id = args["id"].as_i64().context("缺少 id")?;
+            let revision = args["revision"].as_i64().context("缺少 revision")?;
+            let result = watch::CheckResult::new(args["last_state_json"].as_str(), args["last_summary"].as_str())?;
             let updated = watch::update(
-                conn,
+                &tx,
                 now_ts,
                 watch::UpdateWatchInput {
                     id,
@@ -929,41 +942,35 @@ fn handle_watch(app: &AppHandle, conn: &mut Connection, session: i64, args: &Val
                     title: args["title"].as_str(),
                     check_instruction: args["check_instruction"].as_str(),
                     check_interval_hours: args["check_interval_hours"].as_u64().map(|v| v as u32),
-                    last_state_json: args["last_state_json"].as_str(),
-                    last_summary: args["last_summary"].as_str(),
-                    status: args["status"].as_str(),
-                    mark_checked: true,
+                    result,
+                    status: if action == "resolve" { Some("resolved") } else { args["status"].as_str() },
                 },
             )?;
-            update_run_trace(conn, session, |doc| {
-                let list = doc
-                    .as_object_mut()
-                    .unwrap()
-                    .entry("checked_watches")
-                    .or_insert_with(|| json!([]));
-                if let Some(arr) = list.as_array_mut() {
-                    push_unique_labeled(arr, updated.id, &updated.title);
-                }
-            });
-            let _ = app.emit("butler_proactive_changed", ());
-            Ok(json!({ "watch": updated, "updated": true }))
+            if result.reported() {
+                record_checked_watch(&tx, session, &updated)?;
+            }
+            if action == "resolve" {
+                json!({ "id": id, "action": action, "ok": true })
+            } else {
+                json!({ "watch": updated, "updated": true })
+            }
         }
-        "pause" | "resume" | "resolve" => {
+        "pause" | "resume" => {
             let id = args["id"].as_i64().context("缺少 id")?;
             let revision = args["revision"].as_i64().context("缺少 revision")?;
-            watch::apply_action(conn, now_ts, id, revision, action)?;
-            let _ = app.emit("butler_proactive_changed", ());
-            Ok(json!({ "id": id, "action": action, "ok": true }))
+            watch::apply_action(&tx, now_ts, id, revision, action)?;
+            json!({ "id": id, "action": action, "ok": true })
         }
         "remove" => {
             let id = args["id"].as_i64().context("remove 缺少 id")?;
             let revision = args["revision"].as_i64().context("remove 缺少 revision")?;
-            watch::apply_action(conn, now_ts, id, revision, "delete")?;
-            let _ = app.emit("butler_proactive_changed", ());
-            Ok(json!({ "id": id, "removed": true }))
+            watch::apply_action(&tx, now_ts, id, revision, "delete")?;
+            json!({ "id": id, "removed": true })
         }
         other => bail!("不支持的 proactive_watch action: {other}"),
-    }
+    };
+    tx.commit()?;
+    Ok(receipt)
 }
 
 fn handle_memory(app: &AppHandle, conn: &mut Connection, cfg: &Config, chief: i64, args: &Value) -> Result<Value> {
@@ -1525,7 +1532,7 @@ fn handle_escalate(conn: &mut Connection, session: i64, args: &Value) -> Result<
         if let Some(obj) = doc.as_object_mut() {
             obj.insert("escalation".to_string(), payload.clone());
         }
-    });
+    })?;
     Ok(json!({
         "escalated": true,
         "message": "已登记升级移交，主力整理执行者将带着你的侦察底稿接力深挖；请结束本轮并可简短记录手记。"

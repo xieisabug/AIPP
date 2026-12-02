@@ -338,11 +338,12 @@ fn test_proactive_retention_keeps_only_final_brief_at_original_message_id() {
 }
 
 #[test]
-fn test_proactive_watch_lifecycle_and_due_advancement() {
+fn test_proactive_watch_retries_missing_result_and_resolves_after_confirmation() {
     let mut db = db();
     let now = 1_750_000_000i64;
+    let tx = db.transaction().unwrap();
     let (w, created) = watch::upsert(
-        &mut db,
+        &tx,
         now,
         watch::UpsertWatchInput {
             watch_kind: "pr_mr",
@@ -350,8 +351,7 @@ fn test_proactive_watch_lifecycle_and_due_advancement() {
             target_ref: "https://github.com/org/aipp/pull/142",
             check_instruction: "检查合并状态、CI 和 review 意见",
             check_interval_hours: 4,
-            last_state_json: Some(r#"{"state":"open","ci":"running"}"#),
-            last_summary: Some("刚创建，CI 运行中"),
+            result: watch::CheckResult::new(Some(r#"{"state":"open","ci":"running"}"#), Some("刚创建，CI 运行中")).unwrap(),
             source_conversation_id: Some(10),
             source_message_id: Some(3),
             owner_assistant_id: Some(8),
@@ -359,6 +359,7 @@ fn test_proactive_watch_lifecycle_and_due_advancement() {
         },
     )
     .unwrap();
+    tx.commit().unwrap();
     assert!(created);
     assert_eq!(w.status, "active");
     assert_eq!(w.next_check_at, now + 4 * 3600);
@@ -366,8 +367,9 @@ fn test_proactive_watch_lifecycle_and_due_advancement() {
     assert!(watch::has_due(&db, now + 4 * 3600).unwrap());
 
     // 同一 (watch_kind, target_ref) upsert 应幂等更新而不是重复建行
+    let tx = db.transaction().unwrap();
     let (w2, created2) = watch::upsert(
-        &mut db,
+        &tx,
         now + 60,
         watch::UpsertWatchInput {
             watch_kind: "pr_mr",
@@ -375,8 +377,7 @@ fn test_proactive_watch_lifecycle_and_due_advancement() {
             target_ref: "https://github.com/org/aipp/pull/142",
             check_instruction: "",
             check_interval_hours: 4,
-            last_state_json: None,
-            last_summary: None,
+            result: watch::CheckResult::default(),
             source_conversation_id: None,
             source_message_id: None,
             owner_assistant_id: None,
@@ -384,33 +385,53 @@ fn test_proactive_watch_lifecycle_and_due_advancement() {
         },
     )
     .unwrap();
+    tx.commit().unwrap();
     assert!(!created2);
     assert_eq!(w2.id, w.id);
     assert_eq!(w2.revision, 2);
     assert_eq!(watch::due(&db, now + 60, 10).unwrap().len(), 1);
 
-    // 未显式更新的到期 watch 结束后自动推后一个周期
-    watch::advance_unmodified_due(&db, &[(w2.id, w2.revision)], now + 120).unwrap();
-    assert!(!watch::has_due(&db, now + 120).unwrap());
+    let start = now + 120;
+    let retry_at = start + 15 * 60;
+    let tx = db.transaction().unwrap();
+    tx.execute("INSERT INTO butler_proactive_run(id,trigger_kind,status,started_at) VALUES('run','patrol','running',?1)", [start]).unwrap();
+    watch::begin_checks(&tx, std::slice::from_ref(&w2), "run", start).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(watch::get(&db, w2.id).unwrap().unwrap().check_status.as_deref(), Some("checking"));
+
+    for status in ["quiet", "acted", "failed"] {
+        db.execute("UPDATE butler_proactive_run SET status=?1 WHERE id='run'", [status]).unwrap();
+        let pending = watch::get(&db, w2.id).unwrap().unwrap();
+        assert_eq!(pending.check_status.as_deref(), Some("retry"));
+        assert_eq!(pending.last_checked_at, Some(now));
+        assert_eq!(pending.last_state_json, w.last_state_json);
+        assert_eq!(pending.last_summary, w.last_summary);
+        assert_eq!(pending.next_check_at, retry_at);
+    }
+    assert!(!watch::has_due(&db, retry_at - 1).unwrap());
+    assert!(watch::has_due(&db, retry_at).unwrap());
 
     // 显式 update 刷新状态并标为 resolved 闭环
+    let tx = db.transaction().unwrap();
     let resolved = watch::update(
-        &mut db,
-        now + 200,
+        &tx,
+        retry_at,
         watch::UpdateWatchInput {
             id: w2.id,
             revision: w2.revision,
             title: None,
             check_instruction: None,
             check_interval_hours: None,
-            last_state_json: Some(r#"{"state":"merged"}"#),
-            last_summary: Some("已合并"),
+            result: watch::CheckResult::new(Some(r#"{"state":"merged"}"#), Some("已合并")).unwrap(),
             status: Some("resolved"),
-            mark_checked: true,
         },
     )
     .unwrap();
+    tx.commit().unwrap();
     assert_eq!(resolved.status, "resolved");
+    assert_eq!(resolved.last_checked_at, Some(retry_at));
+    assert!(resolved.check_status.is_none());
+    assert!(watch::pending_checks(&db, "run").unwrap().is_empty());
     assert!(watch::list(&db, false).unwrap().is_empty());
     assert_eq!(watch::list(&db, true).unwrap().len(), 1);
 }

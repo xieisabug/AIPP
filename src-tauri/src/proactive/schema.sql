@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS butler_proactive_watch (
     check_interval_hours INTEGER NOT NULL DEFAULT 6,
     next_check_at INTEGER NOT NULL,
     last_checked_at INTEGER,
+    pending_check_run TEXT,
     last_state_json TEXT NOT NULL DEFAULT '{}',
     last_summary TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','paused','resolved')),

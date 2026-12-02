@@ -22,6 +22,7 @@ export interface ProactiveWatch {
     check_interval_hours: number;
     next_check_at: number;
     last_checked_at?: number | null;
+    check_status?: "checking" | "retry" | null;
     last_state_json: string;
     last_summary: string;
     status: "active" | "paused" | "resolved" | string;

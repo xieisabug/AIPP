@@ -1,11 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { toast } from "sonner";
 import ButlerProactiveCenter from "./ButlerProactiveCenter";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { message: vi.fn(), success: vi.fn(), error: vi.fn() } }));
 
 const item = (o: Record<string, unknown>) => ({
     kind: "followup", detail: "", tracking: "", date: undefined, revision: 1, instruction: "", source: 11, position: 4,
@@ -56,6 +57,7 @@ const content = {
 };
 
 beforeEach(() => {
+    vi.clearAllMocks();
     invoke.mockReset();
     invoke.mockImplementation(async (cmd: string) => cmd === "get_butler_proactive_center" ? structuredClone(content) : null);
 });
@@ -106,4 +108,49 @@ it("should display active watches tab and trigger immediate watch patrol", async
     expect(screen.getByText("巡检：PR #142 修复同步锁")).toBeInTheDocument();
     expect(screen.getByText("MCP：github")).toBeInTheDocument();
     expect(screen.getByText("Skill：lark-im")).toBeInTheDocument();
+});
+
+it("should show the previous result and retry time when a manual patrol misses the watch", async () => {
+    const original = content.watches[0];
+    const retryAt = original.last_checked_at + 15 * 60;
+    let retry = false;
+    invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "run_butler_proactive_watch_now") {
+            retry = true;
+            return "本轮未取得巡检结果，已安排补查";
+        }
+        return { ...content, watches: [{ ...original, check_status: retry ? "retry" : null,
+            next_check_at: retry ? retryAt : original.next_check_at }] };
+    });
+    render(<ButlerProactiveCenter open onOpenChange={vi.fn()} enabled />);
+    const tab = await screen.findByRole("tab", { name: "持续关注 1" });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+    fireEvent.click(await screen.findByRole("button", { name: "立即巡检" }));
+    expect(await screen.findByText("待补查")).toBeInTheDocument();
+    const timing = screen.getByText(/上次检查/);
+    expect(timing).toHaveTextContent(`上次检查 ${new Date(original.last_checked_at * 1000).toLocaleString()}`);
+    expect(timing).toHaveTextContent(`预计补查 ${new Date(retryAt * 1000).toLocaleString()}`);
+    expect(screen.getByText(original.last_summary)).toBeInTheDocument();
+    expect(toast.message).toHaveBeenCalledWith("本轮未取得巡检结果，已安排补查");
+});
+
+it("should keep the first check unconfirmed when the patrol fails", async () => {
+    let running = false;
+    invoke.mockImplementation(async (cmd: string) => {
+        if (cmd === "run_butler_proactive_watch_now") {
+            running = true;
+            throw new Error("审批服务连接超时");
+        }
+        return { ...content, watches: [{ ...content.watches[0], check_status: running ? "retry" : null,
+            last_checked_at: null, last_summary: "" }] };
+    });
+    render(<ButlerProactiveCenter open onOpenChange={vi.fn()} enabled />);
+    const tab = await screen.findByRole("tab", { name: "持续关注 1" });
+    fireEvent.mouseDown(tab);
+    fireEvent.click(tab);
+    fireEvent.click(await screen.findByRole("button", { name: "立即巡检" }));
+    expect(await screen.findByText("待补查")).toBeInTheDocument();
+    expect(screen.getByText(/暂无检查结果/)).toHaveTextContent("预计补查");
+    expect(toast.error).toHaveBeenCalledWith("巡检失败：审批服务连接超时");
 });

@@ -53,7 +53,7 @@ pub(crate) fn light_scout_prompt(cfg: &Config, trigger_kind: &str) -> String {
 2. **常规事项直接办结**：\n\
    - 发现明确的新长期偏好/事实/决定 → 用 `proactive_memory` 记录（须引用真实用户原话）；\n\
    - 发现需要持续跟踪的动态事务（进行中的项目、等待他人反馈的外部线索、持续监控的信息源或工程任务等）→ 用 `proactive_watch(action=\"upsert\")` 登记，并写清下次核查指引与当前状态快照；\n\
-   - 巡检 `due_watches` 后若与 `last_state_json` 相比**无实质变化** → 静默调用 `proactive_watch(action=\"update\")` 刷新快照与摘要即可；若目标已明确完成/取消/闭环 → 调用 `proactive_watch(action=\"resolve\")` 并在必要时发一条简洁同步；\n\
+   - 对 `due_watches` 逐项核查。查到结果后调用 `proactive_watch(action=\"update\")` 写入该项的新快照或结论，确认无变化也要记录。确认已闭环时在同一次 update 传 status=resolved。未查或查询失败时保留原快照和摘要，原因写入 `proactive_note`，系统会安排补查。\n\
    - 如果只是普通闲聊或没有需要介入的事项 → 直接调用 `proactive_note` 说明原因结束即可。\n\
 3. **复杂情况果断升级（`proactive_escalate`）**：\n\
    - 如果你在翻看或核查外部状态后，发现**复杂变化、潜在风险、跨多会话的疑难线索、需要深入阅读长文档/代码差异并撰写详细分析简报，或需要拟定复杂后续方案**，请不要硬扛，调用 `proactive_escalate` 把你已查到的事实底稿、链接和重点对象移交给主力「整理执行者」接力深挖。\n\
@@ -93,7 +93,7 @@ pub(crate) fn system_prompt(cfg: &Config, trigger_kind: &str) -> String {
    - 真正需要跨时间跟进的动态事务（进行中的项目、等待外部回复/审批的事项、需要周期追踪的公开信息或具体工作条目等），用 `proactive_watch` 登记，明确 `check_instruction`、`check_interval_hours` 和结构化状态快照 `last_state_json`。\n\
 4. **主动核查外部真实状态并深入分析风险**：\n\
    - 对到期或新发现的重要关注对象，主动通过只读工具核实最新真实状态，不要只停留在表面字段——结合历史上下文评估是否存在延期、遗漏、阻塞、冲突、异常或潜在风险。\n\
-   - 每次核查后务必调用 `proactive_watch(action=\"update\")` 刷新 `last_state_json` 与 `last_summary`；目标已完结或取消时调用 `proactive_watch(action=\"resolve\")` 闭环。\n\
+   - 对每个已核实的关注对象调用 `proactive_watch(action=\"update\")` 写入本次快照或结论，确认无变化也要记录。确认已闭环时在同一次 update 传 status=resolved。未查或查询失败时保留原快照和摘要，原因写入 `proactive_note`，系统会安排补查。\n\
 5. **变化驱动交付、克制边界与证据溯源**：\n\
    - 对比 `last_state_json` 与本次核查结果：无实质变化且无新风险时静默刷新快照即可，不制造噪音。\n\
    - {notify}\n\

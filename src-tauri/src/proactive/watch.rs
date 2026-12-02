@@ -5,13 +5,14 @@
 //! 并在目标闭环（例如 PR 已合并/关闭）后自动标记为 `resolved`。
 use super::delta;
 use anyhow::{bail, ensure, Context, Result};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 
 pub const VALID_KINDS: &[&str] = &["pr_mr", "repo", "project", "external_thread", "custom"];
 pub const VALID_STATUSES: &[&str] = &["active", "paused", "resolved"];
 pub const DEFAULT_INTERVAL_HOURS: u32 = 6;
 pub const MAX_INTERVAL_HOURS: u32 = 168;
+const RETRY_SECONDS: i64 = 15 * 60;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Watch {
@@ -24,6 +25,7 @@ pub struct Watch {
     pub check_interval_hours: u32,
     pub next_check_at: i64,
     pub last_checked_at: Option<i64>,
+    pub check_status: Option<String>,
     pub last_state_json: String,
     pub last_summary: String,
     pub status: String,
@@ -55,12 +57,16 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Watch> {
         revision: r.get(15)?,
         created_at: r.get(16)?,
         updated_at: r.get(17)?,
+        check_status: r.get(18)?,
     })
 }
 
 const SELECT_COLS: &str = "id,uuid,watch_kind,title,target_ref,check_instruction,check_interval_hours,
     next_check_at,last_checked_at,last_state_json,last_summary,status,
-    source_conversation_id,source_message_id,owner_assistant_id,revision,created_at,updated_at";
+    source_conversation_id,source_message_id,owner_assistant_id,revision,created_at,updated_at,
+    CASE WHEN pending_check_run IS NULL THEN NULL
+         WHEN EXISTS(SELECT 1 FROM butler_proactive_run WHERE id=pending_check_run AND status='running')
+         THEN 'checking' ELSE 'retry' END";
 
 pub fn list(conn: &Connection, include_closed: bool) -> Result<Vec<Watch>> {
     let where_clause = if include_closed { "" } else { "WHERE status='active'" };
@@ -98,14 +104,60 @@ pub fn has_due(conn: &Connection, now_ts: i64) -> Result<bool> {
     )?)
 }
 
+/// 调用模型前预留补查时间，运行中断时也能继续核查。
+pub fn begin_checks(tx: &Transaction<'_>, watches: &[Watch], run_id: &str, now_ts: i64) -> Result<()> {
+    for watch in watches {
+        tx.execute(
+            "UPDATE butler_proactive_watch SET pending_check_run=?1,
+                 next_check_at=CASE WHEN next_check_at>?2 THEN min(next_check_at,?3) ELSE ?3 END
+             WHERE uuid=?4 AND revision=?5 AND status='active'",
+            params![run_id, now_ts, now_ts + RETRY_SECONDS, watch.uuid, watch.revision],
+        )?;
+    }
+    Ok(())
+}
+
+pub fn pending_checks(conn: &Connection, run_id: &str) -> Result<Vec<Watch>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {SELECT_COLS} FROM butler_proactive_watch WHERE pending_check_run=?1 ORDER BY next_check_at,id"
+    ))?;
+    let watches = stmt.query_map([run_id], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(watches)
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct CheckResult<'a> {
+    state: Option<&'a str>,
+    summary: Option<&'a str>,
+}
+
+impl<'a> CheckResult<'a> {
+    pub fn new(state: Option<&'a str>, summary: Option<&'a str>) -> Result<Self> {
+        let mut state = state.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(raw) = state {
+            ensure!(raw.chars().count() <= 16_000, "状态快照不能超过 16000 字");
+            let value: serde_json::Value = serde_json::from_str(raw).context("last_state_json 必须是合法 JSON")?;
+            if value.is_null() || value.as_object().is_some_and(|v| v.is_empty())
+                || value.as_str().is_some_and(|s| s.trim().is_empty())
+            {
+                state = None;
+            }
+        }
+        Ok(Self { state, summary: summary.map(str::trim).filter(|s| !s.is_empty()) })
+    }
+
+    pub fn reported(&self) -> bool {
+        self.state.is_some() || self.summary.is_some()
+    }
+}
+
 pub struct UpsertWatchInput<'a> {
     pub watch_kind: &'a str,
     pub title: &'a str,
     pub target_ref: &'a str,
     pub check_instruction: &'a str,
     pub check_interval_hours: u32,
-    pub last_state_json: Option<&'a str>,
-    pub last_summary: Option<&'a str>,
+    pub result: CheckResult<'a>,
     pub source_conversation_id: Option<i64>,
     pub source_message_id: Option<i64>,
     pub owner_assistant_id: Option<i64>,
@@ -125,26 +177,20 @@ fn validate_text_fields(title: &str, target_ref: &str, instruction: &str, state_
     Ok(())
 }
 
-pub fn upsert(conn: &mut Connection, now_ts: i64, input: UpsertWatchInput<'_>) -> Result<(Watch, bool)> {
+pub fn upsert(tx: &Transaction<'_>, now_ts: i64, input: UpsertWatchInput<'_>) -> Result<(Watch, bool)> {
     ensure!(VALID_KINDS.contains(&input.watch_kind), "不支持的关注类型：{}", input.watch_kind);
     let interval = input.check_interval_hours.clamp(1, MAX_INTERVAL_HOURS);
-    let state_json = input.last_state_json.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("{}");
-    let summary = input.last_summary.map(str::trim).unwrap_or("");
+    let state_json = input.result.state.unwrap_or("{}");
+    let summary = input.result.summary.unwrap_or("");
     validate_text_fields(input.title, input.target_ref, input.check_instruction, state_json, summary)?;
-    ensure!(serde_json::from_str::<serde_json::Value>(state_json).is_ok(), "last_state_json 必须是合法 JSON");
 
     let next_check = if input.check_immediately {
         now_ts
     } else {
         now_ts + i64::from(interval) * 3600
     };
-    let last_checked = if input.last_state_json.is_some() || !summary.is_empty() {
-        Some(now_ts)
-    } else {
-        None
-    };
+    let last_checked = input.result.reported().then_some(now_ts);
 
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let existing: Option<(i64, String)> = tx
         .query_row(
             "SELECT id, status FROM butler_proactive_watch WHERE watch_kind=?1 AND target_ref=?2",
@@ -153,13 +199,15 @@ pub fn upsert(conn: &mut Connection, now_ts: i64, input: UpsertWatchInput<'_>) -
         )
         .optional()?;
 
-    let (id, created) = if let Some((existing_id, _)) = existing {
+    let (id, created) = if let Some((existing_id, status)) = existing {
+        ensure!(status == "active" || last_checked.is_none(), "关注对象已暂停或闭环，请先恢复关注");
         tx.execute(
             "UPDATE butler_proactive_watch
              SET title=?2,
                  check_instruction=CASE WHEN ?3!='' THEN ?3 ELSE check_instruction END,
                  check_interval_hours=?4,
-                 next_check_at=?5,
+                 next_check_at=CASE WHEN ?6 IS NOT NULL OR ?13 OR status!='active' THEN ?5 ELSE next_check_at END,
+                 pending_check_run=CASE WHEN ?6 IS NULL AND status='active' THEN pending_check_run END,
                  last_checked_at=COALESCE(?6, last_checked_at),
                  last_state_json=CASE WHEN ?7!='{}' THEN ?7 ELSE last_state_json END,
                  last_summary=CASE WHEN ?8!='' THEN ?8 ELSE last_summary END,
@@ -183,6 +231,7 @@ pub fn upsert(conn: &mut Connection, now_ts: i64, input: UpsertWatchInput<'_>) -
                 input.source_message_id,
                 input.owner_assistant_id,
                 now_ts,
+                input.check_immediately,
             ],
         )?;
         (existing_id, false)
@@ -218,7 +267,6 @@ pub fn upsert(conn: &mut Connection, now_ts: i64, input: UpsertWatchInput<'_>) -
         [id],
         from_row,
     )?;
-    tx.commit()?;
     Ok((watch, created))
 }
 
@@ -228,14 +276,11 @@ pub struct UpdateWatchInput<'a> {
     pub title: Option<&'a str>,
     pub check_instruction: Option<&'a str>,
     pub check_interval_hours: Option<u32>,
-    pub last_state_json: Option<&'a str>,
-    pub last_summary: Option<&'a str>,
+    pub result: CheckResult<'a>,
     pub status: Option<&'a str>,
-    pub mark_checked: bool,
 }
 
-pub fn update(conn: &mut Connection, now_ts: i64, input: UpdateWatchInput<'_>) -> Result<Watch> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+pub fn update(tx: &Transaction<'_>, now_ts: i64, input: UpdateWatchInput<'_>) -> Result<Watch> {
     let current = tx
         .query_row(
             &format!("SELECT {SELECT_COLS} FROM butler_proactive_watch WHERE id=?1"),
@@ -249,19 +294,19 @@ pub fn update(conn: &mut Connection, now_ts: i64, input: UpdateWatchInput<'_>) -
     let new_title = input.title.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&current.title);
     let new_instruction = input.check_instruction.map(str::trim).unwrap_or(&current.check_instruction);
     let new_interval = input.check_interval_hours.unwrap_or(current.check_interval_hours).clamp(1, MAX_INTERVAL_HOURS);
-    let new_state = input.last_state_json.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&current.last_state_json);
-    let new_summary = input.last_summary.map(str::trim).unwrap_or(&current.last_summary);
+    let new_state = input.result.state.unwrap_or(&current.last_state_json);
+    let new_summary = input.result.summary.unwrap_or(&current.last_summary);
     let new_status = input.status.unwrap_or(&current.status);
     ensure!(VALID_STATUSES.contains(&new_status), "无效的关注状态：{new_status}");
     validate_text_fields(new_title, &current.target_ref, new_instruction, new_state, new_summary)?;
-    ensure!(serde_json::from_str::<serde_json::Value>(new_state).is_ok(), "last_state_json 必须是合法 JSON");
-
-    let checked = input.mark_checked || input.last_state_json.is_some() || input.last_summary.is_some();
+    let checked = input.result.reported();
     let new_last_checked = if checked { Some(now_ts) } else { current.last_checked_at };
     let new_next_check = if new_status != "active" {
         current.next_check_at
     } else if checked {
         now_ts + i64::from(new_interval) * 3600
+    } else if current.status != "active" {
+        now_ts
     } else {
         current.next_check_at
     };
@@ -270,7 +315,8 @@ pub fn update(conn: &mut Connection, now_ts: i64, input: UpdateWatchInput<'_>) -
         "UPDATE butler_proactive_watch
          SET title=?2, check_instruction=?3, check_interval_hours=?4,
              next_check_at=?5, last_checked_at=?6, last_state_json=?7, last_summary=?8,
-             status=?9, revision=revision+1, updated_at=?10
+             status=?9, revision=revision+1, updated_at=?10,
+             pending_check_run=CASE WHEN NOT ?12 AND ?9='active' THEN pending_check_run END
          WHERE id=?1 AND revision=?11",
         params![
             input.id,
@@ -284,6 +330,7 @@ pub fn update(conn: &mut Connection, now_ts: i64, input: UpdateWatchInput<'_>) -
             new_status,
             now_ts,
             input.revision,
+            checked,
         ],
     )?;
     let updated = tx.query_row(
@@ -291,45 +338,23 @@ pub fn update(conn: &mut Connection, now_ts: i64, input: UpdateWatchInput<'_>) -
         [input.id],
         from_row,
     )?;
-    tx.commit()?;
     Ok(updated)
 }
 
-/// 将本轮已经交付巡检但 Agent 未显式更新 `last_checked_at` 的到期关注项向后推迟一个周期，避免死循环频繁触发。
-pub fn advance_unmodified_due(tx: &Connection, checked_ids: &[(i64, i64)], now_ts: i64) -> Result<()> {
-    for (id, original_revision) in checked_ids {
-        tx.execute(
-            "UPDATE butler_proactive_watch
-             SET last_checked_at=?3,
-                 next_check_at=?3 + check_interval_hours * 3600,
-                 updated_at=?3
-             WHERE id=?1 AND revision=?2 AND status='active' AND next_check_at<=?3",
-            params![id, original_revision, now_ts],
-        )?;
-    }
-    Ok(())
-}
-
-pub fn apply_action(conn: &mut Connection, now_ts: i64, id: i64, revision: i64, action: &str) -> Result<()> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+pub fn apply_action(tx: &Transaction<'_>, now_ts: i64, id: i64, revision: i64, action: &str) -> Result<()> {
     let changed = match action {
         "pause" => tx.execute(
-            "UPDATE butler_proactive_watch SET status='paused', revision=revision+1, updated_at=?3
+            "UPDATE butler_proactive_watch SET status='paused', pending_check_run=NULL, revision=revision+1, updated_at=?3
              WHERE id=?1 AND revision=?2",
             params![id, revision, now_ts],
         )?,
-        "resume" => tx.execute(
-            "UPDATE butler_proactive_watch SET status='active', next_check_at=?3, revision=revision+1, updated_at=?3
+        "resume" | "check_now" => tx.execute(
+            "UPDATE butler_proactive_watch SET status='active', next_check_at=?3, pending_check_run=NULL, revision=revision+1, updated_at=?3
              WHERE id=?1 AND revision=?2",
             params![id, revision, now_ts],
         )?,
         "resolve" => tx.execute(
-            "UPDATE butler_proactive_watch SET status='resolved', revision=revision+1, updated_at=?3
-             WHERE id=?1 AND revision=?2",
-            params![id, revision, now_ts],
-        )?,
-        "check_now" => tx.execute(
-            "UPDATE butler_proactive_watch SET status='active', next_check_at=?3, revision=revision+1, updated_at=?3
+            "UPDATE butler_proactive_watch SET status='resolved', pending_check_run=NULL, revision=revision+1, updated_at=?3
              WHERE id=?1 AND revision=?2",
             params![id, revision, now_ts],
         )?,
@@ -340,6 +365,5 @@ pub fn apply_action(conn: &mut Connection, now_ts: i64, id: i64, revision: i64, 
         other => bail!("不支持的关注对象操作：{other}"),
     };
     ensure!(changed == 1, "关注对象不存在或版本已变更，请刷新后重试");
-    tx.commit()?;
     Ok(())
 }
