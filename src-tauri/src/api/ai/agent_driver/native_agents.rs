@@ -368,7 +368,11 @@ struct NativeControl { driver: NativeDriver, tx: mpsc::UnboundedSender<Command>,
 impl NativeControl {
     async fn request(&self, wire: Value) -> Result<Value, AppError> {
         let (reply, receiver) = oneshot::channel();
+        let steering = wire["type"] == "steer";
         self.tx.send(Command::Request { wire, reply }).map_err(error)?;
+        // Steering may be acknowledged after a long-running tool returns. A
+        // local timeout would resend input that the native turn already owns.
+        if steering { return receiver.await.map_err(error)?.map_err(error); }
         timeout(Duration::from_secs(35), receiver).await.map_err(|_| error(format!("{} control response timed out", self.driver.0)))?
             .map_err(error)?.map_err(error)
     }
@@ -421,6 +425,10 @@ fn handle_bridge_response(
         None => Err("Native response omitted boolean ok status".into()),
     };
     let Some((request, reply)) = pending else { return result.map(drop); };
+    if request["type"] == "steer" {
+        let _ = reply.send(result);
+        return Ok(());
+    }
     let is_config = request["type"] == "config";
     if is_config && frame["config_rejected"] == true && frame["ok"] == false && frame["error"].is_string() {
         // The driver rejected this setting. The current turn and session can continue.

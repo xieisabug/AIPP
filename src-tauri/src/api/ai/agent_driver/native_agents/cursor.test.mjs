@@ -43,16 +43,50 @@ test('should select the SDK HTTP/1.1 stream when the provider enables its proxy'
   assert.deepEqual(settings, { local: { useHttp1ForAgent: true } });
 });
 
-function cursorFixture() {
+function cursorFixture(steer) {
   const turns = [], events = [];
   const agent = { agentId: 'cursor1', async send(_text, options) {
     let finish, fail;
     const completion = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
     turns.push({ text: _text, options, finish, fail });
-    return { wait: () => completion, async cancel() {} };
+    return { wait: () => completion, steer, async cancel() {} };
   }, async close() {} };
   return { turns, events, sdk: { Agent: { async create() { return agent; } } } };
 }
+
+test('Cursor steers the active run and lets the caller handle declined or unavailable steering', async () => {
+  for (const outcome of ['complete_delivered', 'revert_to_followup', undefined]) {
+    const received = [];
+    const f = cursorFixture(outcome && (async text => { received.push(text); return outcome; }));
+    const runtime = await openCursor({ cwd: '/repo' }, e => f.events.push(e), f);
+    try {
+      await runtime.prompt('task', 'turn');
+      await assert.rejects(runtime.steer('old', 'stale'));
+      if (outcome === 'complete_delivered') await runtime.steer('turn', 'update');
+      else await assert.rejects(runtime.steer('turn', 'update'));
+      assert.deepEqual(received, outcome ? ['update'] : []);
+      assert.equal(f.turns.length, 1);
+      f.turns[0].finish({ status: 'finished', result: 'answer' }); await tick();
+      assert.equal(f.events.at(-1).final_text, 'answer');
+    } finally { await runtime.close(); }
+  }
+});
+
+test('Cursor collects an SDK-owned queued reply without re-sending it', async () => {
+  let finish;
+  const completed = new Promise(resolve => { finish = resolve; });
+  const f = cursorFixture(async () => ({ outcome: 'queued', run: { wait: () => completed } }));
+  const runtime = await openCursor({ cwd: '/repo' }, e => f.events.push(e), f);
+  try {
+    await runtime.prompt('task', 'turn');
+    await runtime.steer('turn', 'update');
+    f.turns[0].finish({ status: 'finished', result: 'old' }); await tick();
+    assert.equal(f.events.some(e => e.type === 'done'), false);
+    finish({ status: 'finished', result: 'updated' }); await tick();
+    assert.equal(f.events.at(-1).final_text, 'updated');
+    assert.equal(f.turns.length, 1);
+  } finally { await runtime.close(); }
+});
 
 test('should record Cursor run usage before settling a cancelled run', async () => {
   const f = cursorFixture();

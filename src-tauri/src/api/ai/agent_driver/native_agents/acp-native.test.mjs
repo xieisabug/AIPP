@@ -7,6 +7,89 @@ import { tick } from './test-helpers.mjs';
 
 import { acpFixture as fixture, select } from './acp-native-test-helpers.mjs';
 
+test('Kiro waits for injection and reports a cleared steer to group dispatch', async () => {
+  const f = fixture({ capabilities: { _meta: { kiro: { extensionMethods: ['_session/steer'] } } },
+    respond: frame => frame.method === '_session/steer' ? { result: { queued: true, messageId: 'steer-2' } } : undefined });
+  const runtime = await f.open('kiro');
+  try {
+    const active = runtime.prompt('task', 'turn');
+    for (const kind of ['steering_injected', 'steering_cleared']) {
+      let settled = false;
+      const steer = runtime.steer('turn', 'update').finally(() => { settled = true; });
+      f.update({ sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'steering_queued' } } });
+      f.update({ sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'steering_injected', messageId: 'other' } } });
+      f.update({ sessionUpdate: 'session_info_update', _meta: { kiro: { kind: 'steering_cleared', messageIds: ['other'] } } });
+      await tick();
+      assert.equal(settled, false);
+      assert.deepEqual(f.commands.at(-1).params, { sessionId: 's1', message: 'update' });
+      const ids = kind === 'steering_cleared' ? { messageIds: ['steer-2'] } : { messageId: 'steer-2' };
+      f.update({ sessionUpdate: 'session_info_update', _meta: { kiro: { kind, ...ids } } });
+      if (kind === 'steering_cleared') await assert.rejects(steer);
+      else await steer;
+    }
+    f.finish(); await active;
+    await assert.rejects(runtime.steer('turn', 'late'));
+  } finally { await runtime.close(); }
+});
+
+test('Antigravity CLI steers through a concurrent prompt on the same ACP session', async () => {
+  let finishSteer;
+  const f = fixture({ respond: frame => {
+    if (frame.method === 'initialize') return { result: { protocolVersion: 1, agentInfo: { version: '1.5.22' },
+      agentCapabilities: {}, authMethods: [{ id: 'oauth-personal' }] } };
+    if (frame.method === 'session/prompt' && frame.params.prompt[0].text === 'update') {
+      finishSteer = () => f.child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { stopReason: 'end_turn' } }) + '\n');
+      return false;
+    }
+  } });
+  const runtime = await f.open('antigravity');
+  try {
+    const active = runtime.prompt('task', 'turn');
+    const delivery = runtime.steer('turn', 'update');
+    f.finish(); await tick();
+    assert.deepEqual(f.commands.at(-1).params, { sessionId: 's1', prompt: [{ type: 'text', text: 'update' }] });
+    assert.equal(f.events.some(e => e.type === 'done'), false);
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'updated answer' } });
+    finishSteer(); await delivery; await active;
+    assert.equal(f.events.find(e => e.type === 'text').text, 'updated answer');
+    assert.equal(f.events.at(-1).turn, 'turn');
+  } finally { await runtime.close(); }
+});
+
+test('native ACP sessions without steering reject locally so the caller can interrupt', async () => {
+  for (const driver of ['kiro', 'antigravity']) {
+    const f = fixture();
+    const runtime = await f.open(driver);
+    try {
+      const active = runtime.prompt('task', 'turn');
+      const count = f.commands.length;
+      await assert.rejects(runtime.steer('turn', 'update'), RequestRejected);
+      assert.equal(f.commands.length, count);
+      f.finish(); await active;
+    } finally { await runtime.close(); }
+  }
+});
+
+test('standalone ACP uses its advertised steering extension and handles a request for a new prompt', async () => {
+  let outcome = 'injected';
+  const f = fixture({ respond: frame => {
+    if (frame.method === 'initialize') return { result: { protocolVersion: 1, _meta: { steering: { supported: true } },
+      agentCapabilities: {}, authMethods: [{ id: 'oauth-personal' }] } };
+    if (frame.method === '_session/steering') return { result: { outcome } };
+  } });
+  const runtime = await f.open('antigravity', { runtime: 'standalone' });
+  try {
+    const active = runtime.prompt('task', 'turn');
+    await runtime.steer('turn', 'update');
+    assert.deepEqual(f.commands.at(-1).params, { sessionId: 's1', prompt: [{ type: 'text', text: 'update' }],
+      _meta: { steering: { idleBehavior: 'promptRequired' } } });
+    outcome = 'promptRequired';
+    await assert.rejects(runtime.steer('turn', 'next'), RequestRejected);
+    assert.equal(f.commands.filter(c => c.method === 'session/prompt').length, 1);
+    f.finish(); await active;
+  } finally { await runtime.close(); }
+});
+
 test('should use Kiro V3 cli auth and disable Autopilot before selecting agent and model', async () => {
   const f = fixture(); const runtime = await f.open('kiro', { kiro_agent: 'review', model: 'model-a', kiro_effort: 'high' });
   try {

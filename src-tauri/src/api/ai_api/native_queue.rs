@@ -38,7 +38,7 @@ pub(crate) async fn finish_turn(app: &tauri::AppHandle, window: &tauri::Window, 
     }
 }
 
-pub(crate) fn supports_live_steer(driver: &str) -> bool {
+pub(super) fn supports_composer_steer(driver: &str) -> bool {
     matches!(driver, "pi" | "codex_app_server")
 }
 
@@ -129,7 +129,7 @@ pub(super) async fn interrupt(app: &tauri::AppHandle, window: &tauri::Window, ro
     let driver = session.handle.metadata().id;
     let db = ConversationDatabase::new(app)?;
     let owner = db.conversation_repo()?.read(conversation)?.and_then(|c| c.assistant_id);
-    let steer = supports_live_steer(driver) && owner == Some(row.assistant_id)
+    let steer = supports_composer_steer(driver) && owner == Some(row.assistant_id)
         && !pi_permission_changed(app, &session)?;
     let stop = CancellationToken::new();
     let (terminal, settled) = tokio::sync::oneshot::channel();

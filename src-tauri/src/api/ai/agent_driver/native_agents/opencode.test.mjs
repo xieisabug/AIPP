@@ -3,6 +3,23 @@ import assert from 'node:assert/strict';
 import { openOpenCode } from './opencode.mjs';
 import { tick, openCodeFixture } from './test-helpers.mjs';
 
+test('OpenCode posts steering into the busy session and preserves its original turn', async () => {
+  const f = openCodeFixture();
+  const runtime = await openOpenCode({ cwd: '/repo', session: 's1' }, e => f.events.push(e), f);
+  try {
+    await runtime.prompt('task', 'turn');
+    await assert.rejects(runtime.steer('old', 'stale'));
+    await runtime.steer('turn', 'update');
+    assert.deepEqual(f.requests.filter(r => r.path === '/session/s1/prompt_async').map(r => r.body.parts[0].text), ['task', 'update']);
+    f.event('message.updated', { info: { id: 'answer', sessionID: 's1', role: 'assistant' } });
+    f.event('message.part.updated', { part: { id: 'p', messageID: 'answer', sessionID: 's1', type: 'text', text: 'updated' } });
+    f.event('session.idle', { sessionID: 's1' }); await tick();
+    assert.equal(f.events.at(-1).turn, 'turn');
+    assert.equal(f.events.at(-1).final_text, 'updated');
+    assert.equal(f.requests.some(r => r.path.endsWith('/abort')), false);
+  } finally { await runtime.close(); }
+});
+
 test('should verify the OpenCode default permission before prompting the restored session', async () => {
   const f = openCodeFixture({ respond: path => path === '/config' ? Response.json({ permission: { '*': 'ask' } }) : undefined });
   const runtime = await openOpenCode({ cwd: '/repo', session: 's1', opencode_permission: 'ask' }, () => {}, f);

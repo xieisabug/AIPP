@@ -54,7 +54,7 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 群成员专用的 `read_group_history` 按当前执行会话和有效成员身份读取入群后的本群公开发言，提供向前分页与原词查询。群成员读取位置以实际输出确认，本地写入输入仍可能遇到通道初始化失败。群聊与管家私聊的显式消息引用向模型提供完整可见正文，一行摘录仅供界面展示。
 
-群聊用户插话绑定发送时正在执行的每位成员。Pi/Codex 优先向活动回合追加文本。其他原生通道、含附件或追加失败时立即请求取消，确认原回合结束后在同一成员会话接续。普通模型正在生成时取消请求，已开始的工具在结果返回后带上插话继续。公开答复与检查待处理插话共用事务。排队成员开工时读取最新群消息，按已确认读取位置跳过重复回复。实现见 `db/butler_group/interjection.rs` 和 `api/butler_group_runtime/interjection.rs`。
+群聊用户插话绑定发送时正在执行的每位成员。文本优先走活动回合的原生插话接口。Claude Code 按输入 UUID 确认回放，Cursor 按 SDK 回执处理，OpenCode 在同一会话追加 prompt，Kiro 和通用 ACP 使用握手声明的扩展，Antigravity CLI 1.5 起支持并发 prompt，Pi 和 Codex 沿用 steer。接口不可用、追加失败或需要携带附件时立即请求取消，确认原回合结束后在同一成员会话接续。普通模型正在生成时取消请求，已开始的工具在结果返回后带上插话继续。公开答复与检查待处理插话共用事务。排队成员开工时读取最新群消息，按已确认读取位置跳过重复回复。实现见 `db/butler_group/interjection.rs` 和 `api/butler_group_runtime/interjection.rs`。
 
 **聊天界面只有一套**（Ask 是单轮弹窗，只共用输入框）：
 - 输入框：ChatUI、管家私聊/总管家（经 `ConversationUI`）、Ask、管家群聊都直接用 `src/components/conversation/InputArea.tsx`，输入相关新功能加在这里即全部生效；各场景差异用能力 props 表达（不传 `handleChooseFile` = 不支持附件；`mentionCandidates` 替换 @ 候选，群聊传本群成员与“所有人”；`topChip` 引用条），不要再为某个场景手写输入框。发送语义各场景自理，但发送键约定一致：有内容即发送（回复中可插话/排队），空输入且在回复时为停止，空闲时点击空输入框的发送按钮会发送「继续你的工作」。
@@ -108,7 +108,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 **原生 Agent 扩展**：Pi/Cursor/OpenCode/Kiro/Antigravity 在 `api/ai/agent_driver/native_agents.rs` 注册，协议适配脚本位于同名目录；Pi 使用 RPC + extension、Cursor 使用官方 Node SDK、OpenCode 使用本机 HTTP/SSE，Kiro V3 与 Antigravity 使用官方原生 ACP（`acp-native.mjs`），身份不与通用 ACP 混用。Antigravity 与 Cursor 的浏览器登录在 `native_agents_auth.rs`，按 provider 实例隔离账号（Cursor 走 SDK `Cursor.auth.login()`，密钥存 `agent-profiles/cursor/<id>/auth.json`，`CURSOR_API_KEY` 优先）；普通对话不启动 OAuth。提供商表单的环境检测（Node 安装枚举、CLI/SDK 定位与版本）、最新版本查询与一键更新在 `native_agents_env.rs`，CLI 检测与更新命令都经桥接 `tools.mjs` + `common.mjs` 的 `launchPlan()` 执行，保证显示的路径就是会话实际启动的程序；前端为 `src/components/config/native-agent/`。原生智能体审批：助手级 `pi_approval`/`kiro_autopilot`/`antigravity_mode` 经 wire 进入桥接；助手 `tool_review_mode=auto_model` 时 `queue_permission` 先调用 `tool_review::review_agent_permission`，安全只自动选 `allow_once`，否则才弹卡（带 `review` 原因）并触发提醒。新增驱动复用统一 dispatch、实例归属、scoped MCP 和审批 stores。协议测试使用 `node --test src-tauri/src/api/ai/agent_driver/native_agents/native-agents.test.mjs`；安装与能力边界见 `docs/product/11-ACP集成.md`。
 
-原生 Agent 的普通排队在成功终态清理之后经 `ai_api/native_queue.rs` 派发；Pi、Codex 插队绑定活动回合，其余驱动中断后等待同一 actor 的终态。当前会话的权限申请复用 InputArea 旁的可折叠面板，背景会话保留弹窗。
+原生 Agent 的普通排队在成功终态清理之后经 `ai_api/native_queue.rs` 派发；私聊输入框的 Pi、Codex 插队绑定活动回合，其余驱动中断后等待同一 actor 的终态。群聊成员插话见上文。当前会话的权限申请复用 InputArea 旁的可折叠面板，背景会话保留弹窗。
 
 管家原生 Agent 的上下文由 `agent_driver/turn.rs` 使用实际选中 MCP 目录构造。新增驱动需核对系统指令入口、普通回合、恢复/压缩后的投递和原生工具调用，用户正文与管家规则保持独立；各协议映射见 [ACP 集成](./docs/product/11-ACP集成.md)。
 

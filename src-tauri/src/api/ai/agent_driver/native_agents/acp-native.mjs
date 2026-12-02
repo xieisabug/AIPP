@@ -113,12 +113,27 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
   let autopilot = config.kiro_autopilot || 'off';
   let sequence = 0, session, turn = null, closing = false, ready = false, fatal, options = [], cancelTimer;
   let started = false, cancelling = false, cancelSent = false;
+  // Group dispatch serializes steers per turn. Kiro acknowledges enqueueing
+  // before notifying the client that the active model step consumed the input.
+  let kiroInjection, antigravitySteer;
+  const settleKiroInjection = injected => {
+    kiroInjection?.resolve(injected);
+    kiroInjection = undefined;
+  };
+  const observeKiroInjection = (id, injected) => {
+    if (!kiroInjection || typeof id !== 'string') return;
+    // A later clear can include messages already consumed. Keep the first
+    // disposition, including when events arrive before the RPC response.
+    if (!kiroInjection.outcomes.has(id)) kiroInjection.outcomes.set(id, injected);
+    if (kiroInjection.id === id) settleKiroInjection(kiroInjection.outcomes.get(id));
+  };
   const pending = new Map(), approvals = new Map(), optionWaiters = new Set();
   const thinking = thinkingStream(emit);
   const send = frame => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`);
   const fail = error => {
     if (fatal || closing) return;
     fatal = error;
+    settleKiroInjection(false);
     for (const waiter of pending.values()) waiter.reject(error);
     pending.clear();
     if (ready) emit({ type: 'fatal', error: error.message });
@@ -235,6 +250,13 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
           emit({ type: 'config_options', options: sessionOptions() });
         }
         if (turn === null) return;
+        const steering = update._meta?.kiro;
+        if (kiroInjection && update.sessionUpdate === 'session_info_update') {
+          if (steering?.kind === 'steering_injected') observeKiroInjection(steering.messageId, true);
+          if (steering?.kind === 'steering_cleared') {
+            for (const id of steering.messageIds ?? []) observeKiroInjection(id, false);
+          }
+        }
         if (['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update'].includes(update.sessionUpdate)
           || (update.sessionUpdate === 'info' && update._meta?.kiro?.kind === 'turn_start')) {
           started = true; if (cancelling) sendCancel();
@@ -302,6 +324,7 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
   filter(child.stdout, protocol); filter(child.stderr);
   const close = async () => {
     closing = true; clearTimeout(cancelTimer); cancelApprovals();
+    settleKiroInjection(false);
     for (const waiter of pending.values()) waiter.reject(new Error(`${driver} session closed`));
     pending.clear(); await stopChild(child); await plan.cleanup();
   };
@@ -446,6 +469,9 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
           })));
           if (includeInstructions) prompt.push({ type: 'text', text: config.butlerInstructions });
           const result = await request('session/prompt', { sessionId: session, prompt }, 24 * 60 * 60 * 1000);
+          // ACP can return the first prompt before the concurrent prompt has
+          // finished streaming. Keep routing session updates to this turn.
+          if (antigravitySteer && result.stopReason === 'end_turn') await antigravitySteer.catch(() => {});
           if (result.usage) emit({ type: 'usage', turn: id, usage: result.usage });
           if (!['end_turn', 'cancelled', 'max_tokens', 'max_turn_requests', 'refusal'].includes(result.stopReason)) throw new Error(`${driver} prompt omitted a supported stopReason: ${result.stopReason}`);
           if (result.stopReason === 'end_turn') {
@@ -455,7 +481,41 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
           thinking.end(id, result.stopReason === 'cancelled' ? 'cancelled' : result.stopReason === 'end_turn' ? 'success' : 'failed');
           emit({ type: 'done', turn: id, cancelled: result.stopReason === 'cancelled',
             ...(['max_tokens', 'max_turn_requests', 'refusal'].includes(result.stopReason) ? { error: `${driver} stopped: ${result.stopReason}` } : {}) });
-        } finally { clearTimeout(cancelTimer); cancelApprovals(); turn = null; }
+        } finally { settleKiroInjection(false); clearTimeout(cancelTimer); cancelApprovals(); turn = null; }
+      },
+      async steer(expected, text) {
+        if (turn !== expected || cancelling || closing) throw new RequestRejected(`${driver} steering target is no longer active`);
+        const methods = init.agentCapabilities?._meta?.kiro?.extensionMethods;
+        if (driver === 'kiro' && Array.isArray(methods) && methods.includes('_session/steer')) {
+          if (kiroInjection) throw new RequestRejected('Kiro is processing another steer');
+          const delivery = { outcomes: new Map() };
+          const consumed = new Promise(resolve => { delivery.resolve = resolve; });
+          kiroInjection = delivery;
+          try {
+            const receipt = await request('_session/steer', { sessionId: session, message: text });
+            if (receipt?.queued !== true || !receipt.messageId) throw new RequestRejected('Kiro did not queue the steer');
+            delivery.id = receipt.messageId;
+            if (!(delivery.outcomes.get(delivery.id) ?? await consumed)) throw new RequestRejected('Kiro did not consume the steer');
+          } finally { if (kiroInjection === delivery) kiroInjection = undefined; }
+          return;
+        }
+        const prompt = [{ type: 'text', text }];
+        if (init._meta?.steering?.supported === true) {
+          const receipt = await request('_session/steering', { sessionId: session, prompt,
+            _meta: { steering: { idleBehavior: 'promptRequired' } } });
+          if (!['injected', 'startedNewTurn'].includes(receipt?.outcome)) throw new RequestRejected('ACP did not accept the steer');
+          return;
+        }
+        const [major, minor] = String(init.agentInfo?.version || '').split('.').map(Number);
+        if (driver !== 'antigravity' || (config.runtime || 'cli') !== 'cli' || !(major > 1 || (major === 1 && minor >= 5))) {
+          throw new RequestRejected(`${driver} has no active-prompt steering interface`);
+        }
+        const delivery = request('session/prompt', { sessionId: session, prompt }, 24 * 60 * 60 * 1000);
+        antigravitySteer = delivery;
+        try {
+          const result = await delivery;
+          if (result?.stopReason !== 'end_turn') throw new RequestRejected(`Antigravity steer ended with ${result?.stopReason}`);
+        } finally { if (antigravitySteer === delivery) antigravitySteer = undefined; }
       },
       async cancel() {
         cancelling = true; cancelApprovals();

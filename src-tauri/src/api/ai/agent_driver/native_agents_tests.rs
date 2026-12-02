@@ -350,9 +350,16 @@ fn test_config_rejection_replies_to_caller_and_allows_next_config() {
 }
 
 #[test]
+fn rejected_steer_leaves_session_available_for_cancellation() {
+    let (reply, mut receiver) = oneshot::channel();
+    handle_bridge_response(&json!({"ok":false,"error":"steer failed"}),
+        Some((json!({"type":"steer"}), reply)), |_| unreachable!()).unwrap();
+    assert_eq!(receiver.try_recv().unwrap().unwrap_err(), "steer failed");
+}
+
+#[test]
 fn test_other_bridge_failures_still_stop_session() {
     for (kind, frame, error) in [
-        ("steer", json!({"ok":false, "error":"steer failed"}), "steer failed"),
         ("cancel", json!({"ok":false, "error":"cancel failed"}), "cancel failed"),
         ("config", json!({"ok":false}), "Native response omitted error detail"),
         ("config", json!({"ok":false, "error":"native config timeout"}), "native config timeout"),

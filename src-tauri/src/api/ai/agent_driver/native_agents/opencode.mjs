@@ -257,6 +257,14 @@ export async function openOpenCode(config, emit, dependencies = {}) {
       if (!closing) throw new Error('OpenCode event stream ended unexpectedly');
     };
     void consume().catch(error => { if (!closing) emit({ type: 'fatal', error: error.message }); });
+    const submitPrompt = (text, images, documents) => api(`/session/${session}/prompt_async`, 'POST', {
+      ...(config.butlerInstructions ? { system: config.butlerInstructions } : {}),
+      ...(model ? { model: splitModel(model) } : {}),
+      ...(config.textOnly ? { tools: { '*': false } } : {}),
+      parts: [{ type: 'text', text },
+        ...images.map(({ mimeType, data }) => ({ type: 'file', mime: mimeType, url: `data:${mimeType};base64,${data}` })),
+        ...documents.map(path => ({ type: 'file', mime: 'application/pdf', filename: basename(path), url: pathToFileURL(path).href }))],
+    });
     return {
       session,
       configOptions: [permissionOption('opencode_permission', '权限模式', rule, [
@@ -269,12 +277,11 @@ export async function openOpenCode(config, emit, dependencies = {}) {
       async prompt(text, id, images = [], documents = []) {
         if (turn) throw new Error('OpenCode already has an active turn');
         startTurn(id);
-        await api(`/session/${session}/prompt_async`, 'POST', {
-          ...(config.butlerInstructions ? { system: config.butlerInstructions } : {}),
-          ...(model ? { model: splitModel(model) } : {}), ...(config.textOnly ? { tools: { '*': false } } : {}), parts: [{ type: 'text', text },
-            ...images.map(({ mimeType, data }) => ({ type: 'file', mime: mimeType, url: `data:${mimeType};base64,${data}` })),
-            ...documents.map(path => ({ type: 'file', mime: 'application/pdf', filename: basename(path), url: pathToFileURL(path).href }))],
-        });
+        await submitPrompt(text, images, documents);
+      },
+      async steer(expected, text) {
+        if (turn !== expected || cancelling || closing) throw new RequestRejected('OpenCode steering target is no longer active');
+        await submitPrompt(text, [], []);
       },
       async cancel() {
         previousTurn = undefined;

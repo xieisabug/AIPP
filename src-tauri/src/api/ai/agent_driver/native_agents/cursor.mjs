@@ -119,7 +119,7 @@ export async function openCursor(config, emit, dependencies = {}) {
     models,
     async prompt(text, turn, images = []) {
       if (active) throw new Error('Cursor already has an active turn');
-      const current = { cancelled: false };
+      const current = { turn, cancelled: false };
       active = current;
       let sawText = false, diagnosticText = '';
       const thinking = thinkingStream(emit), calls = new Map();
@@ -156,7 +156,23 @@ export async function openCursor(config, emit, dependencies = {}) {
           }
         } }));
         run = await admission;
-        void run.wait().then(result => {
+        const waitForCompletion = async () => {
+          let result = await run.wait();
+          // A queued SDK receipt can already own a follow-up run. Collect its
+          // answer under the original group turn without sending the text twice.
+          while (active === current) {
+            if (current.steering) await current.steering;
+            if (!current.followup) break;
+            run = current.followup;
+            current.followup = undefined;
+            if (current.cancelled) await run.cancel();
+            sawText = false;
+            diagnosticText = '';
+            result = await run.wait();
+          }
+          return result;
+        };
+        void waitForCompletion().then(result => {
           if (active !== current) return;
           active = null; run = undefined;
           const usage = result.usage;
@@ -187,6 +203,23 @@ export async function openCursor(config, emit, dependencies = {}) {
         if (current.cancelled && isAbort(error)) emit({ type: 'done', turn, cancelled: true });
         else throw error;
       }
+    },
+    async steer(expected, text) {
+      const current = active;
+      if (!current || current.turn !== expected || current.cancelled) throw new RequestRejected('Cursor steering target is no longer active');
+      const target = run ?? await admission;
+      if (active !== current || current.cancelled || !target?.steer) throw new RequestRejected('Cursor run cannot accept steering');
+      const delivery = Promise.resolve(target.steer(text)).then(receipt => {
+        if (receipt === 'complete_delivered') return;
+        if (receipt?.outcome === 'queued') {
+          current.followup = receipt.run;
+          return;
+        }
+        if (receipt === 'revert_to_followup') throw new RequestRejected('Cursor requested a follow-up');
+        throw new Error('Cursor returned an unknown steering receipt');
+      });
+      current.steering = delivery.catch(() => {});
+      await delivery;
     },
     async cancel() {
       if (active) active.cancelled = true;

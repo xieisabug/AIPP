@@ -1462,7 +1462,7 @@ fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq
             };
             files.extend(message.attachment_list.iter().map(|f| f.id));
             if interjection {
-                format!("用户插话{quote}：{}\n如果与你无关请忽略。", message.body_with_files())
+                format!("用户插话{quote}：{}\n如果与当前工作有关，请据此调整后续操作；如果无关，请继续当前工作，无需专门回复这条消息。", message.body_with_files())
             } else {
                 format!("{}{quote}：{}", speaker(message), clip_body(&message.body_with_files()))
             }

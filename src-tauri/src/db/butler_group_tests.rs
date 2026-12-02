@@ -441,6 +441,8 @@ fn test_group_turn_for_already_delivered_trigger_is_skipped() {
     assert_eq!(super::turn(&conn, t2[0]).unwrap().state, "skipped");
 }
 
+const INTERJECTION_GUIDANCE: &str = "如果与当前工作有关，请据此调整后续操作；如果无关，请继续当前工作，无需专门回复这条消息。";
+
 #[test]
 fn test_group_interjection_reaches_each_running_member_once_and_waiters_read_at_start() {
     let mut conn = setup();
@@ -461,14 +463,14 @@ fn test_group_interjection_reaches_each_running_member_once_and_waiters_read_at_
             WHERE conversation_id=?1 AND json_extract(metadata_json,'$.origin')='butler_group_interjection'",
             [m.conversation_id], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(count, 1);
-        assert!(text.contains("如果与你无关请忽略。") && text.contains("核对文件"));
+        assert!(text.contains(INTERJECTION_GUIDANCE) && text.contains("核对文件"));
         assert!(text.find("@甲 改看 B").unwrap() < text.find("保留原件").unwrap());
         assert_eq!(turn(&conn,t.id).unwrap().input_through, Some(two.seq));
         finish_turn(&mut conn,t.id,Outcome::Reply("核对完毕".into())).unwrap();
     }
     assert!(matches!(start_turn(&mut conn, duplicate).unwrap(), Start::Skipped));
     let (_, _, text) = run(&mut conn, ids[2]);
-    assert!(text.contains("保留原件") && !text.contains("如果与你无关请忽略。"));
+    assert!(text.contains("保留原件") && !text.contains(INTERJECTION_GUIDANCE));
 }
 
 #[test]
@@ -539,7 +541,7 @@ fn test_group_interrupt_before_first_output_keeps_original_request_and_latest_po
     assert_eq!(same_member.conversation_id, member.conversation_id);
     assert!(text.contains("核对原件") && text.find("改看附件").unwrap() < text.find("只读").unwrap());
     assert!(!text.contains("用户插话：核对原件"));
-    assert_eq!(text.matches("如果与你无关请忽略。").count(), 2);
+    assert_eq!(text.matches(INTERJECTION_GUIDANCE).count(), 2);
     post_user(&mut conn, room.id, "d", "停一下", None).unwrap();
     stop(&mut conn, room.id).unwrap();
     assert!(!interjection::after_interrupt(&mut conn, continued.id, continued.input_message_id.unwrap()).unwrap());

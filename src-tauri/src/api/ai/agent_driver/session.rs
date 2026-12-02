@@ -149,6 +149,10 @@ impl AgentSessionControl for AcpSessionHandle {
     fn send_prompt(&self, message_id: i64, prompt: String, attachments: Vec<MessageAttachment>, context: &dyn AgentPromptContext) -> Result<(), AppError> {
         AcpSessionHandle::send_prompt(self, message_id, prompt, attachments, context.window()?)
     }
+    async fn steer(&self, turn: String, text: String, images: Vec<MessageAttachment>) -> Result<(), AppError> {
+        if !images.is_empty() { return Err(AppError::ProviderError("This steering interface accepts text only".into())); }
+        self.steer_text(turn, text).await
+    }
     async fn cancel_current_prompt(&self) -> Result<(), AppError> { AcpSessionHandle::cancel_current_prompt(self).await }
     async fn set_config_option(&self, config_id: String, value: String) -> Result<(), AppError> { AcpSessionHandle::set_config_option(self, config_id, value).await }
 }
@@ -158,6 +162,10 @@ impl AgentSessionControl for ClaudeSessionHandle {
     fn metadata(&self) -> super::registry::AgentDriverMetadata { AgentSessionKind::Claude.into() }
     fn send_prompt(&self, message_id: i64, prompt: String, attachments: Vec<MessageAttachment>, context: &dyn AgentPromptContext) -> Result<(), AppError> {
         ClaudeSessionHandle::send_prompt(self, message_id, prompt, attachments, context.window()?)
+    }
+    async fn steer(&self, turn: String, text: String, images: Vec<MessageAttachment>) -> Result<(), AppError> {
+        if !images.is_empty() { return Err(AppError::ProviderError("This steering interface accepts text only".into())); }
+        self.steer_text(turn, text).await
     }
     async fn cancel_current_prompt(&self) -> Result<(), AppError> { ClaudeSessionHandle::cancel_current_prompt(self).await }
     async fn set_config_option(&self, config_id: String, value: String) -> Result<(), AppError> { ClaudeSessionHandle::set_config_option(self, config_id, value).await }

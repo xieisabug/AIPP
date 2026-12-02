@@ -1160,13 +1160,22 @@ pub struct AcpConversationSessionState {
     pub plan: Vec<AcpPlanEntryPayload>,
     pub available_commands: Vec<AcpAvailableCommandPayload>,
     pub has_active_prompt: bool,
+    pub current_turn_id: Option<String>,
     pub context_tokens_used: Option<u64>,
     pub context_window_size: Option<u64>,
     pub session_cost_amount: Option<f64>,
     pub session_cost_currency: Option<String>,
 }
 
+fn acp_steer_result(outcome: &JsonValue) -> Result<(), String> {
+    match outcome.as_str() {
+        Some("injected" | "startedNewTurn") => Ok(()),
+        _ => Err(format!("ACP steering outcome: {outcome}")),
+    }
+}
+
 enum AcpSessionCommand {
+    Steer { turn: String, text: String, response: oneshot::Sender<Result<(), String>> },
     Start {
         window: tauri::Window,
         response: oneshot::Sender<Result<(), String>>,
@@ -1244,6 +1253,14 @@ impl AcpSessionHandle {
         self.sender
             .send(AcpSessionCommand::Prompt { message_id, prompt, attachments, window })
             .map_err(|_| AppError::UnknownError("ACP session closed".to_string()))
+    }
+
+    pub async fn steer_text(&self, turn: String, text: String) -> Result<(), AppError> {
+        let (response, receipt) = oneshot::channel();
+        self.sender.send(AcpSessionCommand::Steer { turn, text, response })
+            .map_err(|_| AppError::ProviderError("ACP session closed".into()))?;
+        receipt.await.map_err(|_| AppError::ProviderError("ACP steering receipt lost".into()))?
+            .map_err(AppError::ProviderError)
     }
 
     pub async fn cancel_current_prompt(&self) -> Result<(), AppError> {
@@ -2981,10 +2998,11 @@ impl AcpTauriClient {
         self.publish_session_state(state).await;
     }
 
-    async fn set_active_prompt(&self, has_active_prompt: bool) {
+    async fn set_active_prompt(&self, has_active_prompt: bool, steerable_turn: Option<i64>) {
         let state = self
             .update_session_state(|snapshot| {
                 snapshot.has_active_prompt = has_active_prompt;
+                snapshot.current_turn_id = steerable_turn.map(|id| id.to_string());
             })
             .await;
         self.publish_session_state(state).await;
@@ -4946,7 +4964,7 @@ async fn run_acp_session(
             Some(AcpSessionCommand::CancelCurrentPrompt { response }) => {
                 let _ = response.send(Ok(()));
             }
-            Some(AcpSessionCommand::SetConfigOption { response, .. }) => {
+            Some(AcpSessionCommand::Steer { response, .. }) | Some(AcpSessionCommand::SetConfigOption { response, .. }) => {
                 let _ = response.send(Err("ACP session is not ready yet".to_string()));
             }
             None => {
@@ -5605,6 +5623,9 @@ async fn run_acp_connected_session(
     } else {
         VecDeque::new()
     };
+    let supports_steering = init_response.meta.as_ref().and_then(|meta| meta.get("steering"))
+        .and_then(|steering| steering.get("supported")).and_then(JsonValue::as_bool) == Some(true);
+    let mut steerable_turn = None;
     let mut active_prompt: Option<oneshot::Receiver<Result<bool, AppError>>> = None;
     let mut active_mcp_prompt = None;
     let mut instructions_pending = true;
@@ -5615,7 +5636,8 @@ async fn run_acp_connected_session(
             if let Some((message_id, prompt, attachments, window, history_prefix)) = prompt_queue.pop_front()
             {
                 active_mcp_prompt = Some(mcp_scope.begin_prompt(message_id).map_err(AppError::UnknownError)?);
-                client_handle.set_active_prompt(true).await;
+                steerable_turn = supports_steering.then_some(message_id);
+                client_handle.set_active_prompt(true, steerable_turn).await;
                 let visible = crate::utils::turn_context::visible(&prompt);
                 let command = visible.split_whitespace().next().and_then(|word| word.strip_prefix('/'))
                     .is_some_and(|name| !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-')));
@@ -5670,7 +5692,25 @@ async fn run_acp_connected_session(
                         Some(AcpSessionCommand::Start { response, .. }) => {
                             let _ = response.send(Ok(()));
                         }
+                        Some(AcpSessionCommand::Steer { turn, text, response }) => {
+                            if steerable_turn.is_none() || turn.parse::<i64>().ok() != steerable_turn {
+                                let _ = response.send(Err("ACP turn cannot accept steering".into()));
+                                continue;
+                            }
+                            let params = serde_json::json!({"sessionId":session_id, "prompt":[{"type":"text","text":text}],
+                                "_meta":{"steering":{"idleBehavior":"promptRequired"}}});
+                            let request = agent_client_protocol::UntypedMessage::new("_session/steering", &params)
+                                .map_err(|e| AppError::ProviderError(e.to_string()))?;
+                            let pending = cx.send_request(request);
+                            cx.spawn(async move {
+                                let result = pending.block_task().await.map_err(|e| e.to_string())
+                                    .and_then(|result| acp_steer_result(&result["outcome"]));
+                                let _ = response.send(result);
+                                Ok(())
+                            }).map_err(|e| AppError::UnknownError(e.to_string()))?;
+                        }
                         Some(AcpSessionCommand::CancelCurrentPrompt { response }) => {
+                            steerable_turn = None;
                             mcp_scope.cancel_prompt();
                             prompt_queue.clear();
                             if let Some(permission_state) = app_handle.try_state::<AcpPermissionState>() {
@@ -5721,7 +5761,8 @@ async fn run_acp_connected_session(
                 }
                 prompt_result = prompt_done => {
                     drop(active_mcp_prompt.take());
-                    client_handle.set_active_prompt(false).await;
+                    steerable_turn = None;
+                    client_handle.set_active_prompt(false, None).await;
                     active_prompt = None;
                     match prompt_result {
                         Ok(Ok(succeeded)) => {
@@ -5758,6 +5799,9 @@ async fn run_acp_connected_session(
                         }
                         Some(AcpSessionCommand::Start { response, .. }) => {
                             let _ = response.send(Ok(()));
+                        }
+                        Some(AcpSessionCommand::Steer { response, .. }) => {
+                            let _ = response.send(Err("ACP turn already ended".into()));
                         }
                         Some(AcpSessionCommand::CancelCurrentPrompt { response }) => {
                             let _ = response.send(Ok(()));
@@ -6321,6 +6365,17 @@ fn extract_acp_config_with_auth(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn acp_only_consumes_steering_claimed_by_the_agent() {
+        for outcome in ["injected", "startedNewTurn"] {
+            assert!(super::acp_steer_result(&serde_json::json!(outcome)).is_ok());
+        }
+        for outcome in ["promptRequired", "failed", "unknown"] {
+            assert!(super::acp_steer_result(&serde_json::json!(outcome)).is_err());
+        }
+        assert!(super::acp_steer_result(&serde_json::Value::Null).is_err());
+    }
+
     use super::{
         acp_tool_status_to_aipp_status, acp_tool_update_status_to_aipp_status,
         acp_config_signature, append_buffered_content, apply_initial_session_config_override,

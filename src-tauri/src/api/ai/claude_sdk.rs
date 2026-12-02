@@ -370,6 +370,7 @@ pub struct ClaudeConversationSessionState {
     pub agent_kind: String,
     pub session_id: Option<String>,
     pub has_active_prompt: bool,
+    pub current_turn_id: Option<String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
     pub load_session_supported: bool,
@@ -398,6 +399,7 @@ impl ClaudeTurnPermissions {
 
 enum SessionCommand {
     Prompt { message_id: i64, prompt: String, attachments: Vec<MessageAttachment>, window: tauri::Window, cancel_generation: u64, permissions: ClaudeTurnPermissions },
+    Steer { turn: String, text: String, response: oneshot::Sender<Result<(), String>> },
     Cancel { response: oneshot::Sender<Result<(), String>> },
     SetConfig { config_id: String, value: String, response: oneshot::Sender<Result<(), String>> },
 }
@@ -521,6 +523,14 @@ impl ClaudeSessionHandle {
             })
             .map_err(|_| AppError::UnknownError("Claude Code session closed".into()))
     }
+    pub async fn steer_text(&self, turn: String, text: String) -> Result<(), AppError> {
+        let (response, receipt) = oneshot::channel();
+        self.sender.send(SessionCommand::Steer { turn, text, response })
+            .map_err(|_| AppError::ProviderError("Claude Code session closed".into()))?;
+        receipt.await.map_err(|_| AppError::ProviderError("Claude Code steering receipt lost".into()))?
+            .map_err(AppError::ProviderError)
+    }
+
     pub async fn cancel_current_prompt(&self) -> Result<(), AppError> {
         // Wake a blocked approval without consuming/reordering actor commands.
         // The native actor still acknowledges only after writing the interrupt.
@@ -1103,8 +1113,9 @@ async fn emit_snapshot(
     identity: &AgentEventIdentity,
     app: &tauri::AppHandle,
     conversation_id: i64,
-    state: ClaudeConversationSessionState,
+    mut state: ClaudeConversationSessionState,
 ) {
+    if state.has_active_prompt { state.current_turn_id = identity.response_message_id.map(|id| id.to_string()); }
     let native_state = app.try_state::<crate::ClaudeSessionState>();
     let mut sessions = if let Some(native) = native_state.as_ref() { Some(native.sessions.lock().await) } else { None };
     let current_run = sessions.as_ref().and_then(|sessions| sessions.get(&conversation_id)).map(|entry| entry.run_id.as_str());
@@ -1286,6 +1297,7 @@ fn claude_session_snapshot(
         agent_kind: CLAUDE_SDK_API_TYPE.into(),
         session_id,
         has_active_prompt,
+        current_turn_id: None,
         model: config.resolved_model.clone().or_else(||config.model.clone()),
         permission_mode: config.permission_mode.clone(),
         load_session_supported: false,
@@ -1428,6 +1440,7 @@ fn build_claude_command(
         "--output-format",
         "stream-json",
         "--include-partial-messages",
+        "--replay-user-messages",
         "--permission-prompt-tool",
         "stdio",
     ]);
@@ -1642,13 +1655,39 @@ async fn wait_claude_permission_decision(
     }
 }
 
-/// One step of the production active-turn transport loop. Keeping this boundary
-/// independent of desktop event delivery lets protocol tests exercise the actual
-/// native command receiver and child pipes, rather than reimplementing controls.
+async fn write_claude_steer(stdin: &mut (impl tokio::io::AsyncWrite + Unpin), text: String, session: Option<String>) -> Result<String, String> {
+    let uuid = uuid::Uuid::new_v4().to_string();
+    let mut input = claude_user_input(text, Vec::new(), session).await?;
+    input["uuid"] = json!(uuid);
+    stdin.write_all(format!("{input}\n").as_bytes()).await.map_err(|e| e.to_string())?;
+    stdin.flush().await.map_err(|e| e.to_string())?;
+    Ok(uuid)
+}
+
+#[derive(Default)]
+struct ClaudeSteering {
+    pending: std::collections::HashMap<String, oneshot::Sender<Result<(), String>>>,
+}
+
+impl ClaudeSteering {
+    fn intermediate(&mut self, frame: &Value, cancelled: bool) -> bool {
+        if frame["type"] == "user" && frame["isReplay"] == true {
+            if let Some(receipt) = frame["uuid"].as_str().and_then(|id| self.pending.remove(id)) {
+                let _ = receipt.send(Ok(()));
+            }
+        }
+        // During text-only generation Claude can emit the original result
+        // before consuming the steer. Keep one AIPP turn until its own result.
+        !cancelled && !self.pending.is_empty() && frame["type"] == "result" && claude_result_error(frame).is_none()
+    }
+}
+
+/// One step of the active-turn transport loop, shared by the session and pipe tests.
 enum ClaudePromptInput {
     Frame(Value),
     Interrupted,
     PendingPrompt(SessionCommand),
+    Steer(String, String, oneshot::Sender<Result<(), String>>),
     SetPermissionMode(String, oneshot::Sender<Result<(), String>>),
     PermissionReply(Result<Value, String>),
 }
@@ -1676,6 +1715,7 @@ async fn read_claude_prompt_input(
                     let _ = response.send(result.map_err(|error| error.to_string()));
                     return Ok(ClaudePromptInput::Interrupted);
                 }
+                Some(SessionCommand::Steer { turn, text, response }) => return Ok(ClaudePromptInput::Steer(turn, text, response)),
                 Some(prompt @ SessionCommand::Prompt { .. }) => return Ok(ClaudePromptInput::PendingPrompt(prompt)),
                 Some(SessionCommand::SetConfig { config_id, value, response }) if config_id == "permission_mode" => {
                     return Ok(ClaudePromptInput::SetPermissionMode(value, response));
@@ -1739,7 +1779,7 @@ pub fn spawn_claude_session_task(
                         SessionCommand::Cancel { response } => {
                             let _ = response.send(Ok(()));
                         }
-                        SessionCommand::SetConfig { response, .. } => {
+                        SessionCommand::Steer { response, .. } | SessionCommand::SetConfig { response, .. } => {
                             let _ = response.send(Err(format!("Claude Code 尚未启动：{error}")));
                         }
                     }
@@ -1815,6 +1855,10 @@ pub fn spawn_claude_session_task(
                 IdleEvent::Command(command)
             };
             let (message_id, window, cancel_generation, prompt_input, mut first_frame) = match event {
+                IdleEvent::Command(SessionCommand::Steer { response, .. }) => {
+                    let _ = response.send(Err("Claude Code turn already ended".into()));
+                    continue;
+                }
                 IdleEvent::Command(SessionCommand::Cancel { response }) => {
                     let _ = child.kill().await;
                     let _ = response.send(Ok(()));
@@ -2015,6 +2059,7 @@ pub fn spawn_claude_session_task(
             let mut stream_error: Option<String> = None;
             let mut stream_failure_stage = AgentFailureStage::Stream;
             let mut stream_usage = ClaudeStreamUsage::default();
+            let mut steers = ClaudeSteering::default();
             loop {
                 let next = match first_frame.take().or_else(|| deferred_frames.pop_front()) {
                     Some(frame) => Ok(ClaudePromptInput::Frame(frame)),
@@ -2051,6 +2096,17 @@ pub fn spawn_claude_session_task(
                         }
                         continue;
                     }
+                    Ok(ClaudePromptInput::Steer(turn, text, response)) => {
+                        if was_cancelled || turn != message_id.to_string() {
+                            let _ = response.send(Err("Claude Code turn is no longer active".into()));
+                        } else {
+                            match write_claude_steer(&mut stdin, text, session_id.clone()).await {
+                                Ok(uuid) => { steers.pending.insert(uuid, response); }
+                                Err(error) => { let _ = response.send(Err(error)); }
+                            }
+                        }
+                        continue;
+                    }
                     Ok(ClaudePromptInput::PendingPrompt(command)) => {
                         pending_prompts.push_back(command);
                         continue;
@@ -2068,6 +2124,7 @@ pub fn spawn_claude_session_task(
                         break;
                     }
                 };
+                if steers.intermediate(&frame, was_cancelled) { continue; }
                 if let Some(reported) = reported_claude_models(&frame) {
                     if let Some(provider_id) = config.instance_id {
                         REPORTED_MODELS.lock().unwrap().insert(config.catalog_key(provider_id), reported);
@@ -2367,6 +2424,28 @@ pub fn spawn_claude_session_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn claude_steer_waits_for_its_own_replay_before_accepting_the_final_result() {
+        let mut wire = Vec::new();
+        let id = write_claude_steer(&mut wire, "用户插话".into(), Some("session".into())).await.unwrap();
+        let frame: Value = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(frame["uuid"], id);
+        assert_eq!(frame["type"], "user");
+        let mut steering = ClaudeSteering::default();
+        let (response, mut receipt) = oneshot::channel();
+        steering.pending.insert(id.clone(), response);
+        let result = json!({"type":"result","subtype":"success"});
+        steering.intermediate(&json!({"type":"user","uuid":id}), false);
+        steering.intermediate(&json!({"type":"user","uuid":"older","isReplay":true}), false);
+        assert!(receipt.try_recv().is_err());
+        assert!(steering.intermediate(&result, false));
+        assert!(!steering.intermediate(&result, true));
+        assert!(!steering.intermediate(&json!({"type":"result","error":"CLI failed"}), false));
+        steering.intermediate(&json!({"type":"user","uuid":id,"isReplay":true}), false);
+        assert_eq!(receipt.await.unwrap(), Ok(()));
+        assert!(!steering.intermediate(&result, false));
+    }
 
     #[test]
     fn test_claude_compact_boundary_reads_pre_tokens() {
