@@ -1514,7 +1514,7 @@ impl ToolPresenter for AgentToolPresenter {
                 present_task_conversation_operation_call(&tool_call.parameters)
             }
             // 原文在工具结果投递时展开，调用本身不再单独发一行。
-            "preview_message" => Some(String::new()),
+            "preview_message" | "report_progress" => Some(String::new()),
             _ => None,
         }
     }

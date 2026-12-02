@@ -10,10 +10,11 @@ use crate::db::mcp_db::MCPDatabase;
 
 use super::api::{
     render_message_for_feishu_delivery, resolve_preview_file_tool_call_for_message,
-    send_markdown_message_to_target,
+    send_markdown_message_to_target, send_text_message_to_target,
 };
 use super::config::{load_feishu_secret, load_runtime_config, load_runtime_config_inner};
 use super::events::count_pending_butler_tasks;
+use super::progress::{ordered_items, pending_reports, RelayItem};
 use super::types::*;
 
 pub(super) async fn mark_relay_scope_failed_with_log(
@@ -82,6 +83,10 @@ async fn run_feishu_relay_scope_worker(
     let activity_manager =
         app_handle.state::<crate::state::activity_state::ConversationActivityManager>();
     let mut idle_checks = 0usize;
+    let mut last_report_id = 0;
+    let db = ConversationDatabase::new(app_handle).map_err(|e| e.to_string())?;
+    crate::db::butler_interactions::schema(&db.get_connection().map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
 
     // Load the Feishu secret once before the loop to avoid opening SystemDatabase
     // every 500ms. The secret rarely changes during a relay scope's lifetime.
@@ -105,7 +110,7 @@ async fn run_feishu_relay_scope_worker(
                 sleep(FEISHU_SETTLE_CHECK_INTERVAL).await;
                 continue;
             };
-            flush_feishu_relay_scope(app_handle, &fresh_config, scope_id, &_permit).await?;
+            flush_feishu_relay_scope(app_handle, &db, &fresh_config, scope_id, &mut last_report_id, &_permit).await?;
         }
 
         let scope = load_relay_scope(app_handle, scope_id)?;
@@ -207,27 +212,6 @@ pub(super) fn get_latest_message_id(
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?)
-}
-
-pub(super) fn find_latest_message_id_by_type(
-    app_handle: &AppHandle,
-    conversation_id: i64,
-    after_message_id: i64,
-    message_type: &str,
-) -> Result<Option<i64>, String> {
-    let db = ConversationDatabase::new(app_handle).map_err(|e| e.to_string())?;
-    let conn = db.get_connection().map_err(|e| e.to_string())?;
-    conn.query_row(
-        "SELECT id
-         FROM message
-         WHERE conversation_id = ?1 AND id > ?2 AND message_type = ?3
-         ORDER BY id DESC
-         LIMIT 1",
-        params![conversation_id, after_message_id, message_type],
-        |row| row.get::<_, i64>(0),
-    )
-    .optional()
-    .map_err(|e| e.to_string())
 }
 
 pub(super) fn create_relay_scope(
@@ -606,8 +590,10 @@ pub(super) fn is_message_ready_for_feishu_relay(
 
 async fn flush_feishu_relay_scope(
     app_handle: &AppHandle,
+    db: &ConversationDatabase,
     config: &FeishuRuntimeConfig,
     scope_id: i64,
+    last_report_id: &mut i64,
     _permit: &tokio::sync::RwLockReadGuard<'_, bool>,
 ) -> Result<(), String> {
     let scope = load_relay_scope(app_handle, scope_id)?;
@@ -616,14 +602,51 @@ async fn flush_feishu_relay_scope(
         return Ok(());
     }
 
-    let mut current_reply_to = find_scope_reply_anchor(app_handle, scope.id)?
+    let current_reply_to = find_scope_reply_anchor(app_handle, scope.id)?
         .or_else(|| normalize_optional_id(Some(scope.anchor_external_message_id.clone())));
     let start_after = scope.last_delivered_local_message_id.max(scope.start_after_local_message_id);
     let messages = list_relayable_messages(app_handle, scope.conversation_id, start_after)?;
+    let reports = {
+        let conn = db.get_connection().map_err(|e| e.to_string())?;
+        pending_reports(&conn, &scope, *last_report_id).map_err(|e| e.to_string())?
+    };
     let mut delivered_count = 0usize;
     let mut last_processed_message_id = scope.last_delivered_local_message_id;
 
-    for message in messages {
+    let mut target = ChannelLinkTarget {
+        reply_to_message_id: current_reply_to,
+        external_chat_id: scope.external_chat_id.clone(),
+        external_user_id: scope.external_user_id.clone(),
+    };
+    for item in ordered_items(messages, reports) {
+        let message = match item {
+            RelayItem::Message(message) => message,
+            RelayItem::Report(report) => {
+                *last_report_id = (*last_report_id).max(report.id);
+                let outbound = match send_text_message_to_target(app_handle, config, &target, &report.text).await {
+                    Ok(id) => id,
+                    Err(error) => {
+                        warn!(scope_id, report_id = report.id, %error, "Feishu progress delivery failed");
+                        super::runtime::mutate_status(app_handle, |status| {
+                            status.last_error = Some(format!("飞书进度消息投递失败（上报 #{}）：{error}", report.id));
+                        }).await;
+                        continue;
+                    }
+                };
+                insert_external_link(app_handle, ChannelLinkRecord {
+                    external_message_id: &outbound,
+                    external_chat_id: scope.external_chat_id.as_deref(),
+                    external_user_id: scope.external_user_id.as_deref(),
+                    conversation_id: scope.conversation_id,
+                    local_message_id: Some(report.anchor),
+                    direction: "outbound",
+                    payload_type: "text",
+                })?;
+                target.reply_to_message_id = Some(outbound);
+                delivered_count += 1;
+                continue;
+            }
+        };
         // Cross-scope dedup: skip if another scope already delivered this message
         if is_message_already_delivered(app_handle, scope.conversation_id, message.id)? {
             last_processed_message_id = message.id;
@@ -673,11 +696,7 @@ async fn flush_feishu_relay_scope(
                 let outbound = send_markdown_message_to_target(
                     app_handle,
                     config,
-                    &ChannelLinkTarget {
-                        reply_to_message_id: current_reply_to.clone(),
-                        external_chat_id: scope.external_chat_id.clone(),
-                        external_user_id: scope.external_user_id.clone(),
-                    },
+                    &target,
                     rendered_text,
                 )
                 .await?;
@@ -703,7 +722,7 @@ async fn flush_feishu_relay_scope(
                     "sent",
                     rendered_text,
                 )?;
-                current_reply_to = Some(outbound.external_message_id.clone());
+                target.reply_to_message_id = Some(outbound.external_message_id);
                 delivered_count += 1;
             }
             if scope.origin == RELAY_ORIGIN_FEISHU && matches!(message.message_type.as_str(), "assistant" | "response") {

@@ -22,7 +22,7 @@ use super::interaction::{
     try_recover_feishu_ask_user_resolution,
 };
 use super::relay::{
-    create_relay_scope, external_message_exists, find_latest_message_id_by_type,
+    create_relay_scope, external_message_exists,
     get_latest_message_id, insert_external_link, linked_to_outbound_message,
     spawn_feishu_relay_scope_worker, update_external_link_local_message,
 };
@@ -730,7 +730,7 @@ async fn process_incoming_text_message(
     )?;
 
     let continuation_lock = get_butler_main_continuation_lock(butler_conversation.id).await;
-    {
+    let response = {
         let _guard = continuation_lock.lock().await;
         // 飞书消息本身就是用户消息，超时后仍按原逻辑投递（外部渠道不在本次管家修复范围内）
         if let Err(busy) = wait_for_butler_main_to_be_idle(app_handle, butler_conversation.id).await {
@@ -769,15 +769,10 @@ async fn process_incoming_text_message(
             Some(RELAY_ORIGIN_FEISHU.to_string()),
         )
         .await
-        .map_err(|e| e.to_string())?;
-    }
+        .map_err(|e| e.to_string())?
+    };
 
-    if let Some(user_message_id) = find_latest_message_id_by_type(
-        app_handle,
-        butler_conversation.id,
-        before_message_max_id,
-        "user",
-    )? {
+    if let Some(user_message_id) = response.user_message_id {
         update_external_link_local_message(
             app_handle,
             CHANNEL_FEISHU,

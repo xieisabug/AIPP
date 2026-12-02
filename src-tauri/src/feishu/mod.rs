@@ -4,6 +4,7 @@ mod debug;
 mod events;
 mod interaction;
 mod journal;
+mod progress;
 pub(crate) mod registration;
 mod relay;
 mod runtime;

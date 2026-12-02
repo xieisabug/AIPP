@@ -8,7 +8,7 @@ tokio::task_local! {
     pub(crate) static PREVIEW_ARGUMENTS: String;
 }
 
-fn schema(conn: &Connection) -> Result<()> {
+pub(crate) fn schema(conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS butler_file_preview (
         id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversation(id) ON DELETE CASCADE,
         anchor INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE, request_id TEXT NOT NULL UNIQUE,
