@@ -33,6 +33,7 @@ const api = vi.hoisted(() => ({
     stopButlerGroupReplies: vi.fn(), addButlerGroupMembers: vi.fn(), removeButlerGroupMember: vi.fn(),
     renameButlerGroup: vi.fn(), deleteButlerGroup: vi.fn(), resetButlerGroupContext: vi.fn(), onButlerGroupChanged: vi.fn(),
     onGroupReactionsChanged: vi.fn().mockResolvedValue(() => {}),
+    getGroupFeishu: vi.fn().mockResolvedValue({ bound: false, unavailable: null }), syncGroupToFeishu: vi.fn(), unbindGroupFeishu: vi.fn(),
 }));
 vi.mock("@/services/butlerGroupService", () => api);
 vi.mock("@/services/butlerMemoryService", () => ({

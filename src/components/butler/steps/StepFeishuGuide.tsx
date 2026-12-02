@@ -27,6 +27,8 @@ export function FeishuPermissionNotes({ consoleUrl, onOpenError }: { consoleUrl:
         ["事件（长连接）", <><code>im.message.receive_v1</code>、菜单 <code>application.bot.menu_v6</code></>],
         ["卡片作答（长连接回调）", <code>card.action.trigger</code>],
         ["群内 @ 机器人", <code>im:message.group_at_msg:readonly</code>],
+        ["对接管家群（不用 @）", <code>im:message.group_msg</code>],
+        ["桌面「同步到飞书」建群（可选）", <code>im:chat:create</code>],
     ];
     return <div className="space-y-2 text-xs text-muted-foreground">
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
@@ -35,7 +37,7 @@ export function FeishuPermissionNotes({ consoleUrl, onOpenError }: { consoleUrl:
                 <dd className="min-w-0 break-words">{value}</dd>
             </div>)}
         </dl>
-        <p>改完需在开放平台发布版本；组织要求审批的，审批通过后点「重连」。扫码创建的机器人已自动配好以上项目。</p>
+        <p>改完需在开放平台发布版本；组织要求审批的，审批通过后点「重连」。扫码创建的机器人已自动配好建群以外的项目。</p>
         <Button type="button" size="sm" variant="outline" onClick={() => void openUrl(consoleUrl).catch(e => onOpenError?.(getErrorMessage(e)))}>
             打开开放平台
         </Button>

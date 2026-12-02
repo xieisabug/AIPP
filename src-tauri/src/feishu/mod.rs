@@ -2,6 +2,8 @@ mod api;
 mod config;
 mod debug;
 mod events;
+pub(crate) mod group;
+pub(crate) mod group_store;
 mod interaction;
 mod journal;
 mod progress;
@@ -32,6 +34,7 @@ pub(crate) use relay::{
     conversation_has_feishu_target, inherit_latest_feishu_target,
     maybe_schedule_butler_feishu_relay_for_aipp_turn,
 };
+pub(crate) use group::group_changed;
 pub(crate) use runtime::{get_runtime_status, refresh_runtime, refresh_runtime_async, stop_runtime};
 
 // ── Tests ──────────────────────────────────────────────────────────

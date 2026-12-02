@@ -14,7 +14,7 @@ use crate::mcp::builtin_mcp::interaction::{
 use super::api::send_interactive_card_to_target;
 use super::config::load_runtime_config;
 use super::relay::{
-    find_active_relay_scope, find_latest_feishu_target, insert_external_link,
+    find_active_relay_scope, insert_external_link,
     mark_relay_scope_progress, spawn_feishu_relay_scope_worker,
 };
 use super::types::*;
@@ -284,11 +284,15 @@ pub(crate) async fn try_deliver_ask_user_question_to_feishu(
         return Ok(false);
     }
 
-    let Some(target) = find_latest_feishu_target(app_handle, conversation_id)? else {
+    let Some(destination) = super::group::interaction_target(app_handle, conversation_id)? else {
         return Ok(false);
     };
-    let card = build_ask_user_question_card(event);
-    deliver_interaction_card(app_handle, conversation_id, &config, &target, card).await
+    let mut card = build_ask_user_question_card(event);
+    if let Some((name, _)) = destination.speaker.as_ref() {
+        card["body"]["elements"][0]["content"] = json!(format!("{name} 需要你补充一些信息后才能继续。"));
+    }
+    let card = super::group::with_speaker(card, destination.speaker.as_ref());
+    deliver_interaction_card(app_handle, conversation_id, &config, &destination.target, card).await
 }
 
 pub(crate) async fn deliver_choice_notice(app_handle: &AppHandle, conversation_id: i64, title: &str, summary: &str) -> Result<bool,String> {

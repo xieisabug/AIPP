@@ -1,5 +1,5 @@
-import { useState, type ReactNode, type RefObject } from "react";
-import { Loader2, Pencil, RefreshCw, Trash2, UserMinus, UserPlus } from "lucide-react";
+import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import { Link2, Link2Off, Loader2, Pencil, RefreshCw, Trash2, UserMinus, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, CompactDialogContent, CompactDialogHeader } from "@/components/ui/dialog";
@@ -8,6 +8,7 @@ import type { ButlerGroupMember } from "@/data/ButlerGroup";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupAvatar from "./ButlerGroupAvatar";
 import ButlerMemoryPanel from "./ButlerMemoryPanel";
+import { getGroupFeishu, onButlerGroupChanged, syncGroupToFeishu, unbindGroupFeishu, type GroupFeishuState } from "@/services/butlerGroupService";
 
 interface Props {
     groupId: number;
@@ -33,6 +34,49 @@ function SettingRow({ title, description, children }: { title: string; descripti
             <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">{description}</p>
         </div>
         {children}
+    </div>;
+}
+
+const errorText = (reason: unknown) => reason instanceof Error ? reason.message : String(reason);
+
+/** 与飞书群双向同步。也可以在飞书群里发送 /bind、/unbind，所以群有变化时重新读取状态。 */
+export function GroupFeishuRow({ groupId }: { groupId: number }) {
+    const [state, setState] = useState<GroupFeishuState | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    useEffect(() => {
+        let alive = true;
+        const load = () => getGroupFeishu(groupId)
+            .then(next => { if (alive) setState(next); })
+            .catch(reason => { if (alive) setError(`读取飞书同步状态失败：${errorText(reason)}`); });
+        void load();
+        const unlisten = onButlerGroupChanged(changed => { if (changed === groupId) void load(); });
+        return () => { alive = false; void unlisten.then(stop => stop()); };
+    }, [groupId]);
+    async function toggle() {
+        if (!state || busy) return;
+        setBusy(true);
+        setError("");
+        try {
+            setState(await (state.bound ? unbindGroupFeishu(groupId) : syncGroupToFeishu(groupId)));
+        } catch (reason) {
+            setError(errorText(reason));
+        } finally {
+            setBusy(false);
+        }
+    }
+    const description = !state ? "正在读取…"
+        : state.bound ? "已与飞书群双向同步：在飞书群里直接说话就会交给群成员，成员的回复也会发到飞书。"
+        : state.unavailable ?? "机器人新建一个同名飞书群并拉你进去，之后两边的消息同步。也可以自己在飞书拉群、加入机器人后发送 /bind。";
+    return <div>
+        <SettingRow title="飞书群" description={description}>
+            <Button variant="outline" size="sm" className="shrink-0" onClick={() => void toggle()}
+                disabled={!state || busy || (!state.bound && !!state.unavailable)}>
+                {busy ? <Loader2 className="animate-spin" /> : state?.bound ? <Link2Off /> : <Link2 />}
+                {state?.bound ? "解除同步" : "同步到飞书"}
+            </Button>
+        </SettingRow>
+        {error && <p role="alert" className="-mt-1 break-words px-4 pb-3 text-xs text-destructive">{error}</p>}
     </div>;
 }
 
@@ -136,6 +180,7 @@ export default function ButlerGroupInfoDialog({ groupId, name, members, returnFo
                 </TabsContent>
                 <TabsContent value="settings" className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
                     <div className="divide-y divide-border rounded-lg border border-border">
+                        <GroupFeishuRow groupId={groupId} />
                         <SettingRow title="重置成员上下文"
                             description="每位成员在本群有独立的对话上下文。重置后从新的上下文开始，群消息和群记忆保留。">
                             <Button variant="outline" size="sm" className="shrink-0" disabled={!canReset} onClick={onReset}>

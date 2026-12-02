@@ -208,6 +208,29 @@ pub(super) struct IncomingTextEvent {
     pub(super) parent_id: Option<String>,
     pub(super) root_id: Option<String>,
     pub(super) has_mentions: bool,
+    /// 消息里的 @：正文中是 `@_user_1` 这样的占位符，这里给出占位符对应的人。
+    pub(super) mentions: Vec<IncomingMention>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct IncomingMention {
+    pub(super) key: String,
+    pub(super) name: String,
+    pub(super) open_id: String,
+}
+
+impl IncomingMention {
+    pub(super) fn parse(value: &serde_json::Value) -> Option<Self> {
+        let key = value["key"].as_str()?.trim().to_string();
+        if key.is_empty() {
+            return None;
+        }
+        Some(Self {
+            key,
+            name: value["name"].as_str().unwrap_or_default().trim().to_string(),
+            open_id: value["id"]["open_id"].as_str().unwrap_or_default().trim().to_string(),
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -243,6 +266,8 @@ pub(super) struct FeishuCardActionOperator {
 pub(super) struct FeishuCardActionContext {
     #[serde(default)]
     pub(super) open_message_id: Option<String>,
+    #[serde(default)]
+    pub(super) open_chat_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

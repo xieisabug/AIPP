@@ -606,6 +606,14 @@ fn is_markdown_heading_block(block: &str) -> bool {
     has_heading
 }
 
+/// 管家群里的一条公开发言按飞书卡片上限拆段（字数、每张卡片表格数）。
+pub fn split_group_text_for_feishu(text: &str) -> Vec<String> {
+    match sanitize_plain_text(text) {
+        Some(clean) => split_assistant_content_for_feishu(&clean, FEISHU_ASSISTANT_MESSAGE_SOFT_LIMIT),
+        None => Vec::new(),
+    }
+}
+
 fn split_assistant_content_for_feishu(content: &str, max_chars: usize) -> Vec<String> {
     if max_chars == 0 {
         return vec![content.to_string()];

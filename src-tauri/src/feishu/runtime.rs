@@ -273,7 +273,12 @@ async fn run_runtime_loop(app_handle: AppHandle, config: FeishuRuntimeConfig) {
 
         let (sender, receiver) = mpsc::unbounded_channel();
         let mut pending = PendingPayloads { app: app_handle.clone(), receiver };
-        let connected = mutate_status(&app_handle, mark_connected);
+        let connected_app = app_handle.clone();
+        let connected = async move {
+            mutate_status(&connected_app, mark_connected).await;
+            // 断开期间管家群里的新消息在重新连上后补发到对接的飞书群。
+            super::group::flush_all(&connected_app);
+        };
         let result = tokio::select! {
             result = super::websocket::listen(&client, &ws_config, sender, connected) => result,
             _ = process_payload_loop(app_handle.clone(), &mut pending.receiver) => {

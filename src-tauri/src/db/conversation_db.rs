@@ -2469,6 +2469,7 @@ impl ConversationDatabase {
         ensure_column_exists(&conn, "butler_task_result", "followup_claim_id", "TEXT")?;
         super::butler_peer::schema(&conn)?;
         super::butler_group::schema(&conn)?;
+        crate::feishu::group_store::schema(&conn)?;
         super::token_stats::schema(&conn)?;
         super::butler_work::schema(&conn)?;
         super::butler_memory::schema(&conn)?;

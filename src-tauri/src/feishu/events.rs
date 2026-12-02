@@ -262,6 +262,10 @@ async fn handle_card_action_trigger(
         .as_ref()
         .ok_or_else(|| "飞书卡片回调缺少 action.value".to_string())?;
 
+    if action_value.get(super::group::CARD_ACTION_KEY).is_some() {
+        return super::group::handle_card_action(app_handle, config, &callback).await;
+    }
+
     if let Some(request_kind) = action_value.get("request_kind").and_then(Value::as_str) {
         match request_kind {
             "operation_permission" => {
@@ -451,6 +455,7 @@ pub(super) fn parse_incoming_text_event(
         }
     }
 
+    let mentions = event.message.mentions.unwrap_or_default();
     Ok(Some(IncomingTextEvent {
         message_id: event.message.message_id,
         sender_open_id,
@@ -459,7 +464,8 @@ pub(super) fn parse_incoming_text_event(
         chat_type,
         parent_id: event.message.parent_id,
         root_id: event.message.root_id,
-        has_mentions: event.message.mentions.map(|mentions| !mentions.is_empty()).unwrap_or(false),
+        has_mentions: !mentions.is_empty(),
+        mentions: mentions.iter().filter_map(IncomingMention::parse).collect(),
     }))
 }
 
@@ -668,6 +674,11 @@ async fn process_incoming_text_message(
     event: &IncomingTextEvent,
 ) -> Result<(), String> {
     if external_message_exists(app_handle, CHANNEL_FEISHU, &event.message_id)? {
+        return Ok(());
+    }
+
+    // 已对接管家群的飞书群不需要 @ 机器人；绑定、解绑指令在未绑定的群里也直接处理。
+    if super::group::handle_incoming(app_handle, config, event).await? == super::group::Inbound::Handled {
         return Ok(());
     }
 

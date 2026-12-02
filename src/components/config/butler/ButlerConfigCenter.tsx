@@ -879,7 +879,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                                     )}
                                                 />
                                             )}
-                                            {feishuGroupOn && renderToggleRow("butler_feishu_group_require_mention", "仅处理 @ 或回复机器人的群消息", "关闭后处理所有群消息，需应用另行开通 im:message.group_msg 权限并发布。")}
+                                            {feishuGroupOn && renderToggleRow("butler_feishu_group_require_mention", "仅处理 @ 或回复机器人的群消息", "只对没有对接管家群的群生效；关闭后这些群的普通消息也交给总管家。对接管家群的群始终不需要 @。")}
                                             {feishuGroupOn && (
                                                 <Controller
                                                     control={form.control}

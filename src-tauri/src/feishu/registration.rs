@@ -102,7 +102,8 @@ fn verification_url(uri: &str, group_mentions: bool) -> Result<Url, String> {
     }
     let mut scopes = vec!["im:message.p2p_msg:readonly", "im:message:send_as_bot"];
     if group_mentions {
-        scopes.push("im:message.group_at_msg:readonly");
+        // 对接管家群的飞书群里不必 @ 机器人，需要读取群内全部消息（敏感权限，企业可能需管理员审批）。
+        scopes.extend(["im:message.group_at_msg:readonly", "im:message.group_msg"]);
     }
     let addons = json!({
         "preset":false,
@@ -541,7 +542,7 @@ mod tests {
             let data: Value = serde_json::from_str(&raw).unwrap();
             let mut scopes = vec!["im:message.p2p_msg:readonly", "im:message:send_as_bot"];
             if groups {
-                scopes.push("im:message.group_at_msg:readonly");
+                scopes.extend(["im:message.group_at_msg:readonly", "im:message.group_msg"]);
             }
             assert_eq!(
                 data,

@@ -35,11 +35,12 @@ where
     .map_err(|e| format!("群聊{operation}失败：{e:#}"))
 }
 
-/// 通知界面刷新，并唤醒调度。
-pub(super) fn changed(app: &AppHandle, group_id: i64) {
+/// 通知界面刷新，并唤醒调度；已对接飞书群的群聊同时把新消息与进度同步到飞书。
+pub(crate) fn changed(app: &AppHandle, group_id: i64) {
     let _ = app.emit("butler_group_changed", serde_json::json!({ "group_id": group_id }));
     crate::sync::schedule_sync_after_local_change(app);
     super::butler_group_runtime::wake();
+    crate::feishu::group_changed(app, group_id);
 }
 
 pub(crate) fn emit_reactions(app: &AppHandle, update: &reactions::Update) {
@@ -328,6 +329,15 @@ pub async fn post_butler_group_message(app_handle: AppHandle, group_id: i64, req
     let message = database(&app_handle, "发送消息", move |conn| group::post_user_files(conn, group_id, &request_key, &body, reply_to, attachment_ids.as_deref().unwrap_or_default())).await?;
     changed(&app_handle, group_id);
     Ok(message)
+}
+
+/// 飞书里新建管家群时可选的助手：总管家的显示名，以及其他助手（按编号排序）。
+pub(crate) async fn invitable_assistants(app: &AppHandle) -> Result<(String, Vec<(i64, String)>), String> {
+    let roster = roster(app).await?;
+    let chief = roster.values().find(|entry| entry.chief).map(|entry| entry.name.clone()).unwrap_or_else(|| "总管家".into());
+    let mut others = roster.into_iter().filter(|(_, entry)| !entry.chief).map(|(id, entry)| (id, entry.name)).collect::<Vec<_>>();
+    others.sort_by_key(|(id, _)| *id);
+    Ok((chief, others))
 }
 
 #[derive(Debug, Serialize)]

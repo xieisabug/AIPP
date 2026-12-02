@@ -680,11 +680,12 @@ pub(crate) async fn try_deliver_operation_permission_to_feishu(
         return Ok(false);
     }
 
-    let Some(target) = find_latest_feishu_target(app_handle, conversation_id)? else {
+    let Some(destination) = super::group::interaction_target(app_handle, conversation_id)? else {
         return Ok(false);
     };
+    let target = destination.target;
 
-    let card = build_operation_permission_card(request);
+    let card = super::group::with_speaker(build_operation_permission_card(request), destination.speaker.as_ref());
     let fallback_text = build_operation_permission_fallback_text(request);
     let outcome =
         send_permission_review_to_target(app_handle, &config, &target, &card, &fallback_text)
@@ -731,11 +732,12 @@ pub(crate) async fn try_deliver_acp_permission_to_feishu(
         return Ok(false);
     }
 
-    let Some(target) = find_latest_feishu_target(app_handle, conversation_id)? else {
+    let Some(destination) = super::group::interaction_target(app_handle, conversation_id)? else {
         return Ok(false);
     };
+    let target = destination.target;
 
-    let card = build_acp_permission_card(request);
+    let card = super::group::with_speaker(build_acp_permission_card(request), destination.speaker.as_ref());
     let fallback_text = build_acp_permission_fallback_text(request);
     let outcome =
         send_permission_review_to_target(app_handle, &config, &target, &card, &fallback_text)
