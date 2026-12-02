@@ -477,6 +477,52 @@ describe("ButlerGroupChat", () => {
         expect(api.listOlderButlerGroupMessages).toHaveBeenCalledTimes(2);
     });
 
+    it("should keep an importing attachment and quote in their group across switches and a failed send", async () => {
+        const drafts = createConversationDraftStore();
+        const group = (id: number) => <ConversationDraftContext.Provider value={drafts}>
+            <AntiLeakageProvider enabled={false}><ButlerGroupChat key={id} groupId={id} chiefName="总管家"
+                assistants={[]} onDeleted={() => {}} /></AntiLeakageProvider>
+        </ConversationDraftContext.Provider>;
+        api.getButlerGroup.mockImplementation(async (id: number) => detail({ id }));
+        let imported!: (file: unknown) => void;
+        mockInvokeHandler("add_attachment", () => new Promise(resolve => { imported = resolve; }));
+        const view = render(group(7));
+        const reply = await screen.findByText("初稿如下");
+        fireEvent.click(within(reply.closest("[data-aipp-slot='butler-group-member-message']") as HTMLElement).getByLabelText("引用回复"));
+        fireEvent.paste(screen.getByLabelText("群聊消息"), { clipboardData: { files: [new File(["image"], "封面.png", { type: "image/png" })] } });
+        await waitFor(() => expect(imported).toBeDefined());
+        view.rerender(group(8));
+        await screen.findByLabelText("群聊消息");
+        await act(async () => imported({ attachment_id: 42, attachment_type: 1, path: "封面.png" }));
+        expect(screen.queryByLabelText("移除 封面.png")).toBeNull();
+        expect(screen.queryByLabelText("取消引用")).toBeNull();
+
+        let reject!: (error: Error) => void;
+        api.postButlerGroupMessage.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+        view.rerender(group(7));
+        expect(await screen.findByLabelText("移除 封面.png")).toBeVisible();
+        expect(screen.getByLabelText("取消引用")).toBeVisible();
+        fireEvent.click(screen.getByLabelText("发送"));
+        expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "", 3, [42]);
+        view.rerender(group(8));
+        await screen.findByLabelText("群聊消息");
+        await act(async () => reject(new Error("连接中断")));
+        expect(screen.queryByLabelText("取消引用")).toBeNull();
+        expect(screen.queryByLabelText("移除 封面.png")).toBeNull();
+        view.rerender(group(7));
+        expect(await screen.findByLabelText("移除 封面.png")).toBeVisible();
+        expect(screen.getByLabelText("取消引用")).toBeVisible();
+        fireEvent.click(screen.getByLabelText("发送"));
+        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledTimes(2));
+        expect(api.postButlerGroupMessage.mock.calls[1]).toEqual(api.postButlerGroupMessage.mock.calls[0]);
+        view.rerender(group(8));
+        await screen.findByLabelText("群聊消息");
+        view.rerender(group(7));
+        await screen.findByLabelText("群聊消息");
+        expect(screen.queryByLabelText("移除 封面.png")).toBeNull();
+        expect(screen.queryByLabelText("取消引用")).toBeNull();
+    });
+
     it("should quote a member reply with the private chat quote button and chip", async () => {
         let reject!: (error: Error) => void;
         api.postButlerGroupMessage.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));

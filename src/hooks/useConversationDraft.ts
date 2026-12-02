@@ -1,5 +1,6 @@
 import { createContext, Dispatch, SetStateAction, useCallback, useContext, useRef, useState, useSyncExternalStore } from "react";
 import { FileInfo } from "@/data/Conversation";
+import { createButlerComposerDraft, type ButlerComposerDraft } from "./composerDraft";
 import {
     draftAttachmentsToFileInfo,
     draftMissingAttachments,
@@ -11,8 +12,23 @@ import {
 
 export function createConversationDraftStore() {
     const drafts = new Map<string, string>();
+    const butlerComposers = new Map<string, ButlerComposerDraft>();
     const listeners = new Set<() => void>();
     return {
+        butlerComposer(id: string) {
+            let composer = butlerComposers.get(id);
+            if (!composer) {
+                composer = createButlerComposerDraft();
+                butlerComposers.set(id, composer);
+            }
+            return composer;
+        },
+        forgetButlerComposer(id: string) {
+            const composer = butlerComposers.get(id);
+            if (composer) composer.lastSubmission.current = undefined;
+            butlerComposers.delete(id);
+            if (drafts.delete(id)) listeners.forEach(notify => notify());
+        },
         get: (id: string) => drafts.get(id) ?? "",
         set(id: string, text: string) {
             if ((drafts.get(id) ?? "") === text) return;
@@ -29,6 +45,12 @@ export function createConversationDraftStore() {
 
 export const ConversationDraftContext = createContext<ReturnType<typeof createConversationDraftStore> | null>(null);
 
+export function useConversationDraftStore() {
+    const windowDrafts = useContext(ConversationDraftContext);
+    const [localDrafts] = useState(createConversationDraftStore);
+    return windowDrafts ?? localDrafts;
+}
+
 /** Desktop session drafts; mobile persists in the native app-local DB, never browser storage. */
 export function useConversationDraft(
     conversationId: string,
@@ -36,9 +58,7 @@ export function useConversationDraft(
     onDraftReady?: () => void,
     onMissingAttachments?: (missing: MobileDraftMissingAttachmentDto[]) => void,
 ): [string, Dispatch<SetStateAction<string>>, (attachmentIds: number[]) => void] {
-    const windowDrafts = useContext(ConversationDraftContext);
-    const [localDrafts] = useState(createConversationDraftStore);
-    const drafts = windowDrafts ?? localDrafts;
+    const drafts = useConversationDraftStore();
     const content = useSyncExternalStore(drafts.subscribe, () => drafts.get(conversationId));
     const restoreAttachments = useRef(onRestoreAttachments);
     restoreAttachments.current = onRestoreAttachments;

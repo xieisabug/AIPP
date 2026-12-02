@@ -517,7 +517,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             handleDeleteFile,
             handlePaste,
             handleDropFiles, addLocalPaths,
-        } = useFileManagement();
+        } = useFileManagement(undefined, butlerQuote?.draft?.files);
 
         // Readiness belongs to a conversation, not the previous render. On a key
         // change, effects must not save the old attachment list into the new draft.
@@ -525,8 +525,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const draftReady = draftReadyKey === conversationId;
         useEffect(() => {
             setDraftReadyKey(null);
-            restoreFiles([]);
-        }, [conversationId, restoreFiles]);
+            if (!butlerQuote?.draft) restoreFiles([]);
+        }, [conversationId, restoreFiles, butlerQuote?.draft]);
 
         // 输入相关状态（移动端会把附件 ID 一并写入本机草稿）
         // 草稿里有附件无法恢复时逐项告知，并给出重新选择入口（走系统选择器，不扩大文件权限）
@@ -1442,6 +1442,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         } = useConversationOperations({
             quote: butlerQuote?.quote ?? null,
             setQuote: setButlerQuote,
+            draftSubmission: butlerQuote?.draft?.lastSubmission,
             viewConversationId: conversationId,
             onQueuedAccepted: acceptQueuedReceipt,
             onComposerMessage: beginComposerMessage,

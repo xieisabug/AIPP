@@ -7,7 +7,7 @@ import useFileDropHandler from "@/hooks/useFileDropHandler";
 import FileDropArea from "@/components/FileDropArea";
 import { AttachmentType } from "@/data/Conversation";
 import InputArea, { type InputAreaRef } from "@/components/conversation/InputArea";
-import { useConversationDraft } from "@/hooks/useConversationDraft";
+import { useConversationDraft, useConversationDraftStore } from "@/hooks/useConversationDraft";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { reuseEquivalentRows } from "@/utils/streamingMessageState";
 import type { LoadedPlugin } from "@/services/PluginRuntime";
@@ -27,7 +27,7 @@ import type { GroupPermission } from "./GroupPermissionCard";
 import { useGroupResults } from "./butlerGroupResults";
 import ButlerGroupSidebar from "./ButlerGroupSidebar";
 import ButlerGroupTranscript from "./ButlerGroupTranscript";
-import { ButlerQuoteChip, ButlerQuoteContext, type ButlerQuoteTarget } from "./ButlerQuote";
+import { ButlerQuoteChip, ButlerQuoteContext, useButlerQuoteDraft } from "./ButlerQuote";
 import { useFocusedWindow } from "@/hooks/useFocusedWindow";
 import { FloatingWindowControls, WINDOW_HEADER_HEIGHT, WindowControls, dragRegionProps, useFramelessTitleBar } from "@/components/window/WindowTitleBar";
 import { OnboardingSetupChip } from "@/components/onboarding/OnboardingSetup";
@@ -51,17 +51,20 @@ const HISTORY_PAGE_SIZE = 200;
 export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
     const [detail, setDetail] = useState<(ButlerGroupDetail & { synced: boolean }) | null>(null);
     const [loadError, setLoadError] = useState("");
-    const { fileInfoList, composerAttachments, clearFileInfoList, returnFiles, handleChooseFile, handlePaste, handleDeleteFile, handleDropFiles, addLocalPaths } = useFileManagement();
+    const draftKey = `butler-group-${groupId}`;
+    const draftStore = useConversationDraftStore();
+    const composer = draftStore.butlerComposer(draftKey);
+    const { fileInfoList, composerAttachments, clearFileInfoList, returnFiles, handleChooseFile, handlePaste, handleDeleteFile, handleDropFiles, addLocalPaths } = useFileManagement(undefined, composer.files);
     const { isDragging, setIsDragging, dropRef } = useFileDropHandler(handleDropFiles, addLocalPaths, !!detail);
-    const [draft, setDraft] = useConversationDraft(`butler-group-${groupId}`);
+    const [draft, setDraft] = useConversationDraft(draftKey);
     const inputRef = useRef<InputAreaRef>(null);
     const openedGroupId = detail?.id;
     useLayoutEffect(() => {
         if (openedGroupId === groupId) inputRef.current?.focus();
     }, [openedGroupId, groupId]);
     // 引用与私聊共用同一套组件：悬浮条/右键菜单的“引用回复”写入这里，输入框上方显示引用标签。id 是群消息序号。
-    const [quote, setQuote] = useState<ButlerQuoteTarget | null>(null);
-    const quoteState = useMemo(() => ({ quote, setQuote }), [quote]);
+    const quoteState = useButlerQuoteDraft(composer);
+    const { quote, setQuote } = quoteState;
     const [sending, setSending] = useState(false);
     const [stopping, setStopping] = useState(false);
     const [panelOpen, setPanelOpen] = useState(false);
@@ -76,7 +79,6 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
     const [sidebarSeq, setSidebarSeq] = useState<number>();
     useImperativeHandle(ref, () => ({ toggleSidebar: () => setSidebarToggle(version => version + 1) }), []);
     const infoTriggerRef = useRef<HTMLButtonElement>(null);
-    const pendingPost = useRef<{ signature: string; key: string } | null>(null);
     const [localPost, setLocalPost] = useState<ButlerGroupMessage>();
     const historyLoaded = useRef(false);
     const loadedThrough = useRef(0);
@@ -198,10 +200,11 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
         const ids = files.map(file => file.id);
         const replyTo = quote?.id ?? null;
         const signature = JSON.stringify([body, replyTo, ids]);
-        if (pendingPost.current?.signature !== signature) {
-            pendingPost.current = { signature, key: crypto.randomUUID() };
+        if (composer.groupPost?.signature !== signature) {
+            composer.groupPost = { signature, key: crypto.randomUUID() };
         }
-        const requestKey = pendingPost.current.key;
+        const requestKey = composer.groupPost.key;
+        composer.lastSubmission.current = requestKey;
         setLocalPost({
             group_id: groupId, seq: Number.MAX_SAFE_INTEGER, request_key: requestKey, sendStatus: "sending",
             sender_member: null, sender_assistant: null, sender_name: "", kind: "message", body,
@@ -214,7 +217,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
         clearFileInfoList();
         try {
             const message = await groups.postButlerGroupMessage(groupId, requestKey, body, replyTo, ids);
-            pendingPost.current = null;
+            if (composer.groupPost?.key === requestKey) composer.groupPost = null;
             // 用同一 request_key 将正式序号交给已经上屏的气泡；等发送动画结束再换，避免整表重渲染掉帧。
             afterSendMotion(() => {
                 setLocalPost(current => current?.request_key === requestKey ? undefined : current);
@@ -222,6 +225,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
                 void refresh();
             });
         } catch (error) {
+            if (composer.lastSubmission.current !== requestKey) return;
             setLocalPost(current => current && { ...current, sendStatus: "failed", sendError: String(error) });
             setDraft(current => current || body);
             if (quote) setQuote(current => current ?? quote);
@@ -278,7 +282,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
         })) return;
         try {
             await groups.deleteButlerGroup(groupId);
-            setDraft("");
+            draftStore.forgetButlerComposer(draftKey);
             localStorage.removeItem(groupReadKey(groupId));
             onDeleted();
         } catch (error) {

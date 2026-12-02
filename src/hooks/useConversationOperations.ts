@@ -48,6 +48,7 @@ export interface UseConversationOperationsProps {
     /** 管家会话中的引用回复：发送时携带稳定身份，发送后清除 */
     quote?: ButlerQuoteState["quote"];
     setQuote?: ButlerQuoteState["setQuote"];
+    draftSubmission?: { current: string | undefined };
 }
 
 export interface UseConversationOperationsReturn {
@@ -103,14 +104,16 @@ export function useConversationOperations({
     claudePermissionMode,
     quote = null,
     setQuote,
+    draftSubmission,
 }: UseConversationOperationsProps): UseConversationOperationsReturn {
     const isMobilePlatform = useIsMobilePlatform();
     const viewId = viewConversationId ?? String(conversation?.id ?? "");
     const latestComposer = useRef({ viewId, fileInfoList });
     latestComposer.current = { viewId, fileInfoList };
-    // 引用由外层管家窗口持有。切换会话、卸载输入框或再次发送后，旧回执不能把引用放回。
-    const lastQuoteSubmission = useRef<string | undefined>(undefined);
-    useLayoutEffect(() => () => { lastQuoteSubmission.current = undefined; }, [viewId]);
+    // 管家发送回执跟随原草稿，切走后也能恢复；同一草稿再次发送后，旧回执失效。
+    const localSubmission = useRef<string | undefined>(undefined);
+    const lastQuoteSubmission = draftSubmission ?? localSubmission;
+    useLayoutEffect(() => () => { localSubmission.current = undefined; }, [viewId]);
     const clearSubmittedQuote = () => {
         if (quote) setQuote?.(current => current === quote ? null : current);
     };
@@ -136,14 +139,17 @@ export function useConversationOperations({
         if (!key) return;
         const accepted = onComposerResult?.(key, receipt);
         if (receipt.error && !accepted) {
+            if (draftSubmission && draftSubmission.current !== key) return accepted;
             // setInputText is bound to the draft in which this submission was made.
             setInputText(text => text || inputText);
             if (quote && lastQuoteSubmission.current === key) setQuote?.(current => current ?? quote);
-            if (!isMobilePlatform && fileInfoList?.length && latestComposer.current.viewId === viewId) {
+            if (!isMobilePlatform && fileInfoList?.length && (draftSubmission || latestComposer.current.viewId === viewId)) {
                 returnFileInfoList?.(fileInfoList);
             }
             return accepted;
         }
+        // 桌面管家已在发送时清空。成功回执到达时用户可能正在选下一份附件。
+        if (draftSubmission && !isMobilePlatform) return accepted;
         if (isMobilePlatform) setInputText(text => text === inputText ? "" : text);
         const current = latestComposer.current;
         if (current.viewId === viewId) {

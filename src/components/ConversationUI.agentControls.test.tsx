@@ -4,6 +4,8 @@ import { emit } from "@tauri-apps/api/event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ConversationUI from "./ConversationUI";
+import { ButlerQuoteButton, ButlerQuoteContext, useButlerQuoteDraft } from "./butler/ButlerQuote";
+import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
 
 vi.mock("@tauri-apps/api/core", async () => ({ ...(await import("@/__tests__/mocks/tauri")), isTauri: () => false }));
 vi.mock("@/contexts/AntiLeakageContext", () => ({ useAntiLeakage: () => ({ resetReveal: vi.fn() }) }));
@@ -33,6 +35,50 @@ beforeEach(() => {
         conversation: { id: args?.conversationId, assistant_id: args?.conversationId === 30 ? 3 : 2, name: "会话" }, messages: [],
     }));
     mockInvokeHandler("ask_ai", () => ({ conversation_id: 20 }));
+});
+
+it("私聊切换后恢复原会话附件和引用，迟到的发送失败也只回到原会话", async () => {
+    const drafts = createConversationDraftStore();
+    function Chat({ id }: { id: string }) {
+        const quote = useButlerQuoteDraft(drafts.butlerComposer(id));
+        return <ConversationDraftContext.Provider value={drafts}><ButlerQuoteContext.Provider value={quote}>
+            <ButlerQuoteButton target={{ kind: "message", id: 53, label: "原始发言", excerpt: "请核对" }} />
+            <ConversationUI {...props} conversationId={id} />
+        </ButlerQuoteContext.Provider></ConversationDraftContext.Provider>;
+    }
+    const view = render(<Chat id="20" />);
+    mockInvokeHandler("add_attachment", () => ({ attachment_id: 74, attachment_type: 1, path: "封面.png" }));
+    let reject!: (error: Error) => void;
+    mockInvokeHandler("ask_ai", () => new Promise((_resolve, fail) => { reject = fail; }));
+    const input = await screen.findByRole("textbox");
+    fireEvent.change(input, { target: { value: "请看附件" } });
+    fireEvent.paste(input, { clipboardData: { files: [new File(["image"], "封面.png", { type: "image/png" })] } });
+    await screen.findByLabelText("预览 封面.png");
+    fireEvent.click(screen.getByLabelText("引用回复"));
+    view.rerender(<Chat id="30" />);
+    expect(screen.queryByLabelText("取消引用")).toBeNull();
+    expect(screen.queryByLabelText("移除 封面.png")).toBeNull();
+    view.rerender(<Chat id="20" />);
+    expect(await screen.findByLabelText("取消引用")).toBeVisible();
+    expect(screen.getByLabelText("移除 封面.png")).toBeVisible();
+    await screen.findByRole("button", { name: "权限模式：只读免审 · 只读" });
+    fireEvent.click(view.container.querySelector('[data-aipp-slot="chat-input-send-button"]')!);
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("ask_ai", expect.objectContaining({
+        request: expect.objectContaining({ conversation_id: "20", attachment_list: [74], quote: { kind: "message", id: 53 } }),
+    })));
+    view.rerender(<Chat id="30" />);
+    await act(async () => reject(new Error("未发送")));
+    expect(screen.queryByLabelText("取消引用")).toBeNull();
+    expect(screen.queryByLabelText("移除 封面.png")).toBeNull();
+    view.rerender(<Chat id="20" />);
+    expect(await screen.findByLabelText("移除 封面.png")).toBeVisible();
+    expect(screen.getByLabelText("取消引用")).toBeVisible();
+    fireEvent.click(screen.getByLabelText("移除 封面.png"));
+    fireEvent.click(screen.getByLabelText("取消引用"));
+    view.rerender(<Chat id="30" />);
+    view.rerender(<Chat id="20" />);
+    expect(screen.queryByLabelText("取消引用")).toBeNull();
+    expect(screen.queryByLabelText("移除 封面.png")).toBeNull();
 });
 
 it("从总管家切到普通助手后，迟到的助手配置不能恢复按钮", async () => {

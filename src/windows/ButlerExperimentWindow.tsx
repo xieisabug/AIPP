@@ -75,7 +75,7 @@ import { ConversationStatsDialog } from "@/components/token-statistics";
 import DeepSeekBalanceBadge from "@/components/conversation/DeepSeekBalanceBadge";
 import ProviderQuotaBadge from "@/components/conversation/ProviderQuotaBadge";
 import { ButlerOnboardingWizard } from "@/components/butler/ButlerOnboardingWizard";
-import { ButlerQuoteContext, type ButlerQuoteTarget } from "@/components/butler/ButlerQuote";
+import { ButlerQuoteContext, useButlerQuoteDraft } from "@/components/butler/ButlerQuote";
 import { taskQuestionItems, useButlerTaskQuestions } from "@/components/butler/butlerTaskQuestions";
 import { buildButlerWorkspaceConfig } from "@/components/butler/butlerWorkspaceConfig";
 import { AssistantListItem, type AssistantDetail } from "@/data/Assistant";
@@ -566,9 +566,7 @@ function ButlerExperimentWindow() {
     const { questions: taskQuestions, submit: submitTaskQuestion, cancel: cancelTaskQuestion } =
         useButlerTaskQuestions(historyView ? null : contact?.conversationId ?? null);
     // 聊天式引用回复：切换会话时清除，避免把引用带到另一位助手。
-    const [quote, setQuote] = useState<ButlerQuoteTarget | null>(null);
-    useEffect(() => setQuote(null), [activeConversationId]);
-    const quoteState = useMemo(() => ({ quote, setQuote }), [quote]);
+    const quoteState = useButlerQuoteDraft(conversationDrafts.butlerComposer(activeConversationId));
     const inlineInteractionItems: InlineInteractionItem[] = [];
     inlineInteractionItems.push(...vaultInlineItems(vaultUseRequests, respondVaultUse));
     inlineInteractionItems.push(...vaultInputInlineItems(vaultInput.requests, vaultInput.submit, vaultInput.decline));
@@ -1387,6 +1385,7 @@ function ButlerExperimentWindow() {
                             const target = deleteGroupTarget;
                             if (!target) return;
                             butlerGroups.deleteButlerGroup(target.id).then(() => {
+                                conversationDrafts.forgetButlerComposer(`butler-group-${target.id}`);
                                 localStorage.removeItem(`butler-group-read-${target.id}`);
                                 if (groupId === target.id) {
                                     setGroupId(null);

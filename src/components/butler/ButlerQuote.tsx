@@ -1,4 +1,5 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
+import type { ButlerComposerDraft } from "@/hooks/composerDraft";
 import { Quote, X } from "lucide-react";
 import type { Message } from "@/data/Conversation";
 import { visibleText } from "@/utils/turnContext";
@@ -15,8 +16,14 @@ export interface ButlerQuoteTarget {
 }
 
 export interface ButlerQuoteState {
+    draft?: ButlerComposerDraft;
     quote: ButlerQuoteTarget | null;
     setQuote: React.Dispatch<React.SetStateAction<ButlerQuoteTarget | null>>;
+}
+
+export function useButlerQuoteDraft(draft: ButlerComposerDraft): ButlerQuoteState {
+    const quote = useSyncExternalStore(draft.quote.subscribe, draft.quote.get);
+    return useMemo(() => ({ draft, quote, setQuote: draft.quote.set }), [draft, quote]);
 }
 
 /** 只在管家联系人/总管家会话中提供；普通聊天为 null，不出现引用入口。 */
