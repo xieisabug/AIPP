@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ButlerExperimentWindow from "./ButlerExperimentWindow";
 
@@ -9,7 +10,8 @@ vi.mock("@tauri-apps/api/webviewWindow", () => ({
 }));
 vi.mock("@/services/PluginRuntime", () => ({ pluginRuntime: { loadPlugins: async () => [] } }));
 vi.mock("@/components/ConversationUI", () => ({
-    default: ({ conversationId }: { conversationId: string }) => <output aria-label="聊天视图">{conversationId}</output>,
+    default: ({ conversationId, renderHeader }: Pick<import("react").ComponentProps<typeof import("@/components/ConversationUI").default>, "conversationId" | "renderHeader">) =>
+        <>{renderHeader?.({ showWindowControls: false })}<output aria-label="聊天视图">{conversationId}</output></>,
 }));
 vi.mock("@/components/butler/ButlerGroupChat", () => ({
     default: ({ groupId }: { groupId: number }) => <output aria-label="群聊视图">{groupId}</output>,
@@ -57,4 +59,48 @@ it("从群聊切到联系人时保留群聊直到目标私聊就绪", async () =
     expect(screen.queryByLabelText("聊天视图")).toBeNull();
     await act(async () => openContact(20));
     expect(await screen.findByLabelText("聊天视图")).toHaveTextContent("20");
+});
+
+it("从顶部编辑智能体的默认模型与审批人，保存后重新打开能读到两项设置", async () => {
+    const user = userEvent.setup();
+    let detail = {
+        assistant: { id: 2, name: "测试联系人", description: "", assistant_type: 4 },
+        model: [{ id: 5, assistant_id: 2, provider_id: 39, model_code: "small", alias: "保留别名" }],
+        model_configs: [{ id: 8, assistant_id: 2, assistant_model_id: 5, name: "existing", value: "keep", value_type: "string" }],
+        prompts: [], prompt_params: [], mcp_configs: [], mcp_tool_configs: [],
+    };
+    mockInvokeHandler("get_assistant", () => detail);
+    mockInvokeHandler("get_filtered_providers", () => [{ id: 39, name: "Codex", api_type: "codex_app_server" }]);
+    mockInvokeHandler("get_llm_provider_config", () => [{ name: "codex_approvals_reviewer", value: "user" }]);
+    mockInvokeHandler("get_agent_model_options", () => ["small", "large"].map(code => ({
+        code: code + "%%39", name: code, provider_id: 39, efforts: [],
+    })));
+    const save = vi.fn(args => { detail = args.assistantDetail; });
+    mockInvokeHandler("save_assistant", save);
+    mockInvokeHandler("save_feature_config", () => {});
+    render(<ButlerExperimentWindow />);
+    await user.click(await screen.findByRole("button", { name: /^测试联系人/ }));
+    await screen.findByText("20", { selector: "output" });
+    const edit = screen.getByRole("button", { name: "编辑助手" });
+    await user.click(edit);
+    const select = async (label: string, option: string) => {
+        const field = await screen.findByRole("combobox", { name: label });
+        await waitFor(() => expect(field).toBeEnabled());
+        await user.click(field);
+        await user.click(screen.getByRole("option", { name: option }));
+    };
+    await select("默认模型", "large");
+    await select("审批人", "自动审核");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(detail.model[0]).toMatchObject({ model_code: "large", alias: "保留别名", provider_id: 39 });
+    expect(detail.model_configs).toEqual([expect.objectContaining({ name: "existing", value: "keep" }),
+        expect.objectContaining({ name: "codex_approvals_reviewer", value: "auto_review", assistant_model_id: 5 })]);
+    await user.click(edit);
+    expect(await screen.findByRole("combobox", { name: "默认模型" })).toHaveTextContent("large");
+    expect(screen.getByRole("combobox", { name: "审批人" })).toHaveTextContent("自动审核");
+    await select("审批人", "人工审批");
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(save).toHaveBeenCalledTimes(1);
 });

@@ -309,7 +309,8 @@ pub async fn preview_assistant_type_switch(
                 "temperature" => "温度",
                 "max_tokens" => "最大输出词元数",
                 "claude_permission_mode" => "权限模式",
-                "kiro_autopilot" | "antigravity_mode" | "pi_approval" | "opencode_permission_mode" => {
+                "kiro_autopilot" | "antigravity_mode" | "pi_approval" | "opencode_permission_mode"
+                | "opencode_permission" | "cursor_auto_review" => {
                     "审批模式"
                 }
                 _ => continue,

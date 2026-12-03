@@ -21,6 +21,7 @@ import ButlerAvatar from "@/components/butler/ButlerAvatar";
 import ConversationSearchDialog from "@/components/ConversationSearchDialog";
 import { searchButlerMessages } from "@/services/butlerSearchService";
 import type { ButlerMessageSearchHit } from "@/data/Conversation";
+import { hasReviewModel } from "@/hooks/assistant/nativeAgentApprovalFields";
 import ButlerProfileDialog, { type ProfileModelChoice, type ProfileModelField } from "@/components/butler/ButlerProfileDialog";
 import { appearanceKey, ButlerAppearanceContext, parseAppearance, type ButlerAppearance } from "@/components/butler/butlerAppearance";
 import "@/components/butler/butlerDesktop.css";
@@ -205,20 +206,25 @@ function ButlerExperimentWindow() {
         try {
             const detail = await invoke<AssistantDetail>("get_assistant", { assistantId });
             const model = detail.model[0];
+            const configs = Object.fromEntries(detail.model_configs.map(item => [item.name, item.value]));
+            const providerId = model && model.provider_id > 0 ? model.provider_id :
+                detail.assistant.assistant_type === 4 ? Number(configs.acp_provider) : 0;
             setProfileTarget({
                 id: assistantId, name: detail.assistant.name, conversationId,
                 description: detail.assistant.description ?? "",
                 model: {
                     assistantType: detail.assistant.assistant_type,
                     typeName: ASSISTANT_TYPE_NAMES[detail.assistant.assistant_type] ?? `类型 ${detail.assistant.assistant_type}`,
-                    current: model && model.provider_id > 0 ? { modelCode: model.model_code, providerId: model.provider_id } : null,
+                    current: providerId > 0 ? { modelCode: model?.model_code ?? "", providerId } : null,
+                    configs,
+                    reviewModelConfigured: hasReviewModel(getConfigValue),
                 },
             });
         } catch (error) {
             toast.error(`读取助手 ${assistantId} 的资料失败：${error instanceof Error ? error.message : String(error)}`);
         }
     };
-    const saveProfile = async (name: string, appearance: ButlerAppearance, description?: string, modelChoice?: ProfileModelChoice) => {
+    const saveProfile = async (name: string, appearance: ButlerAppearance, description?: string, modelChoice?: ProfileModelChoice, configChanges: Record<string, string> = {}) => {
         if (!profileTarget) return;
         const target = profileTarget;
         let nameSaved = false;
@@ -230,11 +236,22 @@ function ButlerExperimentWindow() {
             } else {
                 const detail = await invoke<AssistantDetail>("get_assistant", { assistantId: target.id });
                 const [firstModel, ...otherModels] = detail.model;
-                const changedModel = modelChoice && modelChoice.providerId > 0
-                    && (modelChoice.modelCode !== firstModel?.model_code || modelChoice.providerId !== firstModel?.provider_id)
-                    ? modelChoice : null;
+                if (target.model && detail.assistant.assistant_type !== target.model.assistantType) {
+                    throw new Error("助手类型已更改，请重新打开资料后保存。");
+                }
+                const selection = modelChoice ?? (target.model?.assistantType === 4 && !(firstModel?.provider_id > 0) ? target.model.current : null);
+                const changedModel = selection && (selection.modelCode !== firstModel?.model_code || selection.providerId !== firstModel?.provider_id)
+                    ? selection : null;
+                const edits = { ...configChanges };
+                if (changedModel && detail.model_configs.some(item => item.name === "acp_provider")) {
+                    edits.acp_provider = String(changedModel.providerId);
+                }
+                if ((Object.keys(edits).length || modelChoice) && firstModel?.provider_id > 0 &&
+                    firstModel.provider_id !== target.model?.current?.providerId && firstModel.provider_id !== modelChoice?.providerId) {
+                    throw new Error("助手的提供商已更改，请重新打开资料后保存。");
+                }
                 const nextDescription = description ?? detail.assistant.description ?? "";
-                if (name !== detail.assistant.name || nextDescription !== (detail.assistant.description ?? "") || changedModel) {
+                if (name !== detail.assistant.name || nextDescription !== (detail.assistant.description ?? "") || changedModel || Object.keys(edits).length) {
                     // 模型的写法与助手配置页一致：替换第一个模型的代码与提供商，保留其 id 与别名，其余模型不动。
                     const nextModel = changedModel ? [{
                         id: firstModel?.id ?? 0,
@@ -243,8 +260,15 @@ function ButlerExperimentWindow() {
                         provider_id: changedModel.providerId,
                         alias: firstModel?.alias ?? "",
                     }, ...otherModels] : detail.model;
+                    const configs = [...detail.model_configs];
+                    for (const [key, value] of Object.entries(edits)) {
+                        const index = configs.findIndex(config => config.name === key);
+                        if (index >= 0) configs[index] = { ...configs[index], value };
+                        else configs.push({ id: 0, assistant_id: detail.assistant.id, assistant_model_id: firstModel?.id ?? 0,
+                            name: key, value, value_type: "string" });
+                    }
                     await invoke("save_assistant", { assistantDetail: {
-                        ...detail, assistant: { ...detail.assistant, name, description: nextDescription }, model: nextModel,
+                        ...detail, assistant: { ...detail.assistant, name, description: nextDescription }, model: nextModel, model_configs: configs,
                     } });
                     setAssistants(previous => previous.map(assistant => assistant.id === target.id ? { ...assistant, name } : assistant));
                 }

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, cleanup } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
+import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { invoke } from "@tauri-apps/api/core";
 import ButlerProfileDialog from "./ButlerProfileDialog";
 import { parseAppearance } from "./butlerAppearance";
@@ -12,8 +13,6 @@ const memoryApi = vi.hoisted(() => ({
 }));
 vi.mock("@/services/butlerMemoryService", () => memoryApi);
 const chatModels = [{ name: "Old model", code: "old", llm_provider_id: 1, id: 1 }, { name: "New model", code: "new", llm_provider_id: 2, id: 2 }];
-// 智能体提供商没有登记模型时，候选只有一条代表提供商本身的选项（id 0、code acp），与后端 get_filtered_models_for_select 一致。
-const agentProviders = [{ name: "Codex", code: "acp", llm_provider_id: 39, id: 0 }, { name: "Claude Code", code: "acp", llm_provider_id: 40, id: 0 }];
 const modelList = vi.hoisted(() => ({ current: { models: [] as unknown[], loading: false, error: null as string | null } }));
 vi.mock("@/hooks/useFilteredModels", () => ({ useFilteredModels: () => modelList.current }));
 
@@ -65,28 +64,60 @@ describe("Butler profile editor", () => {
         expect(screen.queryByText(/已不可用/)).toBeNull();
     });
 
-    it("should show an agent's provider as its model when the provider has no registered models", () => {
-        modelList.current = { models: agentProviders, loading: false, error: null };
-        // Codex 的默认模型由其自身配置决定，不在模型表里；未选模型的智能体存的是空模型代码。
-        for (const modelCode of ["gpt-6.1-sol", ""]) {
-            render(<ButlerProfileDialog name="小B" description="" onSave={vi.fn()} onClose={vi.fn()}
-                model={{ assistantType: 4, typeName: "智能体助手", current: { modelCode, providerId: 39 } }} />);
-            expect(screen.getByRole("combobox", { name: "模型 / 智能体提供商" })).toHaveTextContent("Codex");
-            expect(screen.queryByText(/已不可用/)).toBeNull();
-            cleanup();
-        }
+    it("should keep the saved model on discovery failure, retry, and ignore the previous provider's late response", async () => {
+        const user = userEvent.setup();
+        const onSave = vi.fn().mockResolvedValue(undefined);
+        mockInvokeHandler("get_filtered_providers", () => [
+            { id: 39, name: "Codex", api_type: "codex_app_server" }, { id: 40, name: "Claude Code", api_type: "claude_sdk" },
+        ]);
+        mockInvokeHandler("get_llm_provider_config", () => []);
+        let finishCodex!: (rows: unknown[]) => void;
+        let fail = true;
+        mockInvokeHandler("get_agent_model_options", args => {
+            if (args?.providerId === 39) return new Promise(resolve => { finishCodex = resolve; });
+            if (fail) { fail = false; throw new Error("模型服务尚未连接"); }
+            return [{ code: "sonnet%%40", name: "Sonnet", provider_id: 40, efforts: [] },
+                { code: "api%%78", name: "其他提供商模型", provider_id: 78, efforts: [] }];
+        });
+        render(<ButlerProfileDialog butler assistantId={9} name="小B" description="" onSave={onSave} onClose={vi.fn()}
+            model={{ assistantType: 4, typeName: "智能体助手", current: { modelCode: "gpt-current", providerId: 39 } }} />);
+        expect(await screen.findByRole("combobox", { name: "默认模型" })).toHaveTextContent("gpt-current");
+        await user.click(screen.getByRole("combobox", { name: "智能体提供商" }));
+        await user.click(screen.getByRole("option", { name: "Claude Code" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent("模型服务尚未连接");
+        await user.click(screen.getByRole("button", { name: "重新读取" }));
+        await waitFor(() => expect(screen.getByRole("combobox", { name: "默认模型" })).toBeEnabled());
+        finishCodex([{ code: "old%%39", name: "旧候选", provider_id: 39, efforts: [] }]);
+        await user.click(screen.getByRole("combobox", { name: "默认模型" }));
+        expect(screen.queryByRole("option", { name: "其他提供商模型" })).toBeNull();
+        expect(screen.queryByRole("option", { name: "旧候选" })).toBeNull();
+        await user.click(screen.getByRole("option", { name: "Sonnet" }));
+        await user.click(screen.getByRole("combobox", { name: "权限模式" }));
+        await user.click(screen.getByRole("option", { name: "自动接受编辑" }));
+        await user.click(screen.getByRole("button", { name: "保存" }));
+        expect(onSave).toHaveBeenCalledWith("小B", expect.anything(), "", { modelCode: "sonnet", providerId: 40 },
+            { claude_permission_mode: "acceptEdits" });
     });
 
-    it("should save an empty model code when an agent switches to another provider", async () => {
+    it("should show one inherited native model and preserve its saved binding after reverting", async () => {
         const user = userEvent.setup();
-        modelList.current = { models: agentProviders, loading: false, error: null };
         const onSave = vi.fn().mockResolvedValue(undefined);
-        render(<ButlerProfileDialog name="小B" description="" onSave={onSave} onClose={vi.fn()}
-            model={{ assistantType: 4, typeName: "智能体助手", current: { modelCode: "gpt-6.1-sol", providerId: 39 } }} />);
-        await user.click(screen.getByRole("combobox", { name: "模型 / 智能体提供商" }));
-        await user.click(screen.getByRole("option", { name: "Claude Code" }));
+        mockInvokeHandler("get_filtered_providers", () => [{ id: 42, name: "Pi", api_type: "pi" }]);
+        mockInvokeHandler("get_agent_model_options", () => [
+            { code: "__agent_default__%%42", name: "使用智能体本机默认模型", provider_id: 42, efforts: [], is_default: true },
+            { code: "other%%42", name: "其他模型", provider_id: 42, efforts: [] },
+        ]);
+        render(<ButlerProfileDialog butler assistantId={9} name="小B" onSave={onSave} onClose={vi.fn()}
+            model={{ assistantType: 4, typeName: "智能体助手", current: { modelCode: "__agent_default__", providerId: 42 } }} />);
+        const model = await screen.findByRole("combobox", { name: "默认模型" });
+        await waitFor(() => expect(model).toBeEnabled());
+        await user.click(model);
+        expect(screen.getAllByRole("option")).toHaveLength(2);
+        await user.click(screen.getByRole("option", { name: "其他模型" }));
+        await user.click(model);
+        await user.click(screen.getByRole("option", { name: "跟随智能体默认模型" }));
         await user.click(screen.getByRole("button", { name: "保存" }));
-        await waitFor(() => expect(onSave).toHaveBeenCalledWith("小B", expect.anything(), "", { modelCode: "", providerId: 40 }));
+        expect(onSave).toHaveBeenCalledWith("小B", expect.anything(), "", undefined, {});
     });
 
     it("should leave the model untouched when the selection is unchanged", async () => {

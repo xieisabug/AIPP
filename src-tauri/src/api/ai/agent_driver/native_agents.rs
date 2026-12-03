@@ -59,7 +59,7 @@ impl AgentDriver for NativeDriver {
     fn config_schema(&self) -> Vec<AgentConfigField> {
         ["agent_node_command", "agent_cli_command", "agent_sdk_directory", "acp_working_directory", "acp_env_vars",
             "antigravity_runtime", "antigravity_harness", "antigravity_auth_method", "antigravity_api_key", "kiro_agent", "kiro_effort", "cursor_api_key",
-            "pi_approval", "kiro_autopilot", "antigravity_mode", "tool_review_mode"]
+            "pi_approval", "kiro_autopilot", "antigravity_mode", "cursor_auto_review", "opencode_permission", "tool_review_mode"]
             .iter().map(|name| AgentConfigField { name: name.to_string(), required: false, value_type: AgentConfigValueType::String })
             .chain(std::iter::once(AgentConfigField { name: "proxy_enabled".into(), required: false, value_type: AgentConfigValueType::Boolean })).collect()
     }
@@ -154,6 +154,8 @@ impl NativeConfig {
         match driver {
             "pi" => self.wire["pi_approval"] = json!("all"),
             "kiro" => self.wire["kiro_autopilot"] = json!("off"),
+            "cursor" => self.wire["cursor_auto_review"] = json!("on"),
+            "opencode" => self.wire["opencode_permission"] = json!("default"),
             "antigravity" if matches!(self.wire["antigravity_mode"].as_str(), Some("auto_edit" | "auto" | "yolo")) => {
                 self.wire["antigravity_mode"] = json!("default");
             }
@@ -245,6 +247,8 @@ fn configuration_with_review_default(models: &[AssistantModelConfig], providers:
         "runtime": get("antigravity_runtime"), "harness": get("antigravity_harness"), "auth_method": get("antigravity_auth_method"),
         "auth_key": get("antigravity_api_key"), "kiro_agent": get("kiro_agent"), "kiro_effort": get("kiro_effort"),
         "pi_approval": get("pi_approval"), "kiro_autopilot": get("kiro_autopilot"), "antigravity_mode": get("antigravity_mode"),
+        "cursor_auto_review": setting(models, &[], "cursor_auto_review"),
+        "opencode_permission": setting(models, &[], "opencode_permission"),
         // Part of the session signature, so changing the review mode restarts the native session.
         "aipp_review": review });
     let review = if review { PermissionReview::Model } else { PermissionReview::Manual };
