@@ -357,7 +357,7 @@ pub(super) async fn choose(app: &AppHandle, group_id: i64, group: &str, members:
     roster: &HashMap<i64, RosterEntry>, recent: &[Message], latest: &Message, fixed: Option<&[i64]>) -> Result<Plan, String> {
     let candidates = members.iter().map(|member| Candidate { member, entry: roster.get(&member.assistant_id) }).collect::<Vec<_>>();
     let Some(selection) = model(app).await? else { return route_without_model(fixed) };
-    match query_model(app, group_id, selection, build_prompt(group, &candidates, recent, latest, fixed),
+    match query_model(app, group_id, latest.seq, selection, build_prompt(group, &candidates, recent, latest, fixed),
         |code| build_decision_dispatch_request(code, group, &candidates, recent, latest, fixed)).await? {
         ModelReply::Chat(text) => parse_plan(&text, &candidates, fixed),
         ModelReply::Decision(response) => plan_from_decision_response(&response, &candidates, fixed),
@@ -405,7 +405,7 @@ pub(super) async fn review_relay(app: &AppHandle, group_id: i64, review: &RelayR
     let transcript = review_transcript(review);
     let system = format!("{RELAY_CRITERIA} 只输出 JSON，looping 为布尔值，reason 为一句中文理由。确认循环时，说明重复了什么、卡在哪里，并在 repeated_seq 填入本分支中被重复的先前消息序号。");
     let Some(selection) = model(app).await? else { return Ok(Some(RelayPause::AskUser)); };
-    match query_model(app, group_id, selection, (system, transcript.clone()), |model| {
+    match query_model(app, group_id, review.origin.seq, selection, (system, transcript.clone()), |model| {
         let mut evidence = vec![ChoiceOption::new("none", "没有足够证据")];
         for m in review.history.iter().take(review.history.len().saturating_sub(1)) {
             evidence.push(ChoiceOption::new(m.seq.to_string(), format!("群消息 #{}，{}", m.seq, m.sender_name)));
@@ -432,7 +432,7 @@ enum ModelReply {
     Decision(crate::decision::DecisionResponse),
 }
 
-async fn query_model(app: &AppHandle, group_id: i64, selection: DispatchModel, chat_prompt: (String, String),
+async fn query_model(app: &AppHandle, group_id: i64, trigger_seq: i64, selection: DispatchModel, chat_prompt: (String, String),
     decision_request: impl FnOnce(&str) -> crate::decision::DecisionRequest) -> Result<ModelReply, String> {
     let (code, provider, source) = selection;
     let config = app.state::<crate::FeatureConfigState>().config_feature_map.lock().await.clone();
@@ -462,7 +462,7 @@ async fn query_model(app: &AppHandle, group_id: i64, selection: DispatchModel, c
         .await
         .map_err(|e| format!("{source}决策调度调用失败（provider={provider}, model={code}）：{e}"))?;
         match crate::db::conversation_db::ConversationDatabase::new(app) {
-            Ok(db) => crate::api::token_statistics_api::record_auxiliary_usage(
+            Ok(db) => crate::api::token_statistics_api::record_auxiliary_usage_at(
                 &db,
                 crate::api::token_statistics_api::auxiliary_usage_from_decision(
                     group_id,
@@ -472,6 +472,7 @@ async fn query_model(app: &AppHandle, group_id: i64, selection: DispatchModel, c
                     response.protocol,
                     &response.usage,
                 ),
+                Some(trigger_seq),
             ),
             Err(error) => tracing::warn!(group_id, error = %error, "failed to open conversation db for dispatch usage"),
         }
@@ -490,9 +491,10 @@ async fn query_model(app: &AppHandle, group_id: i64, selection: DispatchModel, c
         .map_err(|e| format!("{source}调用失败（provider={provider}, model={code}）：{e}"))?;
     // 调度调用不产生聊天消息，用量记在群聊自身的会话上，供群聊信息统计。
     match crate::db::conversation_db::ConversationDatabase::new(app) {
-        Ok(db) => crate::api::token_statistics_api::record_auxiliary_usage(&db,
+        Ok(db) => crate::api::token_statistics_api::record_auxiliary_usage_at(&db,
             crate::api::token_statistics_api::auxiliary_usage_from_genai(group_id,
-                crate::db::token_stats::PURPOSE_GROUP_DISPATCH, Some(detail.model.id), &detail.model.name, &response.usage)),
+                crate::db::token_stats::PURPOSE_GROUP_DISPATCH, Some(detail.model.id), &detail.model.name, &response.usage),
+            Some(trigger_seq)),
         Err(error) => tracing::warn!(group_id, error = %error, "failed to open conversation db for dispatch usage"),
     }
     Ok(ModelReply::Chat(response.text))

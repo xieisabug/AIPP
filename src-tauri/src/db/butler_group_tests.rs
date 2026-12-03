@@ -956,6 +956,61 @@ fn test_onboarding_aux_group_relay_confirmation_resumes_original_branch_once() {
 }
 
 #[test]
+fn test_token_stats_group_usage_since_last_context_reset() {
+    use crate::db::token_stats::{self, AuxiliaryUsageInput, GroupUsagePeriod::*, StatsScope, PURPOSE_GROUP_DISPATCH};
+    let mut conn = setup();
+    conn.execute_batch("ALTER TABLE message ADD COLUMN start_time DATETIME;
+        ALTER TABLE message ADD COLUMN first_token_time DATETIME;
+        ALTER TABLE message ADD COLUMN ttft_ms INTEGER;
+        CREATE TABLE butler_task_definition(butler_conversation_id INTEGER, task_conversation_id INTEGER);").unwrap();
+    crate::db::butler_peer::schema(&conn).unwrap();
+    token_stats::schema(&conn).unwrap();
+    let (group, members) = group_with(&mut conn, &["甲", "乙"]);
+    let stats = |conn: &Connection, period| token_stats::token_stats(conn, StatsScope::Group(group.id, period), None).unwrap();
+    let record_reply = |conn: &Connection, member: &Member, tokens: i64| {
+        let id = reply(conn, member.conversation_id, "成员回复");
+        conn.execute("UPDATE message SET token_count=?1, output_token_count=?1 WHERE id=?2", params![tokens, id]).unwrap();
+    };
+    let dispatch = |conn: &Connection, seq, tokens| {
+        token_stats::record_auxiliary_usage(conn, &AuxiliaryUsageInput {
+            conversation_id: group.id, purpose: PURPOSE_GROUP_DISPATCH, model_id: Some(1), model_name: "调度".into(),
+            total_tokens: tokens, input_tokens: tokens, output_tokens: 0, metadata_json: None,
+        }, seq).unwrap();
+    };
+    let post_with_file = |conn: &mut Connection, key: &str| {
+        conn.execute("INSERT INTO message_attachment(message_id, attachment_type, attachment_url) VALUES(-1, 1, 'test')", []).unwrap();
+        let file = conn.last_insert_rowid();
+        post_user_files(conn, group.id, key, "附件", None, &[file]).unwrap()
+    };
+    let before = post_with_file(&mut conn, "old");
+    record_reply(&conn, &members[0], 100);
+    dispatch(&conn, None, 10);
+    // 老版本记录没有触发序号，使用已记录的调用时间。
+    conn.execute("UPDATE model_usage_record SET created_time='2020-01-01 00:00:00'", []).unwrap();
+    assert_eq!(stats(&conn, SinceReset).total_tokens, 110);
+    let ids = members.iter().map(|m| m.conversation_id).collect::<Vec<_>>();
+    reset_context(&mut conn, group.id, &ids).unwrap();
+    dispatch(&conn, Some(before.seq), 5); // 重置前的调度迟到
+    let empty = stats(&conn, SinceReset);
+    assert_eq!((empty.total_tokens, empty.message_count), (0, 0));
+    assert!(empty.by_model.is_empty() && empty.auxiliary.is_empty());
+    assert_eq!(stats(&conn, Lifetime).total_tokens, 115);
+
+    let after = post_with_file(&mut conn, "new");
+    let fresh = active_members(&conn, group.id).unwrap();
+    record_reply(&conn, &fresh[0], 30);
+    dispatch(&conn, Some(after.seq), 7);
+    remove_member(&mut conn, group.id, fresh[0].id, "移出甲").unwrap();
+    let current = stats(&conn, SinceReset);
+    assert_eq!((current.total_tokens, current.message_count), (37, 2));
+    assert_eq!(current.auxiliary[0].total_tokens, 7);
+    assert_eq!(stats(&conn, Lifetime).total_tokens, 152);
+    reset_context(&mut conn, group.id, &[fresh[1].conversation_id]).unwrap();
+    assert_eq!(stats(&conn, SinceReset).total_tokens, 0);
+    assert_eq!(stats(&conn, Lifetime).total_tokens, 152);
+}
+
+#[test]
 fn test_reset_member_context_opens_fresh_session_and_preserves_history() {
     let mut conn = setup();
     let (group, members) = group_with(&mut conn, &["张三", "李四"]);

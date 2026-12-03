@@ -16,6 +16,8 @@ pub mod interjection;
 
 pub const GROUP_KIND: &str = "butler_group";
 pub const MEMBER_KIND: &str = "butler_group_member";
+// 已发布版本也以这条系统通知标记整群重置，统计读取同一个边界。
+pub(super) const CONTEXT_RESET_NOTICE: &str = "你重置了群成员的上下文";
 pub const MAX_MEMBERS: usize = 30;
 pub const MAX_NAME_CHARS: usize = 60;
 pub const MAX_BODY_CHARS: usize = 20_000;
@@ -1352,7 +1354,7 @@ pub fn reset_context(conn: &mut Connection, group: i64, expected: &[i64]) -> Res
     ensure!(members.iter().map(|m| m.conversation_id).eq(expected.iter().copied()),
         "群成员或上下文已变更，请刷新后重试");
     tx.execute("UPDATE butler_chat_group_message SET route_state='cancelled' WHERE group_id=?1 AND route_state='pending'", [group])?;
-    notice(&tx, group, "notice", "你重置了群成员的上下文")?;
+    notice(&tx, group, "notice", CONTEXT_RESET_NOTICE)?;
     let mut running = Vec::new();
     for member in members {
         let reset = reset_member_in_transaction(&tx, group, member.assistant_id)?;

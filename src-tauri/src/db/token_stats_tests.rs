@@ -67,6 +67,7 @@ fn aux(conn: &Connection, conversation: i64, purpose: &'static str, model: (i64,
             output_tokens: usage.2,
             metadata_json: None,
         },
+        None,
     )
     .unwrap();
 }
@@ -323,13 +324,13 @@ fn test_token_stats_group_scope_covers_members_and_dispatch() {
     let conn = fixture();
     conn.execute_batch(
         "CREATE TABLE butler_chat_group(id INTEGER PRIMARY KEY, name TEXT);
-         CREATE TABLE butler_chat_group_member(id INTEGER PRIMARY KEY, group_id INTEGER, conversation_id INTEGER, active INTEGER);",
+         CREATE TABLE butler_chat_group_member(id INTEGER PRIMARY KEY, group_id INTEGER, conversation_id INTEGER, active INTEGER, delivered_through INTEGER DEFAULT 0);",
     )
     .unwrap();
     conversations(&conn, &[100, 101, 102, 200]);
     conn.execute_batch(
         "INSERT INTO butler_chat_group VALUES (100, 'g');
-         INSERT INTO butler_chat_group_member VALUES (1, 100, 101, 1), (2, 100, 102, 0);",
+         INSERT INTO butler_chat_group_member(id, group_id, conversation_id, active) VALUES (1, 100, 101, 1), (2, 100, 102, 0);",
     )
     .unwrap();
     msg(&conn, 1, 101, "user", None, (0, 0, 0), None);
@@ -339,12 +340,12 @@ fn test_token_stats_group_scope_covers_members_and_dispatch() {
     msg(&conn, 4, 200, "response", Some((1, "m1")), (9999, 9999, 0), None);
     aux(&conn, 100, PURPOSE_GROUP_DISPATCH, (3, "helper"), (40, 38, 2));
 
-    let result = token_stats(&conn, StatsScope::Group(100), Some(BUDGET)).unwrap();
+    let result = token_stats(&conn, StatsScope::Group(100, GroupUsagePeriod::Lifetime), Some(BUDGET)).unwrap();
     assert_eq!(result.total_tokens, 100 + 200 + 40);
     assert_eq!(result.message_count, 3);
     assert_eq!(result.auxiliary[0].purpose, PURPOSE_GROUP_DISPATCH);
     assert!(result.context.is_none());
-    assert!(token_stats(&conn, StatsScope::Group(999), None).is_err());
+    assert!(token_stats(&conn, StatsScope::Group(999, GroupUsagePeriod::SinceReset), None).is_err());
 }
 
 #[test]

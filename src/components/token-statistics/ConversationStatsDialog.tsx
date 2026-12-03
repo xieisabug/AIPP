@@ -10,7 +10,9 @@ import {
 } from "@/components/ui/dialog";
 import IconButton from "../IconButton";
 import { Info } from "lucide-react";
-import { describeInvokeError, tokenStatisticsService } from "@/services/tokenStatisticsService";
+import { describeInvokeError, tokenStatisticsService, type GroupUsagePeriod } from "@/services/tokenStatisticsService";
+import { onButlerGroupChanged } from "@/services/butlerGroupService";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { AcpConversationSessionState, ConversationTokenStats } from "@/data/Conversation";
 import { TokenUsageDisplay } from "./TokenUsageDisplay";
 import { formatUsageDollars } from "./formatUsageDollars";
@@ -111,6 +113,8 @@ export function ConversationStatsDialog({
     onExternalOpenChange,
 }: ConversationStatsDialogProps) {
     const isGroup = groupId !== undefined;
+    const [historyGroup, setHistoryGroup] = useState<number | null>(null);
+    const period: GroupUsagePeriod = historyGroup === groupId ? "lifetime" : "since_reset";
     const [activity, setActivity] = useState<CacheActivityRow[]>([]);
     const [activityError, setActivityError] = useState("");
     const [internalOpen, setInternalOpen] = useState(false);
@@ -134,6 +138,7 @@ export function ConversationStatsDialog({
 
     useEffect(() => {
         if (!open) {
+            setHistoryGroup(null);
             setAcpSessionState(null);
             return;
         }
@@ -147,7 +152,7 @@ export function ConversationStatsDialog({
             try {
                 const [statsData, acpState] = await Promise.all([
                     groupId !== undefined
-                        ? tokenStatisticsService.getGroupTokenStats(groupId)
+                        ? tokenStatisticsService.getGroupTokenStats(groupId, period)
                         : tokenStatisticsService.getConversationTokenStats(conversationId!),
                     isGroup ? null : invoke<AcpConversationSessionState | null>("get_acp_session_state", {
                         conversationId: Number(conversationId),
@@ -167,19 +172,26 @@ export function ConversationStatsDialog({
         };
         // A parent chat and a group can include usage from a different execution conversation.
         let timer: ReturnType<typeof setTimeout> | undefined;
-        const subscription = listen("agent-token-usage-updated", () => {
+        const scheduleRefresh = () => {
             if (!current || timer !== undefined) return;
             timer = setTimeout(() => { timer = undefined; void refresh(); }, 200);
-        });
-        void subscription.catch(error => console.error("监听用量更新失败", error)).then(() => {
+        };
+        const subscriptions = [listen("agent-token-usage-updated", scheduleRefresh)];
+        if (groupId !== undefined) subscriptions.push(onButlerGroupChanged(changed => {
+            if (changed === groupId) scheduleRefresh();
+        }));
+        void Promise.allSettled(subscriptions).then(results => {
+            for (const result of results) {
+                if (result.status === "rejected") console.error("监听用量更新失败", result.reason);
+            }
             if (current) void refresh();
         });
         return () => {
             current = false;
             clearTimeout(timer);
-            void subscription.then(remove => remove()).catch(() => {});
+            for (const subscription of subscriptions) void subscription.then(remove => remove()).catch(() => {});
         };
-    }, [open, conversationId, groupId, isGroup]);
+    }, [open, conversationId, groupId, isGroup, period]);
 
     const hasAcpSessionUsage =
         acpSessionState?.context_tokens_used !== null
@@ -211,12 +223,20 @@ export function ConversationStatsDialog({
             <DialogTrigger asChild>
                 <IconButton icon={<Info className="h-4 w-4 text-icon" />} onClick={() => { }} ghost title={title} />
             </DialogTrigger>
-            <CompactDialogContent className="sm:max-w-2xl">
+            <CompactDialogContent className={isGroup ? "h-[min(720px,88dvh,var(--aipp-vv-height,88dvh))] sm:max-w-2xl" : "sm:max-w-2xl"}>
                 <CompactDialogHeader
                     icon={<Info className="h-4 w-4" />}
                     title={title}
-                    subtitle={isGroup ? "群聊执行与调度用量" : "详细信息与统计"}
+                    subtitle={isGroup ? undefined : "详细信息与统计"}
                     description={isGroup ? "该群聊所有成员的执行记录与调度用量" : "该对话的详细信息和统计"}
+                    actions={isGroup && <ToggleGroup type="single" value={period} variant="outline" size="sm" aria-label="用量统计范围"
+                        onValueChange={value => {
+                            if (value === "since_reset") setHistoryGroup(null);
+                            if (value === "lifetime") setHistoryGroup(groupId);
+                        }}>
+                        <ToggleGroupItem value="since_reset">自上次重置</ToggleGroupItem>
+                        <ToggleGroupItem value="lifetime">历史累计</ToggleGroupItem>
+                    </ToggleGroup>}
                 />
 
                 <CompactDialogBody>

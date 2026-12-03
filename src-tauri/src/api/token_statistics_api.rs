@@ -33,10 +33,11 @@ pub async fn get_conversation_token_stats(
 pub async fn get_butler_group_token_stats(
     app_handle: AppHandle,
     group_id: i64,
+    period: Option<token_stats::GroupUsagePeriod>,
 ) -> Result<ConversationTokenStats, String> {
     let db = ConversationDatabase::new(&app_handle)
         .map_err(|e| format!("读取群聊 {group_id} 的用量统计失败：打开会话数据库出错：{e}"))?;
-    db.get_group_token_stats(group_id).map_err(|e| match e {
+    db.get_group_token_stats(group_id, period.unwrap_or_default()).map_err(|e| match e {
         rusqlite::Error::QueryReturnedNoRows => format!("读取群聊 {group_id} 的用量统计失败：群聊不存在"),
         other => format!("读取群聊 {group_id} 的用量统计失败：{other}"),
     })
@@ -122,11 +123,15 @@ pub(crate) fn auxiliary_usage_from_decision(
 
 /// 记录失败只影响统计，不能打断压缩或调度本身；但要留下可追溯的日志。
 pub(crate) fn record_auxiliary_usage(db: &ConversationDatabase, usage: Option<AuxiliaryUsageInput>) {
+    record_auxiliary_usage_at(db, usage, None);
+}
+
+pub(crate) fn record_auxiliary_usage_at(db: &ConversationDatabase, usage: Option<AuxiliaryUsageInput>, group_trigger_seq: Option<i64>) {
     let Some(usage) = usage else {
         return;
     };
     let result = db
-        .with_write_connection(|conn| token_stats::record_auxiliary_usage(conn, &usage).map_err(Into::into));
+        .with_write_connection(|conn| token_stats::record_auxiliary_usage(conn, &usage, group_trigger_seq).map_err(Into::into));
     if let Err(error) = result {
         warn!(
             conversation_id = usage.conversation_id,

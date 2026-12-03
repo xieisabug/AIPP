@@ -2648,9 +2648,12 @@ impl ConversationDatabase {
     }
 
     /// 获取群聊的token统计信息：群会话（调度）+ 全部成员执行会话
-    pub fn get_group_token_stats(&self, group_id: i64) -> rusqlite::Result<ConversationTokenStats> {
-        let conn = Connection::open(&self.db_path)?;
-        super::token_stats::token_stats(&conn, super::token_stats::StatsScope::Group(group_id), None)
+    pub fn get_group_token_stats(&self, group_id: i64, period: super::token_stats::GroupUsagePeriod) -> rusqlite::Result<ConversationTokenStats> {
+        let mut conn = Connection::open(&self.db_path)?;
+        let tx = conn.transaction()?;
+        let stats = super::token_stats::token_stats(&tx, super::token_stats::StatsScope::Group(group_id, period), None)?;
+        tx.commit()?;
+        Ok(stats)
     }
 
     /// 获取单个消息的token统计信息

@@ -216,4 +216,25 @@ describe("ConversationStatsDialog", () => {
         const commands = vi.mocked(invoke).mock.calls.map(([command]) => command);
         expect(commands).toEqual(["get_butler_group_token_stats"]);
     });
+
+    it("should show the current period on each open and retain lifetime totals after a group reset", async () => {
+        let current = 700;
+        mockInvokeHandler("get_butler_group_token_stats", args => {
+            const total = args?.period === "lifetime" ? 1300 : current;
+            return { ...baseStats, total_tokens: total, input_tokens: total };
+        });
+        await openDialog({ groupId: 100 });
+        expect(screen.getByRole("radio", { name: "自上次重置" })).toBeChecked();
+        expect(screen.getAllByText("700").length).toBeGreaterThan(0);
+        current = 0;
+        await emit("butler_group_changed", { group_id: 100 });
+        await waitFor(() => expect(screen.queryByText("700")).toBeNull());
+        fireEvent.click(screen.getByRole("radio", { name: "历史累计" }));
+        await waitFor(() => expect(screen.getAllByText("1,300").length).toBeGreaterThan(0));
+        fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+        fireEvent.click(screen.getByRole("button", { name: "群聊用量" }));
+        await waitFor(() => expect(screen.getByText("总 Token")).toBeVisible());
+        expect(screen.getByRole("radio", { name: "自上次重置" })).toBeChecked();
+        expect(screen.queryByText("1,300")).toBeNull();
+    });
 });

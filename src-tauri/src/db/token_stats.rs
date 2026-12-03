@@ -55,12 +55,13 @@ pub struct AuxiliaryUsageInput {
 }
 
 /// 锚点取写入时该会话最新的消息 id，用来判断调用落在哪段协作回合里。
-pub fn record_auxiliary_usage(conn: &Connection, usage: &AuxiliaryUsageInput) -> rusqlite::Result<()> {
+pub fn record_auxiliary_usage(conn: &Connection, usage: &AuxiliaryUsageInput, group_trigger_seq: Option<i64>) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO model_usage_record(conversation_id, anchor_message_id, purpose, llm_model_id, llm_model_name,
              token_count, input_token_count, output_token_count, metadata_json, created_time)
          VALUES (?1, COALESCE((SELECT max(id) FROM message WHERE conversation_id = ?1), 0),
-             ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             ?2, ?3, ?4, ?5, ?6, ?7,
+             CASE WHEN ?10 IS NULL THEN ?8 ELSE json_set(coalesce(?8,'{}'),'$.group_trigger_seq',?10) END, ?9)",
         params![
             usage.conversation_id,
             usage.purpose,
@@ -71,16 +72,26 @@ pub fn record_auxiliary_usage(conn: &Connection, usage: &AuxiliaryUsageInput) ->
             usage.output_tokens,
             usage.metadata_json,
             Utc::now(),
+            group_trigger_seq,
         ],
     )?;
     Ok(())
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupUsagePeriod {
+    SinceReset,
+    // 未传范围的旧命令调用沿用原有的累计口径。
+    #[default]
+    Lifetime,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatsScope {
     Conversation(i64),
-    /// 群聊：群会话本身（调度用量）+ 全部成员（含已移出）的执行会话。
-    Group(i64),
+    /// 群聊：所选期间的调度与成员执行会话，含期间内移出的成员。
+    Group(i64, GroupUsagePeriod),
 }
 
 /// 上下文预算（来自全局配置），用于计算当前上下文占用。
@@ -406,27 +417,44 @@ fn generation_duration_ms(row: &MessageRow) -> Option<i64> {
     (duration_ms > 0).then_some(duration_ms)
 }
 
-fn root_conversations(conn: &Connection, scope: StatsScope) -> rusqlite::Result<Vec<i64>> {
+struct GroupReset {
+    group_id: i64,
+    seq: i64,
+    created_at: String,
+}
+
+fn root_conversations(conn: &Connection, scope: StatsScope) -> rusqlite::Result<(Vec<i64>, Option<GroupReset>)> {
     match scope {
-        StatsScope::Conversation(id) => Ok(vec![id]),
-        StatsScope::Group(group_id) => {
+        StatsScope::Conversation(id) => Ok((vec![id], None)),
+        StatsScope::Group(group_id, period) => {
             let exists: Option<i64> = conn
                 .query_row("SELECT id FROM butler_chat_group WHERE id = ?1", [group_id], |row| row.get(0))
                 .optional()?;
             if exists.is_none() {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
             }
+            let reset = match period {
+                GroupUsagePeriod::Lifetime => None,
+                GroupUsagePeriod::SinceReset => conn.query_row(
+                    "SELECT seq, created_at FROM butler_chat_group_message
+                     WHERE group_id=?1 AND kind='notice' AND body=?2 ORDER BY seq DESC LIMIT 1",
+                    params![group_id, super::butler_group::CONTEXT_RESET_NOTICE],
+                    |row| Ok(GroupReset { group_id, seq: row.get(0)?, created_at: row.get(1)? }),
+                ).optional()?,
+            };
             let mut roots = vec![group_id];
+            // 重置事务先发群通知，再把新会话的读取位置设到该通知。之后移出的成员仍计入本期。
             let mut stmt = conn.prepare(
-                "SELECT conversation_id FROM butler_chat_group_member WHERE group_id = ?1 ORDER BY id",
+                "SELECT conversation_id FROM butler_chat_group_member
+                 WHERE group_id = ?1 AND delivered_through >= ?2 ORDER BY id",
             )?;
-            for id in stmt.query_map([group_id], |row| row.get::<_, i64>(0))? {
+            for id in stmt.query_map(params![group_id, reset.as_ref().map_or(0, |r| r.seq)], |row| row.get::<_, i64>(0))? {
                 let id = id?;
                 if !roots.contains(&id) {
                     roots.push(id);
                 }
             }
-            Ok(roots)
+            Ok((roots, reset))
         }
     }
 }
@@ -484,21 +512,32 @@ fn delegated_ranges(conn: &Connection, roots_json: &str) -> rusqlite::Result<Vec
     Ok(ranges)
 }
 
-fn load_messages(conn: &Connection, range: &ScopeRange) -> rusqlite::Result<Vec<MessageRow>> {
+fn load_messages(conn: &Connection, range: &ScopeRange, group_reset: Option<&GroupReset>) -> rusqlite::Result<Vec<MessageRow>> {
     let type_filter = if range.kind == RangeKind::Own {
         ""
     } else {
         " AND message_type IN ('response', 'reasoning', 'error')"
     };
+    // 群父会话保存公开消息的附件。按群序号筛选，同步导入后的本机消息编号可以不连续。
+    let group_filter = if group_reset.is_some() {
+        " AND id IN (SELECT source_message_id FROM butler_chat_group_message
+                     WHERE group_id=?1 AND source_conversation_id=?1 AND seq>?4)"
+    } else { "" };
     let mut stmt = conn.prepare(&format!(
         "SELECT id, message_type, llm_model_id, llm_model_name, token_count, input_token_count,
                 output_token_count, metadata_json, created_time, start_time, first_token_time,
                 finish_time, ttft_ms
            FROM message
-          WHERE conversation_id = ?1 AND id > ?2 AND (?3 IS NULL OR id < ?3){type_filter}
+          WHERE conversation_id = ?1 AND id > ?2 AND (?3 IS NULL OR id < ?3){type_filter}{group_filter}
           ORDER BY id"
     ))?;
-    let rows = stmt.query_map(params![range.conversation_id, range.after_id, range.before_id], |row| {
+    stmt.raw_bind_parameter(1, range.conversation_id)?;
+    stmt.raw_bind_parameter(2, range.after_id)?;
+    stmt.raw_bind_parameter(3, range.before_id)?;
+    if let Some(reset) = group_reset {
+        stmt.raw_bind_parameter(4, reset.seq)?;
+    }
+    let rows = stmt.raw_query().mapped(|row| {
         Ok(MessageRow {
             id: row.get(0)?,
             message_type: row.get(1)?,
@@ -514,7 +553,7 @@ fn load_messages(conn: &Connection, range: &ScopeRange) -> rusqlite::Result<Vec<
             finish_time: get_datetime_from_row(row, 11)?,
             ttft_ms: row.get::<_, Option<i64>>(12).ok().flatten(),
         })
-    })?;
+    });
     rows.collect()
 }
 
@@ -528,16 +567,21 @@ struct AuxiliaryRow {
     metadata: PersistedUsageMetadata,
 }
 
-fn load_auxiliary(conn: &Connection, range: &ScopeRange) -> rusqlite::Result<Vec<AuxiliaryRow>> {
+fn load_auxiliary(conn: &Connection, range: &ScopeRange, group_reset: Option<&GroupReset>) -> rusqlite::Result<Vec<AuxiliaryRow>> {
     // 写入时锚定在该会话当时最新的消息上；投递消息本身就是协作回合的起点，所以用 >=。
+    // 群调度依据触发消息归期，避免迟到的回执跨过重置边界。旧记录仅有入库时间。
     let mut stmt = conn.prepare(
         "SELECT purpose, llm_model_id, llm_model_name, token_count, input_token_count, output_token_count, metadata_json
            FROM model_usage_record
           WHERE conversation_id = ?1 AND anchor_message_id >= ?2
             AND (?3 IS NULL OR anchor_message_id < ?3)
+            AND (?4 IS NULL OR coalesce(
+                CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json, '$.group_trigger_seq') END > ?4,
+                julianday(created_time) >= julianday(?5)))
           ORDER BY id",
     )?;
-    let rows = stmt.query_map(params![range.conversation_id, range.after_id, range.before_id], |row| {
+    let rows = stmt.query_map(params![range.conversation_id, range.after_id, range.before_id,
+        group_reset.map(|r| r.seq), group_reset.map(|r| &r.created_at)], |row| {
         Ok(AuxiliaryRow {
             purpose: row.get(0)?,
             model_id: row.get(1)?,
@@ -608,7 +652,7 @@ pub fn token_stats(
     scope: StatsScope,
     budget: Option<ContextBudgetInfo>,
 ) -> rusqlite::Result<ConversationTokenStats> {
-    let roots = root_conversations(conn, scope)?;
+    let (roots, reset) = root_conversations(conn, scope)?;
     let roots_json = serde_json::to_string(&roots)
         .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
     let mut ranges: Vec<ScopeRange> = roots
@@ -629,7 +673,8 @@ pub fn token_stats(
 
     for range in &ranges {
         let is_delegated = range.kind != RangeKind::Own;
-        let rows = load_messages(conn, range)?;
+        let group_reset = reset.as_ref().filter(|r| !is_delegated && r.group_id == range.conversation_id);
+        let rows = load_messages(conn, range, group_reset)?;
         for row in &rows {
             if range.kind == RangeKind::Own {
                 message_count += 1;
@@ -661,7 +706,7 @@ pub fn token_stats(
         if !has_auxiliary {
             continue;
         }
-        for row in load_auxiliary(conn, range)? {
+        for row in load_auxiliary(conn, range, group_reset)? {
             aggregator.add_usage(
                 is_delegated,
                 row.model_id,

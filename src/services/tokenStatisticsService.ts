@@ -4,6 +4,8 @@ import type {
     MessageTokenStats,
 } from "@/data/Conversation";
 
+export type GroupUsagePeriod = "since_reset" | "lifetime";
+
 /** 计算各模型占总量的百分比，供模型卡片展示 */
 function withModelPercentages(stats: ConversationTokenStats): ConversationTokenStats {
     if (stats.total_tokens <= 0) {
@@ -38,10 +40,10 @@ export const tokenStatisticsService = {
     /**
      * 获取管家群聊的token统计信息（成员执行会话 + 调度模型调用）
      */
-    async getGroupTokenStats(groupId: number): Promise<ConversationTokenStats> {
+    async getGroupTokenStats(groupId: number, period: GroupUsagePeriod): Promise<ConversationTokenStats> {
         const stats = await invoke<ConversationTokenStats>(
             "get_butler_group_token_stats",
-            { groupId }
+            { groupId, period }
         );
         return withModelPercentages(stats);
     },
