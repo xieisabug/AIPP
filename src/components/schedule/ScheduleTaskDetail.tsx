@@ -262,15 +262,15 @@ function ScheduleTaskDetail({
 
                 <dl className="grid grid-cols-2 gap-x-6 gap-y-3 md:grid-cols-4" data-aipp-slot="schedule-detail-meta">
                     <MetaItem label="执行助手">
-                        <span className="inline-flex items-center gap-1">
-                            <User className="h-3.5 w-3.5 text-muted-foreground" />
-                            {task.assistantName}
+                        <span className="flex items-start gap-1">
+                            <User className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                            <span className="min-w-0 wrap-anywhere">{task.assistantName}</span>
                         </span>
                     </MetaItem>
                     <MetaItem label="结果发到">
-                        <span className="inline-flex items-center gap-1">
-                            <Send className="h-3.5 w-3.5 text-muted-foreground" />
-                            {task.deliverTargetText}
+                        <span className="flex items-start gap-1">
+                            <Send className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+                            <span className="min-w-0 wrap-anywhere">{task.deliverTargetText}</span>
                         </span>
                     </MetaItem>
                     <MetaItem label="什么时候发">{deliverPolicyLabels[task.deliverPolicy]?.label ?? task.deliverPolicy}</MetaItem>

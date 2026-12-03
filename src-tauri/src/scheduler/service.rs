@@ -452,13 +452,26 @@ pub fn task_view(task: ScheduledTask, last_run: Option<ScheduledTaskRun>, names:
 
 // ── 需要应用状态的操作 ──────────────────────────────────────────────────
 
+pub(crate) fn executor_name(app: &tauri::AppHandle, name: &str) -> String {
+    if !crate::api::butler_api::is_butler_system_assistant_name(name) {
+        return name.to_owned();
+    }
+    crate::db::system_db::SystemDatabase::new(app)
+        .and_then(|db| db.get_feature_config("experimental", "butler_display_name"))
+        .ok()
+        .flatten()
+        .map(|config| config.value)
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "总管家".into())
+}
+
 fn assistant_names(app: &tauri::AppHandle) -> Result<HashMap<i64, String>, String> {
     Ok(AssistantDatabase::new(app)
         .map_err(|e| e.to_string())?
         .get_assistants()
         .map_err(|e| e.to_string())?
         .into_iter()
-        .map(|a| (a.id, a.name))
+        .map(|a| (a.id, executor_name(app, &a.name)))
         .collect())
 }
 
@@ -485,8 +498,9 @@ pub fn validate_assistant(app: &tauri::AppHandle, assistant_id: i64) -> Result<S
         .map_err(|e| e.to_string())?
         .get_assistant(assistant_id)
         .map_err(|_| format!("执行助手 #{assistant_id} 不存在"))?;
-    validate_executor_type(assistant.assistant_type, &assistant.name)?;
-    Ok(assistant.name)
+    let name = executor_name(app, &assistant.name);
+    validate_executor_type(assistant.assistant_type, &name)?;
+    Ok(name)
 }
 
 pub(crate) fn validate_executor_type(kind: Option<i64>, name: &str) -> Result<(), String> {

@@ -313,7 +313,9 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                             <FieldLabel>执行助手</FieldLabel>
                             <Select value={form.assistantId} onValueChange={(value) => set({ assistantId: value })}>
                                 <SelectTrigger className="h-8 text-sm" aria-label="执行助手">
-                                    <SelectValue placeholder="选择普通对话助手" />
+                                    <SelectValue placeholder="选择普通对话助手">
+                                        {task && form.assistantId === String(task.assistantId) ? task.assistantName : undefined}
+                                    </SelectValue>
                                 </SelectTrigger>
                                 <SelectContent>
                                     {assistants.map((assistant) => (

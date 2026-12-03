@@ -334,7 +334,10 @@ fn store_run_delivery(
     db: &ScheduledTaskDatabase, entry: &ScheduledOutcomeJournal,
     deliver: impl FnOnce(&DeliveryContent<'_>) -> Result<delivery::Delivered, String>,
 ) -> Result<(i64, RunFinish), String> {
-    let outcome = entry.outcome.clone().normalized();
+    let mut outcome = entry.outcome.clone().normalized();
+    let run = db.read_run(&entry.run_id).map_err(|e| e.to_string())?;
+    // 客户端初始化也可能在登记运行会话之后失败。保存失败结果时保留已关联的会话。
+    outcome.conversation_id = outcome.conversation_id.or_else(|| run.as_ref().and_then(|r| r.conversation_id));
     let mut finish = RunFinish {
         status: outcome.status.clone(),
         notify: false,
@@ -346,7 +349,7 @@ fn store_run_delivery(
         ..Default::default()
     };
     if outcome.status == RUN_DELIVERED {
-        let scheduled_for = db.read_run(&entry.run_id).map_err(|e| e.to_string())?.and_then(|run| run.scheduled_for);
+        let scheduled_for = run.and_then(|r| r.scheduled_for);
         let content = DeliveryContent {
             run_id: &entry.run_id,
             scheduled_for,
@@ -631,12 +634,12 @@ async fn execute_run_inner(
     // ── 1. 开始前检查 ────────────────────────────────────────────────
     let assistant_detail = get_assistant(app_handle.clone(), task.assistant_id)
         .map_err(|e| RunError::Preflight(format!("执行助手 #{} 不存在或读取失败：{e}", task.assistant_id)))?;
-    service::validate_executor_type(assistant_detail.assistant.assistant_type, &assistant_detail.assistant.name)
+    let assistant_name = service::executor_name(app_handle, &assistant_detail.assistant.name);
+    service::validate_executor_type(assistant_detail.assistant.assistant_type, &assistant_name)
         .map_err(RunError::Preflight)?;
     if assistant_detail.model.is_empty() {
-        return Err(RunError::Preflight(format!("执行助手「{}」没有配置模型", assistant_detail.assistant.name)));
+        return Err(RunError::Preflight(format!("执行助手「{assistant_name}」没有配置模型")));
     }
-    let assistant_name = assistant_detail.assistant.name.clone();
     let system_prompt = assistant_detail
         .prompts
         .first()
@@ -722,7 +725,35 @@ async fn execute_run_inner(
     let task_prompt_with_skills = compose_user_message_with_active_skills(&task_prompt_rendered, &slash.active_skills);
     let active_skill_attachments = build_active_skill_attachments(&slash.active_skills).map_err(|e| RunError::Failed(e.to_string()))?;
 
-    // ── 4. 模型客户端 ─────────────────────────────────────────────────
+    // ── 4. 隐藏的运行会话 ─────────────────────────────────────────────
+    let init_messages = vec![
+        ("system".to_string(), assistant_prompt, Vec::new()),
+        ("user".to_string(), task_prompt_with_skills, active_skill_attachments),
+    ];
+    let (mut conversation, _) = crate::api::ai::conversation::init_conversation(
+        app_handle,
+        task.assistant_id,
+        model_detail.model.id,
+        model_detail.model.code.clone(),
+        &init_messages,
+        None,
+    )
+    .map_err(|e| RunError::Failed(e.to_string()))?;
+    let conversation_id = conversation.id;
+    let conversation_db = ConversationDatabase::new(app_handle).map_err(|e| RunError::Failed(e.to_string()))?;
+    conversation.name = format!("定时任务：{} · {}", task.name, expr::format_local(scheduled_for));
+    conversation.conversation_kind = crate::db::message_preview::SCHEDULED_RUN_KIND.to_string();
+    conversation.is_hidden_from_normal_chat_list = true;
+    conversation_db
+        .conversation_repo()
+        .map_err(|e| RunError::Failed(e.to_string()))?
+        .update(&conversation)
+        .map_err(|e| RunError::Failed(format!("登记运行会话失败: {e}")))?;
+    ScheduledTaskDatabase::new(app_handle)
+        .and_then(|db| db.set_run_conversation(run_id, conversation_id))
+        .map_err(|e| RunError::Failed(format!("关联运行 {run_id} 与会话 {conversation_id} 失败：{e}")))?;
+
+    // ── 5. 模型客户端 ─────────────────────────────────────────────────
     let feature_config_state = app_handle.state::<FeatureConfigState>();
     let mut config_feature_map = feature_config_state.config_feature_map.lock().await.clone();
     suppress_completion_notification(&mut config_feature_map);
@@ -735,7 +766,7 @@ async fn execute_run_inner(
         .and_then(|config| config.value.parse::<bool>().ok())
         .unwrap_or(false);
     let client = create_client_with_config(
-        None,
+        Some((app_handle, conversation_id)),
         &crate::api::copilot_token_manager::prepare_provider_configs(
             app_handle,
             &model_detail.provider.api_type,
@@ -743,7 +774,7 @@ async fn execute_run_inner(
             network_proxy.as_deref(),
         )
         .await
-        .map_err(|e| RunError::Failed(format!("Copilot token exchange failed: {}", e)))?,
+        .map_err(|e| RunError::Failed(format!("准备模型提供商配置失败: {}", e)))?,
         &model_detail.model.code,
         &model_detail.provider.api_type,
         Some(&model_detail.model.request_mode),
@@ -773,34 +804,6 @@ async fn execute_run_inner(
     let tool_call_strategy = if has_available_tools { ToolCallStrategy::Native } else { ToolCallStrategy::NonNative };
     let tool_config = build_tool_config_for_mcp(&mcp_info, has_available_tools);
     let tool_name_mapping = tool_config.as_ref().map(|c| c.tool_name_mapping.clone()).unwrap_or_default();
-
-    // ── 5. 隐藏的运行会话 ─────────────────────────────────────────────
-    let init_messages = vec![
-        ("system".to_string(), assistant_prompt, Vec::new()),
-        ("user".to_string(), task_prompt_with_skills, active_skill_attachments),
-    ];
-    let (mut conversation, _) = crate::api::ai::conversation::init_conversation(
-        app_handle,
-        task.assistant_id,
-        model_detail.model.id,
-        model_detail.model.code.clone(),
-        &init_messages,
-        None,
-    )
-    .map_err(|e| RunError::Failed(e.to_string()))?;
-    let conversation_id = conversation.id;
-    let conversation_db = ConversationDatabase::new(app_handle).map_err(|e| RunError::Failed(e.to_string()))?;
-    conversation.name = format!("定时任务：{} · {}", task.name, expr::format_local(scheduled_for));
-    conversation.conversation_kind = crate::db::message_preview::SCHEDULED_RUN_KIND.to_string();
-    conversation.is_hidden_from_normal_chat_list = true;
-    conversation_db
-        .conversation_repo()
-        .map_err(|e| RunError::Failed(e.to_string()))?
-        .update(&conversation)
-        .map_err(|e| RunError::Failed(format!("登记运行会话失败: {e}")))?;
-    ScheduledTaskDatabase::new(app_handle)
-        .and_then(|db| db.set_run_conversation(run_id, conversation_id))
-        .map_err(|e| RunError::Failed(format!("关联运行 {run_id} 与会话 {conversation_id} 失败：{e}")))?;
 
     // ── 6. 执行 ───────────────────────────────────────────────────────
     let gate_adapter = ScheduledToolGate {

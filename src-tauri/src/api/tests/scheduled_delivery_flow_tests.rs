@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn test_scheduled_client_failure_preserves_registered_run_conversation() {
+    use crate::db::scheduled_task_db::{ScheduledTaskRun, RUN_RUNNING};
+
+    let db = ScheduledTaskDatabase::from_connection(rusqlite::Connection::open_in_memory().unwrap());
+    db.create_tables().unwrap();
+    let now = Utc::now();
+    let input = TaskInput {
+        name: "会话检查".into(), schedule: "every 1h".into(), assistant_id: 40, prompt: "检查".into(),
+        deliver_to: Some(DELIVER_RUN_CONVERSATION.into()),
+        ..Default::default()
+    };
+    let task = db.create_task(&service::build_task(&input, &TaskDefaults::default(), now).unwrap()).unwrap();
+    let run_id = "client-init-failed";
+    db.create_run(&ScheduledTaskRun::new(task.id, run_id, RUN_RUNNING, now)).unwrap();
+    db.set_run_conversation(run_id, 43).unwrap();
+
+    let journal = ScheduledOutcomeJournal {
+        task_id: task.id, run_id: run_id.into(), finished_time: now,
+        outcome: ScheduledRunOutcome::failed("error", "创建模型客户端失败".into(), None),
+    };
+    store_run_delivery(&db, &journal, |_| panic!("初始化失败时不应投递结果")).unwrap();
+    let saved = db.read_run(run_id).unwrap().unwrap();
+    let outcome: ScheduledRunOutcome = serde_json::from_str(&db.read_run_outcome(run_id).unwrap().unwrap()).unwrap();
+    assert_eq!(saved.status, RUN_FAILED);
+    assert_eq!(saved.conversation_id, Some(43));
+    assert_eq!(outcome.conversation_id, saved.conversation_id);
+}
+
+#[test]
 fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
     use crate::db::{butler_goal, scheduled_task_db::{ClaimResult, OccurrenceClaim}};
 
