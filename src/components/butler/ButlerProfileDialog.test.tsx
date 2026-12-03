@@ -82,6 +82,7 @@ describe("Butler profile editor", () => {
         render(<ButlerProfileDialog butler assistantId={9} name="小B" description="" onSave={onSave} onClose={vi.fn()}
             model={{ assistantType: 4, typeName: "智能体助手", current: { modelCode: "gpt-current", providerId: 39 } }} />);
         expect(await screen.findByRole("combobox", { name: "默认模型" })).toHaveTextContent("gpt-current");
+        expect(invoke).toHaveBeenCalledWith("get_llm_provider_config", { id: 39 });
         await user.click(screen.getByRole("combobox", { name: "智能体提供商" }));
         await user.click(screen.getByRole("option", { name: "Claude Code" }));
         expect(await screen.findByRole("alert")).toHaveTextContent("模型服务尚未连接");

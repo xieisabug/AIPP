@@ -78,7 +78,7 @@ function ProviderFields({ assistantId, provider, field, choice, changes, onEdit,
         let active = true;
         if (!needsConfig) return;
         setConfigError("");
-        void invoke<{ name: string; value: string }[]>("get_llm_provider_config", { id: String(provider.id) })
+        void invoke<{ name: string; value: string }[]>("get_llm_provider_config", { id: provider.id })
             .then(rows => {
                 if (active) setProviderConfig(Object.fromEntries(rows.filter(row =>
                     ["claude_cli_command", "acp_cli_command", "codex_approval_policy", "codex_approvals_reviewer"].includes(row.name))
