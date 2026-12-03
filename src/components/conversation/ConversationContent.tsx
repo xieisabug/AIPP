@@ -4,6 +4,7 @@ import VirtuosoMessageList from "./VirtuosoMessageList";
 import NewChatComponent from "../NewChatComponent";
 import { AgentActivityEvent, Message, StreamEvent } from "../../data/Conversation";
 import { AssistantListItem } from "../../data/Assistant";
+import type { ConversationWorkspaceInput } from "../../data/AgentWorkspace";
 import type { InlineInteractionItem } from "../ConversationUI";
 
 export interface ConversationContentProps {
@@ -52,6 +53,7 @@ export interface ConversationContentProps {
     selectedModel?: string;
     selectedEffort?: string;
     onAgentConfigChange?: (model: string, effort: string) => void;
+    onInitialWorkspacesChange?: (entries: ConversationWorkspaceInput[]) => void;
 }
 
 const ConversationContent: React.FC<ConversationContentProps> = memo(({
@@ -100,6 +102,7 @@ const ConversationContent: React.FC<ConversationContentProps> = memo(({
     selectedModel = "",
     selectedEffort = "",
     onAgentConfigChange = () => {},
+    onInitialWorkspacesChange,
 }) => {
     const sharedMessageListProps = {
         isMobile,
@@ -166,6 +169,7 @@ const ConversationContent: React.FC<ConversationContentProps> = memo(({
             selectedModel={selectedModel}
             selectedEffort={selectedEffort}
             onAgentConfigChange={onAgentConfigChange}
+            onInitialWorkspacesChange={onInitialWorkspacesChange}
         />
     );
 });

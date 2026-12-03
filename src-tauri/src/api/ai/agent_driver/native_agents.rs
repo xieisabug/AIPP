@@ -260,6 +260,15 @@ struct Prepared {
 impl PreparedAgentSession for Prepared {
     fn metadata(&self) -> AgentDriverMetadata { self.driver.metadata() }
     async fn finalize(&mut self, app: &tauri::AppHandle, cid: i64, payload: String) -> Result<(), AppError> {
+        if let Ok(resolved) = crate::api::ai::working_directory::resolve_conversation_workspaces(app, cid, true) {
+            if let Some(primary) = resolved.primary {
+                let _ = crate::api::ai::working_directory::verify_and_record_agent_workspaces(
+                    app, cid, self.driver.0, &primary, &[],
+                )?;
+                self.config.cwd = primary.clone();
+                self.config.wire["cwd"] = json!(primary);
+            }
+        }
         configure_instance(app, self.instance.provider_id, self.driver.0, &mut self.config)?;
         let conversation = ConversationDatabase::new(app)?.conversation_repo()?.read(cid)?
             .ok_or_else(|| error(format!("无法读取原生 Agent 权限配置，会话 {cid} 不存在")))?;

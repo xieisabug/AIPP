@@ -56,6 +56,7 @@ pub struct CodexAppServerConfig {
     pub instance_id: Option<i64>,
     pub cli_command: String,
     pub working_directory: PathBuf,
+    pub additional_directories: Vec<PathBuf>,
     pub env_vars: HashMap<String, String>,
     pub additional_args: Vec<String>,
     pub model: Option<String>,
@@ -438,6 +439,7 @@ pub fn extract_codex_app_server_config(
         instance_id: None,
         cli_command,
         working_directory,
+        additional_directories: Vec::new(),
         env_vars,
         additional_args,
         model,
@@ -478,6 +480,7 @@ fn codex_signature_with_modes(config: &CodexAppServerConfig, approval: &Option<S
         "instance_id": config.instance_id,
         "cli": config.cli_command,
         "cwd": config.working_directory,
+        "additional_dirs": config.additional_directories,
         "args": config.additional_args,
         "model": config.model,
         "reasoning_effort": config.reasoning_effort,
@@ -1309,12 +1312,23 @@ fn codex_plan_payload(params: &Value) -> Vec<AcpPlanEntryPayload> {
 /// turn/start 的 sandboxPolicy 是对象形式（camelCase type），
 /// 与 thread/start|resume 的 SandboxMode 字符串（kebab-case）不同，这里做映射
 fn codex_sandbox_policy_json(sandbox: Option<&str>) -> Option<Value> {
+    codex_sandbox_policy_json_with_roots(sandbox, &[])
+}
+
+fn codex_sandbox_policy_json_with_roots(sandbox: Option<&str>, additional_dirs: &[PathBuf]) -> Option<Value> {
     let policy_type = match sandbox? {
         "read-only" => "readOnly",
         "workspace-write" => "workspaceWrite",
         "danger-full-access" => "dangerFullAccess",
         _ => return None,
     };
+    if policy_type == "workspaceWrite" && !additional_dirs.is_empty() {
+        let roots: Vec<String> = additional_dirs
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        return Some(json!({ "type": policy_type, "writableRoots": roots }));
+    }
     Some(json!({ "type": policy_type }))
 }
 
@@ -1814,6 +1828,7 @@ async fn open_codex_thread(
         };
         ("thread/resume", json!({
             "threadId": thread_id,
+            "cwd": config.working_directory,
             "approvalPolicy": config.approval_policy,
             "sandbox": config.sandbox,
             "approvalsReviewer": reviewer,
@@ -2771,6 +2786,14 @@ async fn run_session(
                         ("thread/compact/start", json!({ "threadId": thread_id }))
                     } else {
                         let mut params = codex_turn_start_params(&thread_id, &snapshot, &prompt, &application_context);
+                        if !config.additional_directories.is_empty() {
+                            if let Some(policy) = codex_sandbox_policy_json_with_roots(
+                                snapshot.sandbox.as_deref().or(config.sandbox.as_deref()),
+                                &config.additional_directories,
+                            ) {
+                                params["sandboxPolicy"] = policy;
+                            }
+                        }
                         params["input"].as_array_mut().unwrap().extend(codex_image_items(images).await?);
                         ("turn/start", params)
                     };
@@ -3527,6 +3550,19 @@ mod tests {
         assert_eq!(codex_sandbox_policy_json(Some("danger-full-access")), Some(json!({"type": "dangerFullAccess"})));
         assert_eq!(codex_sandbox_policy_json(None), None);
         assert_eq!(codex_sandbox_policy_json(Some("bogus")), None);
+
+        let extra = vec![PathBuf::from("E:/repos/lib"), PathBuf::from("E:/repos/shared")];
+        assert_eq!(
+            codex_sandbox_policy_json_with_roots(Some("workspace-write"), &extra),
+            Some(json!({
+                "type": "workspaceWrite",
+                "writableRoots": ["E:/repos/lib", "E:/repos/shared"]
+            }))
+        );
+        assert_eq!(
+            codex_sandbox_policy_json_with_roots(Some("read-only"), &extra),
+            Some(json!({"type": "readOnly"}))
+        );
     }
 
     /// 会话内切换审批策略与沙箱模式
@@ -3796,6 +3832,7 @@ mod tests {
             instance_id: None,
             cli_command: "codex".to_string(),
             working_directory: PathBuf::from("/tmp/work"),
+            additional_directories: Vec::new(),
             env_vars: HashMap::new(),
             additional_args: Vec::new(),
             model: None,

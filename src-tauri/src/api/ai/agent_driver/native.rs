@@ -435,6 +435,34 @@ impl super::registry::PreparedAgentSession for PreparedAgentSession {
                 Self::Acp(_) => {}
             }
         }
+        // 统一按会话解析主工作区与附加工作区（394 + 379），并在回合前校验目录有效性及切换语义。
+        let expand_tilde = !matches!(self, Self::Codex(_));
+        if let Ok(resolved) = crate::api::ai::working_directory::resolve_conversation_workspaces(app, conversation_id, expand_tilde) {
+            if let Some(primary) = resolved.primary {
+                match self {
+                    Self::Codex(config) => {
+                        let effective_additional = crate::api::ai::working_directory::verify_and_record_agent_workspaces(
+                            app, conversation_id, "codex_app_server", &primary, &resolved.additional,
+                        )?;
+                        config.working_directory = primary;
+                        config.additional_directories = effective_additional;
+                    }
+                    Self::Claude(config) => {
+                        let effective_additional = crate::api::ai::working_directory::verify_and_record_agent_workspaces(
+                            app, conversation_id, "claude_sdk", &primary, &resolved.additional,
+                        )?;
+                        config.working_directory = primary;
+                        config.additional_directories = effective_additional;
+                    }
+                    Self::Acp(config) => {
+                        let _ = crate::api::ai::working_directory::verify_and_record_agent_workspaces(
+                            app, conversation_id, "acp", &primary, &[],
+                        )?;
+                        config.working_directory = primary;
+                    }
+                }
+            }
+        }
         self.finalize_mcp_tools(payload);
         if let Self::Claude(config) = self {
             let provider_id = config.instance_id.ok_or_else(|| super::registry::routing_error("Claude configuration has no provider instance"))?;

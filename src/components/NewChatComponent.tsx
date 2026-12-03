@@ -12,7 +12,15 @@ import { isMobileExecutableAssistantType } from "../lib/mobileUnsupported";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { navigateMobileConfig } from "@/mobile/navigation";
-import { Check, ChevronDown, Cpu, Brain, CircleAlert, Plus } from "lucide-react";
+import { Check, ChevronDown, Cpu, Brain, CircleAlert, FolderGit2, FolderPlus, GitBranch, Plus, X } from "lucide-react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import type {
+    AssistantWorkspacesPreview,
+    ConversationWorkspaceInput,
+    RepoWorktreeList,
+    WorkspaceEntryInfo,
+} from "@/data/AgentWorkspace";
+import WorktreeCreateDialog from "./workspace/WorktreeCreateDialog";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { getErrorMessage } from "@/utils/error";
@@ -137,6 +145,7 @@ interface NewChatComponentProps {
     selectedModel: string;
     selectedEffort: string;
     onAgentConfigChange: (model: string, effort: string) => void;
+    onInitialWorkspacesChange?: (entries: ConversationWorkspaceInput[]) => void;
 }
 
 const NewChatComponent: React.FC<NewChatComponentProps> = ({
@@ -147,6 +156,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     selectedModel,
     selectedEffort,
     onAgentConfigChange,
+    onInitialWorkspacesChange,
 }: NewChatComponentProps) => {
     const isMobile = useIsMobile();
     const isMobilePlatform = useIsMobilePlatform();
@@ -156,7 +166,105 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     const [loadingConfig, setLoadingConfig] = useState(false);
     const [configError, setConfigError] = useState<string | null>(null);
     const [setupGuide, setSetupGuide] = useState<SetupGuide | null>(null);
+    const [wsPreview, setWsPreview] = useState<AssistantWorkspacesPreview | null>(null);
+    const [draftWorkspaces, setDraftWorkspaces] = useState<WorkspaceEntryInfo[]>([]);
+    const [wtPopoverSlot, setWtPopoverSlot] = useState<number | null>(null);
+    const [repoWorktrees, setRepoWorktrees] = useState<RepoWorktreeList | null>(null);
+    const [createWtTarget, setCreateWtTarget] = useState<{ idx: number; repoPath: string; repoName: string } | null>(null);
     const selectedAssistantInfo = assistants.find((assistant) => assistant.id === selectedAssistant);
+
+    const emitDraftWorkspaces = (list: WorkspaceEntryInfo[]) => {
+        setDraftWorkspaces(list);
+        onInitialWorkspacesChange?.(
+            list.map((w, idx) => ({
+                slot_key: w.slot_key,
+                path: w.path,
+                worktree_id: w.worktree_id,
+                is_primary: idx === 0,
+                sort_order: idx,
+                origin: idx === 0 ? "override" : "added",
+                trusted: true,
+            }))
+        );
+    };
+
+    useEffect(() => {
+        let cancelled = false;
+        setWsPreview(null);
+        setDraftWorkspaces([]);
+        onInitialWorkspacesChange?.([]);
+        if (isMobilePlatform || !selectedAssistant || selectedAssistant <= 0) {
+            return () => { cancelled = true; };
+        }
+        invoke<AssistantWorkspacesPreview>("get_assistant_workspaces_preview", {
+            assistantId: selectedAssistant,
+        })
+            .then((preview) => {
+                if (cancelled || !preview) return;
+                setWsPreview(preview);
+                setDraftWorkspaces(preview.workspaces ?? []);
+            })
+            .catch(() => {
+                if (!cancelled) setWsPreview(null);
+            });
+        return () => { cancelled = true; };
+    }, [selectedAssistant, isMobilePlatform]);
+
+    const handleOpenSlotWorktrees = (idx: number, entry: WorkspaceEntryInfo) => {
+        setWtPopoverSlot(idx);
+        setRepoWorktrees(null);
+        const repoPath = entry.repo_root || entry.path;
+        if (!repoPath) return;
+        invoke<RepoWorktreeList>("list_repo_worktrees", { repoPath })
+            .then(setRepoWorktrees)
+            .catch(() => setRepoWorktrees(null));
+    };
+
+    const handleAddExtraWorkspace = async () => {
+        try {
+            const picked = await openDialog({ directory: true, multiple: false, title: "添加工作区目录" });
+            if (typeof picked !== "string" || !picked.trim()) return;
+            const norm = (p: string) => p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+            if (draftWorkspaces.some((w) => norm(w.path) === norm(picked))) {
+                toast.info("该目录已在本次工作区列表中");
+                return;
+            }
+            const name = picked.split(/[/\\]/).filter(Boolean).pop() || picked;
+            let repoRoot: string | null = null;
+            let branch: string | null = null;
+            let isRepo = false;
+            try {
+                const listed = await invoke<RepoWorktreeList>("list_repo_worktrees", { repoPath: picked });
+                repoRoot = listed.repo_root;
+                isRepo = true;
+                const matched = listed.worktrees.find((wt) => norm(wt.path) === norm(picked));
+                branch = matched?.branch ?? null;
+            } catch {
+                // Non-git folder is allowed.
+            }
+            const next: WorkspaceEntryInfo[] = [
+                ...draftWorkspaces,
+                {
+                    slot_key: norm(picked),
+                    path: picked,
+                    is_primary: draftWorkspaces.length === 0,
+                    worktree_id: null,
+                    is_worktree: Boolean(repoRoot && norm(repoRoot) !== norm(picked)),
+                    is_repo: isRepo,
+                    repo_root: repoRoot,
+                    repo_name: name,
+                    branch,
+                    exists: true,
+                    trusted: true,
+                    source: "conversation_added",
+                    pending_next_turn: false,
+                },
+            ];
+            emitDraftWorkspaces(next);
+        } catch (err) {
+            toast.error("选择工作区失败", { description: getErrorMessage(err) });
+        }
+    };
 
     useEffect(() => {
         let cancelled = false;
@@ -347,6 +455,174 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                     </div>
                     {configError ? <span className="text-xs text-muted-foreground">{configError}</span> : null}
                 </div>
+            ) : null}
+            {!isMobilePlatform && wsPreview && (draftWorkspaces.length > 0 || wsPreview.multi_workspace) ? (
+                <div
+                    className="mt-3 flex w-88 max-w-full flex-col gap-1.5 rounded-lg border border-border bg-background/70 p-2.5 text-left"
+                    data-aipp-slot="chat-new-conversation-workspaces"
+                >
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                        <span>本次对话工作区{wsPreview.is_agent ? "（发第一条后锁定主目录）" : ""}</span>
+                        {wsPreview.multi_workspace ? (
+                            <button
+                                type="button"
+                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-foreground hover:bg-muted"
+                                onClick={() => void handleAddExtraWorkspace()}
+                            >
+                                <FolderPlus className="h-3 w-3" />
+                                添加目录
+                            </button>
+                        ) : null}
+                    </div>
+                    {draftWorkspaces.map((entry, idx) => (
+                        <div
+                            key={`${entry.slot_key}-${idx}`}
+                            className="flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1.5 text-xs"
+                        >
+                            <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                            <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1">
+                                    <span className="truncate font-medium">{entry.repo_name}</span>
+                                    {wsPreview.multi_workspace && draftWorkspaces.length > 1 ? (
+                                        <span className={`shrink-0 rounded px-1 text-[10px] ${idx === 0 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
+                                            {idx === 0 ? "主" : "附"}
+                                        </span>
+                                    ) : null}
+                                    {entry.branch ? (
+                                        <span className="shrink-0 truncate rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+                                            {entry.is_worktree ? `WT·${entry.branch}` : entry.branch}
+                                        </span>
+                                    ) : null}
+                                </div>
+                                <div className="truncate font-mono text-[10px] text-muted-foreground" title={entry.path}>
+                                    {entry.path}
+                                </div>
+                            </div>
+                            {entry.is_repo ? (
+                                <Popover
+                                    open={wtPopoverSlot === idx}
+                                    onOpenChange={(open) => {
+                                        if (open) handleOpenSlotWorktrees(idx, entry);
+                                        else setWtPopoverSlot(null);
+                                    }}
+                                >
+                                    <PopoverTrigger asChild>
+                                        <button
+                                            type="button"
+                                            className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                                        >
+                                            工作树 ▾
+                                        </button>
+                                    </PopoverTrigger>
+                                    <PopoverContent align="end" className="w-72 p-1">
+                                        <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                                            {entry.repo_name} 的工作目录
+                                        </div>
+                                        {repoWorktrees === null ? (
+                                            <div className="px-2 py-3 text-center text-xs text-muted-foreground">读取中…</div>
+                                        ) : (
+                                            repoWorktrees.worktrees.map((wt) => {
+                                                const active = wt.path.toLowerCase() === entry.path.toLowerCase();
+                                                return (
+                                                    <button
+                                                        key={wt.path}
+                                                        type="button"
+                                                        className={`flex w-full items-start gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent ${active ? "bg-accent" : ""}`}
+                                                        onClick={() => {
+                                                            const next = draftWorkspaces.map((item, i) =>
+                                                                i === idx
+                                                                    ? {
+                                                                          ...item,
+                                                                          path: wt.path,
+                                                                          worktree_id: wt.worktree_id,
+                                                                          is_worktree: !wt.is_main,
+                                                                          branch: wt.branch,
+                                                                      }
+                                                                    : item
+                                                            );
+                                                            emitDraftWorkspaces(next);
+                                                            setWtPopoverSlot(null);
+                                                        }}
+                                                    >
+                                                        <Check className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${active ? "opacity-100" : "opacity-0"}`} />
+                                                        <div className="min-w-0 flex-1">
+                                                            <div className="flex items-center gap-1">
+                                                                <span className="truncate font-medium">
+                                                                    {wt.is_main ? "原目录" : wt.branch || "工作树"}
+                                                                </span>
+                                                                {wt.is_main && wt.branch ? (
+                                                                    <span className="rounded bg-muted px-1 font-mono text-[10px]">{wt.branch}</span>
+                                                                ) : null}
+                                                            </div>
+                                                            <div className="truncate font-mono text-[10px] text-muted-foreground">{wt.path}</div>
+                                                        </div>
+                                                    </button>
+                                                );
+                                            })
+                                        )}
+                                        <div className="my-1 border-t border-border" />
+                                        <button
+                                            type="button"
+                                            className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-xs hover:bg-accent"
+                                            onClick={() => {
+                                                setWtPopoverSlot(null);
+                                                setCreateWtTarget({
+                                                    idx,
+                                                    repoPath: entry.repo_root || entry.path,
+                                                    repoName: entry.repo_name,
+                                                });
+                                            }}
+                                        >
+                                            <GitBranch className="h-3.5 w-3.5" />
+                                            新建工作树…
+                                        </button>
+                                    </PopoverContent>
+                                </Popover>
+                            ) : null}
+                            {(!wsPreview.is_agent || idx > 0) ? (
+                                <button
+                                    type="button"
+                                    className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
+                                    title="移除工作区"
+                                    onClick={() => emitDraftWorkspaces(draftWorkspaces.filter((_, i) => i !== idx))}
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </button>
+                            ) : null}
+                        </div>
+                    ))}
+                    {wsPreview.is_agent && !wsPreview.multi_workspace ? (
+                        <div className="px-0.5 text-[11px] text-muted-foreground">
+                            当前 Agent 仅支持单个工作目录；可在上方为该目录选择工作树。
+                        </div>
+                    ) : null}
+                </div>
+            ) : null}
+            {createWtTarget ? (
+                <WorktreeCreateDialog
+                    open={Boolean(createWtTarget)}
+                    onOpenChange={(open) => { if (!open) setCreateWtTarget(null); }}
+                    repoPath={createWtTarget.repoPath}
+                    repoName={createWtTarget.repoName}
+                    defaultBranchSlug="chat"
+                    createdIn="conversation"
+                    onCreated={(res) => {
+                        const targetIdx = createWtTarget.idx;
+                        const next = draftWorkspaces.map((item, i) =>
+                            i === targetIdx
+                                ? {
+                                      ...item,
+                                      path: res.worktree.path,
+                                      worktree_id: res.worktree.id,
+                                      is_worktree: true,
+                                      branch: res.worktree.branch,
+                                  }
+                                : item
+                        );
+                        emitDraftWorkspaces(next);
+                        setCreateWtTarget(null);
+                    }}
+                />
             ) : null}
         </div>
     );

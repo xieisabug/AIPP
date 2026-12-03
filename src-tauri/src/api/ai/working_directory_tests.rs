@@ -55,3 +55,91 @@ fn test_working_directory_preserves_non_unicode_home() {
     let home = PathBuf::from(std::ffi::OsString::from_vec(b"/home/user\xff".to_vec()));
     assert_eq!(resolve(Some("~/project"), true, || Some(home.clone())).unwrap(), home.join("project"));
 }
+
+#[test]
+fn test_driver_multi_workspace_capability_matrix() {
+    assert!(driver_supports_multi_workspace("claude_sdk"));
+    assert!(driver_supports_multi_workspace("codex_app_server"));
+    assert!(!driver_supports_multi_workspace("acp"));
+    assert!(!driver_supports_multi_workspace("kiro"));
+    assert!(!driver_supports_multi_workspace("cursor"));
+    assert!(!driver_supports_multi_workspace("opencode"));
+}
+
+#[test]
+fn test_apply_conversation_overrides_preserves_primary_and_handles_removed_tombstone() {
+    use crate::db::workspace_db::{normalize_slot_key, ConversationWorkspaceRecord};
+
+    let base = ConversationWorkspaces {
+        primary: Some(PathBuf::from("E:/repos/app")),
+        additional: vec![PathBuf::from("E:/repos/lib")],
+        slots: vec![
+            ResolvedWorkspaceSlot {
+                slot_key: normalize_slot_key("E:/repos/app"),
+                path: "E:/repos/app".to_string(),
+                is_primary: true,
+                worktree_id: None,
+                trusted: true,
+                source: "assistant_default".to_string(),
+            },
+            ResolvedWorkspaceSlot {
+                slot_key: normalize_slot_key("E:/repos/lib"),
+                path: "E:/repos/lib".to_string(),
+                is_primary: false,
+                worktree_id: None,
+                trusted: true,
+                source: "assistant_default".to_string(),
+            },
+        ],
+    };
+
+    let overrides = vec![
+        // Replace primary with worktree
+        ConversationWorkspaceRecord {
+            id: 1,
+            conversation_id: 10,
+            slot_key: normalize_slot_key("E:/repos/app"),
+            path: "E:/worktrees/app-feat".to_string(),
+            worktree_id: Some(99),
+            is_primary: true,
+            sort_order: 0,
+            origin: "override".to_string(),
+            trusted: true,
+            updated_at: String::new(),
+        },
+        // Remove secondary default via tombstone
+        ConversationWorkspaceRecord {
+            id: 2,
+            conversation_id: 10,
+            slot_key: normalize_slot_key("E:/repos/lib"),
+            path: "E:/repos/lib".to_string(),
+            worktree_id: None,
+            is_primary: false,
+            sort_order: 1,
+            origin: "removed".to_string(),
+            trusted: false,
+            updated_at: String::new(),
+        },
+        // Add a third workspace
+        ConversationWorkspaceRecord {
+            id: 3,
+            conversation_id: 10,
+            slot_key: normalize_slot_key("E:/repos/shared"),
+            path: "E:/repos/shared".to_string(),
+            worktree_id: None,
+            is_primary: false,
+            sort_order: 2,
+            origin: "added".to_string(),
+            trusted: true,
+            updated_at: String::new(),
+        },
+    ];
+
+    let resolved = apply_conversation_overrides(base, &overrides, false).unwrap();
+    assert_eq!(resolved.primary, Some(PathBuf::from("E:/worktrees/app-feat")));
+    assert_eq!(resolved.additional, vec![PathBuf::from("E:/repos/shared")]);
+    assert_eq!(resolved.slots.len(), 2);
+    assert_eq!(resolved.slots[0].worktree_id, Some(99));
+    assert!(resolved.slots[0].is_primary);
+    assert!(!resolved.slots[1].is_primary);
+}

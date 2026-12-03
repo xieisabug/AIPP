@@ -2308,6 +2308,7 @@ pub async fn execute_aipp_builtin_tool(
             butler_intent: None,
             client_request_id: None,
             butler_goal_revision: None,
+            initial_workspaces: None,
                                         };
                                         match ask_ai(
                                         app_handle_clone.clone(),

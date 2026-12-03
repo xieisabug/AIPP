@@ -388,6 +388,7 @@ async fn send_to_task(app: &AppHandle, task: i64, assistant_id: i64, text: Strin
             butler_intent: None,
             client_request_id: None,
             butler_goal_revision: None,
+            initial_workspaces: None,
         },
         None,
         None,

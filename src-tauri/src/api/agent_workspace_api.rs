@@ -107,8 +107,9 @@ pub struct AgentGitCommitResult {
 pub async fn get_agent_git_status(
     app_handle: tauri::AppHandle,
     conversation_id: i64,
+    workspace_path: Option<String>,
 ) -> Result<AgentGitStatus, String> {
-    let directory = resolve_conversation_working_directory(&app_handle, conversation_id)?;
+    let directory = resolve_conversation_working_directory(&app_handle, conversation_id, workspace_path.as_deref())?;
     git_status_for_dir(&directory).await.map_err(in_conversation(conversation_id))
 }
 
@@ -116,8 +117,9 @@ pub async fn get_agent_git_status(
 pub async fn list_agent_git_changes(
     app_handle: tauri::AppHandle,
     conversation_id: i64,
+    workspace_path: Option<String>,
 ) -> Result<Vec<AgentGitChangedFile>, String> {
-    let directory = resolve_conversation_working_directory(&app_handle, conversation_id)?;
+    let directory = resolve_conversation_working_directory(&app_handle, conversation_id, workspace_path.as_deref())?;
     list_changes_for_dir(&directory).await.map_err(in_conversation(conversation_id))
 }
 
@@ -125,8 +127,9 @@ pub async fn list_agent_git_changes(
 pub async fn list_agent_git_branches(
     app_handle: tauri::AppHandle,
     conversation_id: i64,
+    workspace_path: Option<String>,
 ) -> Result<Vec<AgentGitBranch>, String> {
-    let directory = resolve_conversation_working_directory(&app_handle, conversation_id)?;
+    let directory = resolve_conversation_working_directory(&app_handle, conversation_id, workspace_path.as_deref())?;
     list_branches_for_dir(&directory).await.map_err(in_conversation(conversation_id))
 }
 
@@ -136,8 +139,9 @@ pub async fn switch_agent_git_branch(
     conversation_id: i64,
     branch: String,
     is_remote: bool,
+    workspace_path: Option<String>,
 ) -> Result<AgentGitStatus, String> {
-    let directory = resolve_conversation_working_directory(&app_handle, conversation_id)?;
+    let directory = resolve_conversation_working_directory(&app_handle, conversation_id, workspace_path.as_deref())?;
     switch_branch_for_dir(&directory, &branch, is_remote).await.map_err(|error| {
         warn!(conversation_id, branch = %branch, is_remote, error = %error, "agent workspace branch switch failed");
         in_conversation(conversation_id)(error)
@@ -150,8 +154,9 @@ pub async fn commit_agent_git_changes(
     conversation_id: i64,
     message: String,
     push: bool,
+    workspace_path: Option<String>,
 ) -> Result<AgentGitCommitResult, String> {
-    let directory = resolve_conversation_working_directory(&app_handle, conversation_id)?;
+    let directory = resolve_conversation_working_directory(&app_handle, conversation_id, workspace_path.as_deref())?;
     let result = commit_for_dir(&directory, &message, push).await.map_err(|error| {
         warn!(conversation_id, error = %error, "agent workspace commit failed");
         in_conversation(conversation_id)(error)
@@ -166,8 +171,9 @@ pub async fn commit_agent_git_changes(
 pub async fn push_agent_git_branch(
     app_handle: tauri::AppHandle,
     conversation_id: i64,
+    workspace_path: Option<String>,
 ) -> Result<AgentGitStatus, String> {
-    let directory = resolve_conversation_working_directory(&app_handle, conversation_id)?;
+    let directory = resolve_conversation_working_directory(&app_handle, conversation_id, workspace_path.as_deref())?;
     push_for_dir(&directory).await.map_err(|error| {
         warn!(conversation_id, error = %error, "agent workspace push failed");
         in_conversation(conversation_id)(error)
@@ -178,11 +184,41 @@ fn in_conversation(conversation_id: i64) -> impl Fn(String) -> String {
     move |error| format!("会话 {conversation_id}：{error}")
 }
 
-/// 会话 → 助手 → Agent 工作目录。只在服务端解析，不接受前端传入的路径。
+/// 会话 → 多工作区/工作树 → 工作目录。
+/// 支持 Agent 与配置了工作区的普通助手；若传入 `requested_path`，必须严格匹配本会话已解析的工作区之一。
 pub(super) fn resolve_conversation_working_directory(
     app_handle: &tauri::AppHandle,
     conversation_id: i64,
+    requested_path: Option<&str>,
 ) -> Result<PathBuf, String> {
+    let resolved = crate::api::ai::working_directory::resolve_conversation_workspaces(
+        app_handle,
+        conversation_id,
+        true,
+    )
+    .map_err(|e| format!("解析会话 {conversation_id} 的工作区失败：{e}"))?;
+
+    if let Some(requested) = requested_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let target_key = crate::db::workspace_db::normalize_slot_key(requested);
+        if let Some(slot) = resolved
+            .slots
+            .iter()
+            .find(|s| crate::db::workspace_db::normalize_slot_key(&s.path) == target_key)
+        {
+            return Ok(PathBuf::from(&slot.path));
+        }
+        return Err(format!(
+            "目录 {requested} 不在会话 {conversation_id} 已绑定的工作区列表中"
+        ));
+    }
+
+    if let Some(primary) = resolved.primary {
+        if !primary.as_os_str().is_empty() {
+            return Ok(primary);
+        }
+    }
+
+    // Legacy fallback for Agent assistants whose working directory only lives in provider/assistant config
     let conversation = ConversationDatabase::new(app_handle)
         .map_err(|e| format!("打开会话数据库失败（会话 {conversation_id}）：{e}"))?
         .conversation_repo()
@@ -192,7 +228,7 @@ pub(super) fn resolve_conversation_working_directory(
         .ok_or_else(|| format!("会话 {conversation_id} 不存在"))?;
     let assistant_id = conversation
         .assistant_id
-        .ok_or_else(|| format!("会话 {conversation_id} 没有关联助手，无法确定 Agent 工作目录"))?;
+        .ok_or_else(|| format!("会话 {conversation_id} 没有关联助手，无法确定工作目录"))?;
     let assistant = AssistantDatabase::new(app_handle)
         .map_err(|e| {
             format!("打开助手数据库失败（会话 {conversation_id}，助手 {assistant_id}）：{e}")
@@ -206,7 +242,7 @@ pub(super) fn resolve_conversation_working_directory(
         })?;
     if assistant.assistant_type != Some(4) {
         return Err(format!(
-            "会话 {conversation_id} 关联的助手 {assistant_id} 不是 Agent 助手，没有工作目录"
+            "会话 {conversation_id} 关联的助手 {assistant_id} 尚未配置工作区目录"
         ));
     }
     let directory = get_acp_working_directory(app_handle.clone(), assistant_id).map_err(|e| {
@@ -229,7 +265,7 @@ pub(crate) fn resolve_chat_file_link(
     let mut candidate = PathBuf::from(path);
     if !candidate.is_absolute() {
         let id = conversation_id.ok_or_else(|| format!("缺少会话工作目录，无法定位相对路径：{path}"))?;
-        candidate = resolve_conversation_working_directory(app, id)?.join(candidate);
+        candidate = resolve_conversation_working_directory(app, id, None)?.join(candidate);
     }
     dunce::canonicalize(&candidate)
         .map_err(|e| format!("无法定位文件 {}：{e}", candidate.display()))
@@ -375,7 +411,7 @@ fn ensure_working_directory(directory: &Path) -> Result<(), String> {
 }
 
 /// 仓库根目录；不是 Git 仓库时返回 `None`。其它失败（如 safe.directory 拒绝）原样报错。
-async fn find_repo_root(directory: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) async fn find_repo_root(directory: &Path) -> Result<Option<PathBuf>, String> {
     let args = ["rev-parse", "--show-toplevel"];
     let output = exec_git(directory, &args, GitKind::Probe, None).await?;
     if output.status.success() {
@@ -486,7 +522,7 @@ fn measure_file(path: &Path) -> (u64, bool) {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GitKind {
+pub(crate) enum GitKind {
     /// 只读探测，强制英文输出以便识别“不是 Git 仓库”。
     Probe,
     Read,
@@ -513,7 +549,7 @@ fn describe_git(args: &[&str]) -> String {
 }
 
 /// 运行 git 并在成功时返回 stdout。
-async fn run_git(directory: &Path, args: &[&str], kind: GitKind) -> Result<String, String> {
+pub(crate) async fn run_git(directory: &Path, args: &[&str], kind: GitKind) -> Result<String, String> {
     let output = exec_git(directory, args, kind, None).await?;
     if !output.status.success() {
         return Err(git_failure(directory, args, &output));
@@ -522,7 +558,7 @@ async fn run_git(directory: &Path, args: &[&str], kind: GitKind) -> Result<Strin
 }
 
 /// 启动 git 并等待结束。只有启动失败、写入 stdin 失败或超时才返回 Err；退出码由调用方判断。
-async fn exec_git(
+pub(crate) async fn exec_git(
     directory: &Path,
     args: &[&str],
     kind: GitKind,

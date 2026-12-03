@@ -2481,6 +2481,7 @@ impl ConversationDatabase {
         ensure_column_exists(&conn, "butler_proactive_run", "trace_json", "TEXT NOT NULL DEFAULT '{}'")?;
         ensure_column_exists(&conn, "butler_proactive_watch", "pending_check_run", "TEXT")?;
         super::butler_goal::initialize_sync_schema(&conn)?;
+        super::workspace_db::schema(&conn)?;
 
         Ok(())
     }

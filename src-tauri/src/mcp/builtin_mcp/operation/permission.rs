@@ -630,7 +630,7 @@ impl PermissionManager {
             return Ok(true);
         }
 
-        // 3. 检查会话信任路径列表
+        // 3. 检查会话信任路径列表（内存临时授权 + 会话工作区/工作树显式授权）
         if let Some(conv_id) = conversation_id {
             if self.is_path_in_conversation_trust_list(operation_state, conv_id, path).await {
                 debug!(
@@ -639,6 +639,24 @@ impl PermissionManager {
                     "Path auto-allowed for conversation trusted list"
                 );
                 return Ok(true);
+            }
+            if let Ok(conv_db) = ConversationDatabase::new(&self.app_handle) {
+                if let Ok(conn) = conv_db.get_connection() {
+                    if crate::db::workspace_db::is_path_trusted_by_conversation_workspace(
+                        &conn,
+                        conv_id,
+                        Path::new(path),
+                    )
+                    .unwrap_or(false)
+                    {
+                        debug!(
+                            path = %path,
+                            conversation_id = conv_id,
+                            "Path auto-allowed for conversation workspace binding"
+                        );
+                        return Ok(true);
+                    }
+                }
             }
         }
 

@@ -202,6 +202,7 @@ async fn wake_butler(app: &tauri::AppHandle, main_id: i64, id: &str, request: &R
         butler_intent: None,
         client_request_id: None,
         butler_goal_revision: None,
+        initial_workspaces: None,
     };
     ask_ai(
         app.clone(),

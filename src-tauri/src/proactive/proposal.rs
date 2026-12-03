@@ -95,6 +95,7 @@ async fn dispatch(app: &AppHandle, key: &str) -> Result<()> {
         butler_intent: None,
         client_request_id: None,
         butler_goal_revision: None,
+        initial_workspaces: None,
     };
     let result = ACCEPTANCE
         .scope(

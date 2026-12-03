@@ -49,6 +49,7 @@ pub struct AgentRuntimeInfo {
     pub claude_permission_mode: Option<String>,
     pub agent_kind: String,
     pub working_directory: String,
+    pub multi_workspace: bool,
 }
 
 pub const CLAUDE_CODE_DEFAULT_MODEL: &str = "__claude_code_default__";
@@ -1077,6 +1078,7 @@ pub fn get_agent_runtime_info(
     } else {
         provider.api_type
     };
+    let multi_workspace = crate::api::ai::working_directory::driver_supports_multi_workspace(&agent_kind);
     let working_directory = get_acp_working_directory(app_handle, assistant_id)?;
     let claude_permission_mode = (agent_kind == CLAUDE_SDK_API_TYPE).then(||
         crate::api::ai::claude_sdk::configured_claude_permission_mode(&model_configs, &provider_configs)
@@ -1085,6 +1087,7 @@ pub fn get_agent_runtime_info(
         claude_permission_mode,
         agent_kind,
         working_directory,
+        multi_workspace,
     })
 }
 
@@ -1561,5 +1564,38 @@ pub async fn remove_assistant_workspace(
     management::channel::workspace(&assistant_db,&llm,assistant_id,&serde_json::json!({"action":"remove","workspace_id":id}),false)?;
     management::notify(&app_handle);
     info!(id, "Removed assistant workspace");
+    Ok(())
+}
+
+#[tauri::command]
+#[instrument(skip(app_handle), fields(assistant_id, workspace_id))]
+pub async fn set_primary_assistant_workspace(
+    app_handle: tauri::AppHandle,
+    assistant_id: i64,
+    workspace_id: i64,
+) -> Result<(), String> {
+    let assistant_db = AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    let assistant = assistant_db.get_assistant(assistant_id).map_err(|e| e.to_string())?;
+    let workspaces = assistant_db.get_assistant_workspaces(assistant_id).map_err(|e| e.to_string())?;
+    let target = workspaces
+        .iter()
+        .find(|w| w.id == workspace_id)
+        .ok_or_else(|| format!("工作区 #{workspace_id} 不存在或不属于助手 #{assistant_id}"))?;
+    assistant_db
+        .set_primary_assistant_workspace(assistant_id, workspace_id)
+        .map_err(|e| e.to_string())?;
+    if assistant.assistant_type == Some(4) {
+        let llm = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+        let _ = management::channel::patch(
+            &assistant_db,
+            &llm,
+            assistant_id,
+            &serde_json::json!({ "acp_working_directory": target.path }),
+            &serde_json::json!([]),
+            false,
+        );
+    }
+    management::notify(&app_handle);
+    info!(assistant_id, workspace_id, "Updated primary assistant workspace");
     Ok(())
 }

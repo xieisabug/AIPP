@@ -782,6 +782,7 @@ async fn process_incoming_text_message(
             butler_intent: None,
             client_request_id: None,
             butler_goal_revision: None,
+            initial_workspaces: None,
         };
         ask_ai(
             app_handle.clone(),

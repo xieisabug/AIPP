@@ -43,6 +43,7 @@ pub mod scheduled_task_db;
 pub mod skill_db;
 pub mod system_db;
 pub mod token_stats;
+pub mod workspace_db;
 
 #[cfg(test)]
 mod tests;

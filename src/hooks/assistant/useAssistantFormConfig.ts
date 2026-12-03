@@ -350,14 +350,36 @@ export const useAssistantFormConfig = ({
                     key: "acp_working_directory",
                     config: {
                         type: "folder-picker" as const,
-                        label: "工作目录",
+                        label: (isCodexProvider || agentApiType === "claude_sdk" || usesClaudeCli) ? "主工作区" : "工作目录",
                         value: getAcpConfigValue("acp_working_directory", ""),
                         placeholder: "选择工作目录",
-                        tooltip: "智能体在此目录中运行，AIPP 内置文件工具会自动放行此目录下的文件操作",
+                        tooltip: (isCodexProvider || agentApiType === "claude_sdk" || usesClaudeCli)
+                            ? "智能体进程的主工作目录（cwd），可在下方继续添加附加工作区"
+                            : "智能体在此目录中运行（当前驱动仅支持单个工作目录）",
                         onChange: (value: string | boolean) =>
                             handleConfigChange("acp_working_directory", value, "string"),
                     },
                 },
+                ...((isCodexProvider || agentApiType === "claude_sdk" || usesClaudeCli)
+                    ? [{
+                        key: "additional_workspaces",
+                        config: {
+                            type: "custom" as const,
+                            label: "附加工作区",
+                            tooltip: isCodexProvider
+                                ? "Codex 在 workspace-write 沙箱下会将这些目录并入 writableRoots"
+                                : "Claude Code 启动时会通过 --add-dir 传入这些附加目录",
+                            customRender: () => React.createElement(AssistantWorkspaceFieldDisplay, {
+                                assistantId: currentAssistant.assistant.id,
+                                mode: "agent_additional" as const,
+                                primaryPath: getAcpConfigValue("acp_working_directory", ""),
+                                driverHint: isCodexProvider
+                                    ? "Codex 会在 workspace-write 模式下将这些附加目录并入 writableRoots"
+                                    : "Claude Code 启动时会通过 --add-dir 传入这些附加目录",
+                            }),
+                        },
+                    }]
+                    : []),
                 {
                     key: "acp_env_vars",
                     config: {

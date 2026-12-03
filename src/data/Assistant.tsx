@@ -66,6 +66,8 @@ export interface AssistantWorkspace {
     assistant_id: number;
     path: string;
     created_time?: string;
+    sort_order?: number;
+    is_primary?: boolean;
 }
 
 export interface AssistantDetail {
