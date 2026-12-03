@@ -104,6 +104,28 @@ fn test_attachment_registered_path_preserves_binary_and_classifies_extensionless
 }
 
 #[test]
+fn test_attachment_partial_import_discards_only_unposted_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE message_attachment(id INTEGER PRIMARY KEY, message_id INTEGER, attachment_url TEXT)").unwrap();
+    let mut files = Vec::new();
+    for (id, owner) in [(1, -1), (2, 17)] {
+        let file = store_received_bytes(root.path(), "资料.txt", b"content", |path| {
+            let path = path.to_string_lossy().into_owned();
+            conn.execute("INSERT INTO message_attachment VALUES(?1, ?2, ?3)", rusqlite::params![id, owner, path])?;
+            Ok(AttachmentResult { attachment_id: id, path, attachment_type: 2, thumbnail: None })
+        }).unwrap();
+        files.push(file);
+    }
+    let first = files[0].path.clone();
+    let posted = files[1].path.clone();
+    discard_unposted(&conn, root.path(), files).unwrap();
+    assert!(!Path::new(&first).exists());
+    assert_eq!(std::fs::read(posted).unwrap(), b"content");
+    assert_eq!(conn.query_row("SELECT COUNT(*) FROM message_attachment", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+}
+
+#[test]
 fn test_attachment_bytes_are_saved_intact_and_failed_registration_cleans_up() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = b"PK\x03\x04\0\xff";

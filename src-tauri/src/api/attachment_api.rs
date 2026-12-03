@@ -21,7 +21,7 @@ use tracing::{debug, info};
 
 #[derive(Serialize)]
 pub struct AttachmentResult {
-    attachment_id: i64,
+    pub(crate) attachment_id: i64,
     attachment_type: i64,
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -223,7 +223,7 @@ fn import_dropped_file(app: tauri::AppHandle, name: &str, data_url: &str) -> Res
     save_received_bytes(app, name, mime, &bytes)
 }
 
-fn save_received_bytes(app: tauri::AppHandle, name: &str, mime: &str, bytes: &[u8]) -> Result<AttachmentResult, AppError> {
+pub(crate) fn save_received_bytes(app: tauri::AppHandle, name: &str, mime: &str, bytes: &[u8]) -> Result<AttachmentResult, AppError> {
     validate_attachment_name(name)?;
     #[cfg(mobile)]
     if bytes.len() > 20 * 1024 * 1024 {
@@ -231,6 +231,28 @@ fn save_received_bytes(app: tauri::AppHandle, name: &str, mime: &str, bytes: &[u
     }
     let root = app.path().app_data_dir()?.join(if cfg!(mobile) { "files/mobile-files/imports" } else { "chat_attachments" });
     store_received_bytes(&root, name, bytes, |path| add_attachment_by_path(app, path.to_string_lossy().into_owned(), Some(mime)))
+}
+
+/// Discard only files created by save_received_bytes and still waiting to be attached.
+pub(crate) fn discard_received_files(app: &tauri::AppHandle, files: Vec<AttachmentResult>) -> Result<(), AppError> {
+    let db = ConversationDatabase::new(app)?;
+    let conn = db.get_connection()?;
+    let root = app.path().app_data_dir()?.join(if cfg!(mobile) { "files/mobile-files/imports" } else { "chat_attachments" });
+    discard_unposted(&conn, &root, files)
+}
+
+fn discard_unposted(conn: &rusqlite::Connection, root: &Path, files: Vec<AttachmentResult>) -> Result<(), AppError> {
+    for file in files {
+        let path = Path::new(&file.path);
+        let Some(dir) = path.parent().filter(|d| d.parent() == Some(root)) else { continue };
+        let removed = conn.execute("DELETE FROM message_attachment WHERE id=?1 AND message_id=-1 AND attachment_url=?2",
+            rusqlite::params![file.attachment_id, file.path])?;
+        if removed == 1 {
+            std::fs::remove_file(path)?;
+            std::fs::remove_dir(dir)?;
+        }
+    }
+    Ok(())
 }
 
 fn store_received_bytes<T>(root: &Path, name: &str, bytes: &[u8], register: impl FnOnce(&Path) -> Result<T, AppError>) -> Result<T, AppError> {

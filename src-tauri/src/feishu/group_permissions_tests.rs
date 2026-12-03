@@ -2,6 +2,15 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn test_attachment_scope_only_requested_for_downloading() {
+    assert_eq!(missing_scopes(&[], GroupAccess::Bind), ["im:message.group_msg"]);
+    assert_eq!(missing_scopes(&[], GroupAccess::Attachments), ["im:message.history:readonly"]);
+    for scope in ["im:message", "im:message:readonly", "im:message.history:readonly"] {
+        assert!(missing_scopes(&[json!({"scope_name":scope,"grant_status":1})], GroupAccess::Attachments).is_empty());
+    }
+}
+
+#[test]
 fn test_grants_match_operation_and_identity() {
     let mentions = json!({"scope_name":"im:message.group_at_msg:readonly","grant_status":1,"scope_type":"tenant"});
     let read = json!({"scope_name":"im:message.group_msg","grant_status":1});

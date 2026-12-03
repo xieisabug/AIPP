@@ -28,6 +28,7 @@ export function FeishuPermissionNotes({ consoleUrl, onOpenError }: { consoleUrl:
         ["卡片作答（长连接回调）", <code>card.action.trigger</code>],
         ["群内 @ 机器人", <code>im:message.group_at_msg:readonly</code>],
         ["对接管家群（不用 @）", <code>im:message.group_msg</code>],
+        ["下载群消息附件（按需）", <code>im:message.history:readonly</code>],
         ["桌面「同步到飞书」建群（可选）", <code>im:chat:create</code>],
     ];
     return <div className="space-y-2 text-xs text-muted-foreground">

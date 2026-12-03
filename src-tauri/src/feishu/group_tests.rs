@@ -49,13 +49,17 @@ fn test_member_template_is_stable_and_avoids_system_colors() {
 
 #[test]
 fn test_member_card_has_named_header_and_round_tag() {
-    let card = member_card("写作助手", "green", Some((2, 3)), "初稿如下").unwrap();
+    let card = member_card("写作助手", "green", Some((2, 3)), "初稿如下", None).unwrap();
     assert_eq!(card["header"]["title"]["content"], "写作助手");
     assert_eq!(card["header"]["template"], "green");
     assert_eq!(card["header"]["text_tag_list"][0]["text"]["content"], "第 2/3 轮");
     assert_eq!(card["config"]["update_multi"], true);
-    let plain = member_card("研究员", "blue", None, "好的").unwrap();
+    assert!(card["body"]["elements"].as_array().unwrap().iter().all(|element| element["tag"] != "button"));
+    let plain = member_card("研究员", "blue", None, "好的", Some(42)).unwrap();
     assert!(plain["header"].get("text_tag_list").is_none());
+    assert_eq!(plain["body"]["elements"].as_array().unwrap().last(), Some(&mentions::open_button(42)));
+    let bound = bound_card(42, "项目组", &["研究员".to_string()]);
+    assert!(bound["body"]["elements"].as_array().unwrap().contains(&mentions::open_button(42)));
 }
 
 #[test]

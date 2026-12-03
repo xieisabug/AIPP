@@ -90,7 +90,7 @@ impl Session {
         mut self,
         payloads: mpsc::UnboundedSender<Vec<u8>>,
     ) -> Result<(), String> {
-        let handler = EventDispatcherHandler::builder().payload_sender(payloads).build();
+        let handler = EventDispatcherHandler::builder().payload_sender(payloads.clone()).build();
         let (events, _receiver) = mpsc::unbounded_channel();
         let mut parts = HashMap::new();
         let mut last_received = Instant::now();
@@ -130,7 +130,19 @@ impl Session {
                         }
                         continue;
                     }
-                    let Some(frame) = assemble(&mut parts, frame) else { continue };
+                    let Some(mut frame) = assemble(&mut parts, frame) else { continue };
+                    // Card updates must follow the callback ACK. The SDK queues payloads before
+                    // sending the ACK and ignores frames with type "card".
+                    if frame.payload.as_deref().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+                        .is_some_and(|v| v.pointer("/header/event_type").and_then(|t| t.as_str()) == Some("card.action.trigger")) {
+                        let payload = frame.payload.take().unwrap_or_default();
+                        // Wire data is base64 of the empty JSON callback response {}.
+                        frame.payload = Some(br#"{"code":200,"headers":{},"data":"e30="}"#.to_vec());
+                        timeout(FEISHU_HTTP_TIMEOUT, self.socket.send(Message::Binary(frame.encode_to_vec())))
+                            .await.map_err(|_| "飞书卡片回执超时")?.map_err(socket_error)?;
+                        payloads.send(payload).map_err(|_| "飞书卡片处理队列已关闭")?;
+                        continue;
+                    }
                     let Some(reply) = FrameHandler::handle_frame(frame, &handler, &events).await else { continue };
                     reply
                 }

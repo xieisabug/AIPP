@@ -76,6 +76,18 @@ async fn test_feishu_session_ready_without_events_and_reports_disconnect() {
     let ack = Frame::decode(ack.into_data().as_slice()).unwrap();
     let body: Value = serde_json::from_slice(&ack.payload.unwrap()).unwrap();
     assert_eq!(body["code"], 200);
+    // Feishu requires the callback acknowledgement before a delayed card update.
+    for wire_type in ["card", "event"] {
+        let callback = br#"{"header":{"event_type":"card.action.trigger"},"event":{"token":"test"}}"#;
+        let mut frame = FrameHandler::build_response_frame(3, vec![], callback.to_vec());
+        frame.headers.push(lark_websocket_protobuf::pbbp2::Header { key: "type".into(), value: wire_type.into() });
+        peer.send(Message::Binary(frame.encode_to_vec())).await.unwrap();
+        let ack = timeout(Duration::from_secs(3), peer.next()).await.unwrap().unwrap().unwrap();
+        let ack = Frame::decode(ack.into_data().as_slice()).unwrap();
+        let body: Value = serde_json::from_slice(&ack.payload.unwrap()).unwrap();
+        assert_eq!(body["data"], "e30=");
+        assert_eq!(timeout(Duration::from_secs(3), receiver.recv()).await.unwrap().unwrap(), callback);
+    }
     peer.close(None).await.unwrap();
     assert!(receive.await.unwrap().unwrap_err().contains("关闭"));
 }
