@@ -1,5 +1,5 @@
 import type { SearchResultItem } from "@/components/chat-sidebar/types";
-import type { Message } from "@/data/Conversation";
+import { backgroundMessageKind, type Message } from "@/data/Conversation";
 
 type ObjectValue = Record<string, unknown>;
 const object = (v: unknown): ObjectValue => v && typeof v === "object" && !Array.isArray(v) ? v as ObjectValue : {};
@@ -146,7 +146,7 @@ export function webQuestionToResend(messages: Message[], conversation: number): 
     let used = false;
     for (let i = messages.length - 1; i >= 0; i--) {
         const message = messages[i];
-        if (message.conversation_id !== conversation) continue;
+        if (message.conversation_id !== conversation || backgroundMessageKind(message)) continue;
         if (message.message_type === "user") return used && message.id > 0 ? message.id : undefined;
         if (message.message_type === "response" && readWebReport(message.metadata_json)?.usedTools) used = true;
     }

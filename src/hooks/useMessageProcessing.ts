@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Message, Conversation, StreamEvent } from "../data/Conversation";
+import { backgroundMessageKind, Message, Conversation, StreamEvent } from "../data/Conversation";
 import { compareMessagesChronologically, getMessageOrderValue } from "@/utils/messageOrdering";
 
 export interface UseMessageProcessingProps {
@@ -131,6 +131,7 @@ export function useMessageProcessing({
         const supersededErrors = new Set<number>();
         let hasLaterReply = false;
         for (const message of [...visibleMessages].sort((a, b) => b.id - a.id)) {
+            if (backgroundMessageKind(message)) continue;
             if (message.message_type === "user") hasLaterReply = false;
             else if (["response", "assistant", "reasoning"].includes(message.message_type) && message.content.trim()) {
                 hasLaterReply = true;

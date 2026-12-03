@@ -129,17 +129,19 @@ describe("useMessageListElements merged assistant preview state", () => {
         vi.clearAllMocks();
     });
 
-    it("should give each scheduled result its own bubble after Butler hides the triggers", () => {
+    it("should render each external delivery with its own full message card when merging is on", () => {
         const trigger = { message_type: "user", metadata_json: '{"origin":"scheduled_task","role":"trigger"}' };
         const delivery = { metadata_json: '{"origin":"scheduled_task","role":"result"}' };
         const messages = [
             makeMessage({ id: 1 }), makeMessage({ id: 2 }),
             makeMessage({ id: 3, ...trigger }), makeMessage({ id: 4, ...delivery }),
-            makeMessage({ id: 5, ...trigger }), makeMessage({ id: 6, ...delivery }),
-            makeMessage({ id: 7 }), makeMessage({ id: 8 }),
+            makeMessage({ id: 6, metadata_json: '{"origin":"butler_proactive","role":"result"}' }),
+            makeMessage({ id: 7, message_type: "user" }), makeMessage({ id: 8 }),
         ];
         const { result } = renderHook(() => useMessageListElements(makeHookProps(butlerTranscript(messages))));
-        expect(result.current.messageElements.map(group => group.messageIds)).toEqual([[2], [4], [6], [8]]);
+        expect(result.current.messageElements.map(entry => entry.messageIds ?? [entry.messageId])).toEqual([[2], [4], [6], [7], [8]]);
+        render(<Harness messages={butlerTranscript(messages)} />);
+        for (const id of [4, 6]) expect(screen.getByTestId(`message-${id}`)).toHaveAttribute("data-merged-mode", "false");
     });
 
     it("treats every message in the trailing merged assistant group as the last message", () => {

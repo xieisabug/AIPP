@@ -30,6 +30,34 @@ describe("Butler transcript", () => {
         expect(response.content).toBe("执行记录和答复");
     });
 
+    it.each(["scheduled_task", "butler_proactive"])("should preserve the conversation during live and reloaded %s deliveries", origin => {
+        const trigger = message(6, "user", "后台触发", { metadata_json: JSON.stringify({ origin, role: "trigger" }) });
+        const delivery = message(7, "response", "提醒", { parent_id: 6, metadata_json: JSON.stringify({ origin, role: "result" }) });
+        const second = { ...delivery, id: 9, parent_id: 8 };
+        for (const deliveries of [[delivery, second], [trigger, delivery, { ...trigger, id: 8 }, second]]) {
+            expect(butlerTranscript([...history, ...deliveries])).toEqual([history[0], history[4], delivery, second]);
+            const next = message(10, "response", "最终答复");
+            const during = [history[0], message(2, "response", "准备核对"), ...deliveries, next];
+            expect(butlerTranscript(during, new Set([2, 7, 9, 10]))).toEqual([history[0], delivery, second]);
+            expect(butlerTranscript(during)).toEqual([history[0], delivery, second, next]);
+        }
+        const peer = message(5, "user", "协作", { metadata_json: '{"origin":"butler_peer","audience":"peer"}' });
+        const privateReply = message(10, "response", "仅对协作者可见");
+        expect(butlerTranscript([...history.slice(0, 1), peer, trigger, delivery, privateReply])).toEqual([history[0], delivery]);
+    });
+
+    it("should keep prompt updates out of the chat and keep wakes attached to their original audience", () => {
+        const notice = message(6, "user", "指令已更新", { metadata_json: '{"origin":"assistant_prompt_update"}' });
+        const intermediate = message(2, "response", "核查中");
+        expect(butlerTranscript([history[0], intermediate, notice, history[4]])).toEqual([history[0], history[4]]);
+        const peer = message(7, "user", "协作", { metadata_json: '{"origin":"butler_peer","audience":"peer"}' });
+        const privateReply = message(8, "response", "内部回复");
+        const wake = message(9, "response", "先前任务完成", { parent_id: 5, metadata_json: '{"origin":"claude_background_wake"}' });
+        const next = message(10, "user", "继续");
+        const privateWake = { ...wake, id: 11, parent_id: 8 };
+        expect(butlerTranscript([...history, peer, privateReply, wake, next, privateWake])).toEqual([history[0], history[4], wake, next]);
+    });
+
     it("should retain only the answer after a tool completes and after reloading history", () => {
         expect(butlerTranscript(history)).toEqual([history[0], history[4]]);
         expect(butlerTranscript(structuredClone(history))).toEqual([history[0], history[4]]);

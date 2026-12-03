@@ -1,5 +1,5 @@
 import { parseStreamRetryMeta } from "@/utils/streamRetryAttempts";
-import { isNativeBackgroundWake, readScheduledTaskMetadata, type Message } from "@/data/Conversation";
+import { backgroundMessageKind, type Message } from "@/data/Conversation";
 import { isButlerInteractionTool, isResultCardTool } from "./ButlerPresentationContext";
 import { quoteExcerpt } from "./ButlerQuote";
 import { findQuotedMessage, splitReplyQuote } from "./butlerReplyQuote";
@@ -15,23 +15,23 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
     interactionRows?: ReadonlyMap<number, Message[]>, positionedCalls?: ReadonlySet<number>, toolOwners?: ReadonlySet<number>): Message[] {
     const result: Message[] = [];
     const lastResponses = new Set<Message>();
-    const beforeWake = new Set<number>();
     let needLast = true;
     for (let index = messages.length - 1; index >= 0; index--) {
         const message = messages[index];
+        // Live delivery can arrive without its hidden trigger. Neither row owns the normal reply.
+        if (backgroundMessageKind(message)) continue;
         if (message.message_type === "user" && (message.id > 0 || message.sendStatus === "sending")) needLast = true;
-        if ((needLast || beforeWake.has(message.id)) && (message.message_type === "response" || message.message_type === "assistant")) {
+        if (needLast && (message.message_type === "response" || message.message_type === "assistant")) {
             lastResponses.add(message);
             needLast = false;
         }
-        // A native background wake starts a new turn without a user message.
-        if (message.parent_id && isNativeBackgroundWake(message)) {
-            beforeWake.add(message.parent_id);
-            lastResponses.add(message);
-        }
     }
     let internalTurn = false;
+    const responseIsInternal = new Map<number, boolean>();
     for (const message of messages) {
+        const background = backgroundMessageKind(message);
+        if (background === "trigger" || background === "prompt_update") continue;
+        const delivery = background === "delivery";
         if (message.message_type === "user") {
             internalTurn = false;
             // Older continuations predate origin metadata. Match the generated envelope and a real question in this conversation.
@@ -51,15 +51,14 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
                         continue;
                     }
                     if (metadata?.origin === "internal") continue;
-                    // 定时任务结果前的触发消息不是用户发言；结果本身带「来自定时任务」标签
-                    if (metadata?.origin === "scheduled_task" || metadata?.origin === "butler_proactive") continue;
                 } catch { /* Historical metadata can be absent or invalid. */ }
             }
         }
-        const scheduled = message.message_type === "response" ? readScheduledTaskMetadata(message.metadata_json) : null;
-        if (scheduled) internalTurn = false;
-        const scheduledResult = scheduled?.role === "result";
-        if (internalTurn) continue;
+        // A reminder can arrive in the middle of private collaboration. Its delivery does
+        // not change the audience of that work; a native wake inherits its parent's audience.
+        const internal = background === "wake" ? (responseIsInternal.get(message.parent_id!) ?? internalTurn) : internalTurn && !delivery;
+        if (message.message_type === "response" || message.message_type === "assistant") responseIsInternal.set(message.id, internal);
+        if (internal) continue;
         if (message.message_type === "user") result.push(message);
         for (const [index, report] of (reports?.get(message.id) ?? []).entries()) {
             result.push({ ...message, id: -5_000_000_000_000 - message.id * 65536 - index, parent_id: message.id,
@@ -78,8 +77,8 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
         result.push(...(interactionRows?.get(message.id) ?? []));
         const body = message.butler_final_text ?? message.content;
         if (body.trim() === BUTLER_SILENT_REPLY || parseStreamRetryMeta(message)?.status === "interrupted") continue;
-        const pending = (!scheduledResult && unpublished.has(message.id)) || message.finish_time === null;
-        const publishBody = !pending && (scheduledResult || lastResponses.has(message)) && !isInterrupted(message);
+        const pending = (!background && unpublished.has(message.id)) || message.finish_time === null;
+        const publishBody = !pending && (delivery || background === "wake" || lastResponses.has(message)) && !isInterrupted(message);
         // 交互卡可以在当前轮结束前显示，正文仍等到正式交付。
         const shownPreviews: string[] = [];
         const content = /MCP_TOOL_CALL/i.test(body) ? body.replace(
@@ -89,7 +88,7 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
                 const { name, callId } = completeTool(segment, calls);
                 if (callId && positionedCalls?.has(callId)) return "";
                 if (isButlerInteractionTool(name) || (!pending && isResultCardTool(name) && !segment.startsWith("<!-- MCP_TOOL_CALL_STREAMING"))) {
-                    if (scheduledResult && !pending) return segment;
+                    if (delivery && !pending) return segment;
                     shownPreviews.push(segment);
                 }
                 return "";
@@ -100,7 +99,7 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
             || (!!message.tool_calls_json && !["[]", "null"].includes(message.tool_calls_json.trim()))
             || message.large_message_preview?.reason === "mcp_payload";
         if (!content.trim() && !message.attachment_list?.length && !shownPreviews.length) continue;
-        if (scheduledResult && publishBody && hasTool) {
+        if (delivery && publishBody && hasTool) {
             result.push(withReplyQuote({ ...message, content: content.trim(), tool_calls_json: null, large_message_preview: null }, result));
         } else if (hasTool || !publishBody) {
             if (shownPreviews.length) {

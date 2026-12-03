@@ -57,6 +57,10 @@ describe("DeepSeek web tools", () => {
             ({id, conversation_id: 1, message_type, metadata_json}) as Message;
         const history = [message(4, "user"), message(5, "response", metadata), message(6, "tool_result"), message(7, "response")];
         expect(webQuestionToResend(history, 1)).toBe(4);
+        expect(webQuestionToResend([...history,
+            message(8, "user", '{"origin":"scheduled_task","role":"trigger"}'),
+            message(9, "response", '{"origin":"scheduled_task","role":"result"}'),
+        ], 1)).toBe(4);
         expect(webQuestionToResend([...history, message(8, "user")], 1)).toBeUndefined();
         expect(webQuestionToResend(history, 2)).toBeUndefined();
     });

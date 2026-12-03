@@ -73,34 +73,43 @@ export interface Message {
     reply_quote?: MessageReplyQuote;
 }
 
-// Keyed by the metadata string: the list re-reads it for every message on each update,
-// and agent messages carry large activity logs that may mention "scheduled_task".
-const scheduledTaskMetadataCache = new Map<string, Record<string, unknown> | null>();
+// The list checks these rows several times per update. Only parse metadata with an
+// origin field, and inspect the top-level value (activity logs may quote other messages).
+const originMetadataCache = new Map<string, Record<string, unknown> | null>();
 
-export function readScheduledTaskMetadata(raw: Message["metadata_json"]): Record<string, unknown> | null {
-    if (!raw?.includes("scheduled_task")) return null;
-    const cached = scheduledTaskMetadataCache.get(raw);
+function originMetadata(raw: Message["metadata_json"]): Record<string, unknown> | null {
+    if (!raw?.includes('"origin"')) return null;
+    const cached = originMetadataCache.get(raw);
     if (cached !== undefined) return cached;
     let result: Record<string, unknown> | null = null;
     try {
         const metadata = JSON.parse(raw);
-        result = metadata?.origin === "scheduled_task" ? metadata : null;
+        if (typeof metadata?.origin === "string") result = metadata;
     } catch {
         result = null;
     }
-    if (scheduledTaskMetadataCache.size >= 500) scheduledTaskMetadataCache.clear();
-    scheduledTaskMetadataCache.set(raw, result);
+    if (originMetadataCache.size >= 500) originMetadataCache.clear();
+    originMetadataCache.set(raw, result);
     return result;
 }
 
-export function isNativeBackgroundWake(message: Message): boolean {
-    if (!message.parent_id || !message.metadata_json?.includes('_background_wake"')) return false;
-    try {
-        const origin = JSON.parse(message.metadata_json)?.origin;
-        return origin === "claude_background_wake" || origin === "native_background_wake";
-    } catch {
-        return false;
+export function readScheduledTaskMetadata(raw: Message["metadata_json"]): Record<string, unknown> | null {
+    const metadata = originMetadata(raw);
+    return metadata?.origin === "scheduled_task" ? metadata : null;
+}
+
+/** Rows inserted independently of the foreground question and its execution. */
+export function backgroundMessageKind(message: Message): "trigger" | "delivery" | "wake" | "prompt_update" | null {
+    const meta = originMetadata(message.metadata_json);
+    if (!meta) return null;
+    if (meta.origin === "scheduled_task" || meta.origin === "butler_proactive") {
+        if (message.message_type === "user") return "trigger";
+        if (message.message_type === "response" && meta.role === "result") return "delivery";
     }
+    if (message.message_type === "response" && message.parent_id &&
+        (meta.origin === "native_background_wake" || meta.origin === "claude_background_wake")) return "wake";
+    if (message.message_type === "user" && meta.origin === "assistant_prompt_update") return "prompt_update";
+    return null;
 }
 
 export interface MessageReplyQuote {

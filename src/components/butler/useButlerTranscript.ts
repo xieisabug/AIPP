@@ -1,5 +1,5 @@
 import { useMemo, useRef } from "react";
-import type { AgentActivityEvent, MCPToolCallUpdateEvent, Message } from "@/data/Conversation";
+import { backgroundMessageKind, type AgentActivityEvent, type MCPToolCallUpdateEvent, type Message } from "@/data/Conversation";
 import { useLinger } from "@/hooks/useStablePresence";
 import type { InlineInteractionItem } from "../ConversationUI";
 import type { InteractionRow } from "./butlerInteractions";
@@ -28,6 +28,7 @@ export function useButlerTranscript({ conversationId, compact, running, messages
         // 用原始消息划分轮次，简洁时间线可能隐藏了本轮的触发消息。
         for (let index = messages.length - 1; index >= 0; index--) {
             const message = messages[index];
+            if (backgroundMessageKind(message)) continue;
             ids.add(message.id);
             if (message.message_type === "user" && (message.id > 0 || message.sendStatus === "sending")) break;
         }

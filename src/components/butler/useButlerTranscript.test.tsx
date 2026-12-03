@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentActivityEvent, ButlerReport, MCPToolCallUpdateEvent, Message } from "@/data/Conversation";
 import type { InteractionRow } from "./butlerInteractions";
@@ -36,6 +36,26 @@ function Transcript({ running, calls, messages = history, live = [liveReport], i
 }
 
 afterEach(() => vi.useRealTimers());
+
+it("should keep working on the foreground question while a delivered reminder is visible", () => {
+    vi.useFakeTimers();
+    const calls = new Map<number, MCPToolCallUpdateEvent>();
+    const question = message(3, "user", "请比较两款硬件");
+    const work = message(4, "response", "正在准备");
+    const trigger = { ...message(5, "user"), metadata_json: '{"origin":"butler_proactive","role":"trigger"}' };
+    const delivered = { ...message(6, "response", "日报提醒"), metadata_json: '{"origin":"butler_proactive","role":"result"}' };
+    const { result, rerender } = renderHook(({messages, running}: {messages: Message[]; running: boolean}) =>
+        useButlerTranscript({ conversationId, compact: true, running, messages, calls, activities }),
+        { initialProps: { messages: [question], running: false } });
+    rerender({ messages: [question, work, delivered], running: true });
+    expect(result.current.map(row => row.message_type)).toEqual(["user", "response", "butler_processing"]);
+    rerender({ messages: [question, work, trigger, delivered], running: false });
+    expect(result.current.map(row => row.id)).toEqual([3, 6, Number.MIN_SAFE_INTEGER]);
+    const final = { ...work, content: "比较结果" };
+    rerender({ messages: [question, final, trigger, delivered], running: false });
+    act(() => vi.advanceTimersByTime(2000));
+    expect(result.current.map(row => row.content)).toEqual([question.content, final.content, delivered.content]);
+});
 
 it("should keep a peer turn's saved reports on either side of a user interjection during execution and after reopening", () => {
     const trigger = { ...message(1, "user", "内部委托"), metadata_json: '{"origin":"butler_peer","audience":"peer"}' };

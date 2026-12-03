@@ -8,7 +8,7 @@ import MessageItem from "../MessageItem";
 import ButlerProgressRow, { ReportBubble } from "@/components/butler/ButlerProgressRow";
 import ButlerExchangeRow from "../butler/ButlerExchangeRow";
 import VersionPagination from "../VersionPagination";
-import { AgentActivityEvent, isNativeBackgroundWake, Message, readScheduledTaskMetadata, StreamEvent } from "../../data/Conversation";
+import { AgentActivityEvent, backgroundMessageKind, Message, StreamEvent } from "../../data/Conversation";
 import { isHiddenAgentActivity } from "./AgentActivityList";
 import type { InlineInteractionItem } from "../ConversationUI";
 import { useDisplayConfig } from "@/hooks/useDisplayConfig";
@@ -709,13 +709,14 @@ export function useMessageListElements({
                 result.push(custom);
                 continue;
             }
-            if (isNativeBackgroundWake(message) || (message.message_type === "response" && readScheduledTaskMetadata(message.metadata_json)?.role === "result")) {
+            const background = backgroundMessageKind(message);
+            if (background === "wake") {
                 flushGroup();
                 currentGroup.push(message);
                 flushGroup({ keepExpanded: message.id === lastMessageId });
                 continue;
             }
-            if (message.message_type === "user" || message.message_type === "agent_plan") {
+            if (background === "delivery" || message.message_type === "user" || message.message_type === "agent_plan") {
                 flushGroup({ keepExpanded: false });
                 const streamEvent = streamingMessages.get(message.id);
                 const groupControl = getGenerationGroupControl(message);
@@ -750,6 +751,8 @@ export function useMessageListElements({
                                 message.id,
                             )}
                             allowFeishuDebugResend={allowFeishuDebugResend}
+                            messageActions={renderMessageActions?.(message)}
+                            agentActivities={activitiesByMessageId.get(message.id)}
                             canActOnAgentPlan={message.id === actionableAgentPlanMessageId}
                             agentPlanModeSwitching={agentPlanModeSwitching}
                             onContinueAgentPlan={onContinueAgentPlan}

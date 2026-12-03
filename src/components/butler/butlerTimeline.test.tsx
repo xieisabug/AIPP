@@ -51,6 +51,10 @@ describe("hasPublishedReply", () => {
         expect(hasPublishedReply([row(1, "user"), row(2, "response")])).toBe(true);
         expect(hasPublishedReply([row(1, "response"), row(2, "user")])).toBe(false);
         expect(hasPublishedReply([row(1, "user"), row(2, "butler_exchange")])).toBe(false);
+        for (const origin of ["scheduled_task", "butler_proactive", "native_background_wake"]) {
+            const delivery = { ...row(3, "response"), parent_id: 2, metadata_json: JSON.stringify({ origin, role: "result" }) };
+            expect(hasPublishedReply([row(1, "user"), delivery])).toBe(false);
+        }
         // 失败也是这一轮的结果，处理中状态行不再停留
         expect(hasPublishedReply([row(1, "user"), row(2, "error")])).toBe(true);
     });

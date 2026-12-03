@@ -1,4 +1,4 @@
-import type { Message, MCPToolCallUpdateEvent } from "@/data/Conversation";
+import { backgroundMessageKind, type Message, type MCPToolCallUpdateEvent } from "@/data/Conversation";
 import { parseGroupTime } from "@/data/ButlerGroup";
 import { parsePreviewFileRequestId } from "@/hooks/useInlineInteraction";
 import { interactionContent, storedCallContent, type InteractionRow } from "./butlerInteractions";
@@ -161,7 +161,9 @@ export function withButlerProcessing(messages: Message[], conversationId: number
 /** 最后一条用户消息之后是否已经发布了结果（简洁视图中可见的回复，或这一轮的失败提示）。 */
 export function hasPublishedReply(messages: Message[]): boolean {
     for (let index = messages.length - 1; index >= 0; index--) {
-        const type = messages[index].message_type;
+        const message = messages[index];
+        if (backgroundMessageKind(message)) continue;
+        const type = message.message_type;
         if (type === "user") return false;
         if (type === "response" || type === "assistant" || type === "error") return true;
     }

@@ -147,6 +147,22 @@ describe("useMessageProcessing ordering", () => {
 });
 
  describe("previous preparation errors", () => {
+    it("should keep the foreground error until a reply to that turn arrives", () => {
+        const question = makeMessage(1, "user", "2024-01-01");
+        const error = makeMessage(2, "error", "2024-01-01");
+        const delivery = { ...makeMessage(4, "response", "2024-01-01"), metadata_json: '{"origin":"butler_proactive","role":"result"}' };
+        const trigger = { ...makeMessage(3, "user", "2024-01-01"), metadata_json: '{"origin":"butler_proactive","role":"trigger"}' };
+        const { result, rerender } = renderHook((messages: Message[]) => useMessageProcessing({
+            messages, streamingMessages: new Map(), generationGroups: new Map(),
+            groupRootMessageIds: new Map(), getMessageVersionInfo: () => null,
+        }), { initialProps: [question, error, delivery] });
+        expect(result.current.allDisplayMessages[1].isSupersededError).toBe(false);
+        rerender([question, error, trigger, delivery]);
+        expect(result.current.allDisplayMessages[1].isSupersededError).toBe(false);
+        rerender([question, error, trigger, delivery, makeMessage(5, "response", "2024-01-01")]);
+        expect(result.current.allDisplayMessages[1].isSupersededError).toBe(true);
+    });
+
     it("should fold only ungrouped errors followed by reply content in the same turn", () => {
         const messages = [
             makeMessage(1, "user", "2024-01-01"),
