@@ -1,7 +1,7 @@
 //! 管家长期记忆：按范围保存的简短事实、偏好与明确决定。
 //!
 //! 范围：助手私有（`assistant`）、群（`group`，scope_id 为群聊会话 id）、全局（`global`）。
-//! 私聊、总管家与派工任务看到“本助手 + 全局”，群成员看到“本群 + 全局”，助手私有记忆不进群。
+//! 私聊、总管家与派工任务看到“本助手 + 全局”，群成员看到“本群 + 本助手 + 全局”，群聊管理视图看到“本群 + 全局”。
 //! 本模块只负责存储、可见范围与检索排序；本轮是否由用户本人要求写入，由 `api::butler_memory` 校验。
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -15,6 +15,8 @@ pub const MAX_QUERY_CHARS: usize = 200;
 pub const RECALL_LIMIT: usize = 10;
 /// 每轮自动附带的记忆正文总字数上限。
 pub const PROMPT_BUDGET_CHARS: usize = 800;
+/// 群成员每轮自动附带的个人记忆正文总字数上限（与本群+全局预算独立，互不挤压）。
+pub const GROUP_MEMBER_PRIVATE_BUDGET_CHARS: usize = 400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -38,6 +40,7 @@ impl Scope {
 pub enum Viewer {
     Assistant(i64),
     Group(i64),
+    GroupMember { group: i64, assistant: i64 },
 }
 
 impl Viewer {
@@ -45,12 +48,25 @@ impl Viewer {
     pub fn own_scope(self) -> Scope {
         match self {
             Viewer::Assistant(id) => Scope::Assistant(id),
-            Viewer::Group(id) => Scope::Group(id),
+            Viewer::Group(id) | Viewer::GroupMember { group: id, .. } => Scope::Group(id),
         }
     }
     fn can_see(self, memory: &Memory) -> bool {
-        let (kind, id) = self.own_scope().parts();
-        memory.scope_type == "global" || (memory.scope_type == kind && memory.scope_id == id)
+        match self {
+            Viewer::Assistant(id) => {
+                memory.scope_type == "global"
+                    || (memory.scope_type == "assistant" && memory.scope_id == Some(id))
+            }
+            Viewer::Group(id) => {
+                memory.scope_type == "global"
+                    || (memory.scope_type == "group" && memory.scope_id == Some(id))
+            }
+            Viewer::GroupMember { group, assistant } => {
+                memory.scope_type == "global"
+                    || (memory.scope_type == "group" && memory.scope_id == Some(group))
+                    || (memory.scope_type == "assistant" && memory.scope_id == Some(assistant))
+            }
+        }
     }
 }
 
@@ -128,13 +144,14 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     })
 }
 
-/// `?1`、`?2` 分别绑定 viewer 自身范围的类型与 id。
-const VISIBLE: &str = "(scope_type='global' OR (scope_type=?1 AND scope_id=?2))";
+/// `?1`、`?2` 分别绑定 viewer 主范围的类型与 id；`?3` 为群成员额外可见的助手 id（非群成员为 NULL）。
+const VISIBLE: &str = "(scope_type='global' OR (scope_type=?1 AND scope_id=?2) OR (?3 IS NOT NULL AND scope_type='assistant' AND scope_id=?3))";
 
-fn viewer_params(viewer: Viewer) -> (&'static str, i64) {
+fn viewer_params(viewer: Viewer) -> (&'static str, i64, Option<i64>) {
     match viewer {
-        Viewer::Assistant(id) => ("assistant", id),
-        Viewer::Group(id) => ("group", id),
+        Viewer::Assistant(id) => ("assistant", id, None),
+        Viewer::Group(id) => ("group", id, None),
+        Viewer::GroupMember { group, assistant } => ("group", group, Some(assistant)),
     }
 }
 
@@ -193,32 +210,36 @@ pub fn get(conn: &Connection, viewer: Viewer, id: i64) -> Result<Option<Memory>>
     Ok(get_any(conn, id)?.filter(|memory| viewer.can_see(memory)))
 }
 
-/// viewer 可见的全部记忆：先本范围再全局，各自按最近更新排序。
+/// viewer 可见的全部记忆：先本群/本助手再全局，各自按最近更新排序。
 pub fn list(conn: &Connection, viewer: Viewer) -> Result<Vec<Memory>> {
-    let (kind, id) = viewer_params(viewer);
+    let (kind, id, extra_assistant) = viewer_params(viewer);
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM butler_memory WHERE {VISIBLE}
-         ORDER BY scope_type='global', updated_at DESC, id DESC"
+         ORDER BY CASE scope_type WHEN 'group' THEN 0 WHEN 'assistant' THEN 1 ELSE 2 END, updated_at DESC, id DESC"
     ))?;
-    let rows = stmt.query_map(params![kind, id], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = stmt.query_map(params![kind, id, extra_assistant], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
 pub fn count(conn: &Connection, viewer: Viewer) -> Result<usize> {
-    let (kind, id) = viewer_params(viewer);
-    let total: i64 = conn.query_row(&format!("SELECT count(*) FROM butler_memory WHERE {VISIBLE}"), params![kind, id], |r| r.get(0))?;
+    let (kind, id, extra_assistant) = viewer_params(viewer);
+    let total: i64 = conn.query_row(
+        &format!("SELECT count(*) FROM butler_memory WHERE {VISIBLE}"),
+        params![kind, id, extra_assistant],
+        |r| r.get(0),
+    )?;
     Ok(total as usize)
 }
 
 /// viewer 可见的记忆，按最近更新排列；`limit` 为 None 时不限条数。
 fn recent(conn: &Connection, viewer: Viewer, limit: Option<usize>) -> Result<Vec<Memory>> {
-    let (kind, id) = viewer_params(viewer);
+    let (kind, id, extra_assistant) = viewer_params(viewer);
     // SQLite 的 LIMIT -1 表示不限条数。
     let limit = limit.map_or(-1, |n| n as i64);
     let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM butler_memory WHERE {VISIBLE} ORDER BY updated_at DESC, id DESC LIMIT ?3"
+        "SELECT {COLUMNS} FROM butler_memory WHERE {VISIBLE} ORDER BY updated_at DESC, id DESC LIMIT ?4"
     ))?;
-    let rows = stmt.query_map(params![kind, id, limit], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = stmt.query_map(params![kind, id, extra_assistant, limit], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
 
@@ -400,6 +421,27 @@ impl Delta {
 ///
 /// `memories` 为可见的全部记忆、按最近更新排列（[`all_by_recency`]），据此判断历史里看到过的记忆是否已删除或不再可见。
 pub fn plan(memories: Vec<Memory>, text: &str, injected: &Injected, budget: usize) -> Result<Delta> {
+    plan_with_budgets(memories, text, injected, budget, None)
+}
+
+/// 群成员规划：本群与全局记忆共享 `budget`，助手个人记忆使用独立的 `private_budget`，互不挤压。
+pub fn plan_with_private_budget(
+    memories: Vec<Memory>,
+    text: &str,
+    injected: &Injected,
+    budget: usize,
+    private_budget: usize,
+) -> Result<Delta> {
+    plan_with_budgets(memories, text, injected, budget, Some(private_budget))
+}
+
+fn plan_with_budgets(
+    memories: Vec<Memory>,
+    text: &str,
+    injected: &Injected,
+    budget: usize,
+    private_budget: Option<usize>,
+) -> Result<Delta> {
     let total = memories.len();
     let visible: HashSet<i64> = memories.iter().map(|m| m.id).collect();
     let mut removed: Vec<i64> = injected.revisions.iter()
@@ -419,12 +461,37 @@ pub fn plan(memories: Vec<Memory>, text: &str, injected: &Injected, budget: usiz
             _ => unseen.push(memory),
         }
     }
-    let used = updated.iter().map(|m| m.content.chars().count()).sum();
     let matcher = Matcher::new(text)?;
-    let mut candidates = rank(fresh, &matcher, false);
-    // 还没看到过的旧记忆只补带与本轮相关的。
-    candidates.extend(rank(unseen, &matcher, true));
-    let listed = fill(candidates, budget, used);
+    let listed = match private_budget {
+        None => {
+            let used = updated.iter().map(|m| m.content.chars().count()).sum();
+            let mut candidates = rank(fresh, &matcher, false);
+            // 还没看到过的旧记忆只补带与本轮相关的。
+            candidates.extend(rank(unseen, &matcher, true));
+            fill(candidates, budget, used)
+        }
+        Some(private_budget) => {
+            let (fresh_private, fresh_shared): (Vec<_>, Vec<_>) =
+                fresh.into_iter().partition(|m| m.scope_type == "assistant");
+            let (unseen_private, unseen_shared): (Vec<_>, Vec<_>) =
+                unseen.into_iter().partition(|m| m.scope_type == "assistant");
+            let used_shared: usize = updated.iter()
+                .filter(|m| m.scope_type != "assistant")
+                .map(|m| m.content.chars().count())
+                .sum();
+            let used_private: usize = updated.iter()
+                .filter(|m| m.scope_type == "assistant")
+                .map(|m| m.content.chars().count())
+                .sum();
+            let mut shared_candidates = rank(fresh_shared, &matcher, false);
+            shared_candidates.extend(rank(unseen_shared, &matcher, true));
+            let mut listed = fill(shared_candidates, budget, used_shared);
+            let mut private_candidates = rank(fresh_private, &matcher, false);
+            private_candidates.extend(rank(unseen_private, &matcher, true));
+            listed.extend(fill(private_candidates, private_budget, used_private));
+            listed
+        }
+    };
     Ok(Delta {
         initial: !injected.initial,
         omitted: total.saturating_sub(unchanged + updated.len() + listed.len()),

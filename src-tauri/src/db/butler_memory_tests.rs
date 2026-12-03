@@ -61,6 +61,47 @@ fn test_memory_viewers_see_own_scope_and_global_only() {
     assert_eq!(ids(Viewer::Assistant(2)), vec![b.id, global.id]);
     assert_eq!(ids(Viewer::Group(10)), vec![group.id, global.id]);
     assert_eq!(count(&conn, Viewer::Group(10)).unwrap(), 2);
+    let member1 = Viewer::GroupMember { group: 10, assistant: 1 };
+    let member2 = Viewer::GroupMember { group: 10, assistant: 2 };
+    assert_eq!(ids(member1), vec![group.id, a.id, global.id]);
+    assert_eq!(ids(member2), vec![group.id, b.id, global.id]);
+    assert_eq!(count(&conn, member1).unwrap(), 3);
+    assert!(get(&conn, member1, a.id).unwrap().is_some());
+    assert!(get(&conn, member1, b.id).unwrap().is_none(), "other member's private memory stays isolated");
+    assert!(get(&conn, member1, group.id).unwrap().is_some());
+    assert!(get(&conn, Viewer::GroupMember { group: 11, assistant: 1 }, group.id).unwrap().is_none());
+    assert_eq!(recall(&conn, member1, "手一").unwrap(), vec![a.clone()]);
+    assert!(recall(&conn, member2, "手一").unwrap().is_empty());
+}
+
+#[test]
+fn test_memory_plan_with_private_budget_isolates_group_and_private_pools() {
+    let conn = db();
+    for i in 0..5 {
+        add(&conn, Scope::Group(10), &format!("群规{i}{}", "甲".repeat(197)));
+    }
+    for i in 0..3 {
+        add(&conn, Scope::Assistant(1), &format!("偏好{i}{}", "乙".repeat(197)));
+    }
+    let viewer = Viewer::GroupMember { group: 10, assistant: 1 };
+    let delta = plan_with_private_budget(all_by_recency(&conn, viewer).unwrap(), "任意", &Injected::default(), 800, 400).unwrap();
+    assert!(delta.initial);
+    let group_picked: Vec<_> = delta.listed.iter().filter(|m| m.scope_type == "group").collect();
+    let private_picked: Vec<_> = delta.listed.iter().filter(|m| m.scope_type == "assistant").collect();
+    assert_eq!(group_picked.len(), 4, "group+global pool fills its own 800-char budget");
+    assert_eq!(private_picked.len(), 2, "private pool fills its own 400-char budget without being crowded out");
+    assert_eq!(delta.omitted, 2);
+
+    // 更新本群记忆不挤占个人记忆预算，反之亦然。
+    let first_group = group_picked[0].id;
+    let first_private = private_picked[0].id;
+    let mut injected = Injected { initial: false, ..Default::default() };
+    injected.saw(first_group, Some(1));
+    injected.saw(first_private, Some(1));
+    update(&conn, None, first_group, None, &"丙".repeat(250), None).unwrap();
+    let delta = plan_with_private_budget(all_by_recency(&conn, viewer).unwrap(), "任意", &injected, 800, 400).unwrap();
+    assert_eq!(delta.updated.len(), 1);
+    assert_eq!(delta.listed.iter().filter(|m| m.scope_type == "assistant").count(), 2, "group update must not eat private budget");
 }
 
 #[test]

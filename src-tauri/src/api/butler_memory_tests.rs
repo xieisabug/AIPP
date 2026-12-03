@@ -64,7 +64,9 @@ fn test_memory_api_private_memory_follows_assistant_across_conversations() {
     assert_eq!(memory::get_any(&c, id).unwrap().unwrap().source(), Some(Source::Message(1)));
     assert_eq!(recall_ids(&mut c, 21), vec![id], "same assistant's task sees it");
     assert!(recall_ids(&mut c, 30).is_empty(), "another assistant does not");
-    assert!(recall_ids(&mut c, 51).is_empty(), "private memory never enters a group");
+    assert_eq!(recall_ids(&mut c, 51), vec![id], "same assistant sees own private memory in group");
+    assert!(recall_ids(&mut c, 52).is_empty(), "other group members never see another assistant's private memory");
+    assert!(memory::list(&c, identity(&c, 50).unwrap().unwrap().viewer).unwrap().is_empty(), "group management view stays group+global only");
     assert_eq!(remember_in(&mut c, 20, 2, "回复使用中文")["status"], "already_exists");
 }
 
@@ -91,6 +93,9 @@ fn test_memory_api_global_memory_is_shared_but_private_source_is_not() {
     assert_eq!(run(&mut c, 30, None, json!({"action":"source","id":id})).unwrap()["status"], "unavailable");
     let own = run(&mut c, 20, None, json!({"action":"source","id":id})).unwrap();
     assert_eq!((own["status"].as_str(), own["text"].as_str()), (Some("available"), Some("记住我喜欢中文")));
+    let own_in_group = run(&mut c, 51, None, json!({"action":"source","id":id})).unwrap();
+    assert_eq!((own_in_group["status"].as_str(), own_in_group["text"].as_str()), (Some("available"), Some("记住我喜欢中文")));
+    assert_eq!(run(&mut c, 52, None, json!({"action":"source","id":id})).unwrap()["status"], "unavailable");
 }
 
 #[test]
@@ -253,6 +258,77 @@ fn test_memory_turn_block_only_adds_changes_after_initial_injection() {
     assert!(again.contains("initial=\"true\""), "{again}");
     assert!(again.contains(&format!("- #{kept} v1：")) && !again.contains("已删除"), "{again}");
     assert!(!again.contains(&format!("#{edited} ")) && !again.contains(&format!("#{added} ")), "{again}");
+}
+
+#[test]
+fn test_memory_api_group_member_reads_own_private_memory_and_source_but_cannot_mutate_it() {
+    let mut c = fixture();
+    let priv_a = remember_in(&mut c, 20, 2, "代码评审先指风险")["memory"]["id"].as_i64().unwrap();
+    let priv_b = remember_in(&mut c, 30, 4, "小B的私有偏好")["memory"]["id"].as_i64().unwrap();
+    let group_mem = remember_in(&mut c, 51, 61, "周五交付")["memory"]["id"].as_i64().unwrap();
+
+    // 群成员可检索和查看自己私聊来源，但不能看其他成员私有记忆。
+    assert_eq!(recall_ids(&mut c, 51), vec![group_mem, priv_a]);
+    assert_eq!(recall_ids(&mut c, 52), vec![group_mem, priv_b]);
+    let src = run(&mut c, 51, None, json!({"action":"source","id":priv_a})).unwrap();
+    assert_eq!((src["status"].as_str(), src["text"].as_str()), (Some("available"), Some("记住我喜欢中文")));
+    assert!(run(&mut c, 51, None, json!({"action":"source","id":priv_b})).is_err());
+
+    // 群成员对自己的个人记忆只读：不能修改或删除；对其他成员的私有记忆不泄露存在性。
+    let err = run(&mut c, 51, Some(61), json!({"action":"update","id":priv_a,"content":"试图篡改"})).unwrap_err().to_string();
+    assert!(err.contains("个人记忆"), "{err}");
+    let err = run(&mut c, 51, Some(61), json!({"action":"forget","id":priv_a})).unwrap_err().to_string();
+    assert!(err.contains("个人记忆"), "{err}");
+    assert_eq!(memory::get_any(&c, priv_a).unwrap().unwrap().content, "代码评审先指风险");
+
+    let other_err = run(&mut c, 51, Some(61), json!({"action":"update","id":priv_b,"content":"越权"})).unwrap_err().to_string();
+    assert!(other_err.contains("无权") && !other_err.contains("个人记忆"), "{other_err}");
+    assert_eq!(run(&mut c, 51, Some(61), json!({"action":"forget","id":priv_b})).unwrap()["status"], "not_found");
+
+    // 群记忆本身仍可正常更正和忘记。
+    let updated = run(&mut c, 51, Some(61), json!({"action":"update","id":group_mem,"content":"周四交付"})).unwrap();
+    assert_eq!(updated["memory"]["revision"], 2);
+    assert_eq!(run(&mut c, 51, Some(61), json!({"action":"forget","id":group_mem,"revision":2})).unwrap()["status"], "forgotten");
+}
+
+#[test]
+fn test_memory_turn_block_for_group_member_labels_personal_and_stays_incremental() {
+    let mut c = fixture();
+    let priv_a = remember_in(&mut c, 20, 2, "用户喜欢先看结论")["memory"]["id"].as_i64().unwrap();
+    let priv_b = remember_in(&mut c, 30, 4, "小B独享偏好")["memory"]["id"].as_i64().unwrap();
+    let grp = remember_in(&mut c, 51, 61, "周五交付")["memory"]["id"].as_i64().unwrap();
+    let glob = run(&mut c, 20, Some(2), json!({"action":"remember","scope":"global","content":"统一中文"})).unwrap()["memory"]["id"].as_i64().unwrap();
+
+    // 群成员首次附带：包含本群、个人、全局，明确标出（个人），不泄露其他成员私有记忆。
+    let first = turn_block(&c, 51, "进度", &seen(&[]), 10).unwrap().unwrap();
+    assert!(first.contains(&format!("- #{grp} v1（本群）：周五交付")), "{first}");
+    assert!(first.contains(&format!("- #{priv_a} v1（个人）：用户喜欢先看结论")), "{first}");
+    assert!(first.contains(&format!("- #{glob} v1（全局）：统一中文")), "{first}");
+    assert!(!first.contains(&format!("#{priv_b}")), "{first}");
+
+    // 历史原样回放：无变化时不重复附带（前缀缓存稳定）。
+    let mut history = vec![user(&first), ("response".into(), "收到".into())];
+    assert!(turn_block(&c, 51, "进度", &seen(&history), 20).unwrap().is_none());
+
+    // 私聊/界面修改了个人记忆：下一轮只增量更新这一条，不重发本群与全局记忆。
+    memory::update(&c, None, priv_a, None, "用户喜欢先看结论再看细节", None).unwrap();
+    let second = turn_block(&c, 51, "进度", &seen(&history), 30).unwrap().unwrap();
+    assert!(second.contains(&format!("- #{priv_a} v2（已更新，替换之前的版本）（个人）：用户喜欢先看结论再看细节")), "{second}");
+    assert!(!second.contains(&format!("#{grp} ")) && !second.contains(&format!("#{glob} ")), "{second}");
+    history.push(user(&second));
+    assert!(turn_block(&c, 51, "进度", &seen(&history), 40).unwrap().is_none());
+
+    // 删除个人记忆：增量告知已删除。
+    memory::forget(&c, None, priv_a, None).unwrap();
+    let third = turn_block(&c, 51, "进度", &seen(&history), 50).unwrap().unwrap();
+    assert!(third.contains(&format!("- #{priv_a}（已删除，不再适用）")), "{third}");
+
+    // 压缩检查点同样自动带入群记忆、个人记忆和全局记忆。
+    let priv_a2 = remember_in(&mut c, 20, 2, "评审优先看并发安全")["memory"]["id"].as_i64().unwrap();
+    let ckpt = checkpoint_block(&c, 51, &[("user", "看看代码")], 60).unwrap().unwrap();
+    assert!(ckpt.contains(&format!("- #{grp} v1（本群）：周五交付")), "{ckpt}");
+    assert!(ckpt.contains(&format!("- #{priv_a2} v1（个人）：评审优先看并发安全")), "{ckpt}");
+    assert!(!ckpt.contains(&format!("#{priv_b}")), "{ckpt}");
 }
 
 #[test]
