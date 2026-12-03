@@ -258,7 +258,7 @@ export function SourceForm({
     const ready = source === "key"
           ? !!key.trim()
           : source === "share"
-            ? !!share.trim() && !!(parsed?.password || password.trim())
+            ? !!share.trim() && !!(parsed?.password || password)
             : source === "existing"
               ? !!existing
               : source === "other"

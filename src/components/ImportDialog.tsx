@@ -45,7 +45,7 @@ const ImportDialog: React.FC<ImportDialogProps> = ({
         }
 
         if (provider && !parsed) { toast.error("分享码好像不完整，请让对方把整段消息重新复制给你"); return; }
-        if (requiresPassword && !parsed?.password && !password.trim()) {
+        if (requiresPassword && !parsed?.password && !password) {
             toast.error('请输入密码');
             return;
         }
@@ -54,7 +54,7 @@ const ImportDialog: React.FC<ImportDialogProps> = ({
         try {
             const imported = await onImport(
                 parsed?.code ?? shareCode.trim(),
-                parsed?.password || password.trim() || undefined,
+                parsed?.password || password || undefined,
                 newName.trim() || undefined,
             );
 

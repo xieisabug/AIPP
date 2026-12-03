@@ -83,7 +83,7 @@ fn web(_: TemplateEngine, url: String, _: HashMap<String, String>) -> BoxFuture<
         // 移除url中前后的括号
         let url = url.trim_start_matches('(').trim_end_matches(')');
 
-        let client = reqwest::Client::builder().danger_accept_invalid_certs(true).build().unwrap();
+        let client = reqwest::Client::new();
 
         match client.get(url).send().await {
             Ok(response) => {
@@ -95,7 +95,7 @@ fn web(_: TemplateEngine, url: String, _: HashMap<String, String>) -> BoxFuture<
                 let cleaned_html = SearchEngineBase::extract_main_content(&html);
                 format!("<bangweb url=\"{}\">\n{}\n</bangweb>", url, cleaned_html)
             }
-            Err(err) => err.to_string(),
+            Err(err) => format!("读取网页失败：{:#}", anyhow::Error::new(err.without_url())),
         }
     }
     .boxed()

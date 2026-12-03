@@ -60,6 +60,7 @@ describe("LLMProviderConfig new provider wizard", () => {
     it("should only show a share code after a completed export", async () => {
         mockBackend([openai]);
         const prompt = "分享提供商「OpenAI」时，将一并分享保险箱凭据。";
+        const password = "abc123";
         const exportProvider = vi.fn((args?: Record<string, unknown>) => args?.confirmedPrompt === prompt
             ? { status: "done", value: "test-share-code" }
             : { status: "confirm", prompt });
@@ -67,8 +68,8 @@ describe("LLMProviderConfig new provider wizard", () => {
         render(<><LLMProviderConfig /><ConfirmHost /></>);
         for (const completed of [false, true]) {
             fireEvent.click(await screen.findByRole("button", { name: "分享提供商" }));
-            fireEvent.change(screen.getByLabelText(/设置密码/), { target: { value: "test-password" } });
-            fireEvent.change(screen.getByLabelText(/确认密码/), { target: { value: "test-password" } });
+            fireEvent.change(screen.getByLabelText(/设置密码/), { target: { value: password } });
+            fireEvent.change(screen.getByLabelText(/确认密码/), { target: { value: password } });
             fireEvent.click(screen.getByRole("button", { name: "确认导出" }));
             // 确认文案显示在应用内确认框里，而不是系统原生对话框
             const dialog = await screen.findByRole("alertdialog");
@@ -76,7 +77,11 @@ describe("LLMProviderConfig new provider wizard", () => {
             fireEvent.click(screen.getByRole("button", { name: completed ? "包含 API Key 并生成分享码" : "取消" }));
             await waitFor(() => expect(screen.queryByRole("button", { name: "确认导出" })).not.toBeInTheDocument());
             if (completed) {
-                expect((screen.getByLabelText("分享消息") as HTMLTextAreaElement).value).toContain("test-share-code");
+                const message = screen.getByLabelText("分享消息") as HTMLTextAreaElement;
+                expect(message.value).toContain("test-share-code");
+                expect(message.value).toContain(`密码：${password}`);
+                fireEvent.click(screen.getByRole("checkbox", { name: "消息里包含密码" }));
+                expect(message.value).not.toContain(password);
             } else {
                 expect(screen.queryByLabelText("分享消息")).not.toBeInTheDocument();
                 expect(toast.success).not.toHaveBeenCalledWith("导出成功");

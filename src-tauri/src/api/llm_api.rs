@@ -985,6 +985,9 @@ pub async fn export_llm_provider(
     password: String,
     confirmed_prompt: Option<String>,
 ) -> Result<Consent<String>, String> {
+    if password.encode_utf16().count() < 6 {
+        return Err("分享密码至少需要 6 个字符".into());
+    }
     let db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
 
     // Get provider information
@@ -1008,19 +1011,17 @@ pub async fn export_llm_provider(
     }
     let share_data =
         ProviderShareData { name: provider.name, api_type: provider.api_type, endpoint, api_key };
-    if !crate::vault::config_ref::contains(&share_data.api_key) {
-        return encrypt_provider_data(&share_data, &password)
-            .map(|value| Consent::Done { value })
-            .map_err(|e| e.to_string());
-    }
-    if cfg!(desktop) && window.label() != "config" {
+    let uses_vault = crate::vault::config_ref::contains(&share_data.api_key);
+    if uses_vault && cfg!(desktop) && window.label() != "config" {
         return Err("请在设置的模型提供商页面分享保险箱凭据".into());
-    }
-    if password.encode_utf16().count() < 6 {
-        return Err("分享密码至少需要 6 个字符".into());
     }
     // 确认文案由前端应用内确认框展示；用户同意后原样传回，与本次重新生成的文案一致才读取凭据。
     tokio::task::spawn_blocking(move || {
+        if !uses_vault {
+            return encrypt_provider_data(&share_data, &password)
+                .map(|value| Consent::Done { value })
+                .map_err(|e| e.to_string());
+        }
         let mut prompt = String::new();
         let code = crate::vault::config_ref::export_provider_share(&app_handle, share_data, &password, |message| {
             let ok = consent::approved(&message, confirmed_prompt.as_deref());
@@ -1031,7 +1032,7 @@ pub async fn export_llm_provider(
             Some(value) => Consent::Done { value },
             None => Consent::Confirm { prompt },
         })
-    }).await.map_err(|e| format!("生成保险箱凭据分享码失败：{e}"))?
+    }).await.map_err(|e| format!("生成提供商分享码失败：{e}"))?
 }
 
 #[derive(Serialize)]
@@ -1081,7 +1082,9 @@ pub async fn import_llm_provider(
     new_name: Option<String>,
     as_draft: Option<bool>,
 ) -> Result<ImportedProvider, String> {
-    let data = decrypt_provider_data(&share_code, &password).map_err(|e| e.to_string())?;
+    let data = tokio::task::spawn_blocking(move || decrypt_provider_data(&share_code, &password))
+        .await.map_err(|e| format!("读取提供商分享码失败：{e}"))?
+        .map_err(|e| e.to_string())?;
     let db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     let draft = as_draft.unwrap_or(false);
     let result = import_provider_record(&db, data, new_name, draft)?;

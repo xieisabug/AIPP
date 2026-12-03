@@ -8,6 +8,8 @@ describe("provider share messages", () => {
             password: "p: X",
         });
         expect(parseProviderShareMessage(code + "\nPassword:  a  ")).toEqual({ code, password: "a" });
+        expect(parseProviderShareMessage(providerShareMessage("示例", code, "  a long passphrase  "))?.password)
+            .toBe("  a long passphrase  ");
         expect(parseProviderShareMessage(`分享码：${code} 密码：inline-pass`)).toEqual({
             code,
             password: "inline-pass",

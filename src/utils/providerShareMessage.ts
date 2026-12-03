@@ -13,7 +13,9 @@ export function parseProviderShareMessage(text: string) {
         try {
             const envelope = JSON.parse(atob(code));
             if (envelope.type !== "provider" || !envelope.encrypted_data || !envelope.nonce) continue;
-            const password = /(?:密码|\bpassword)\s*[:：][ \t]*([^\r\n]*)/i.exec(text)?.[1].trim();
+            // AIPP's own message writes the password verbatim after the full-width colon.
+            const originalPassword = /^分享码：[A-Za-z0-9+/=]+\r?\n密码：([^\r\n]*)/m.exec(text)?.[1];
+            const password = originalPassword ?? /(?:密码|\bpassword)\s*[:：][ \t]*([^\r\n]*)/i.exec(text)?.[1].trim();
             return { code, password: password || undefined };
         } catch {
             /* 其他文本里的长串不属于 AIPP 分享码。 */

@@ -109,6 +109,32 @@ async fn test_web_command() {
 }
 
 #[tokio::test]
+#[cfg(desktop)]
+async fn test_web_command_rejects_untrusted_certificate() {
+    use rustls::pki_types::PrivatePkcs8KeyDer;
+    use tokio::time::{timeout, Duration};
+
+    crate::ensure_rustls_crypto_provider();
+    let identity = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
+    let tls = rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(
+        vec![identity.cert.der().clone()],
+        PrivatePkcs8KeyDer::from(identity.key_pair.serialize_der()).into(),
+    ).unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        acceptor.accept(socket).await.is_err()
+    });
+    timeout(Duration::from_secs(10), async {
+        let result = TemplateEngine::new().parse(&format!("!web({url})"), &HashMap::new()).await;
+        assert!(server.await.unwrap(), "web accepted the untrusted TLS certificate");
+        assert!(result.starts_with("读取网页失败"), "{result}");
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn test_web_to_markdown_command() {
     let html_content = "<html><body><h1>Hello, World!</h1><p>This is a test.</p></body></html>";
     let mock = mock("GET", "/")
