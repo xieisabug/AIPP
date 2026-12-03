@@ -1250,6 +1250,7 @@ pub fn run() {
             onboarding::check_onboarding_agent,
             onboarding::test_onboarding_agent_model,
             get_agent_model_options,
+            api::ai::agent_driver::native_agents::catalog::get_antigravity_effort_options,
             api::ai::agent_driver::native_agents::auth::login_antigravity,
             api::ai::agent_driver::native_agents::auth::get_antigravity_login_status,
             api::ai::agent_driver::native_agents::auth::cancel_antigravity_login,

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
+import AntigravityEffortSelect from "@/components/config/assistant/AntigravityEffortSelect";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useFilteredProviders, type ProviderForSelect } from "@/hooks/useFilteredProviders";
 import { buildCodexApprovalFields, buildNativeAgentApprovalFields, usesClaudePermissionMode } from "@/hooks/assistant/nativeAgentApprovalFields";
@@ -45,7 +46,9 @@ export default function ButlerAgentProfileFields(props: Props) {
             disabled={props.disabled || loading || !!error}
             onChange={value => {
                 const id = Number(value);
-                props.onEdit(id === props.field.current?.providerId ? props.field.current : { providerId: id, modelCode: "" }, {});
+                if (id === props.field.current?.providerId) props.onEdit(props.field.current, {});
+                else props.onEdit({ providerId: id, modelCode: "" },
+                    providers.find(item => item.id === id)?.api_type === "antigravity" ? { antigravity_effort: "" } : {});
             }} />
         {error && <p role="alert" className="col-span-full text-sm text-destructive">{error}</p>}
         {provider && <ProviderFields key={provider.id} {...props} provider={provider} />}
@@ -113,6 +116,12 @@ function ProviderFields({ assistantId, provider, field, choice, changes, onEdit,
                 const next = { ...changes };
                 const savedNativeDefault = field.current?.providerId === provider.id && field.current.modelCode === nativeDefaultCode;
                 const code = model?.code.split("%%")[0] ?? (savedNativeDefault ? nativeDefaultCode : "");
+                if (api === "antigravity") {
+                    if (code === field.current?.modelCode && provider.id === field.current.providerId) delete next.antigravity_effort;
+                    else next.antigravity_effort = "";
+                    onEdit({ providerId: provider.id, modelCode: code }, next);
+                    return;
+                }
                 const effortKey = api === "claude_sdk" ? "claude_effort" : "reasoning_effort";
                 const effort = field.configs?.[effortKey];
                 delete next[effortKey];
@@ -121,6 +130,11 @@ function ProviderFields({ assistantId, provider, field, choice, changes, onEdit,
                 }
                 onEdit({ providerId: provider.id, modelCode: code }, next);
             }} />
+        {api === "antigravity" && <div className="space-y-2">
+            <span className="text-sm font-medium">默认思考强度</span>
+            <AntigravityEffortSelect assistantId={assistantId} providerId={provider.id} modelCode={current.modelCode}
+                disabled={disabled} value={get("antigravity_effort", "")} onChange={value => edit("antigravity_effort", value)} />
+        </div>}
         {loading && <p role="status" className="col-span-full text-xs text-muted-foreground">正在读取可用模型…</p>}
         {!loading && !error && !options.length && <p className="col-span-full text-xs text-muted-foreground">该提供商未返回可选模型。</p>}
         {error && <p role="alert" className="col-span-full text-sm text-destructive">读取模型失败：{error}</p>}

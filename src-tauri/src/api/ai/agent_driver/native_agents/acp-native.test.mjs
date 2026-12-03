@@ -7,6 +7,33 @@ import { tick } from './test-helpers.mjs';
 
 import { acpFixture as fixture, select } from './acp-native-test-helpers.mjs';
 
+test('Antigravity uses the selected model’s advertised effort option and preserves resumed sessions', async () => {
+  const modes = select('mode', ['default']);
+  const model = select('model', ['a', 'b']);
+  const level = { ...select('thinking', ['low', 'high']), category: 'thought_level' };
+  const open = () => fixture({ options: [modes, model], respond(frame) {
+    if (frame.method === 'session/set_config_option' && frame.params.configId === 'model') {
+      model.currentValue = frame.params.value;
+      return { result: { configOptions: [modes, model, level] } };
+    }
+    if (frame.method === 'session/set_config_option' && frame.params.configId === 'thinking') {
+      level.currentValue = frame.params.value;
+      return { result: { configOptions: [modes, model, level] } };
+    }
+  } });
+  const f = open();
+  const runtime = await f.open('antigravity', { model: 'b', antigravity_effort: 'high' });
+  try {
+    assert.equal(runtime.configOptions.find(o => o.category === 'thought_level').current_value, 'high');
+    assert.deepEqual(f.commands.filter(c => c.method === 'session/set_config_option').map(c => c.params.configId), ['mode', 'model', 'thinking']);
+  } finally { await runtime.close(); }
+  const resumed = open();
+  const history = await resumed.open('antigravity', { session: 's1', antigravity_effort: 'high' });
+  try { assert.ok(!resumed.commands.some(c => c.params.configId === 'thinking')); }
+  finally { await history.close(); }
+  await assert.rejects(open().open('antigravity', { antigravity_effort: 'high' }), /不支持已保存的思考强度/);
+});
+
 test('Kiro waits for injection and reports a cleared steer to group dispatch', async () => {
   const f = fixture({ capabilities: { _meta: { kiro: { extensionMethods: ['_session/steer'] } } },
     respond: frame => frame.method === '_session/steer' ? { result: { queued: true, messageId: 'steer-2' } } : undefined });

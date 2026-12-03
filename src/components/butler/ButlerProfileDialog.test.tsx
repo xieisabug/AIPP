@@ -120,6 +120,24 @@ describe("Butler profile editor", () => {
         expect(onSave).toHaveBeenCalledWith("小B", expect.anything(), "", undefined, {});
     });
 
+    it("should clear a saved Antigravity effort when switching to a fixed-effort model", async () => {
+        const user = userEvent.setup();
+        const onSave = vi.fn().mockResolvedValue(undefined);
+        mockInvokeHandler("get_filtered_providers", () => [{ id: 42, name: "Antigravity", api_type: "antigravity" }]);
+        mockInvokeHandler("get_agent_model_options", () => ["A", "B"].map(name => ({ code: name + "%%42", name, provider_id: 42, efforts: [] })));
+        mockInvokeHandler("get_antigravity_effort_options", args => args?.modelCode === "A" ? [{ value: "high", label: "High" }] : []);
+        render(<ButlerProfileDialog butler assistantId={9} name="小B" onSave={onSave} onClose={vi.fn()}
+            model={{ assistantType: 4, typeName: "智能体助手", current: { modelCode: "A", providerId: 42 }, configs: { antigravity_effort: "high" } }} />);
+        const level = await screen.findByRole("combobox", { name: "默认思考强度" });
+        await waitFor(() => expect(level).toBeEnabled());
+        expect(level).toHaveTextContent("高");
+        await user.click(screen.getByRole("combobox", { name: "默认模型" }));
+        await user.click(screen.getByRole("option", { name: "B" }));
+        await waitFor(() => expect(screen.getByRole("combobox", { name: "默认思考强度" })).toHaveTextContent("该模型使用固定强度"));
+        await user.click(screen.getByRole("button", { name: "保存" }));
+        expect(onSave).toHaveBeenCalledWith("小B", expect.anything(), "", { modelCode: "B", providerId: 42 }, { antigravity_effort: "" });
+    });
+
     it("should leave the model untouched when the selection is unchanged", async () => {
         const user = userEvent.setup();
         const onSave = vi.fn().mockResolvedValue(undefined);

@@ -49,6 +49,7 @@ const ROLE_KEYS = new Set([
     "agent_model",
     "reasoning_effort",
     "claude_effort",
+    "antigravity_effort",
     "acp_working_directory",
     "prompt",
 ]);

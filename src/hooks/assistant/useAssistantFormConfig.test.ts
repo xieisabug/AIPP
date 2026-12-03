@@ -339,7 +339,8 @@ describe("native agent model selection", () => {
         expect(result.current.formConfig.some(field => field.key === "reasoning_effort")).toBe(false);
         expect(result.current.formConfig.find(field => field.key === "acp_additional_args")?.config.disabled).toBe(apiType !== "claude_sdk");
         result.current.formConfig.find(field => field.key === "agent_model")?.config.onChange?.("provider/model%%7");
-        expect(onAgentModelChange).toHaveBeenCalledWith("provider/model%%7", apiType === "claude_sdk" ? undefined : "");
+        expect(onAgentModelChange).toHaveBeenCalledWith("provider/model%%7", ["claude_sdk", "antigravity"].includes(apiType) ? undefined : "");
+        expect(result.current.formConfig.some(field => field.key === "antigravity_effort")).toBe(apiType === "antigravity");
         const effort = result.current.formConfig.find(field => field.key === "claude_effort");
         if (apiType === "claude_sdk") {
             expect(effort?.config.options?.map(option => option.value)).toEqual(["inherit", "default", "xhigh"]);
