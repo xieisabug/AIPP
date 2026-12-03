@@ -171,6 +171,18 @@ pub(crate) fn seq_for_external(conn: &Connection, group_id: i64, external_messag
         .optional()?)
 }
 
+/// Recover a post committed just before the process stopped recording its Feishu ID.
+pub(super) fn already_received(conn: &Connection, group_id: i64, id: &str, request_key: &str) -> Result<bool> {
+    if seq_for_external(conn, group_id, id)?.is_some() { return Ok(true); }
+    let seq = conn.query_row("SELECT seq FROM butler_chat_group_message WHERE group_id=?1 AND request_key=?2",
+        params![group_id, request_key], |r| r.get(0)).optional()?;
+    if let Some(seq) = seq {
+        record_message(conn, id, group_id, seq, "inbound")?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// 一条群消息在飞书里对应的消息；长回复拆成多张卡片时取第一张。
 pub(crate) fn external_for_seq(conn: &Connection, group_id: i64, seq: i64) -> Result<Option<String>> {
     Ok(conn

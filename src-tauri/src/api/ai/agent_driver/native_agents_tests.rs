@@ -15,6 +15,24 @@ fn test_native_activity_checkpoint_timing() {
 }
 
 #[test]
+fn test_native_profile_permission_defaults_reach_dispatch_and_respect_proactive_mode() {
+    use crate::api::ai::agent_driver::queued_permission_fixture::Queue;
+    let queue = Queue::new();
+    for (driver, key, selected, proactive) in [
+        ("cursor", "cursor_auto_review", "off", "on"),
+        ("opencode", "opencode_permission", "allow", "default"),
+    ] {
+        let saved = AssistantModelConfig { id: 1, assistant_id: 1, assistant_model_id: 1,
+            name: key.into(), value: Some(selected.into()), value_type: "string".into() };
+        let mut config = configuration(&[saved], &[], None).unwrap();
+        config.load_dispatch_permissions(&queue.conn, queue.cid, driver, 1).unwrap();
+        assert_eq!(config.wire[key], selected);
+        config.apply_conversation_permissions(driver, crate::proactive::tools::PROACTIVE_RUN_KIND);
+        assert_eq!(config.wire[key], proactive);
+    }
+}
+
+#[test]
 fn test_next_permissions_launch_changes_only_for_startup_settings() {
     let signature = |driver, runtime, key: &str, value: &str| {
         let mut config = configuration(&[], &[], None).unwrap();

@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>飞书群里如何点名助手 · AIPP 1.8.1</title>
+<style>
+  * { box-sizing: border-box }
+  :root { color-scheme: light; font: 16px/1.55 "Inter","Microsoft YaHei",sans-serif; color:#182c40; background:#f3f6f9 }
+  body { margin:0 }
+  main { max-width:1060px; margin:auto; padding:32px 28px }
+  header p { margin:0; color:#48616e; font-size:13px }
+  h1 { margin:4px 0 20px; font-size:clamp(25px,4vw,36px); letter-spacing:-.04em }
+  .layout { display:grid; grid-template-columns:minmax(0,1fr) 248px; gap:30px; align-items:start }
+  .chat { border:1px solid #cdd8e0; border-radius:16px; overflow:hidden; background:white; box-shadow:0 14px 45px #17314e0c }
+  .bar { display:flex; align-items:center; gap:10px; padding:13px 20px; border-bottom:1px solid #dbe2e8 }
+  .icon { display:grid; place-items:center; flex:none; width:32px; height:32px; border-radius:10px; color:#fff; background:#177165; font-weight:650; font-size:14px }
+  .group-icon { background:#e4effd; color:#245498 }
+  .bar small { margin-left:auto; color:#526577 }
+  .feed { background:#f9fbfd; min-height:310px; padding:15px clamp(12px,3vw,26px) 20px }
+  .mine { display:flex; justify-content:flex-end; margin:0 0 14px }
+  .mine span { background:#dfedff; border-radius:14px 4px 14px 14px; padding:6px 16px }
+  .row { display:flex; gap:9px; align-items:flex-start }
+  .column { width:min(100%,420px); min-width:0 }
+  .sender { margin:0 0 5px; font-size:13px; color:#445b6b }
+  .card { background:#fff; border:1px solid #cadbd6; border-radius:11px }
+  .card-title { border-radius:10px 10px 0 0; padding:10px 16px; color:#176456; background:#e0f2eb; font-size:16px; margin:0 }
+  .fields { padding:12px 16px 15px }
+  label,.field-title { font-size:13px; font-weight:650; display:block; margin-bottom:4px }
+  details { position:relative; margin-bottom:10px }
+  summary,textarea { width:100%; border:1px solid #a8bac8; border-radius:6px; background:white; color:inherit; font:inherit; font-size:14px }
+  summary { display:flex; align-items:center; justify-content:space-between; cursor:pointer; padding:5px 10px; list-style:none }
+  summary::-webkit-details-marker { display:none }
+  summary::after { content:"⌄"; color:#526577 }
+  .options { position:absolute; z-index:1; top:calc(100% + 3px); width:100%; background:white; padding:4px; border:1px solid #c1d0db; border-radius:7px; box-shadow:0 5px 16px #1b35431c }
+  .options button { display:block; width:100%; padding:6px; text-align:left; background:transparent; color:inherit }
+  .options button:hover,.options button:focus-visible { background:#eaf2ff }
+  textarea { resize:vertical; min-height:53px; padding:7px 10px; display:block }
+  button { cursor:pointer; border:0; border-radius:6px; font:inherit; font-size:14px }
+  button:focus-visible,summary:focus-visible,textarea:focus-visible,a:focus-visible { outline:3px solid #217bcd; outline-offset:2px }
+  .primary { margin-top:10px; background:#215cbb; color:white; font-weight:600; padding:7px 15px }
+  button:disabled { cursor:default; color:#5a6b7a; background:#e2e8ee }
+  .composer { padding:12px 20px; border-top:1px solid #dbe2e8 }
+  .draft-wrap { display:flex; align-items:flex-end; gap:10px }
+  .draft-wrap textarea { flex:1; min-width:0; min-height:40px }
+  .draft-wrap button { flex:none; margin:0 }
+  .quiet { color:#526577; font-size:13px }
+  aside h2 { margin:2px 0 10px; font-size:18px }
+  ol { list-style:none; padding:0; margin:0; counter-reset:step }
+  li { counter-increment:step; margin:0 0 14px; padding-left:30px; position:relative; color:#435565; font-size:14px }
+  li::before { content:counter(step); position:absolute; left:0; top:1px; width:21px; height:21px; text-align:center; line-height:21px; font-size:12px; border-radius:50%; background:#dfe8ed }
+  li[aria-current="step"]::before { background:#176456; color:white }
+  li b { color:#223a49 }
+  .restart { background:white; border:1px solid #b8c7d1; padding:6px 12px; color:#294558 }
+  .receipt p { margin:0 0 4px; white-space:pre-wrap; overflow-wrap:anywhere }
+  footer { margin-top:20px; font-size:13px; color:#435565 }
+  a { color:#2159a2 }
+  [hidden] { display:none!important }
+  @media(max-width:760px) { main { padding:16px 12px } .layout { grid-template-columns:1fr; gap:16px } .bar,.composer { padding:10px 14px } aside { padding:0 4px } }
+</style>
+</head>
+<body><main>
+  <header><p>AIPP 1.8.1 · 需求 #391 · 交互示意</p><h1>在飞书群里点名助手</h1></header>
+  <div class="layout">
+    <section class="chat" aria-label="模拟飞书群聊">
+      <div class="bar"><span class="icon group-icon" aria-hidden="true">群</span><strong>产品讨论群</strong><small>已对接管家群</small></div>
+      <div class="feed">
+        <p class="mine" id="command"><span>点名</span></p>
+        <div class="row" id="bot"><span class="icon" aria-hidden="true">管</span><div class="column">
+          <p class="sender">AIPP 管家 · 机器人</p>
+          <div class="card">
+            <h2 class="card-title" id="cardTitle">点名助手</h2>
+            <form class="fields" id="form">
+              <span class="field-title" id="pickerTitle">发给哪位助手</span>
+              <details id="picker"><summary aria-labelledby="pickerTitle picked"><span id="picked">选择本群助手</span></summary>
+                <div class="options" id="options"><button type="button">研究员</button><button type="button">产品助手</button><button type="button">设计助手</button></div>
+              </details>
+              <label for="question">想让助手做什么</label>
+              <textarea id="question" rows="2" placeholder="例如，帮我查一下飞书群菜单的限制"></textarea>
+              <button class="primary" id="submit" disabled>提交给助手</button>
+            </form>
+            <div class="fields receipt" id="receipt" hidden><strong id="to"></strong><p id="bodyText"></p><span class="quiet">已提交到管家群</span></div>
+          </div>
+        </div></div>
+        <p class="quiet" id="empty" hidden>在下方发送「点名」，查看机器人返回的卡片。</p>
+      </div>
+      <div class="composer">
+        <label for="draft">飞书群消息输入框</label>
+        <div class="draft-wrap"><textarea id="draft" rows="1" placeholder="在这里试写一条群消息草稿"></textarea><button class="primary" type="button" id="send" disabled>发送</button></div>
+      </div>
+    </section>
+    <aside><h2>怎么操作</h2>
+      <ol><li><b>在群里发送「点名」</b><br>机器人读取这个管家群当前的助手名单，发一张卡片。</li>
+      <li aria-current="step"><b>在卡片里选助手、写问题</b><br>可以在下方群输入框留一段草稿，观察两个输入框的区别。</li>
+      <li><b>点击「提交给助手」</b><br>机器人在群卡片上显示收件助手和正文，AIPP 将请求交给选中的助手。</li></ol>
+      <button class="restart" type="button" id="restart">从发送「点名」开始</button>
+      <p class="quiet" id="hint" role="status">示意从收到卡片开始。现在可以选择助手。</p>
+    </aside>
+  </div>
+  <footer>本地交互示意，使用示例成员。飞书提供卡片表单与提交回调，「点名」和提交后的分派属于拟新增的 AIPP 功能。
+  <a href="https://open.feishu.cn/document/feishu-cards/card-json-v2-components/component-json-v2-overview">飞书卡片组件</a> · <a href="https://open.feishu.cn/document/feishu-cards/card-callback-communication">提交回调</a></footer>
+</main>
+<script>
+  const el = id => document.getElementById(id);
+  const steps = [...document.querySelectorAll('ol li')];
+  let stage = 1;
+  let selected = '';
+  function enableActions() {
+    el('submit').disabled = !selected || !el('question').value.trim();
+    el('send').disabled = stage !== 0 || el('draft').value.trim() !== '点名';
+  }
+  function showStage(next, hint) {
+    stage = next;
+    steps.forEach((step, i) => {
+      if (i === stage) step.setAttribute('aria-current', 'step');
+      else step.removeAttribute('aria-current');
+    });
+    el('command').hidden = el('bot').hidden = stage === 0;
+    el('empty').hidden = stage !== 0;
+    el('form').hidden = stage !== 1;
+    el('receipt').hidden = stage !== 2;
+    el('cardTitle').textContent = stage === 2 ? '点名已提交' : '点名助手';
+    el('hint').textContent = hint;
+    enableActions();
+  }
+  el('options').addEventListener('click', event => {
+    const choice = event.target.closest('button');
+    if (!choice) return;
+    selected = choice.textContent;
+    el('picked').textContent = selected;
+    el('picker').open = false;
+    el('question').focus();
+    enableActions();
+  });
+  el('picker').addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      el('picker').open = false;
+      el('picker').querySelector('summary').focus();
+    }
+  });
+  el('question').addEventListener('input', enableActions);
+  el('draft').addEventListener('input', enableActions);
+  el('form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (stage !== 1 || el('submit').disabled) return;
+    el('to').textContent = '发给 ' + selected;
+    el('bodyText').textContent = el('question').value.trim();
+    showStage(2, '模拟提交完成。请对照卡片回执和下方的群消息草稿。');
+  });
+  el('restart').addEventListener('click', () => {
+    selected = '';
+    el('picked').textContent = '选择本群助手';
+    el('picker').open = false;
+    el('question').value = '';
+    el('draft').value = '点名';
+    showStage(0, '点击群输入框旁的「发送」，然后在机器人返回的卡片里操作。');
+    el('send').focus();
+  });
+  el('send').addEventListener('click', () => {
+    if (el('send').disabled) return;
+    el('draft').value = '';
+    showStage(1, '已收到模拟卡片。请选择助手并填写问题。');
+    el('picker').querySelector('summary').focus();
+  });
+</script></body></html>

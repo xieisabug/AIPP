@@ -72,6 +72,18 @@ fn test_message_mapping_round_trip_prefers_first_card() {
 }
 
 #[test]
+fn test_repeated_inbound_recovers_mapping_after_post() {
+    let mut conn = setup();
+    let g = room(&mut conn, "项目组");
+    bind(&conn, "oc_1", g.id, "ou_owner").unwrap();
+    let key = "feishu:om_asset";
+    assert!(!already_received(&conn, g.id, "om_asset", key).unwrap());
+    let message = group::post_user(&mut conn, g.id, key, "@研究员 请审阅", None).unwrap();
+    assert!(already_received(&conn, g.id, "om_asset", key).unwrap());
+    assert_eq!(seq_for_external(&conn, g.id, "om_asset").unwrap(), Some(message.seq));
+}
+
+#[test]
 fn test_skip_backlog_keeps_latest_messages() {
     let mut conn = setup();
     let g = room(&mut conn, "周报小组");

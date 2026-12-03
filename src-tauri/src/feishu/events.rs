@@ -438,17 +438,6 @@ pub(super) fn parse_incoming_text_event(
     envelope: EventEnvelope,
 ) -> Result<Option<IncomingTextEvent>, String> {
     let event: EventBody = serde_json::from_value(envelope.event).map_err(|e| e.to_string())?;
-    if event.message.message_type != "text" {
-        return Ok(None);
-    }
-
-    let text_content: TextMessageContent =
-        serde_json::from_str(&event.message.content).map_err(|e| e.to_string())?;
-    let text = text_content.text.trim().to_string();
-    if text.is_empty() {
-        return Ok(None);
-    }
-
     let sender_open_id = event.sender.sender_id.open_id.trim().to_string();
     if sender_open_id.is_empty() {
         return Ok(None);
@@ -474,7 +463,17 @@ pub(super) fn parse_incoming_text_event(
     }
 
     let mentions = event.message.mentions.unwrap_or_default();
+    let (text, group_content) = if event.message.message_type == "text" {
+        let content: TextMessageContent = serde_json::from_str(&event.message.content).map_err(|e| e.to_string())?;
+        if content.text.trim().is_empty() { return Ok(None); }
+        (content.text.trim().to_string(), None)
+    } else if chat_type != "p2p" && !config.pairing_only {
+        (String::new(), Some((event.message.message_type, event.message.content)))
+    } else {
+        return Ok(None);
+    };
     Ok(Some(IncomingTextEvent {
+        group_content,
         message_id: event.message.message_id,
         sender_open_id,
         chat_id,
@@ -706,7 +705,7 @@ async fn process_incoming_text_message(
         {
             return Ok(());
         }
-        if !config.allow_group || !mentions_bot(&event.mentions, bot.as_deref()) {
+        if event.group_content.is_some() || !config.allow_group || !mentions_bot(&event.mentions, bot.as_deref()) {
             return Ok(());
         }
     }

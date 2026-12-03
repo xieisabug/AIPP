@@ -17,6 +17,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useFilteredModels, type ModelForSelect } from "@/hooks/useFilteredModels";
+import ButlerAgentProfileFields from "./ButlerAgentProfileFields";
 import AssistantProfileEditor from "./AssistantProfileEditor";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerMemoryPanel from "./ButlerMemoryPanel";
@@ -32,6 +33,8 @@ export interface ProfileModelChoice {
 export interface ProfileModelField {
     assistantType: number;
     typeName: string;
+    configs?: Record<string, string>;
+    reviewModelConfigured?: boolean;
     /** 当前模型；助手还没有模型时为 null。 */
     current: ProfileModelChoice | null;
 }
@@ -50,35 +53,17 @@ interface Props {
     memoryConversationId?: number;
     onClose: () => void;
     /** `model` 只在用户换了模型时传入，未改动为 undefined。 */
-    onSave: (name: string, appearance: ButlerAppearance, description?: string, model?: ProfileModelChoice) => Promise<void>;
+    onSave: (name: string, appearance: ButlerAppearance, description?: string, model?: ProfileModelChoice, configChanges?: Record<string, string>) => Promise<void>;
 }
 
 const optionValue = (model: ModelForSelect) => `${model.code}%%${model.llm_provider_id}`;
 
-/**
- * 智能体助手的提供商没有登记模型时，候选里只有一条代表提供商本身的选项（id 为 0、code 为 `acp`），
- * 新增助手选它会存成空模型代码（见后端 resolve_new_assistant_model），这里按同样规则反向对应。
- */
-const isProviderOnly = (field: ProfileModelField, model: ModelForSelect) => field.assistantType === 4 && model.id === 0;
-
-/** 助手当前模型对应的候选项：先按模型代码精确匹配；智能体助手再匹配同一提供商的“仅提供商”选项（如 Codex 的默认模型由其自身配置决定）。 */
-export function findCurrentModelOption(models: ModelForSelect[], field: ProfileModelField): ModelForSelect | undefined {
-    const current = field.current;
-    if (!current || current.providerId <= 0) return undefined;
-    const sameProvider = models.filter(model => model.llm_provider_id === current.providerId);
-    return sameProvider.find(model => !isProviderOnly(field, model) && model.code === current.modelCode)
-        ?? sameProvider.find(model => isProviderOnly(field, model));
-}
-
-export const toModelChoice = (field: ProfileModelField, model: ModelForSelect): ProfileModelChoice =>
-    ({ modelCode: isProviderOnly(field, model) ? "" : model.code, providerId: model.llm_provider_id });
-
 function ModelSelect({ field, picked, onPick }: { field: ProfileModelField; picked: ModelForSelect | null; onPick: (model: ModelForSelect | null) => void }) {
     const { models, loading, error } = useFilteredModels(field.assistantType);
-    const current = findCurrentModelOption(models, field);
+    const current = models.find(model => model.llm_provider_id === field.current?.providerId && model.code === field.current.modelCode);
     const shown = picked ?? current;
     return <div className="space-y-2">
-        <label htmlFor="assistant-profile-model" className="text-sm font-medium">{field.assistantType === 4 ? "模型 / 智能体提供商" : "模型"}</label>
+        <label htmlFor="assistant-profile-model" className="text-sm font-medium">模型</label>
         <Select value={shown ? optionValue(shown) : ""} disabled={loading || !!error} onValueChange={value => {
             const model = models.find(option => optionValue(option) === value);
             // 选回原来的模型等于没改，保存时不写模型。
@@ -133,6 +118,8 @@ export default function ButlerProfileDialog({ name: initialName, appearance: ini
     const [name, setName] = useState(initialName);
     const [description, setDescription] = useState(initialDescription ?? "");
     const [pickedModel, setPickedModel] = useState<ModelForSelect | null>(null);
+    const [agentChoice, setAgentChoice] = useState(modelField?.current ?? null);
+    const [agentChanges, setAgentChanges] = useState<Record<string, string>>({});
     const [appearance, setAppearance] = useState(initialAppearance ?? defaultAppearance);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
@@ -153,7 +140,13 @@ export default function ButlerProfileDialog({ name: initialName, appearance: ini
         try {
             // 编辑器不再提供动画开关，保存时统一开启（兼容旧配置里关掉的情况）。
             const next = { ...appearance, motion: true };
-            if (modelField) await onSave(name.trim(), next, description, pickedModel ? toModelChoice(modelField, pickedModel) : undefined);
+            if (modelField?.assistantType === 4) {
+                const changedModel = agentChoice && (agentChoice.providerId !== modelField.current?.providerId ||
+                    agentChoice.modelCode !== modelField.current?.modelCode) ? agentChoice : undefined;
+                const changes = Object.fromEntries(Object.entries(agentChanges).filter(([key, value]) => value !== (modelField.configs?.[key] ?? "")));
+                await onSave(name.trim(), next, description, changedModel, changes);
+            } else if (modelField) await onSave(name.trim(), next, description, pickedModel
+                ? { providerId: pickedModel.llm_provider_id, modelCode: pickedModel.code } : undefined);
             else if (initialDescription === undefined) await onSave(name.trim(), next);
             else await onSave(name.trim(), next, description);
             onClose();
@@ -180,7 +173,10 @@ export default function ButlerProfileDialog({ name: initialName, appearance: ini
                 <Input id="assistant-profile-type" value={modelField.typeName} disabled readOnly />
                 <p className="text-xs text-muted-foreground">类型创建后不能修改。</p>
             </div>
-            <ModelSelect field={modelField} picked={pickedModel} onPick={setPickedModel} />
+            {modelField.assistantType === 4 && assistantId != null
+                ? <ButlerAgentProfileFields assistantId={assistantId} field={modelField} choice={agentChoice} changes={agentChanges}
+                    disabled={saving} onEdit={(choice, changes) => { setAgentChoice(choice); setAgentChanges(changes); }} />
+                : <ModelSelect field={modelField} picked={pickedModel} onPick={setPickedModel} />}
         </>}
     </>;
     const errorLine = error && (

@@ -178,8 +178,7 @@ pub async fn get_agent_model_options(
     if detail.assistant.assistant_type != Some(4) {
         return Ok(Vec::new());
     }
-    let model = detail.model.first().ok_or("Agent 助手尚未配置提供商")?;
-    let persisted_provider_id = model.provider_id;
+    let persisted_provider_id = resolve_acp_provider_id(&detail.model, &detail.model_configs).unwrap_or_default();
     let provider_id = provider_id.filter(|value| *value > 0).unwrap_or(persisted_provider_id);
     if provider_id <= 0 {
         return Err("Agent 助手尚未配置提供商".into());
@@ -187,8 +186,8 @@ pub async fn get_agent_model_options(
     let llm_db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     let provider = llm_db.get_llm_provider(provider_id).map_err(|e| e.to_string())?;
     let provider_configs = llm_db.get_llm_provider_config(provider_id).map_err(|e| e.to_string())?;
-    let current_model = (provider_id == persisted_provider_id && !model.model_code.trim().is_empty())
-        .then(|| model.model_code.trim().to_string());
+    let current_model = detail.model.first().filter(|_| provider_id == persisted_provider_id)
+        .map(|model| model.model_code.trim()).filter(|code| !code.is_empty()).map(str::to_owned);
     let configured_effort = (provider_id == persisted_provider_id && current_model.is_some())
         .then(|| {
             detail
@@ -747,6 +746,7 @@ pub async fn save_assistant(
     ).map_err(|error| format!("保存助手指令失败：{error}"))?;
 
     // Save or update the AssistantModels
+    let mut first_model_id = None;
     for mut model in assistant_detail.model {
         if model.id == 0 {
             let result_id = assistant_db
@@ -768,6 +768,7 @@ pub async fn save_assistant(
                 )
                 .map_err(|e| e.to_string())?;
         }
+        first_model_id.get_or_insert(model.id);
     }
 
     // 旧版本把 Agent provider 同时存进 acp_provider。若该字段仍存在，
@@ -795,7 +796,7 @@ pub async fn save_assistant(
             let result_id = assistant_db
                 .add_assistant_model_config(
                     config.assistant_id,
-                    config.assistant_model_id,
+                    if config.assistant_model_id == 0 { first_model_id.unwrap_or(0) } else { config.assistant_model_id },
                     &config.name,
                     config.value.as_deref().unwrap_or(""),
                     &config.value_type,

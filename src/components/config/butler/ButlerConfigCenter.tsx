@@ -1,4 +1,4 @@
-import { FeishuMentionPermission } from "@/components/butler/FeishuPermissionPrompt";
+import { FeishuPermissionCheck } from "@/components/butler/FeishuPermissionPrompt";
 import { Input } from "@/components/ui/input";
 import { FeishuConnectionGuide, FeishuPermissionNotes, feishuAppConsoleUrl } from "@/components/butler/steps/StepFeishuGuide";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -835,7 +835,11 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                     {renderToggleRow("butler_feishu_receive_p2p", "私聊", "允许的用户可以私聊机器人。")}
                                     {renderToggleRow("butler_feishu_receive_group", "在未绑定的群里，@ 机器人时回复", "已绑定的管家群单独同步。")}
                                     {feishuGroupOn && feishuStatus.enabled && feishuStatus.app_id &&
-                                        <FeishuMentionPermission key={feishuStatus.app_id} appId={feishuStatus.app_id} />}
+                                        <FeishuPermissionCheck key={feishuStatus.app_id} appId={feishuStatus.app_id} access="mentions" />}
+                                    {feishuStatus.enabled && <div className={stackedRowClassName}>
+                                        <SettingRowText label="管家群附件" description="同步飞书群里的图片和文件需要消息读取权限。首次下载缺少权限时，机器人会私聊发送授权入口。" />
+                                        <FeishuPermissionCheck key={feishuStatus.app_id} appId={feishuStatus.app_id} access="attachments" />
+                                    </div>}
                                 </SettingsGroup>
 
                                 <Collapsible>

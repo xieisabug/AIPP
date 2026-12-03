@@ -203,6 +203,8 @@ pub(super) struct TextMessageContent {
 
 #[derive(Debug, Clone)]
 pub(super) struct IncomingTextEvent {
+    /// Native group payload for rich text and attachments. Parsed only after verifying the binding and sender.
+    pub(super) group_content: Option<(String, String)>,
     pub(super) message_id: String,
     pub(super) sender_open_id: String,
     pub(super) chat_id: Option<String>,
@@ -253,6 +255,8 @@ impl FeishuCardActionCallback {
 
 #[derive(Debug, Deserialize)]
 pub(super) struct FeishuCardActionEvent {
+    #[serde(default)]
+    pub(super) token: Option<String>,
     pub(super) operator: FeishuCardActionOperator,
     pub(super) action: FeishuCardActionDetail,
     #[serde(default)]

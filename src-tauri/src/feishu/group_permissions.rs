@@ -20,6 +20,7 @@ pub(super) enum GroupAccess {
     Mentions,
     Bind,
     CreateChat,
+    Attachments,
 }
 
 fn missing_scopes(scopes: &[Value], access: GroupAccess) -> Vec<&'static str> {
@@ -29,6 +30,12 @@ fn missing_scopes(scopes: &[Value], access: GroupAccess) -> Vec<&'static str> {
             && s["scope_name"].as_str().is_some_and(|name| names.contains(&name))
     });
     let mut missing = Vec::new();
+    if matches!(access, GroupAccess::Attachments) {
+        if !granted(&["im:message.history:readonly", "im:message:readonly", "im:message"]) {
+            missing.push("im:message.history:readonly");
+        }
+        return missing;
+    }
     let reads_group = granted(&["im:message.group_msg", "im:message.group_msg:readonly", "im:message.group_msg.include_bot:read"]);
     if matches!(access, GroupAccess::Mentions) {
         if !reads_group && !granted(&["im:message.group_at_msg:readonly", "im:message.group_at_msg", "im:message.group_at_msg.include_bot:readonly"]) {
@@ -82,3 +89,12 @@ pub(crate) async fn check_feishu_mention_permission(app: AppHandle, app_id: Stri
 #[cfg(test)]
 #[path = "group_permissions_tests.rs"]
 mod tests;
+
+#[tauri::command]
+pub(crate) async fn check_feishu_attachment_permission(app: AppHandle, app_id: String) -> Result<Option<PermissionTicket>, String> {
+    let config = load_runtime_config(&app).await?;
+    if config.app_id != app_id {
+        return Err("飞书机器人已更换，请重新检查。".into());
+    }
+    permission_ticket(&app, &config, GroupAccess::Attachments).await
+}

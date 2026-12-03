@@ -29,6 +29,11 @@ use crate::db::butler_group::{self as group, Message};
 use crate::db::conversation_db::ConversationDatabase;
 use crate::external_channels::presentation::split_group_text_for_feishu;
 
+#[path = "group_mentions.rs"]
+mod mentions;
+#[path = "group_media.rs"]
+mod media;
+
 pub(super) const CARD_ACTION_KEY: &str = "aipp_group";
 /// 从飞书写进管家群的用户发言使用这个请求标识前缀：既用于去重，也让同步任务不再把它发回飞书。
 const INBOUND_KEY_PREFIX: &str = "feishu:";
@@ -77,6 +82,7 @@ fn untrusted_reply(config: &FeishuRuntimeConfig) -> &'static str {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
+    Members,
     Bind,
     Unbind,
     Stop,
@@ -85,6 +91,7 @@ pub(super) enum Command {
 pub(super) fn parse_command(text: &str) -> Option<Command> {
     let normalized = text.trim().trim_end_matches(['。', '！', '!']).trim().to_lowercase();
     match normalized.as_str() {
+        "@" | "/@" | "/members" | "/at" => Some(Command::Members),
         "/bind" | "绑定群聊" | "绑定管家群" | "对接管家群" => Some(Command::Bind),
         "/unbind" | "解绑群聊" | "解绑管家群" | "解除绑定" | "取消对接" => Some(Command::Unbind),
         "/stop" | "停止" | "停止讨论" | "停止回复" => Some(Command::Stop),
@@ -312,7 +319,7 @@ fn button(text: &str, kind: &str, value: Value) -> Value {
 }
 
 /// 成员发言：标题栏是成员名和主题色，讨论时带“第 N/M 轮”标签。
-pub(super) fn member_card(name: &str, template: &str, round: Option<(i64, i64)>, part: &str) -> Result<Value, String> {
+pub(super) fn member_card(name: &str, template: &str, round: Option<(i64, i64)>, part: &str, mention_group: Option<i64>) -> Result<Value, String> {
     let mut card = build_feishu_markdown_card(part)?;
     let mut title = header(name, template);
     if let Some((round, rounds)) = round {
@@ -323,6 +330,10 @@ pub(super) fn member_card(name: &str, template: &str, round: Option<(i64, i64)>,
         }]);
     }
     card["header"] = title;
+    if let Some(group_id) = mention_group {
+        let elements = card["body"]["elements"].as_array_mut().ok_or("成员回复卡片缺少正文")?;
+        elements.push(mentions::open_button(group_id));
+    }
     Ok(card)
 }
 
@@ -365,10 +376,11 @@ pub(super) fn ended_card(title: &str, detail: &str) -> Value {
 
 const BOUND_USAGE: &str = "直接在群里说话就会交给群里的助手；`@成员名` 点名，回复某张卡片就是对他说。发送 /stop 停止进行中的回复，/unbind 解除对接。";
 
-pub(super) fn bound_card(name: &str, members: &[String]) -> Value {
+pub(super) fn bound_card(group_id: i64, name: &str, members: &[String]) -> Value {
     system_card(&format!("已对接管家群「{name}」"), "green", vec![
         markdown(format!("成员：{}", members.join("、"))),
         markdown(BOUND_USAGE),
+        mentions::open_button(group_id),
     ])
 }
 
@@ -456,17 +468,21 @@ pub(super) async fn handle_incoming(
 
     if !trusted(config, &event.sender_open_id) {
         debug!(chat_id, sender = %event.sender_open_id, "ignored message from a Feishu user outside the allowlist in a bound group");
-        if command.is_some() {
+        if command.is_some() && command != Some(Command::Members) {
             say(app, config, &chat_id, Some(&event.message_id), untrusted_reply(config)).await?;
         }
         return Ok(Inbound::Handled);
     }
 
     match command {
+        Some(Command::Members) => {
+            mentions::open(app, config, &chat_id, &event.sender_open_id, binding.group_id).await?;
+            return Ok(Inbound::Handled);
+        }
         Some(Command::Bind) => {
             let group_id = binding.group_id;
             let (name, members) = db(app, move |conn| room_summary(conn, group_id)).await?;
-            let card = bound_card(&name, &members);
+            let card = bound_card(group_id, &name, &members);
             send_card(app, config, &chat_id, Some(&event.message_id), Ok(card), &format!("已对接管家群「{name}」"), &format!("aipp-bind-{}", event.message_id)).await?;
             return Ok(Inbound::Handled);
         }
@@ -487,17 +503,55 @@ pub(super) async fn handle_incoming(
         None => {}
     }
 
-    if text.is_empty() {
+    let group_id = binding.group_id;
+    let key = format!("{INBOUND_KEY_PREFIX}{}", event.message_id);
+    let request_key = key.clone();
+    let external = event.message_id.clone();
+    if db(app, move |conn| store::already_received(conn, group_id, &external, &request_key)).await? {
         return Ok(Inbound::Handled);
     }
-    let group_id = binding.group_id;
+    let pending = mentions::current(config, &chat_id, &event.sender_open_id, group_id).filter(mentions::Panel::is_armed);
+    let (text, resources) = if let Some((kind, raw)) = &event.group_content {
+        match media::parse(kind, raw) {
+            Ok(Some((body, resources))) => (clean_text(&body, &event.mentions, bot), resources),
+            result => {
+                if let Some(panel) = &pending {
+                    mentions::close(app, config, &chat_id, &event.sender_open_id, panel).await;
+                    return Err(result.err().unwrap_or_else(|| format!("飞书暂不支持同步此消息类型（{kind}），请重新点名并发送文本、图片或文件。")));
+                }
+                result?;
+                return Ok(Inbound::Handled);
+            }
+        }
+    } else { (text, vec![]) };
+    if text.is_empty() && resources.is_empty() {
+        if let Some(panel) = &pending {
+            mentions::close(app, config, &chat_id, &event.sender_open_id, panel).await;
+            return Err("本条消息没有可同步的正文或附件。请重新点名并发送消息。".into());
+        }
+        return Ok(Inbound::Handled);
+    }
     let parent = event.parent_id.clone().filter(|id| !id.trim().is_empty());
     let reply_to = match parent {
         Some(parent) => db(app, move |conn| store::seq_for_external(conn, group_id, &parent)).await?,
         None => None,
     };
-    let key = format!("{INBOUND_KEY_PREFIX}{}", event.message_id);
-    let message = crate::api::butler_group::post_butler_group_message(app.clone(), group_id, key, text, reply_to, None).await?;
+    let consumed = if let Some(panel) = &pending {
+        let body = mentions::native_body(app, group_id, text, reply_to, panel).await;
+        mentions::close(app, config, &chat_id, &event.sender_open_id, panel).await;
+        body?
+    } else {
+        text
+    };
+    let attachments = media::import(app, config, event, resources).await?;
+    let ids = attachments.iter().map(|file| file.attachment_id).collect();
+    let message = match crate::api::butler_group::post_butler_group_message(app.clone(), group_id, key, consumed, reply_to, Some(ids)).await {
+        Ok(message) => message,
+        Err(error) => {
+            media::discard(app, attachments).await;
+            return Err(error);
+        }
+    };
     let external = event.message_id.clone();
     db(app, move |conn| store::record_message(conn, &external, group_id, message.seq, "inbound")).await?;
     info!(chat_id, group_id, seq = message.seq, "Feishu group message posted to butler group");
@@ -531,6 +585,16 @@ pub(super) async fn handle_card_action(app: &AppHandle, config: &FeishuRuntimeCo
     let event = callback.event();
     let value = event.action.value.clone().unwrap_or_default();
     let operator = event.operator.open_id.clone();
+    if value[CARD_ACTION_KEY].as_str() == Some("mention") {
+        let result = mentions::handle_action(app, config, event, &value).await;
+        if let Err(error) = &result {
+            let message = format!("点名操作未完成：{error}");
+            if let Err(delivery_error) = super::api::send_text_message_to_open_id(app, config, &operator, &message).await {
+                warn!(%delivery_error, "failed to deliver Feishu mention action error to its operator");
+            }
+        }
+        return result;
+    }
     let card_message = event.context.as_ref().and_then(|c| normalize_optional_id(c.open_message_id.clone()));
     let chat_id = value["chat_id"].as_str().map(str::to_string)
         .or_else(|| event.context.as_ref().and_then(|c| normalize_optional_id(c.open_chat_id.clone())));
@@ -619,7 +683,7 @@ async fn bind_chat(app: &AppHandle, config: &FeishuRuntimeConfig, chat_id: &str,
         }
     };
     crate::api::butler_group::changed(app, group_id);
-    let card = bound_card(&name, &members);
+    let card = bound_card(group_id, &name, &members);
     match card_message {
         Some(message) => patch_card(app, config, message, &card).await,
         None => send_card(app, config, chat_id, None, Ok(card), &format!("已对接管家群「{name}」。{BOUND_USAGE}"), &format!("aipp-bound-{group_id}")).await.map(|_| ()),
@@ -645,6 +709,7 @@ async fn unbind(app: &AppHandle, config: &FeishuRuntimeConfig, group_id: i64) ->
             warn!(group_id, %error, "failed to close Feishu status card after unbinding");
         }
     }
+    mentions::clear_group(app, config, &binding.chat_id, group_id).await;
     Ok(format!("已解除与管家群「{name}」的对接。需要重新对接时，在群里 @ 机器人并发送 /bind。"))
 }
 
@@ -837,6 +902,12 @@ async fn deliver(app: &AppHandle, config: &FeishuRuntimeConfig, chat_id: &str, m
         return db(app, move |conn| store::record_message(conn, &id, group_id, seq, "outbound")).await;
     }
     let from_user = message.from_user();
+    if from_user && message.request_key.as_deref().is_some_and(|key| key.starts_with(mentions::FORM_PREFIX)) {
+        let echo = format!("群内提问：{}", message.body);
+        let payload = with_uuid(build_feishu_text_payload(&echo), &uuid);
+        let id = send_payload(app, config, chat_id, None, payload).await?;
+        return db(app, move |conn| store::record_message(conn, &id, group_id, seq, "outbound")).await;
+    }
     if from_user && message.request_key.as_deref().is_some_and(|key| key.starts_with(INBOUND_KEY_PREFIX)) {
         return Ok(());
     }
@@ -858,7 +929,8 @@ async fn deliver(app: &AppHandle, config: &FeishuRuntimeConfig, chat_id: &str, m
             (desktop_user_card(part, index == 0), format!("你在桌面说：\n{part}"))
         } else {
             (
-                member_card(&message.sender_name, member_template(message.sender_assistant), round, part),
+                member_card(&message.sender_name, member_template(message.sender_assistant), round, part,
+                    (index + 1 == parts.len()).then_some(group_id)),
                 format!("{}：\n{part}", message.sender_name),
             )
         };

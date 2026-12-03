@@ -18,14 +18,7 @@ import { useFilteredProviders } from "@/hooks/useFilteredProviders";
 import { useIsMobilePlatform, usePlatform } from "@/hooks/use-platform";
 import type { PluginAssistantFormFieldContribution } from "@/services/PluginRuntime";
 import type { AgentModelOption } from "@/utils/agentDefaults";
-import { buildNativeAgentApprovalFields } from "./nativeAgentApprovalFields";
-import {
-    CODEX_APPROVALS_REVIEWERS,
-    CODEX_APPROVAL_POLICIES,
-    CODEX_SANDBOX_MODES,
-    permissionLabel,
-    permissionSelectOptions,
-} from "@/data/agentPermissions";
+import { buildCodexApprovalFields, buildNativeAgentApprovalFields, usesClaudePermissionMode, hasReviewModel } from "./nativeAgentApprovalFields";
 
 const CLAUDE_EFFORT_LABELS: Record<string, string> = {
     default: "CLI 默认",
@@ -230,21 +223,12 @@ export const useAssistantFormConfig = ({
             const agentProvider = agentProviders.find((provider) => provider.id.toString() === currentProviderId);
             const agentApiType = agentProvider?.api_type ?? "";
             // Legacy ACP providers can launch the official CLI directly. The claude-code-acp adapter uses ACP permissions.
-            const usesClaudeCli = agentApiType === "acp" && (providerConfigMap.claude_cli_command?.trim() ||
-                /(?:^|[/\\])claude(?:\.(?:exe|com|cmd|bat|ps1))?$/i.test(providerConfigMap.acp_cli_command?.trim() || ""));
+            const usesClaudeCli = usesClaudePermissionMode(agentApiType, providerConfigMap);
             const selectedAgentModel = agentModelOptions.find(option =>
                 option.code === `${currentAssistant.model[0]?.model_code}%%${currentProviderId}`
             ) ?? agentModelOptions.find(option => option.is_default);
             const inheritedClaudeEffort = CLAUDE_EFFORT_LABELS[providerConfigMap.claude_effort || "default"] ?? (providerConfigMap.claude_effort || "CLI 默认");
-            const inheritedCodexApproval = permissionLabel(CODEX_APPROVAL_POLICIES, providerConfigMap.codex_approval_policy || "on-request");
-            const inheritedCodexSandbox = permissionLabel(CODEX_SANDBOX_MODES, providerConfigMap.codex_sandbox || "workspace-write");
-            const inheritedCodexReviewer = permissionLabel(CODEX_APPROVALS_REVIEWERS, providerConfigMap.codex_approvals_reviewer || "user");
-
-            const reviewModelConfigured = Boolean(
-                (getConfigValue("conversation_summary", "auto_review_model").trim()
-                    && /^[1-9]\d*$/.test(getConfigValue("conversation_summary", "auto_review_provider_id").trim()))
-                || getConfigValue("conversation_summary", "default_decision_model").includes("%%")
-            );
+            const reviewModelConfigured = hasReviewModel(getConfigValue);
             const nativeAgentApprovalFields = buildNativeAgentApprovalFields(
                 usesClaudeCli ? "claude_sdk" : agentApiType,
                 getAcpConfigValue,
@@ -389,55 +373,7 @@ export const useAssistantFormConfig = ({
                             handleConfigChange("acp_additional_args", value, "string"),
                     },
                 },
-                ...(isCodexProvider
-                    ? [
-                          {
-                              key: "codex_approval_policy",
-                              config: {
-                                  type: "select" as const,
-                                  label: "审批策略",
-                                  value: getAcpConfigValue("codex_approval_policy", "") || "default",
-                                  options: [
-                                      { value: "default", label: `跟随提供商（当前：${inheritedCodexApproval}）` },
-                                      ...permissionSelectOptions(CODEX_APPROVAL_POLICIES),
-                                  ],
-                                  tooltip: "Codex 什么时候请求你审批；默认跟随提供商配置",
-                                  onChange: (value: string | boolean) =>
-                                      handleConfigChange("codex_approval_policy", value, "string"),
-                              },
-                          },
-                          {
-                              key: "codex_sandbox",
-                              config: {
-                                  type: "select" as const,
-                                  label: "沙箱模式",
-                                  value: getAcpConfigValue("codex_sandbox", "") || "default",
-                                  options: [
-                                      { value: "default", label: `跟随提供商（当前：${inheritedCodexSandbox}）` },
-                                      ...permissionSelectOptions(CODEX_SANDBOX_MODES),
-                                  ],
-                                  tooltip: "Codex 命令执行的沙箱范围；默认跟随提供商配置",
-                                  onChange: (value: string | boolean) =>
-                                      handleConfigChange("codex_sandbox", value, "string"),
-                              },
-                          },
-                          {
-                              key: "codex_approvals_reviewer",
-                              config: {
-                                  type: "select" as const,
-                                  label: "审批人",
-                                  value: getAcpConfigValue("codex_approvals_reviewer", "") || "default",
-                                  options: [
-                                      { value: "default", label: `跟随提供商（当前：${inheritedCodexReviewer}）` },
-                                      ...permissionSelectOptions(CODEX_APPROVALS_REVIEWERS),
-                                  ],
-                                  tooltip: "Codex 的审批请求由你处理，还是交给审核子代理自动审核；默认跟随提供商配置",
-                                  onChange: (value: string | boolean) =>
-                                      handleConfigChange("codex_approvals_reviewer", value, "string"),
-                              },
-                          },
-                      ]
-                    : []),
+                ...(isCodexProvider ? buildCodexApprovalFields(getAcpConfigValue, handleConfigChange, providerConfigMap) : []),
                 ...nativeAgentApprovalFields,
                 {
                     key: "dynamic_mcp_loading_enabled",

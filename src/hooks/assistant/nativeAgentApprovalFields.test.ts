@@ -9,7 +9,7 @@ describe("buildNativeAgentApprovalFields", () => {
         expect(keys(buildNativeAgentApprovalFields("pi", getter({}), vi.fn(), true))).toEqual(["pi_approval", "tool_review_mode"]);
         expect(keys(buildNativeAgentApprovalFields("kiro", getter({}), vi.fn(), true))).toEqual(["kiro_autopilot", "tool_review_mode"]);
         expect(keys(buildNativeAgentApprovalFields("antigravity", getter({}), vi.fn(), true))).toEqual(["antigravity_mode", "tool_review_mode"]);
-        expect(keys(buildNativeAgentApprovalFields("opencode", getter({}), vi.fn(), true))).toEqual(["opencode_approval_notice", "tool_review_mode"]);
+        expect(keys(buildNativeAgentApprovalFields("opencode", getter({}), vi.fn(), true))).toEqual(["opencode_permission", "tool_review_mode"]);
     });
 
     it.each(["claude_sdk", "anthropic", "acp"])("should persist AIPP approval mode for %s", (apiType) => {
@@ -54,8 +54,8 @@ describe("buildNativeAgentApprovalFields", () => {
         expect(field.config.value).toBe("off");
     });
 
-    it("should only explain Cursor's built-in review and leave other agents untouched", () => {
-        expect(keys(buildNativeAgentApprovalFields("cursor", getter({}), vi.fn(), true))).toEqual(["cursor_approval_notice"]);
+    it("should offer Cursor native auto-review without an AIPP approval option", () => {
+        expect(keys(buildNativeAgentApprovalFields("cursor", getter({}), vi.fn(), true))).toEqual(["cursor_auto_review"]);
         expect(buildNativeAgentApprovalFields("codex_app_server", getter({}), vi.fn(), true)).toEqual([]);
     });
 
@@ -80,7 +80,7 @@ describe("buildNativeAgentApprovalFields", () => {
 
 describe("isAgentAssistantField", () => {
     it("should persist agent settings but not display-only notices", () => {
-        for (const key of ["acp_working_directory", "codex_sandbox", "pi_approval", "kiro_autopilot", "antigravity_mode"]) expect(isAgentAssistantField(key)).toBe(true);
+        for (const key of ["acp_working_directory", "codex_sandbox", "pi_approval", "kiro_autopilot", "antigravity_mode", "cursor_auto_review", "opencode_permission"]) expect(isAgentAssistantField(key)).toBe(true);
         for (const key of ["opencode_approval_notice", "cursor_approval_notice", "tool_review_model_hint"]) expect(isAgentAssistantField(key)).toBe(false);
     });
 });

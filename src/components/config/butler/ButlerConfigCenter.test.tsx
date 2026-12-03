@@ -41,6 +41,8 @@ it("keeps manual Open ID entry in advanced settings even when an app needs accou
     mockInvokeHandler("get_all_feature_config", () => feishu(false));
     const { unmount } = render(<ButlerConfigCenter subNav="feishu" />);
     expect(await screen.findByText("接入设置")).toBeVisible();
+    // A bound group's attachment access is independent of replies in unbound groups.
+    expect(screen.getByRole("button", { name: "检查附件权限" })).toBeEnabled();
     expect(screen.queryByText("允许的用户 Open ID")).toBeNull();
     expect(screen.queryByText("App ID ·", { exact: false })).toBeNull();
     fireEvent.click(screen.getByText("高级设置"));
