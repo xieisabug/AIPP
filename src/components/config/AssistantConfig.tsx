@@ -259,7 +259,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
                 );
                 setAgentModelOptions(ownOptions);
                 if (selection.model) {
-                    const genericEffort = agentKind === "claude_sdk" ? undefined : selection.effort;
+                    const genericEffort = ["claude_sdk", "antigravity"].includes(agentKind) ? undefined : selection.effort;
                     applyAgentModelSelection(selection.model.code, genericEffort);
                     // 加载时自动解析的默认模型/推理强度属于已加载状态，不是用户编辑
                     if (providerId == null) {

@@ -18,6 +18,7 @@ import { useFilteredProviders } from "@/hooks/useFilteredProviders";
 import { useIsMobilePlatform, usePlatform } from "@/hooks/use-platform";
 import type { PluginAssistantFormFieldContribution } from "@/services/PluginRuntime";
 import type { AgentModelOption } from "@/utils/agentDefaults";
+import AntigravityEffortSelect from "@/components/config/assistant/AntigravityEffortSelect";
 import { buildCodexApprovalFields, buildNativeAgentApprovalFields, usesClaudePermissionMode, hasReviewModel } from "./nativeAgentApprovalFields";
 
 const CLAUDE_EFFORT_LABELS: Record<string, string> = {
@@ -258,6 +259,9 @@ export const useAssistantFormConfig = ({
                             const apiType = agentProviders.find(
                                 (provider) => provider.id.toString() === providerId
                             )?.api_type;
+                            if (apiType === "antigravity" && providerId !== currentProviderId && getAcpConfigValue("antigravity_effort", "")) {
+                                handleConfigChange("antigravity_effort", "", "string");
+                            }
                             onAgentProviderChange(providerId, apiType);
                         },
                     },
@@ -281,6 +285,9 @@ export const useAssistantFormConfig = ({
                                   tooltip: agentModelError ?? "读取智能体当前可用模型；默认项复用本机配置",
                                   onChange: (value: string | boolean) => {
                                       const model = agentModelOptions.find((option) => option.code === value);
+                                      if (agentApiType === "antigravity" && model?.code !== selectedAgentModel?.code && getAcpConfigValue("antigravity_effort", "")) {
+                                          handleConfigChange("antigravity_effort", "", "string");
+                                      }
                                       const claudeEffort = getAcpConfigValue("claude_effort", "");
                                       if (agentApiType === "claude_sdk" && model && claudeEffort &&
                                           !model.efforts.includes(claudeEffort)) {
@@ -289,10 +296,23 @@ export const useAssistantFormConfig = ({
                                       const effort = model?.default_effort && model.efforts.includes(model.default_effort)
                                           ? model.default_effort
                                           : (model?.efforts[0] ?? "");
-                                      onAgentModelChange(String(value), agentApiType === "claude_sdk" ? undefined : effort);
+                                      onAgentModelChange(String(value), ["claude_sdk", "antigravity"].includes(agentApiType) ? undefined : effort);
                                   },
                               },
                           },
+                          ...(agentApiType === "antigravity" ? [{
+                              key: "antigravity_effort",
+                              config: {
+                                  type: "custom" as const, label: "默认思考强度",
+                                  value: getAcpConfigValue("antigravity_effort", ""),
+                                  customRender: () => React.createElement(AntigravityEffortSelect, {
+                                      assistantId: currentAssistant.assistant.id, providerId: Number(currentProviderId),
+                                      modelCode: currentAssistant.model[0]?.model_code ?? "",
+                                      value: getAcpConfigValue("antigravity_effort", ""),
+                                      onChange: (value: string) => handleConfigChange("antigravity_effort", value, "string"),
+                                  }),
+                              },
+                          }] : []),
                           ...(agentApiType === "claude_sdk" ? [{
                               key: "claude_effort",
                               config: {

@@ -137,6 +137,32 @@ describe("assistant configuration save button", () => {
         await waitFor(() => expect(button).toBeDisabled());
     });
 
+    it("should save the Antigravity model's advertised effort from the role and model tab", async () => {
+        const agent = assistant(1);
+        agent.assistant.assistant_type = 4;
+        mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: "antigravity" }));
+        mockInvokeHandler("get_filtered_providers", () => [{ id: 3, name: "Antigravity", api_type: "antigravity" }]);
+        mockInvokeHandler("get_llm_provider_config", () => []);
+        mockInvokeHandler("get_agent_model_options", () => [{ code: "Alpha%%3", name: "Alpha", provider_id: 3, efforts: [] }]);
+        mockInvokeHandler("get_antigravity_effort_options", () => [{ value: "high", label: "High" }]);
+        mockInvokeHandler("get_assistants", () => [agent.assistant]);
+        mockInvokeHandler("get_assistant", () => structuredClone(agent));
+        const save = vi.fn(async (_detail: AssistantDetail) => {});
+        mockInvokeHandler("save_assistant", args => save(args?.assistantDetail as AssistantDetail));
+        const user = userEvent.setup();
+        render(<AssistantConfig pluginList={[]} navigateTo={() => undefined} />);
+        const button = await screen.findByRole("button", { name: "保存配置" });
+        const effort = await screen.findByRole("combobox", { name: "默认思考强度" });
+        await waitFor(() => expect(effort).toBeEnabled());
+        await chooseOption(effort, "高");
+        await chooseOption(effort, "跟随模型");
+        await waitFor(() => expect(button).toBeDisabled());
+        await chooseOption(effort, "高");
+        await user.click(button);
+        await waitFor(() => expect(save).toHaveBeenCalledOnce());
+        expect(save.mock.calls[0][0].model_configs).toContainEqual(expect.objectContaining({ name: "antigravity_effort", value: "high" }));
+    });
+
     it("should persist a legacy agent's first opt-out from dynamic MCP loading", async () => {
         const agent = assistant(1);
         agent.assistant.assistant_type = 4;

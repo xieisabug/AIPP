@@ -59,7 +59,7 @@ impl AgentDriver for NativeDriver {
     fn config_schema(&self) -> Vec<AgentConfigField> {
         ["agent_node_command", "agent_cli_command", "agent_sdk_directory", "acp_working_directory", "acp_env_vars",
             "antigravity_runtime", "antigravity_harness", "antigravity_auth_method", "antigravity_api_key", "kiro_agent", "kiro_effort", "cursor_api_key",
-            "pi_approval", "kiro_autopilot", "antigravity_mode", "cursor_auto_review", "opencode_permission", "tool_review_mode"]
+            "pi_approval", "kiro_autopilot", "antigravity_mode", "antigravity_effort", "cursor_auto_review", "opencode_permission", "tool_review_mode"]
             .iter().map(|name| AgentConfigField { name: name.to_string(), required: false, value_type: AgentConfigValueType::String })
             .chain(std::iter::once(AgentConfigField { name: "proxy_enabled".into(), required: false, value_type: AgentConfigValueType::Boolean })).collect()
     }
@@ -68,6 +68,11 @@ impl AgentDriver for NativeDriver {
         let model = model_override.map(str::to_owned).or_else(|| request.assistant.model.first().map(|model| model.model_code.clone())).filter(|s| !s.is_empty() && s != DEFAULT_MODEL);
         let mut config = configuration_with_review_default(&request.assistant.model_configs, &instance.configs, model,
             crate::mcp::tool_review::has_configured_review_model(request.feature_configs))?;
+        let assistant_model = request.assistant.model.first().map(|saved| saved.model_code.as_str())
+            .filter(|code| !code.is_empty() && *code != DEFAULT_MODEL);
+        if self.0 == "antigravity" && model_override.is_some() && config.wire["model"].as_str() != assistant_model {
+            config.wire["antigravity_effort"] = Value::Null;
+        }
         if let Some(overrides) = request.overrides {
             for (key, value) in overrides {
                 if !value.is_null() && value.as_str() != Some("") {
@@ -246,6 +251,7 @@ fn configuration_with_review_default(models: &[AssistantModelConfig], providers:
     let wire = json!({ "cwd": cwd, "command": get("agent_cli_command"), "sdk_directory": get("agent_sdk_directory"), "model": model,
         "runtime": get("antigravity_runtime"), "harness": get("antigravity_harness"), "auth_method": get("antigravity_auth_method"),
         "auth_key": get("antigravity_api_key"), "kiro_agent": get("kiro_agent"), "kiro_effort": get("kiro_effort"),
+        "antigravity_effort": setting(models, &[], "antigravity_effort"),
         "pi_approval": get("pi_approval"), "kiro_autopilot": get("kiro_autopilot"), "antigravity_mode": get("antigravity_mode"),
         "cursor_auto_review": setting(models, &[], "cursor_auto_review"),
         "opencode_permission": setting(models, &[], "opencode_permission"),

@@ -146,7 +146,7 @@ export function useAssistantSetupEditor(
                     detail.model_configs.find((config) => config.name === "reasoning_effort")?.value,
                 );
                 if (selection.model) {
-                    const genericEffort = runtime.agent_kind === "claude_sdk" ? undefined : selection.effort;
+                    const genericEffort = ["claude_sdk", "antigravity"].includes(runtime.agent_kind) ? undefined : selection.effort;
                     applyAgentModelSelection(selection.model.code, genericEffort);
                     // 自动解析出的默认值属于已加载状态，不算用户修改
                     baselineRef.current = {

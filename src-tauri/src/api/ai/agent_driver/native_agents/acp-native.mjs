@@ -379,6 +379,15 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
     const result = await request('session/set_config_option', { sessionId: session, configId: key, value });
     updateOptions(result.configOptions);
   };
+  const thoughtLevelOption = () => options.find(o => o.type === 'select' && (o.category === 'thought_level' || o.id === 'thought_level'));
+  const selectAntigravityModel = async value => {
+    const option = options.find(o => o.category === 'model' || o.id === 'model');
+    if (value && option?.currentValue !== value) {
+      await configure(option?.id || 'model', value);
+      const selected = options.find(o => o.category === 'model' || o.id === 'model');
+      if (selected?.currentValue !== value) throw new RequestRejected('Antigravity 未确认所选模型：' + value);
+    }
+  };
   try {
     const init = await request('initialize', { protocolVersion: 1, clientInfo: { name: 'aipp', title: 'AIPP', version: '0.4.3' },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
@@ -397,6 +406,13 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
       return { close, async models() {
         const result = await request('session/new', { cwd: config.cwd, mcpServers: [] });
         return sessionModels(result.configOptions, result.models);
+      }, async effortLevels() {
+        const result = await request('session/new', { cwd: config.cwd, mcpServers: [] });
+        session = result.sessionId;
+        legacyModels = result.models;
+        updateOptions(result.configOptions ?? []);
+        await selectAntigravityModel(config.model);
+        return choices(thoughtLevelOption()).map(c => ({ value: c.value, label: c.name || c.value }));
       } };
     }
     const sessionAppend = driver === 'antigravity' && Boolean(config.butlerInstructions)
@@ -432,8 +448,18 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
       advertisedModes = result.modes?.availableModes?.map(mode => mode.id) ?? [];
       await configure('antigravity_mode', cliAutoApproval(config) ? 'default' : selectedMode);
     }
-    if (config.model) await configure('model', config.model);
-    if (config.kiro_effort) {
+    if (driver === 'antigravity') {
+      await selectAntigravityModel(config.model);
+      if (!config.session && config.antigravity_effort) {
+        const level = thoughtLevelOption();
+        if (!choices(level).some(c => c.value === config.antigravity_effort))
+          throw new RequestRejected('当前 Antigravity 模型不支持已保存的思考强度：' + config.antigravity_effort);
+        await configure(level.id, config.antigravity_effort);
+        if (thoughtLevelOption()?.currentValue !== config.antigravity_effort)
+          throw new RequestRejected('Antigravity 未确认所选思考强度：' + config.antigravity_effort);
+      }
+    } else if (config.model) await configure('model', config.model);
+    if (driver === 'kiro' && config.kiro_effort) {
       // Kiro updates effort asynchronously after a model write. Do not silently
       // accept an unsupported level or reuse the previous model's choices.
       if (config.model) {

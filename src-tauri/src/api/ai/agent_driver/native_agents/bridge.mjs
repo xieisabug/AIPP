@@ -43,6 +43,10 @@ jsonLines(process.stdin, request => {
           }
         } finally { await login.close(); }
       } else throw new Error(`Browser login is not supported by ${request.driver}`);
+    } else if (request.type === 'antigravity_efforts') {
+      const probe = await drivers.antigravity({ ...request.config, probe: true }, emit);
+      try { data = await probe.effortLevels(); }
+      finally { await probe.close(); }
     } else if (request.type === 'detect') {
       data = { node: nodeRuntime(), commands: await detect(request.commands || [], { firstWorking: request.firstWorking }) };
     } else if (request.type === 'exec') {

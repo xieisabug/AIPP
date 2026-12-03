@@ -6,6 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex}};
 use tokio::sync::Mutex as AsyncMutex;
+use tauri::Manager;
 
 type Models = Vec<(String, String)>;
 static GATES: LazyLock<Mutex<HashMap<i64, Arc<AsyncMutex<()>>>>> = LazyLock::new(Default::default);
@@ -96,3 +97,29 @@ pub(crate) async fn models(app: &tauri::AppHandle, id: i64, config: NativeConfig
 #[cfg(test)]
 #[path = "antigravity_catalog_tests.rs"]
 mod tests;
+
+/// Probe only the model the user is editing, using the provider's account and the
+/// assistant's launch settings. Keep the persistent model list independent of this session.
+#[tauri::command]
+pub(crate) async fn get_antigravity_effort_options(app: tauri::AppHandle, assistant_id: i64,
+    provider_id: i64, model_code: String) -> Result<Value, String> {
+    let assistant = crate::api::assistant_api::get_assistant(app.clone(), assistant_id)?;
+    let settings = {
+        let db = LLMDatabase::new(&app).map_err(|e| e.to_string())?;
+        let provider = db.get_llm_provider(provider_id).map_err(|e| e.to_string())?;
+        if assistant.assistant.assistant_type != Some(4) || provider.api_type != "antigravity" {
+            return Err("请选择 Antigravity 智能体提供商".into());
+        }
+        db.get_llm_provider_config(provider_id).map_err(|e| e.to_string())?
+    };
+    let model = Some(model_code).filter(|code| !code.is_empty() && code != super::DEFAULT_MODEL);
+    let mut config = super::configuration(&assistant.model_configs, &settings, model).map_err(|e| e.to_string())?;
+    super::configure_instance(&app, provider_id, "antigravity", &mut config).map_err(|e| e.to_string())?;
+    let state = app.state::<crate::FeatureConfigState>();
+    let proxy = crate::api::ai::config::agent_network_proxy(&settings, &*state.config_feature_map.lock().await);
+    config.apply_proxy("antigravity", proxy.as_deref());
+    let node = super::env::prepare_bridge_launch("antigravity", &mut config).await?;
+    super::env::bridge_call(&node, &config.cwd, &config.env,
+        serde_json::json!({"type":"antigravity_efforts","id":"efforts","config":config.wire}),
+        std::time::Duration::from_secs(60), |_| {}).await
+}
