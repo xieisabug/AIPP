@@ -4,7 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
 
 export default function AntigravityLogin({ providerId, settings }: {
-    providerId: string;
+    providerId: number;
     settings: () => Record<string, string>;
 }) {
     const snapshot = settings();
@@ -25,7 +25,7 @@ export default function AntigravityLogin({ providerId, settings }: {
         setUrl(""); setMessage(""); setOperation(null);
         return () => {
             generation.current++;
-            if (active.current) void invoke("cancel_antigravity_login", { providerId: Number(providerId) }).catch(() => {});
+            if (active.current) void invoke("cancel_antigravity_login", { providerId }).catch(() => {});
             active.current = false;
         };
     }, [scope, providerId]);
@@ -35,7 +35,7 @@ export default function AntigravityLogin({ providerId, settings }: {
         setStatus("checking"); setCheckError("");
         const timer = setTimeout(async () => {
             try {
-                const signedIn = await invoke<boolean>("get_antigravity_login_status", { providerId: Number(providerId), settings: settings() });
+                const signedIn = await invoke<boolean>("get_antigravity_login_status", { providerId, settings: settings() });
                 if (current) setStatus(signedIn ? "signedIn" : "signedOut");
             } catch (error) {
                 if (current) { setStatus("unknown"); setCheckError(String(error)); }
@@ -51,7 +51,7 @@ export default function AntigravityLogin({ providerId, settings }: {
         const onUrl = new Channel<string>();
         onUrl.onmessage = value => { if (isCurrent()) setUrl(value); };
         try {
-            await invoke("login_antigravity", { providerId: Number(providerId), settings: settings(), onUrl, action });
+            await invoke("login_antigravity", { providerId, settings: settings(), onUrl, action });
             if (isCurrent()) {
                 setStatus(action === "logout" ? "signedOut" : "signedIn"); setCheckError("");
                 setMessage(action === "logout" ? "模型缓存已清除。" : "模型列表已更新。");
@@ -77,7 +77,7 @@ export default function AntigravityLogin({ providerId, settings }: {
             {!apiKeyMode && status === "signedIn" && <Button type="button" variant="outline" disabled={busy} onClick={() => void run("logout")}>退出登录</Button>}
             {!apiKeyMode && !busy && status !== "checking" &&
                 <Button type="button" variant="outline" onClick={() => setRevision(value => value + 1)}>重新检测</Button>}
-            {operation === "login" && <Button type="button" variant="outline" onClick={() => void invoke("cancel_antigravity_login", { providerId: Number(providerId) }).catch(error => setMessage(String(error)))}>取消登录</Button>}
+            {operation === "login" && <Button type="button" variant="outline" onClick={() => void invoke("cancel_antigravity_login", { providerId }).catch(error => setMessage(String(error)))}>取消登录</Button>}
             {url && <Button type="button" variant="outline" onClick={() => void openUrl(url).catch(error => setMessage(String(error)))}>在浏览器中继续登录</Button>}
         </div>
         {operation === "login" && <p role="status" className="text-sm">{url ? "请在浏览器完成认证，完成后此处会显示结果。" : "正在等待 Antigravity 认证…"}</p>}

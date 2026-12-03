@@ -157,7 +157,7 @@ export const CursorSdkField: React.FC<{
 interface Options {
     apiType: string;
     apiTypeLabel: string;
-    providerId: string;
+    providerId: number;
     form: UseFormReturn<any>;
     /** False until the provider's saved settings are in the form, so detection never runs on placeholders. */
     active?: boolean;

@@ -30,7 +30,7 @@ describe("CursorLogin", () => {
         let complete!: () => void;
         mocks.invoke.mockImplementation((command: string) => command === "login_cursor" ? new Promise<void>((resolve) => { complete = resolve; }) : Promise.resolve());
         const current = state();
-        render(<CursorLogin providerId="9" state={current} settings={() => ({ agent_sdk_directory: "C:/sdk" })} />);
+        render(<CursorLogin providerId={9} state={current} settings={() => ({ agent_sdk_directory: "C:/sdk" })} />);
         fireEvent.click(screen.getByRole("button", { name: /登录 Cursor/ }));
         expect(mocks.invoke).toHaveBeenCalledWith("login_cursor", expect.objectContaining({ providerId: 9, settings: { agent_sdk_directory: "C:/sdk" } }));
         act(() => mocks.onmessage?.("https://cursor.com/loginDeepControl?challenge=1"));
@@ -43,7 +43,7 @@ describe("CursorLogin", () => {
     it("should show the signed-in account and sign out when asked", async () => {
         mocks.invoke.mockResolvedValue(undefined);
         const current = state({ account: { signed_in: true, email: "u@example.com", expires_at_ms: Date.UTC(2027, 1, 1), expired: false } });
-        render(<CursorLogin providerId="9" state={current} settings={() => ({})} />);
+        render(<CursorLogin providerId={9} state={current} settings={() => ({})} />);
         expect(screen.getByText(/已登录 u@example.com/)).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
         await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("logout_cursor", { providerId: 9 }));
@@ -52,24 +52,24 @@ describe("CursorLogin", () => {
 
     it("should keep the native error visible when sign-in fails", async () => {
         mocks.invoke.mockRejectedValue("Cursor sign-in timed out after 5 minutes [provider_id=9]");
-        render(<CursorLogin providerId="9" state={state()} settings={() => ({})} />);
+        render(<CursorLogin providerId={9} state={state()} settings={() => ({})} />);
         fireEvent.click(screen.getByRole("button", { name: /登录 Cursor/ }));
         expect(await screen.findByRole("alert")).toHaveTextContent("timed out after 5 minutes");
     });
 
     it("should require the SDK before signing in and defer to a configured API key", () => {
-        const view = render(<CursorLogin providerId="9" state={state({ selected: { path: "C:/u", source: "工作目录", version: null, ok: false, warning: null, error: "没有安装" } })} settings={() => ({})} />);
+        const view = render(<CursorLogin providerId={9} state={state({ selected: { path: "C:/u", source: "工作目录", version: null, ok: false, warning: null, error: "没有安装" } })} settings={() => ({})} />);
         expect(screen.getByRole("button", { name: /登录 Cursor/ })).toBeDisabled();
         expect(screen.getByText(/请先在上方安装/)).toBeInTheDocument();
         view.unmount();
-        render(<CursorLogin providerId="9" state={state({ uses_api_key: true })} settings={() => ({})} />);
+        render(<CursorLogin providerId={9} state={state({ uses_api_key: true })} settings={() => ({})} />);
         expect(screen.queryByRole("button", { name: /登录 Cursor/ })).not.toBeInTheDocument();
         expect(screen.getByText(/将优先使用它/)).toBeInTheDocument();
     });
 
     it("should cancel the pending sign-in when the provider form closes", () => {
         mocks.invoke.mockImplementation((command: string) => command === "login_cursor" ? new Promise(() => {}) : Promise.resolve());
-        const view = render(<CursorLogin providerId="9" state={state()} settings={() => ({})} />);
+        const view = render(<CursorLogin providerId={9} state={state()} settings={() => ({})} />);
         fireEvent.click(screen.getByRole("button", { name: /登录 Cursor/ }));
         mocks.invoke.mockClear();
         view.unmount();

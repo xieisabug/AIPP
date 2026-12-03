@@ -13,7 +13,7 @@ import {
 } from './llmModelTypes';
 
 interface ReadOnlyModelListProps {
-    llmProviderId: string;
+    llmProviderId: number;
     apiType: string;
     tags: ModelTagItem[];
     onTagsChange: (tags: ModelTagItem[]) => void;
@@ -37,7 +37,7 @@ const ReadOnlyModelList: React.FC<ReadOnlyModelListProps> = ({
         setIsFetchingModels(true);
         try {
             const modelData = await invoke<ModelSelectionResponse>("preview_model_list", { 
-                llmProviderId: parseInt(llmProviderId) 
+                llmProviderId
             });
             
             if (onFetchModels) {
@@ -84,7 +84,7 @@ const ReadOnlyModelList: React.FC<ReadOnlyModelListProps> = ({
 
     const handleToggleRequestMode = useCallback((tag: ModelTagItem, index: number, requestMode: string) => {
         invoke('update_llm_model_request_mode', {
-            llmProviderId: parseInt(llmProviderId),
+            llmProviderId,
             modelCode: tag.code,
             requestMode,
         })

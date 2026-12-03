@@ -85,7 +85,7 @@ function versionOf(environment: NativeAgentEnvironment | null): string | null {
  * checks the latest published release (cached per version) and runs the agent's own updater.
  * Pass an empty driver to disable (hooks cannot be called conditionally).
  */
-export function useNativeAgentEnvironment(driver: string, settings: Record<string, string>, debounceMs = 400, providerId?: string) {
+export function useNativeAgentEnvironment(driver: string, settings: Record<string, string>, debounceMs = 400, providerId?: number) {
     const settingsKey = JSON.stringify(settings);
     const settingsRef = useRef(settings);
     settingsRef.current = settings;
@@ -111,7 +111,7 @@ export function useNativeAgentEnvironment(driver: string, settings: Record<strin
             const result = await invoke<NativeAgentEnvironment>("detect_native_agent_environment", {
                 driver,
                 settings: settingsRef.current,
-                providerId: providerId ? Number(providerId) : null,
+                providerId: providerId ?? null,
             });
             if (request !== requestRef.current) return null;
             setEnvironment(result);

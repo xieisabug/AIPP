@@ -11,7 +11,7 @@ describe("provider model request validation", () => {
     beforeEach(() => { mocks.invoke.mockReset(); mocks.error.mockReset(); });
 
     it("should prevent a models request when the current endpoint draft is invalid", async () => {
-        render(<TagInputContainer llmProviderId="1" apiType="openai_api" tags={[]} onTagsChange={vi.fn()}
+        render(<TagInputContainer llmProviderId={1} apiType="openai_api" tags={[]} onTagsChange={vi.fn()}
             onFetchModels={vi.fn()} beforeFetchModels={() => { throw new Error("Endpoint 无效"); }} />);
         fireEvent.click(screen.getByRole("button", { name: "获取模型" }));
         await waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expect.stringContaining("Endpoint 无效")));
@@ -21,7 +21,7 @@ describe("provider model request validation", () => {
     it("should use the latest draft validator when memoized props change", async () => {
         const onTagsChange = vi.fn();
         const onFetchModels = vi.fn();
-        const props = { llmProviderId: "1", apiType: "openai_api", tags: [], onTagsChange, onFetchModels };
+        const props = { llmProviderId: 1, apiType: "openai_api", tags: [], onTagsChange, onFetchModels };
         const { rerender } = render(<TagInputContainer {...props} beforeFetchModels={() => undefined} />);
         rerender(<TagInputContainer {...props} beforeFetchModels={() => { throw new Error("Endpoint 无效"); }} />);
         fireEvent.click(screen.getByRole("button", { name: "获取模型" }));
@@ -33,7 +33,7 @@ describe("provider model request validation", () => {
         const data = { available_models: [], missing_models: [] };
         mocks.invoke.mockResolvedValue(data);
         const onFetchModels = vi.fn();
-        render(<TagInputContainer llmProviderId="1" apiType="openai_api" tags={[]} onTagsChange={vi.fn()}
+        render(<TagInputContainer llmProviderId={1} apiType="openai_api" tags={[]} onTagsChange={vi.fn()}
             onFetchModels={onFetchModels} beforeFetchModels={() => undefined} />);
         fireEvent.click(screen.getByRole("button", { name: "获取模型" }));
         await waitFor(() => expect(onFetchModels).toHaveBeenCalledWith(data));

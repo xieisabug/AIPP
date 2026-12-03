@@ -13,7 +13,7 @@ const formatDate = (ms: number) => new Date(ms).toLocaleDateString();
  * no API key to copy; the minted key is stored per provider and never shown.
  */
 export const CursorLogin: React.FC<{
-    providerId: string;
+    providerId: number;
     state: NativeAgentEnvironmentState;
     settings: () => Record<string, string>;
 }> = ({ providerId, state, settings }) => {
@@ -22,7 +22,7 @@ export const CursorLogin: React.FC<{
     const [message, setMessage] = useState("");
     const active = useRef(false);
     useEffect(() => () => {
-        if (active.current) void invoke("cancel_native_agent_login", { providerId: Number(providerId) }).catch(() => {});
+        if (active.current) void invoke("cancel_native_agent_login", { providerId }).catch(() => {});
         active.current = false;
     }, [providerId]);
 
@@ -36,7 +36,7 @@ export const CursorLogin: React.FC<{
         const onUrl = new Channel<string>();
         onUrl.onmessage = (value) => { if (active.current) setUrl(value); };
         try {
-            await invoke("login_cursor", { providerId: Number(providerId), settings: settings(), onUrl });
+            await invoke("login_cursor", { providerId, settings: settings(), onUrl });
             if (active.current) { toast.success("已登录 Cursor"); await state.detect(); }
         } catch (error) {
             if (active.current) setMessage(String(error));
@@ -46,7 +46,7 @@ export const CursorLogin: React.FC<{
     };
     const logout = async () => {
         try {
-            await invoke("logout_cursor", { providerId: Number(providerId) });
+            await invoke("logout_cursor", { providerId });
             toast.success("已退出 Cursor 登录");
             setMessage("");
             await state.detect();
@@ -83,7 +83,7 @@ export const CursorLogin: React.FC<{
                 )}
                 {busy && (
                     <Button type="button" size="sm" variant="outline"
-                        onClick={() => void invoke("cancel_native_agent_login", { providerId: Number(providerId) }).catch((error) => setMessage(String(error)))}>
+                        onClick={() => void invoke("cancel_native_agent_login", { providerId }).catch((error) => setMessage(String(error)))}>
                         取消登录
                     </Button>
                 )}

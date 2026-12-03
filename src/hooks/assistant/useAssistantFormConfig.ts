@@ -102,11 +102,12 @@ export const useAssistantFormConfig = ({
 
     // 读取所选 Agent 提供商的当前配置，以便「跟随提供商配置」时直接展示当前生效值
     const activeAgentProviderId = useMemo(() => {
-        if (!isAgentAssistant || !currentAssistant) return "";
+        if (!isAgentAssistant || !currentAssistant) return null;
         const modelProviderId = currentAssistant.model[0]?.provider_id ?? 0;
-        if (modelProviderId > 0) return String(modelProviderId);
+        if (modelProviderId > 0) return modelProviderId;
         const legacy = currentAssistant.model_configs.find((c) => c.name === "acp_provider")?.value?.trim() ?? "";
-        return Number.parseInt(legacy, 10) > 0 ? legacy : "";
+        const id = Number(legacy);
+        return /^\d+$/.test(legacy) && Number.isSafeInteger(id) && id > 0 ? id : null;
     }, [isAgentAssistant, currentAssistant]);
 
     const [providerConfigMap, setProviderConfigMap] = useState<Record<string, string>>({});
@@ -205,24 +206,11 @@ export const useAssistantFormConfig = ({
 
         // 智能体助手类型 (assistant_type === 4) 的专用配置
         if (currentAssistant?.assistant.assistant_type === 4) {
-            // 获取当前选择的提供商 ID
-            const modelProviderId = currentAssistant.model[0]?.provider_id ?? 0;
-            const legacyProviderId =
-                currentAssistant.model_configs.find((config) => config.name === "acp_provider")?.value?.trim() ?? "";
-            const currentProviderId =
-                modelProviderId > 0
-                    ? modelProviderId.toString()
-                    : Number.parseInt(legacyProviderId, 10) > 0
-                      ? legacyProviderId
-                      : "-1";
-            const isCodexProvider =
-                agentProviders.find((provider) => provider.id.toString() === currentProviderId)?.api_type ===
-                "codex_app_server";
-            const isNativeAgentProvider = ["pi", "cursor", "opencode", "kiro", "antigravity"].includes(
-                agentProviders.find((provider) => provider.id.toString() === currentProviderId)?.api_type ?? ""
-            );
-            const agentProvider = agentProviders.find((provider) => provider.id.toString() === currentProviderId);
+            const currentProviderId = String(activeAgentProviderId ?? -1);
+            const agentProvider = agentProviders.find((provider) => provider.id === activeAgentProviderId);
             const agentApiType = agentProvider?.api_type ?? "";
+            const isCodexProvider = agentApiType === "codex_app_server";
+            const isNativeAgentProvider = ["pi", "cursor", "opencode", "kiro", "antigravity"].includes(agentApiType);
             // Legacy ACP providers can launch the official CLI directly. The claude-code-acp adapter uses ACP permissions.
             const usesClaudeCli = usesClaudePermissionMode(agentApiType, providerConfigMap);
             const selectedAgentModel = agentModelOptions.find(option =>
@@ -300,13 +288,13 @@ export const useAssistantFormConfig = ({
                                   },
                               },
                           },
-                          ...(agentApiType === "antigravity" ? [{
+                          ...(agentProvider?.api_type === "antigravity" ? [{
                               key: "antigravity_effort",
                               config: {
                                   type: "custom" as const, label: "默认思考强度",
                                   value: getAcpConfigValue("antigravity_effort", ""),
                                   customRender: () => React.createElement(AntigravityEffortSelect, {
-                                      assistantId: currentAssistant.assistant.id, providerId: Number(currentProviderId),
+                                      assistantId: currentAssistant.assistant.id, providerId: agentProvider.id,
                                       modelCode: currentAssistant.model[0]?.model_code ?? "",
                                       value: getAcpConfigValue("antigravity_effort", ""),
                                       onChange: (value: string) => handleConfigChange("antigravity_effort", value, "string"),
@@ -788,6 +776,7 @@ export const useAssistantFormConfig = ({
         isMobilePlatform,
         platform,
         providerConfigMap,
+        activeAgentProviderId,
     ]);
 
     return { formConfig };

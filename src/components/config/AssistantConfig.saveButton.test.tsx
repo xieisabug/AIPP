@@ -227,7 +227,7 @@ describe("assistant configuration save button", () => {
     it.each([
         ["沙箱模式", "工作区可写", "只读"],
         ["审批策略", "按需询问", "只读免审"],
-        ["审批人", "人工审批", "自动审核"],
+        ["审批人", "自动审核", "人工审批"],
     ])("should stay clean after loading Agent defaults and restoring inherited %s", async (_field, providerValue, override) => {
         const agent = assistant(1);
         agent.assistant.assistant_type = 4;
@@ -236,7 +236,10 @@ describe("assistant configuration save button", () => {
         mockInvokeHandler("get_assistant", () => agent);
         mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: "codex_app_server" }));
         mockInvokeHandler("get_filtered_providers", () => [{ id: 3, name: "Codex", api_type: "codex_app_server" }]);
-        mockInvokeHandler("get_llm_provider_config", () => [{ name: "codex_sandbox", value: "workspace-write" }]);
+        mockInvokeHandler("get_llm_provider_config", args => {
+            if (args?.id !== 3) throw new Error("expected integer provider ID 3");
+            return [{ name: "codex_approvals_reviewer", value: "auto_review" }];
+        });
         mockInvokeHandler("get_agent_model_options", () => [{
             code: "Alpha%%3", name: "Alpha", provider_id: 3, is_default: true,
             efforts: ["medium", "high"], default_effort: "medium",
@@ -247,12 +250,28 @@ describe("assistant configuration save button", () => {
         expect(button).toBeDisabled();
         await userEvent.setup().click(screen.getByRole("tab", { name: "权限与工作区" }));
         const inherited = `跟随提供商（当前：${providerValue}）`;
-        const select = screen.getByText(inherited).closest("button")!;
+        const select = (await screen.findByText(inherited)).closest("button")!;
         await chooseOption(select, override);
         await waitFor(() => expect(button).toBeEnabled());
         await chooseOption(select, inherited);
         await waitFor(() => expect(button).toBeDisabled());
         expect(select).toHaveTextContent(inherited);
+    });
+
+    it("should load provider defaults for a legacy acp_provider binding", async () => {
+        const agent = assistant(1);
+        agent.assistant.assistant_type = 4;
+        agent.model[0].provider_id = 0;
+        agent.model_configs.push({ id: 1, assistant_id: 1, assistant_model_id: 1, name: "acp_provider", value: "3", value_type: "string" });
+        mockInvokeHandler("get_assistants", () => [agent.assistant]);
+        mockInvokeHandler("get_assistant", () => agent);
+        mockInvokeHandler("get_filtered_providers", () => [{ id: 3, name: "Codex", api_type: "codex_app_server" }]);
+        const readDefaults = vi.fn(() => [{ name: "codex_approvals_reviewer", value: "auto_review" }]);
+        mockInvokeHandler("get_llm_provider_config", readDefaults);
+        render(<AssistantConfig pluginList={[]} navigateTo={() => undefined} />);
+        await userEvent.setup().click(await screen.findByRole("tab", { name: "权限与工作区" }));
+        expect(await screen.findByText("跟随提供商（当前：自动审核）")).toBeInTheDocument();
+        expect(readDefaults).toHaveBeenCalledWith({ id: 3 });
     });
 
     it("should preserve edits made during a pending save and compare against the submitted prompt", async () => {

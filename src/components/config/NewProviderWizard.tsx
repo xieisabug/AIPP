@@ -38,7 +38,7 @@ export interface NewProviderWizardProps {
     /** 当前平台可新建的类型。 */
     apiTypes: readonly ProviderApiTypeOption[];
     /** 已有提供商：名称查重（向导自己创建的草稿会被排除）与「已添加」标识。 */
-    existingProviders: ReadonlyArray<{ id: string | number; name: string; api_type?: string }>;
+    existingProviders: ReadonlyArray<{ id: number; name: string; api_type?: string }>;
     /** 完成向导：提供商已写入连接信息与模型并启用。 */
     onCreated: (providerId: number) => void;
 }
@@ -161,7 +161,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
     const otherNames = useMemo(() => {
         const draftId = draftRef.current?.id;
         return existingProviders
-            .filter((provider) => draftId === undefined || String(provider.id) !== String(draftId))
+            .filter((provider) => provider.id !== draftId)
             .map((provider) => provider.name);
         // draftRef 变化总伴随 existingProviders 刷新（llm_provider_changed）
     }, [existingProviders]);
@@ -412,7 +412,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
         const draftId = draftRef.current?.id;
         const counts = new Map<string, number>();
         for (const provider of existingProviders) {
-            if (!provider.api_type || (draftId !== undefined && String(provider.id) === String(draftId))) continue;
+            if (!provider.api_type || provider.id === draftId) continue;
             counts.set(provider.api_type, (counts.get(provider.api_type) ?? 0) + 1);
         }
         return counts;

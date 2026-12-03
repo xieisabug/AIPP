@@ -178,7 +178,7 @@ describe("useNativeAgentProviderFields", () => {
     const keys = (apiType: string, values: Record<string, string> = {}) => {
         const { result } = renderHook(() => {
             const form = useForm({ defaultValues: values });
-            return useNativeAgentProviderFields({ apiType, apiTypeLabel: apiType, providerId: "3", form });
+            return useNativeAgentProviderFields({ apiType, apiTypeLabel: apiType, providerId: 3, form });
         });
         return result.current?.map((field) => field.key) ?? null;
     };

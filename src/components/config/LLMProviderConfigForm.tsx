@@ -55,7 +55,7 @@ interface LLMProviderConfig {
 
 interface LLMProviderConfigFormProps {
     index: number;
-    id: string;
+    id: number;
     apiType: string;
     name: string;
     description: string;
@@ -92,7 +92,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
     const [isUpdatingModels, setIsUpdatingModels] = useState<boolean>(false);
     const [hasApiKey, setHasApiKey] = useState<boolean>(false);
     // 已完成读取的提供商 id；与当前 id 不一致时表单仍是上一份（或空）数据，不应展示
-    const [loadedId, setLoadedId] = useState<string | null>(null);
+    const [loadedId, setLoadedId] = useState<number | null>(null);
     const [quotaRevision, setQuotaRevision] = useState(0);
     const quotaSettings = React.useRef<string | undefined>(undefined);
     const supportsQuota = ["opencode_go", "codex_app_server", "cursor", "antigravity"].includes(apiType);
@@ -339,7 +339,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             setIsUpdatingModels(true);
             try {
                 await invoke("update_selected_models", {
-                    llmProviderId: parseInt(id),
+                    llmProviderId: id,
                     selectedModels,
                     selectionOnly: true,
                 });
@@ -967,7 +967,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                                 form.setValue("deepseek_show_balance_in_chat", String(enabled));
                                 updateField("deepseek_show_balance_in_chat", String(enabled));
                             }}
-                            providerId={Number(id)}
+                            providerId={id}
                             providerName={name}
                             apiKey={apiKeyValue}
                             endpoint={endpoint ?? ""}
@@ -1072,7 +1072,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                 customRender: () => (
                     <ProviderQuota
                         key={`${id}-${quotaRevision}`}
-                        providerId={Number(id)}
+                        providerId={id}
                         label={quotaLabel}
                         manualOnly={apiType === "antigravity"}
                         showInChat={showQuotaInChat}

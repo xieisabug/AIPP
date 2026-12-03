@@ -27,7 +27,7 @@ export interface CopilotTokenScanResult {
 export type CopilotAuthMethod = "scan_config" | "oauth_flow" | "manual_token";
 
 interface UseCopilotProps {
-    llmProviderId: string;
+    llmProviderId: number;
     onAuthSuccess?: () => void;
 }
 
@@ -81,7 +81,7 @@ export const useCopilot = ({
         }
 
         await invoke("update_llm_provider_config", {
-            llmProviderId: llmProviderId,
+            llmProviderId,
             name: "api_key",
             value: trimmedToken,
         });
@@ -145,7 +145,7 @@ export const useCopilot = ({
                 expires_in: number;
                 interval: number;
             }>("start_github_copilot_device_flow", {
-                llmProviderId: parseInt(llmProviderId, 10),
+                llmProviderId,
             });
 
             console.info("[Copilot] Device flow started", startResp);
@@ -167,7 +167,7 @@ export const useCopilot = ({
                 access_token: string;
                 token_type: string;
             }>("poll_github_copilot_token", {
-                llmProviderId: parseInt(llmProviderId, 10),
+                llmProviderId,
                 deviceCode: startResp.device_code,
                 interval: startResp.interval,
             });
@@ -219,7 +219,7 @@ export const useCopilot = ({
             }
 
             await invoke("update_llm_provider_config", {
-                llmProviderId: llmProviderId,
+                llmProviderId,
                 name: "api_key",
                 value: "",
             });

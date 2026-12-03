@@ -57,6 +57,16 @@ describe("LLMProviderConfig new provider wizard", () => {
         await waitFor(() => expect(toggle).toBeChecked());
     });
 
+    it("should update the selected provider by numeric ID after switching in the dropdown", async () => {
+        mockBackend([openai, { ...openai, id: 39, name: "Codex", api_type: "codex_app_server" }]);
+        render(<LLMProviderConfig />);
+        fireEvent.keyDown(await screen.findByRole("combobox"), { key: "Enter" });
+        fireEvent.keyDown(await screen.findByRole("option", { name: /Codex/ }), { key: "Enter" });
+        expect(screen.getByTestId("provider-form")).toHaveTextContent("Codex");
+        fireEvent.click(screen.getByRole("switch", { name: "启用提供商" }));
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_llm_provider", expect.objectContaining({ id: 39, isEnabled: false })));
+    });
+
     it("should only show a share code after a completed export", async () => {
         mockBackend([openai]);
         const prompt = "分享提供商「OpenAI」时，将一并分享保险箱凭据。";
@@ -89,7 +99,7 @@ describe("LLMProviderConfig new provider wizard", () => {
         }
         // 取消：只询问一次；确认：询问后带原文案重试一次
         expect(exportProvider).toHaveBeenCalledTimes(3);
-        expect(exportProvider).toHaveBeenLastCalledWith(expect.objectContaining({ confirmedPrompt: prompt }));
+        expect(exportProvider).toHaveBeenLastCalledWith(expect.objectContaining({ providerId: 1, confirmedPrompt: prompt }));
     });
 
     it("should keep the saved state and explain the error when disabling fails", async () => {

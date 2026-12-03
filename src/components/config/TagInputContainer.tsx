@@ -12,7 +12,7 @@ import {
 } from './llmModelTypes';
 
 interface TagInputContainerProps {
-    llmProviderId: string;
+    llmProviderId: number;
     apiType: string;
     tags: ModelTagItem[];
     onTagsChange: (tags: ModelTagItem[]) => void;
@@ -41,7 +41,7 @@ const TagInputContainer: React.FC<TagInputContainerProps> = ({
 
     // 添加模型
     const handleAddTag = useCallback((tag: string) => {
-        invoke<LLMModel>('add_llm_model', { code: tag, llmProviderId: parseInt(llmProviderId) })
+        invoke<LLMModel>('add_llm_model', { code: tag, llmProviderId })
             .then((model) => {
                 console.log("添加模型成功");
                 onTagsChange([...tags, toModelTagItem(model)]);
@@ -54,7 +54,7 @@ const TagInputContainer: React.FC<TagInputContainerProps> = ({
 
     // 移除模型
     const handleRemoveTag = useCallback((tagToRemove: ModelTagItem, index: number) => {
-        invoke('delete_llm_model', { code: tagToRemove.code, llmProviderId: parseInt(llmProviderId) })
+        invoke('delete_llm_model', { code: tagToRemove.code, llmProviderId })
             .then(() => {
                 console.log("删除模型成功");
                 onTagsChange(tags.filter((_, i) => i !== index));
@@ -67,7 +67,7 @@ const TagInputContainer: React.FC<TagInputContainerProps> = ({
 
     const handleToggleRequestMode = useCallback((tag: ModelTagItem, index: number, requestMode: string) => {
         invoke('update_llm_model_request_mode', {
-            llmProviderId: parseInt(llmProviderId),
+            llmProviderId,
             modelCode: tag.code,
             requestMode,
         })
@@ -92,7 +92,7 @@ const TagInputContainer: React.FC<TagInputContainerProps> = ({
             // Autosave may still be debouncing an invalid Endpoint.
             beforeFetchModels?.();
             const modelData = await invoke<ModelSelectionResponse>("preview_model_list", { 
-                llmProviderId: parseInt(llmProviderId) 
+                llmProviderId
             });
             onFetchModels(modelData);
         } catch (e) {

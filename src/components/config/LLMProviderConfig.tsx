@@ -43,7 +43,7 @@ function ProviderStatusDot({ enabled }: { enabled: boolean }) {
 }
 
 interface LLMProvider {
-    id: string;
+    id: number;
     name: string;
     api_type: string;
     description: string;
@@ -127,7 +127,7 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
         invoke<Array<LLMProvider>>('get_llm_providers')
             .then((providers) => {
                 setLLMProviders(providers);
-                setSelectedProvider(providers.find((p) => String(p.id) === String(providerId)) ?? providers[0] ?? null);
+                setSelectedProvider(providers.find((p) => p.id === providerId) ?? providers[0] ?? null);
             })
             .catch((e) => {
                 toast.error('获取大模型提供商失败: ' + e);
@@ -135,10 +135,10 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
     }, []);
 
     const [confirmDialogIsOpen, setConfirmDialogIsOpen] = useState(false);
-    const [deleteLLMProviderId, setDeleteLLMProviderId] = useState("");
+    const [deleteLLMProviderId, setDeleteLLMProviderId] = useState<number | null>(null);
 
     const onConfirmDeleteProvider = useCallback(() => {
-        if (!deleteLLMProviderId) {
+        if (deleteLLMProviderId === null) {
             return;
         }
         invoke('delete_llm_provider', { llmProviderId: deleteLLMProviderId }).then(() => {
@@ -150,9 +150,9 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
         closeConfirmDialog();
     }, [deleteLLMProviderId, getLLMProviderList]);
 
-    const openConfirmDialog = useCallback((LLMProviderId: string) => {
+    const openConfirmDialog = useCallback((providerId: number) => {
         setConfirmDialogIsOpen(true)
-        setDeleteLLMProviderId(LLMProviderId);
+        setDeleteLLMProviderId(providerId);
     }, []);
 
     const closeConfirmDialog = useCallback(() => {
@@ -267,7 +267,7 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
     // 下拉菜单选项
     const selectOptions: SelectOption[] = useMemo(() =>
         LLMProviders.map(provider => ({
-            id: provider.id,
+            id: String(provider.id),
             label: provider.name,
             icon: (
                 <span className="relative inline-flex shrink-0">
@@ -281,7 +281,7 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
 
     // 下拉菜单选择回调
     const handleSelectFromDropdown = useCallback((providerId: string) => {
-        const provider = LLMProviders.find(p => p.id === providerId);
+        const provider = LLMProviders.find(p => String(p.id) === providerId);
         if (provider) {
             handleSelectProvider(provider);
         }
@@ -499,7 +499,7 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
                     sidebar={sidebar}
                     content={content}
                     selectOptions={selectOptions}
-                    selectedOptionId={selectedProvider?.id}
+                    selectedOptionId={selectedProvider?.id.toString()}
                     onSelectOption={handleSelectFromDropdown}
                     selectPlaceholder="选择提供商"
                     addButton={addButton}

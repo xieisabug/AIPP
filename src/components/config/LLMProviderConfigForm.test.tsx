@@ -56,7 +56,7 @@ describe("LLM provider field autosave", () => {
         ["codex_app_server", "订阅额度"], ["opencode_go", "订阅额度"], ["cursor", "订阅额度"],
         ["opencode", null], ["antigravity", "本机 Antigravity CLI 额度"],
     ] as const)("should show the subscription quota field only for supported providers when opening %s", async (apiType, expected) => {
-        render(<LLMProviderConfigForm id="1" index={0} apiType={apiType} name="test" description=""
+        render(<LLMProviderConfigForm id={1} index={0} apiType={apiType} name="test" description=""
             isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
         await refresh();
         expect(screen.queryByText(/^(订阅额度|本机 Antigravity CLI 额度)$/)?.textContent ?? null).toBe(expected);
@@ -84,11 +84,11 @@ describe("LLM provider field autosave", () => {
             }
             return Promise.resolve();
         });
-        render(<LLMProviderConfigForm id="9" index={0} apiType="opencode_go" name="OpenCode Go" description="" isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
+        render(<LLMProviderConfigForm id={9} index={0} apiType="opencode_go" name="OpenCode Go" description="" isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
         await refresh();
         fireEvent.click(await screen.findByRole("switch", { name: "在聊天窗口展示订阅额度" }));
         await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("update_llm_provider_config", {
-            llmProviderId: "9",
+            llmProviderId: 9,
             name: "show_quota_in_chat",
             value: "true",
         }));
@@ -102,7 +102,7 @@ describe("LLM provider field autosave", () => {
         const path = `C:/Tools/Local Agent/${command}.exe`;
         mocks.invoke.mockImplementation(async (op: string) =>
             op === "get_llm_provider_config" ? [{ name: key, value: path }, { name: "acp_env_vars", value: "PATH=C:/Local Agent" }] : []);
-        render(<LLMProviderConfigForm id="1" index={0} apiType={apiType} name="Agent" description=""
+        render(<LLMProviderConfigForm id={1} index={0} apiType={apiType} name="Agent" description=""
             isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
         await refresh();
         expect(mocks.cliEnvironment).toHaveBeenCalledWith(command, path, expect.objectContaining({ acp_env_vars: "PATH=C:/Local Agent" }));
@@ -111,17 +111,17 @@ describe("LLM provider field autosave", () => {
     it.each(["pi", "cursor", "opencode", "kiro", "antigravity", "codex_app_server", "claude_sdk"])(
         "should persist the proxy switch when editing a %s provider", async apiType => {
             mocks.proxy = "http://127.0.0.1:7890";
-            render(<LLMProviderConfigForm id="1" index={0} apiType={apiType} name="Agent" description="" isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
+            render(<LLMProviderConfigForm id={1} index={0} apiType={apiType} name="Agent" description="" isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
             await refresh();
             fireEvent.click(screen.getByRole("button", { name: "高级配置" }));
             fireEvent.click(screen.getByRole("switch", { name: "使用网络代理进行请求" }));
             await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("update_llm_provider_config", {
-                llmProviderId: "1", name: "proxy_enabled", value: "true",
+                llmProviderId: 1, name: "proxy_enabled", value: "true",
             }));
         },
     );
     function mount() {
-        render(<LLMProviderConfigForm id="1" index={0} apiType="openai_api" name="test" description="" isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
+        render(<LLMProviderConfigForm id={1} index={0} apiType="openai_api" name="test" description="" isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
     }
     it("should disable a previously enabled switch and link to network settings when the global proxy is blank", async () => {
         mocks.proxy = "   ";
@@ -143,6 +143,8 @@ describe("LLM provider field autosave", () => {
         expect(screen.getByText("加载中...")).toBeInTheDocument();
         expect(screen.queryByLabelText("endpoint")).not.toBeInTheDocument();
         await refresh();
+        expect(mocks.invoke).toHaveBeenCalledWith("get_llm_provider_config", { id: 1 });
+        expect(mocks.invoke).toHaveBeenCalledWith("get_llm_models", { llmProviderId: "1" });
         expect(screen.queryByText("加载中...")).not.toBeInTheDocument();
         expect(screen.getByLabelText("endpoint")).toHaveValue("remote");
     });
@@ -175,8 +177,8 @@ describe("LLM provider field autosave", () => {
         await waitDebounce();
         const calls = mocks.invoke.mock.calls.filter(([command]) => command === "update_llm_provider_config");
         expect(calls).toHaveLength(2);
-        expect(calls).toContainEqual(["update_llm_provider_config", { llmProviderId: "1", name: "endpoint", value: "latest" }]);
-        expect(calls).toContainEqual(["update_llm_provider_config", { llmProviderId: "1", name: "api_key", value: "secret" }]);
+        expect(calls).toContainEqual(["update_llm_provider_config", { llmProviderId: 1, name: "endpoint", value: "latest" }]);
+        expect(calls).toContainEqual(["update_llm_provider_config", { llmProviderId: 1, name: "api_key", value: "secret" }]);
     });
     it("preserves pending and failed input across refresh and accepts refresh after successful retry", async () => {
         let fail = true;
@@ -212,7 +214,7 @@ describe("LLM provider field autosave", () => {
         let refreshPromise!: Promise<void>;
         act(() => { refreshPromise = mocks.refresh!(() => true); });
         await waitDebounce();
-        expect(mocks.invoke).toHaveBeenCalledWith("update_llm_provider_config", { llmProviderId: "1", name: "endpoint", value: "new" });
+        expect(mocks.invoke).toHaveBeenCalledWith("update_llm_provider_config", { llmProviderId: 1, name: "endpoint", value: "new" });
         await act(async () => { resolveRead([{ name: "endpoint", value: "old" }]); await refreshPromise; });
         expect(input).toHaveValue("new");
     });
@@ -230,11 +232,11 @@ describe("LLM provider field autosave", () => {
             if (command === "get_deepseek_balance") return Promise.resolve({ available: true, currency: "CNY", total: "19.00" });
             return Promise.resolve();
         });
-        render(<LLMProviderConfigForm id="7" index={0} apiType="deepseek" name="DeepSeek" description="" isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
+        render(<LLMProviderConfigForm id={7} index={0} apiType="deepseek" name="DeepSeek" description="" isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
         await refresh();
         fireEvent.click(await screen.findByRole("switch", { name: "在聊天窗口展示余额" }));
         await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("update_llm_provider_config", {
-            llmProviderId: "7",
+            llmProviderId: 7,
             name: "deepseek_show_balance_in_chat",
             value: "true",
         }));
@@ -258,13 +260,13 @@ describe("LLM provider API key from the vault", () => {
     });
 
     it("autosaves the chosen reference instead of a value and explains where it is sent", async () => {
-        render(<LLMProviderConfigForm id="1" index={0} apiType="anthropic" name="test" description="" isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
+        render(<LLMProviderConfigForm id={1} index={0} apiType="anthropic" name="test" description="" isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
         await refresh();
         fireEvent.click(await screen.findByRole("button", { name: "从凭据保险箱选择" }));
         expect(screen.getByText("保存配置后，这个值将被确认用于 https://api.example.com")).toBeInTheDocument();
         await act(async () => { fireEvent.click(screen.getByRole("button", { name: "确认" })); });
         await waitDebounce();
-        expect(mocks.invoke).toHaveBeenCalledWith("update_llm_provider_config", { llmProviderId: "1", name: "api_key", value: `vault://${vaultId}` });
+        expect(mocks.invoke).toHaveBeenCalledWith("update_llm_provider_config", { llmProviderId: 1, name: "api_key", value: `vault://${vaultId}` });
         expect(screen.getByText("OpenAI Key")).toBeInTheDocument();
         expect(screen.getByText(/只会发往已确认的网站；Claude Code 助手不能使用保险箱中的 Key/)).toBeInTheDocument();
     });

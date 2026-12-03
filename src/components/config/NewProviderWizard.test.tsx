@@ -17,7 +17,7 @@ function model(code: string, extra: Record<string, unknown> = {}) {
 interface SetupOptions {
     embedded?: "expert" | "lie_flat";
     proxy?: string;
-    existing?: Array<{ id: string; name: string; api_type?: string }>;
+    existing?: Array<{ id: number; name: string; api_type?: string }>;
     previewError?: string;
     /** check_acp_library：已安装的命令 → 版本 */
     installedClis?: Record<string, string>;
@@ -106,7 +106,7 @@ function setup(options: SetupOptions = {}) {
             onClose={onClose}
             apiTypes={PROVIDER_API_TYPES}
             embedded={options.embedded}
-            existingProviders={options.existing ?? [{ id: "1", name: "OpenAI API" }]}
+            existingProviders={options.existing ?? [{ id: 1, name: "OpenAI API" }]}
             onCreated={onCreated}
         />,
     );
@@ -350,7 +350,7 @@ describe("NewProviderWizard", () => {
 
     it("should mark installed local agents and types that already have providers", async () => {
         setup({
-            existing: [{ id: "1", name: "OpenAI API", api_type: "openai_api" }, { id: "2", name: "Work", api_type: "openai_api" }, { id: "3", name: "Pi", api_type: "pi" }],
+            existing: [{ id: 1, name: "OpenAI API", api_type: "openai_api" }, { id: 2, name: "Work", api_type: "openai_api" }, { id: 3, name: "Pi", api_type: "pi" }],
             installedClis: { codex: "0.61.0" },
             installedNative: ["kiro"],
         });
