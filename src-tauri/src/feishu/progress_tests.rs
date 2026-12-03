@@ -79,3 +79,54 @@ fn test_report_progress_keeps_following_text_without_relaying_the_tool_call_or_r
     let receipt = message(2, "tool_result", "Tool execution completed:\n\nTool Call ID: c\nTool: report_progress\nServer: Agent 工具\nParameters: {}\nResult:\n{\"reported\":true}");
     assert!(render_message_for_external_channel(&receipt, &context).is_empty());
 }
+
+#[test]
+fn test_pending_notices_includes_followup_peer_and_internal_turns_but_stops_at_next_human() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE message(id INTEGER PRIMARY KEY, parent_id INTEGER, conversation_id INTEGER, message_type TEXT, metadata_json TEXT);
+         CREATE TABLE conversation(id INTEGER PRIMARY KEY);
+         CREATE TABLE external_channel_message_link(channel TEXT, conversation_id INTEGER, external_message_id TEXT,
+             direction TEXT, local_message_id INTEGER);
+         INSERT INTO conversation VALUES(1);
+         INSERT INTO message VALUES
+             (10, NULL, 1, 'user', NULL),
+             (11, 10, 1, 'response', NULL),
+             (20, 11, 1, 'user', '{\"origin\":\"butler_peer\",\"leg\":\"reply\",\"audience\":\"user\"}'),
+             (21, 20, 1, 'response', NULL),
+             (30, 21, 1, 'user', '{\"origin\":\"internal\"}'),
+             (31, 30, 1, 'response', NULL),
+             (35, 31, 1, 'user', '{\"origin\":\"butler_proactive\"}'),
+             (36, 35, 1, 'response', NULL),
+             (38, 36, 1, 'user', '{\"origin\":\"butler_peer\",\"leg\":\"request\",\"audience\":\"peer\"}'),
+             (39, 38, 1, 'response', NULL),
+             (40, 39, 1, 'user', NULL),
+             (41, 40, 1, 'response', NULL);
+         INSERT INTO external_channel_message_link VALUES('feishu', 1, 'incoming', 'inbound', 10);",
+    )
+    .unwrap();
+    save_event(&conn, 1, 11, "report", "已派发给写作助手", r#"{"text":"已派发给写作助手"}"#).unwrap();
+    save_event(&conn, 1, 21, "message_preview", "peer_reply", r#"{"message_id":201}"#).unwrap();
+    save_event(&conn, 1, 31, "message_preview", "task_reply", r#"{"message_id":301}"#).unwrap();
+    save_event(&conn, 1, 36, "report", "主动整理隐藏", r#"{"text":"主动整理隐藏"}"#).unwrap();
+    save_event(&conn, 1, 39, "report", "内部协作隐藏", r#"{"text":"内部协作隐藏"}"#).unwrap();
+    save_event(&conn, 1, 41, "message_preview", "next_human", r#"{"message_id":401}"#).unwrap();
+
+    let scope = RelayScopeRecord {
+        id: 1,
+        channel: "feishu".into(),
+        conversation_id: 1,
+        origin: RELAY_ORIGIN_FEISHU.into(),
+        external_chat_id: None,
+        external_user_id: None,
+        anchor_external_message_id: "incoming".into(),
+        start_after_local_message_id: 9,
+        last_delivered_local_message_id: 10,
+        status: "active".into(),
+    };
+    let notices = pending_notices(&conn, &scope, 10, &NoticeCursor::default()).unwrap();
+    assert_eq!(notices.len(), 3, "应包含初始回合、peer 公开回复回合和 internal 回流回合，跳过隐藏回合与下一条人类消息");
+    assert!(matches!(&notices[0].content, NoticeContent::Progress(text) if text == "已派发给写作助手"));
+    assert!(matches!(&notices[1].content, NoticeContent::MessagePreview(params) if params["message_id"] == 201));
+    assert!(matches!(&notices[2].content, NoticeContent::MessagePreview(params) if params["message_id"] == 301));
+}

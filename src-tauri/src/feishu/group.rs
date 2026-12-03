@@ -1003,6 +1003,8 @@ async fn refresh_status(app: &AppHandle, config: &FeishuRuntimeConfig, group_id:
 pub(super) struct InteractionTarget {
     pub target: ChannelLinkTarget,
     pub speaker: Option<(String, i64)>,
+    /// 写入 `external_channel_message_link` 时绑定的会话 ID（受托成员借用主会话发审批卡时仍绑主会话，不污染成员自身）。
+    pub link_conversation_id: i64,
 }
 
 pub(super) fn interaction_target(app: &AppHandle, conversation_id: i64) -> Result<Option<InteractionTarget>, String> {
@@ -1015,10 +1017,65 @@ pub(super) fn interaction_target(app: &AppHandle, conversation_id: i64) -> Resul
             return Ok(member.chat_id.map(|chat| InteractionTarget {
                 target: ChannelLinkTarget { reply_to_message_id: None, external_chat_id: Some(chat), external_user_id: None },
                 speaker: Some((member.name, member.assistant_id)),
+                link_conversation_id: conversation_id,
             }));
         }
     }
-    Ok(find_latest_feishu_target(app, conversation_id)?.map(|target| InteractionTarget { target, speaker: None }))
+    Ok(find_latest_feishu_target(app, conversation_id)?.map(|target| InteractionTarget {
+        target,
+        speaker: None,
+        link_conversation_id: conversation_id,
+    }))
+}
+
+/// 权限审批卡片的去向：除群成员与主会话自身外，若受托的联系人或独立任务正在执行飞书来源的工作链，
+/// 借用其所属总管家主会话的飞书目标发送审批卡片（标明执行成员名），让用户无需切回桌面即可审批。
+pub(super) fn permission_interaction_target(
+    app: &AppHandle,
+    conversation_id: i64,
+) -> Result<Option<InteractionTarget>, String> {
+    if let Some(direct) = interaction_target(app, conversation_id)? {
+        return Ok(Some(direct));
+    }
+    if !cfg!(desktop) {
+        return Ok(None);
+    }
+    let parent = ConversationDatabase::new(app)
+        .and_then(|db| db.get_connection())
+        .map_err(|e| e.to_string())
+        .and_then(|conn| {
+            crate::db::butler_peer::feishu_delegation_parent(&conn, conversation_id)
+                .map_err(|e| e.to_string())
+        })?;
+    let Some((main_id, assistant_id)) = parent else {
+        return Ok(None);
+    };
+    let Some(target) = find_latest_feishu_target(app, main_id)? else {
+        return Ok(None);
+    };
+    let speaker = assistant_id.map(|id| {
+        let name = crate::db::assistant_db::AssistantDatabase::new(app)
+            .ok()
+            .and_then(|db| db.get_assistant(id).ok())
+            .map(|a| a.name)
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "助手".to_string());
+        (name, id)
+    });
+    Ok(Some(InteractionTarget { target, speaker, link_conversation_id: main_id }))
+}
+
+/// 权限文本回复记录外部链接时使用的会话 ID：受托成员/任务归属到总管家主会话，避免给成员自身种下飞书目标。
+pub(super) fn permission_link_conversation_id(app: &AppHandle, conversation_id: i64) -> i64 {
+    if !cfg!(desktop) {
+        return conversation_id;
+    }
+    ConversationDatabase::new(app)
+        .and_then(|db| db.get_connection())
+        .ok()
+        .and_then(|conn| crate::db::butler_peer::feishu_delegation_parent(&conn, conversation_id).ok().flatten())
+        .map(|(main_id, _)| main_id)
+        .unwrap_or(conversation_id)
 }
 
 /// 给交互卡片加上成员标题栏。

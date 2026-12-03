@@ -952,4 +952,76 @@ mod tests {
         assert!(render_inline_preview_tool_result_parts_for_feishu(&preview_tool_result, "aipp")
             .is_none());
     }
+
+    #[test]
+    fn count_pending_butler_work_waits_for_tasks_followups_peer_exchanges_and_work_followups() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversation(
+                id INTEGER PRIMARY KEY,
+                parent_butler_conversation_id INTEGER,
+                conversation_kind TEXT,
+                butler_task_status TEXT,
+                butler_task_finalized_at TEXT
+             );
+             CREATE TABLE butler_task_result(
+                task_conversation_id INTEGER PRIMARY KEY,
+                followup_status TEXT
+             );
+             CREATE TABLE butler_peer_exchange(
+                id INTEGER PRIMARY KEY,
+                owner INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                stop_requested INTEGER NOT NULL DEFAULT 0,
+                watch_completion INTEGER,
+                receipt_state TEXT
+             );
+             CREATE TABLE butler_work_followup(
+                id INTEGER PRIMARY KEY,
+                conversation_id INTEGER NOT NULL,
+                state TEXT NOT NULL
+             );",
+        )
+        .unwrap();
+
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 0);
+
+        // 1. Active butler_task
+        conn.execute("INSERT INTO conversation VALUES(101, 10, 'butler_task', 'running', NULL)", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 1);
+
+        // 2. Finalized butler_task with pending followup still counts until followup completes
+        conn.execute("UPDATE conversation SET butler_task_status='succeeded', butler_task_finalized_at='2026-01-01' WHERE id=101", []).unwrap();
+        conn.execute("INSERT INTO butler_task_result VALUES(101, 'pending')", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 1);
+        conn.execute("UPDATE butler_task_result SET followup_status='completed' WHERE task_conversation_id=101", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 0);
+
+        // 3. Open butler_peer_exchange (watch_completion=1, waiting) keeps relay alive
+        conn.execute("INSERT INTO butler_peer_exchange VALUES(1, 10, 'waiting', 0, 1, NULL)", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 1);
+        // Once delivered, no longer pending
+        conn.execute("UPDATE butler_peer_exchange SET state='delivered' WHERE id=1", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 0);
+
+        // Pending failure receipt also keeps relay alive
+        conn.execute("INSERT INTO butler_peer_exchange VALUES(2, 10, 'failed', 0, 1, 'pending')", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 1);
+        conn.execute("UPDATE butler_peer_exchange SET receipt_state='delivered' WHERE id=2", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 0);
+
+        // Unwatched one-way message does not block while queued, unless returning a manual reply
+        conn.execute("INSERT INTO butler_peer_exchange VALUES(3, 10, 'queued', 0, 0, NULL)", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 0);
+        conn.execute("UPDATE butler_peer_exchange SET state='returning' WHERE id=3", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 1);
+        conn.execute("UPDATE butler_peer_exchange SET state='delivered' WHERE id=3", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 0);
+
+        // 4. Queued continue_work followup keeps relay alive until spawned/delivered
+        conn.execute("INSERT INTO butler_work_followup VALUES(1, 10, 'queued')", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 1);
+        conn.execute("UPDATE butler_work_followup SET state='spawned' WHERE id=1", []).unwrap();
+        assert_eq!(count_pending_butler_work_in_conn(&conn, 10).unwrap(), 0);
+    }
 }

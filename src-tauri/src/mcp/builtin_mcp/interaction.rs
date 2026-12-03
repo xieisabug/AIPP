@@ -1009,6 +1009,18 @@ pub(crate) async fn request_ask_user_question_scoped(
 ) -> Result<HashMap<String, String>, String> {
     request.validate()?;
 
+    if let Some(id) = conversation_id {
+        if let Ok(conn) = crate::db::conversation_db::ConversationDatabase::new(app_handle)
+            .and_then(|db| db.get_connection())
+        {
+            if let Ok(Some(reason)) =
+                crate::db::butler_peer::feishu_contact_question_block_reason(&conn, id)
+            {
+                return Err(reason.to_string());
+            }
+        }
+    }
+
     let request_id = uuid::Uuid::new_v4().to_string();
     let event = AskUserQuestionRequestEvent {
         message_id: crate::api::butler_peer::TOOL_MESSAGE.try_with(|id| *id).ok().flatten(),

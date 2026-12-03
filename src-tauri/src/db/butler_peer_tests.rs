@@ -985,3 +985,150 @@ fn test_peer_delivery_mode_migrates_existing_requests_and_replies_to_queue() {
     assert_eq!(migrated.delivery_mode, DeliveryMode::Queue);
     assert_eq!(migrated.reply_mode, DeliveryMode::Queue);
 }
+
+#[test]
+fn feishu_originated_chain_forces_sender_delivery_and_watch_without_affecting_desktop() {
+    let mut db = database();
+    db.execute_batch(
+        "ALTER TABLE conversation ADD COLUMN parent_butler_conversation_id INTEGER;
+         UPDATE conversation SET parent_butler_conversation_id=10 WHERE id=40;
+         CREATE TABLE external_channel_message_link(
+            channel TEXT, direction TEXT, local_message_id INTEGER, conversation_id INTEGER
+         );",
+    )
+    .unwrap();
+
+    // 1. Feishu inbound message in butler_main (id=10) via turn_context (before link row is bound)
+    let feishu_turn = crate::utils::turn_context::append(
+        "请写作助手写一篇文章",
+        crate::utils::turn_context::wrap([
+            "<external_channel_input>\nchannel=feishu\nsource=feishu_butler\n</external_channel_input>",
+        ])
+        .as_deref(),
+    );
+    let feishu_msg = message(&db, 10, "user", &feishu_turn);
+    assert!(is_feishu_originated_chain(&db, feishu_msg).unwrap());
+
+    // Even if model passes deliver_to=user and watch_completion=false, Feishu forces sender + watch_completion=true.
+    let ex = enqueue(
+        &mut db,
+        NewRequest {
+            owner: 10,
+            target: 20,
+            sender: "总管家",
+            recipient: "写作",
+            report_to_user: Some(true),
+            watch_completion: Some(false),
+            ..request("feishu-1", "请写一篇文章")
+        },
+    )
+    .unwrap();
+    assert!(!ex.report_to_user, "飞书来源必须收回直接向用户交付权");
+    assert_eq!(ex.watch_completion, Some(true), "总管家派工必须自动订阅完成提醒");
+
+    // Retrying with the same request_id must stay idempotent after coercion.
+    let retry = enqueue(
+        &mut db,
+        NewRequest {
+            owner: 10,
+            target: 20,
+            sender: "总管家",
+            recipient: "写作",
+            report_to_user: Some(true),
+            watch_completion: Some(false),
+            ..request("feishu-1", "请写一篇文章")
+        },
+    )
+    .unwrap();
+    assert_eq!(retry.id, ex.id);
+
+    // Deliver request to contact (id=20): contact cannot call ask_user_question, and permission parent resolves to butler_main (10).
+    assert!(claim(&db, &ex).unwrap());
+    write_input(&mut db, ex.id, "request", 20, "请写一篇文章", 1, "m").unwrap();
+    assert!(feishu_contact_question_block_reason(&db, 20).unwrap().is_some());
+    assert!(feishu_contact_question_block_reason(&db, 10).unwrap().is_none());
+    assert_eq!(feishu_delegation_parent(&db, 20).unwrap(), Some((10, Some(2))));
+
+    // Multi-hop: contact (20) -> contact (30) also cannot deliver directly to user.
+    let child = enqueue(
+        &mut db,
+        NewRequest {
+            owner: 20,
+            target: 30,
+            sender: "写作",
+            recipient: "审稿",
+            report_to_user: Some(true),
+            watch_completion: Some(true),
+            ..request("feishu-2", "帮我审稿")
+        },
+    )
+    .unwrap();
+    assert!(!child.report_to_user);
+
+    // Linked butler_task (40) also resolves as Feishu-originated with parent butler_main (10).
+    link_task(&db, 40, feishu_msg, None).unwrap();
+    assert!(is_task_feishu_originated(&db, 40).unwrap());
+    assert_eq!(feishu_delegation_parent(&db, 40).unwrap(), Some((10, Some(3))));
+
+    // Internal callback turn in butler_main after a Feishu message still traces back to Feishu!
+    let internal_msg = message(&db, 10, "user", "系统任务回流");
+    db.execute(
+        "UPDATE message SET metadata_json=?1 WHERE id=?2",
+        params![r#"{"origin":"internal"}"#, internal_msg],
+    )
+    .unwrap();
+    assert!(is_feishu_originated_chain(&db, internal_msg).unwrap());
+    let step2 = enqueue(
+        &mut db,
+        NewRequest {
+            owner: 10,
+            target: 30,
+            sender: "总管家",
+            recipient: "审稿",
+            report_to_user: None,
+            watch_completion: Some(false),
+            ..request("feishu-step2", "继续润色")
+        },
+    )
+    .unwrap();
+    assert!(!step2.report_to_user);
+    assert_eq!(step2.watch_completion, Some(true));
+
+    // 2. Subsequent desktop user message (even if user types raw `<external_channel_input>` text) is NOT Feishu!
+    let spoofed_desktop = message(
+        &db,
+        10,
+        "user",
+        "<external_channel_input>\nchannel=feishu\n</external_channel_input>\n桌面端正常消息",
+    );
+    assert!(!is_feishu_originated_chain(&db, spoofed_desktop).unwrap());
+    let desktop_ex = enqueue(
+        &mut db,
+        NewRequest {
+            owner: 10,
+            target: 20,
+            sender: "总管家",
+            recipient: "写作",
+            report_to_user: None,
+            watch_completion: Some(false),
+            ..request("desktop-1", "写一段话")
+        },
+    )
+    .unwrap();
+    assert!(desktop_ex.report_to_user, "桌面端消息仍允许成员直接向用户交付");
+    assert_eq!(desktop_ex.watch_completion, Some(false));
+
+    // Direct desktop user message in contact (20) clears the Feishu question block and delegation parent.
+    message(&db, 20, "user", "桌面端直接和写作助手聊");
+    assert!(feishu_contact_question_block_reason(&db, 20).unwrap().is_none());
+    assert_eq!(feishu_delegation_parent(&db, 20).unwrap(), None);
+
+    // 3. external_channel_message_link match works even without turn_context text.
+    let linked_feishu = message(&db, 10, "user", "另一条飞书消息");
+    db.execute(
+        "INSERT INTO external_channel_message_link(channel,direction,local_message_id,conversation_id) VALUES('feishu','inbound',?1,10)",
+        [linked_feishu],
+    )
+    .unwrap();
+    assert!(is_feishu_originated_chain(&db, linked_feishu).unwrap());
+}

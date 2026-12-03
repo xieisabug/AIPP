@@ -680,7 +680,7 @@ pub(crate) async fn try_deliver_operation_permission_to_feishu(
         return Ok(false);
     }
 
-    let Some(destination) = super::group::interaction_target(app_handle, conversation_id)? else {
+    let Some(destination) = super::group::permission_interaction_target(app_handle, conversation_id)? else {
         return Ok(false);
     };
     let target = destination.target;
@@ -704,7 +704,7 @@ pub(crate) async fn try_deliver_operation_permission_to_feishu(
             external_message_id: &outcome.message_id,
             external_chat_id: target.external_chat_id.as_deref(),
             external_user_id: target.external_user_id.as_deref(),
-            conversation_id,
+            conversation_id: destination.link_conversation_id,
             local_message_id: None,
             direction: "outbound",
             payload_type: outcome.payload_type,
@@ -732,7 +732,7 @@ pub(crate) async fn try_deliver_acp_permission_to_feishu(
         return Ok(false);
     }
 
-    let Some(destination) = super::group::interaction_target(app_handle, conversation_id)? else {
+    let Some(destination) = super::group::permission_interaction_target(app_handle, conversation_id)? else {
         return Ok(false);
     };
     let target = destination.target;
@@ -756,7 +756,7 @@ pub(crate) async fn try_deliver_acp_permission_to_feishu(
             external_message_id: &outcome.message_id,
             external_chat_id: target.external_chat_id.as_deref(),
             external_user_id: target.external_user_id.as_deref(),
-            conversation_id,
+            conversation_id: destination.link_conversation_id,
             local_message_id: None,
             direction: "outbound",
             payload_type: outcome.payload_type,

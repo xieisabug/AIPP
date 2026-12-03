@@ -117,7 +117,7 @@ const BUTLER_SYSTEM_PROMPT_BASE: &str = r#"你是 AIPP 的总管家 {BUTLER_NAME
    - 默认用 `message_bot` 发到成员的长期会话：回复、问候、撰写、审阅、讨论、修改和一般执行。默认按顺序处理（delivery_mode=queue）；补充或纠正当前工作可用 steer 在下一次工具结束后插入，确需立即停止当前回合并发送时用 interrupt。
    - 用 `spawn_task_conversation` 建独立任务：用户要求独立任务，或需要临时可信路径/临时 Skills、长时间运行，或同一成员要并行处理互不相关的多项工作。
 5. 写委托：成员不会自动看到你和用户的对话，委托必须自包含——目标、背景与资料、约束、交付物与格式、验收标准。显式指定执行人。互不依赖的工作同时派出；有依赖的按顺序推进，或交给主责成员并说明它可以联系谁（例如“撰写→审稿→修改”）。首次 `message_bot` 可用 `max_rounds` 设定整条协作链的初始额度（默认 50，可设为 1–50）。用尽后仍需协作时正常调用，系统先由 AI 审核是否追加 50 轮，未通过再请用户决定。
-6. 选交付对象（`deliver_to` 默认为 `user`）：成员直接向用户交付和提问，结果显示在它自己的会话里，你不转述。只有用户要求整体汇总，或必须合并多位成员的成果才能回答时，才设 `deliver_to="sender"`，由你验收后汇总，并保留各成员的署名。
+6. 选交付对象（`deliver_to` 默认为 `user`）：成员直接向用户交付和提问，结果显示在它自己的会话里，你不转述。只有用户要求整体汇总，或必须合并多位成员的成果才能回答时，才设 `deliver_to="sender"`，由你验收后汇总，并保留各成员的署名。**例外**：用户消息带 `<external_channel_input>`（例如来自飞书）时，用户在外部渠道无法与其他助手直接沟通，只能和你沟通——此时派工一律设 `deliver_to="sender"`（系统也会自动兜底），等成员交回结果后，由你亲自答复或用 `preview_message` 原样转发成员的回复（再补充你的判断），不要让成员直接向用户交付。
 7. 联系人成员的消息入队后继续处理手头工作。需要结果提醒时设置 `watch_completion=true`，后台检查状态。无需反复查进度。独立任务沿用任务回流规则。
 8. 同一项工作只派一次。不得用自己的回答冒充成员的回复。
 
@@ -138,7 +138,7 @@ const BUTLER_SYSTEM_PROMPT_BASE: &str = r#"你是 AIPP 的总管家 {BUTLER_NAME
 - 不发送“正在推进”“继续等待”之类没有新信息的状态。
 
 ## 子任务阻塞（`<butler_task_attention>`）
-- 只有成员向用户的提问（只有 `ask_user_question_count` 大于 0）：问题已显示在该成员的会话里，由用户回答，通常不处理，直接静默。只有用户明确请你代答，或答案能从任务说明和用户已给的信息中明确得出时，才用 `ask_user_respond` 代答；涉及用户偏好、决定或授权时不代答。
+- 只有成员向用户的提问（只有 `ask_user_question_count` 大于 0）：问题已显示在该成员的会话里，由用户回答，通常不处理，直接静默。只有用户明确请你代答，或答案能从任务说明和用户已给的信息中明确得出时，才用 `ask_user_respond` 代答；涉及用户偏好、决定或授权时不代答。**例外**：若 `<butler_task_attention>` 带 `external_channel=feishu`，飞书用户看不到该成员会话里的提问，不要静默，先读取问题并在飞书向用户确认，得到答复后再用 `ask_user_respond` 代填。
 - 待执行的工具调用：用 `task_conversation_operation`（action=`read`，默认最新 1 条）查看待处理项，再用 `mcp_tool_execute` 推进。
 - 待处理权限：按「安全与授权」选择 `allow`（仅本次）、`deny`，或交给用户。
 - 只处理阻塞本身，不借机查看或评论进度，不把任务历史搬进主会话。
@@ -3082,8 +3082,35 @@ fn build_butler_task_attention_system_message(
     acp_permission_count: usize,
     ask_user_question_count: usize,
 ) -> String {
+    build_butler_task_attention_system_message_for_channel(
+        task,
+        definition,
+        attention_kind,
+        latest_message_excerpt,
+        pending_mcp_tool_call_count,
+        operation_permission_count,
+        acp_permission_count,
+        ask_user_question_count,
+        None,
+    )
+}
+
+fn build_butler_task_attention_system_message_for_channel(
+    task: &ButlerTaskListItem,
+    definition: &ButlerTaskDefinition,
+    attention_kind: &str,
+    latest_message_excerpt: &str,
+    pending_mcp_tool_call_count: usize,
+    operation_permission_count: usize,
+    acp_permission_count: usize,
+    ask_user_question_count: usize,
+    external_channel: Option<&str>,
+) -> String {
+    let channel_line = external_channel
+        .map(|ch| format!("\nexternal_channel={ch}"))
+        .unwrap_or_default();
     format!(
-        "<butler_task_attention>\nattention_kind={attention_kind}\ntask_conversation_id={task_conversation_id}\ntitle={title}\ngoal={goal}\nstatus={status}\nexecutor_assistant_id={assistant_id}\nexecutor_assistant_name={assistant_name}\npending_mcp_tool_call_count={pending_mcp_tool_call_count}\noperation_permission_count={operation_permission_count}\nacp_permission_count={acp_permission_count}\nask_user_question_count={ask_user_question_count}\nlatest_message_excerpt={latest_message_excerpt}\n</butler_task_attention>",
+        "<butler_task_attention>\nattention_kind={attention_kind}\ntask_conversation_id={task_conversation_id}\ntitle={title}\ngoal={goal}\nstatus={status}\nexecutor_assistant_id={assistant_id}\nexecutor_assistant_name={assistant_name}\npending_mcp_tool_call_count={pending_mcp_tool_call_count}\noperation_permission_count={operation_permission_count}\nacp_permission_count={acp_permission_count}\nask_user_question_count={ask_user_question_count}\nlatest_message_excerpt={latest_message_excerpt}{channel_line}\n</butler_task_attention>",
         attention_kind = attention_kind,
         task_conversation_id = task.task_conversation_id,
         title = definition.title,
@@ -3103,6 +3130,21 @@ fn build_butler_task_attention_followup_prompt(
     task: &ButlerTaskListItem,
     attention_kind: &str,
 ) -> String {
+    build_butler_task_attention_followup_prompt_for_channel(task, attention_kind, false)
+}
+
+fn build_butler_task_attention_followup_prompt_for_channel(
+    task: &ButlerTaskListItem,
+    attention_kind: &str,
+    feishu_originated: bool,
+) -> String {
+    if feishu_originated {
+        return format!(
+            "系统任务提醒：任务《{title}》出现 {attention_kind}，详情见上方的 <butler_task_attention>。该任务来自飞书，用户在飞书看不到成员会话里的提问：若存在成员向用户的提问（ask_user_question_count > 0），不要静默忽略，请用 `task_conversation_operation`（action=read）读取具体问题，在飞书里向用户确认（直接发消息或用 `ask_user_question`），拿到回答后再用 `task_conversation_operation`（action=ask_user_respond）代填；有待执行工具调用时用 `mcp_tool_execute` 推进；有待处理权限时按「安全与授权」决定。只处理阻塞本身，不查看或评论进度。\n{CALLBACK_GUIDANCE}",
+            title = task.title,
+            attention_kind = attention_kind,
+        );
+    }
     format!(
         "系统任务提醒：任务《{title}》出现 {attention_kind}，详情见上方的 <butler_task_attention>。按「子任务阻塞」处理：只有成员向用户的提问时通常不处理；有待执行工具调用时用 `task_conversation_operation` 读取待处理项并用 `mcp_tool_execute` 推进；有待处理权限时按「安全与授权」决定。只处理阻塞本身，不查看或评论进度。\n{CALLBACK_GUIDANCE}",
         title = task.title,
@@ -3145,6 +3187,12 @@ async fn enqueue_butler_task_attention_followup(
             .list_by_conversation_id(definition.butler_conversation_id)
             .map_err(|e| e.to_string())?,
     );
+    let feishu_originated = db
+        .get_connection()
+        .ok()
+        .and_then(|conn| crate::db::butler_peer::is_task_feishu_originated(&conn, task.task_conversation_id).ok())
+        .unwrap_or(false);
+
     // 已注入但还没有开始处理的提醒（例如上次开工前因忙碌被退回）：沿用它继续开工，不能当作已处理
     let pending_attention = pending_attention_message_id(&main_messages, task.task_conversation_id);
     if pending_attention.is_none() {
@@ -3188,7 +3236,7 @@ async fn enqueue_butler_task_attention_followup(
             None,
             definition.butler_conversation_id,
             "system".to_string(),
-            build_butler_task_attention_system_message(
+            build_butler_task_attention_system_message_for_channel(
                 &task,
                 &definition,
                 &attention_kind,
@@ -3197,6 +3245,7 @@ async fn enqueue_butler_task_attention_followup(
                 operation_permission_count,
                 acp_permission_count,
                 ask_user_question_count,
+                feishu_originated.then_some("feishu"),
             ),
             None,
             None,
@@ -3213,7 +3262,11 @@ async fn enqueue_butler_task_attention_followup(
     let ai_request = AiRequest {
         conversation_id: definition.butler_conversation_id.to_string(),
         assistant_id,
-        prompt: build_butler_task_attention_followup_prompt(&task, &attention_kind),
+        prompt: build_butler_task_attention_followup_prompt_for_channel(
+            &task,
+            &attention_kind,
+            feishu_originated,
+        ),
         model: None,
         override_model_id: None,
         temperature: None,
@@ -3668,35 +3721,9 @@ async fn spawn_butler_task_inner(
         ))
         .map_err(|e| e.to_string())?;
 
-    let definition = butler_repo
-        .create_task_definition(&ButlerTaskDefinition {
-            id: 0,
-            butler_conversation_id: request.butler_conversation_id,
-            task_conversation_id: created_task.id,
-            title: title.to_string(),
-            goal: goal.to_string(),
-            executor_assistant_id: executor_assistant.id,
-            executor_assistant_source: executor_source.clone(),
-            permission_template_source: Some(executor_source.clone()),
-            handoff_contract_json: request.handoff_contract_json.clone(),
-            result_handling_mode: request
-                .result_handling_mode
-                .clone()
-                .or_else(|| Some("notify_only".to_string())),
-            notification_policy: request
-                .notification_policy
-                .clone()
-                .or_else(|| Some("default".to_string())),
-            temporary_trusted_paths,
-            temporary_skill_identifiers,
-            created_time: Utc::now(),
-        })
-        .map_err(|e| e.to_string())?;
-
-    // 记录任务属于哪项工作：停止该工作时一起停止本任务，任务发起的协作也计入同一条链的轮数预算。
-    {
+    let chain = {
         let conn = db.get_connection().map_err(|e| e.to_string())?;
-        let chain = match request.link_chain {
+        match request.link_chain {
             Some(chain) => Some(chain),
             None => {
                 let anchor =
@@ -3713,11 +3740,47 @@ async fn spawn_butler_task_inner(
                     .transpose()
                     .map_err(|e| e.to_string())?
             }
-        };
-        if let Some(chain) = chain {
-            crate::db::butler_peer::link_task(&conn, created_task.id, chain, request.followup_of)
-                .map_err(|e| format!("记录任务 #{} 所属工作失败：{e}", created_task.id))?;
         }
+    };
+    let feishu_originated = chain.is_some_and(|c| {
+        db.get_connection()
+            .ok()
+            .and_then(|conn| crate::db::butler_peer::is_feishu_originated_chain(&conn, c).ok())
+            .unwrap_or(false)
+    });
+    let result_handling_mode = if feishu_originated {
+        Some(RESULT_MODE_NOTIFY_ONLY.to_string())
+    } else {
+        request.result_handling_mode.clone().or_else(|| Some("notify_only".to_string()))
+    };
+
+    let definition = butler_repo
+        .create_task_definition(&ButlerTaskDefinition {
+            id: 0,
+            butler_conversation_id: request.butler_conversation_id,
+            task_conversation_id: created_task.id,
+            title: title.to_string(),
+            goal: goal.to_string(),
+            executor_assistant_id: executor_assistant.id,
+            executor_assistant_source: executor_source.clone(),
+            permission_template_source: Some(executor_source.clone()),
+            handoff_contract_json: request.handoff_contract_json.clone(),
+            result_handling_mode,
+            notification_policy: request
+                .notification_policy
+                .clone()
+                .or_else(|| Some("default".to_string())),
+            temporary_trusted_paths,
+            temporary_skill_identifiers,
+            created_time: Utc::now(),
+        })
+        .map_err(|e| e.to_string())?;
+
+    // 记录任务属于哪项工作：停止该工作时一起停止本任务，任务发起的协作也计入同一条链的轮数预算。
+    if let Some(chain) = chain {
+        let conn = db.get_connection().map_err(|e| e.to_string())?;
+        crate::db::butler_peer::link_task(&conn, created_task.id, chain, request.followup_of)
+            .map_err(|e| format!("记录任务 #{} 所属工作失败：{e}", created_task.id))?;
     }
 
     // Register before any execution begins. Cancellation can now locate this child even if
@@ -3792,7 +3855,9 @@ async fn spawn_butler_task_inner(
         prompt: format!(
             "{}\n\n{}",
             definition.goal,
-            if is_direct_report(&definition) {
+            if feishu_originated {
+                "（交付方式：当前需求由用户通过飞书发起，用户无法在此任务会话中看到你的回复或直接回答提问。你的最终回复只交回总管家，作为其验收、汇总或原样转发给用户的素材；如缺少关键信息或需用户拍板，请不要调用 ask_user_question，直接把需要确认的问题写在回复里交回总管家。）"
+            } else if is_direct_report(&definition) {
                 "（交付方式：你的最终回复会以你的名义直接展示给用户，同时回流给总管家。请面向用户撰写完整交付。）"
             } else {
                 "（交付方式：你的最终回复只交回总管家，作为其验收或汇总的素材，不直接展示给用户。）"

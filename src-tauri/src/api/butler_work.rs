@@ -8,7 +8,7 @@ use super::ai_api::ask_ai;
 use super::butler_api::{
     is_current_butler_main_conversation, load_or_create_butler_main_internal,
     resolve_or_create_butler_execution_window, SpawnButlerTaskRequest,
-    RESULT_MODE_DIRECT_REPORT,
+    RESULT_MODE_DIRECT_REPORT, RESULT_MODE_NOTIFY_ONLY,
 };
 use crate::db::{
     butler_peer as peer,
@@ -377,6 +377,7 @@ pub async fn tool(app: &AppHandle, current: i64, name: &str, args: &Value) -> an
                 Some(turn) => Some(peer::chain_of(&conn, turn.root, current)?),
                 None => None,
             };
+            let feishu_originated = chain.is_some_and(|c| peer::is_feishu_originated_chain(&conn, c).unwrap_or(false));
             let (followup, created) = work::enqueue_followup(&mut conn, current, id, key, instruction, chain)?;
             drop(conn);
             super::butler_peer::wake();
@@ -384,7 +385,11 @@ pub async fn tool(app: &AppHandle, current: i64, name: &str, args: &Value) -> an
                 "followup_id": followup.id, "state": followup.state, "deduplicated": !created,
                 "result_task_conversation_id": followup.result_task,
                 "instruction": if view.finished {
-                    "原任务已结束：将建立关联的后续任务继续执行（不恢复原任务的临时授权，需要的权限会重新请求）。结果会以执行助手的名义交付，本轮无需等待或轮询。"
+                    if feishu_originated {
+                        "原任务已结束：将建立关联的后续任务继续执行（不恢复原任务的临时授权，需要的权限会重新请求）。当前需求来自飞书，结果将交回给你，由你回复用户或用 preview_message 原样转发，本轮无需等待或轮询。"
+                    } else {
+                        "原任务已结束：将建立关联的后续任务继续执行（不恢复原任务的临时授权，需要的权限会重新请求）。结果会以执行助手的名义交付，本轮无需等待或轮询。"
+                    }
                 } else {
                     "原任务仍在进行：续接要求会在它空闲时按顺序送达同一执行，不会同时启动第二个执行。本轮无需等待或轮询。"
                 },
@@ -488,6 +493,13 @@ async fn process_followup(app: &AppHandle, followup: &Followup) -> anyhow::Resul
         Some(owner) if is_current_butler_main_conversation(app, &owner).map_err(anyhow::Error::msg)? => owner.id,
         _ => load_or_create_butler_main_internal(app).await.map_err(anyhow::Error::msg)?.id,
     };
+    let feishu_originated = {
+        let conn = connection(app)?;
+        followup
+            .chain
+            .is_some_and(|c| peer::is_feishu_originated_chain(&conn, c).unwrap_or(false))
+            || peer::is_task_feishu_originated(&conn, task.id).unwrap_or(false)
+    };
     let window = resolve_or_create_butler_execution_window(app).map_err(anyhow::Error::msg)?;
     let spawned = super::butler_api::spawn_butler_followup_with_window(
         app,
@@ -500,7 +512,9 @@ async fn process_followup(app: &AppHandle, followup: &Followup) -> anyhow::Resul
             executor_assistant_id: Some(definition.executor_assistant_id),
             executor_assistant_name: None,
             handoff_contract_json: None,
-            result_handling_mode: Some(RESULT_MODE_DIRECT_REPORT.into()),
+            result_handling_mode: Some(
+                if feishu_originated { RESULT_MODE_NOTIFY_ONLY } else { RESULT_MODE_DIRECT_REPORT }.into(),
+            ),
             notification_policy: definition.notification_policy.clone(),
             // 不恢复原任务的临时授权。
             temporary_trusted_paths: Vec::new(),

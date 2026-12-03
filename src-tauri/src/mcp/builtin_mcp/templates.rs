@@ -524,7 +524,7 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                     "max_rounds":{"type":"integer","minimum":1,"maximum":50,"description":"Initial shared collaboration budget (default 50). Additional blocks of 50 require review automatically when needed."},
                     "watch_completion":{"type":"boolean","description":"Subscribe to one outcome notification. Default false, or true when deliver_to=sender is explicitly requested."},
                     "reply_to":{"type":"integer","minimum":1,"description":"Original exchange_id when sending its result to its sender. Omit for a new independent message."},
-                    "deliver_to":{"type":"string","enum":["user","sender"],"description":"user: recipient may deliver to the user in its own chat. sender: internal material. Defaults to user for a user-initiated message and sender inside delegated work."},
+                    "deliver_to":{"type":"string","enum":["user","sender"],"description":"user: recipient may deliver to the user in its own chat. sender: internal material returned to you. Defaults to user for a user-initiated message and sender inside delegated work. When the user message carries <external_channel_input> (e.g. Feishu), the user can only communicate with the chief Butler, so use deliver_to=sender (and deliver or forward via preview_message yourself)."},
                     "report_to_user":{"type":"boolean","description":"Deprecated alias: true equals deliver_to=user, false equals deliver_to=sender."}
                 }}),
             },
@@ -803,7 +803,7 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                         "deliver_to": {
                             "type": "string",
                             "enum": ["user", "sender"],
-                            "description": "Who receives the final result. user (default): the executing assistant delivers to the user under its own name and you must not restate it. sender: the result only comes back to you, use it when the user asked for an overall summary or you must merge several members' results."
+                            "description": "Who receives the final result. user (default): the executing assistant delivers to the user under its own name and you must not restate it. sender: the result only comes back to you, use it when the user asked for an overall summary, you must merge several members' results, or the user message carries <external_channel_input> (e.g. Feishu, where the user can only talk to the chief Butler — deliver or forward via preview_message yourself)."
                         },
                         "result_handling_mode": {
                             "type": "string",

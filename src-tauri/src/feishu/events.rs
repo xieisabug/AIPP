@@ -538,7 +538,7 @@ async fn try_handle_pending_permission_reply(
                         external_message_id: &event.message_id,
                         external_chat_id: event.chat_id.as_deref(),
                         external_user_id: Some(&event.sender_open_id),
-                        conversation_id,
+                        conversation_id: super::group::permission_link_conversation_id(app_handle, conversation_id),
                         local_message_id: None,
                         direction: "inbound",
                         payload_type: "text",
@@ -596,7 +596,7 @@ async fn try_handle_pending_permission_reply(
                         external_message_id: &event.message_id,
                         external_chat_id: event.chat_id.as_deref(),
                         external_user_id: Some(&event.sender_open_id),
-                        conversation_id,
+                        conversation_id: super::group::permission_link_conversation_id(app_handle, conversation_id),
                         local_message_id: None,
                         direction: "inbound",
                         payload_type: "text",
@@ -663,7 +663,7 @@ async fn try_handle_pending_permission_reply(
                         external_message_id: &event.message_id,
                         external_chat_id: event.chat_id.as_deref(),
                         external_user_id: Some(&event.sender_open_id),
-                        conversation_id,
+                        conversation_id: super::group::permission_link_conversation_id(app_handle, conversation_id),
                         local_message_id: None,
                         direction: "inbound",
                         payload_type: "text",
@@ -841,23 +841,97 @@ pub(super) fn count_pending_butler_tasks(
 ) -> Result<i64, String> {
     let db = ConversationDatabase::new(app_handle).map_err(|e| e.to_string())?;
     let conn = db.get_connection().map_err(|e| e.to_string())?;
-    conn.query_row(
-        "SELECT COUNT(1)
-         FROM conversation
-         WHERE parent_butler_conversation_id = ?1
-           AND conversation_kind = 'butler_task'
-           AND (
-             butler_task_finalized_at IS NULL
-             OR COALESCE(butler_task_status, '') NOT IN (?2, ?3, ?4, ?5)
-           )",
-        params![
-            butler_conversation_id,
-            TERMINAL_TASK_STATUSES[0],
-            TERMINAL_TASK_STATUSES[1],
-            TERMINAL_TASK_STATUSES[2],
-            TERMINAL_TASK_STATUSES[3]
-        ],
-        |row| row.get::<_, i64>(0),
-    )
-    .map_err(|e| e.to_string())
+    count_pending_butler_work_in_conn(&conn, butler_conversation_id)
+}
+
+pub(super) fn count_pending_butler_work_in_conn(
+    conn: &rusqlite::Connection,
+    butler_conversation_id: i64,
+) -> Result<i64, String> {
+    let table_exists = |name: &str| -> Result<bool, String> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            params![name],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|e| e.to_string())
+    };
+    let column_exists = |table: &str, col: &str| -> Result<bool, String> {
+        conn.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name=?1)"),
+            params![col],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|e| e.to_string())
+    };
+
+    let mut pending: i64 = conn
+        .query_row(
+            "SELECT COUNT(1)
+             FROM conversation
+             WHERE parent_butler_conversation_id = ?1
+               AND conversation_kind = 'butler_task'
+               AND (
+                 butler_task_finalized_at IS NULL
+                 OR COALESCE(butler_task_status, '') NOT IN (?2, ?3, ?4, ?5)
+               )",
+            params![
+                butler_conversation_id,
+                TERMINAL_TASK_STATUSES[0],
+                TERMINAL_TASK_STATUSES[1],
+                TERMINAL_TASK_STATUSES[2],
+                TERMINAL_TASK_STATUSES[3]
+            ],
+            |row| row.get::<_, i64>(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    if table_exists("butler_task_result")? && column_exists("butler_task_result", "followup_status")? {
+        pending += conn
+            .query_row(
+                "SELECT COUNT(1)
+                 FROM conversation c
+                 JOIN butler_task_result r ON r.task_conversation_id = c.id
+                 WHERE c.parent_butler_conversation_id = ?1
+                   AND c.conversation_kind = 'butler_task'
+                   AND COALESCE(r.followup_status, '') IN ('pending', 'handoff_injected', 'dispatching')",
+                params![butler_conversation_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| e.to_string())?;
+    }
+
+    if table_exists("butler_peer_exchange")? {
+        pending += conn
+            .query_row(
+                "SELECT COUNT(1)
+                 FROM butler_peer_exchange
+                 WHERE owner = ?1
+                   AND (
+                     (COALESCE(watch_completion, 1) != 0
+                       AND state IN ('queued', 'sending', 'waiting', 'returning', 'reply_sending')
+                       AND stop_requested = 0)
+                     OR (state IN ('returning', 'reply_sending') AND stop_requested = 0)
+                     OR receipt_state IN ('pending', 'sending')
+                   )",
+                params![butler_conversation_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| e.to_string())?;
+    }
+
+    if table_exists("butler_work_followup")? {
+        pending += conn
+            .query_row(
+                "SELECT COUNT(1)
+                 FROM butler_work_followup
+                 WHERE conversation_id = ?1
+                   AND state IN ('queued', 'sending')",
+                params![butler_conversation_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(pending)
 }

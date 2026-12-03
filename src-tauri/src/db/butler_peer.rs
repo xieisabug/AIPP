@@ -269,6 +269,198 @@ pub fn chain_of(conn: &Connection, root: i64, owner: i64) -> rusqlite::Result<i6
         .unwrap_or(root))
 }
 
+fn has_external_channel_turn_context(content: &str, channel: &str) -> bool {
+    let Some(ctx) = crate::utils::turn_context::context(content) else {
+        return false;
+    };
+    let expected = format!("channel={channel}");
+    crate::utils::turn_context::elements(ctx, "external_channel_input")
+        .into_iter()
+        .any(|element| element.lines().any(|line| line.trim() == expected))
+}
+
+fn is_external_channel_message(conn: &Connection, message_id: i64, channel: &str) -> rusqlite::Result<bool> {
+    if super::butler_group::table_exists(conn, "external_channel_message_link")? {
+        let linked: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM external_channel_message_link
+             WHERE channel=?1 AND direction='inbound' AND local_message_id=?2)",
+            params![channel, message_id],
+            |r| r.get(0),
+        )?;
+        if linked {
+            return Ok(true);
+        }
+    }
+    let content: Option<String> = conn
+        .query_row("SELECT content FROM message WHERE id=?1", [message_id], |r| r.get(0))
+        .optional()?;
+    Ok(content.as_deref().is_some_and(|text| has_external_channel_turn_context(text, channel)))
+}
+
+/// 判断某条工作链（起点消息 ID）是否来源于飞书等外部单通道（用户在飞书只能与总管家沟通）。
+/// 若起点是总管家主会话里的内部回调消息（`origin="internal"`，例如任务回流后的第二步派工），
+/// 则向上追溯该会话最近一条非内部用户消息，按真实人类输入判断来源。
+pub fn is_feishu_originated_chain(conn: &Connection, chain: i64) -> rusqlite::Result<bool> {
+    if is_external_channel_message(conn, chain, "feishu")? {
+        return Ok(true);
+    }
+    let row: Option<(i64, Option<String>)> = conn
+        .query_row(
+            "SELECT conversation_id, metadata_json FROM message WHERE id=?1",
+            [chain],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((conversation_id, meta)) = row else {
+        return Ok(false);
+    };
+    let origin = meta
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|value| value["origin"].as_str().map(str::to_owned));
+    if origin.as_deref() != Some("internal") {
+        return Ok(false);
+    }
+    let previous_human: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM message
+             WHERE conversation_id=?1 AND message_type='user' AND id<?2
+               AND coalesce(CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json,'$.origin') END,'')
+                   NOT IN ('internal','butler_peer','scheduled_task','butler_proactive')
+             ORDER BY id DESC LIMIT 1",
+            params![conversation_id, chain],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match previous_human {
+        Some(id) => is_external_channel_message(conn, id, "feishu"),
+        None => Ok(false),
+    }
+}
+
+/// 判断独立任务所属工作链是否来源于飞书。
+pub fn is_task_feishu_originated(conn: &Connection, task_conversation_id: i64) -> rusqlite::Result<bool> {
+    if !super::butler_group::table_exists(conn, "butler_task_link")? {
+        return Ok(false);
+    }
+    let Some((chain, _)) = task_link(conn, task_conversation_id)? else {
+        return Ok(false);
+    };
+    is_feishu_originated_chain(conn, chain)
+}
+
+/// 若当前会话是正在执行飞书来源委托的联系人（`butler_contact`），阻止直接调用 `ask_user_question`，
+/// 要求把需要确认的问题写回给发起方/总管家，由总管家在飞书向用户确认。
+pub fn feishu_contact_question_block_reason(
+    conn: &Connection,
+    conversation_id: i64,
+) -> rusqlite::Result<Option<&'static str>> {
+    let kind: Option<String> = conn
+        .query_row("SELECT conversation_kind FROM conversation WHERE id=?1", [conversation_id], |r| r.get(0))
+        .optional()?;
+    if kind.as_deref() != Some("butler_contact") {
+        return Ok(None);
+    }
+    let latest: Option<Option<String>> = conn
+        .query_row(
+            "SELECT metadata_json FROM message WHERE conversation_id=?1 AND message_type='user' ORDER BY id DESC LIMIT 1",
+            [conversation_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(meta) = latest.flatten().and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok()) else {
+        return Ok(None);
+    };
+    if meta["origin"] != "butler_peer" || meta["audience"] != "peer" {
+        return Ok(None);
+    }
+    let chain = if let Some(exchange_id) = meta["exchange_id"].as_i64() {
+        if super::butler_group::table_exists(conn, "butler_peer_exchange")? {
+            conn.query_row("SELECT coalesce(chain,root) FROM butler_peer_exchange WHERE id=?1", [exchange_id], |r| r.get::<_, i64>(0))
+                .optional()?
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+    .or_else(|| meta["root"].as_i64());
+    if chain.is_some_and(|c| is_feishu_originated_chain(conn, c).unwrap_or(false)) {
+        return Ok(Some(
+            "当前工作由用户通过飞书发起，用户无法在此联系人会话中回答你的提问。请不要调用 ask_user_question，直接把需要用户确认的问题写在回复中交回给发起方/总管家，由总管家在飞书向用户确认。",
+        ));
+    }
+    Ok(None)
+}
+
+/// 查找正在执行飞书来源工作的受托会话（`butler_task` 或 `butler_contact`）对应的总管家主会话与执行助手 ID，
+/// 供高危权限审批卡片借用主会话的飞书目标发给用户（同时不污染受托会话自身的外部链接）。
+pub fn feishu_delegation_parent(
+    conn: &Connection,
+    conversation_id: i64,
+) -> rusqlite::Result<Option<(i64, Option<i64>)>> {
+    let row: Option<(String, Option<i64>, Option<i64>)> = conn
+        .query_row(
+            "SELECT conversation_kind, parent_butler_conversation_id, assistant_id FROM conversation WHERE id=?1",
+            [conversation_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((kind, parent_butler, assistant_id)) = row else {
+        return Ok(None);
+    };
+    match kind.as_str() {
+        "butler_task" => {
+            if !is_task_feishu_originated(conn, conversation_id)? {
+                return Ok(None);
+            }
+            Ok(parent_butler.map(|main_id| (main_id, assistant_id)))
+        }
+        "butler_contact" => {
+            let latest: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT metadata_json FROM message WHERE conversation_id=?1 AND message_type='user' ORDER BY id DESC LIMIT 1",
+                    [conversation_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(meta) = latest.flatten().and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok()) else {
+                return Ok(None);
+            };
+            if meta["origin"] != "butler_peer" {
+                return Ok(None);
+            }
+            let chain = if let Some(exchange_id) = meta["exchange_id"].as_i64() {
+                if super::butler_group::table_exists(conn, "butler_peer_exchange")? {
+                    conn.query_row("SELECT coalesce(chain,root) FROM butler_peer_exchange WHERE id=?1", [exchange_id], |r| r.get::<_, i64>(0))
+                        .optional()?
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+            .or_else(|| meta["root"].as_i64());
+            let Some(chain) = chain else {
+                return Ok(None);
+            };
+            if !is_feishu_originated_chain(conn, chain)? {
+                return Ok(None);
+            }
+            let main_id: Option<i64> = conn
+                .query_row(
+                    "SELECT m.conversation_id FROM message m JOIN conversation c ON c.id=m.conversation_id
+                     WHERE m.id=?1 AND c.conversation_kind='butler_main'",
+                    [chain],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(main_id.map(|id| (id, assistant_id)))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// 记录独立任务所属的工作（派出它时所在的协作链）及其关联的原任务（续接执行时）。
 pub fn link_task(conn: &Connection, task: i64, chain: i64, followup_of: Option<i64>) -> rusqlite::Result<()> {
     conn.execute(
@@ -449,14 +641,31 @@ pub fn enqueue_reviewed(conn: &mut Connection, req: NewRequest<'_>, approved: Op
         if return_note { req.target = incoming.owner; }
     }
     // 独立任务请来的协助是任务的资料：最终交付由任务本身负责，默认不让协助方直接向用户交付。
-    let owner_is_task = tx
-        .query_row("SELECT conversation_kind FROM conversation WHERE id=?1", [req.owner], |r| r.get::<_, String>(0))
-        .optional()?
-        .is_some_and(|kind| kind == "butler_task");
-    let report_to_user = req.report_to_user.unwrap_or(return_note || (parent.is_none() && !owner_is_task));
+    let owner_kind: Option<String> = tx
+        .query_row("SELECT conversation_kind FROM conversation WHERE id=?1", [req.owner], |r| r.get(0))
+        .optional()?;
+    let target_kind: Option<String> = tx
+        .query_row("SELECT conversation_kind FROM conversation WHERE id=?1", [req.target], |r| r.get(0))
+        .optional()?;
+    let owner_is_task = owner_kind.as_deref() == Some("butler_task");
+    let owner_is_main = owner_kind.as_deref() == Some("butler_main");
+    let target_is_main = target_kind.as_deref() == Some("butler_main");
     let chain = match &parent {
         Some(p) => p.chain,
         None => chain_of(&tx, root, req.owner)?,
+    };
+    // 飞书来源的工作链：用户在飞书只能与总管家沟通，发给非总管家成员的委托必须收回交付权；
+    // 总管家发出时同时强制订阅完成提醒，确保结果一定回流给总管家，不会滞留在成员桌面私聊里。
+    let force_sender_delivery = !target_is_main && is_feishu_originated_chain(&tx, chain)?;
+    let report_to_user = if force_sender_delivery {
+        false
+    } else {
+        req.report_to_user.unwrap_or(return_note || (parent.is_none() && !owner_is_task))
+    };
+    let watch_completion = if force_sender_delivery && owner_is_main {
+        Some(true)
+    } else {
+        req.watch_completion
     };
     if let Some(old) = tx
         .query_row(
@@ -469,7 +678,7 @@ pub fn enqueue_reviewed(conn: &mut Connection, req: NewRequest<'_>, approved: Op
         anyhow::ensure!(
             old.owner == req.owner && old.target == req.target && old.body == req.body
                 && old.report_to_user == report_to_user && old.delivery_mode == req.delivery_mode
-                && old.watch_completion.is_none_or(|v| Some(v) == req.watch_completion),
+                && old.watch_completion.is_none_or(|v| Some(v) == watch_completion),
             "同一 request_id 已用于不同请求"
         );
         return Ok(old);
@@ -544,7 +753,7 @@ pub fn enqueue_reviewed(conn: &mut Connection, req: NewRequest<'_>, approved: Op
     tx.execute("INSERT INTO butler_peer_exchange(root,owner,target,sender,recipient,request_key,body,state,round_no,max_rounds,report_to_user,parent,depth,chain,watch_completion,delivery_mode)
         VALUES (?1,?2,?3,?4,?5,?6,?7,'queued',?8,?9,?10,?11,?12,?13,?14,?15)",
         params![root,req.owner,req.target,req.sender,req.recipient,req.key,req.body,count+1,limit,report_to_user,
-            parent.as_ref().map(|p| p.id),depth,chain,req.watch_completion,req.delivery_mode.as_str()])?;
+            parent.as_ref().map(|p| p.id),depth,chain,watch_completion,req.delivery_mode.as_str()])?;
     let ex = read(&tx, tx.last_insert_rowid())?;
     let anchor = match req.tool_message_id {
         Some(id) => id,

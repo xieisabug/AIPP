@@ -65,9 +65,60 @@ pub(super) fn pending_notices(
     input_id: i64,
     after: &NoticeCursor,
 ) -> rusqlite::Result<Vec<ButlerNotice>> {
+    let has_metadata: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('message') WHERE name='metadata_json')",
+        [],
+        |row| row.get(0),
+    )?;
     // A native agent can report repeatedly on the same unfinished response. Its message
     // id is an ordering anchor, while the interaction id identifies each separate report.
-    let mut stmt = conn.prepare(
+    // Match `transcript::compact_batch`: include follow-up internal/peer callback turns
+    // belonging to this relay scope before the next human message.
+    let sql = if has_metadata {
+        "WITH RECURSIVE next_human(id) AS (
+            SELECT MIN(m.id) FROM message m
+            WHERE m.conversation_id=:conversation AND m.message_type='user' AND m.id>:input
+              AND COALESCE(
+                CASE WHEN json_valid(m.metadata_json) THEN json_extract(m.metadata_json,'$.origin') END,
+                ''
+              ) NOT IN ('internal','butler_peer','scheduled_task','butler_proactive')
+         ),
+         turn_root(id) AS (
+            SELECT m.id FROM message m
+            WHERE m.conversation_id=:conversation AND m.message_type='user' AND m.id>=:input
+              AND ((SELECT id FROM next_human) IS NULL OR m.id<(SELECT id FROM next_human))
+              AND (
+                m.id=:input
+                OR (
+                  json_valid(m.metadata_json)
+                  AND (
+                    json_extract(m.metadata_json,'$.origin') IN ('internal','scheduled_task')
+                    OR (
+                      json_extract(m.metadata_json,'$.origin')='butler_peer'
+                      AND (
+                        json_extract(m.metadata_json,'$.audience')='user'
+                        OR (
+                          json_extract(m.metadata_json,'$.audience') IS NULL
+                          AND json_extract(m.metadata_json,'$.leg') IN ('reply','receipt')
+                        )
+                      )
+                    )
+                  )
+                )
+              )
+         ),
+         turn(id) AS (
+            SELECT id FROM turn_root
+            UNION
+            SELECT m.id FROM message m JOIN turn ON m.parent_id=turn.id
+            WHERE m.conversation_id=:conversation AND m.message_type IN ('assistant','response','tool_result','reasoning')
+         )
+         SELECT id,anchor,kind,payload,occurred_ms FROM butler_interaction_event
+         WHERE conversation_id=:conversation AND kind IN ('report','message_preview') AND id>:event AND anchor IN turn
+         UNION ALL SELECT id,anchor,'file',parameters,occurred_ms FROM butler_file_preview
+         WHERE conversation_id=:conversation AND id>:file AND anchor IN turn
+         ORDER BY 5,1"
+    } else {
         "WITH RECURSIVE turn(id) AS (
             SELECT m.id FROM message m WHERE m.conversation_id=:conversation AND m.message_type='user'
               AND m.id=:input
@@ -79,8 +130,9 @@ pub(super) fn pending_notices(
          WHERE conversation_id=:conversation AND kind IN ('report','message_preview') AND id>:event AND anchor IN turn
          UNION ALL SELECT id,anchor,'file',parameters,occurred_ms FROM butler_file_preview
          WHERE conversation_id=:conversation AND id>:file AND anchor IN turn
-         ORDER BY 5,1",
-    )?;
+         ORDER BY 5,1"
+    };
+    let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(named_params! {
         ":conversation": scope.conversation_id, ":input": input_id,
         ":event": after.event, ":file": after.file,

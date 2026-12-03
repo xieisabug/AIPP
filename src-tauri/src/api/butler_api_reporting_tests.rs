@@ -117,3 +117,32 @@ fn reporting_attention_prompt_skips_pure_questions_without_reading_progress() {
     assert!(prompt.contains("不查看或评论进度"));
     assert!(!prompt.contains("最新消息"), "不再既要求查看最新消息又禁止阅读任务内容");
 }
+
+#[test]
+fn reporting_feishu_policy_and_attention_prompt_keep_butler_as_single_channel() {
+    let system_prompt = super::BUTLER_SYSTEM_PROMPT_BASE.replace("{BUTLER_NAME}", "总管家");
+    assert!(system_prompt.contains("<external_channel_input>"));
+    assert!(system_prompt.contains("deliver_to=\"sender\""));
+    assert!(system_prompt.contains("external_channel=feishu"));
+
+    let task = build_task_list_item(10, super::STATUS_RUNNING, "测试工作");
+    let definition = build_task_definition(10);
+    let attention_sys = super::build_butler_task_attention_system_message_for_channel(
+        &task,
+        &definition,
+        "ask_user_question",
+        "需要确认日期",
+        0,
+        0,
+        0,
+        1,
+        Some("feishu"),
+    );
+    assert!(attention_sys.contains("external_channel=feishu"));
+
+    let attention_prompt =
+        super::build_butler_task_attention_followup_prompt_for_channel(&task, "ask_user_question", true);
+    assert_callback_contract(&attention_prompt);
+    assert!(attention_prompt.contains("不要静默忽略"));
+    assert!(attention_prompt.contains("ask_user_respond"));
+}

@@ -38,3 +38,23 @@ fn reporting_failure_and_stop_receipts_do_not_hide_blockers_while_waiting() {
         assert!(!prompt.contains("superadmin_execute"), "配置修复的具体做法只写在总管家系统提示词里");
     }
 }
+
+#[test]
+fn reporting_watched_internal_request_forbids_direct_user_questions_and_reply_guides_preview_message() {
+    let ex = Exchange {
+        report_to_user: false,
+        watch_completion: Some(true),
+        reply: Some("调研已完成".into()),
+        ..exchange("returning", false, None)
+    };
+    let req_prompt = build_delivery_prompt(&ex, true, None, None).unwrap();
+    assert!(req_prompt.contains("不要向用户直接交付"));
+    assert!(req_prompt.contains("不要调用 ask_user_question"));
+
+    let reply_with_anchor = build_delivery_prompt(&ex, false, None, Some(88)).unwrap();
+    assert!(reply_with_anchor.contains("message_id=88"));
+    assert!(reply_with_anchor.contains("preview_message"));
+
+    let reply_without_anchor = build_delivery_prompt(&ex, false, None, None).unwrap();
+    assert!(!reply_without_anchor.contains("preview_message"), "没有锚点消息时不引导 preview_message");
+}
