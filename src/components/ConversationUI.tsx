@@ -2,7 +2,7 @@ import { CLAUDE_PERMISSION_MODES, SESSION_PERMISSION_OPTIONS, isRiskyPermission 
 import { useClaudeComposerPermissions } from "@/hooks/useClaudeComposerPermissions";
 import { useCodexComposerSettings } from "@/hooks/useCodexComposerSettings";
 import { useNextAgentPermissions } from "@/hooks/useNextAgentPermissions";
-import { composerKey, upsertPersistedRow, type ComposerReceipt } from "@/utils/composerMessage";
+import { composerKey, dropSavedComposerRows, upsertPersistedRow, type ComposerReceipt } from "@/utils/composerMessage";
 import { afterSendMotion, isSendMotionRunning } from "./conversation/sendMotion";
 import { usePluginMessageActions } from "./conversation/usePluginMessageActions";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
@@ -439,6 +439,15 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const viewConversationId = conversationId || (composerRows.some(row => row.conversation_id === 0) ? "0" : "");
         const currentView = useRef(conversationId);
         currentView.current = conversationId;
+        // Sends the backend has confirmed. The open conversation drops them when the saved row
+        // arrives; one left before that would reopen as a "sending" bubble and replay the send motion.
+        const savedComposerKeys = useRef(new Set<string>());
+        const [composerView, setComposerView] = useState(conversationId);
+        if (composerView !== conversationId) {
+            // Same render as the switch: the reopened list must never see the leftover row.
+            setComposerView(conversationId);
+            setComposerRows(rows => dropSavedComposerRows(rows, savedComposerKeys.current, Number(conversationId || 0)));
+        }
         // Only the initiating composer may adopt a newly allocated conversation ID.
         const submitting = useRef(new Map<string, { conversationId: number; accepted: boolean }>());
         useEffect(() => {
@@ -704,6 +713,15 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             if (error && wasAccepted) {
                 submitting.current.delete(key);
                 return true;
+            }
+            if (!error) {
+                savedComposerKeys.current.add(key);
+                const view = Number(currentView.current || 0);
+                // Confirmed after the user left: nothing on screen changes, but a motion may run elsewhere.
+                if (view !== id && view !== (request?.conversationId ?? id)) {
+                    afterSendMotion(() => setComposerRows(rows =>
+                        dropSavedComposerRows(rows, savedComposerKeys.current, Number(currentView.current || 0))));
+                }
             }
             // Touch the row only when the receipt changes it: a no-op copy re-renders the
             // whole conversation while the send motion is still playing.

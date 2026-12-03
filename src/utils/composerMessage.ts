@@ -47,6 +47,15 @@ export function composerKey(message: Message): string | undefined {
     } catch { /* Legacy metadata. */ }
 }
 
+/**
+ * The backend has saved these sends. The open conversation keeps them until its saved row replaces
+ * them. Elsewhere they are stale: on reopen, a leftover "sending" bubble looks like a new send.
+ */
+export function dropSavedComposerRows(rows: Message[], saved: ReadonlySet<string>, viewConversationId: number): Message[] {
+    const next = rows.filter(row => row.conversation_id === viewConversationId || !saved.has(row.clientRequestId!));
+    return next.length === rows.length ? rows : next;
+}
+
 export function rowIdentity(message: Message): number | string {
     return composerKey(message) ?? message.id;
 }
