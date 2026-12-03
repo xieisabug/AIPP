@@ -298,6 +298,172 @@ async fn test_prompt_cache_invalid_ttl_fails_before_http_without_substitution() 
     assert!(err.to_string().contains("prompt_cache_options.ttl"));
 }
 
+async fn anthropic_request_payload(request: genai::chat::ChatRequest) -> serde_json::Value {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/v1/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut raw = Vec::new();
+        let mut chunk = [0; 4096];
+        let (body_start, content_length) = loop {
+            let n = socket.read(&mut chunk).await.unwrap();
+            assert!(n > 0);
+            raw.extend_from_slice(&chunk[..n]);
+            if let Some(index) = raw.windows(4).position(|part| part == b"\r\n\r\n") {
+                let headers = std::str::from_utf8(&raw[..index]).unwrap();
+                assert!(headers.starts_with("POST /v1/messages HTTP/1.1"), "{headers}");
+                let length = headers.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
+                }).unwrap();
+                break (index + 4, length);
+            }
+        };
+        while raw.len() < body_start + content_length {
+            let n = socket.read(&mut chunk).await.unwrap();
+            assert!(n > 0);
+            raw.extend_from_slice(&chunk[..n]);
+        }
+        let payload = serde_json::from_slice(&raw[body_start..body_start + content_length]).unwrap();
+        let body = r#"{"id":"msg_test","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":2}}"#;
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        payload
+    });
+    let client = genai::Client::builder().with_reqwest(
+        reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(3)).build().unwrap()
+    ).build().unwrap();
+    let target = genai::ServiceTarget {
+        endpoint: genai::resolver::Endpoint::from_owned(endpoint),
+        auth: genai::resolver::AuthData::from_single("local-test-key"),
+        model: genai::ModelIden::new(genai::adapter::AdapterKind::Anthropic, "claude-sonnet-4-5"),
+    };
+    client.exec_chat(target, request, None).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), server).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn test_anthropic_prompt_cache_breakpoints_mark_system_and_last_two_turns() {
+    use crate::api::ai::config::apply_anthropic_prompt_cache_breakpoints;
+    use genai::chat::{ChatMessage, ChatRequest, ToolResponse};
+
+    let features = HashMap::new();
+    let mut req = ChatRequest::new(vec![
+        ChatMessage::system("group member system prompt"),
+        ChatMessage::user("turn 1"),
+        ChatMessage::assistant("reply 1").with_reasoning_content(Some("thought 1".into())),
+        ChatMessage::user("turn 2"),
+        ChatMessage::assistant("reply 2"),
+        ChatMessage::from(ToolResponse::new("call_1", r#"{"answers":{"q":"yes"}}"#)),
+    ]);
+
+    assert!(apply_anthropic_prompt_cache_breakpoints(
+        &mut req,
+        "claude-sonnet-4-5",
+        "anthropic",
+        "anthropic_messages",
+        &features,
+    ));
+
+    // system(0), user2(3), tool_result(5) 三个断点，跳过 user1(1) 与 assistant(2,4)
+    assert_eq!(req.messages[0].options.as_ref().and_then(|o| o.cache_control.clone()), Some(genai::chat::CacheControl::Ephemeral));
+    assert!(req.messages[1].options.is_none());
+    assert!(req.messages[2].options.is_none());
+    assert_eq!(req.messages[3].options.as_ref().and_then(|o| o.cache_control.clone()), Some(genai::chat::CacheControl::Ephemeral));
+    assert!(req.messages[4].options.is_none());
+    assert_eq!(req.messages[5].options.as_ref().and_then(|o| o.cache_control.clone()), Some(genai::chat::CacheControl::Ephemeral));
+
+    // 真实走 Anthropic adapter 序列化校验
+    let payload = anthropic_request_payload(req).await;
+    assert_eq!(payload["system"][0]["cache_control"]["type"], "ephemeral");
+    assert!(payload["messages"][0]["content"].is_string(), "turn 1 不打断点");
+    assert_eq!(payload["messages"][2]["content"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(payload["messages"][4]["content"][0]["cache_control"]["type"], "ephemeral");
+}
+
+#[test]
+fn test_anthropic_prompt_cache_collapses_parallel_tool_results_into_one_turn_tail() {
+    use crate::api::ai::config::apply_anthropic_prompt_cache_breakpoints;
+    use genai::chat::{ChatMessage, ChatRequest, ToolResponse};
+
+    let features = HashMap::new();
+    let mut req = ChatRequest::new(vec![
+        ChatMessage::system("sys"),
+        ChatMessage::user("turn 1"),
+        ChatMessage::assistant("calling two tools"),
+        ChatMessage::from(ToolResponse::new("call_a", "res_a")),
+        ChatMessage::from(ToolResponse::new("call_b", "res_b")),
+    ]);
+    assert!(apply_anthropic_prompt_cache_breakpoints(
+        &mut req,
+        "claude-sonnet-4-5",
+        "anthropic",
+        "anthropic_messages",
+        &features,
+    ));
+    // 断点在 system(0)、user1(1)、tool_b(4)，不浪费在同批次中间的 tool_a(3)
+    assert_eq!(req.messages[0].options.as_ref().and_then(|o| o.cache_control.clone()), Some(genai::chat::CacheControl::Ephemeral));
+    assert_eq!(req.messages[1].options.as_ref().and_then(|o| o.cache_control.clone()), Some(genai::chat::CacheControl::Ephemeral));
+    assert!(req.messages[2].options.is_none());
+    assert!(req.messages[3].options.is_none());
+    assert_eq!(req.messages[4].options.as_ref().and_then(|o| o.cache_control.clone()), Some(genai::chat::CacheControl::Ephemeral));
+}
+
+#[test]
+fn test_anthropic_prompt_cache_respects_provider_mode_and_disable_flag() {
+    use crate::api::ai::config::apply_anthropic_prompt_cache_breakpoints;
+    use genai::chat::{ChatMessage, ChatRequest};
+
+    let features = HashMap::new();
+    // OpenAI 兼容端点使用 anthropic_messages 模式同样开启
+    let mut compat = ChatRequest::new(vec![ChatMessage::system("sys"), ChatMessage::user("hi")]);
+    assert!(apply_anthropic_prompt_cache_breakpoints(
+        &mut compat,
+        "claude-sonnet-4-5",
+        "openai_api",
+        "anthropic_messages",
+        &features,
+    ));
+    assert_eq!(compat.messages[0].options.as_ref().and_then(|o| o.cache_control.clone()), Some(genai::chat::CacheControl::Ephemeral));
+    assert_eq!(compat.messages[1].options.as_ref().and_then(|o| o.cache_control.clone()), Some(genai::chat::CacheControl::Ephemeral));
+
+    // OpenAI Responses / ChatCompletions 不触发 Anthropic 断点
+    let mut openai = ChatRequest::new(vec![ChatMessage::system("sys"), ChatMessage::user("hi")]);
+    assert!(!apply_anthropic_prompt_cache_breakpoints(
+        &mut openai,
+        "gpt-5.4",
+        "openai",
+        "responses",
+        &features,
+    ));
+    assert!(openai.messages.iter().all(|m| m.options.is_none()));
+
+    // 显式关闭开关
+    let mut disabled = HashMap::new();
+    let mut net = HashMap::new();
+    net.insert(
+        "anthropic_prompt_cache_enabled".to_string(),
+        FeatureConfig {
+            id: Some(1),
+            feature_code: "network_config".to_string(),
+            key: "anthropic_prompt_cache_enabled".to_string(),
+            value: "false".to_string(),
+            data_type: "string".to_string(),
+            description: None,
+        },
+    );
+    disabled.insert("network_config".to_string(), net);
+    let mut off_req = ChatRequest::new(vec![ChatMessage::system("sys"), ChatMessage::user("hi")]);
+    assert!(!apply_anthropic_prompt_cache_breakpoints(
+        &mut off_req,
+        "claude-sonnet-4-5",
+        "anthropic",
+        "anthropic_messages",
+        &disabled,
+    ));
+    assert!(off_req.messages.iter().all(|m| m.options.is_none()));
+}
+
 fn create_test_model_detail() -> ModelDetail {
     ModelDetail {
         model: LLMModel {

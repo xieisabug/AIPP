@@ -195,6 +195,16 @@ pub async fn fit_to_budget_with_compaction(
             summary
         }
     };
+    // 群聊成员会话：若压缩后保留的近期消息里已不含当前群状态快照，则在检查点末尾补齐一次，
+    // 让压缩这一轮和后续连续回复都能直接复用稳定前缀且不再重复附带。
+    let summary = match ctx.checkpoint_store.group_snapshot(ctx.conversation_id, &messages[body_end..]) {
+        Ok(Some(group_ctx)) => format!("{summary}\n\n{group_ctx}"),
+        Ok(None) => summary,
+        Err(error) => {
+            warn!(conversation_id = ctx.conversation_id, error = %error, "failed to attach group state snapshot to compaction checkpoint");
+            summary
+        }
+    };
 
     // Assemble compacted message list: Head + Summary + Tail
     let mut compacted = Vec::with_capacity(head_count + 1 + tail_count);

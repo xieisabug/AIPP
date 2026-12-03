@@ -44,6 +44,7 @@ async fn run(app_handle: &tauri::AppHandle, conversation_id: i64, command: &str)
                 feature_configs: &features, messages: &[("user".into(), "/compact".into(), vec![])],
             }).await?;
             if let Some(error) = result.error_message { return Err(AppError::ProviderError(error)); }
+            mark_native_compact_after(&db.get_connection()?, conversation_id)?;
             Ok(())
         }
         "compact" => {
@@ -83,6 +84,15 @@ async fn reload(app: &tauri::AppHandle, db: &ConversationDatabase, conversation:
     Ok(system)
 }
 
+fn mark_native_compact_after(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute("UPDATE message SET
+        metadata_json=json_set(COALESCE(metadata_json,'{}'),'$.native_compact_after',
+          (SELECT MAX(id) FROM message WHERE conversation_id=?1))
+        WHERE id=(SELECT id FROM message WHERE conversation_id=?1 AND message_type='system'
+          AND content NOT LIKE '<!-- compacted_%' ORDER BY created_time,id LIMIT 1)", params![id])?;
+    Ok(())
+}
+
 fn replace_system_head(conn: &rusqlite::Connection, id: i64, system: &str) -> rusqlite::Result<()> {
     // The first system row is the role. Later system rows may be compaction checkpoints.
     conn.execute("UPDATE message SET content=?2,
@@ -115,9 +125,10 @@ async fn compact(app: &tauri::AppHandle, db: &ConversationDatabase, conversation
             None => None,
         }
     };
+    let checkpoint_store = AppCheckpointStore { app, db };
     let context = CompactionContext {
         source_message_id, cancel_token: None, client: &client, model_name: &model.model.code, model_id: Some(model.model.id),
-        conversation_id: id, checkpoint_store: db, summary_role: context_summary_role(db, id, chief),
+        conversation_id: id, checkpoint_store: &checkpoint_store, summary_role: context_summary_role(db, id, chief),
         require_complete_summary: chief || requires_complete_context_summary(db, id), message_ids: metadata.message_ids,
     };
     let budget = ContextBudget { enabled: true, compaction_threshold: 0.0, tail_ratio: 0.0, ..ContextBudget::from_config(&configs) };

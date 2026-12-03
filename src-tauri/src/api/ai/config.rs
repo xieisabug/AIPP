@@ -248,6 +248,97 @@ fn apply_openai_prompt_cache_options(
     chat_options
 }
 
+pub fn get_anthropic_prompt_cache_enabled(
+    config_feature_map: &HashMap<String, HashMap<String, FeatureConfig>>,
+) -> bool {
+    is_enabled_feature_value(
+        network_config_value(config_feature_map, "anthropic_prompt_cache_enabled"),
+        true,
+    )
+}
+
+pub fn should_use_anthropic_prompt_cache(
+    model_code: &str,
+    provider_api_type: &str,
+    request_mode: &str,
+) -> bool {
+    crate::api::genai_client::infer_adapter_kind(model_code, provider_api_type, Some(request_mode))
+        == genai::adapter::AdapterKind::Anthropic
+}
+
+fn is_anthropic_cacheable_turn_message(msg: &genai::chat::ChatMessage) -> bool {
+    if !matches!(msg.role, genai::chat::ChatRole::User | genai::chat::ChatRole::Tool) {
+        return false;
+    }
+    msg.content.parts().iter().any(|part| match part {
+        genai::chat::ContentPart::Text(text) => !text.is_empty(),
+        genai::chat::ContentPart::Binary(_)
+        | genai::chat::ContentPart::ToolResponse(_)
+        | genai::chat::ContentPart::Custom(_) => true,
+        _ => false,
+    })
+}
+
+fn set_message_ephemeral_cache(msg: &mut genai::chat::ChatMessage) -> bool {
+    let options = msg.options.get_or_insert_with(genai::chat::MessageOptions::default);
+    if options.cache_control.is_some() {
+        return false;
+    }
+    options.cache_control = Some(CacheControl::Ephemeral);
+    true
+}
+
+/// 为 Anthropic / `anthropic_messages` 协议注入显式 Prompt Cache 断点（最多 3 个 `ephemeral`）：
+/// 1. 静态前缀：最后一条非空 System（同时缓存 tools + system + 压缩检查点），无 System 时退到最后一个 Tool；
+/// 2. 历史滑动断点：倒数第 2 条与最后 1 条非空 User/Tool 消息（命中上轮写入并缓存本轮，避开 Assistant thinking 块）。
+pub fn apply_anthropic_prompt_cache_breakpoints(
+    chat_request: &mut genai::chat::ChatRequest,
+    model_code: &str,
+    provider_api_type: &str,
+    request_mode: &str,
+    config_feature_map: &HashMap<String, HashMap<String, FeatureConfig>>,
+) -> bool {
+    if !should_use_anthropic_prompt_cache(model_code, provider_api_type, request_mode)
+        || !get_anthropic_prompt_cache_enabled(config_feature_map)
+    {
+        return false;
+    }
+    let mut marked = false;
+    let last_system = chat_request
+        .messages
+        .iter()
+        .rposition(|msg| {
+            msg.role == genai::chat::ChatRole::System
+                && msg.content.joined_texts().is_some_and(|t| !t.trim().is_empty())
+        });
+    if let Some(index) = last_system {
+        marked |= set_message_ephemeral_cache(&mut chat_request.messages[index]);
+    } else if let Some(last_tool) = chat_request.tools.as_mut().and_then(|tools| tools.last_mut()) {
+        if last_tool.cache_control.is_none() {
+            last_tool.cache_control = Some(CacheControl::Ephemeral);
+            marked = true;
+        }
+    }
+
+    // 连续的 User/Tool 消息（如并行工具调用的一批 tool_result）属于同一逻辑轮次，
+    // 取每组最后一条作为轮次尾，确保上一轮末尾精准命中缓存、本轮末尾写入新缓存。
+    let mut turn_tails: Vec<usize> = Vec::new();
+    for (idx, msg) in chat_request.messages.iter().enumerate() {
+        if is_anthropic_cacheable_turn_message(msg) {
+            if let Some(last) = turn_tails.last_mut().filter(|prev| **prev + 1 == idx) {
+                *last = idx;
+            } else {
+                turn_tails.push(idx);
+            }
+        }
+    }
+    let tail_start = turn_tails.len().saturating_sub(2);
+    for &index in &turn_tails[tail_start..] {
+        marked |= set_message_ephemeral_cache(&mut chat_request.messages[index]);
+    }
+    marked
+}
+
 pub const MAX_RETRY_ATTEMPTS: u32 = 3;
 pub const RETRY_DELAY_BASE_MS: u64 = 2000;
 pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 180; // 3分钟默认超时

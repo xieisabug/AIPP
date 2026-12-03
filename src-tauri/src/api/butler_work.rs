@@ -52,6 +52,9 @@ pub(crate) struct TurnContext {
     pub metadata: Option<Value>,
 }
 
+/// 群聊成员同日短间隔连续回复时跳过重复 `<current_time>` 的阈值（分钟）。
+const GROUP_CURRENT_TIME_THROTTLE_MINUTES: i64 = 10;
+
 /// 管家会话每轮附带的当前时间。系统提示词只在会话首轮写入，长期会话不能依赖其中的日期。
 pub(crate) fn current_time_prefix<Tz: chrono::TimeZone>(kind: &str, now: chrono::DateTime<Tz>) -> Option<String>
 where
@@ -63,6 +66,44 @@ where
     }
     let weekday = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][now.weekday().num_days_from_monday() as usize];
     Some(format!("<current_time>{} {weekday}</current_time>", now.format("%Y-%m-%d %H:%M (UTC%:z)")))
+}
+
+fn parse_current_time_element(element: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    let inner = element
+        .strip_prefix("<current_time>")?
+        .strip_suffix("</current_time>")?
+        .trim();
+    let (timestamp, _) = inner.rsplit_once(' ')?;
+    chrono::DateTime::parse_from_str(timestamp.trim(), "%Y-%m-%d %H:%M (UTC%:z)").ok()
+}
+
+/// 群聊成员会话同日且距回放历史中最近一次 `<current_time>` 不足 10 分钟时不再重复附带；
+/// 首次、跨天、超过间隔或上下文压缩/重置后正常补齐。其他管家会话保持每轮附带。
+pub(crate) fn current_time_prefix_for_turn<Tz: chrono::TimeZone>(
+    kind: &str,
+    now: chrono::DateTime<Tz>,
+    history_contexts: &[String],
+) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let prefix = current_time_prefix(kind, now.clone())?;
+    if kind != crate::db::butler_group::MEMBER_KIND {
+        return Some(prefix);
+    }
+    let now_fixed = now.fixed_offset();
+    if let Some(last) = crate::utils::turn_context::last_element(history_contexts, &["current_time"])
+        .and_then(parse_current_time_element)
+    {
+        let elapsed = now_fixed.signed_duration_since(last);
+        if last.date_naive() == now_fixed.date_naive()
+            && elapsed >= chrono::Duration::zero()
+            && elapsed < chrono::Duration::minutes(GROUP_CURRENT_TIME_THROTTLE_MINUTES)
+        {
+            return None;
+        }
+    }
+    Some(prefix)
 }
 
 pub(crate) fn quote_prompt(view: &WorkView) -> String {

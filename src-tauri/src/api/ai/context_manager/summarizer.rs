@@ -369,6 +369,7 @@ fn format_messages_for_summary(messages: &[MessageTuple]) -> String {
     let mut parts = Vec::with_capacity(messages.len());
     for (msg_type, content, _attachments) in messages {
         let content = crate::api::butler_memory::without_memory(msg_type, content);
+        let content = crate::api::butler_group_runtime::context::without_group_context(msg_type, &content);
         let content: &str = &content;
         if msg_type == "system" {
             if let Some(previous) = previous_summary_body(content) {
@@ -459,6 +460,20 @@ mod tests {
         let result = format_messages_for_summary(&msgs);
         assert!(result.contains("写周报") && result.contains("<current_time>t</current_time>") && result.contains("旧摘要"), "{result}");
         assert!(!result.contains("先给结论"), "记忆由新检查点统一附带，不进摘要：{result}");
+    }
+
+    #[test]
+    fn format_messages_strips_attached_group_chat_blocks() {
+        use crate::utils::turn_context::{append, wrap};
+        let group_block = "<group_chat name=\"周报\" you=\"张三\">\n当前成员：张三（你）、李四（擅长写作）\n</group_chat>";
+        let context = wrap(["<current_time>2026-12-03 18:00 (UTC+08:00) 周四</current_time>", group_block]);
+        let msgs: Vec<MessageTuple> = vec![
+            ("user".into(), append("群聊「周报」的新消息：\n\n用户：同步进度", context.as_deref()), vec![]),
+            ("system".into(), format!("<context_summary>\n旧摘要\n</context_summary>\n\n{group_block}"), vec![]),
+        ];
+        let result = format_messages_for_summary(&msgs);
+        assert!(result.contains("同步进度") && result.contains("<current_time>") && result.contains("旧摘要"), "{result}");
+        assert!(!result.contains("<group_chat"), "历史群状态块由新检查点统一补齐，不进摘要：{result}");
     }
 
     #[test]

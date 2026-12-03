@@ -6,9 +6,10 @@ use crate::api::ai::chat::{
 #[cfg(test)]
 use crate::api::ai::claude_sdk::is_claude_code_provider;
 use crate::api::ai::config::{
-    get_network_proxy_from_config, get_openai_prompt_cache_key_enabled,
-    get_openai_responses_stateful_enabled, get_request_timeout_from_config,
-    should_use_openai_responses_features, ChatConfig, ConfigBuilder, OpenAiCacheContext,
+    apply_anthropic_prompt_cache_breakpoints, get_network_proxy_from_config,
+    get_openai_prompt_cache_key_enabled, get_openai_responses_stateful_enabled,
+    get_request_timeout_from_config, should_use_openai_responses_features, ChatConfig,
+    ConfigBuilder, OpenAiCacheContext,
 };
 use crate::api::ai::context_manager::{self, budget::ContextBudget, summarizer::SummaryRole, CompactionContext};
 use crate::api::ai::conversation::{
@@ -333,12 +334,103 @@ fn build_prompt_with_attachment_context(prompt: &str, context: &str) -> String {
     }
 }
 
+/// 带 `AppHandle` 的检查点存储包装：在 `ConversationDatabase` 基础上为群成员会话补齐压缩检查点后的群状态快照。
+pub(super) struct AppCheckpointStore<'a> {
+    pub app: &'a tauri::AppHandle,
+    pub db: &'a ConversationDatabase,
+}
+
+impl context_manager::persistence::CheckpointStore for AppCheckpointStore<'_> {
+    fn ensure_execution(&self, conversation_id: i64, source: Option<i64>) -> Result<(), AppError> {
+        self.db.ensure_execution(conversation_id, source)
+    }
+
+    fn goal_snapshot(&self, conversation_id: i64) -> Result<Option<String>, AppError> {
+        self.db.goal_snapshot(conversation_id)
+    }
+
+    fn save_for_goal(
+        &self,
+        conversation_id: i64,
+        header: &str,
+        content: &str,
+        snapshot: Option<&str>,
+    ) -> Result<String, AppError> {
+        self.db.save_for_goal(conversation_id, header, content, snapshot)
+    }
+
+    fn save(&self, conversation_id: i64, header: &str, content: &str) -> Result<String, AppError> {
+        self.db.save(conversation_id, header, content)
+    }
+
+    fn memory_snapshot(
+        &self,
+        conversation_id: i64,
+        tail: &[context_manager::MessageTuple],
+    ) -> Result<Option<String>, AppError> {
+        self.db.memory_snapshot(conversation_id, tail)
+    }
+
+    fn group_snapshot(
+        &self,
+        conversation_id: i64,
+        tail: &[context_manager::MessageTuple],
+    ) -> Result<Option<String>, AppError> {
+        let tail_refs: Vec<(&str, &str)> =
+            tail.iter().map(|(kind, content, _)| (kind.as_str(), content.as_str())).collect();
+        crate::api::butler_group_runtime::context::checkpoint_group_snapshot(
+            self.app,
+            self.db,
+            conversation_id,
+            &tail_refs,
+        )
+        .map_err(|e| AppError::UnknownError(format!("{e:#}")))
+    }
+
+    fn record_summary_usage(
+        &self,
+        conversation_id: i64,
+        model_id: Option<i64>,
+        model_name: &str,
+        usage: &genai::chat::Usage,
+    ) {
+        self.db.record_summary_usage(conversation_id, model_id, model_name, usage);
+    }
+}
+
 /// 这次要发出的历史（消息类型，正文），按时间排列。
-/// 与发给模型的历史同一来源（最新分支、压缩后的结果），据此判断哪些上下文模型已经看到、不必重复。
-fn replay_history(db: &ConversationDatabase, conversation_id: i64) -> Result<Vec<(String, String)>, AppError> {
+/// 与发给模型的历史同一来源（最新分支、压缩后的结果），并尊重原生 Agent `/compact` 记录的边界，
+/// 据此判断哪些上下文模型已经看到、不必重复。
+pub(crate) fn replay_history_for_context(
+    db: &ConversationDatabase,
+    conversation_id: i64,
+) -> Result<Vec<(String, String)>, AppError> {
     let all_messages = db.message_repo()?.list_by_conversation_id(conversation_id)?;
-    let (messages, _) = build_message_list_with_metadata_from_db(&all_messages, BranchSelection::LatestBranch);
-    Ok(messages.into_iter().map(|(kind, content, _)| (kind, content)).collect())
+    let native_compact_after = all_messages
+        .iter()
+        .find(|(msg, _)| {
+            msg.message_type == "system"
+                && !crate::api::ai::context_manager::persistence::is_compaction_summary(&msg.content)
+        })
+        .and_then(|(msg, _)| msg.metadata_json.as_deref())
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .and_then(|val| val.get("native_compact_after").and_then(|v| v.as_i64()));
+    let (messages, metadata) =
+        build_message_list_with_metadata_from_db(&all_messages, BranchSelection::LatestBranch);
+    Ok(messages
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, (kind, _, _))| {
+            if kind == "system" {
+                return true;
+            }
+            match native_compact_after {
+                Some(cutoff) => metadata.message_ids.get(*idx).copied().unwrap_or(i64::MAX) > cutoff,
+                None => true,
+            }
+        })
+        .map(|(_, (kind, content, _))| (kind, content))
+        .collect())
 }
 
 /// 历史里各条用户消息的附加上下文（按时间排列）。
@@ -357,7 +449,7 @@ fn repeats_last_section(history: &[String], section: &str, tags: &[&str]) -> boo
 }
 
 /// 组装本轮附加上下文：当前时间、外部渠道/插件前缀、`#` 引用的小工具、工作记录、工作上下文、长期记忆。
-/// 每轮都会变或只属于这一轮的（时间、渠道来源、引用的小工具、引用的工作）照常附带；
+/// 群聊成员同日短间隔连续回复时不重复附带 `<current_time>`；
 /// 工作记录、近期工作与历史里最近一次相同时不再重复；长期记忆只附带变化（见 butler_memory::turn_block）。
 fn build_turn_context(
     app_handle: &tauri::AppHandle,
@@ -378,7 +470,13 @@ fn build_turn_context(
     let db = ConversationDatabase::new(app_handle)?;
     let kind = db.conversation_repo()?.read(id)?.map(|c| c.conversation_kind).unwrap_or_default();
     let butler = crate::mcp::builtin_mcp::templates::is_butler_conversation_kind(&kind);
-    if let Some(time) = crate::api::butler_work::current_time_prefix(&kind, chrono::Local::now()) {
+    let replayed = if butler || goal_conversation || work_prefix.is_some() {
+        replay_history_for_context(&db, id)?
+    } else {
+        Vec::new()
+    };
+    let history = replay_turn_contexts(&replayed);
+    if let Some(time) = crate::api::butler_work::current_time_prefix_for_turn(&kind, chrono::Local::now(), &history) {
         sections.push(time);
     }
     sections.extend(caller_prefix.map(str::to_owned));
@@ -392,8 +490,6 @@ fn build_turn_context(
     if !butler && !goal_conversation && work_prefix.is_none() {
         return Ok(crate::utils::turn_context::wrap(sections));
     }
-    let replayed = replay_history(&db, id)?;
-    let history = replay_turn_contexts(&replayed);
     let conn = db.get_connection()?;
     if goal_conversation {
         let goal = crate::db::butler_goal::prompt(&conn, id)
@@ -2207,6 +2303,7 @@ pub async fn ask_ai(
         stage = "构建模型上下文";
         let budget = ContextBudget::from_config(&_config_feature_map);
         let is_butler = is_butler_system_assistant_name(&assistant_detail.assistant.name);
+        let checkpoint_store = AppCheckpointStore { app: &app_handle_clone, db: &conversation_db };
         let compaction_ctx = CompactionContext {
             source_message_id: Some(user_message_id),
             cancel_token: execution_cancel_token.clone(),
@@ -2214,7 +2311,7 @@ pub async fn ask_ai(
             model_name: &chat_config.model_name,
             model_id: Some(model_id),
             conversation_id,
-            checkpoint_store: &conversation_db,
+            checkpoint_store: &checkpoint_store,
             summary_role: context_summary_role(&conversation_db, conversation_id, is_butler),
             require_complete_summary: is_butler || requires_complete_context_summary(&conversation_db, conversation_id),
             message_ids: init_message_ids,
@@ -2292,6 +2389,13 @@ pub async fn ask_ai(
         let ChatRequestBuildResult { mut chat_request, tool_name_mapping } =
             build_chat_request_from_messages(&request_message_list, tool_call_strategy, tool_config);
         deepseek_web::configure(web_enabled, &search_servers, provider_api_type == "deepseek" && model_code == "deepseek-flash", &mut chat_request, &mut chat_config.chat_options);
+        apply_anthropic_prompt_cache_breakpoints(
+            &mut chat_request,
+            &model_code,
+            &provider_api_type,
+            &model_request_mode,
+            &_config_feature_map,
+        );
         let chat_request = apply_openai_responses_stateful_request_options(
             chat_request,
             previous_response_id,
@@ -2754,6 +2858,7 @@ pub(crate) async fn tool_result_continue_ask_ai_impl(
     // Context budget management with compaction for continuation
     let budget = ContextBudget::from_config(&config_feature_map);
     let is_butler_cont = is_butler_system_assistant_name(&assistant_detail.assistant.name);
+    let checkpoint_store = AppCheckpointStore { app: &app_handle, db: &conversation_db };
     let compaction_ctx = CompactionContext {
             source_message_id: source_message_id,
             cancel_token: execution_cancel_token.clone(),
@@ -2761,7 +2866,7 @@ pub(crate) async fn tool_result_continue_ask_ai_impl(
         model_name: &chat_config.model_name,
         model_id: Some(model_id),
         conversation_id: conversation_id_i64,
-        checkpoint_store: &conversation_db,
+        checkpoint_store: &checkpoint_store,
         summary_role: context_summary_role(&conversation_db, conversation_id_i64, is_butler_cont),
         require_complete_summary: is_butler_cont || requires_complete_context_summary(&conversation_db, conversation_id_i64),
         message_ids: init_metadata.message_ids,
@@ -2836,6 +2941,13 @@ pub(crate) async fn tool_result_continue_ask_ai_impl(
     let ChatRequestBuildResult { mut chat_request, tool_name_mapping } =
         build_chat_request_from_messages(&request_message_list, tool_call_strategy, tool_config);
     deepseek_web::configure(web_enabled, &search_servers, provider_api_type == "deepseek" && model_code == "deepseek-flash", &mut chat_request, &mut chat_config.chat_options);
+    apply_anthropic_prompt_cache_breakpoints(
+        &mut chat_request,
+        &model_code,
+        &provider_api_type,
+        &model_request_mode,
+        &config_feature_map,
+    );
     let chat_request = apply_openai_responses_stateful_request_options(
         chat_request,
         previous_response_id,
@@ -3157,6 +3269,7 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
     // Context budget management with compaction for batch continuation
     let budget = ContextBudget::from_config(&config_feature_map);
     let is_butler_batch = is_butler_system_assistant_name(&assistant_detail.assistant.name);
+    let checkpoint_store = AppCheckpointStore { app: &app_handle, db: &conversation_db };
     let compaction_ctx = CompactionContext {
             source_message_id: source_message_id,
             cancel_token: execution_cancel_token.clone(),
@@ -3164,7 +3277,7 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         model_name: &chat_config.model_name,
         model_id: Some(model_id),
         conversation_id,
-        checkpoint_store: &conversation_db,
+        checkpoint_store: &checkpoint_store,
         summary_role: context_summary_role(&conversation_db, conversation_id, is_butler_batch),
         require_complete_summary: is_butler_batch || requires_complete_context_summary(&conversation_db, conversation_id),
         message_ids: init_metadata.message_ids,
@@ -3234,6 +3347,13 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
     let ChatRequestBuildResult { mut chat_request, tool_name_mapping } =
         build_chat_request_from_messages(&request_message_list, tool_call_strategy, tool_config);
     deepseek_web::configure(web_enabled, &search_servers, provider_api_type == "deepseek" && model_code == "deepseek-flash", &mut chat_request, &mut chat_config.chat_options);
+    apply_anthropic_prompt_cache_breakpoints(
+        &mut chat_request,
+        &model_code,
+        &provider_api_type,
+        &model_request_mode,
+        &config_feature_map,
+    );
     let chat_request = apply_openai_responses_stateful_request_options(
         chat_request,
         previous_response_id,
@@ -3748,6 +3868,7 @@ pub async fn regenerate_ai(
         // Context budget management with compaction for regenerate
         let budget = ContextBudget::from_config(&_config_feature_map);
         let is_butler_regen = is_butler_system_assistant_name(&assistant_detail.assistant.name);
+        let checkpoint_store = AppCheckpointStore { app: &app_handle_clone, db: &conversation_db };
         let compaction_ctx = CompactionContext {
             source_message_id: Some(message_id),
             cancel_token: execution_cancel_token.clone(),
@@ -3755,7 +3876,7 @@ pub async fn regenerate_ai(
             model_name: &chat_config.model_name,
             model_id: Some(regenerate_model_id),
             conversation_id,
-            checkpoint_store: &conversation_db,
+            checkpoint_store: &checkpoint_store,
             summary_role: context_summary_role(&conversation_db, conversation_id, is_butler_regen),
             require_complete_summary: is_butler_regen || requires_complete_context_summary(&conversation_db, conversation_id),
             message_ids: init_metadata.message_ids,
@@ -3809,6 +3930,13 @@ pub async fn regenerate_ai(
         let ChatRequestBuildResult { mut chat_request, tool_name_mapping } =
             build_chat_request_from_messages(&request_message_list, tool_call_strategy, tool_config);
         deepseek_web::configure(web_enabled, &search_servers, regenerate_provider_api_type == "deepseek" && regenerate_model_code == "deepseek-flash", &mut chat_request, &mut chat_config.chat_options);
+        apply_anthropic_prompt_cache_breakpoints(
+            &mut chat_request,
+            &regenerate_model_code,
+            &regenerate_provider_api_type,
+            &regenerate_model_request_mode,
+            &_config_feature_map,
+        );
         let chat_request = apply_openai_responses_stateful_request_options(
             chat_request,
             None,

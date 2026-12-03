@@ -11,6 +11,7 @@ use super::butler_group::{changed, database, roster, sync_roster, RosterEntry};
 use super::butler_group_router::Plan;
 use crate::db::butler_group::{self as group, Evidence, Outcome};
 
+pub(crate) mod context;
 mod interjection;
 
 static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -192,12 +193,6 @@ fn route(app: &AppHandle, state: &Shared, message: group::Message) {
     });
 }
 
-/// 每轮都附带的说话方式提醒：写在本轮输入旁边比只写在系统提示里更容易被遵守，
-/// 也让在规则调整前就加入的成员同样生效。
-const STYLE_REMINDER: &str = "说话方式：像真人在群里聊天，保持你自己的性格和口吻。简短自然、按意思分段，不要拆成 1、2、3 逐条列点，不加标题和成片的加粗；不说客套和套话，不总结全场，不重复别人说过的。接到执行任务时先用 report_progress 顺口说一句准备做什么，接着做；普通聊天讨论直接发言。需要完整报告或文件时照常产出，群里顺口说清结果和产物位置。";
-/// 引用回复的写法同样每轮提醒：规则加入前创建的成员会话，系统提示里没有这一条。
-const QUOTE_REMINDER: &str = "需要核对之前的群发言时，先用 read_group_history 翻本群最近发言或按原词查找。要回应较早的某条消息或某人的某句话时，回复第一行只写 [[QUOTE:原话片段]]（从那条消息里原样抄 5～20 个字），第二行起写回复；直接接最新消息时不用。";
-
 fn turn_situation(turn: &group::Turn, peers: &[String]) -> Option<String> {
     let together = (!peers.is_empty()).then(|| format!("{} 也在同时回复，你看不到他们正在写的内容，只说你自己的看法。", peers.join("、")));
     if turn.rounds <= 1 {
@@ -213,30 +208,45 @@ fn turn_situation(turn: &group::Turn, peers: &[String]) -> Option<String> {
     Some(format!("讨论：第 {}/{} 轮。{guidance}", turn.round, turn.rounds))
 }
 
-/// 每轮附带的群信息：当前成员名单、本轮情况和说话方式只随本轮输入发给模型，不写进成员会话的历史。
-fn context_prefix(room: &group::Group, me: &group::Member, members: &[group::Member], roster: &HashMap<i64, RosterEntry>,
-    turn: &group::Turn, peers: &[String]) -> String {
-    let names = members.iter().map(|m| {
-        if m.id == me.id {
-            format!("{}（你）", m.name)
-        } else {
-            let description = roster.get(&m.assistant_id).map(|e| e.description.trim().chars().take(40).collect::<String>())
-                .filter(|d| !d.is_empty());
-            match description {
-                Some(description) => format!("{}（{description}）", m.name),
-                None => m.name.clone(),
-            }
-        }
-    }).collect::<Vec<_>>().join("、");
-    let situation = turn_situation(turn, peers).map(|line| format!("{line}\n")).unwrap_or_default();
-    format!("<group_chat name=\"{}\" you=\"{}\">\n当前成员：{names}\n{situation}{STYLE_REMINDER}\n{QUOTE_REMINDER}\n你可以用 react_to_group_message 给群里的一条发言点表情。按你对那条消息的真实反应和自己的说话风格决定要不要点、用哪个表情。可以再用文字接着聊，只想点个表情就用 [[NO_REPLY]] 结束本轮。\n</group_chat>", room.name, me.name)
+/// 按本成员会话实际回放历史增量组装 `<group_chat>`：
+/// 固定群规则已写入系统提示词，首次、成员/群名变化、压缩/重开后或存在本轮讨论/并行情况时才附带。
+fn context_prefix_for_history(
+    room: &group::Group,
+    me: &group::Member,
+    members: &[group::Member],
+    roster: &HashMap<i64, RosterEntry>,
+    turn: &group::Turn,
+    peers: &[String],
+    replayed: &[(&str, &str)],
+    is_native_agent: bool,
+) -> Option<String> {
+    let snapshot = context::GroupStateSnapshot::from_group(room, me, members, roster);
+    let situation = turn_situation(turn, peers);
+    context::build_group_context_block(&snapshot, situation.as_deref(), replayed, is_native_agent)
 }
 
 async fn dispatch(app: &AppHandle, turn: &group::Turn, member: &group::Member, room: &group::Group, input: String, attachment_ids: Vec<i64>, peers: Vec<String>) -> Result<(), String> {
     let roster = roster(app).await?;
     let group_id = room.id;
     let members = database(app, "读取成员", move |conn| group::active_members(conn, group_id)).await?;
-    let prefix = context_prefix(room, member, &members, &roster, turn, &peers);
+    let conversation_id = member.conversation_id;
+    let assistant_id = member.assistant_id;
+    let app_for_history = app.clone();
+    let (replayed, is_native_agent) = tokio::task::spawn_blocking(move || -> Result<(Vec<(String, String)>, bool), String> {
+        let db = crate::db::conversation_db::ConversationDatabase::new(&app_for_history)
+            .map_err(|e| format!("打开会话数据库失败：{e}"))?;
+        let replayed = super::ai_api::replay_history_for_context(&db, conversation_id)
+            .map_err(|e| format!("读取成员会话历史失败：{e}"))?;
+        let is_native = crate::db::assistant_db::AssistantDatabase::new(&app_for_history)
+            .ok()
+            .and_then(|adb| adb.get_assistant(assistant_id).ok())
+            .is_some_and(|a| a.assistant_type == Some(4));
+        Ok((replayed, is_native))
+    })
+    .await
+    .map_err(|e| format!("读取群成员上下文历史调度失败：{e}"))??;
+    let replayed_refs: Vec<(&str, &str)> = replayed.iter().map(|(k, c)| (k.as_str(), c.as_str())).collect();
+    let prefix = context_prefix_for_history(room, member, &members, &roster, turn, &peers, &replayed_refs, is_native_agent);
     let window = super::butler_api::resolve_or_create_butler_execution_window(app)?;
     let result = super::ai_api::ask_ai(app.clone(), app.state(), app.state(), app.state(), app.state(), app.state(), window,
         super::ai::types::AiRequest {
@@ -244,7 +254,7 @@ async fn dispatch(app: &AppHandle, turn: &group::Turn, member: &group::Member, r
             model: None, override_model_id: None, temperature: None, top_p: None, max_tokens: None, stream: Some(true),
             attachment_list: Some(attachment_ids), quote: None, butler_intent: None, client_request_id: None, butler_goal_revision: None,
         },
-        None, None, None, Some(prefix), Some(format!("butler_group/{}", turn.id))).await
+        None, None, None, prefix, Some(format!("butler_group/{}", turn.id))).await
         .map_err(|e| format!("{e}"))?;
     match result.error_message {
         Some(error) => Err(error),

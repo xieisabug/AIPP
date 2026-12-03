@@ -35,6 +35,8 @@ pub trait CheckpointStore: Sync {
     fn save(&self, conversation_id: i64, header: &str, content: &str) -> Result<String, AppError>;
     /// 压缩检查点里接在摘要后面的长期记忆（管家会话）；`tail` 为压缩后原样保留的近期消息。
     fn memory_snapshot(&self, _conversation_id: i64, _tail: &[super::MessageTuple]) -> Result<Option<String>, AppError> { Ok(None) }
+    /// 压缩检查点里接在摘要后面的群聊当前状态（群成员会话）；`tail` 为压缩后原样保留的近期消息。
+    fn group_snapshot(&self, _conversation_id: i64, _tail: &[super::MessageTuple]) -> Result<Option<String>, AppError> { Ok(None) }
     /// 摘要调用的用量不落在 message 表里，单独记录供对话信息统计。
     fn record_summary_usage(&self, _conversation_id: i64, _model_id: Option<i64>, _model_name: &str, _usage: &genai::chat::Usage) {}
 }

@@ -167,6 +167,39 @@ fn test_current_time_prefix_only_for_butler_conversations() {
 }
 
 #[test]
+fn test_current_time_prefix_throttles_group_member_within_ten_minutes_same_day() {
+    use chrono::TimeZone;
+    let tz = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+    let t0 = tz.with_ymd_and_hms(2026, 12, 3, 18, 0, 0).unwrap();
+    let first = current_time_prefix_for_turn("butler_group_member", t0, &[]).expect("首次应附带时间");
+    assert_eq!(first, "<current_time>2026-12-03 18:00 (UTC+08:00) 周四</current_time>");
+
+    let history = vec![first.clone()];
+    // 同日 5 分钟后跳过
+    let t5 = tz.with_ymd_and_hms(2026, 12, 3, 18, 5, 0).unwrap();
+    assert_eq!(current_time_prefix_for_turn("butler_group_member", t5, &history), None);
+    // 非群聊管家会话不受影响，仍然附带
+    assert!(current_time_prefix_for_turn("butler_contact", t5, &history).is_some());
+    assert!(current_time_prefix_for_turn("butler_main", t5, &history).is_some());
+
+    // 同日满 10 分钟后重新附带
+    let t10 = tz.with_ymd_and_hms(2026, 12, 3, 18, 10, 0).unwrap();
+    assert_eq!(
+        current_time_prefix_for_turn("butler_group_member", t10, &history).as_deref(),
+        Some("<current_time>2026-12-03 18:10 (UTC+08:00) 周四</current_time>")
+    );
+
+    // 跨天即使仅隔 2 分钟也重新附带
+    let late = tz.with_ymd_and_hms(2026, 12, 3, 23, 59, 0).unwrap();
+    let next_day = tz.with_ymd_and_hms(2026, 12, 4, 0, 1, 0).unwrap();
+    let late_ctx = vec![current_time_prefix("butler_group_member", late).unwrap()];
+    assert_eq!(
+        current_time_prefix_for_turn("butler_group_member", next_day, &late_ctx).as_deref(),
+        Some("<current_time>2026-12-04 00:01 (UTC+08:00) 周五</current_time>")
+    );
+}
+
+#[test]
 fn test_user_turn_context_teaches_reply_quotes_only_in_private_butler_chats() {
     let conn = fixture();
     // 总管家主会话与联系人私聊都带引用回复的写法，有近期工作时附在工作上下文之后
