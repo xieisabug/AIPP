@@ -176,6 +176,29 @@ fn render_tool_result_message(content: &str) -> Vec<String> {
     registry.present_result_vec(&tool_result)
 }
 
+/// Desktop-only deliverables have a result card in compact Butler chat. Feishu can
+/// identify the delivered item and tell the user where to open it.
+pub(crate) fn desktop_result_for_feishu(content: &str) -> Option<String> {
+    let result = parse_tool_result(content)?;
+    let tool = result.tool_name.as_deref()?;
+    if !matches!(tool, "office_edit" | "show_artifact") { return None; }
+    if !tool_result_effective_success(&result) || result.output.starts_with("Error: ") {
+        return Some(format!("交付失败：{}", tool_result_text_preview(&result, 180)));
+    }
+    match tool {
+        "office_edit" => {
+            let name = tool_result_content_json(&result).and_then(|data| value_string(data, "file_name"))
+                .unwrap_or("Office 副本");
+            Some(format!("已生成 {name}，可在 AIPP 中打开。"))
+        }
+        _ => {
+            let params = tool_result_parameters(&result);
+            let title = params.as_ref().and_then(artifact_label).unwrap_or("Artifact");
+            Some(format!("已发布 {title}，可在 AIPP 中查看。"))
+        }
+    }
+}
+
 fn parse_tool_calls_from_response(content: &str) -> Vec<ExternalToolCall> {
     let regex = Regex::new(r"(?s)<!-- MCP_TOOL_CALL:(.*?) -->").unwrap();
     let mut calls = Vec::new();

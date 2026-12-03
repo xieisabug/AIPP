@@ -1,59 +1,103 @@
 use crate::db::conversation_db::Message;
-use rusqlite::{named_params, Connection};
+use rusqlite::{named_params, Connection, OptionalExtension};
 
 use super::types::RelayScopeRecord;
 
-pub(super) struct ProgressReport {
+pub(super) enum NoticeContent {
+    Progress(String),
+    MessagePreview(serde_json::Value),
+    FilePreview(crate::mcp::builtin_mcp::interaction::PreviewFileRequest),
+}
+
+#[derive(Default)]
+pub(super) struct NoticeCursor {
+    event: i64,
+    file: i64,
+}
+
+impl NoticeCursor {
+    pub fn advance(&mut self, notice: &ButlerNotice) {
+        let cursor = match &notice.content {
+            NoticeContent::FilePreview(_) => &mut self.file,
+            _ => &mut self.event,
+        };
+        *cursor = (*cursor).max(notice.id);
+    }
+}
+
+pub(super) struct ButlerNotice {
     pub id: i64,
     pub anchor: i64,
-    pub text: String,
+    pub content: NoticeContent,
 }
 
 pub(super) enum RelayItem {
     Message(Message),
-    Report(ProgressReport),
+    Notice(ButlerNotice),
 }
 
-pub(super) fn ordered_items(messages: Vec<Message>, reports: Vec<ProgressReport>) -> Vec<RelayItem> {
+pub(super) fn ordered_items(messages: Vec<Message>, notices: Vec<ButlerNotice>) -> Vec<RelayItem> {
     let mut items: Vec<_> = messages.into_iter().map(RelayItem::Message)
-        .chain(reports.into_iter().map(RelayItem::Report)).collect();
+        .chain(notices.into_iter().map(RelayItem::Notice)).collect();
     // A user message leads its reports. Reports anchored on a response precede its final text.
     items.sort_by_key(|item| match item {
         RelayItem::Message(m) => (m.id, if m.message_type == "user" { 0 } else { 2 }),
-        RelayItem::Report(r) => (r.anchor, 1),
+        RelayItem::Notice(r) => (r.anchor, 1),
     });
     items
 }
 
-pub(super) fn pending_reports(
+pub(super) fn scope_input_id(conn: &Connection, scope: &RelayScopeRecord) -> rusqlite::Result<Option<i64>> {
+    if scope.origin == super::types::RELAY_ORIGIN_AIPP {
+        return Ok(Some(scope.start_after_local_message_id.saturating_add(1)));
+    }
+    Ok(conn.query_row(
+        "SELECT local_message_id FROM external_channel_message_link
+         WHERE channel=?1 AND conversation_id=?2 AND external_message_id=?3 AND direction='inbound'",
+        rusqlite::params![scope.channel, scope.conversation_id, scope.anchor_external_message_id],
+        |row| row.get::<_, Option<i64>>(0),
+    ).optional()?.flatten())
+}
+
+pub(super) fn pending_notices(
     conn: &Connection,
     scope: &RelayScopeRecord,
-    after_report: i64,
-) -> rusqlite::Result<Vec<ProgressReport>> {
+    input_id: i64,
+    after: &NoticeCursor,
+) -> rusqlite::Result<Vec<ButlerNotice>> {
     // A native agent can report repeatedly on the same unfinished response. Its message
     // id is an ordering anchor, while the interaction id identifies each separate report.
     let mut stmt = conn.prepare(
         "WITH RECURSIVE turn(id) AS (
             SELECT m.id FROM message m WHERE m.conversation_id=:conversation AND m.message_type='user'
-              AND m.id=CASE :origin WHEN 'feishu' THEN (
-                  SELECT local_message_id FROM external_channel_message_link
-                  WHERE channel=:channel AND conversation_id=:conversation AND external_message_id=:incoming AND direction='inbound'
-              ) WHEN 'aipp' THEN :first_message END
+              AND m.id=:input
             UNION
             SELECT m.id FROM message m JOIN turn ON m.parent_id=turn.id
             WHERE m.conversation_id=:conversation AND m.message_type IN ('assistant','response','tool_result','reasoning')
          )
-         SELECT id,anchor,json_extract(payload,'$.text') FROM butler_interaction_event
-         WHERE conversation_id=:conversation AND kind='report' AND id>:after_report AND anchor IN turn ORDER BY id",
+         SELECT id,anchor,kind,payload,occurred_ms FROM butler_interaction_event
+         WHERE conversation_id=:conversation AND kind IN ('report','message_preview') AND id>:event AND anchor IN turn
+         UNION ALL SELECT id,anchor,'file',parameters,occurred_ms FROM butler_file_preview
+         WHERE conversation_id=:conversation AND id>:file AND anchor IN turn
+         ORDER BY 5,1",
     )?;
     let rows = stmt.query_map(named_params! {
-        ":conversation": scope.conversation_id,
-        ":origin": scope.origin,
-        ":channel": scope.channel,
-        ":incoming": scope.anchor_external_message_id,
-        ":first_message": scope.start_after_local_message_id.saturating_add(1),
-        ":after_report": after_report,
-    }, |row| Ok(ProgressReport { id: row.get(0)?, anchor: row.get(1)?, text: row.get(2)? }))?;
+        ":conversation": scope.conversation_id, ":input": input_id,
+        ":event": after.event, ":file": after.file,
+    }, |row| {
+        let kind: String = row.get(2)?;
+        let payload: String = row.get(3)?;
+        let content = match kind.as_str() {
+            "file" => serde_json::from_str(&payload).map(NoticeContent::FilePreview),
+            "message_preview" => serde_json::from_str(&payload).map(NoticeContent::MessagePreview),
+            _ => {
+                #[derive(serde::Deserialize)]
+                struct Report { text: String }
+                serde_json::from_str::<Report>(&payload).map(|report| NoticeContent::Progress(report.text))
+            }
+        }.map_err(|err| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(err)))?;
+        Ok(ButlerNotice { id: row.get(0)?, anchor: row.get(1)?, content })
+    })?;
     rows.collect()
 }
 

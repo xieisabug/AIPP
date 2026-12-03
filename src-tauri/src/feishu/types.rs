@@ -21,7 +21,6 @@ pub(super) const RELAY_ORIGIN_INTERNAL: &str = "internal";
 pub(super) const FEISHU_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const FEISHU_RUNTIME_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 pub(super) const FEISHU_SETTLE_CHECK_INTERVAL: Duration = Duration::from_millis(500);
-pub(super) const FEISHU_RELAY_IDLE_STABLE_CHECKS: usize = 2;
 pub(super) const FEISHU_MENU_NEW_CONVERSATION_EVENT_KEY: &str = "feishu::conversation::new";
 
 // State

@@ -11,6 +11,7 @@ mod progress;
 pub(crate) mod registration;
 mod relay;
 mod runtime;
+mod transcript;
 mod types;
 pub(crate) mod verified_user;
 mod websocket;
@@ -47,7 +48,7 @@ mod tests {
     use super::debug::*;
     use super::events::*;
     use super::interaction::*;
-    use super::relay::*;
+    use super::transcript::is_message_ready_for_feishu_relay;
     use super::types::*;
 
     use chrono::Utc;

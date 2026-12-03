@@ -1021,7 +1021,8 @@ pub(super) fn message_contains_preview_file_tool_call(
 pub(super) fn message_is_preview_file_tool_result(
     message: &crate::db::conversation_db::Message,
 ) -> bool {
-    message.message_type == "tool_result" && message.content.contains("Tool: preview_file")
+    message.message_type == "tool_result"
+        && super::transcript::result_tool_name(&message.content) == Some("preview_file")
 }
 
 pub(super) fn find_preview_file_tool_call_for_message(
@@ -1054,7 +1055,7 @@ pub(super) async fn render_preview_file_mcp_call_for_feishu(
     render_preview_file_request_for_feishu(app_handle, conversation_id, request).await
 }
 
-async fn render_preview_file_request_for_feishu(
+pub(super) async fn render_preview_file_request_for_feishu(
     app_handle: &AppHandle,
     conversation_id: i64,
     request: PreviewFileRequest,
@@ -1188,7 +1189,7 @@ async fn render_preview_message_tool_result_for_feishu(
     Some(render_message_preview(app_handle, delivery_message.conversation_id, &params).await)
 }
 
-async fn render_message_preview(app_handle: &AppHandle, conversation_id: i64, params: &Value) -> Vec<String> {
+pub(super) async fn render_message_preview(app_handle: &AppHandle, conversation_id: i64, params: &Value) -> Vec<String> {
     let preview = match crate::api::message_preview::reference_from_args(params) {
         Ok(reference) => {
             crate::api::message_preview::build(app_handle, conversation_id, reference).await

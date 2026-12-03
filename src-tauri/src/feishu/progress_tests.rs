@@ -1,7 +1,7 @@
 use super::*;
 use crate::db::butler_interactions::save_event;
 use crate::external_channels::presentation::{render_message_for_external_channel, RenderContext};
-use crate::feishu::relay::is_message_ready_for_feishu_relay;
+use crate::feishu::transcript::is_message_ready_for_feishu_relay;
 use crate::feishu::types::{RELAY_ORIGIN_AIPP, RELAY_ORIGIN_FEISHU};
 use serde_json::json;
 
@@ -34,13 +34,15 @@ fn test_report_progress_relays_each_report_before_or_separately_from_the_finishe
     };
     let mut reply = message(14, "response", "核对完成。");
     assert!(!is_message_ready_for_feishu_relay(&reply));
-    let reports = pending_reports(&conn, &scope, 0).unwrap();
-    assert_eq!(reports.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["开始核对","正在复查","已找到记录"]);
-    let last_report = reports.last().unwrap().id;
+    let input_id = scope_input_id(&conn, &scope).unwrap().unwrap();
+    let mut cursor = NoticeCursor::default();
+    let reports = pending_notices(&conn, &scope, input_id, &cursor).unwrap();
+    assert_eq!(reports.iter().map(|r| match &r.content { NoticeContent::Progress(text) => text.as_str(), _ => panic!("unexpected preview") }).collect::<Vec<_>>(), ["开始核对","正在复查","已找到记录"]);
+    cursor.advance(reports.last().unwrap());
     assert_eq!(ordered_items(vec![], reports).len(), 3);
-    assert!(pending_reports(&conn, &scope, last_report).unwrap().is_empty());
+    assert!(pending_notices(&conn, &scope, input_id, &cursor).unwrap().is_empty());
     let unlinked = RelayScopeRecord { anchor_external_message_id: "other-chat".into(), ..scope.clone() };
-    assert!(pending_reports(&conn, &unlinked, 0).unwrap().is_empty());
+    assert!(scope_input_id(&conn, &unlinked).unwrap().is_none());
 
     // The final message becomes ready on a later poll, or in the same poll as the reports.
     reply.finish_time = Some(chrono::Utc::now());
@@ -48,12 +50,25 @@ fn test_report_progress_relays_each_report_before_or_separately_from_the_finishe
     let context = RenderContext { channel: "feishu", relay_origin: "feishu" };
     assert_eq!(render_message_for_external_channel(&reply, &context), ["核对完成。"]);
     let aipp = RelayScopeRecord { origin: RELAY_ORIGIN_AIPP.into(), anchor_external_message_id: String::new(), ..scope };
-    let items = ordered_items(vec![message(10, "user", "请核对"), reply], pending_reports(&conn, &aipp, 0).unwrap());
+    let items = ordered_items(vec![message(10, "user", "请核对"), reply], pending_notices(&conn, &aipp, scope_input_id(&conn, &aipp).unwrap().unwrap(), &NoticeCursor::default()).unwrap());
     let texts: Vec<_> = items.into_iter().map(|item| match item {
-        RelayItem::Report(r) => r.text,
+        RelayItem::Notice(ButlerNotice { content: NoticeContent::Progress(text), .. }) => text,
+        RelayItem::Notice(_) => panic!("unexpected preview"),
         RelayItem::Message(m) => m.content,
     }).collect();
     assert_eq!(texts, ["请核对","开始核对","正在复查","已找到记录","核对完成。"]);
+
+    // Native previews can be anchored on the input itself while the agent is still
+    // streaming. Files and other interaction events have independent database ids.
+    let file = r#"{"files":[{"title":"结果","type":"text","content":"文件正文"}]}"#;
+    crate::db::butler_interactions::save_preview(&conn, 1, 10, "file", 1.0, file).unwrap();
+    save_event(&conn, 1, 12, "message_preview", "quoted", r#"{"message_id":99}"#).unwrap();
+    let notices = pending_notices(&conn, &aipp, input_id, &cursor).unwrap();
+    assert_eq!(notices.len(), 2);
+    assert!(matches!(&notices[0].content, NoticeContent::FilePreview(request) if request.files.len() == 1));
+    assert!(matches!(&notices[1].content, NoticeContent::MessagePreview(params) if params["message_id"] == 99));
+    for notice in &notices { cursor.advance(notice); }
+    assert!(pending_notices(&conn, &aipp, input_id, &cursor).unwrap().is_empty());
 }
 
 #[test]
