@@ -253,6 +253,9 @@ impl LLMDatabase {
         CREATE TRIGGER IF NOT EXISTS remove_antigravity_catalog AFTER DELETE ON llm_provider BEGIN
             DELETE FROM antigravity_model_catalog WHERE provider_id=OLD.id;
         END;")?;
+        super::conversation_db::ensure_column_exists(
+            &self.conn, "antigravity_model_catalog", "efforts_by_model", "TEXT NOT NULL DEFAULT '{}'",
+        )?;
         self.create_model_request_mode_preference_table()?;
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS provider_quota_cache (
             owner INTEGER PRIMARY KEY, identity TEXT NOT NULL, checked_at INTEGER NOT NULL, windows TEXT NOT NULL
