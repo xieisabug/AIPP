@@ -2515,24 +2515,51 @@ fn extract_tool_call_info_from_value(
     Some((server_name, tool_name, parameters))
 }
 
+fn acp_registered_tool_name(name: &str) -> Option<&str> {
+    let (id, tool) = name.strip_prefix("aipp_t")?.split_once('_')?;
+    (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) && !tool.is_empty()).then_some(tool)
+}
+
+/// Only the AIPP bridge encodes its dynamic target in the tool arguments.
+fn acp_mcp_display_info(server: &str, tool: &str, parameters: String) -> (String, String, String) {
+    if matches!(server, "AIPP MCP Tools" | "AIPP_MCP_Tools" | "aipp") {
+        let name = acp_registered_tool_name(tool).unwrap_or(tool);
+        if name == "call_mcp_tool" {
+            if let Some(target) = crate::mcp::execution_api::project_call_mcp_tool(name, &parameters) {
+                return target;
+            }
+            return (server.to_string(), "MCP 工具调用".into(), parameters);
+        }
+        return (server.to_string(), name.to_string(), parameters);
+    }
+    (server.to_string(), tool.to_string(), parameters)
+}
+
 fn extract_acp_tool_call_info(
+    title: &str,
     raw_input: Option<&serde_json::Value>,
     meta: Option<&acp::Meta>,
 ) -> Option<(String, String, String)> {
-    if let Some(raw_input) = raw_input {
-        if let Some(info) = extract_tool_call_info_from_value(raw_input) {
-            return Some(info);
+    if let Some(mcp) = meta.and_then(|meta| meta.get("mcp")) {
+        if let Some((server, tool, meta_params)) = extract_tool_call_info_from_value(mcp) {
+            let params = raw_input.map_or(meta_params, acp_input_parameters);
+            return Some(acp_mcp_display_info(&server, &tool, params));
         }
     }
-
-    if let Some(meta) = meta {
-        let meta_value = serde_json::Value::Object(meta.clone());
-        if let Some(info) = extract_tool_call_info_from_value(&meta_value) {
-            return Some(info);
+    let reported_name = extract_tool_name_from_meta(meta);
+    let name = reported_name.as_deref().unwrap_or(title).trim();
+    let name = name.strip_prefix("Run ").unwrap_or(name);
+    if let Some((server, tool)) = name.strip_prefix("mcp__").and_then(|name| name.split_once("__")) {
+        return Some(acp_mcp_display_info(server, tool, build_params_from_raw_input(raw_input, None)));
+    }
+    for prefix in ["", "mcp_aipp_", "aipp_"] {
+        if let Some(registered) = name.strip_prefix(prefix).filter(|n| acp_registered_tool_name(n).is_some()) {
+            return Some(acp_mcp_display_info("AIPP MCP Tools", registered, build_params_from_raw_input(raw_input, None)));
         }
     }
-
-    None
+    let (server, tool, parameters) = raw_input.and_then(extract_tool_call_info_from_value)
+        .or_else(|| extract_tool_call_info_from_value(&serde_json::Value::Object(meta?.clone())))?;
+    Some(acp_mcp_display_info(&server, &tool, parameters))
 }
 
 fn extract_tool_name_from_meta(meta: Option<&acp::Meta>) -> Option<String> {
@@ -2627,7 +2654,7 @@ fn build_params_from_raw_input(
     meta: Option<&acp::Meta>,
 ) -> String {
     if let Some(raw_input) = raw_input {
-        return serde_json::to_string(raw_input).unwrap_or_else(|_| raw_input.to_string());
+        return acp_input_parameters(raw_input);
     }
 
     if let Some(meta) = meta {
@@ -2636,6 +2663,10 @@ fn build_params_from_raw_input(
     }
 
     "{}".to_string()
+}
+
+fn acp_input_parameters(input: &JsonValue) -> String {
+    input.as_str().map_or_else(|| input.to_string(), str::to_owned)
 }
 
 fn meta_requires_confirmation(meta: Option<&acp::Meta>) -> Option<bool> {
@@ -2652,13 +2683,33 @@ fn meta_requires_confirmation(meta: Option<&acp::Meta>) -> Option<bool> {
     )
 }
 
-fn display_server_name(title: &str, fallback: &str) -> String {
-    let trimmed = title.trim();
-    if trimmed.is_empty() {
-        fallback.to_string()
-    } else {
-        trimmed.to_string()
+fn acp_fallback_tool_name(title: &str, meta: Option<&acp::Meta>) -> String {
+    extract_tool_name_from_meta(meta)
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| Some(title.trim()).filter(|title| !title.is_empty()).map(str::to_owned))
+        .unwrap_or_else(|| "工具调用".into())
+}
+
+/// Updates may carry just a caption, fresh arguments, or the outer bridge name.
+fn merge_acp_tool_info(
+    reported: Option<(String, String, String)>,
+    previous: Option<&MCPToolCall>,
+    input: Option<&JsonValue>,
+) -> Option<(String, String, String)> {
+    if let Some((server, tool, mut params)) = reported {
+        if let Some(old) = previous {
+            if tool == "MCP 工具调用" && old.server_name != "ACP" {
+                return Some((old.server_name.clone(), old.tool_name.clone(), old.parameters.clone()));
+            }
+            if input.is_none() && params == "{}" && old.server_name == server && old.tool_name == tool {
+                params = old.parameters.clone();
+            }
+        }
+        return Some((server, tool, params));
     }
+    let old = previous.filter(|call| call.server_name != "ACP" && call.tool_name != "acp_tool")?;
+    let params = input.map_or_else(|| old.parameters.clone(), acp_input_parameters);
+    Some((old.server_name.clone(), old.tool_name.clone(), params))
 }
 
 fn resolve_operation_server_name(app_handle: &tauri::AppHandle) -> String {
@@ -3405,7 +3456,6 @@ impl AcpTauriClient {
     async fn create_acp_tool_call_record(
         &self,
         server_name: &str,
-        display_name: &str,
         tool_name: &str,
         parameters: &str,
         llm_call_id: &str,
@@ -3428,7 +3478,7 @@ impl AcpTauriClient {
                 if let Ok(db) = MCPDatabase::new(&self.app_handle) {
                     let _ = db.update_mcp_tool_call_metadata(
                         record.id,
-                        display_name,
+                        server_name,
                         tool_name,
                         parameters,
                     );
@@ -3449,7 +3499,7 @@ impl AcpTauriClient {
                     self.conversation_id,
                     Some(message_id),
                     persistence_server_id,
-                    display_name,
+                    server_name,
                     tool_name,
                     parameters,
                     Some(llm_call_id),
@@ -3664,6 +3714,7 @@ impl AcpTauriClient {
                     map.get(tool_call.tool_call_id.0.as_ref()).cloned()
                 } {
                     let (server_name, tool_name, parameters) = match extract_acp_tool_call_info(
+                        &tool_call.title,
                         tool_call.raw_input.as_ref(),
                         tool_call.meta.as_ref(),
                     )
@@ -3671,11 +3722,8 @@ impl AcpTauriClient {
                     {
                         Some(info) => info,
                         None => {
-                            let display_name =
-                                display_server_name(&tool_call.title, "ACP ToolCall");
-                            let derived_tool_name =
-                                extract_tool_name_from_meta(tool_call.meta.as_ref())
-                                    .unwrap_or_else(|| "acp_tool".to_string());
+                            let display_name = "ACP".to_string();
+                            let derived_tool_name = acp_fallback_tool_name(&tool_call.title, tool_call.meta.as_ref());
                             let derived_params = build_params_from_raw_input(
                                 tool_call.raw_input.as_ref(),
                                 tool_call.meta.as_ref(),
@@ -3684,7 +3732,7 @@ impl AcpTauriClient {
                         }
                     };
 
-                    let display_name = display_server_name(&tool_call.title, &server_name);
+                    let display_name = server_name;
 
                     if let Ok(db) = MCPDatabase::new(&self.app_handle) {
                         let _ = db.update_mcp_tool_call_metadata(
@@ -3758,6 +3806,7 @@ impl AcpTauriClient {
                 }
 
                 let (server_name, tool_name, parameters) = match extract_acp_tool_call_info(
+                    &tool_call.title,
                     tool_call.raw_input.as_ref(),
                     tool_call.meta.as_ref(),
                 )
@@ -3774,10 +3823,8 @@ impl AcpTauriClient {
                             "ACP ToolCall missing server/tool info; using display-only UI hint"
                         );
 
-                        let display_name = display_server_name(&tool_call.title, "ACP ToolCall");
-                        let derived_tool_name =
-                            extract_tool_name_from_meta(tool_call.meta.as_ref())
-                                .unwrap_or_else(|| "acp_tool".to_string());
+                        let display_name = "ACP".to_string();
+                        let derived_tool_name = acp_fallback_tool_name(&tool_call.title, tool_call.meta.as_ref());
                         let derived_params = build_params_from_raw_input(
                             tool_call.raw_input.as_ref(),
                             tool_call.meta.as_ref(),
@@ -3785,7 +3832,6 @@ impl AcpTauriClient {
 
                         let persisted_record = self
                             .create_acp_tool_call_record(
-                                &display_name,
                                 &display_name,
                                 &derived_tool_name,
                                 &derived_params,
@@ -3869,11 +3915,10 @@ impl AcpTauriClient {
                     }
                 };
 
-                let display_name = display_server_name(&tool_call.title, &server_name);
+                let display_name = server_name;
                 let tool_call_record =
                     match self
                         .create_acp_tool_call_record(
-                            &server_name,
                             &display_name,
                             &tool_name,
                             &parameters,
@@ -3992,6 +4037,7 @@ impl AcpTauriClient {
 
                 if call_id_opt.is_none() {
                     if let Some((server_name, tool_name, parameters)) = extract_acp_tool_call_info(
+                        update.fields.title.as_deref().unwrap_or_default(),
                         update.fields.raw_input.as_ref(),
                         update.meta.as_ref(),
                     )
@@ -4021,15 +4067,9 @@ impl AcpTauriClient {
                             update.fields.locations.as_deref(),
                         )
                     }) {
-                        let display_name = update
-                            .fields
-                            .title
-                            .as_ref()
-                            .map(|title| display_server_name(title, &server_name))
-                            .unwrap_or_else(|| server_name.clone());
+                        let display_name = server_name;
                         if let Ok(record) = self
                             .create_acp_tool_call_record(
-                                &server_name,
                                 &display_name,
                                 &tool_name,
                                 &parameters,
@@ -4052,21 +4092,14 @@ impl AcpTauriClient {
                             .await;
                         }
                     } else {
-                        let display_name = update
-                            .fields
-                            .title
-                            .as_ref()
-                            .map(|title| display_server_name(title, "ACP ToolCall"))
-                            .unwrap_or_else(|| "ACP ToolCall".to_string());
-                        let derived_tool_name = extract_tool_name_from_meta(update.meta.as_ref())
-                            .unwrap_or_else(|| "acp_tool".to_string());
+                        let display_name = "ACP".to_string();
+                        let derived_tool_name = acp_fallback_tool_name(update.fields.title.as_deref().unwrap_or_default(), update.meta.as_ref());
                         let derived_params = build_params_from_raw_input(
                             update.fields.raw_input.as_ref(),
                             update.meta.as_ref(),
                         );
                         if let Ok(record) = self
                             .create_acp_tool_call_record(
-                                &display_name,
                                 &display_name,
                                 &derived_tool_name,
                                 &derived_params,
@@ -4127,16 +4160,18 @@ impl AcpTauriClient {
                 let mut updated_tool_name: Option<String> = None;
                 let mut updated_parameters: Option<String> = None;
 
-                if update.fields.title.is_some()
+                let reported_tool = extract_acp_tool_call_info(
+                    update.fields.title.as_deref().unwrap_or_default(),
+                    update.fields.raw_input.as_ref(), update.meta.as_ref(),
+                );
+                if reported_tool.is_some() || update.fields.title.is_some()
                     || update.fields.raw_input.is_some()
                     || update.fields.locations.is_some()
                     || update.fields.kind.is_some()
                 {
-                    let title =
-                        update.fields.title.as_ref().map(|t| t.as_str()).unwrap_or("ACP ToolCall");
-                    let (server_name, tool_name, parameters) = extract_acp_tool_call_info(
-                        update.fields.raw_input.as_ref(),
-                        update.meta.as_ref(),
+                    let title = update.fields.title.as_deref().unwrap_or_default();
+                    let (display_name, tool_name, parameters) = merge_acp_tool_info(
+                        reported_tool, existing_call.as_ref(), update.fields.raw_input.as_ref(),
                     )
                     .or_else(|| {
                         let mut tool_call =
@@ -4155,9 +4190,8 @@ impl AcpTauriClient {
                         })
                     })
                     .unwrap_or_else(|| {
-                        let display_name = display_server_name(title, "ACP ToolCall");
-                        let derived_tool_name = extract_tool_name_from_meta(update.meta.as_ref())
-                            .unwrap_or_else(|| "acp_tool".to_string());
+                        let display_name = "ACP".to_string();
+                        let derived_tool_name = acp_fallback_tool_name(title, update.meta.as_ref());
                         let derived_params = build_params_from_raw_input(
                             update.fields.raw_input.as_ref(),
                             update.meta.as_ref(),
@@ -4165,7 +4199,6 @@ impl AcpTauriClient {
                         (display_name, derived_tool_name, derived_params)
                     });
 
-                    let display_name = display_server_name(title, &server_name);
                     updated_server_name = Some(display_name.clone());
                     updated_tool_name = Some(tool_name.clone());
                     updated_parameters = Some(parameters.clone());

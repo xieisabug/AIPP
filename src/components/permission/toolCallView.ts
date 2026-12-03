@@ -56,17 +56,17 @@ export function isCodeArgument(key: string, value: string) {
 }
 
 /** 去掉通道附加的前缀：Antigravity 的 `Run mcp_aipp_aipp_t62_x`、Claude 的 `mcp__aipp__aipp_t62_x`、AIPP 的 `aipp_t62_x`。 */
-function splitToolName(raw: string): { name: string; server?: string } {
-    const name = raw.trim().replace(/^Run (?=[\w.-]+$)/, "");
-    const aipp = /^(?:mcp_aipp_|mcp__aipp__)?aipp_t\d+_([\w-]+)$/.exec(name);
-    if (aipp) return { name: aipp[1] };
-    const claudeMcp = /^mcp__(.+?)__(.+)$/.exec(name);
+export function splitToolName(raw: string): { name: string; server?: string; registered?: boolean } {
+    const name = raw.trim();
+    const aipp = /^(?:Run )?(?:mcp_aipp_|aipp_|mcp__aipp__)?aipp_t\d+_([\w.-]+)$/.exec(name);
+    if (aipp) return { name: aipp[1], registered: true };
+    const claudeMcp = /^(?:Run )?mcp__(.+?)__(.+)$/.exec(name);
     if (claudeMcp) return { name: claudeMcp[2], server: claudeMcp[1] };
     return { name };
 }
 
 export function describeToolCall(rawName: string, input: unknown, server?: string): ToolCallView {
-    let { name, server: parsedServer } = splitToolName(rawName);
+    let { name, server: parsedServer } = splitToolName(rawName.trim().replace(/^Run (?=[\w.-]+$)/, ""));
     let args: Record<string, unknown> = isRecord(input) ? { ...input } : {};
     let toolServer = server ?? parsedServer;
     // 动态 MCP 入口只是包装，展示里面真正要调用的工具和参数。

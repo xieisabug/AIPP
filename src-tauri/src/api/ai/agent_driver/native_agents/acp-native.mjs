@@ -266,8 +266,12 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
         if (['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
           if (update.sessionUpdate === 'tool_call') thinking.end(turn);
           if (!update.toolCallId) throw new Error(`${driver} tool update omitted toolCallId`);
+          const mcp = update._meta?.mcp;
+          const tool = mcp?.toolName ?? update._meta?.claudeCode?.toolName ?? update.name;
           const event = { type: 'activity', turn, id: update.toolCallId, kind: 'tool',
             metadata: { ...(update.kind ? { native_kind: update.kind } : {}),
+              ...(typeof tool === 'string' && tool ? { tool } : {}),
+              ...(typeof mcp?.serverName === 'string' && mcp.serverName ? { server: mcp.serverName } : {}),
               ...(update.rawOutput !== undefined || update.content ? { rawResult: update.rawOutput ?? update.content } : {}) },
             ...(update.status ? { status: ({ completed: 'success', failed: 'failed', pending: 'running', in_progress: 'running' })[update.status] || update.status } : {}),
             ...(update.title ? { title: update.title } : {}),

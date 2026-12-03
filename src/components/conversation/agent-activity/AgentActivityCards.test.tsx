@@ -162,6 +162,49 @@ describe("PatchActivityCard", () => {
 });
 
 describe("ToolCallActivityCard", () => {
+  const target = { server_name: "Search", tool_name: "search_web", parameters: { query: "hello" } };
+  const wrapper = "aipp_t4_call_mcp_tool";
+  it.each<[string, Partial<AgentActivityEvent>]>([
+    ["claude_sdk", { metadata: { tool: `mcp__aipp__${wrapper}`, display_tool: wrapper, server: "aipp" }, input: target }],
+    ["codex_app_server", { metadata: { tool: wrapper, server: "aipp", arguments: target } }],
+    ["pi", { title: wrapper, input: target }],
+    ["opencode", { metadata: { tool: `aipp_${wrapper}` }, input: target }],
+    ["cursor", { metadata: { tool: "mcp", display_tool: wrapper, server: "aipp" }, input: { args: target } }],
+    ["antigravity", { title: `Run mcp_aipp_${wrapper}`, input: target }],
+    ["kiro", { metadata: { tool: wrapper, server: "aipp" }, input: JSON.stringify(target) }],
+  ])("should show the saved MCP target for %s", (agent_kind, fields) => {
+    render(<ToolCallActivityCard activity={buildActivity({ agent_kind, kind: "tool", status: "success", ...fields })} />);
+    expect(screen.getByText("Search")).toBeVisible();
+    expect(screen.getByText("search_web")).toBeVisible();
+    expect(screen.queryByText(/aipp_t4/)).toBeNull();
+  });
+
+  it("should update the header when Claude finishes streaming tool arguments", () => {
+    const activity = buildActivity({ agent_kind: "claude_sdk", kind: "tool", title: `mcp__aipp__${wrapper}` });
+    const { rerender } = render(<ToolCallActivityCard activity={activity} />);
+    expect(screen.getByText("MCP 工具调用")).toBeInTheDocument();
+    expect(screen.getByText("aipp")).toBeInTheDocument();
+    rerender(<ToolCallActivityCard activity={{ ...activity, input: { server_name: "Search" } }} />);
+    expect(screen.getByText("MCP 工具调用")).toBeInTheDocument();
+    expect(screen.queryByText("Search")).toBeNull();
+    rerender(<ToolCallActivityCard activity={{ ...activity, input: target }} />);
+    expect(screen.getByText("search_web")).toBeInTheDocument();
+    expect(screen.getByText("Search")).toBeInTheDocument();
+  });
+
+  it("should show the protocol tool without its local registration number for a direct bridge call", () => {
+    render(<ToolCallActivityCard activity={buildActivity({ agent_kind: "claude_sdk", kind: "tool", status: "success",
+      metadata: { server: "aipp", display_tool: "aipp_t17_message_bot" } })} />);
+    expect(screen.getByText("message_bot")).toBeVisible();
+    expect(screen.getByText("aipp")).toBeVisible();
+  });
+
+  it("should retain an external tool's protocol identity even if its arguments look like an MCP target", () => {
+    render(<ToolCallActivityCard activity={buildActivity({ kind: "tool", status: "success",
+      metadata: { server: "external", tool: "call_mcp_tool" }, input: target })} />);
+    expect(screen.getByText("external")).toBeVisible();
+    expect(screen.getByText("call_mcp_tool")).toBeVisible();
+  });
   it("should render server-tool header and parameter section", () => {
     render(
       <ToolCallActivityCard

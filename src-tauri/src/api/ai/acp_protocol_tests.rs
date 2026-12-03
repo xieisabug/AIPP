@@ -8,6 +8,26 @@ use tokio::task::JoinHandle;
 
 const DEADLINE: Duration = Duration::from_secs(3);
 
+#[test]
+fn test_acp_mcp_identity_uses_target_then_protocol_name() {
+    let meta = serde_json::json!({"mcp":{"serverName":"AIPP MCP Tools","toolName":"aipp_t4_call_mcp_tool"}});
+    let input = serde_json::json!({"server_name":"Search","tool_name":"search_web","parameters":{"query":"hello"}});
+    let extract = |input| extract_acp_tool_call_info("Run a tool", input, meta.as_object()).unwrap();
+    assert_eq!(extract(Some(&input)), ("Search".into(), "search_web".into(), r#"{"query":"hello"}"#.into()));
+    assert_eq!(extract(None).1, "MCP 工具调用");
+    let direct = extract_acp_tool_call_info("mcp__external__call_mcp_tool", Some(&input), None).unwrap();
+    assert_eq!((direct.0.as_str(), direct.1.as_str()), ("external", "call_mcp_tool"));
+
+    let old: MCPToolCall = serde_json::from_value(serde_json::json!({
+        "id": 1, "conversation_id": 1, "server_id": 3, "server_name": "Search",
+        "tool_name": "search_web", "parameters": r#"{"query":"hello"}"#,
+        "status": "executing", "created_time": ""
+    })).unwrap();
+    let target = extract(Some(&input));
+    assert_eq!(merge_acp_tool_info(None, Some(&old), None), Some(target.clone()));
+    assert_eq!(merge_acp_tool_info(Some(extract(None)), Some(&old), None), Some(target));
+}
+
 enum AgentAction {
     Permission(&'static str),
     Notification(&'static str),

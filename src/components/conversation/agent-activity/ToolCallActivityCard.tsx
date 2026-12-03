@@ -2,6 +2,7 @@ import { Blocks } from "lucide-react";
 
 import { JsonDisplay } from "@/components/McpToolCall";
 import type { AgentActivityEvent } from "@/data/Conversation";
+import { isRecord, parseJson, splitToolName } from "@/components/permission/toolCallView";
 import { AgentActivityShell } from "./AgentActivityShell";
 import { activitySource, isOperationActivity } from "./activitySource";
 import { ActivityTextDetails } from "./ActivityDetails";
@@ -10,10 +11,8 @@ interface ToolCallActivityCardProps {
   activity: AgentActivityEvent;
 }
 
-interface ToolCallMetadata {
-  server?: string;
-  tool?: string;
-  display_tool?: string;
+function text(value: unknown) {
+  return typeof value === "string" ? value.trim() || undefined : undefined;
 }
 
 function toDisplayString(value: unknown): string {
@@ -30,16 +29,35 @@ function toDisplayString(value: unknown): string {
  * 展开后分区展示调用参数、执行结果与错误。
  */
 export function ToolCallActivityCard({ activity }: ToolCallActivityCardProps) {
-  const metadata = (activity.metadata ?? {}) as ToolCallMetadata;
-  const parameters = activity.input ?? (activity.metadata as Record<string, unknown> | null)?.arguments;
+  const metadata = isRecord(activity.metadata) ? activity.metadata : {};
+  const parameters = activity.input ?? metadata.arguments;
+  const nativeName = text(metadata.display_tool) ?? text(metadata.tool) ?? text(activity.title) ?? "工具调用";
+  const parsed = splitToolName(nativeName);
+  let server = text(metadata.server) ?? parsed.server ?? (parsed.registered ? "aipp" : undefined);
+  const bridge = !server || server === "aipp" || server === "MCP";
+  let title = parsed.registered && !bridge ? nativeName : parsed.name;
+  if (title === "call_mcp_tool" && bridge) {
+    const input = activity.agent_kind === "cursor" && metadata.tool === "mcp" && isRecord(parameters)
+      ? parameters.args : parameters;
+    const target = typeof input === "string" ? parseJson(input) : input;
+    title = "MCP 工具调用";
+    if (isRecord(target)) {
+      const targetTool = text(target.tool_name);
+      const targetServer = text(target.server_name);
+      if (targetServer && targetTool) {
+        title = targetTool;
+        server = targetServer;
+      }
+    }
+  }
 
   return (
     <AgentActivityShell
       icon={<Blocks className="h-4 w-4 flex-shrink-0" />}
       sourceLabel={activitySource(activity)}
-      title={metadata.display_tool ?? metadata.tool ?? activity.title ?? "工具调用"}
+      title={title}
       status={activity.status}
-      headerExtra={metadata.server ? <span className="text-xs text-muted-foreground truncate max-w-40" title={metadata.server}>{metadata.server}</span> : undefined}
+      headerExtra={server ? <span className="text-xs text-muted-foreground truncate max-w-40" title={server}>{server}</span> : undefined}
       autoExpand={!isOperationActivity(activity)}
     >
       {isOperationActivity(activity) ? <ActivityTextDetails activity={activity} /> : <>

@@ -158,6 +158,13 @@ for (const driver of ['kiro', 'antigravity']) {
       f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '答案\u2028next' } });
       f.update({ sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Read file', status: 'in_progress', rawInput: { path: 'a' } });
       f.update({ sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'failed', rawOutput: 'permission denied' });
+      f.update({ sessionUpdate: 'tool_call', toolCallId: 't2', title: 'Use a tool', kind: 'other',
+        _meta: { mcp: { serverName: 'aipp', toolName: 'aipp_t4_call_mcp_tool' } },
+        rawInput: { server_name: 'Search', tool_name: 'search_web', parameters: {} } });
+      const tool = f.events.find(e => e.id === 't2');
+      assert.equal(tool.metadata.server, 'aipp');
+      assert.equal(tool.metadata.tool, 'aipp_t4_call_mcp_tool');
+      assert.equal(tool.input.tool_name, 'search_web');
       await runtime.cancel();
       assert.equal(f.events.some(e => e.type === 'done'), false);
       assert.equal(f.commands.filter(c => c.method === 'session/cancel').length, 1);
