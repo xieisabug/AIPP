@@ -28,13 +28,32 @@ const MAC_TITLEBAR_CENTER_Y: f64 = 34.0;
 /// 按钮在容器内的偏移保持系统默认。实测（macOS 26，y=11）按钮中线约在 y − 2.5 处，
 /// 因此这里按期望的中线反推 y。
 #[cfg(target_os = "macos")]
-fn with_macos_overlay_titlebar<'a, R: tauri::Runtime, M: Manager<R>>(
+const MAC_COMPACT_TITLEBAR_CENTER_Y: f64 = 24.0;
+
+#[cfg(target_os = "macos")]
+fn with_macos_overlay_titlebar_at<'a, R: tauri::Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
+    center_y: f64,
 ) -> WebviewWindowBuilder<'a, R, M> {
     builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
-        .traffic_light_position(LogicalPosition::new(MAC_TRAFFIC_LIGHTS_X, MAC_TITLEBAR_CENTER_Y + 2.5))
+        .traffic_light_position(LogicalPosition::new(MAC_TRAFFIC_LIGHTS_X, center_y + 2.5))
+}
+
+#[cfg(target_os = "macos")]
+fn with_macos_overlay_titlebar<'a, R: tauri::Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    with_macos_overlay_titlebar_at(builder, MAC_TITLEBAR_CENTER_Y)
+}
+
+/// Artifact 独立窗口的紧凑标题栏（前端 48px 工具栏兼任顶栏，中线 24pt）。
+#[cfg(target_os = "macos")]
+fn with_macos_compact_overlay_titlebar<'a, R: tauri::Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    with_macos_overlay_titlebar_at(builder, MAC_COMPACT_TITLEBAR_CENTER_Y)
 }
 
 /// Windows 主窗口（聊天 / 管家 / 设置）与定时任务、Artifact 合集窗口去掉系统标题栏，与 macOS 的 Overlay 布局保持一致：
@@ -659,8 +678,7 @@ pub fn create_artifact_preview_window(app: &AppHandle) {
         .title("Artifact Preview - Aipp")
         .inner_size(window_size.width, window_size.height)
         .fullscreen(false)
-        .resizable(true)
-        .decorations(true);
+        .resizable(true);
 
         if let Some(position) = window_position {
             window_builder = window_builder.position(position.x, position.y);
@@ -668,6 +686,11 @@ pub fn create_artifact_preview_window(app: &AppHandle) {
             window_builder = window_builder.center();
         }
 
+        // 与主窗口统一的紧凑标题栏：前端 ArtifactViewer 工具栏兼任拖动与窗口控制按钮
+        #[cfg(target_os = "macos")]
+        let window_builder = with_macos_compact_overlay_titlebar(window_builder);
+        #[cfg(target_os = "windows")]
+        let window_builder = with_windows_custom_titlebar(window_builder);
         #[cfg(not(target_os = "macos"))]
         let window_builder = window_builder.transparent(false);
 
@@ -1134,6 +1157,12 @@ fn create_artifact_window(app_handle: &AppHandle, artifact: &ArtifactCollection)
         } else {
             builder.center()
         };
+
+        // 与预览窗口统一的紧凑标题栏：前端 ArtifactViewer 工具栏兼任拖动与窗口控制按钮
+        #[cfg(target_os = "macos")]
+        let builder = with_macos_compact_overlay_titlebar(builder);
+        #[cfg(target_os = "windows")]
+        let builder = with_windows_custom_titlebar(builder);
 
         match builder.build() {
             Ok(_window) => {

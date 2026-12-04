@@ -47,19 +47,29 @@ export default function ArtifactWindow() {
     const { content } = session;
     const info = content?.data;
 
+    const iconDisplay = info?.icon ? formatIconDisplay(info.icon) : null;
+    const headerIcon = iconDisplay ? (
+        iconDisplay.isImage ? (
+            <img src={iconDisplay.display} alt="" className="size-full object-cover" />
+        ) : (
+            <span className="leading-none">{iconDisplay.display}</span>
+        )
+    ) : undefined;
+
     const loadingHeader = info ? (
         <div className="flex flex-col items-center gap-3">
-            {info.icon && (
-                <div className="flex h-16 w-16 items-center justify-center rounded-2xl border border-border bg-muted text-3xl">
-                    {(() => {
-                        const icon = formatIconDisplay(info.icon);
-                        return icon.isImage ? <img src={icon.display} alt="" className="h-12 w-12 object-cover" /> : icon.display;
-                    })()}
+            {iconDisplay && (
+                <div className="flex size-14 items-center justify-center overflow-hidden rounded-xl border border-border/70 bg-muted/60 text-2xl">
+                    {iconDisplay.isImage ? (
+                        <img src={iconDisplay.display} alt="" className="size-10 rounded-lg object-cover" />
+                    ) : (
+                        iconDisplay.display
+                    )}
                 </div>
             )}
             <div className="text-center">
-                <h1 className="text-xl font-semibold text-foreground">{info.name}</h1>
-                {info.description && <p className="mt-1 text-sm text-muted-foreground">{info.description}</p>}
+                <h1 className="text-base font-semibold tracking-tight text-foreground">{info.name}</h1>
+                {info.description && <p className="mt-1 max-w-md text-xs text-muted-foreground">{info.description}</p>}
             </div>
         </div>
     ) : null;
@@ -71,9 +81,11 @@ export default function ArtifactWindow() {
         content?.type === "html" && content.code.startsWith(archivePrefix) && typeof info?.id === "number" ? info.id : null;
 
     return (
-        <div className="flex h-screen bg-background" data-aipp-window="artifact" data-aipp-slot="window-root">
-            <div className="flex flex-1 flex-col min-h-0" data-aipp-slot="artifact-main">
+        <div className="flex h-screen flex-col bg-background overflow-hidden" data-aipp-window="artifact" data-aipp-slot="window-root">
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-aipp-slot="artifact-main">
                 <ArtifactViewer
+                    windowHeader
+                    icon={headerIcon}
                     type={content?.type ?? null}
                     code={archivedChoiceId !== null ? "" : content?.code ?? ""}
                     previewUrl={session.previewUrl}

@@ -13,9 +13,12 @@ import {
     Loader2,
     Maximize2,
     Minimize2,
+    Monitor,
+    MoreHorizontal,
     MousePointerClick,
     PanelTopOpen,
     RotateCw,
+    Smartphone,
     Wand2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -26,9 +29,19 @@ import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import ArtifactPreviewCodeBlock from "@/components/ArtifactPreviewCodeBlock";
+import { ChoiceSegmented, type SegmentOption } from "@/components/choices/ChoiceControls";
+import {
+    MAC_TRAFFIC_LIGHTS_SAFE_LEFT,
+    WindowControls,
+    dragRegionProps,
+    useCustomWindowControls,
+    useFramelessTitleBar,
+    useMacOverlayTitleBar,
+} from "@/components/window/WindowTitleBar";
 import { useArtifactBridge } from "@/hooks/useArtifactBridge";
 import type { LogLine } from "@/hooks/useArtifactEvents";
 import type { ArtifactBridgeConfig, ArtifactVersionRef } from "@/data/ArtifactCollection";
@@ -58,6 +71,12 @@ import {
 } from "./artifactRuntime";
 
 export type ArtifactViewerView = "preview" | "code" | "console";
+type ConsoleFilter = "all" | "error" | "build" | "runtime";
+
+const VIEWPORT_OPTIONS: SegmentOption<"desktop" | "phone">[] = [
+    { value: "desktop", label: "桌面宽度", icon: <Monitor /> },
+    { value: "phone", label: "手机宽度", icon: <Smartphone /> },
+];
 
 export interface ArtifactViewerProps {
     type: ArtifactPreviewType | null;
@@ -67,6 +86,10 @@ export interface ArtifactViewerProps {
     /** 每次载入新内容时变化：重建预览并清空运行时控制台。 */
     contentKey: string | number;
     title?: string;
+    /** 标题左侧的轻量图标标识（收藏窗口、预览窗口可选）。 */
+    icon?: ReactNode;
+    /** 独立窗口模式：工具栏兼任统一桌面标题栏（支持拖动、macOS 红黄绿留位与 Windows 窗口按钮）。 */
+    windowHeader?: boolean;
     /** 后端构建/启动日志。 */
     buildLogs: LogLine[];
     bridgeConfig?: ArtifactBridgeConfig;
@@ -130,6 +153,8 @@ export default function ArtifactViewer({
     previewUrl,
     contentKey,
     title,
+    icon,
+    windowHeader = false,
     buildLogs,
     bridgeConfig,
     previewVersion,
@@ -154,7 +179,13 @@ export default function ArtifactViewer({
     const rootRef = useRef<HTMLDivElement | null>(null);
     const previewAreaRef = useRef<HTMLDivElement | null>(null);
     const urlIframeRef = useRef<HTMLIFrameElement | null>(null);
+    const macOverlay = useMacOverlayTitleBar();
+    const customWindowControls = useCustomWindowControls();
+    const framelessTitleBar = useFramelessTitleBar();
+    const drag = windowHeader ? dragRegionProps(framelessTitleBar) : {};
     const [selectedView, setView] = useState<ArtifactViewerView>("preview");
+    const [viewport, setViewport] = useState<"desktop" | "phone">("desktop");
+    const [consoleFilter, setConsoleFilter] = useState<ConsoleFilter>("all");
     const sourceOnly = type === "powershell" || type === "applescript";
     const view = sourceOnly ? "code" : selectedView;
     const [runtimeEntries, setRuntimeEntries] = useState<ArtifactConsoleEntry[]>([]);
@@ -197,6 +228,8 @@ export default function ArtifactViewer({
         setRuntimeEntries([]);
         setMermaidSvg(null);
         setView("preview");
+        setViewport("desktop");
+        setConsoleFilter("all");
         setCodeFile(null);
         setPicking(false);
         setPicked(null);
@@ -593,55 +626,106 @@ export default function ArtifactViewer({
         }
     };
 
-    const renderConsole = () => (
-        <div className="flex-1 flex flex-col min-h-0">
-            <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
-                <span>
-                    {errorCount > 0 ? `${errorCount} 个错误` : "没有错误"} · 共 {consoleEntries.length} 条
-                </span>
-                <div className="flex items-center gap-1">
-                    {onFixWithAI && fixReport && (
-                        <Button variant="outline" size="sm" onClick={() => void sendFix()} disabled={isSendingFix}>
-                            <Wand2 className="h-3.5 w-3.5" />
-                            让 AI 修复
+    const renderConsole = () => {
+        const filteredEntries = consoleEntries.filter((entry) => {
+            if (consoleFilter === "error") return entry.level === "error";
+            if (consoleFilter === "build") return entry.source === "build";
+            if (consoleFilter === "runtime") return entry.source !== "build";
+            return true;
+        });
+        const filterItems: { key: ConsoleFilter; label: string; count: number }[] = [
+            { key: "all", label: "全部", count: consoleEntries.length },
+            { key: "error", label: "错误", count: errorCount },
+            { key: "build", label: "构建", count: buildLogs.length },
+            { key: "runtime", label: "页面", count: runtimeEntries.length },
+        ];
+        return (
+            <div className="flex flex-1 flex-col min-h-0 bg-background">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-3 py-1.5 text-xs text-muted-foreground">
+                    <div className="inline-flex items-center gap-0.5 rounded-md bg-muted/60 p-0.5" role="group" aria-label="日志筛选">
+                        {filterItems.map((item) => {
+                            const active = consoleFilter === item.key;
+                            return (
+                                <button
+                                    key={item.key}
+                                    type="button"
+                                    aria-pressed={active}
+                                    onClick={() => setConsoleFilter(item.key)}
+                                    className={cn(
+                                        "inline-flex h-6 items-center gap-1 rounded-[4px] px-2 text-xs transition-colors",
+                                        active
+                                            ? "bg-background font-medium text-foreground shadow-2xs"
+                                            : "text-muted-foreground hover:text-foreground",
+                                    )}
+                                >
+                                    <span>{item.label}</span>
+                                    <span className={cn("text-[11px] tabular-nums", item.key === "error" && item.count > 0 ? "text-destructive" : "text-muted-foreground")}>
+                                        {item.count}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                        {onFixWithAI && fixReport && (
+                            <Button variant="outline" size="sm" className="h-7 gap-1.5 px-2.5 text-xs" onClick={() => void sendFix()} disabled={isSendingFix}>
+                                <Wand2 className="h-3.5 w-3.5" />
+                                让 AI 修复
+                            </Button>
+                        )}
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                            onClick={() => setRuntimeEntries([])}
+                            disabled={runtimeEntries.length === 0}
+                        >
+                            清空运行输出
                         </Button>
+                    </div>
+                </div>
+                <div className="flex-1 overflow-auto px-3 py-2 font-mono text-xs leading-5">
+                    {filteredEntries.length === 0 ? (
+                        <p className="py-6 text-center font-sans text-xs text-muted-foreground">暂无输出</p>
+                    ) : (
+                        filteredEntries.map((entry, index) => (
+                            <div
+                                key={index}
+                                className={cn(
+                                    "flex items-baseline gap-2.5 border-b border-border/50 px-1.5 py-1.5 whitespace-pre-wrap break-words last:border-b-0",
+                                    entry.level === "error" && "text-destructive",
+                                    entry.level === "warn" && "font-medium text-foreground",
+                                    (entry.level === "debug" || entry.level === "log" || entry.level === "info") &&
+                                        entry.source === "build" &&
+                                        "text-muted-foreground",
+                                )}
+                            >
+                                <span
+                                    className={cn(
+                                        "inline-flex w-10 shrink-0 justify-center rounded px-1 py-px font-sans text-[10.5px] select-none",
+                                        entry.level === "error"
+                                            ? "bg-destructive/10 text-destructive"
+                                            : entry.level === "warn"
+                                              ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                                              : "bg-muted text-muted-foreground",
+                                    )}
+                                >
+                                    {entry.level === "error"
+                                        ? "错误"
+                                        : entry.source === "build"
+                                          ? "构建"
+                                          : entry.level === "warn"
+                                            ? "警告"
+                                            : "页面"}
+                                </span>
+                                <span className="min-w-0 flex-1">{entry.message}</span>
+                            </div>
+                        ))
                     )}
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setRuntimeEntries([])}
-                        disabled={runtimeEntries.length === 0}
-                    >
-                        清空运行输出
-                    </Button>
                 </div>
             </div>
-            <div className="flex-1 overflow-auto p-2 font-mono text-xs leading-5">
-                {consoleEntries.length === 0 ? (
-                    <p className="p-2 text-muted-foreground">暂无输出</p>
-                ) : (
-                    consoleEntries.map((entry, index) => (
-                        <div
-                            key={index}
-                            className={cn(
-                                "flex gap-2 border-b border-border/50 px-1 py-0.5 whitespace-pre-wrap break-words",
-                                entry.level === "error" && "text-destructive",
-                                entry.level === "warn" && "text-foreground font-medium",
-                                (entry.level === "debug" || entry.level === "log" || entry.level === "info") &&
-                                    entry.source === "build" &&
-                                    "text-muted-foreground",
-                            )}
-                        >
-                            <span className="w-10 shrink-0 select-none text-muted-foreground">
-                                {entry.source === "build" ? "构建" : entry.level === "warn" ? "警告" : "页面"}
-                            </span>
-                            <span className="min-w-0 flex-1">{entry.message}</span>
-                        </div>
-                    ))
-                )}
-            </div>
-        </div>
-    );
+        );
+    };
 
     const renderDiff = (current: string, fileName: string | null) => {
         if (compareError) return <p className="p-3 text-xs text-destructive">{compareError}</p>;
@@ -654,23 +738,32 @@ export default function ArtifactViewer({
         const { added, removed } = countChanges(lines);
         return (
             <div className="flex-1 overflow-auto min-h-0" data-aipp-slot="artifact-viewer-diff">
-                <p className="sticky top-0 border-b border-border bg-background px-3 py-1 text-xs text-muted-foreground">
+                <p className="sticky top-0 border-b border-border/60 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur-xs">
                     {added === 0 && removed === 0
                         ? `与 v${previousVersion} 相同`
                         : `相比 v${previousVersion}：+${added} 行，-${removed} 行`}
                     {previousFiles.files[name] === undefined && "（上一版没有这个文件）"}
                 </p>
-                <pre className="m-0 p-0 font-mono text-xs leading-5">
+                <pre className="m-0 py-2 font-mono text-xs leading-5">
                     {lines.map((line, index) => (
                         <div
                             key={index}
                             className={cn(
-                                "flex whitespace-pre-wrap break-all px-3",
-                                line.kind === "add" && "bg-foreground/[0.07]",
-                                line.kind === "del" && "bg-muted text-muted-foreground line-through decoration-muted-foreground/40",
+                                "flex whitespace-pre-wrap break-all px-3 py-px",
+                                line.kind === "add" && "bg-emerald-500/10 text-foreground",
+                                line.kind === "del" && "bg-destructive/10 text-muted-foreground line-through decoration-muted-foreground/40",
                             )}
                         >
-                            <span className="w-4 shrink-0 select-none text-muted-foreground">
+                            <span
+                                className={cn(
+                                    "w-4 shrink-0 select-none",
+                                    line.kind === "add"
+                                        ? "text-emerald-600 dark:text-emerald-400"
+                                        : line.kind === "del"
+                                          ? "text-destructive"
+                                          : "text-muted-foreground",
+                                )}
+                            >
                                 {line.kind === "add" ? "+" : line.kind === "del" ? "-" : ""}
                             </span>
                             <span className="min-w-0 flex-1">{line.text || " "}</span>
@@ -685,194 +778,307 @@ export default function ArtifactViewer({
         const projectFile = projectFiles && shownCodeFile ? shownCodeFile : null;
         const currentText = projectFile ? readProjectFile(projectFiles!, projectFile) : code;
         return (
-            <div className="flex-1 flex flex-col min-h-0">
-                {(projectFiles || canCompare) && (
-                    <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">
-                        {projectFiles && (
-                            <>
-                                <span>文件</span>
-                                <Select value={shownCodeFile ?? ""} onValueChange={setCodeFile}>
-                                    <SelectTrigger aria-label="工程文件" size="sm" className="min-w-0 max-w-full px-2 text-xs data-[size=sm]:h-7">
-                                        <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                        {projectFileNames.map((name) => (
-                                            <SelectItem key={name} value={name}>
-                                                {name === entryFile ? `${name}（入口）` : name}
-                                            </SelectItem>
-                                        ))}
-                                    </SelectContent>
-                                </Select>
-                                <span>共 {projectFileNames.length} 个</span>
-                            </>
-                        )}
+            <div className="flex flex-1 flex-col min-h-0 bg-background">
+                <div className="flex items-center gap-2 border-b border-border/60 bg-muted/25 px-3 py-1.5 text-xs text-muted-foreground">
+                    {projectFiles ? (
+                        <>
+                            <span>文件</span>
+                            <Select value={shownCodeFile ?? ""} onValueChange={setCodeFile}>
+                                <SelectTrigger aria-label="工程文件" size="sm" className="min-w-0 max-w-full bg-background px-2 text-xs data-[size=sm]:h-7">
+                                    <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {projectFileNames.map((name) => (
+                                        <SelectItem key={name} value={name}>
+                                            {name === entryFile ? `${name}（入口）` : name}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                            <span className="shrink-0 tabular-nums">共 {projectFileNames.length} 个</span>
+                        </>
+                    ) : (
+                        <span className="truncate font-mono text-[11.5px] text-muted-foreground">
+                            {type ? `${previewTypeLabel(type)} 源码` : "源码"}
+                        </span>
+                    )}
+                    <div className="ml-auto flex shrink-0 items-center gap-1">
                         {canCompare && (
                             <Button
                                 variant="ghost"
                                 size="sm"
-                                className="ml-auto h-7 px-2 text-xs aria-pressed:bg-accent aria-pressed:text-accent-foreground"
+                                className="h-7 px-2 text-xs aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-2xs"
                                 aria-pressed={comparing}
                                 onClick={() => void toggleCompare()}
                             >
                                 对比 v{previousVersion}
                             </Button>
                         )}
+                        {currentText && (
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                onClick={() =>
+                                    void writeText(currentText)
+                                        .then(() => toast.success("代码已复制"))
+                                        .catch((error) => toast.error(`复制失败：${String(error)}`))
+                                }
+                            >
+                                <Copy className="size-3.5" />
+                                复制
+                            </Button>
+                        )}
                     </div>
-                )}
+                </div>
                 {comparing && canCompare ? (
                     renderDiff(currentText, projectFile)
                 ) : (
-                <div className="flex-1 overflow-auto min-h-0 p-3">
-                    <div className="w-full [&_pre]:!overflow-visible [&_pre]:!m-0 [&_pre]:!p-0 [&_pre]:!bg-transparent">
-                        <ArtifactPreviewCodeBlock
-                            language={projectFile ? codeLanguageForFile(projectFile) : codeLanguageFor(type)}
-                            className="bg-transparent"
-                        >
-                            {currentText}
-                        </ArtifactPreviewCodeBlock>
+                    <div className="flex-1 overflow-auto min-h-0 p-4">
+                        <div className="w-full [&_pre]:!overflow-visible [&_pre]:!m-0 [&_pre]:!p-0 [&_pre]:!bg-transparent">
+                            <ArtifactPreviewCodeBlock
+                                language={projectFile ? codeLanguageForFile(projectFile) : codeLanguageFor(type)}
+                                className="bg-transparent"
+                            >
+                                {currentText}
+                            </ArtifactPreviewCodeBlock>
+                        </div>
                     </div>
-                </div>
                 )}
             </div>
         );
     };
 
-    const iconSize = "h-4 w-4";
+    const iconSize = "size-3.5";
+    const compactBtnClass = "size-7 text-muted-foreground hover:bg-muted/70 hover:text-foreground";
     const canExportSvg = type === "mermaid" ? Boolean(mermaidSvg) : type === "svg";
     // 多文件工程导出入口文件，扩展名跟随入口
     const exportExtension =
         type === "project" ? entryFile?.split(".").pop() || "txt" : type ? sourceFileExtension(type) : "txt";
+    const supportsViewport =
+        !compact &&
+        isReady &&
+        !sourceOnly &&
+        !previewOverride &&
+        (type === "html" || type === "react" || type === "vue" || type === "project");
+    const canOpenInBrowser = Boolean(previewUrl && needsDevServer(type) && !compact && !readOnly);
+    const hasOverflowMenu = Boolean((type && code) || canOpenInBrowser || !onOpenInWindow);
 
     return (
         <div ref={rootRef} className="flex flex-1 flex-col min-h-0 bg-background" data-aipp-slot="artifact-viewer">
             <div
+                {...drag}
                 className={cn(
-                    "flex flex-shrink-0 items-center gap-2 border-b border-border",
-                    compact ? "px-2 py-1" : "px-3 py-1.5",
+                    "flex flex-shrink-0 select-none items-center gap-2 border-b border-border/60 bg-background",
+                    windowHeader ? "h-12 pr-3" : compact ? "h-10 px-2" : "h-11 px-3",
                 )}
+                style={
+                    windowHeader
+                        ? { paddingLeft: macOverlay ? MAC_TRAFFIC_LIGHTS_SAFE_LEFT : 14 }
+                        : undefined
+                }
                 data-aipp-slot="artifact-viewer-toolbar"
             >
-                <div className="min-w-0 flex-1 truncate text-sm text-muted-foreground" title={title}>
-                    {title && <span className="text-foreground">{title}</span>}
-                    {type && <span className={cn(title && "ml-2", "text-xs")}>{previewTypeLabel(type)}</span>}
-                </div>
-                {versions.length > 1 && currentVersion !== undefined && onSelectVersion && (
-                    <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="sm" className="h-7 gap-1 px-2 text-xs" aria-label="切换版本">
-                                v{currentVersion}
-                                {readOnly && <span className="text-muted-foreground">（旧版只读）</span>}
-                                <ChevronDown className="h-3.5 w-3.5" />
-                            </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end" className="max-h-80 overflow-auto">
-                            {versions.map((item, index) => (
-                                <DropdownMenuItem
-                                    key={item.version}
-                                    onSelect={() => onSelectVersion(item.version)}
-                                    className={cn(item.version === currentVersion && "font-medium")}
-                                >
-                                    <span className="w-10">v{item.version}</span>
-                                    <span className="text-xs text-muted-foreground">
-                                        {formatVersionTime(item.created_at)}
-                                        {index === 0 && " · 最新"}
-                                    </span>
-                                </DropdownMenuItem>
-                            ))}
-                        </DropdownMenuContent>
-                    </DropdownMenu>
-                )}
-                {readOnly && versions.length < 2 && <span className="text-xs text-muted-foreground">旧版只读</span>}
-                {actions}
-                {type && code && (
-                    <>
-                        <Button variant="ghost" size="icon" iconLabel="复制代码" onClick={() => void copyCode()}>
-                            <Copy className={iconSize} />
-                        </Button>
+                <div className="flex min-w-0 flex-1 items-center gap-2" {...drag}>
+                    {icon && (
+                        <span
+                            className="flex size-6 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border/60 bg-muted/60 text-sm [&>svg]:pointer-events-none [&>svg]:size-3.5"
+                            {...drag}
+                        >
+                            {icon}
+                        </span>
+                    )}
+                    <div className="flex min-w-0 items-center gap-1.5" title={title} {...drag}>
+                        {title && (
+                            <span className="truncate text-sm font-medium text-foreground" {...drag}>
+                                {title}
+                            </span>
+                        )}
+                        {type && (
+                            <span
+                                className="shrink-0 rounded border border-border/80 px-1.5 py-px text-[10px] leading-4 text-muted-foreground"
+                                {...drag}
+                            >
+                                {previewTypeLabel(type)}
+                            </span>
+                        )}
+                    </div>
+                    {versions.length > 1 && currentVersion !== undefined && onSelectVersion && (
                         <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                                <Button variant="ghost" size="icon" iconLabel="导出">
-                                    <Download className={iconSize} />
+                                <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-6 shrink-0 gap-1 rounded-md bg-muted/60 px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                                    aria-label="切换版本"
+                                >
+                                    v{currentVersion}
+                                    {readOnly && <span className="text-muted-foreground">（旧版只读）</span>}
+                                    <ChevronDown className="size-3" />
                                 </Button>
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                                <DropdownMenuItem
-                                    onSelect={() =>
-                                        void saveToFile(code, exportExtension, previewTypeLabel(type))
-                                    }
-                                >
-                                    保存源文件（.{exportExtension}）
-                                </DropdownMenuItem>
-                                {canExportSvg && (
+                            <DropdownMenuContent align="start" className="max-h-80 overflow-auto">
+                                {versions.map((item, index) => (
                                     <DropdownMenuItem
-                                        onSelect={() => void saveToFile(type === "svg" ? code : mermaidSvg ?? "", "svg", "SVG")}
+                                        key={item.version}
+                                        onSelect={() => onSelectVersion(item.version)}
+                                        className={cn("justify-between gap-4", item.version === currentVersion && "font-medium")}
                                     >
-                                        导出 SVG 图片
+                                        <span>v{item.version}</span>
+                                        <span className="text-xs text-muted-foreground">
+                                            {formatVersionTime(item.created_at)}
+                                            {index === 0 && " · 最新"}
+                                        </span>
                                     </DropdownMenuItem>
+                                ))}
+                            </DropdownMenuContent>
+                        </DropdownMenu>
+                    )}
+                    {readOnly && versions.length < 2 && (
+                        <span
+                            className="shrink-0 rounded-md border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[11px] leading-none text-amber-700 dark:text-amber-400"
+                            {...drag}
+                        >
+                            旧版只读
+                        </span>
+                    )}
+                    <div className="min-w-2 flex-1 self-stretch" {...drag} />
+                </div>
+
+                {!sourceOnly && (
+                    <Tabs value={view} onValueChange={(value) => setView(value as ArtifactViewerView)} className="shrink-0">
+                        <TabsList className="h-7 gap-0.5 rounded-md bg-muted/55 p-0.5">
+                            <TabsTrigger
+                                value="preview"
+                                className="h-6 rounded-[4px] px-2.5 text-xs text-muted-foreground data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-2xs"
+                            >
+                                预览
+                            </TabsTrigger>
+                            <TabsTrigger
+                                value="code"
+                                disabled={!code && !projectFiles}
+                                className="h-6 rounded-[4px] px-2.5 text-xs text-muted-foreground data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-2xs"
+                            >
+                                代码
+                            </TabsTrigger>
+                            <TabsTrigger
+                                value="console"
+                                className="h-6 rounded-[4px] px-2.5 text-xs text-muted-foreground data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-2xs"
+                            >
+                                控制台
+                                {errorCount > 0 && (
+                                    <span className="ml-1 rounded-full bg-destructive px-1.5 text-[10px] leading-4 text-destructive-foreground">
+                                        {errorCount}
+                                    </span>
+                                )}
+                            </TabsTrigger>
+                        </TabsList>
+                    </Tabs>
+                )}
+
+                <div className="flex shrink-0 items-center gap-1">
+                    {supportsViewport && view === "preview" && (
+                        <ChoiceSegmented
+                            label="预览宽度"
+                            value={viewport}
+                            options={VIEWPORT_OPTIONS}
+                            onChange={setViewport}
+                        />
+                    )}
+                    {canPickElement && (
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            iconLabel={picking ? "退出选择元素" : "选择元素修改"}
+                            aria-pressed={picking}
+                            className={cn(compactBtnClass, "aria-pressed:bg-muted aria-pressed:text-foreground")}
+                            onClick={togglePicking}
+                        >
+                            <MousePointerClick className={iconSize} />
+                        </Button>
+                    )}
+                    {isReady && (type === "html" || type === "svg" || type === "xml" || type === "project" || needsDevServer(type)) && (
+                        <Button variant="ghost" size="icon" iconLabel="重新加载" className={compactBtnClass} onClick={reload}>
+                            <RotateCw className={iconSize} />
+                        </Button>
+                    )}
+                    {actions}
+                    {onOpenInWindow && (
+                        <Button
+                            variant="ghost"
+                            size="icon"
+                            iconLabel="在预览窗口打开"
+                            className={compactBtnClass}
+                            onClick={onOpenInWindow}
+                            disabled={!type && buildLogs.length === 0}
+                        >
+                            <PanelTopOpen className={iconSize} />
+                        </Button>
+                    )}
+                    {hasOverflowMenu && (
+                        <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                                <Button variant="ghost" size="icon" iconLabel="更多操作" className={compactBtnClass}>
+                                    <MoreHorizontal className={iconSize} />
+                                </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-48">
+                                {type && code && (
+                                    <>
+                                        <DropdownMenuItem onSelect={() => void copyCode()}>
+                                            <Copy className="size-3.5" />
+                                            复制代码
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem
+                                            onSelect={() =>
+                                                void saveToFile(code, exportExtension, previewTypeLabel(type))
+                                            }
+                                        >
+                                            <Download className="size-3.5" />
+                                            保存源文件（.{exportExtension}）
+                                        </DropdownMenuItem>
+                                        {canExportSvg && (
+                                            <DropdownMenuItem
+                                                onSelect={() => void saveToFile(type === "svg" ? code : mermaidSvg ?? "", "svg", "SVG")}
+                                            >
+                                                <Download className="size-3.5" />
+                                                导出 SVG 图片
+                                            </DropdownMenuItem>
+                                        )}
+                                    </>
+                                )}
+                                {canOpenInBrowser && (
+                                    <DropdownMenuItem onSelect={() => void openUrl(previewUrl!)}>
+                                        <ExternalLink className="size-3.5" />
+                                        在浏览器中打开
+                                    </DropdownMenuItem>
+                                )}
+                                {!onOpenInWindow && (
+                                    <>
+                                        {(Boolean(type && code) || canOpenInBrowser) && <DropdownMenuSeparator />}
+                                        <DropdownMenuItem onSelect={() => void toggleFullscreen()}>
+                                            {isFullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
+                                            {isFullscreen ? "退出全屏" : "全屏预览"}
+                                        </DropdownMenuItem>
+                                    </>
                                 )}
                             </DropdownMenuContent>
                         </DropdownMenu>
-                    </>
-                )}
-                {canPickElement && (
-                    <Button
-                        variant="ghost"
-                        size="icon"
-                        iconLabel={picking ? "退出选择元素" : "选择元素修改"}
-                        aria-pressed={picking}
-                        className="aria-pressed:bg-accent aria-pressed:text-accent-foreground"
-                        onClick={togglePicking}
-                    >
-                        <MousePointerClick className={iconSize} />
-                    </Button>
-                )}
-                {isReady && (type === "html" || type === "svg" || type === "xml" || type === "project" || needsDevServer(type)) && (
-                    <Button variant="ghost" size="icon" iconLabel="重新加载" onClick={reload}>
-                        <RotateCw className={iconSize} />
-                    </Button>
-                )}
-                {previewUrl && needsDevServer(type) && !compact && !readOnly && (
-                    <Button variant="ghost" size="icon" iconLabel="在浏览器中打开" onClick={() => void openUrl(previewUrl)}>
-                        <ExternalLink className={iconSize} />
-                    </Button>
-                )}
-                {onOpenInWindow ? (
-                    <Button variant="ghost" size="icon" iconLabel="在预览窗口打开" onClick={onOpenInWindow} disabled={!type && buildLogs.length === 0}>
-                        <PanelTopOpen className={iconSize} />
-                    </Button>
-                ) : (
-                    <Button
-                        variant="ghost"
-                        size="icon"
-                        iconLabel={isFullscreen ? "退出全屏" : "全屏"}
-                        onClick={() => void toggleFullscreen()}
-                    >
-                        {isFullscreen ? <Minimize2 className={iconSize} /> : <Maximize2 className={iconSize} />}
-                    </Button>
-                )}
-                {!sourceOnly && <Tabs value={view} onValueChange={(value) => setView(value as ArtifactViewerView)}>
-                    <TabsList className={compact ? "h-8" : undefined}>
-                        <TabsTrigger value="preview">预览</TabsTrigger>
-                        <TabsTrigger value="code" disabled={!code && !projectFiles}>
-                            代码
-                        </TabsTrigger>
-                        <TabsTrigger value="console">
-                            控制台
-                            {errorCount > 0 && (
-                                <span className="ml-1 rounded-full bg-destructive px-1.5 text-[10px] leading-4 text-destructive-foreground">
-                                    {errorCount}
-                                </span>
-                            )}
-                        </TabsTrigger>
-                    </TabsList>
-                </Tabs>}
-                {toolbarEnd}
+                    )}
+                    {toolbarEnd}
+                    {windowHeader && customWindowControls && (
+                        <>
+                            <span className="mx-1 h-4 w-px bg-border/70" aria-hidden="true" />
+                            <WindowControls />
+                        </>
+                    )}
+                </div>
             </div>
 
             <div ref={previewAreaRef} className="relative flex flex-1 flex-col min-h-0">
                 {view === "preview" && type === "project" && !readOnly && projectBuild && !projectBuild.url && projectFiles?.["package.json"] && (
                     <form
-                        className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
+                        className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b border-border/60 bg-muted/25 px-3 py-1.5 text-xs text-muted-foreground"
                         data-aipp-slot="artifact-viewer-build"
                         onSubmit={(event) => {
                             event.preventDefault();
@@ -880,16 +1086,16 @@ export default function ArtifactViewer({
                         }}
                     >
                         <span>工程带 package.json，需要 npm 依赖时可本机构建</span>
-                        <label className="ml-auto flex items-center gap-1">
+                        <label className="ml-auto flex items-center gap-1.5">
                             输出目录
                             <input
-                                className="h-7 w-20 rounded border border-border bg-background px-1.5 text-foreground"
+                                className="h-7 w-20 rounded-md border border-border bg-background px-2 text-foreground"
                                 value={buildOutputDir}
                                 onChange={(event) => setBuildOutputDir(event.target.value)}
                                 aria-label="构建输出目录"
                             />
                         </label>
-                        <Button type="submit" variant="outline" size="sm" disabled={projectBuild.building || !buildOutputDir.trim()}>
+                        <Button type="submit" variant="outline" size="sm" className="h-7 px-2.5 text-xs" disabled={projectBuild.building || !buildOutputDir.trim()}>
                             {projectBuild.building ? "正在构建…" : "用 Bun 安装依赖并构建"}
                         </Button>
                         {projectBuild.error && (
@@ -900,18 +1106,37 @@ export default function ArtifactViewer({
                     </form>
                 )}
                 {/* 预览始终挂载，切到代码/控制台不重载页面、不丢运行状态 */}
-                {!sourceOnly && <div className={cn("flex flex-1 flex-col min-h-0", view !== "preview" && "hidden")}>{renderPreview()}</div>}
+                {!sourceOnly && (
+                    <div
+                        className={cn(
+                            "flex flex-1 flex-col min-h-0",
+                            view !== "preview" && "hidden",
+                            supportsViewport && viewport === "phone" && "items-center bg-muted/30 p-4",
+                        )}
+                    >
+                        <div
+                            className={cn(
+                                "flex flex-1 flex-col min-h-0 w-full",
+                                supportsViewport &&
+                                    viewport === "phone" &&
+                                    "max-w-[390px] overflow-hidden rounded-lg border border-border/70 bg-background shadow-2xs",
+                            )}
+                        >
+                            {renderPreview()}
+                        </div>
+                    </div>
+                )}
                 {view === "code" && renderCode()}
                 {view === "console" && renderConsole()}
 
                 {view === "preview" && picking && (
                     <div
-                        className="flex flex-shrink-0 items-center gap-2 border-t border-border bg-background px-3 py-1.5 text-xs text-muted-foreground"
+                        className="flex flex-shrink-0 items-center gap-2 border-t border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
                         data-aipp-slot="artifact-viewer-pick-hint"
                     >
-                        <MousePointerClick className="h-3.5 w-3.5" />
+                        <MousePointerClick className="size-3.5 text-foreground" />
                         <span>点击页面中想修改的元素，按 Esc 取消</span>
-                        <Button variant="ghost" size="sm" className="ml-auto" onClick={togglePicking}>
+                        <Button variant="ghost" size="sm" className="ml-auto h-6 px-2 text-xs" onClick={togglePicking}>
                             取消
                         </Button>
                     </div>
@@ -919,7 +1144,7 @@ export default function ArtifactViewer({
 
                 {view === "preview" && picked && (
                     <form
-                        className="flex flex-shrink-0 flex-col gap-2 border-t border-border bg-background px-3 py-2"
+                        className="flex flex-shrink-0 flex-col gap-2 border-t border-border/60 bg-card px-3 py-2.5"
                         data-aipp-slot="artifact-viewer-pick-edit"
                         onSubmit={(event) => {
                             event.preventDefault();
@@ -927,7 +1152,7 @@ export default function ArtifactViewer({
                         }}
                     >
                         <div className="flex min-w-0 items-baseline gap-2 text-xs">
-                            <code className="shrink-0 text-foreground">&lt;{picked.tag}&gt;</code>
+                            <code className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-foreground">&lt;{picked.tag}&gt;</code>
                             <span className="min-w-0 truncate font-mono text-muted-foreground" title={picked.selector}>
                                 {picked.selector}
                             </span>
@@ -963,14 +1188,14 @@ export default function ArtifactViewer({
                             className="min-h-0 resize-none text-sm"
                             aria-label="修改要求"
                         />
-                        <div className="flex items-center justify-end gap-1">
-                            <Button type="button" variant="ghost" size="sm" onClick={togglePicking}>
+                        <div className="flex items-center justify-end gap-1.5">
+                            <Button type="button" variant="ghost" size="sm" className="h-7 px-2.5 text-xs" onClick={togglePicking}>
                                 重新选择
                             </Button>
-                            <Button type="button" variant="ghost" size="sm" onClick={() => setPicked(null)}>
+                            <Button type="button" variant="ghost" size="sm" className="h-7 px-2.5 text-xs" onClick={() => setPicked(null)}>
                                 取消
                             </Button>
-                            <Button type="submit" size="sm" disabled={!editInstruction.trim() || isSendingEdit}>
+                            <Button type="submit" size="sm" className="h-7 px-3 text-xs" disabled={!editInstruction.trim() || isSendingEdit}>
                                 填入会话
                             </Button>
                         </div>
@@ -978,16 +1203,16 @@ export default function ArtifactViewer({
                 )}
 
                 {view === "preview" && runtimeErrorCount > 0 && (
-                    <div className="flex flex-shrink-0 items-center gap-2 border-t border-border bg-background px-3 py-1.5 text-xs">
-                        <AlertTriangle className="h-3.5 w-3.5 text-destructive" />
-                        <span className="text-destructive">页面运行出现 {runtimeErrorCount} 个错误</span>
-                        <div className="ml-auto flex items-center gap-1">
-                            <Button variant="ghost" size="sm" onClick={() => setView("console")}>
+                    <div className="flex flex-shrink-0 items-center gap-2 border-t border-destructive/20 bg-destructive/5 px-3 py-1.5 text-xs">
+                        <AlertTriangle className="size-3.5 text-destructive" />
+                        <span className="font-medium text-destructive">页面运行出现 {runtimeErrorCount} 个错误</span>
+                        <div className="ml-auto flex items-center gap-1.5">
+                            <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => setView("console")}>
                                 查看
                             </Button>
                             {onFixWithAI && (
-                                <Button variant="outline" size="sm" onClick={() => void sendFix()} disabled={isSendingFix}>
-                                    <Wand2 className="h-3.5 w-3.5" />
+                                <Button variant="outline" size="sm" className="h-7 gap-1.5 px-2.5 text-xs" onClick={() => void sendFix()} disabled={isSendingFix}>
+                                    <Wand2 className="size-3.5" />
                                     让 AI 修复
                                 </Button>
                             )}

@@ -399,4 +399,38 @@ describe("ArtifactViewer", () => {
         expect(screen.getByTestId("override")).toBeTruthy();
         expect(document.querySelector("iframe")).toBeNull();
     });
+
+    it("switches between desktop and phone viewport widths for web previews", async () => {
+        render(<ArtifactViewer type="html" code="<p>hello</p>" contentKey={1} buildLogs={[]} />);
+        await previewFrame();
+
+        fireEvent.click(screen.getByRole("radio", { name: "手机宽度" }));
+        expect(document.querySelector(".max-w-\\[390px\\]")).not.toBeNull();
+
+        fireEvent.click(screen.getByRole("radio", { name: "桌面宽度" }));
+        expect(document.querySelector(".max-w-\\[390px\\]")).toBeNull();
+    });
+
+    it("filters console entries by level and source", async () => {
+        render(
+            <ArtifactViewer
+                type="html"
+                code="<p>hello</p>"
+                contentKey={1}
+                buildLogs={[{ type: "log", message: "build ok" }]}
+            />,
+        );
+        postFromFrame(await previewFrame(), "error", "boom error");
+
+        const consoleTab = screen.getByRole("tab", { name: /控制台/ });
+        fireEvent.mouseDown(consoleTab);
+        fireEvent.click(consoleTab);
+        expect(screen.getByText("build ok")).toBeTruthy();
+        expect(screen.getByText("boom error")).toBeTruthy();
+
+        const filters = screen.getByRole("group", { name: "日志筛选" });
+        fireEvent.click(filters.querySelectorAll("button")[1]);
+        expect(screen.queryByText("build ok")).toBeNull();
+        expect(screen.getByText("boom error")).toBeTruthy();
+    });
 });

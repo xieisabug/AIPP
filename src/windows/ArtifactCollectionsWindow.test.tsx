@@ -11,7 +11,17 @@ vi.mock("@/components/window/WindowTitleBar", () => ({
     useFramelessTitleBar: () => false,
     useWindowTitleBarLayout: () => true,
 }));
-vi.mock("@/components/EditArtifactDialog", () => ({ default: () => null }));
+vi.mock("@/components/ui/tooltip", () => ({
+    Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+    TooltipContent: () => null,
+    TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
+vi.mock("@/components/ui/emoji-picker", () => ({
+    default: ({ value, onChange }: { value: string; onChange: (value: string) => void }) => (
+        <input aria-label="图标" value={value} onChange={(event) => onChange(event.target.value)} />
+    ),
+}));
 const chat = vi.hoisted(() => ({ startConversationInChat: vi.fn().mockResolvedValue(undefined), openConversationInChat: vi.fn() }));
 vi.mock("@/utils/openConversationInChat", () => chat);
 
@@ -33,8 +43,10 @@ function cardNames() {
 describe("ArtifactCollectionsWindow", () => {
     beforeEach(() => {
         clearAllMockHandlers();
+        localStorage.removeItem("aipp.artifactCollections.viewMode");
         mockInvokeHandler("get_artifacts_collection", collection);
         mockInvokeHandler("get_collection_source_updates", () => [{ id: 2, current_version: 1, latest_version: 3 }]);
+        mockInvokeHandler("artifact_get_assistants", () => []);
     });
 
     it("should list the most used tool first", async () => {
@@ -87,5 +99,36 @@ describe("ArtifactCollectionsWindow", () => {
         expect(screen.getAllByRole("button", { name: "回到原会话继续修改" })).toHaveLength(1);
         fireEvent.click(buttons[0]);
         expect(chat.startConversationInChat).toHaveBeenCalledWith("#记账本 ");
+    });
+
+    it("should filter by updates tab, type chips, and switch between grid and list views", async () => {
+        render(<ArtifactCollectionsWindow />);
+        await waitFor(() => expect(cardNames()).toEqual(["番茄钟", "记账本"]));
+
+        // 按类型筛选
+        const typeToolbar = screen.getByRole("toolbar", { name: "按类型筛选" });
+        fireEvent.click(within(typeToolbar).getByRole("button", { name: /React/ }));
+        expect(cardNames()).toEqual(["记账本"]);
+        fireEvent.click(within(typeToolbar).getByRole("button", { name: /全部/ }));
+        expect(cardNames()).toEqual(["番茄钟", "记账本"]);
+
+        // 切换到列表视图
+        fireEvent.click(screen.getByRole("radio", { name: "列表视图" }));
+        expect(document.querySelector("[data-aipp-slot='artifact-collections-list']")).not.toBeNull();
+        expect(cardNames()).toEqual(["番茄钟", "记账本"]);
+
+        // 切换到「有新版本」页签
+        const updatesTab = screen.getByRole("tab", { name: /有新版本/ });
+        fireEvent.mouseDown(updatesTab);
+        fireEvent.click(updatesTab);
+        expect(cardNames()).toEqual(["番茄钟"]);
+    });
+
+    it("should open the detail sheet when clicking edit on a card", async () => {
+        render(<ArtifactCollectionsWindow />);
+        await waitFor(() => expect(cardNames()).toHaveLength(2));
+        fireEvent.click(screen.getAllByRole("button", { name: "编辑" })[0]);
+        expect(await screen.findByLabelText("名称")).toHaveValue("番茄钟");
+        expect(screen.getByText(/原会话已有新版本 v3/)).toBeTruthy();
     });
 });

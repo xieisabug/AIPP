@@ -2,7 +2,7 @@ import { SavedChoicePreview, readPreviewReference } from "@/components/choices/C
 import { useArtifactVersionBuild } from "@/hooks/useArtifactVersionBuild";
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Bot, Database, Settings2 } from "lucide-react";
+import { BookmarkPlus, Bot, Database, Settings2 } from "lucide-react";
 import "../styles/ArtifactPreviewWIndow.css";
 import EnvironmentInstallDialog from "../components/EnvironmentInstallDialog";
 import SaveArtifactDialog from "../components/SaveArtifactDialog";
@@ -127,20 +127,36 @@ export default function ArtifactPreviewWindow() {
         content !== null && ["vue", "react", "html", "svg", "markdown", "md", "mermaid", "project"].includes(content.type);
     const conversationId = session.conversationId;
 
+    const hasRuntimeBinding = Boolean(runtimeConfig.db_id || runtimeConfig.assistant_id);
+
     const actions = content && (
         <>
             {!session.readOnly && <Popover>
                 <PopoverTrigger asChild>
-                    <Button variant="ghost" size="icon" iconLabel="数据库与助手绑定">
-                        <Settings2 className="h-4 w-4" />
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        iconLabel="数据库与助手绑定"
+                        className="relative size-7 text-muted-foreground hover:bg-muted/70 hover:text-foreground"
+                    >
+                        <Settings2 className="size-3.5" />
+                        {hasRuntimeBinding && (
+                            <span
+                                aria-hidden="true"
+                                className="absolute right-1 top-1 size-1.5 rounded-full bg-emerald-500"
+                            />
+                        )}
                     </Button>
                 </PopoverTrigger>
-                <PopoverContent align="end" className="w-80">
+                <PopoverContent align="end" className="w-80 rounded-xl p-4">
                     <div className="space-y-4">
-                        <div className="text-sm font-medium text-foreground">数据库与助手（未保存也可用）</div>
-                        <div className="space-y-2">
-                            <Label className="flex items-center gap-2 text-sm">
-                                <Database className="h-4 w-4" />
+                        <div>
+                            <div className="text-sm font-medium text-foreground">运行时绑定</div>
+                            <p className="mt-0.5 text-xs text-muted-foreground">未保存时也可连接本地数据库或助手</p>
+                        </div>
+                        <div className="space-y-1.5">
+                            <Label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                <Database className="size-3.5" />
                                 数据库标识
                             </Label>
                             <div className="flex gap-2">
@@ -150,16 +166,22 @@ export default function ArtifactPreviewWindow() {
                                         updateRuntimeConfig({ db_id: normalizeDbId(event.target.value) || undefined })
                                     }
                                     placeholder="artifact-xxxx"
+                                    className="h-8 text-xs"
                                 />
-                                <Button variant="outline" size="sm" onClick={() => updateRuntimeConfig({ db_id: generateRandomDbId() })}>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-8 px-2.5 text-xs"
+                                    onClick={() => updateRuntimeConfig({ db_id: generateRandomDbId() })}
+                                >
                                     随机
                                 </Button>
                             </div>
-                            <p className="text-xs text-muted-foreground">仅支持字母、数字、下划线和连字符</p>
+                            <p className="text-[11px] text-muted-foreground">仅支持字母、数字、下划线和连字符</p>
                         </div>
-                        <div className="space-y-2">
-                            <Label className="flex items-center gap-2 text-sm">
-                                <Bot className="h-4 w-4" />
+                        <div className="space-y-1.5">
+                            <Label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                <Bot className="size-3.5" />
                                 关联助手
                             </Label>
                             <Select
@@ -170,7 +192,7 @@ export default function ArtifactPreviewWindow() {
                                     })
                                 }
                             >
-                                <SelectTrigger className="w-full">
+                                <SelectTrigger className="h-8 w-full text-xs">
                                     <SelectValue placeholder="选择一个助手（可选）" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -193,6 +215,7 @@ export default function ArtifactPreviewWindow() {
                 <Button
                     variant="outline"
                     size="sm"
+                    className="h-7 gap-1.5 px-2.5 text-xs"
                     onClick={() => setArtifactToSave({
                         artifactType: content.type === "md" ? "markdown" : content.type === "project" ? "html" : content.type,
                         code: content.code,
@@ -202,6 +225,7 @@ export default function ArtifactPreviewWindow() {
                         source: session.previewVersion,
                     })}
                 >
+                    <BookmarkPlus className="size-3.5" />
                     收藏
                 </Button>
             )}
@@ -217,12 +241,13 @@ export default function ArtifactPreviewWindow() {
         enabled: session.content?.type === "project",
     });
     return (
-        <div className="flex h-screen bg-background overflow-hidden" data-aipp-window={WINDOW_LABEL} data-aipp-slot="window-root">
+        <div className="flex h-screen flex-col bg-background overflow-hidden" data-aipp-window={WINDOW_LABEL} data-aipp-slot="window-root">
             <div
-                className="flex flex-col flex-1 bg-background rounded-xl m-2 shadow-lg border border-border min-h-0 overflow-hidden"
+                className="flex min-h-0 flex-1 flex-col bg-background overflow-hidden"
                 data-aipp-slot="artifact-preview-main"
             >
                 <ArtifactViewer
+                    windowHeader
                     type={content?.type ?? null}
                     code={content?.code ?? ""}
                     previewUrl={session.previewUrl}
