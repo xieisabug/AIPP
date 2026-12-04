@@ -32,8 +32,18 @@ export const BUSY_STATES = new Set<AvatarState>([
     "writing", "coding", "running", "loading", "controlling", "sending", "spawning",
 ]);
 
-/** 需要在侧栏突出展示为「进行中」的活动态（含等待用户/协作回答，不含纯未读提醒、空闲和短收尾反馈）。 */
-export const IN_PROGRESS_STATES = new Set<AvatarState>([...BUSY_STATES, "waiting"]);
+/** Summary AI 在进度播报中可挑选的情绪/趣味头像态（插播结束后回到规则做事态）。 */
+export const AI_MOOD_STATES = new Set<AvatarState>([
+    "happy", "excited", "laughing", "proud", "curious", "playful", "shy",
+    "surprised", "suspicious", "angry", "confused", "sad", "drowsy", "bored",
+    "scared", "celebrate", "approving", "humming", "bouncing", "showcase", "turntable",
+]);
+
+export const parseAiMood = (mood?: string | null): AvatarState | undefined =>
+    mood && AI_MOOD_STATES.has(mood as AvatarState) ? (mood as AvatarState) : undefined;
+
+/** 需要在侧栏突出展示为「进行中」的活动态（含等待回答与 AI 情绪插播，不含纯未读提醒、空闲和出错）。 */
+export const IN_PROGRESS_STATES = new Set<AvatarState>([...BUSY_STATES, "waiting", ...AI_MOOD_STATES]);
 
 const CODE_FILE = /\.(rs|ts|tsx|js|jsx|mjs|cjs|py|go|java|kt|kts|swift|c|cc|cpp|h|hpp|cs|rb|php|vue|svelte|sh|bash|ps1|sql|lua|dart|scala|zig)$/i;
 const toolVisuals: [string[], ContactVisual][] = [

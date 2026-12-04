@@ -165,4 +165,29 @@ describe("contact activity subscriptions", () => {
         await waitFor(() => expect(result.current.visuals.get(8)?.state).toBe("streaming"));
         expect(result.current.unread.has(8)).toBe(true);
     });
+    it("should temporarily play a Summary AI mood and return to the rule-driven work state when it expires", async () => {
+        let now = 10_000;
+        vi.spyOn(Date, "now").mockImplementation(() => now);
+        const running = { ...row(), runtime: { ...row().runtime, is_running: true, phase: "mcp_executing" as const, epoch: 2 } };
+        let rows = [running];
+        mockInvokeHandler("list_butler_contact_activity", () => rows);
+        const { result } = renderHook(() => useContactAvatarActivity("1", []));
+        await waitFor(() => expect(result.current.visuals.get(8)?.state).toBe("working"));
+        await act(async () => {
+            await emit("butler_progress_summary", {
+                source: "helper_summary", conversation_id: 3, epoch: 2,
+                text: "测试报错，正在排查原因", mood: "confused", steps: [],
+            });
+        });
+        expect(result.current.visuals.get(8)).toEqual({ state: "confused", label: "测试报错，正在排查原因" });
+        // 待审批优先级高于情绪插播
+        rows = [{ ...running, permission: true }];
+        await act(async () => { await emit("butler_task_updated", {}); });
+        await waitFor(() => expect(result.current.visuals.get(8)).toEqual({ state: "alerting", label: "待审批" }));
+        // 审批解除且情绪过期后自动回到规则做事态
+        now += 7000;
+        rows = [running];
+        await act(async () => { await emit("butler_task_updated", {}); });
+        await waitFor(() => expect(result.current.visuals.get(8)).toEqual({ state: "working", label: "测试报错，正在排查原因" }));
+    });
 });

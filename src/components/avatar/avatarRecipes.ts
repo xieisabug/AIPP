@@ -74,7 +74,7 @@ export const avatarRecipes = {
     playful: state("顽皮", "情绪", ["wink", "flourish", "peek"], { tempo: 1.2 }),
     shy: state("害羞", "情绪", ["shy", "doubleBlink"], { face: { happy: 0.3 }, strength: 0.85 }),
     surprised: state("惊讶", "情绪", ["startle", "peek"], { face: { left: 1.25, right: 1.25 } }),
-    suspicious: state("怀疑", "情绪", ["doubt", "scan"], { effect: "radar", alternate: true, face: { left: 0.45, tilt: 0.35 } }),
+    suspicious: state("怀疑", "情绪", ["doubt", "scan"], { face: { left: 0.45, tilt: 0.35 } }),
     angry: state("生气", "情绪", ["shake", "tap"], { face: { tilt: 0.9, left: 0.55, right: 0.55 }, tempo: 1.15 }),
     confused: state("困惑", "情绪", ["shrug", "doubt", "ponder"]),
     sad: state("难过", "情绪", ["droop", "shy"], { face: { sad: 1 }, tempo: 0.8 }),

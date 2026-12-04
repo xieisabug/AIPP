@@ -111,20 +111,21 @@ describe("avatar choreography player", () => {
         }
     });
 
-    it("should alternate busy states between morph effect and lively body performance, rotating to altEffect", () => {
+    it("should flash the opening morph, stay in body for a long varied interval, and rotate to altEffect on long stays", () => {
         const player = new AvatarPlayer("coding", 17);
         const seenKinds = new Set<string>();
-        let enteredBody = false;
+        let enteredBodyAt = -1;
         let maxBodyVisit = 0;
-        for (let i = 0; i < 60 * 16; i++) {
+        for (let i = 0; i < 60 * 30; i++) {
             const frame = player.advance(1 / 60, true);
             if (frame.morph.kind && frame.morph.amount > 0.85) seenKinds.add(frame.morph.kind);
-            if (frame.segment === "body" && frame.morph.amount < 0.05) enteredBody = true;
+            if (enteredBodyAt < 0 && frame.segment === "body" && frame.morph.amount < 0.05) enteredBodyAt = i / 60;
             maxBodyVisit = Math.max(maxBodyVisit, frame.bodyVisit);
         }
         expect(seenKinds.has("pencil")).toBe(true);
         expect(seenKinds.has("spark")).toBe(true);
-        expect(enteredBody).toBe(true);
+        expect(enteredBodyAt).toBeGreaterThan(2.2);
+        expect(enteredBodyAt).toBeLessThan(5);
         expect(maxBodyVisit).toBeGreaterThanOrEqual(1);
     });
 

@@ -25,6 +25,26 @@ export interface AnimatedAvatarProps {
     actionRequest?: AvatarActionRequest;
 }
 
+/** 情绪态触发时顺带联动的已佩戴配饰动作（例如得意时扶皇冠、好奇时推墨镜、困倦时戴睡帽打瞌睡）。 */
+const MOOD_ACCESSORY_ACTIONS: Partial<Record<AvatarState, readonly AvatarAction[]>> = {
+    proud: ["straighten-crown", "hat"],
+    curious: ["peer", "glasses", "raise-brow"],
+    suspicious: ["peer", "glasses", "raise-brow"],
+    surprised: ["peer", "raise-brow", "hat"],
+    confused: ["raise-brow", "glasses"],
+    excited: ["fly", "butterfly", "jingle", "sprout-sway"],
+    playful: ["butterfly", "jingle", "twirl", "hat"],
+    celebrate: ["fly", "butterfly", "jingle", "straighten-crown"],
+    laughing: ["jingle", "butterfly", "twirl"],
+    bouncing: ["fly", "jingle", "sprout-sway"],
+    happy: ["twirl", "sprout-sway", "blush"],
+    approving: ["hat", "glasses", "straighten-crown"],
+    humming: ["listen", "sprout-sway", "jingle"],
+    shy: ["blush"],
+    drowsy: ["doze"],
+    bored: ["doze"],
+};
+
 // 皇冠滑歪停住 → 双眼抬起并注视 → 歪头扶正 → 回摆停稳。
 const crownTiming = { duration: actionDurations["straighten-crown"] / 1000, times: [0, 0.20, 0.32, 0.43, 0.60, 0.75, 0.86, 0.94, 1], ease: "easeInOut" as const };
 const smoothstep = (a: number, b: number, x: number) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -70,32 +90,28 @@ export default function AnimatedAvatar({ appearance, definitionOverride, size = 
     const pluginFaceAcc = faceEntry?.slot === "eyes" ? faceEntry.plugin : undefined;
     const pluginHeadAcc = headEntry?.slot === "head" ? headEntry.plugin : undefined;
 
-    // 忙碌状态从图形特效切回本体演出（B 段）时，偶发播放已佩戴配饰的专属小动作（冷却 12s，外部 actionRequest 优先）。
+    // Summary AI 切入匹配情绪态时，按情绪语义顺带联动已佩戴配饰的专属动作（冷却 10s，外部 actionRequest 优先）。
     const [autoAction, setAutoAction] = useState<{ action: AvatarAction; sequence: number } | null>(null);
     const lastAutoActionAt = useRef(0);
     const faceAction = faceEntry?.action ?? null;
     const headAction = headEntry?.action ?? null;
     useEffect(() => {
-        if (!active || externalAction || performance.segment !== "body") {
-            setAutoAction(null);
-            return;
-        }
-        if (performance.bodyVisit <= 0 || actionRequest) return;
-        const equippedActions = [faceAction, headAction].filter((item): item is AvatarAction => item !== null);
-        if (!equippedActions.length) return;
-        const now = Date.now();
-        if (now - lastAutoActionAt.current < 12000) return;
-        const seedHash = [...id].reduce((sum, ch) => (sum * 31 + ch.charCodeAt(0)) | 0, performance.bodyVisit * 131);
-        if (Math.abs(seedHash) % 100 >= 38) return;
-        const picked = equippedActions[Math.abs(seedHash) % equippedActions.length];
+        setAutoAction(null);
+        if (!active || externalAction || actionRequest) return;
+        const candidates = MOOD_ACCESSORY_ACTIONS[state];
+        if (!candidates?.length) return;
+        const equipped = [faceAction, headAction].filter((item): item is AvatarAction => item !== null);
+        const matched = candidates.find(candidate => equipped.includes(candidate));
+        if (!matched) return;
+        if (Date.now() - lastAutoActionAt.current < 10000) return;
         let clearTimer: ReturnType<typeof setTimeout> | undefined;
         const startTimer = setTimeout(() => {
             lastAutoActionAt.current = Date.now();
-            setAutoAction(prev => ({ action: picked, sequence: (prev?.sequence ?? 0) + 1 }));
-            clearTimer = setTimeout(() => setAutoAction(null), actionDuration(picked, appearance.shape));
-        }, 420);
+            setAutoAction(prev => ({ action: matched, sequence: (prev?.sequence ?? 0) + 1 }));
+            clearTimer = setTimeout(() => setAutoAction(null), actionDuration(matched, appearance.shape));
+        }, 350);
         return () => { clearTimeout(startTimer); clearTimeout(clearTimer); };
-    }, [active, externalAction, actionRequest, performance.bodyVisit, performance.segment, faceAction, headAction, appearance.shape, id]);
+    }, [active, externalAction, actionRequest, state, faceAction, headAction, appearance.shape]);
     const action = externalAction ?? (active ? autoAction?.action ?? null : null);
     const sequence = externalAction ? externalSequence : (autoAction?.sequence ?? 0);
 

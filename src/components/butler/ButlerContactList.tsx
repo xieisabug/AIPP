@@ -145,10 +145,7 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
         const content = <ContextMenu>
             <ContextMenuTrigger asChild><div className="w-full">
                 <button onClick={() => onSelectGroup(group)} disabled={!ready} aria-pressed={active} className="butler-contact" data-aipp-slot="butler-group-contact">
-                    <span className="butler-avatar-ring-wrap">
-                        {inProgress && <span aria-hidden="true" className={cn("butler-avatar-ring", hasApproval && "butler-avatar-ring-approval")}/>}
-                        <ButlerGroupAvatar members={group.members} size={AVATAR_SIZE} unreadMember={unread ? speaker : null} typingMembers={group.typing} />
-                    </span>
+                    <ButlerGroupAvatar members={group.members} size={AVATAR_SIZE} unreadMember={unread ? speaker : null} typingMembers={group.typing} />
                     <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">{group.name}</span>
                         <span className={cn("flex items-center gap-1 truncate text-xs",
@@ -192,10 +189,7 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
         const rowId = `assistant:${assistant.id}`;
         const content = <AssistantItemContextMenu assistant={assistant} onAction={onAssistantAction} canReset><button onClick={() => { acknowledge?.(assistant.id); onSelect(assistant); }} disabled={!ready}
             aria-pressed={selected === assistant.id} className="butler-contact">
-            <span className="butler-avatar-ring-wrap">
-                {inProgress && <span aria-hidden="true" className={cn("butler-avatar-ring", hasApproval && "butler-avatar-ring-approval")}/>}
-                <ButlerAvatar id={assistant.id} size={AVATAR_SIZE} compact figure animated={currentState !== "idle"} state={currentState} />
-            </span>
+            <ButlerAvatar id={assistant.id} size={AVATAR_SIZE} compact figure animated={currentState !== "idle"} state={currentState} />
             <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium">{assistant.name}</span>
                 <span className={cn("flex items-center gap-1 truncate text-xs",
@@ -229,7 +223,6 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
     const chiefState = state(0);
     const chiefApproval = approvals.has(0);
     const chiefWorking = IN_PROGRESS_STATES.has(chiefState);
-    const chiefInProgress = chiefApproval || chiefWorking;
     const approvalCount = activeEntries.filter(entry => entry.approval).length;
     const workingCount = activeEntries.length - approvalCount;
     const summaryText = workingCount > 0 && approvalCount > 0
@@ -262,10 +255,7 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
         <div className="mb-3 flex shrink-0 justify-center" {...dragRegionProps(framelessTitleBar)}>
             <button onClick={() => { acknowledge?.(0); onSelect(); }} aria-pressed={selected === undefined && selectedGroup === undefined}
                 className="flex max-w-full flex-col items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-medium hover:bg-muted aria-pressed:bg-muted">
-                <span className="butler-avatar-ring-wrap">
-                    {chiefInProgress && <span aria-hidden="true" className={cn("butler-avatar-ring", chiefApproval && "butler-avatar-ring-approval")}/>}
-                    <ButlerAvatar id={0} chief size={50} compact figure animated={chiefState !== "idle"} state={chiefState}/>
-                </span>
+                <ButlerAvatar id={0} chief size={50} compact figure animated={chiefState !== "idle"} state={chiefState}/>
                 <span className="inline-flex max-w-full items-center gap-1.5">{chief}{chiefApproval ? <ApprovalDot/> : null}</span>
                 {visuals.get(0)?.label && <span className={cn("max-w-full truncate text-xs",
                     chiefApproval ? "font-medium text-amber-600 dark:text-amber-400"

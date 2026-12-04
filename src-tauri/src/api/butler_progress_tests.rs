@@ -78,6 +78,35 @@ fn test_clean_summary_strips_wrapping_and_clips() {
 }
 
 #[test]
+fn test_parse_summary_output_extracts_whitelisted_mood_and_falls_back_safely() {
+    assert_eq!(
+        parse_summary_output("confused | 单测报错，正在定位原因。"),
+        ("单测报错，正在定位原因".into(), Some("confused".into()))
+    );
+    assert_eq!(
+        parse_summary_output("`PROUD`｜核心逻辑已经跑通"),
+        ("核心逻辑已经跑通".into(), Some("proud".into()))
+    );
+    assert_eq!(
+        parse_summary_output("none | 正在读取配置文件"),
+        ("正在读取配置文件".into(), None)
+    );
+    assert_eq!(
+        parse_summary_output(r#"{"mood":"curious","text":"发现新的线索，继续排查"}"#),
+        ("发现新的线索，继续排查".into(), Some("curious".into()))
+    );
+    // 未知标签或无分隔符纯文本无损降级为原摘要 + None
+    assert_eq!(
+        parse_summary_output("coding | 正在修改文件"),
+        ("coding | 正在修改文件".into(), None)
+    );
+    assert_eq!(
+        parse_summary_output("正在整理接口说明。"),
+        ("正在整理接口说明".into(), None)
+    );
+}
+
+#[test]
 fn test_report_progress_requires_one_short_sentence() {
     for kind in ["butler_main", "butler_contact", "butler_task", "butler_group_member"] {
         assert!(crate::mcp::butler_tools::is_direct_tool(kind, Some("aipp:agent"), "report_progress"));
@@ -94,7 +123,7 @@ fn test_report_progress_requires_one_short_sentence() {
 #[test]
 fn test_progress_snapshot_keeps_reports_and_helper_for_current_epoch() {
     let entry = |source, epoch, text: &str| ButlerProgressSummary {
-        source, conversation_id: 42, epoch, text: text.into(), steps: Vec::new(),
+        source, conversation_id: 42, epoch, text: text.into(), mood: None, steps: Vec::new(),
     };
     let report = |id: &str| ProgressSource::ReportProgress { request_id: id.into(), anchor: Some(17) };
     let first = ProgressSnapshot::update(None, entry(report("first"), 1, "开工"));

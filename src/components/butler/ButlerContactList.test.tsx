@@ -189,7 +189,7 @@ describe("ButlerContactList", () => {
         expect(activeSection).toBeTruthy();
         expect(activeSection.querySelector('[data-butler-active-id="assistant:8"]')).toBeTruthy();
         expect(activeSection.querySelector('[data-butler-active-id="group:3"]')).toBeTruthy();
-        expect(activeSection.querySelectorAll(".butler-avatar-ring")).toHaveLength(2);
+        expect(activeSection.querySelector(".butler-avatar-ring")).toBeNull();
 
         // 活跃项只在顶部进行中区显示，不在下方排序区重复渲染；空闲项留在下方。
         expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toBeNull();

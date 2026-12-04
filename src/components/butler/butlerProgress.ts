@@ -6,7 +6,7 @@ import type { ButlerReport } from "@/data/Conversation";
 // Kept in sync with src-tauri/src/api/butler_progress.rs.
 export const BUTLER_PROGRESS_EVENT = "butler_progress_summary";
 export interface ButlerProgressStep { label: string; status: string }
-export interface ButlerProgressSummary { source: "report_progress" | "helper_summary"; conversation_id: number; epoch: number; text: string; steps: ButlerProgressStep[] }
+export interface ButlerProgressSummary { source: "report_progress" | "helper_summary"; conversation_id: number; epoch: number; text: string; mood?: string | null; steps: ButlerProgressStep[] }
 
 export interface ButlerHelperSummary extends ButlerProgressSummary { source: "helper_summary"; turn_started_at_ms: number }
 export interface ProgressSnapshot extends ButlerProgressSummary { reports: ButlerReport[]; helper: ButlerHelperSummary | null }

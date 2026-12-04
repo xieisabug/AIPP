@@ -21,19 +21,7 @@
 .butler-typing-dots i:nth-child(3) { animation-delay:.3s; }
 @keyframes butler-typing { 0%,60%,100% { opacity:.3; transform:translateY(0); } 30% { opacity:.9; transform:translateY(-2px); } }
 
-/* 联系人“进行中”头像流光细环与顶部聚合区 */
-.butler-avatar-ring-wrap { position:relative; display:inline-flex; flex-shrink:0; align-items:center; justify-content:center; padding:3px; }
-.butler-avatar-ring {
-    position:absolute; inset:0; border-radius:9999px; pointer-events:none;
-    background:conic-gradient(from 0deg, hsl(var(--primary)) 0deg, hsl(var(--primary)) 120deg, color-mix(in srgb, hsl(var(--primary)) 18%, transparent) 185deg, color-mix(in srgb, hsl(var(--primary)) 18%, transparent) 360deg);
-    -webkit-mask:radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
-    mask:radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 1.5px));
-    animation:butler-ring-spin 1.6s linear infinite;
-}
-.butler-avatar-ring-approval {
-    background:conic-gradient(from 0deg, #f59e0b 0deg, #f59e0b 145deg, color-mix(in srgb, #f59e0b 20%, transparent) 220deg, color-mix(in srgb, #f59e0b 20%, transparent) 360deg);
-    animation:butler-ring-pulse 1.5s ease-in-out infinite;
-}
+/* 联系人“进行中”顶部聚合区与活动脉冲点 */
 .butler-active-summary {
     display:flex; align-items:center; justify-content:space-between; gap:.5rem;
     padding:.375rem .625rem; border-radius:.65rem;
@@ -50,11 +38,9 @@
     background:hsl(var(--primary));
     animation:butler-busy-ping 1.8s ease-in-out infinite;
 }
-@keyframes butler-ring-spin { to { transform:rotate(360deg); } }
-@keyframes butler-ring-pulse { 0%,100% { opacity:.5; transform:scale(.97); } 50% { opacity:1; transform:scale(1.02); } }
 @keyframes butler-busy-ping { 0%,100% { opacity:.45; transform:scale(.85); } 50% { opacity:1; transform:scale(1.15); } }
 
 @media (prefers-reduced-motion: reduce) {
     .butler-typing-dots i { animation:none; opacity:.6; }
-    .butler-avatar-ring, .butler-avatar-ring-approval, .butler-busy-pulse { animation:none; opacity:.85; }
+    .butler-busy-pulse { animation:none; opacity:.85; }
 }

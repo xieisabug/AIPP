@@ -86,7 +86,8 @@ export class AvatarPlayer {
         this.segment = "morph";
         this.segmentElapsed = 0;
         this.morphCycle = 0;
-        this.segmentDuration = 3.6 + this.random() * 1.4;
+        // 切入新做事态时先亮 2.4–3.5s 图形特效，随后长时间留在本体演活，避免频繁机械翻转。
+        this.segmentDuration = 2.4 + this.random() * 1.1;
     }
     private random() {
         let n = this.randomState | 0; n ^= n << 13; n ^= n >>> 17; n ^= n << 5;
@@ -147,7 +148,7 @@ export class AvatarPlayer {
         return { pose: target, amount, effect, time: this.time, state: this.state, clip: this.clip, segment: this.segment, bodyVisit: this.bodyVisit, morph: this.morphFrame() };
     }
 
-    /** 决定当前帧应显示的图形特效：可轮换的工作态在 A 段(图形) 与 B 段(本体) 之间错峰交替。 */
+    /** 决定当前帧应显示的图形特效：做事态入场亮一下图形，随后长随机间隔（14–24s）留在本体，极少机械翻转。 */
     private resolveMorphKind(recipe: StateRecipe, effect: AvatarEffect, dt: number): MorphKind | null {
         if (!isMorphKind(effect)) return null;
         if (!recipe.alternate) return effect;
@@ -156,14 +157,14 @@ export class AvatarPlayer {
             this.segmentElapsed = 0;
             if (this.segment === "morph") {
                 this.segment = "body";
-                this.segmentDuration = 3.6 + this.random() * 1.8;
+                this.segmentDuration = 14 + this.random() * 10;
                 this.choose();
                 this.phase = 0;
                 this.bodyVisit += 1;
             } else {
                 this.segment = "morph";
                 this.morphCycle += 1;
-                this.segmentDuration = 3.6 + this.random() * 1.4;
+                this.segmentDuration = 2.4 + this.random() * 1.1;
             }
         }
         if (this.segment === "body") return null;

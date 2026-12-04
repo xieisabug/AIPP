@@ -3,15 +3,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ConversationRuntimeState } from "@/data/Conversation";
 import type { AvatarState } from "./avatarDefinition";
-import { BUTLER_PROGRESS_EVENT, type ButlerProgressSummary } from "@/components/butler/butlerProgress";
+import { BUTLER_PROGRESS_EVENT, type ButlerProgressSummary, type ProgressSnapshot } from "@/components/butler/butlerProgress";
 import type { ContactPreview } from "@/components/butler/ButlerContactList";
 import { APPROVAL_ATTENTION_EVENT } from "@/hooks/useApprovalAttention";
-import { BUSY_STATES, IN_PROGRESS_STATES, updateNativeActivity, type NativeActivity, contactVisual, successful, terminal, type ContactActivity, type ContactDetail, type ContactFeedback, type ContactVisual } from "./contactActivity";
+import { BUSY_STATES, IN_PROGRESS_STATES, parseAiMood, updateNativeActivity, type NativeActivity, contactVisual, successful, terminal, type ContactActivity, type ContactDetail, type ContactFeedback, type ContactVisual } from "./contactActivity";
 
 // 运行态在工具轮次之间的短暂空闲窗口，见 ConversationActivityManager::recompute_focus。
 const IDLE_GAP_MS = 1200;
 // 干活状态之间（读文件→搜索→输出…）每个至少停留这么久，连续的快速工具调用不会让头像来回抽搐。
 const MIN_DWELL_MS = 1200;
+// Summary AI 选出的情绪态插播时长：到期后平滑切回当前规则做事态。
+const MOOD_HOLD_MS = 6500;
 // 只桥接"运行中"之间的空档；完成/失败/新消息这类短反馈按原时长结束。
 // 待审批/等你回答等需要用户行动的提示优先于进度摘要。
 const RUNNING_STATES = new Set<AvatarState>(["alerting", "waiting", ...BUSY_STATES]);
@@ -58,7 +60,13 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
         // todo 清单全部打勾的助手：下一次"完成"反馈改为庆祝。
         const celebrations = new Set<number>();
         const shown = new Map<number, { visual: ContactVisual; since: number }>();
-        const clearDetail = (id: number) => { callInfo.delete(id); executing.delete(id); reviewing.delete(id); streams.delete(id); nativeActivities.delete(id); };
+        // Summary AI 情绪插播窗口：按会话记录当前轮次的情绪与过期时间，避免 2s 轮询重复触发同一条摘要。
+        const moodOverlays = new Map<number, { epoch: number; mood: AvatarState; until: number }>();
+        const seenMoodTokens = new Map<number, string>();
+        const clearDetail = (id: number) => {
+            callInfo.delete(id); executing.delete(id); reviewing.delete(id); streams.delete(id); nativeActivities.delete(id);
+            moodOverlays.delete(id); seenMoodTokens.delete(id);
+        };
         const detailOf = (id: number): ContactDetail => {
             const calls = executing.get(id);
             const current = calls?.size ? callInfo.get(id)?.get(Math.max(...calls)) : undefined;
@@ -73,12 +81,37 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
             clearTimeout(gapTimer); wakeAt = at;
             gapTimer = setTimeout(() => { wakeAt = Infinity; emit(); }, ms + 10);
         };
-        // 辅助模型生成的进度摘要：只采用与会话当前运行轮次一致的那条。
+        // 辅助模型生成的进度摘要：只采用与会话当前运行轮次一致的那条；若带情绪标签则登记限时插播。
         const progress = new Map<number, ButlerProgressSummary>();
+        const recordProgress = (incoming: ButlerProgressSummary & { helper?: ButlerProgressSummary | null }) => {
+            const convId = incoming.conversation_id;
+            if ((progress.get(convId)?.epoch ?? -1) > incoming.epoch) return;
+            progress.set(convId, incoming);
+            const moodSource = incoming.mood
+                ? incoming
+                : (incoming.helper?.epoch === incoming.epoch ? incoming.helper : undefined);
+            const mood = parseAiMood(moodSource?.mood);
+            if (!moodSource || !mood) return;
+            const token = `${moodSource.epoch}:${moodSource.text}:${mood}`;
+            if (seenMoodTokens.get(convId) === token) return;
+            seenMoodTokens.set(convId, token);
+            moodOverlays.set(convId, { epoch: moodSource.epoch, mood, until: Date.now() + MOOD_HOLD_MS });
+            wake(MOOD_HOLD_MS);
+        };
         const progressLabel = (group: ContactActivity[]) => {
             for (const row of group) {
                 const summary = progress.get(row.conversation_id);
                 if (row.runtime.is_running && summary?.epoch === row.runtime.epoch) return summary.text;
+            }
+        };
+        const activeMoodOf = (group: ContactActivity[], now: number): AvatarState | undefined => {
+            for (const row of group) {
+                if (!row.runtime.is_running) continue;
+                const overlay = moodOverlays.get(row.conversation_id);
+                if (!overlay || overlay.epoch !== row.runtime.epoch) continue;
+                const left = overlay.until - now;
+                if (left > 0) { wake(left); return overlay.mood; }
+                moodOverlays.delete(row.conversation_id);
             }
         };
         const emit = () => {
@@ -90,8 +123,14 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
             const pick = (id: number, group: ContactActivity[]): ContactVisual => {
                 const visual = contactVisual(group, feedback.get(id), failures.has(id), now);
                 if (RUNNING_STATES.has(visual.state)) {
-                    const busy = BUSY_STATES.has(visual.state) ? { ...visual, label: progressLabel(group) ?? visual.label } : visual;
+                    const label = BUSY_STATES.has(visual.state) ? (progressLabel(group) ?? visual.label) : visual.label;
+                    const busy = { ...visual, label };
                     lastBusy.set(id, { visual: busy, idleSince: undefined });
+                    // 规则做事态期间若有 Summary AI 选出的限时情绪，优先插播情绪，到期自动回做事态；待审批/等你回答不受覆盖。
+                    if (BUSY_STATES.has(visual.state)) {
+                        const mood = activeMoodOf(group, now);
+                        if (mood) return { state: mood, label };
+                    }
                     return busy;
                 }
                 if (visual.state !== "idle" || visual.label) { lastBusy.delete(id); return visual; }
@@ -151,7 +190,7 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
                         cancelled.delete(id); failures.delete(current.assistant_id); feedback.delete(current.assistant_id);
                         if (next.epoch > old.epoch) clearDetail(id);
                     }
-                    if (!next.is_running) { executing.delete(id); reviewing.delete(id); streams.delete(id); nativeActivities.delete(id); }
+                    if (!next.is_running) { executing.delete(id); reviewing.delete(id); streams.delete(id); nativeActivities.delete(id); moodOverlays.delete(id); }
                     current.runtime = next;
                 } else if (event.type === "agent_activity") {
                     const active = nativeActivities.get(id) ?? new Map<string, ContactVisual>();
@@ -207,8 +246,8 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
                         if (next.status === "failed") pulse(next.assistant_id, "failed");
                         if (next.status === "interrupted") pulse(next.assistant_id, "blocked");
                     }
-                    if (next.progress && (progress.get(next.conversation_id)?.epoch ?? -1) < next.progress.epoch) {
-                        progress.set(next.conversation_id, next.progress);
+                    if (next.progress) {
+                        recordProgress(next.progress as ProgressSnapshot);
                     }
                     rows.set(next.conversation_id, next);
                     subscribe(next);
@@ -224,10 +263,9 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
                 if (!disposed) setError(`读取联系人活动失败 (main=${main}): ${String(e)}`);
             } finally { busy = false; }
         };
-        const progressListener = listen<ButlerProgressSummary>(BUTLER_PROGRESS_EVENT, ({ payload }) => {
+        const progressListener = listen<ProgressSnapshot>(BUTLER_PROGRESS_EVENT, ({ payload }) => {
             if (disposed) return;
-            if ((progress.get(payload.conversation_id)?.epoch ?? -1) > payload.epoch) return;
-            progress.set(payload.conversation_id, payload);
+            recordProgress(payload);
             emit();
         });
         void progressListener.catch(e => { if (!disposed) setError(`进度摘要订阅失败: ${String(e)}`); });
