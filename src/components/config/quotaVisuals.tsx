@@ -234,12 +234,31 @@ export const QuotaRingsChart: React.FC<QuotaRingsChartProps> = ({
 
 interface QuotaWindowRowProps {
     window: QuotaWindow;
+    expectedRemaining: number | null;
     compact?: boolean;
 }
 
-function QuotaWindowRow({ window, compact = false }: QuotaWindowRowProps) {
+function expectedRemainingPercent(window: QuotaWindow, now: number): number | null {
+    if (window.remainingPercent == null || !window.resetsAt) return null;
+    // Codex prefixes the duration with the limit name, other providers use the duration alone.
+    const period = window.label.split(" · ").pop();
+    let minutes: number;
+    if (period === "每周") {
+        minutes = 7 * 24 * 60;
+    } else {
+        const match = /^(\d+) (分钟|小时|天)$/.exec(period ?? "");
+        if (!match) return null;
+        const unitMinutes: Record<string, number> = { 分钟: 1, 小时: 60, 天: 24 * 60 };
+        minutes = Number(match[1]) * unitMinutes[match[2]];
+    }
+    const fraction = (Date.parse(window.resetsAt) - now) / (minutes * 60_000);
+    return fraction > 0 && fraction <= 1 ? fraction * 100 : null;
+}
+
+function QuotaWindowRow({ window, expectedRemaining, compact = false }: QuotaWindowRowProps) {
     const percent = window.remainingPercent;
     const remaining = formatWindowRemaining(window);
+    const paceLabel = expectedRemaining == null ? undefined : `按时间进度应剩 ${formatQuotaPercent(expectedRemaining)}`;
     const depleted = (percent != null && percent <= 0) || (percent == null && window.remainingAmount != null && window.remainingAmount <= 0);
 
     return (
@@ -268,7 +287,9 @@ function QuotaWindowRow({ window, compact = false }: QuotaWindowRowProps) {
                     role="progressbar"
                     aria-label={window.label}
                     aria-valuenow={Math.max(0, Math.min(100, percent))}
-                    className={cn("h-1.5 overflow-hidden rounded-full bg-muted/80", quotaColorClass(percent))}
+                    aria-valuetext={paceLabel && `${remaining}，${paceLabel}`}
+                    title={paceLabel}
+                    className={cn("relative h-1.5 rounded-full bg-muted/80", quotaColorClass(percent))}
                 >
                     <div
                         className="h-full rounded-full bg-current transition-[width] duration-300 ease-out"
@@ -276,6 +297,13 @@ function QuotaWindowRow({ window, compact = false }: QuotaWindowRowProps) {
                             width: `${Math.max(0, Math.min(100, percent))}%`,
                         }}
                     />
+                    {expectedRemaining != null && (
+                        <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-1/2 h-3.5 -translate-x-1/2 -translate-y-1/2 border-l-2 border-dashed border-foreground drop-shadow-[0_0_1px_var(--background)]"
+                            style={{ left: `${expectedRemaining}%` }}
+                        />
+                    )}
                 </div>
             )}
             <p className="text-[11px] text-muted-foreground">
@@ -300,6 +328,11 @@ export const QuotaDetailsList: React.FC<QuotaDetailsListProps> = ({
     windows,
     compact = false,
 }) => {
+    const [now, setNow] = React.useState(Date.now);
+    React.useEffect(() => {
+        const interval = globalThis.setInterval(() => setNow(Date.now()), 60_000);
+        return () => globalThis.clearInterval(interval);
+    }, []);
     const groups = new Map<string | undefined, Array<{ window: QuotaWindow; index: number }>>();
     windows.forEach((window, index) => {
         const existing = groups.get(window.group);
@@ -314,6 +347,7 @@ export const QuotaDetailsList: React.FC<QuotaDetailsListProps> = ({
                     <QuotaWindowRow
                         key={`${window.label}-${index}`}
                         window={window}
+                        expectedRemaining={expectedRemainingPercent(window, now)}
                         compact={compact}
                     />
                 ));
