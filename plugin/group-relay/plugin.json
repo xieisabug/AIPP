@@ -1,0 +1,62 @@
+{
+  "code": "group-relay",
+  "id": "group-relay",
+  "name": "群接龙",
+  "version": "1.0.1",
+  "minAippVersion": "1.8.3",
+  "author": "AIPP",
+  "description": "点名群成员填写接龙，并在原消息中查看答复。",
+  "pluginTypes": [
+    "interfaceType"
+  ],
+  "runtime": {
+    "type": "declarative",
+    "entry": "plugin.json"
+  },
+  "permissions": [
+    "group.records",
+    "group.post"
+  ],
+  "contributions": {
+    "groupApp": {
+      "title": "群接龙",
+      "card": {
+        "createLabel": "发起接龙",
+        "topicLabel": "接龙问题",
+        "closeLabel": "结束接龙",
+        "submitTool": "group_relay_submit",
+        "cardOnly": true
+      }
+    },
+    "agentTools": [
+      {
+        "name": "group_relay_submit",
+        "description": "仅需参加接龙时，按静默回执处理：跳过 report_progress，直接调用本工具，把自己的完整答复填入 answer。提交成功后最终回复只输出 [[NO_REPLY]]，不要在群里复述答案、确认提交或 @ 下一位成员。提交失败时依据工具错误处理。",
+        "scope": "group-member",
+        "inputSchema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "relay": {
+              "type": "string"
+            },
+            "answer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "relay",
+            "answer"
+          ]
+        },
+        "handler": {
+          "kind": "cardResponse",
+          "cardParameter": "relay",
+          "valueParameter": "answer"
+        }
+      }
+    ]
+  }
+}
