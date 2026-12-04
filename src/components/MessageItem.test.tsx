@@ -530,3 +530,16 @@ describe('MessageItem queued message actions', () => {
         expect(promote).toHaveBeenCalledWith(5);
     });
 });
+
+it('groups embedded text with registered files and preserves the saved user message', () => {
+    const content = '请核对附件\n<fileattachment name="a.txt">附件内容</fileattachment>\n<fileattachment name="旧记录.txt">旧内容</fileattachment>';
+    const message = createMessage({ message_type: 'user', content, attachment_list: [
+        { id: 1, attachment_type: 'File', attachment_url: '美妆.7z' },
+        { id: 2, attachment_type: 'Text', attachment_url: 'a.txt' },
+    ] });
+    render(<MessageItem message={message} />);
+    expect(screen.getByTestId('image-attachments').textContent).toBe('美妆.7z,a.txt,旧记录.txt');
+    expect(screen.getByText('请核对附件')).toBeVisible();
+    expect(screen.queryByText(/附件内容|旧内容/)).toBeNull();
+    expect(messageActionButtonCalls.at(-1)?.messageContent).toBe(content);
+});

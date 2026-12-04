@@ -27,7 +27,7 @@ import { CompactDialogHeader, Dialog, DialogContent, DialogTrigger } from "@/com
 const ChatTextFilePreview = lazy(() => import("./ChatTextFilePreview"));
 const ChatBinaryFilePreview = lazy(() => import("../file-preview/ChatBinaryFilePreview"));
 
-function iconForFile(file: LocalFileLink) {
+export function iconForFile(file: LocalFileLink) {
     switch (file.kind) {
         case "office":
             return file.extension === "xlsx" ? FileSpreadsheet : file.extension === "pptx" ? Presentation : FileText;
@@ -73,7 +73,7 @@ function iconForLink(href: string) {
     return Globe;
 }
 
-type MarkdownLinkProps = ComponentProps<"a"> & ExtraProps & { conversationId?: number; enableLocalFileLinks?: boolean };
+type MarkdownLinkProps = ComponentProps<"a"> & ExtraProps & { conversationId?: number; enableLocalFileLinks?: boolean; appearance?: "inline" | "attachment" };
 
 export function MarkdownLink({
     node: _node,
@@ -82,6 +82,7 @@ export function MarkdownLink({
     className,
     conversationId,
     enableLocalFileLinks = true,
+    appearance = "inline",
     ...props
 }: MarkdownLinkProps) {
     const localFile = enableLocalFileLinks ? parseLocalFileLink(href) : null;
@@ -113,7 +114,7 @@ export function MarkdownLink({
         <a
             {...props}
             href={href}
-            className={`aipp-markdown-link ${className ?? ""}`}
+            className={appearance === "attachment" ? className : `aipp-markdown-link ${className ?? ""}`}
             onClick={(event) => {
                 event.preventDefault();
                 if (office) void handleOfficeAction(event.ctrlKey || event.metaKey ? "open_externally" : "preview");
@@ -125,7 +126,7 @@ export function MarkdownLink({
                 else if (href) openUrl(href).catch(console.error);
             }}
         >
-            {Icon && <Icon aria-hidden="true" className="me-[0.25em] inline-block size-[0.9em] align-[-0.1em]" />}
+            {appearance === "inline" && Icon && <Icon aria-hidden="true" className="me-[0.25em] inline-block size-[0.9em] align-[-0.1em]" />}
             {children}
         </a>
     );

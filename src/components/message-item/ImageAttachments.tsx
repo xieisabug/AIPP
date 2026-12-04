@@ -4,10 +4,8 @@ import { ExternalLink } from 'lucide-react';
 import { toast } from 'sonner';
 import { useIsMobilePlatform } from '@/hooks/use-platform';
 import { fileErrorMessage, outputMobileFile } from '@/services/mobileFileService';
-import { detectOfficeExtension, isOfficeFileName, officeFormatLabel, openOfficePreviewModal } from '@/utils/officeFile';
-import { MarkdownLink } from "@/components/conversation/MarkdownLink";
-import { parseLocalFileLink } from "@/react-markdown/localFileLink";
-import { OfficeFormatIcon } from '@/components/office/OfficePreviewPane';
+import { isOfficeFileName } from "@/utils/officeFile";
+import { FileAttachmentCard } from "@/components/MessageFileAttachment";
 
 const MOBILE_IMAGE_EXTENSIONS: Record<string, string> = {
     'image/png': 'png',
@@ -86,24 +84,14 @@ const ImageAttachments: React.FC<ImageAttachmentsProps> = ({
             Boolean(attachment.attachment_content || attachment.attachment_url)
     );
 
-    const officeAttachments = attachments.filter(
-        (attachment) =>
-            (attachment.attachment_type === 'Word' ||
-                attachment.attachment_type === 'Excel' ||
-                attachment.attachment_type === 'PowerPoint' ||
-                isOfficeFileName(attachment.attachment_url)) &&
-            Boolean(attachment.id || attachment.attachment_url),
-    );
-
     const fileAttachments = attachments.filter(attachment => {
-        if (attachment.attachment_type === 'Text' && messageContent !== undefined) {
-            return !messageContent.includes(`<fileattachment name="${attachment.attachment_url ?? '附件'}">`);
-        }
-        return attachment.attachment_type === 'File' || attachment.attachment_type === 'PDF';
+        const type = attachment.attachment_type;
+        if (type === 'Image' || type === 'Skill') return false;
+        if (type === 'Text' && messageContent?.includes(`<fileattachment name="${attachment.attachment_url ?? '附件'}">`)) return false;
+        return type === 'Text' || type === 'File' || type === 'PDF' || type === 'Word'
+            || type === 'Excel' || type === 'PowerPoint' || isOfficeFileName(attachment.attachment_url);
     });
-    if (!imageAttachments.length && !officeAttachments.length && !fileAttachments.length) {
-        return null;
-    }
+    if (!imageAttachments.length && !fileAttachments.length) return null;
 
     const useGridLayout = imageAttachments.length > 1;
     // 移动端气泡可能窄于 300px，避免撑破气泡
@@ -169,63 +157,13 @@ const ImageAttachments: React.FC<ImageAttachmentsProps> = ({
                     })}
                 </div>
             )}
-            {fileAttachments.map((file, index) => {
-                const path = file.attachment_url ?? '';
-                const name = path.split(/[\\/]/).pop() || '文件附件';
-                const style = 'w-fit max-w-full truncate rounded-md border px-2 py-1 text-sm';
-                const key = file.id ?? index;
-                const href = encodeURIComponent(path);
-                if (!isMobilePlatform && file.id && parseLocalFileLink(href) && !path.startsWith('aipp-remote:/')) {
-                    return <MarkdownLink key={key} href={href} conversationId={conversationId ?? undefined}
-                        title={name} className={style}>{name}</MarkdownLink>;
-                }
-                if (!isMobilePlatform && file.id && path.startsWith('aipp-remote:/')) {
-                    return <button key={key} type="button" title={name} className={style}
-                        onClick={() => invoke('open_attachment_with_default_app', { id: file.id, reveal: true })
-                            .catch(error => toast.error(fileErrorMessage(error)))}>{name}</button>;
-                }
-                return <span key={key} className={style} title={path}>{name}</span>;
-            })}
-            {officeAttachments.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-2">
-                    {officeAttachments.map((attachment, index) => {
-                        const rawName = attachment.attachment_url || `document-${attachment.id ?? index}`;
-                        const baseName = rawName.split(/[\\/]/).pop() || rawName;
-                        const ext = detectOfficeExtension(baseName) ?? (
-                            attachment.attachment_type === 'Word'
-                                ? 'docx'
-                                : attachment.attachment_type === 'Excel'
-                                  ? 'xlsx'
-                                  : attachment.attachment_type === 'PowerPoint'
-                                    ? 'pptx'
-                                    : null
-                        );
-                        return (
-                            <button
-                                key={attachment.id ?? attachment.attachment_url ?? `office-${index}`}
-                                type="button"
-                                onClick={() =>
-                                    openOfficePreviewModal({
-                                        title: baseName,
-                                        extension: ext,
-                                        source: {
-                                            attachmentId: attachment.id,
-                                            localPath: attachment.attachment_url,
-                                        },
-                                        conversationId,
-                                    })
-                                }
-                                className="inline-flex min-h-10 max-w-xs items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-left text-xs text-card-foreground transition-colors hover:bg-muted/60"
-                                title={`点击预览 ${baseName}`}
-                            >
-                                <OfficeFormatIcon ext={ext} className="h-4 w-4 shrink-0 text-muted-foreground" />
-                                <div className="min-w-0 flex-1">
-                                    <div className="truncate font-medium">{baseName}</div>
-                                    <div className="text-[11px] text-muted-foreground">{officeFormatLabel(ext)} · 点击预览</div>
-                                </div>
-                            </button>
-                        );
-                    })}
+            {fileAttachments.length > 0 && (
+                <div className="mt-2 flex min-w-0 flex-wrap items-stretch gap-2">
+                    {fileAttachments.map((file, index) => (
+                        <FileAttachmentCard key={file.id ?? index}
+                            attachment_id={file.id} attachment_url={file.attachment_url}
+                            attachment_type={file.attachment_type} conversationId={conversationId} />
+                    ))}
                 </div>
             )}
         </div>

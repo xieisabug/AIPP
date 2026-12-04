@@ -11,6 +11,7 @@ import ErrorMessage from "./message-item/ErrorMessage";
 import MessageActionButtons, { type MessageActionButtonsProps } from "./message-item/MessageActionButtons";
 import MessageContextMenu from "./message-item/MessageContextMenu";
 import ImageAttachments from "./message-item/ImageAttachments";
+import { collectMessageFileAttachments } from "./message-item/collectMessageFileAttachments";
 import RawTextRenderer from "./RawTextRenderer";
 import { ShineBorder } from "./magicui/shine-border";
 import { DEFAULT_SHINE_BORDER_CONFIG } from "@/utils/shineConfig";
@@ -355,6 +356,12 @@ const MessageItem = React.memo<MessageItemProps>(
             return shouldMaskContent ? maskContent(rawContent) : rawContent;
         }, [turnContext, shouldMaskContent, message.content, streamEvent, maskContent]);
 
+        const messageView = useMemo(
+            () => message.message_type === "user" && !shouldMaskContent
+                ? collectMessageFileAttachments(displayContent, message.attachment_list)
+                : { content: displayContent, attachments: message.attachment_list },
+            [displayContent, message.message_type, message.attachment_list, shouldMaskContent],
+        );
         const { copyIconState, handleCopy } = useCopyHandler(displayContent);
         const { isUserMessageMarkdownEnabled } = useDisplayConfig();
         const { pendingMessageId, resendMessageToFeishuDebug } = useFeishuDebugResend();
@@ -369,15 +376,15 @@ const MessageItem = React.memo<MessageItemProps>(
         const isMobilePlatform = useIsMobilePlatform();
         // 只按显示出来的文字折叠；附件等标签整块保留，不会被截断成原文。
         const collapsedUserContent = useMemo(
-            () => isUserMessage ? collapseUserMessage(displayContent, USER_MESSAGE_COLLAPSE_THRESHOLD) : null,
-            [displayContent, isUserMessage],
+            () => isUserMessage ? collapseUserMessage(messageView.content, USER_MESSAGE_COLLAPSE_THRESHOLD) : null,
+            [messageView.content, isUserMessage],
         );
         const shouldCollapseUserMessage = collapsedUserContent !== null;
         const isUserMessageExpanded = expandedUserMessage?.messageId === message.id
             && expandedUserMessage.content === displayContent;
         const renderedDisplayContent = collapsedUserContent !== null && !isUserMessageExpanded
             ? collapsedUserContent
-            : displayContent;
+            : messageView.content;
         const speakerLabel = useMemo(() => {
             if (!message.metadata_json) {
                 return null;
@@ -603,8 +610,8 @@ const MessageItem = React.memo<MessageItemProps>(
                     <ButlerMessageQuoteLabel message={message} />
                     {messageBodyContent}
                     <ImageAttachments
-                        attachments={message.attachment_list}
-                        messageContent={message.content}
+                        attachments={messageView.attachments}
+                        messageContent={shouldMaskContent ? message.content : messageView.content}
                         conversationId={message.conversation_id}
                         messageId={message.id}
                     />
@@ -690,8 +697,8 @@ const MessageItem = React.memo<MessageItemProps>(
                 )}
 
                 <ImageAttachments
-                    attachments={message.attachment_list}
-                    messageContent={message.content}
+                    attachments={messageView.attachments}
+                    messageContent={shouldMaskContent ? message.content : messageView.content}
                     conversationId={message.conversation_id}
                     messageId={message.id}
                 />

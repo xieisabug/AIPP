@@ -103,16 +103,10 @@ describe('ImageAttachments', () => {
         });
     });
 
-    it('does not render when there are no image attachments', () => {
+    it('does not render an empty attachment list', () => {
         const { container } = render(
             <ImageAttachments
-                attachments={[
-                    {
-                        attachment_type: 'Text',
-                        attachment_url: 'note.txt',
-                        attachment_content: 'hello',
-                    },
-                ]}
+                attachments={[]}
             />
         );
 
@@ -187,4 +181,46 @@ it('shows file names for a path-only turn and leaves embedded text to the messag
     for (const name of ['说明.txt', '报告.pdf', 'archive.zip']) expect(screen.getByText(name)).toBeInTheDocument();
     view.rerender(<ImageAttachments attachments={attachments} messageContent={'<fileattachment name="C:\\tmp\\说明.txt">正文</fileattachment>'} />);
     expect(screen.queryByText('说明.txt')).toBeNull();
+});
+
+it('keeps mixed files in order and labels only available previews', async () => {
+    const files = [
+        { attachment_type: 'File', attachment_url: '/tmp/美妆.7z' },
+        { attachment_type: 'File', attachment_url: '/tmp/表格.xlsx' },
+        { attachment_type: 'PDF', attachment_url: '/tmp/报告.pdf' },
+        { attachment_type: 'Excel', attachment_url: '/tmp/旧表.xls' },
+    ].map((file, i) => ({ ...file, id: i + 1 }));
+    const preview = vi.fn();
+    window.addEventListener('aipp:open-office-preview', preview, { once: true });
+    vi.mocked(invoke).mockRejectedValue('示例文件');
+    render(<ImageAttachments attachments={files} conversationId={11} />);
+    const archive = screen.getByRole('link', { name: /美妆/ });
+    const excel = screen.getByRole('button', { name: /表格.xlsx/ });
+    const pdf = screen.getByRole('link', { name: /报告.pdf/ });
+    const legacy = screen.getByRole('button', { name: /旧表.xls/ });
+    expect([...archive.parentElement!.children]).toEqual([archive, excel, pdf, legacy]);
+    expect(archive.querySelector('svg')).toHaveClass('lucide-file-archive');
+    expect(archive).not.toHaveTextContent('打开预览');
+    expect(legacy).not.toHaveTextContent('打开预览');
+    expect(excel).toHaveTextContent('打开预览');
+    expect(pdf).toHaveTextContent('打开预览');
+    fireEvent.click(excel);
+    expect(preview.mock.calls[0][0].detail).toMatchObject({ source: { attachmentId: 2 }, conversationId: 11 });
+    fireEvent.click(legacy);
+    expect(invoke).toHaveBeenCalledWith('open_office_file_externally', { source: { attachmentId: 4, localPath: '/tmp/旧表.xls' } });
+    fireEvent.click(archive);
+    expect(invoke).toHaveBeenCalledWith('reveal_chat_file', { path: '/tmp/美妆.7z', conversationId: 11 });
+    fireEvent.click(pdf);
+    expect(await screen.findByRole('dialog', { name: '报告.pdf' })).toBeVisible();
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith('open_chat_preview_file', { path: '/tmp/报告.pdf', conversationId: 11 }));
+});
+
+it('omits the preview hint when the attachment has no local preview route', () => {
+    render(<ImageAttachments attachments={[
+        { id: 8, attachment_type: 'PDF', attachment_url: 'aipp-remote:/远端.pdf' },
+        { attachment_type: 'Text', attachment_url: '历史.txt' },
+    ]} />);
+    expect(screen.getByText('历史.txt')).toBeVisible();
+    expect(screen.getByRole('button', { name: /远端.pdf/ })).not.toHaveTextContent('打开预览');
+    expect(screen.queryByText(/打开预览/)).toBeNull();
 });
