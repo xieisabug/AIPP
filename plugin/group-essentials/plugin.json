@@ -1,0 +1,30 @@
+{
+  "code": "group-essentials",
+  "id": "group-essentials",
+  "name": "群消息加精",
+  "version": "1.0.0",
+  "minAippVersion": "1.8.3",
+  "author": "AIPP",
+  "description": "收藏本群的重要发言，从精华列表回到原消息。",
+  "pluginTypes": [
+    "interfaceType"
+  ],
+  "runtime": {
+    "type": "declarative",
+    "entry": "plugin.json"
+  },
+  "permissions": [
+    "group.records"
+  ],
+  "contributions": {
+    "groupApp": {
+      "title": "群消息加精",
+      "marker": {
+        "add": "加精",
+        "remove": "取消加精",
+        "badge": "精华",
+        "list": "本群精华"
+      }
+    }
+  }
+}

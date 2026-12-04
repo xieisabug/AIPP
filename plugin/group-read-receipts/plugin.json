@@ -1,0 +1,26 @@
+{
+  "code": "group-read-receipts",
+  "id": "group-read-receipts",
+  "name": "群消息已读",
+  "version": "1.0.0",
+  "minAippVersion": "1.8.3",
+  "author": "AIPP",
+  "description": "查看自己发送的消息已被哪些群成员确认收到。",
+  "pluginTypes": [
+    "interfaceType"
+  ],
+  "runtime": {
+    "type": "declarative",
+    "entry": "plugin.json"
+  },
+  "permissions": [
+    "group.records",
+    "group.receipts.read"
+  ],
+  "contributions": {
+    "groupApp": {
+      "title": "群消息已读",
+      "receipts": "查看已读"
+    }
+  }
+}
