@@ -4,10 +4,14 @@ const fn owner(column: &'static str, object_type: &'static str) -> ForeignKeySpe
     ForeignKeySpec { column, object_type, kind: FkKind::Structural }
 }
 
+const fn soft(column: &'static str, object_type: &'static str) -> ForeignKeySpec {
+    ForeignKeySpec { column, object_type, kind: FkKind::Soft }
+}
+
 const MEMORY_SOURCE: &[ForeignKeySpec] = &[
-    owner("author_assistant_id", "assistant"),
-    owner("source_message_id", "conversation.message"),
-    owner("source_group_id", "conversation"),
+    soft("author_assistant_id", "assistant"),
+    soft("source_message_id", "conversation.message"),
+    soft("source_group_id", "conversation"),
 ];
 const PRIVATE_MEMORY: &[ForeignKeySpec] =
     &[MEMORY_SOURCE[0], MEMORY_SOURCE[1], MEMORY_SOURCE[2], owner("scope_id", "assistant")];

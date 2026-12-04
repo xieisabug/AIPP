@@ -97,7 +97,8 @@ pub(super) fn scan(
     let full = get_sync_meta(sync,&checkpoint)?.as_deref() != Some(&generation);
     let changes = changed_rows(data,sync,spec,full).map_err(sql_error)?;
     let ids: Vec<_> = changes.keys().copied().collect();
-    let check_all_deletes = full || (!ids.is_empty() && (!spec.natural_key_columns.is_empty() || !spec.unique_key_columns.is_empty()));
+    let has_unique_key = !spec.unique_key_columns.is_empty() || spec.object_type == "conversation.butler_memory";
+    let check_all_deletes = full || (!ids.is_empty() && (!spec.natural_key_columns.is_empty() || has_unique_key));
     let mut present = HashSet::new();
     let mut queued = 0;
     let started = std::time::Instant::now();

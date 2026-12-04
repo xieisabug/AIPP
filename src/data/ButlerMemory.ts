@@ -1,6 +1,7 @@
 /** 管家长期记忆（后端 `db::butler_memory::Memory`）。 */
 export interface ButlerMemory {
     id: number;
+    uuid?: string;
     content: string;
     /** assistant：仅该助手；group：本群成员共享；global：所有助手。 */
     scope_type: "assistant" | "group" | "global";

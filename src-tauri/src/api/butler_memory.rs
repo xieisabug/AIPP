@@ -42,7 +42,7 @@ pub fn definition() -> BuiltinToolInfo {
             "scope":{"type":"string","enum":["assistant","group","global"],
                 "description":"仅 remember 使用。私聊默认 assistant，群聊默认 group；global 只在用户明确要求所有助手都知道时使用"},
             "query":{"type":"string","maxLength":memory::MAX_QUERY_CHARS,"description":"recall 的关键词；留空列出最近的记忆"},
-            "id":{"type":"integer","minimum":1,"description":"update/forget/source 的记忆编号（#编号）"},
+            "id":{"type":"string","description":"update/forget/source 的记忆标识（#后面的标识）"},
             "revision":{"type":"integer","minimum":1,"description":"可选：读取到的版本号，用来避免覆盖别处刚做的修改"},
             "source_message_id":{"type":"integer","minimum":1,
                 "description":"可选，仅私聊：记忆来自你自己会话里较早的一条用户消息时填写（例如历史搜索找到的消息 ID）"}
@@ -188,7 +188,7 @@ fn explicit_source(conn: &Connection, ident: &Identity, args: &Value) -> Result<
 }
 
 fn view(memory: &Memory) -> Value {
-    json!({"id": memory.id, "revision": memory.revision, "scope": memory.scope_type, "content": memory.content})
+    json!({"id": memory.handle(), "revision": memory.revision, "scope": memory.scope_type, "content": memory.content})
 }
 
 fn clip(text: &str) -> (String, bool) {
@@ -232,8 +232,31 @@ fn source_for_model(conn: &Connection, viewer: Viewer, memory: &Memory) -> Resul
     }
 }
 
-fn required_id(args: &Value, key: &str) -> Result<i64> {
-    args[key].as_i64().filter(|id| *id > 0).with_context(|| format!("{key} 必须是正整数"))
+fn required_handle(args: &Value, key: &str) -> Result<String> {
+    match args.get(key) {
+        Some(Value::String(raw)) => {
+            let trimmed = raw.trim().trim_start_matches('#').trim();
+            ensure!(!trimmed.is_empty(), "{key} 不能为空");
+            Ok(trimmed.to_string())
+        }
+        Some(Value::Number(num)) => {
+            let id = num.as_i64().filter(|id| *id > 0).with_context(|| format!("{key} 必须是有效的记忆标识"))?;
+            Ok(id.to_string())
+        }
+        _ => bail!("{key} 必须是有效的记忆标识"),
+    }
+}
+
+fn resolve_memory_id(conn: &Connection, handle: &str) -> Result<Option<i64>> {
+    if let Some(id) = memory::id_by_uuid(conn, handle)? {
+        return Ok(Some(id));
+    }
+    if let Ok(id) = handle.parse::<i64>() {
+        if id > 0 {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 
 fn optional_revision(args: &Value) -> Result<Option<i64>> {
@@ -294,8 +317,10 @@ pub(crate) fn execute(conn: &mut Connection, conversation: i64, anchor: Option<i
             json!({"memories": memories.iter().map(view).collect::<Vec<_>>(), "visible_total": memory::count(&tx, viewer)?})
         }
         "source" => {
-            let id = required_id(args, "id")?;
-            let entry = memory::get(&tx, viewer, id)?.with_context(|| format!("记忆 #{id} 不存在或当前会话无权访问"))?;
+            let handle = required_handle(args, "id")?;
+            let id = resolve_memory_id(&tx, &handle)?
+                .with_context(|| format!("记忆 #{handle} 不存在或当前会话无权访问"))?;
+            let entry = memory::get(&tx, viewer, id)?.with_context(|| format!("记忆 #{handle} 不存在或当前会话无权访问"))?;
             source_for_model(&tx, viewer, &entry)?
         }
         _ => {
@@ -311,7 +336,9 @@ pub(crate) fn execute(conn: &mut Connection, conversation: i64, anchor: Option<i
                     json!({"status": if created { "saved" } else { "already_exists" }, "memory": view(&entry)})
                 }
                 "update" => {
-                    let id = required_id(args, "id")?;
+                    let handle = required_handle(args, "id")?;
+                    let id = resolve_memory_id(&tx, &handle)?
+                        .with_context(|| format!("记忆 #{handle} 不存在或当前会话无权访问"))?;
                     let write_viewer = writable_viewer(&tx, viewer, id)?;
                     let source = explicit_source(&tx, &ident, args)?.unwrap_or(source);
                     let entry = memory::update(&tx, Some(write_viewer), id, optional_revision(args)?,
@@ -319,10 +346,13 @@ pub(crate) fn execute(conn: &mut Connection, conversation: i64, anchor: Option<i
                     json!({"status": "updated", "memory": view(&entry)})
                 }
                 _ => {
-                    let id = required_id(args, "id")?;
+                    let handle = required_handle(args, "id")?;
+                    let Some(id) = resolve_memory_id(&tx, &handle)? else {
+                        return Ok(json!({"status": "not_found", "id": handle}));
+                    };
                     let write_viewer = writable_viewer(&tx, viewer, id)?;
                     let deleted = memory::forget(&tx, Some(write_viewer), id, optional_revision(args)?)?;
-                    json!({"status": if deleted { "forgotten" } else { "not_found" }, "id": id})
+                    json!({"status": if deleted { "forgotten" } else { "not_found" }, "id": handle})
                 }
             }
         }
@@ -444,22 +474,31 @@ fn read_memory_blocks(text: &str, seen: &mut memory::Injected) {
             seen.as_of = seen.as_of.max(as_of);
         }
         for line in element.lines() {
-            let Some((id, revision)) = parse_line(line) else { continue };
-            record_seen(seen, id, revision, line.split_once('：').map(|(_, text)| text));
+            let Some((key, revision)) = parse_line(line) else { continue };
+            record_seen(seen, key, revision, line.split_once('：').map(|(_, text)| text));
         }
     }
 }
 
-// Synced transcripts keep the original device's numeric handles. A later explicit
-// display records what the model actually saw for that handle on this device.
-fn record_seen(seen: &mut memory::Injected, id: i64, revision: Option<i64>, content: Option<&str>) {
-    seen.saw(id, revision);
+// Synced transcripts may carry either persistent UUID handles or legacy numeric handles.
+// A later explicit display records what the model actually saw for that handle on this device.
+fn record_seen(seen: &mut memory::Injected, key: String, revision: Option<i64>, content: Option<&str>) {
+    seen.saw(key.clone(), revision);
     if let (Some(version), Some(text)) = (revision, content) {
-        seen.last_contents.insert(id, text.replace('\n', " "));
-        seen.revisions.insert(id, Some(version));
+        seen.last_contents.insert(key.clone(), text.replace('\n', " "));
+        seen.revisions.insert(key, Some(version));
     } else if revision.is_none() {
-        seen.last_contents.remove(&id);
+        seen.last_contents.remove(&key);
     }
+}
+
+fn value_handle(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| value.as_i64().filter(|n| *n > 0).map(|n| n.to_string()))
 }
 
 /// 记忆工具的结果消息（`mcp::execution_api` 的格式：`Tool: butler_memory` 一行，`Result:` 之后是工具返回）。
@@ -477,8 +516,8 @@ fn read_tool_result(content: &str, seen: &mut memory::Injected) {
 /// 工具返回外面包着 MCP 的 `{"content":[{"type":"text","text":"…"}]}`，逐层找到 [`execute`] 的返回。
 fn read_tool_value(value: &Value, seen: &mut memory::Injected) {
     fn saw_memory(memory: &Value, seen: &mut memory::Injected) {
-        if let (Some(id), Some(revision)) = (memory["id"].as_i64(), memory["revision"].as_i64()) {
-            record_seen(seen, id, Some(revision), memory["content"].as_str());
+        if let (Some(key), Some(revision)) = (value_handle(&memory["id"]), memory["revision"].as_i64()) {
+            record_seen(seen, key, Some(revision), memory["content"].as_str());
         }
     }
     match value {
@@ -494,8 +533,8 @@ fn read_tool_value(value: &Value, seen: &mut memory::Injected) {
             match map.get("status").and_then(Value::as_str) {
                 Some("saved" | "already_exists" | "updated") => saw_memory(&value["memory"], seen),
                 Some("forgotten") => {
-                    if let Some(id) = value["id"].as_i64() {
-                        record_seen(seen, id, None, None);
+                    if let Some(key) = value_handle(&value["id"]) {
+                        record_seen(seen, key, None, None);
                     }
                 }
                 _ => {}
@@ -509,18 +548,25 @@ fn read_tool_value(value: &Value, seen: &mut memory::Injected) {
     }
 }
 
-/// 解析一行记忆：返回（编号，版本）；删除行的版本为 None。
-fn parse_line(line: &str) -> Option<(i64, Option<i64>)> {
+/// 解析一行记忆：返回（标识，版本）；删除行的版本为 None。兼容稳定 UUID 与旧数字编号。
+fn parse_line(line: &str) -> Option<(String, Option<i64>)> {
     let rest = line.trim().strip_prefix("- #")?;
-    let digits = rest.chars().take_while(char::is_ascii_digit).count();
-    let id = rest[..digits].parse().ok()?;
-    let rest = &rest[digits..];
+    let key_len: usize = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+        .map(char::len_utf8)
+        .sum();
+    if key_len == 0 {
+        return None;
+    }
+    let key = rest[..key_len].to_string();
+    let rest = &rest[key_len..];
     if rest.starts_with(REMOVED_MARK) {
-        return Some((id, None));
+        return Some((key, None));
     }
     let rest = rest.strip_prefix(" v")?;
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
-    Some((id, Some(rest[..digits].parse().ok()?)))
+    Some((key, Some(rest[..digits].parse().ok()?)))
 }
 
 fn memory_line(memory: &Memory, mark: &str, viewer: Viewer) -> String {
@@ -530,7 +576,7 @@ fn memory_line(memory: &Memory, mark: &str, viewer: Viewer) -> String {
         ("assistant", Viewer::GroupMember { .. }) => "（个人）",
         _ => "",
     };
-    format!("- #{} v{}{mark}{scope}：{}", memory.id, memory.revision, memory.content.replace('\n', " "))
+    format!("- #{} v{}{mark}{scope}：{}", memory.handle(), memory.revision, memory.content.replace('\n', " "))
 }
 
 /// 本轮要随用户消息附带的长期记忆块（存进附加上下文）。没有需要附带的变化时返回 None。

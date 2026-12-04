@@ -80,6 +80,8 @@ pub enum Source {
 #[derive(Clone, Debug, Serialize, serde::Deserialize, PartialEq)]
 pub struct Memory {
     pub id: i64,
+    #[serde(default)]
+    pub uuid: String,
     pub content: String,
     pub scope_type: String,
     pub scope_id: Option<i64>,
@@ -102,12 +104,58 @@ impl Memory {
             _ => None,
         }
     }
+
+    /// 跨设备稳定标识：优先返回持久化 UUID，兼容未迁移的测试结构体。
+    pub fn handle(&self) -> String {
+        if self.uuid.trim().is_empty() {
+            self.id.to_string()
+        } else {
+            self.uuid.clone()
+        }
+    }
+}
+
+pub fn needs_uuid_backfill(conn: &Connection) -> rusqlite::Result<bool> {
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='butler_memory')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_table {
+        return Ok(false);
+    }
+    let has_column: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('butler_memory') WHERE name='uuid')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_column {
+        return Ok(true);
+    }
+    let has_trigger: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='butler_memory_uuid_insert')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_trigger {
+        return Ok(true);
+    }
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM butler_memory WHERE uuid IS NULL OR trim(uuid)='')",
+        [],
+        |r| r.get(0),
+    )
 }
 
 pub fn schema(conn: &Connection) -> rusqlite::Result<()> {
+    schema_with_legacy(conn, None)
+}
+
+pub fn schema_with_legacy(conn: &Connection, legacy_sync: Option<&Connection>) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS butler_memory (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            uuid TEXT,
             content TEXT NOT NULL CHECK(length(trim(content)) BETWEEN 1 AND 300),
             scope_type TEXT NOT NULL CHECK(scope_type IN ('global','assistant','group')),
             scope_id INTEGER,
@@ -131,16 +179,68 @@ pub fn schema(conn: &Connection) -> rusqlite::Result<()> {
     if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('butler_memory') WHERE name='origin')", [], |r| r.get::<_, bool>(0))? {
         conn.execute("ALTER TABLE butler_memory ADD COLUMN origin TEXT NOT NULL DEFAULT 'user_turn'", [])?;
     }
+    if !conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('butler_memory') WHERE name='uuid')", [], |r| r.get::<_, bool>(0))? {
+        conn.execute("ALTER TABLE butler_memory ADD COLUMN uuid TEXT", [])?;
+    }
+    let missing_ids: Vec<i64> = conn
+        .prepare("SELECT id FROM butler_memory WHERE uuid IS NULL OR trim(uuid)=''")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !missing_ids.is_empty() {
+        let has_map = match legacy_sync {
+            Some(sync) => sync.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_object_map')",
+                [],
+                |r| r.get(0),
+            )?,
+            None => false,
+        };
+        let mut legacy_lookup = legacy_sync
+            .filter(|_| has_map)
+            .map(|sync| {
+                sync.prepare(
+                    "SELECT sync_id FROM sync_object_map WHERE object_type='conversation.butler_memory' AND local_id=?1",
+                )
+            })
+            .transpose()?;
+        let mut used: HashSet<String> = conn
+            .prepare("SELECT uuid FROM butler_memory WHERE uuid IS NOT NULL AND trim(uuid)<>''")?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        for id in missing_ids {
+            let candidate = match legacy_lookup.as_mut() {
+                Some(query) => query
+                    .query_row([id], |r| r.get::<_, String>(0))
+                    .optional()?
+                    .filter(|s| !s.trim().is_empty() && !used.contains(s)),
+                None => None,
+            };
+            let assigned = candidate.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            used.insert(assigned.clone());
+            conn.execute("UPDATE butler_memory SET uuid=?2 WHERE id=?1", params![id, assigned])?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_butler_memory_uuid
+            ON butler_memory(uuid);
+        CREATE TRIGGER IF NOT EXISTS butler_memory_uuid_insert AFTER INSERT ON butler_memory
+        WHEN NEW.uuid IS NULL OR trim(NEW.uuid)='' BEGIN
+            UPDATE butler_memory SET uuid = lower(hex(randomblob(4)) || '-' ||
+                hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' ||
+                substr('89ab',1+(random() & 3),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))
+            WHERE id = NEW.id;
+        END;",
+    )?;
     Ok(())
 }
 
-const COLUMNS: &str = "id,content,scope_type,scope_id,author_assistant_id,source_message_id,source_group_id,source_group_seq,revision,created_at,updated_at,origin";
+const COLUMNS: &str = "id,COALESCE(uuid,''),content,scope_type,scope_id,author_assistant_id,source_message_id,source_group_id,source_group_seq,revision,created_at,updated_at,origin";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     Ok(Memory {
-        id: r.get(0)?, content: r.get(1)?, scope_type: r.get(2)?, scope_id: r.get(3)?,
-        author_assistant_id: r.get(4)?, source_message_id: r.get(5)?, source_group_id: r.get(6)?,
-        source_group_seq: r.get(7)?, revision: r.get(8)?, created_at: r.get(9)?, updated_at: r.get(10)?, origin: r.get(11)?,
+        id: r.get(0)?, uuid: r.get(1)?, content: r.get(2)?, scope_type: r.get(3)?, scope_id: r.get(4)?,
+        author_assistant_id: r.get(5)?, source_message_id: r.get(6)?, source_group_id: r.get(7)?,
+        source_group_seq: r.get(8)?, revision: r.get(9)?, created_at: r.get(10)?, updated_at: r.get(11)?, origin: r.get(12)?,
     })
 }
 
@@ -183,11 +283,12 @@ pub fn remember(conn: &Connection, scope: Scope, content: &str, source: Option<S
     ensure!(scope_id.map_or(true, |id| id > 0), "记忆范围缺少有效编号");
     let (message, group, seq) = source_columns(source);
     let stamp = now();
+    let uid = uuid::Uuid::new_v4().to_string();
     // DO NOTHING 只针对唯一约束（idx_butler_memory_exact），CHECK 等其他约束仍照常报错。
     let inserted = conn.execute(
-        "INSERT INTO butler_memory(content,scope_type,scope_id,author_assistant_id,source_message_id,source_group_id,source_group_seq,revision,created_at,updated_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?8) ON CONFLICT DO NOTHING",
-        params![content, kind, scope_id, author, message, group, seq, stamp],
+        "INSERT INTO butler_memory(uuid,content,scope_type,scope_id,author_assistant_id,source_message_id,source_group_id,source_group_seq,revision,created_at,updated_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?9) ON CONFLICT DO NOTHING",
+        params![uid, content, kind, scope_id, author, message, group, seq, stamp],
     )?;
     if inserted == 1 {
         return Ok((get_any(conn, conn.last_insert_rowid())?.context("新记忆写入后读取失败")?, true));
@@ -203,6 +304,28 @@ pub fn remember(conn: &Connection, scope: Scope, content: &str, source: Option<S
 /// 按 id 读取，不检查范围（供界面与内部使用）。
 pub fn get_any(conn: &Connection, id: i64) -> Result<Option<Memory>> {
     Ok(conn.query_row(&format!("SELECT {COLUMNS} FROM butler_memory WHERE id=?1"), [id], row).optional()?)
+}
+
+/// 按持久化 UUID 读取本地行号（供工具入口与同步使用）。
+pub fn id_by_uuid(conn: &Connection, uuid: &str) -> Result<Option<i64>> {
+    Ok(conn.query_row("SELECT id FROM butler_memory WHERE uuid=?1", [uuid], |r| r.get(0)).optional()?)
+}
+
+/// 读取持久化 UUID（供同步层直接复用，不依赖 sync_object_map 首次随机分配）。
+pub fn get_uuid(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    let has_column: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('butler_memory') WHERE name='uuid')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_column {
+        return Ok(None);
+    }
+    Ok(conn
+        .query_row("SELECT uuid FROM butler_memory WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0))
+        .optional()?
+        .flatten()
+        .filter(|s| !s.trim().is_empty()))
 }
 
 /// 按 id 读取；对 viewer 不可见时返回 None，不透露其他范围是否存在这条记录。
@@ -373,21 +496,22 @@ pub struct Injected {
     pub initial: bool,
     /// 最近一次附带的时间（毫秒）；之后新建或更新的记忆算新增。
     pub as_of: i64,
-    /// 每条记忆模型看到的最新版本；None 表示已经知道它被删除。
-    pub revisions: HashMap<i64, Option<i64>>,
-    /// 历史中的行号属于写入历史的设备，同号同版本也可能对应不同正文。
-    pub last_contents: HashMap<i64, String>,
+    /// 每条记忆模型看到的最新版本；键为记忆稳定 UUID（兼容旧历史里的数字编号）；None 表示已经知道它被删除。
+    pub revisions: HashMap<String, Option<i64>>,
+    /// 历史里对应键最后一次展示的单行正文，用于识别旧历史里本地行号撞车或跨设备旧行号。
+    pub last_contents: HashMap<String, String>,
 }
 
 impl Injected {
-    /// 记下模型看到的一条记忆。编号不复用、版本只增，所以删除优先、否则取较大的版本，与在历史里出现的先后无关。
-    pub fn saw(&mut self, id: i64, revision: Option<i64>) {
-        let merged = match (self.revisions.get(&id), revision) {
+    /// 记下模型看到的一条记忆。标识不复用、版本只增，所以删除优先、否则取较大的版本，与在历史里出现的先后无关。
+    pub fn saw(&mut self, key: impl Into<String>, revision: Option<i64>) {
+        let key = key.into();
+        let merged = match (self.revisions.get(&key), revision) {
             (Some(None), _) | (_, None) => None,
             (Some(Some(old)), Some(new)) => Some((*old).max(new)),
             (None, Some(new)) => Some(new),
         };
-        self.revisions.insert(id, merged);
+        self.revisions.insert(key, merged);
     }
 }
 
@@ -401,8 +525,8 @@ pub struct Delta {
     pub listed: Vec<Memory>,
     /// 版本变了的记忆，替换历史里的旧版本。
     pub updated: Vec<Memory>,
-    /// 历史里看到过、现在已删除或不再可见的记忆编号。
-    pub removed: Vec<i64>,
+    /// 历史里看到过、现在已删除或不再可见的记忆标识。
+    pub removed: Vec<String>,
     /// 可见但到这一轮仍没有附带过的条数。
     pub omitted: usize,
 }
@@ -411,6 +535,14 @@ impl Delta {
     pub fn is_empty(&self) -> bool {
         self.listed.is_empty() && self.updated.is_empty() && self.removed.is_empty()
     }
+}
+
+fn single_line(content: &str) -> String {
+    content.replace('\n', " ")
+}
+
+fn is_legacy_numeric_key(key: &str) -> bool {
+    !key.is_empty() && key.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// 规划本轮附带哪些记忆。模型已经看到且没有变化的不再重复，历史里的内容保持不动（缓存前缀稳定）。
@@ -443,24 +575,64 @@ fn plan_with_budgets(
     private_budget: Option<usize>,
 ) -> Result<Delta> {
     let total = memories.len();
-    let visible: HashSet<i64> = memories.iter().map(|m| m.id).collect();
-    let mut removed: Vec<i64> = injected.revisions.iter()
-        .filter(|(id, revision)| revision.is_some() && !visible.contains(id))
-        .map(|(id, _)| *id)
-        .collect();
-    removed.sort_unstable();
+    let mut matched_keys: HashSet<String> = HashSet::new();
     let (mut updated, mut fresh, mut unseen, mut unchanged) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
+    let mut pending: Vec<Memory> = Vec::new();
     for memory in memories {
-        match injected.revisions.get(&memory.id) {
-            Some(None) => updated.push(memory),
-            Some(Some(_)) if injected.last_contents.get(&memory.id)
-                .is_some_and(|text| *text != memory.content.replace('\n', " ")) => updated.push(memory),
-            Some(Some(revision)) if memory.revision > *revision => updated.push(memory),
-            Some(Some(_)) => unchanged += 1,
-            _ if !injected.initial || memory.updated_at > injected.as_of => fresh.push(memory),
-            _ => unseen.push(memory),
+        let handle = memory.handle();
+        let line = single_line(&memory.content);
+        if let Some(seen_rev) = injected.revisions.get(&handle) {
+            matched_keys.insert(handle.clone());
+            match seen_rev {
+                None => updated.push(memory),
+                Some(_) if injected.last_contents.get(&handle).is_some_and(|t| *t != line) => {
+                    updated.push(memory)
+                }
+                Some(revision) if memory.revision > *revision => updated.push(memory),
+                Some(_) => unchanged += 1,
+            }
+            continue;
+        }
+        // 兼容升级前的数字编号历史：同设备未变更的记录继续按旧编号视为已见，避免升级后重发。
+        let legacy = memory.id.to_string();
+        if legacy != handle {
+            if let Some(Some(revision)) = injected.revisions.get(&legacy) {
+                if memory.revision <= *revision
+                    && injected.last_contents.get(&legacy).map_or(true, |t| *t == line)
+                {
+                    matched_keys.insert(legacy);
+                    unchanged += 1;
+                    continue;
+                }
+            }
+        }
+        pending.push(memory);
+    }
+    // 跨设备同步过来的旧数字编号历史：旧行号将在 removed 退役，这里按正文认出对应记忆并立即以稳定 UUID 补发。
+    let unmatched_legacy_contents: HashSet<&str> = injected
+        .revisions
+        .iter()
+        .filter(|(key, rev)| rev.is_some() && is_legacy_numeric_key(key) && !matched_keys.contains(key.as_str()))
+        .filter_map(|(key, _)| injected.last_contents.get(key).map(String::as_str))
+        .collect();
+    for memory in pending {
+        let legacy = memory.id.to_string();
+        let line = single_line(&memory.content);
+        if injected.revisions.contains_key(&legacy) || unmatched_legacy_contents.contains(line.as_str()) {
+            updated.push(memory);
+        } else if !injected.initial || memory.updated_at > injected.as_of {
+            fresh.push(memory);
+        } else {
+            unseen.push(memory);
         }
     }
+    let mut removed: Vec<String> = injected
+        .revisions
+        .iter()
+        .filter(|(key, revision)| revision.is_some() && !matched_keys.contains(key.as_str()))
+        .map(|(key, _)| key.clone())
+        .collect();
+    removed.sort_unstable();
     let matcher = Matcher::new(text)?;
     let listed = match private_budget {
         None => {

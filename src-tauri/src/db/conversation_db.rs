@@ -2472,7 +2472,17 @@ impl ConversationDatabase {
         crate::feishu::group_store::schema(&conn)?;
         super::token_stats::schema(&conn)?;
         super::butler_work::schema(&conn)?;
-        super::butler_memory::schema(&conn)?;
+        if super::butler_memory::needs_uuid_backfill(&conn)? {
+            let path = self.db_path.with_file_name("sync.db");
+            let legacy = if path.try_exists().map_err(|err| rusqlite::Error::ToSqlConversionFailure(Box::new(err)))? {
+                Some(Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?)
+            } else {
+                None
+            };
+            super::butler_memory::schema_with_legacy(&conn, legacy.as_ref())?;
+        } else {
+            super::butler_memory::schema(&conn)?;
+        }
         conn.execute_batch(include_str!("../proactive/schema.sql"))?;
         ensure_column_exists(&conn, "butler_proactive_item", "tracking_summary", "TEXT NOT NULL DEFAULT ''")?;
         ensure_column_exists(&conn, "butler_proactive_delivery_queue", "researched", "INTEGER NOT NULL DEFAULT 0")?;

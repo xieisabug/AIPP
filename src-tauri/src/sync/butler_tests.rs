@@ -492,6 +492,7 @@ fn test_settings_memory_current_main_and_goal_follow_portable_parents() {
     let rows = memory::all_by_recency(&b.db, viewer).unwrap();
     assert_eq!(rows.len(), 2);
     let team = rows.iter().find(|r| r.content == "Team").unwrap();
+    assert_eq!(team.uuid, group_memory.uuid);
     assert_eq!(team.author_assistant_id, Some(writer));
     assert_eq!(team.source_group_id, Some(room_b.id));
     assert_eq!(
@@ -614,4 +615,147 @@ fn test_group_attachment_sync_restores_order_and_local_identity() {
     assert_ne!(files[1].id,8);
     assert_eq!(files[1].attachment_content.as_deref(),Some("data:image/png;base64,AA=="));
     assert!(group::pending_routes(&receiver.db).unwrap().is_empty());
+}
+
+#[test]
+fn test_butler_memory_sync_survives_deleted_provenance_without_dead_letter_or_echo() {
+    use crate::db::butler_memory as memory;
+    let mut source = Device::new();
+    source.db.execute_batch(
+        "INSERT INTO assistant VALUES(17,'Author');
+         INSERT INTO conversation(id,name,assistant_id,conversation_kind) VALUES(41,'私聊',17,'butler_contact');
+         INSERT INTO message(id,conversation_id,message_type,content,finish_time) VALUES(83,41,'user','记住全局规则','now');",
+    ).unwrap();
+    let room = group::create(&mut source.db, "临时群", &[(17, "Author".into())]).unwrap();
+    let post = group::post_user(&mut source.db, room.id, "p1", "记住群来源全局规则", None).unwrap();
+    let from_chat = memory::remember(
+        &source.db,
+        memory::Scope::Global,
+        "全局规则一",
+        Some(memory::Source::Message(83)),
+        Some(17),
+    ).unwrap().0;
+    let from_group = memory::remember(
+        &source.db,
+        memory::Scope::Global,
+        "全局规则二",
+        Some(memory::Source::GroupMessage { group: room.id, seq: post.seq }),
+        Some(17),
+    ).unwrap().0;
+
+    // 只同步记忆本身到新设备（模拟来源消息、来源群和作者助手均已被删除/未同步），不应进死信。
+    let memory_changes: Vec<_> = source
+        .changes()
+        .into_iter()
+        .filter(|c| c.object_type == "conversation.butler_memory")
+        .collect();
+    assert_eq!(memory_changes.len(), 2);
+    assert!(memory_changes.iter().any(|c| c.object_id == from_chat.uuid));
+    assert!(memory_changes.iter().any(|c| c.object_id == from_group.uuid));
+
+    let target = Device::new();
+    target.receive(&memory_changes);
+    let synced = memory::all_by_recency(&target.db, memory::Viewer::Assistant(1)).unwrap();
+    assert_eq!(synced.len(), 2);
+    for row in &synced {
+        assert_eq!(row.author_assistant_id, None);
+        assert_eq!(row.source_message_id, None);
+        assert_eq!(row.source_group_id, None);
+        assert_eq!(row.source_group_seq, None);
+    }
+    assert!(synced.iter().any(|r| r.uuid == from_chat.uuid && r.content == "全局规则一"));
+    assert!(synced.iter().any(|r| r.uuid == from_group.uuid && r.content == "全局规则二"));
+
+    // 软引用置空后，增量扫描不应把未修改的记忆回声重推。
+    let spec = specs().into_iter().find(|s| s.object_type == "conversation.butler_memory").unwrap();
+    let queued = incremental::scan(
+        &target.db,
+        &target.sync,
+        &spec,
+        "receiver",
+        None,
+        &mut Default::default(),
+        |_, _| Ok(false),
+        |object| local_row_exists_in_db(&target.sync, &target.db, &spec, object),
+    ).unwrap();
+    assert_eq!(queued, 0, "soft-cleared provenance refs must not trigger echo uploads");
+}
+
+#[test]
+fn test_butler_memory_same_page_delete_and_rename_and_merged_alias_delete() {
+    use crate::db::butler_memory as memory;
+    let source = Device::new();
+    let target = Device::new();
+    let m1 = memory::remember(&source.db, memory::Scope::Global, "内容A", None, None).unwrap().0;
+    let m2 = memory::remember(&source.db, memory::Scope::Global, "内容B", None, None).unwrap().0;
+    let initial = source.changes();
+    target.receive(&initial);
+
+    // 场景 1：源端删掉 m2("内容B")，再把 m1 从 "内容A" 改成 "内容B"，同一 pull 页到达目标端。
+    assert!(memory::forget(&source.db, None, m2.id, None).unwrap());
+    memory::update(&source.db, None, m1.id, None, "内容B", None).unwrap();
+    let mut page = Vec::new();
+    let mut renamed = source
+        .changes()
+        .into_iter()
+        .find(|c| c.object_id == m1.uuid)
+        .unwrap();
+    renamed.seq = 100;
+    renamed.version = 2;
+    page.push(renamed);
+    page.push(PullChange {
+        seq: 101,
+        event_id: Uuid::new_v4().to_string(),
+        device_id: "source".into(),
+        object_type: "conversation.butler_memory".into(),
+        object_id: m2.uuid.clone(),
+        operation: "delete".into(),
+        version: 2,
+        payload: None,
+        deleted_at: Some(now_string()),
+        created_at: now_string(),
+    });
+    target.receive(&page);
+    let rows = memory::all_by_recency(&target.db, memory::Viewer::Assistant(1)).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].uuid, m1.uuid);
+    assert_eq!(rows[0].content, "内容B");
+
+    // 场景 2：双端离线创建同内容记忆并合并后，删除该行时增量扫描应同时清理合并前的旧别名。
+    let a = Device::new();
+    let b = Device::new();
+    let spec = specs().into_iter().find(|s| s.object_type == "conversation.butler_memory").unwrap();
+    let mem_a = memory::remember(&a.db, memory::Scope::Global, "共同偏好", None, None).unwrap().0;
+    let mem_b = memory::remember(&b.db, memory::Scope::Global, "共同偏好", None, None).unwrap().0;
+    // 模拟 B 先把 mem_b 推上服务器（写入 shadow）
+    for mut c in b.changes().into_iter().filter(|c| c.object_type == spec.object_type) {
+        c.seq = 1;
+        upsert_shadow_from_remote(&b.sync, &c).unwrap();
+    }
+    // B 拉取 A 的 mem_a（seq=2 覆盖合并，mem_b 进入 sync_object_alias）
+    let mut from_a = a.changes().into_iter().find(|c| c.object_id == mem_a.uuid).unwrap();
+    from_a.seq = 2;
+    b.receive(&[from_a]);
+    assert_eq!(memory::get_any(&b.db, mem_b.id).unwrap().unwrap().uuid, mem_a.uuid);
+    // 先跑一次增量扫描建立基线，再在 B 上删除该记忆。
+    let scan_b = || incremental::scan(
+        &b.db,
+        &b.sync,
+        &spec,
+        "b",
+        None,
+        &mut Default::default(),
+        |_, _| Ok(true),
+        |object| local_row_exists_in_db(&b.sync, &b.db, &spec, object),
+    ).unwrap();
+    assert_eq!(scan_b(), 0);
+    assert!(memory::forget(&b.db, None, mem_b.id, None).unwrap());
+    assert_eq!(scan_b(), 2, "must enqueue delete for both canonical UUID and merged alias UUID");
+    let deleted_ids: HashSet<String> = load_pending_outbox_from_db(&b.sync, 10)
+        .unwrap()
+        .into_iter()
+        .filter(|(_, e)| e.operation == "delete")
+        .map(|(_, e)| e.object_id)
+        .collect();
+    assert_eq!(deleted_ids, HashSet::from([mem_a.uuid, mem_b.uuid]));
 }

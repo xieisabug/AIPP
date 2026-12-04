@@ -94,10 +94,11 @@ fn test_memory_plan_with_private_budget_isolates_group_and_private_pools() {
 
     // 更新本群记忆不挤占个人记忆预算，反之亦然。
     let first_group = group_picked[0].id;
-    let first_private = private_picked[0].id;
+    let first_group_handle = group_picked[0].handle();
+    let first_private_handle = private_picked[0].handle();
     let mut injected = Injected { initial: false, ..Default::default() };
-    injected.saw(first_group, Some(1));
-    injected.saw(first_private, Some(1));
+    injected.saw(first_group_handle, Some(1));
+    injected.saw(first_private_handle, Some(1));
     update(&conn, None, first_group, None, &"丙".repeat(250), None).unwrap();
     let delta = plan_with_private_budget(all_by_recency(&conn, viewer).unwrap(), "任意", &injected, 800, 400).unwrap();
     assert_eq!(delta.updated.len(), 1);
@@ -241,7 +242,7 @@ fn test_memory_plan_tops_up_relevant_old_memories_left_out_by_budget() {
     let injected = Injected {
         initial: true,
         as_of: now() + 1_000,
-        revisions: HashMap::from([(first.listed[0].id, Some(first.listed[0].revision))]),
+        revisions: HashMap::from([(first.listed[0].handle(), Some(first.listed[0].revision))]),
         ..Default::default()
     };
     // 没附带过、也不相关：不补带，避免每轮把无关记忆逐条塞进历史。
@@ -261,13 +262,13 @@ fn test_memory_plan_updates_ignore_budget_and_report_removals() {
     let injected = Injected {
         initial: true,
         as_of: now() + 1_000,
-        revisions: HashMap::from([(long.id, Some(long.revision)), (999, Some(1)), (998, None)]),
+        revisions: HashMap::from([(long.handle(), Some(long.revision)), ("999".into(), Some(1)), ("998".into(), None)]),
         ..Default::default()
     };
     update(&conn, Some(Viewer::Assistant(1)), long.id, None, &"新".repeat(250), None).unwrap();
     let delta = plan_for(&conn, "任意", &injected, 10);
     assert_eq!(delta.updated.iter().map(|m| (m.id, m.revision)).collect::<Vec<_>>(), vec![(long.id, 2)], "更新必须替换旧版本，不受预算限制");
-    assert_eq!(delta.removed, vec![999], "已经告知删除过的（998）不再重复");
+    assert_eq!(delta.removed, vec!["999".to_string()], "已经告知删除过的（998）不再重复");
 }
 
 #[test]
@@ -279,16 +280,16 @@ fn test_memory_plan_initial_injection_skips_memories_already_seen_at_current_rev
     update(&conn, None, stale.id, None, "周报用表格和图", None).unwrap();
     // 还没有首次附带，但模型已经从工具结果里看到 seen 的当前版本、stale 的旧版本。
     let mut injected = Injected::default();
-    injected.saw(seen.id, Some(seen.revision));
-    injected.saw(stale.id, Some(stale.revision));
+    injected.saw(seen.handle(), Some(seen.revision));
+    injected.saw(stale.handle(), Some(stale.revision));
     let delta = plan_for(&conn, "你好", &injected, 800);
     assert!(delta.initial);
     assert_eq!(delta.updated.iter().map(|m| m.id).collect::<Vec<_>>(), vec![stale.id]);
     assert_eq!(delta.listed.iter().map(|m| m.id).collect::<Vec<_>>(), vec![other.id]);
     assert_eq!(delta.omitted, 0, "看到过的不算没附带");
     // 全部都看到过：什么都不附带。
-    injected.saw(stale.id, Some(2));
-    injected.saw(other.id, Some(other.revision));
+    injected.saw(stale.handle(), Some(2));
+    injected.saw(other.handle(), Some(other.revision));
     assert!(plan_for(&conn, "你好", &injected, 800).is_empty());
 }
 
@@ -296,11 +297,15 @@ fn test_memory_plan_initial_injection_skips_memories_already_seen_at_current_rev
 fn test_memory_injected_saw_merges_independent_of_order() {
     let mut forward = Injected::default();
     let mut backward = Injected::default();
-    let events = [(1, Some(1)), (1, Some(3)), (1, Some(2)), (2, Some(1)), (2, None), (3, Some(4))];
+    let events = [("m1", Some(1)), ("m1", Some(3)), ("m1", Some(2)), ("m2", Some(1)), ("m2", None), ("m3", Some(4))];
     events.iter().for_each(|(id, revision)| forward.saw(*id, *revision));
     events.iter().rev().for_each(|(id, revision)| backward.saw(*id, *revision));
     assert_eq!(forward, backward);
-    assert_eq!(forward.revisions, HashMap::from([(1, Some(3)), (2, None), (3, Some(4))]), "删除优先，否则取较大版本");
+    assert_eq!(
+        forward.revisions,
+        HashMap::from([("m1".into(), Some(3)), ("m2".into(), None), ("m3".into(), Some(4))]),
+        "删除优先，否则取较大版本"
+    );
 }
 
 #[test]
@@ -336,4 +341,87 @@ fn test_memory_source_round_trips() {
     assert_eq!(group.source(), Some(Source::GroupMessage { group: 5, seq: 12 }));
     let (plain, _) = remember(&conn, Scope::Global, "无来源", None, None).unwrap();
     assert_eq!(plain.source(), None);
+}
+
+#[test]
+fn test_memory_uuid_backfill_reuses_legacy_sync_map_and_triggers_on_raw_insert() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE butler_memory (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            content TEXT NOT NULL,
+            scope_type TEXT NOT NULL,
+            scope_id INTEGER,
+            author_assistant_id INTEGER,
+            source_message_id INTEGER,
+            source_group_id INTEGER,
+            source_group_seq INTEGER,
+            revision INTEGER NOT NULL DEFAULT 1,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            origin TEXT NOT NULL DEFAULT 'user_turn'
+        );
+        INSERT INTO butler_memory(id,content,scope_type,scope_id,created_at,updated_at)
+        VALUES (10,'已同步记忆','global',NULL,1,1),(11,'未同步记忆','global',NULL,2,2);",
+    )
+    .unwrap();
+    let legacy_sync = Connection::open_in_memory().unwrap();
+    legacy_sync
+        .execute_batch(
+            "CREATE TABLE sync_object_map (object_type TEXT, local_table TEXT, local_id INTEGER, sync_id TEXT);
+             INSERT INTO sync_object_map VALUES ('conversation.butler_memory','butler_memory',10,'legacy-sync-uuid-10');",
+        )
+        .unwrap();
+    assert!(needs_uuid_backfill(&conn).unwrap());
+    schema_with_legacy(&conn, Some(&legacy_sync)).unwrap();
+    assert!(!needs_uuid_backfill(&conn).unwrap());
+    assert_eq!(get_uuid(&conn, 10).unwrap().as_deref(), Some("legacy-sync-uuid-10"));
+    let generated = get_uuid(&conn, 11).unwrap().unwrap();
+    assert_eq!(generated.len(), 36);
+    assert_eq!(id_by_uuid(&conn, "legacy-sync-uuid-10").unwrap(), Some(10));
+    // 原始 SQL 插入未带 uuid 时，触发器自动补齐唯一 UUID。
+    conn.execute(
+        "INSERT INTO butler_memory(content,scope_type,scope_id,created_at,updated_at) VALUES('原话','global',NULL,3,3)",
+        [],
+    )
+    .unwrap();
+    let raw_id = conn.last_insert_rowid();
+    assert_eq!(get_uuid(&conn, raw_id).unwrap().unwrap().len(), 36);
+}
+
+#[test]
+fn test_memory_plan_handles_cross_device_uuid_and_legacy_numeric_transcripts() {
+    let conn = db();
+    let mem = add(&conn, Scope::Assistant(1), "用户偏好先给结论");
+    conn.execute("UPDATE butler_memory SET id=42, updated_at=100 WHERE id=?1", [mem.id]).unwrap();
+    let mem = get_any(&conn, 42).unwrap().unwrap();
+
+    // 1. 跨设备 UUID 匹配：本地行号是 42，但 UUID 与历史一致，不误报删除也不重复附带。
+    let by_uuid = Injected {
+        initial: true,
+        as_of: 500,
+        revisions: HashMap::from([(mem.uuid.clone(), Some(1))]),
+        last_contents: HashMap::from([(mem.uuid.clone(), mem.content.clone())]),
+    };
+    assert!(plan_for(&conn, "今天天气", &by_uuid, PROMPT_BUDGET_CHARS).is_empty());
+
+    // 2. 同设备升级后读取旧数字历史：#42 与本机行号和正文一致，静默保持稳定。
+    let same_device_legacy = Injected {
+        initial: true,
+        as_of: 500,
+        revisions: HashMap::from([("42".into(), Some(1))]),
+        last_contents: HashMap::from([("42".into(), mem.content.clone())]),
+    };
+    assert!(plan_for(&conn, "今天天气", &same_device_legacy, PROMPT_BUDGET_CHARS).is_empty());
+
+    // 3. 跨设备同步过来的旧数字历史：源设备写的是 #5，本机是 #42，退役 #5 并立即以稳定 UUID 补发。
+    let cross_device_legacy = Injected {
+        initial: true,
+        as_of: 500,
+        revisions: HashMap::from([("5".into(), Some(1))]),
+        last_contents: HashMap::from([("5".into(), mem.content.clone())]),
+    };
+    let migrated = plan_for(&conn, "今天天气", &cross_device_legacy, PROMPT_BUDGET_CHARS);
+    assert_eq!(migrated.removed, vec!["5".to_string()]);
+    assert_eq!(migrated.updated.iter().map(|m| m.uuid.as_str()).collect::<Vec<_>>(), vec![mem.uuid.as_str()]);
 }

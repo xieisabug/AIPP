@@ -2616,6 +2616,8 @@ fn read_snapshot_rows(
         } else {
             if spec.object_type == "conversation" {
                 map_conversation_identity(conn, sync_conn, local_id)?
+            } else if spec.object_type == "conversation.butler_memory" {
+                map_butler_memory_identity(conn, sync_conn, local_id)?
             } else {
                 ensure_object_id(sync_conn, spec.object_type, spec.table, local_id)?
             }
@@ -3595,7 +3597,23 @@ fn apply_change_to_db_inner(
             ).map_err(|e| e.to_string())?;
             field_values.insert("conversation_id".into(), json!(conversation_id));
         }
-        update_row(&conn, &spec, local_id, &field_values)?;
+        if let Err(err) = update_row(&conn, &spec, local_id, &field_values) {
+            if spec.object_type == "conversation.butler_memory" && is_unique_constraint_error(&err) {
+                if let Some(conflict_id) = find_row_by_unique_key(&conn, &spec, &field_values)?
+                    .filter(|other| *other != local_id)
+                {
+                    if remote_row_change_is_stale(sync_conn, change, conflict_id)? {
+                        return Err(err);
+                    }
+                    merge_conflicting_memory_row(sync_conn, &conn, conflict_id, local_id)?;
+                    update_row(&conn, &spec, local_id, &field_values)?;
+                } else {
+                    return Err(err);
+                }
+            } else {
+                return Err(err);
+            }
+        }
     } else if let Some(official_id) = parse_official_object_id(&change.object_id, &change.object_type) {
         // Hard seeds keep fixed IDs; imported official rows may use another
         // local rowid when that numeric slot belongs to a different identity.
@@ -3658,6 +3676,18 @@ fn apply_change_to_db_inner(
             let canonical = find_object_id(sync_conn, "conversation", id)?.ok_or("缺少会话同步映射")?;
             conn.execute("UPDATE conversation_identity SET uuid=?1 WHERE conversation_id=?2", params![canonical, id])
                 .map_err(|err| err.to_string())?;
+        }
+    }
+    if spec.object_type == "conversation.butler_memory"
+        && !existing_columns(conn, "butler_memory", &["uuid"])?.is_empty()
+    {
+        if let Some(id) = find_local_id_by_object_id(sync_conn, "conversation.butler_memory", &change.object_id)? {
+            let canonical = find_object_id(sync_conn, "conversation.butler_memory", id)?.ok_or("缺少记忆同步映射")?;
+            conn.execute(
+                "UPDATE butler_memory SET uuid=?1 WHERE id=?2 AND COALESCE(uuid,'')<>?1",
+                params![canonical, id],
+            )
+            .map_err(|err| err.to_string())?;
         }
     }
     if spec.object_type == "conversation" && field_values.get("conversation_kind").and_then(JsonValue::as_str) == Some("butler_group") {
@@ -5307,6 +5337,11 @@ fn upsert_shadow_from_remote_with_fields(
                 refs.remove(fk.column);
             }
         }
+        if spec.object_type == "conversation.butler_memory"
+            && resolved_fields.get("source_group_id").is_some_and(JsonValue::is_null)
+        {
+            refs.remove("source_group_seq");
+        }
     }
     let payload_hash = sync_payload_hash(conn, Some(&normalized))?;
     upsert_shadow_from_remote_with_hash(conn, change, payload_hash)
@@ -5811,6 +5846,61 @@ fn map_conversation_identity(data: &Connection, sync: &Connection, id: i64) -> R
         remap_sync_object_map(sync, "conversation", "conversation", id, &uuid)?;
     }
     Ok(uuid)
+}
+
+fn map_butler_memory_identity(data: &Connection, sync: &Connection, id: i64) -> Result<String, String> {
+    let Some(uuid) = crate::db::butler_memory::get_uuid(data, id).map_err(|err| err.to_string())? else {
+        return ensure_object_id(sync, "conversation.butler_memory", "butler_memory", id);
+    };
+    if find_object_id(sync, "conversation.butler_memory", id)?.as_ref() != Some(&uuid) {
+        remap_sync_object_map(sync, "conversation.butler_memory", "butler_memory", id, &uuid)?;
+    }
+    Ok(uuid)
+}
+
+/// 当更新记忆内容撞上同范围另一条重复记录（如删旧改新同页到达，或本机离线新建同内容）时，
+/// 把被替换行的同步身份收编为目标行的别名后再删除重复行，后续若收到旧行墓碑会仅清理别名而不误删目标行。
+fn merge_conflicting_memory_row(
+    sync_conn: &Connection,
+    data_conn: &Connection,
+    duplicate_id: i64,
+    target_id: i64,
+) -> Result<(), String> {
+    const KIND: &str = "conversation.butler_memory";
+    if let Some(dup_sync_id) = find_object_id(sync_conn, KIND, duplicate_id)? {
+        sync_conn
+            .execute(
+                "DELETE FROM sync_outbox WHERE object_type = ?1 AND object_id = ?2
+                 AND operation = 'upsert' AND sent_once = 0 AND status IN ('pending', 'failed')",
+                params![KIND, dup_sync_id],
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    sync_conn
+        .execute(
+            "INSERT OR REPLACE INTO sync_object_alias (object_type, sync_id, local_id)
+             SELECT object_type, sync_id, ?3 FROM sync_object_map
+             WHERE object_type = ?1 AND local_id = ?2",
+            params![KIND, duplicate_id, target_id],
+        )
+        .map_err(|e| e.to_string())?;
+    sync_conn
+        .execute(
+            "UPDATE sync_object_alias SET local_id = ?3
+             WHERE object_type = ?1 AND local_id = ?2",
+            params![KIND, duplicate_id, target_id],
+        )
+        .map_err(|e| e.to_string())?;
+    sync_conn
+        .execute(
+            "DELETE FROM sync_object_map WHERE object_type = ?1 AND local_id = ?2",
+            params![KIND, duplicate_id],
+        )
+        .map_err(|e| e.to_string())?;
+    data_conn
+        .execute("DELETE FROM butler_memory WHERE id = ?1", [duplicate_id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn ensure_object_id(

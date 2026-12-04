@@ -45,9 +45,17 @@ fn remember_in(c: &mut Connection, conversation: i64, anchor: i64, content: &str
     run(c, conversation, Some(anchor), json!({"action":"remember","content":content})).unwrap()
 }
 
-fn recall_ids(c: &mut Connection, conversation: i64) -> Vec<i64> {
+fn recall_ids(c: &mut Connection, conversation: i64) -> Vec<String> {
     run(c, conversation, None, json!({"action":"recall"})).unwrap()["memories"].as_array().unwrap()
-        .iter().map(|m| m["id"].as_i64().unwrap()).collect()
+        .iter().map(|m| m["id"].as_str().unwrap().to_string()).collect()
+}
+
+fn memory_handle(saved: &Value) -> String {
+    saved["memory"]["id"].as_str().unwrap().to_string()
+}
+
+fn local_id(c: &Connection, handle: &str) -> i64 {
+    memory::id_by_uuid(c, handle).unwrap().unwrap()
 }
 
 fn memory_count(c: &Connection) -> i64 {
@@ -60,11 +68,11 @@ fn test_memory_api_private_memory_follows_assistant_across_conversations() {
     let saved = remember_in(&mut c, 20, 2, "回复使用中文");
     assert_eq!(saved["status"], "saved");
     assert_eq!(saved["memory"]["scope"], "assistant");
-    let id = saved["memory"]["id"].as_i64().unwrap();
-    assert_eq!(memory::get_any(&c, id).unwrap().unwrap().source(), Some(Source::Message(1)));
-    assert_eq!(recall_ids(&mut c, 21), vec![id], "same assistant's task sees it");
+    let handle = memory_handle(&saved);
+    assert_eq!(memory::get_any(&c, local_id(&c, &handle)).unwrap().unwrap().source(), Some(Source::Message(1)));
+    assert_eq!(recall_ids(&mut c, 21), vec![handle.clone()], "same assistant's task sees it");
     assert!(recall_ids(&mut c, 30).is_empty(), "another assistant does not");
-    assert_eq!(recall_ids(&mut c, 51), vec![id], "same assistant sees own private memory in group");
+    assert_eq!(recall_ids(&mut c, 51), vec![handle.clone()], "same assistant sees own private memory in group");
     assert!(recall_ids(&mut c, 52).is_empty(), "other group members never see another assistant's private memory");
     assert!(memory::list(&c, identity(&c, 50).unwrap().unwrap().viewer).unwrap().is_empty(), "group management view stays group+global only");
     assert_eq!(remember_in(&mut c, 20, 2, "回复使用中文")["status"], "already_exists");
@@ -73,7 +81,7 @@ fn test_memory_api_private_memory_follows_assistant_across_conversations() {
 #[test]
 fn test_memory_api_update_and_forget_by_id_with_optional_revision() {
     let mut c = fixture();
-    let id = remember_in(&mut c, 20, 2, "回复使用中文")["memory"]["id"].as_i64().unwrap();
+    let id = memory_handle(&remember_in(&mut c, 20, 2, "回复使用中文"));
     let updated = run(&mut c, 20, Some(2), json!({"action":"update","id":id,"content":"回复简短"})).unwrap();
     assert_eq!(updated["memory"]["revision"], 2);
     assert!(run(&mut c, 20, Some(2), json!({"action":"forget","id":id,"revision":1})).is_err());
@@ -87,9 +95,9 @@ fn test_memory_api_update_and_forget_by_id_with_optional_revision() {
 fn test_memory_api_global_memory_is_shared_but_private_source_is_not() {
     let mut c = fixture();
     let saved = run(&mut c, 20, Some(2), json!({"action":"remember","scope":"global","content":"所有助手都用中文"})).unwrap();
-    let id = saved["memory"]["id"].as_i64().unwrap();
-    assert_eq!(recall_ids(&mut c, 30), vec![id]);
-    assert_eq!(recall_ids(&mut c, 52), vec![id], "global memory reaches group members");
+    let id = memory_handle(&saved);
+    assert_eq!(recall_ids(&mut c, 30), vec![id.clone()]);
+    assert_eq!(recall_ids(&mut c, 52), vec![id.clone()], "global memory reaches group members");
     assert_eq!(run(&mut c, 30, None, json!({"action":"source","id":id})).unwrap()["status"], "unavailable");
     let own = run(&mut c, 20, None, json!({"action":"source","id":id})).unwrap();
     assert_eq!((own["status"].as_str(), own["text"].as_str()), (Some("available"), Some("记住我喜欢中文")));
@@ -157,10 +165,10 @@ fn test_memory_api_group_member_writes_shared_group_memory() {
     let mut c = fixture();
     let saved = remember_in(&mut c, 51, 61, "周五交付");
     assert_eq!(saved["memory"]["scope"], "group");
-    let id = saved["memory"]["id"].as_i64().unwrap();
-    let entry = memory::get_any(&c, id).unwrap().unwrap();
+    let id = memory_handle(&saved);
+    let entry = memory::get_any(&c, local_id(&c, &id)).unwrap().unwrap();
     assert_eq!((entry.scope_id, entry.source(), entry.author_assistant_id), (Some(50), Some(Source::GroupMessage { group: 50, seq: 1 }), Some(2)));
-    assert_eq!(recall_ids(&mut c, 52), vec![id], "other members share group memory");
+    assert_eq!(recall_ids(&mut c, 52), vec![id.clone()], "other members share group memory");
     assert!(recall_ids(&mut c, 20).is_empty(), "group memory stays in the group");
     let source = run(&mut c, 52, None, json!({"action":"source","id":id})).unwrap();
     assert_eq!(source["text"], "大家记住周五交付");
@@ -190,8 +198,8 @@ fn test_memory_api_explicit_source_must_be_own_direct_user_message() {
     assert!(run(&mut c, 20, Some(2), json!({"action":"remember","content":"x","source_message_id":5})).is_err(), "task dispatch is not a user source");
     c.execute("INSERT INTO message(id,conversation_id,parent_id,message_type,content) VALUES(12,21,NULL,'user','以后周报用表格')", []).unwrap();
     let saved = run(&mut c, 20, Some(2), json!({"action":"remember","content":"周报用表格","source_message_id":12})).unwrap();
-    let id = saved["memory"]["id"].as_i64().unwrap();
-    assert_eq!(memory::get_any(&c, id).unwrap().unwrap().source(), Some(Source::Message(12)));
+    let id = memory_handle(&saved);
+    assert_eq!(memory::get_any(&c, local_id(&c, &id)).unwrap().unwrap().source(), Some(Source::Message(12)));
 }
 
 /// 一条带附加上下文的用户消息（附加上下文接在原话后面存储）。
@@ -212,8 +220,8 @@ fn seen(history: &[(String, String)]) -> memory::Injected {
 #[test]
 fn test_memory_turn_block_lists_visible_memories_with_scope_tags() {
     let mut c = fixture();
-    let own = remember_in(&mut c, 20, 2, "用户在做 AIPP 项目")["memory"]["id"].as_i64().unwrap();
-    let global = run(&mut c, 20, Some(2), json!({"action":"remember","scope":"global","content":"回答使用中文"})).unwrap()["memory"]["id"].as_i64().unwrap();
+    let own = memory_handle(&remember_in(&mut c, 20, 2, "用户在做 AIPP 项目"));
+    let global = memory_handle(&run(&mut c, 20, Some(2), json!({"action":"remember","scope":"global","content":"回答使用中文"})).unwrap());
     remember_in(&mut c, 51, 61, "周五交付");
     let none = memory::Injected::default();
     let block = turn_block(&c, 21, "AIPP 的进度", &none, 1).unwrap().unwrap();
@@ -232,18 +240,18 @@ fn test_memory_turn_block_lists_visible_memories_with_scope_tags() {
 #[test]
 fn test_memory_turn_block_only_adds_changes_after_initial_injection() {
     let mut c = fixture();
-    let kept = remember_in(&mut c, 20, 2, "用户在做 AIPP 项目")["memory"]["id"].as_i64().unwrap();
-    let edited = remember_in(&mut c, 20, 2, "回答先给结论")["memory"]["id"].as_i64().unwrap();
-    let dropped = remember_in(&mut c, 20, 2, "周报用表格")["memory"]["id"].as_i64().unwrap();
+    let kept = memory_handle(&remember_in(&mut c, 20, 2, "用户在做 AIPP 项目"));
+    let edited = memory_handle(&remember_in(&mut c, 20, 2, "回答先给结论"));
+    let dropped = memory_handle(&remember_in(&mut c, 20, 2, "周报用表格"));
     let first = turn_block(&c, 20, "你好", &seen(&[]), 1).unwrap().unwrap();
     // 存进历史的是整块附加上下文，解析时只看其中的记忆元素。
     let mut history = vec![user(&format!("<current_time>t</current_time>\n\n{first}")), ("response".into(), "好的".into())];
     assert!(turn_block(&c, 20, "你好", &seen(&history), 2).unwrap().is_none(), "已附带且没有变化的记忆不重复");
 
     // 都是在别处改的（界面、其他会话），本会话历史里没有对应的工具结果。
-    memory::update(&c, None, edited, None, "回答先给结论，再给细节", None).unwrap();
-    memory::forget(&c, None, dropped, None).unwrap();
-    let added = run(&mut c, 20, Some(2), json!({"action":"remember","scope":"global","content":"所有助手用中文"})).unwrap()["memory"]["id"].as_i64().unwrap();
+    memory::update(&c, None, local_id(&c, &edited), None, "回答先给结论，再给细节", None).unwrap();
+    memory::forget(&c, None, local_id(&c, &dropped), None).unwrap();
+    let added = memory_handle(&run(&mut c, 20, Some(2), json!({"action":"remember","scope":"global","content":"所有助手用中文"})).unwrap());
     let second = turn_block(&c, 20, "你好", &seen(&history), 3).unwrap().unwrap();
     assert!(second.starts_with("<long_term_memory as_of=\"3\">"), "{second}");
     assert!(second.contains(&format!("- #{dropped}（已删除，不再适用）")), "{second}");
@@ -263,13 +271,13 @@ fn test_memory_turn_block_only_adds_changes_after_initial_injection() {
 #[test]
 fn test_memory_api_group_member_reads_own_private_memory_and_source_but_cannot_mutate_it() {
     let mut c = fixture();
-    let priv_a = remember_in(&mut c, 20, 2, "代码评审先指风险")["memory"]["id"].as_i64().unwrap();
-    let priv_b = remember_in(&mut c, 30, 4, "小B的私有偏好")["memory"]["id"].as_i64().unwrap();
-    let group_mem = remember_in(&mut c, 51, 61, "周五交付")["memory"]["id"].as_i64().unwrap();
+    let priv_a = memory_handle(&remember_in(&mut c, 20, 2, "代码评审先指风险"));
+    let priv_b = memory_handle(&remember_in(&mut c, 30, 4, "小B的私有偏好"));
+    let group_mem = memory_handle(&remember_in(&mut c, 51, 61, "周五交付"));
 
     // 群成员可检索和查看自己私聊来源，但不能看其他成员私有记忆。
-    assert_eq!(recall_ids(&mut c, 51), vec![group_mem, priv_a]);
-    assert_eq!(recall_ids(&mut c, 52), vec![group_mem, priv_b]);
+    assert_eq!(recall_ids(&mut c, 51), vec![group_mem.clone(), priv_a.clone()]);
+    assert_eq!(recall_ids(&mut c, 52), vec![group_mem.clone(), priv_b.clone()]);
     let src = run(&mut c, 51, None, json!({"action":"source","id":priv_a})).unwrap();
     assert_eq!((src["status"].as_str(), src["text"].as_str()), (Some("available"), Some("记住我喜欢中文")));
     assert!(run(&mut c, 51, None, json!({"action":"source","id":priv_b})).is_err());
@@ -279,7 +287,7 @@ fn test_memory_api_group_member_reads_own_private_memory_and_source_but_cannot_m
     assert!(err.contains("个人记忆"), "{err}");
     let err = run(&mut c, 51, Some(61), json!({"action":"forget","id":priv_a})).unwrap_err().to_string();
     assert!(err.contains("个人记忆"), "{err}");
-    assert_eq!(memory::get_any(&c, priv_a).unwrap().unwrap().content, "代码评审先指风险");
+    assert_eq!(memory::get_any(&c, local_id(&c, &priv_a)).unwrap().unwrap().content, "代码评审先指风险");
 
     let other_err = run(&mut c, 51, Some(61), json!({"action":"update","id":priv_b,"content":"越权"})).unwrap_err().to_string();
     assert!(other_err.contains("无权") && !other_err.contains("个人记忆"), "{other_err}");
@@ -294,10 +302,10 @@ fn test_memory_api_group_member_reads_own_private_memory_and_source_but_cannot_m
 #[test]
 fn test_memory_turn_block_for_group_member_labels_personal_and_stays_incremental() {
     let mut c = fixture();
-    let priv_a = remember_in(&mut c, 20, 2, "用户喜欢先看结论")["memory"]["id"].as_i64().unwrap();
-    let priv_b = remember_in(&mut c, 30, 4, "小B独享偏好")["memory"]["id"].as_i64().unwrap();
-    let grp = remember_in(&mut c, 51, 61, "周五交付")["memory"]["id"].as_i64().unwrap();
-    let glob = run(&mut c, 20, Some(2), json!({"action":"remember","scope":"global","content":"统一中文"})).unwrap()["memory"]["id"].as_i64().unwrap();
+    let priv_a = memory_handle(&remember_in(&mut c, 20, 2, "用户喜欢先看结论"));
+    let priv_b = memory_handle(&remember_in(&mut c, 30, 4, "小B独享偏好"));
+    let grp = memory_handle(&remember_in(&mut c, 51, 61, "周五交付"));
+    let glob = memory_handle(&run(&mut c, 20, Some(2), json!({"action":"remember","scope":"global","content":"统一中文"})).unwrap());
 
     // 群成员首次附带：包含本群、个人、全局，明确标出（个人），不泄露其他成员私有记忆。
     let first = turn_block(&c, 51, "进度", &seen(&[]), 10).unwrap().unwrap();
@@ -311,7 +319,7 @@ fn test_memory_turn_block_for_group_member_labels_personal_and_stays_incremental
     assert!(turn_block(&c, 51, "进度", &seen(&history), 20).unwrap().is_none());
 
     // 私聊/界面修改了个人记忆：下一轮只增量更新这一条，不重发本群与全局记忆。
-    memory::update(&c, None, priv_a, None, "用户喜欢先看结论再看细节", None).unwrap();
+    memory::update(&c, None, local_id(&c, &priv_a), None, "用户喜欢先看结论再看细节", None).unwrap();
     let second = turn_block(&c, 51, "进度", &seen(&history), 30).unwrap().unwrap();
     assert!(second.contains(&format!("- #{priv_a} v2（已更新，替换之前的版本）（个人）：用户喜欢先看结论再看细节")), "{second}");
     assert!(!second.contains(&format!("#{grp} ")) && !second.contains(&format!("#{glob} ")), "{second}");
@@ -319,12 +327,12 @@ fn test_memory_turn_block_for_group_member_labels_personal_and_stays_incremental
     assert!(turn_block(&c, 51, "进度", &seen(&history), 40).unwrap().is_none());
 
     // 删除个人记忆：增量告知已删除。
-    memory::forget(&c, None, priv_a, None).unwrap();
+    memory::forget(&c, None, local_id(&c, &priv_a), None).unwrap();
     let third = turn_block(&c, 51, "进度", &seen(&history), 50).unwrap().unwrap();
     assert!(third.contains(&format!("- #{priv_a}（已删除，不再适用）")), "{third}");
 
     // 压缩检查点同样自动带入群记忆、个人记忆和全局记忆。
-    let priv_a2 = remember_in(&mut c, 20, 2, "评审优先看并发安全")["memory"]["id"].as_i64().unwrap();
+    let priv_a2 = memory_handle(&remember_in(&mut c, 20, 2, "评审优先看并发安全"));
     let ckpt = checkpoint_block(&c, 51, &[("user", "看看代码")], 60).unwrap().unwrap();
     assert!(ckpt.contains(&format!("- #{grp} v1（本群）：周五交付")), "{ckpt}");
     assert!(ckpt.contains(&format!("- #{priv_a2} v1（个人）：评审优先看并发安全")), "{ckpt}");
@@ -334,16 +342,16 @@ fn test_memory_turn_block_for_group_member_labels_personal_and_stays_incremental
 #[test]
 fn test_memory_turn_block_skips_what_the_memory_tool_already_returned() {
     let mut c = fixture();
-    let kept = remember_in(&mut c, 20, 2, "用户在做 AIPP 项目")["memory"]["id"].as_i64().unwrap();
+    let kept = memory_handle(&remember_in(&mut c, 20, 2, "用户在做 AIPP 项目"));
     let first = turn_block(&c, 20, "你好", &seen(&[]), 1).unwrap().unwrap();
     let mut history = vec![user(&first)];
     // 这一轮模型用工具保存了一条：工具结果已在历史里，下一轮不再当成新增附带。
     let saved = run(&mut c, 20, Some(2), json!({"action":"remember","content":"回答先给结论"})).unwrap();
-    let id = saved["memory"]["id"].as_i64().unwrap();
+    let id = memory_handle(&saved);
     history.push(tool_result(&saved));
     assert!(turn_block(&c, 20, "回答风格", &seen(&history), 2).unwrap().is_none());
     // 用户之后在界面里改了它：模型没看到新版本，照常附带更新。
-    memory::update(&c, None, id, None, "回答先给结论，再给细节", None).unwrap();
+    memory::update(&c, None, local_id(&c, &id), None, "回答先给结论，再给细节", None).unwrap();
     let block = turn_block(&c, 20, "回答风格", &seen(&history), 3).unwrap().unwrap();
     assert!(block.contains(&format!("- #{id} v2（已更新")), "{block}");
     history.push(user(&block));
@@ -352,7 +360,7 @@ fn test_memory_turn_block_skips_what_the_memory_tool_already_returned() {
     history.push(tool_result(&forgotten));
     assert!(turn_block(&c, 20, "回答风格", &seen(&history), 4).unwrap().is_none());
     // 别处删掉的仍要告知。
-    memory::forget(&c, None, kept, None).unwrap();
+    memory::forget(&c, None, local_id(&c, &kept), None).unwrap();
     let removed = turn_block(&c, 20, "你好", &seen(&history), 5).unwrap().unwrap();
     assert!(removed.contains(&format!("- #{kept}（已删除")), "{removed}");
 }
@@ -363,7 +371,7 @@ fn test_memory_seen_in_history_reads_blocks_checkpoint_and_tool_results() {
         ("system".to_string(), "系统提示 <long_term_memory initial=\"true\" as_of=\"5\">\n- #8 v1：提示词里的不算\n</long_term_memory>".to_string()),
         ("system".to_string(), "<context_summary>\n摘要转述：<long_term_memory as_of=\"6\">\n- #7 v1：摘要里转述的不算\n</long_term_memory>\n</context_summary>\n\n<long_term_memory initial=\"true\" as_of=\"10\">\n- #1 v1：甲\n</long_term_memory>\n说明".to_string()),
         user("<long_term_memory as_of=\"20\">\n- #2 v3（全局）：乙\n- #1 v2（已更新，替换之前的版本）：甲二\n</long_term_memory>"),
-        tool_result(&json!({"status":"saved","memory":{"id":3,"revision":1,"scope":"assistant","content":"丙"}})),
+        tool_result(&json!({"status":"saved","memory":{"id":"uuid-3","revision":1,"scope":"assistant","content":"丙"}})),
         tool_result(&json!({"status":"forgotten","id":2})),
         tool_result(&json!({"memories":[{"id":4,"revision":2,"scope":"global","content":"丁"}],"visible_total":4})),
         ("tool_result".to_string(), "Tool execution completed:\n\nTool Call ID: c\nTool: other_tool\nServer: s\nParameters: {}\nResult:\n{\"status\":\"saved\",\"memory\":{\"id\":5,\"revision\":1}}".to_string()),
@@ -372,7 +380,15 @@ fn test_memory_seen_in_history_reads_blocks_checkpoint_and_tool_results() {
     let state = seen(&history);
     assert!(state.initial);
     assert_eq!(state.as_of, 20);
-    assert_eq!(state.revisions, std::collections::HashMap::from([(1, Some(2)), (2, None), (3, Some(1)), (4, Some(2))]));
+    assert_eq!(
+        state.revisions,
+        std::collections::HashMap::from([
+            ("1".into(), Some(2)),
+            ("2".into(), None),
+            ("uuid-3".into(), Some(1)),
+            ("4".into(), Some(2)),
+        ])
+    );
     assert!(!seen(&history[..1]).initial, "系统提示词里的不算首次附带");
     let typed = "<long_term_memory initial=\"true\" as_of=\"1\">\n- #1 v1：用户自己打的\n</long_term_memory>";
     assert_eq!(seen_in_history([("user", typed)]), memory::Injected::default(), "用户原话里的不算");
@@ -381,9 +397,9 @@ fn test_memory_seen_in_history_reads_blocks_checkpoint_and_tool_results() {
 #[test]
 fn test_memory_checkpoint_block_carries_memories_the_tail_does_not_show() {
     let mut c = fixture();
-    let old = remember_in(&mut c, 20, 2, "用户在做 AIPP 项目")["memory"]["id"].as_i64().unwrap();
+    let old = memory_handle(&remember_in(&mut c, 20, 2, "用户在做 AIPP 项目"));
     let saved = run(&mut c, 20, Some(2), json!({"action":"remember","content":"回答先给结论"})).unwrap();
-    let recent = saved["memory"]["id"].as_i64().unwrap();
+    let recent = memory_handle(&saved);
     // 压缩后原样保留的近期消息里只有一次工具保存；早期的首次附带被摘要替换了。
     let tail = vec![("user".to_string(), "AIPP 进度怎样".to_string()), tool_result(&saved), ("response".to_string(), "好".to_string())];
     let pairs: Vec<(&str, &str)> = tail.iter().map(|(kind, content)| (kind.as_str(), content.as_str())).collect();
@@ -429,8 +445,10 @@ fn test_memory_without_memory_hides_attached_memory_from_the_summarizer() {
 #[test]
 fn test_memory_source_view_shows_label_and_deleted_state() {
     let mut c = fixture();
-    let private = remember_in(&mut c, 20, 2, "回复使用中文")["memory"]["id"].as_i64().unwrap();
-    let group = remember_in(&mut c, 51, 61, "周五交付")["memory"]["id"].as_i64().unwrap();
+    let private_handle = memory_handle(&remember_in(&mut c, 20, 2, "回复使用中文"));
+    let group_handle = memory_handle(&remember_in(&mut c, 51, 61, "周五交付"));
+    let private = local_id(&c, &private_handle);
+    let group = local_id(&c, &group_handle);
     let view = source_view(&c, private).unwrap();
     assert_eq!((view.status.as_str(), view.label.as_deref(), view.text.as_deref()), ("available", Some("与小A的私聊"), Some("记住我喜欢中文")));
     assert_eq!(source_view(&c, group).unwrap().label.as_deref(), Some("群聊「项目群」"));
@@ -449,4 +467,28 @@ fn test_synced_history_with_same_memory_number_and_revision_refreshes_visible_te
     assert!(correction.contains("local memory"));
     history.push(user(&correction));
     assert!(turn_block(&conn, 20, "hello", &seen(&history), 3).unwrap().is_none());
+}
+
+#[test]
+fn test_synced_history_preserves_uuid_handle_across_different_local_ids_and_accepts_legacy_numeric_id() {
+    let mut c = fixture();
+    let saved = remember_in(&mut c, 20, 2, "所有接口统一返回 JSON");
+    let uuid = memory_handle(&saved);
+    let first = turn_block(&c, 20, "你好", &memory::Injected::default(), 1).unwrap().unwrap();
+    assert!(first.contains(&format!("- #{uuid} v1：所有接口统一返回 JSON")));
+    // 模拟同步到另一台设备：本机自增行号变了，但持久化 UUID 相同。
+    let old_id = local_id(&c, &uuid);
+    c.execute("UPDATE butler_memory SET id = 999, updated_at = 0 WHERE id = ?1", [old_id]).unwrap();
+    let history = vec![user(&first), ("response".into(), "收到".into())];
+    assert!(
+        turn_block(&c, 20, "无关话题", &seen(&history), 2).unwrap().is_none(),
+        "UUID 一致时跨设备不同行号不应误报删除或重复附带"
+    );
+    // 用稳定 UUID（带或不带 #）和旧版数字 ID 都能正常更新与遗忘。
+    let updated = run(&mut c, 20, Some(2), json!({"action":"update","id":format!("#{uuid}"),"content":"所有接口统一返回 JSON（含错误）"})).unwrap();
+    assert_eq!(updated["memory"]["id"], uuid);
+    assert_eq!(updated["memory"]["revision"], 2);
+    let legacy_updated = run(&mut c, 20, Some(2), json!({"action":"update","id":999,"content":"接口返回 JSON"})).unwrap();
+    assert_eq!(legacy_updated["memory"]["id"], uuid);
+    assert_eq!(legacy_updated["memory"]["revision"], 3);
 }
