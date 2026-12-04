@@ -134,5 +134,80 @@ describe("ButlerContactList", () => {
         expect(contactAvatar).toHaveAttribute("data-avatar-state", "alerting");
         expect(contactAvatar).toHaveStyle({ width: "36px", height: "36px" });
         expect(contactAvatar.querySelector("svg")).toHaveAttribute("viewBox", "-12 -12 534 534");
+        expect(container.querySelector('[data-aipp-slot="butler-active-summary"]')).toBeNull();
+        expect(container.querySelector('[data-aipp-slot="butler-active-section"]')).toBeNull();
+    });
+
+    it("should pin active assistants and typing groups into the top summary and active section with quick jump", () => {
+        const onSelect = vi.fn();
+        const onSelectGroup = vi.fn();
+        const contacts = [
+            { id: 8, name: "代码助手", assistant_type: 0 },
+            { id: 9, name: "翻译助手", assistant_type: 0 },
+        ];
+        const group = {
+            id: 3,
+            name: "研发群",
+            members: [
+                { id: 1, assistant_id: 0, name: "总管家", conversation_id: 10, is_chief: true },
+                { id: 2, assistant_id: 8, name: "代码助手", conversation_id: 11, is_chief: false },
+            ],
+            last_message: null,
+            updated_at: "2026-11-16T00:00:00Z",
+            typing: [2],
+        };
+        const { container } = render(<ButlerContactList
+            chief="总管家"
+            contacts={contacts}
+            ready
+            previews={[]}
+            plugins={[]}
+            error=""
+            onRefresh={() => {}}
+            onSelect={onSelect}
+            onSearch={() => {}}
+            onOpenSettings={() => {}}
+            onAssistantAction={() => {}}
+            groups={[group]}
+            onSelectGroup={onSelectGroup}
+            onCreateGroup={() => {}}
+            onDeleteGroup={() => {}}
+            activity={{
+                visuals: new Map([[8, { state: "coding", label: "编程中" }]]),
+                approvals: new Set(),
+                unread: new Set([8]),
+                error: "",
+                acknowledge: undefined,
+            }}
+        />);
+
+        const summary = container.querySelector('[data-aipp-slot="butler-active-summary"]') as HTMLElement;
+        expect(summary).toBeTruthy();
+        expect(summary).toHaveTextContent("2 位工作中");
+
+        const activeSection = container.querySelector('[data-aipp-slot="butler-active-section"]') as HTMLElement;
+        expect(activeSection).toBeTruthy();
+        expect(activeSection.querySelector('[data-butler-active-id="assistant:8"]')).toBeTruthy();
+        expect(activeSection.querySelector('[data-butler-active-id="group:3"]')).toBeTruthy();
+        expect(activeSection.querySelectorAll(".butler-avatar-ring")).toHaveLength(2);
+
+        // 活跃项只在顶部进行中区显示，不在下方排序区重复渲染；空闲项留在下方。
+        expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toBeNull();
+        expect(container.querySelector('[data-butler-sort-id="group:3"]')).toBeNull();
+        expect(container.querySelector('[data-butler-sort-id="assistant:9"]')).toBeTruthy();
+
+        // 干活且有未读时仍保留未读蓝点。
+        const activeAssistantRow = activeSection.querySelector('[data-butler-active-id="assistant:8"]') as HTMLElement;
+        expect(activeAssistantRow.querySelector('[aria-label="未读"]')).toBeTruthy();
+
+        // 群头像里正在输入的成员同步进入动画态。
+        const groupAvatar = activeSection.querySelector('[data-aipp-slot="butler-group-avatar"]') as HTMLElement;
+        expect(groupAvatar.querySelector('[data-avatar-state="streaming"]')).toBeTruthy();
+
+        // 点击顶部汇总条里的快速跳转小头像可直接切换。
+        fireEvent.click(screen.getByRole("button", { name: "切换到 代码助手" }));
+        expect(onSelect).toHaveBeenCalledWith(contacts[0]);
+        fireEvent.click(screen.getByRole("button", { name: "切换到 研发群" }));
+        expect(onSelectGroup).toHaveBeenCalledWith(group);
     });
 });

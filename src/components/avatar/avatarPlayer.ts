@@ -69,11 +69,24 @@ export class AvatarPlayer {
     private outgoing: MorphKind | null = null;
     private kindTime = 0;
     private outgoingTime = 0;
+    /** 忙碌状态在「图形特效(morph) ⇄ 本体演出(body)」间轮换的节拍器。 */
+    private segment: "morph" | "body" = "morph";
+    private segmentElapsed = 0;
+    private segmentDuration = 4.2;
+    private morphCycle = 0;
+    private bodyVisit = 0;
     constructor(state: AvatarState = "idle", seed = 1) {
         this.state = resolveRecipeState(state); this.randomState = seed || 1;
         this.clip = avatarRecipes[this.state].clips[0];
         this.choose();
+        this.resetSegment();
         if (this.state === "idle") this.phase = this.random() * avatarClips[this.clip].duration;
+    }
+    private resetSegment() {
+        this.segment = "morph";
+        this.segmentElapsed = 0;
+        this.morphCycle = 0;
+        this.segmentDuration = 3.6 + this.random() * 1.4;
     }
     private random() {
         let n = this.randomState | 0; n ^= n << 13; n ^= n >>> 17; n ^= n << 5;
@@ -92,6 +105,7 @@ export class AvatarPlayer {
         if (resolved === this.state) return;
         this.from = { ...this.pose }; this.bridge = 0.42;
         this.state = resolved; this.elapsed = 0; this.phase = 0; this.bag = []; this.choose();
+        this.resetSegment();
     }
     advance(seconds: number, compact = false) {
         // Caller suspends offscreen; bound late frames so resuming cannot skip a performance.
@@ -102,7 +116,8 @@ export class AvatarPlayer {
             this.setState(recipe.next as RecipeState); recipe = avatarRecipes[this.state];
         }
         const effect: AvatarEffect = recipe.effect ?? "none";
-        this.updateMorph(isMorphKind(effect) ? effect : null, dt);
+        const activeMorph = this.resolveMorphKind(recipe, effect, dt);
+        this.updateMorph(activeMorph, dt);
         const amount = this.morphAmount.x;
         // 变形期间 clip 减速，避免缩小的圆核还在大幅摇头晃脑。
         this.phase += dt * (recipe.tempo ?? 1) * (1 - 0.85 * amount);
@@ -124,12 +139,38 @@ export class AvatarPlayer {
         target.left = clamp(target.left, 0.03, 1.6); target.right = clamp(target.right, 0.03, 1.6);
         target.happy = clamp(target.happy, 0, 1); target.sad = clamp(target.sad, 0, 1);
         if (compact) {
-            target.x *= 0.15; target.y *= 0.18; target.roll *= 0.4; target.yaw *= 0.6;
-            target.sx = 1 + (target.sx - 1) * 0.25; target.sy = 1 + (target.sy - 1) * 0.25;
+            target.x *= 0.48; target.y *= 0.52; target.roll *= 0.72; target.yaw *= 0.85;
+            target.sx = 1 + (target.sx - 1) * 0.6; target.sy = 1 + (target.sy - 1) * 0.6;
         }
         this.pose = target;
         this.amount = amount;
-        return { pose: target, amount, effect, time: this.time, state: this.state, clip: this.clip, morph: this.morphFrame() };
+        return { pose: target, amount, effect, time: this.time, state: this.state, clip: this.clip, segment: this.segment, bodyVisit: this.bodyVisit, morph: this.morphFrame() };
+    }
+
+    /** 决定当前帧应显示的图形特效：可轮换的工作态在 A 段(图形) 与 B 段(本体) 之间错峰交替。 */
+    private resolveMorphKind(recipe: StateRecipe, effect: AvatarEffect, dt: number): MorphKind | null {
+        if (!isMorphKind(effect)) return null;
+        if (!recipe.alternate) return effect;
+        this.segmentElapsed += dt;
+        if (this.segmentElapsed >= this.segmentDuration) {
+            this.segmentElapsed = 0;
+            if (this.segment === "morph") {
+                this.segment = "body";
+                this.segmentDuration = 3.6 + this.random() * 1.8;
+                this.choose();
+                this.phase = 0;
+                this.bodyVisit += 1;
+            } else {
+                this.segment = "morph";
+                this.morphCycle += 1;
+                this.segmentDuration = 3.6 + this.random() * 1.4;
+            }
+        }
+        if (this.segment === "body") return null;
+        if (recipe.altEffect && isMorphKind(recipe.altEffect) && this.morphCycle % 2 === 1) {
+            return recipe.altEffect;
+        }
+        return effect;
     }
 
     /** 装饰行为器：amount 管「在不在」，swap 管「换没换」，spin 管「进退场转身」。 */

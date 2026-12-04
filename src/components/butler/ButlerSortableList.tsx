@@ -1,10 +1,13 @@
 import { GripVertical } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 
 interface Row { id: string; label: string; content: ReactNode; hidden?: boolean }
+
+const ROW_EASE = [0.22, 1, 0.36, 1] as const;
 
 const legacyKey = "butler-contact-order";
 function readLegacy(): string[] {
@@ -64,9 +67,17 @@ export default function ButlerSortableList({ rows, assistantsOnly = false }: { r
         return { id, after: event.clientY > rect.top + rect.height / 2 };
     }
 
-    return <div>{ordered.map((id, index) => {
+    const reduced = useReducedMotion();
+    const rowTransition = reduced ? { duration: 0 } : { duration: 0.24, ease: ROW_EASE };
+
+    return <div><AnimatePresence initial={false}>{ordered.map((id, index) => {
         const row = byId.get(id)!;
-        return <div key={id} data-butler-sort-id={id} className="group/sort relative flex items-center">
+        return <motion.div key={id} data-butler-sort-id={id} layout={reduced ? false : "position"}
+            initial={reduced ? false : { opacity: 0, height: 0, y: 6 }}
+            animate={{ opacity: 1, height: "auto", y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, height: 0, y: -4 }}
+            transition={rowTransition}
+            className="group/sort relative flex items-center overflow-hidden">
             <div className="min-w-0 flex-1">{row.content}</div>
             {ordered.length > 1 &&
             <button type="button" disabled={!loaded} aria-label={`调整顺序：${row.label}`}
@@ -97,6 +108,6 @@ export default function ButlerSortableList({ rows, assistantsOnly = false }: { r
                     if (ordered[index + delta]) move(id, ordered[index + delta], delta > 0);
                 }}><GripVertical size={14}/></button>}
             {target?.id === id && <span className={`pointer-events-none absolute inset-x-0 h-0.5 bg-primary ${target.after ? "bottom-0" : "top-0"}`}/>}
-        </div>;
-    })}</div>;
+        </motion.div>;
+    })}</AnimatePresence></div>;
 }

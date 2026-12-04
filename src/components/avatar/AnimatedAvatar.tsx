@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { AnimatePresence, motion, useMotionValue, useSpring, useTransform } from "motion/react";
 import type { ButlerAppearance } from "@/components/butler/butlerAppearance";
-import { actionDurations, avatarDefinitions, type AvatarAction, type AvatarDefinition, type AvatarState } from "./avatarDefinition";
+import { actionDuration, actionDurations, avatarDefinitions, type AvatarAction, type AvatarDefinition, type AvatarState } from "./avatarDefinition";
 import { useAvatarRegistrySnapshot } from "./avatarRegistry";
 import { DeclarativeArtwork, formatVectorTransform, type VectorColorPalette, type VectorLayer } from "./DeclarativeArtwork";
 import { BaseballCapArtwork, CrownArtwork, HeadphonesArtwork, BlushArtwork, BowBellArtwork, GlassesArtwork, HatArtwork, FlowerArtwork, SunglassesArtwork, ThickBrowsArtwork } from "./AvatarAccessories";
@@ -57,9 +57,9 @@ export default function AnimatedAvatar({ appearance, definitionOverride, size = 
 
     const id = useId().replace(/:/g, "");
     const ref = useRef<HTMLSpanElement>(null);
-    const { active, action, sequence } = useAvatarMotion(ref, animated && appearance.motion, state, actionRequest, `${appearance.accessories.eyes}-${appearance.accessories.head}`, appearance.shape);
+    const { active, action: externalAction, sequence: externalSequence } = useAvatarMotion(ref, animated && appearance.motion, state, actionRequest, `${appearance.accessories.eyes}-${appearance.accessories.head}`, appearance.shape);
     const full = !(compact ?? size < 48);
-    const performance = useAvatarPerformance(action ? "idle" : state, active, !full, id);
+    const performance = useAvatarPerformance(externalAction ? "idle" : state, active, !full, id);
     const v = performance.values;
     const m = performance.morph;
 
@@ -69,6 +69,35 @@ export default function AnimatedAvatar({ appearance, definitionOverride, size = 
     const headEntry = headItem ? registry.accessoryMap.get(headItem) : undefined;
     const pluginFaceAcc = faceEntry?.slot === "eyes" ? faceEntry.plugin : undefined;
     const pluginHeadAcc = headEntry?.slot === "head" ? headEntry.plugin : undefined;
+
+    // 忙碌状态从图形特效切回本体演出（B 段）时，偶发播放已佩戴配饰的专属小动作（冷却 12s，外部 actionRequest 优先）。
+    const [autoAction, setAutoAction] = useState<{ action: AvatarAction; sequence: number } | null>(null);
+    const lastAutoActionAt = useRef(0);
+    const faceAction = faceEntry?.action ?? null;
+    const headAction = headEntry?.action ?? null;
+    useEffect(() => {
+        if (!active || externalAction || performance.segment !== "body") {
+            setAutoAction(null);
+            return;
+        }
+        if (performance.bodyVisit <= 0 || actionRequest) return;
+        const equippedActions = [faceAction, headAction].filter((item): item is AvatarAction => item !== null);
+        if (!equippedActions.length) return;
+        const now = Date.now();
+        if (now - lastAutoActionAt.current < 12000) return;
+        const seedHash = [...id].reduce((sum, ch) => (sum * 31 + ch.charCodeAt(0)) | 0, performance.bodyVisit * 131);
+        if (Math.abs(seedHash) % 100 >= 38) return;
+        const picked = equippedActions[Math.abs(seedHash) % equippedActions.length];
+        let clearTimer: ReturnType<typeof setTimeout> | undefined;
+        const startTimer = setTimeout(() => {
+            lastAutoActionAt.current = Date.now();
+            setAutoAction(prev => ({ action: picked, sequence: (prev?.sequence ?? 0) + 1 }));
+            clearTimer = setTimeout(() => setAutoAction(null), actionDuration(picked, appearance.shape));
+        }, 420);
+        return () => { clearTimeout(startTimer); clearTimeout(clearTimer); };
+    }, [active, externalAction, actionRequest, performance.bodyVisit, performance.segment, faceAction, headAction, appearance.shape, id]);
+    const action = externalAction ?? (active ? autoAction?.action ?? null : null);
+    const sequence = externalAction ? externalSequence : (autoAction?.sequence ?? 0);
 
     const glasses = faceItem === "round-glasses" || pluginFaceAcc?.action === "glasses";
     const hat = headItem === "beret" || headItem === "baseball-cap" || headItem === "baseball-cap-left" || pluginHeadAcc?.action === "hat";
@@ -86,7 +115,7 @@ export default function AnimatedAvatar({ appearance, definitionOverride, size = 
     const eyeOpacity = useTransform(() => Math.max(0, 1-m.amount.get()*2.2));
     const currentWeight = useTransform(() => m.amount.get()*(performance.outgoing ? m.swap.get() : 1));
     const outgoingWeight = useTransform(() => m.amount.get()*(1-m.swap.get()));
-    const confettiOpacity = useTransform((): number => active && full ? 1 : 0);
+    const confettiOpacity = useTransform((): number => active ? 1 : 0);
     const targetX = useMotionValue(0);
     const targetY = useMotionValue(0);
     const gazeX = useSpring(targetX, { stiffness: 150, damping: 22 });
@@ -97,7 +126,7 @@ export default function AnimatedAvatar({ appearance, definitionOverride, size = 
     // 转身起步时眼睛先往转向一侧滑，给出方向感（随后眼睛淡出）。
     const faceX = useTransform(() => Math.sin(v.yaw.get()*Math.PI/180)*28 + Math.sin(m.spin.get())*40 + gazeX.get() + v.gazeX.get());
     const faceY = useTransform(() => v.pitch.get()*0.55 + gazeY.get() + v.gazeY.get());
-    const performing = (name: AvatarAction, equipped: boolean) => active && full && equipped && action === name;
+    const performing = (name: AvatarAction, equipped: boolean) => active && equipped && action === name;
     const takingGlasses = performing("glasses", glasses);
     const hatTilt = headItem === "baseball-cap-left" ? 15 : -15;
     const correctingCrown = (headItem === "crown" || pluginHeadAcc?.action === "straighten-crown") && action === "straighten-crown";
@@ -303,7 +332,7 @@ export default function AnimatedAvatar({ appearance, definitionOverride, size = 
             {active && <g transform={`translate(255 ${morphCenterY})`}>
                 {performance.outgoing && <MorphParts key={`out-${performance.outgoing}`} kind={performance.outgoing} time={m.outgoingTime} weight={outgoingWeight} color={coreColor} />}
                 {performance.kind && <MorphParts key={performance.kind} kind={performance.kind} time={m.kindTime} weight={currentWeight} color={coreColor} />}
-                {performance.overlay && full && <g transform="translate(0 -30)"><ConfettiOverlay time={performance.time} opacity={confettiOpacity} /></g>}
+                {performance.overlay && <g transform={full ? "translate(0 -30)" : "translate(0 -15) scale(0.85)"}><ConfettiOverlay time={performance.time} opacity={confettiOpacity} /></g>}
             </g>}
         </svg>
     </span>;

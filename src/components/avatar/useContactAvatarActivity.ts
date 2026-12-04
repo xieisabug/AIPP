@@ -6,7 +6,7 @@ import type { AvatarState } from "./avatarDefinition";
 import { BUTLER_PROGRESS_EVENT, type ButlerProgressSummary } from "@/components/butler/butlerProgress";
 import type { ContactPreview } from "@/components/butler/ButlerContactList";
 import { APPROVAL_ATTENTION_EVENT } from "@/hooks/useApprovalAttention";
-import { BUSY_STATES, updateNativeActivity, type NativeActivity, contactVisual, successful, terminal, type ContactActivity, type ContactDetail, type ContactFeedback, type ContactVisual } from "./contactActivity";
+import { BUSY_STATES, IN_PROGRESS_STATES, updateNativeActivity, type NativeActivity, contactVisual, successful, terminal, type ContactActivity, type ContactDetail, type ContactFeedback, type ContactVisual } from "./contactActivity";
 
 // 运行态在工具轮次之间的短暂空闲窗口，见 ConversationActivityManager::recompute_focus。
 const IDLE_GAP_MS = 1200;
@@ -244,11 +244,16 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
     }, [main]);
     useEffect(() => { controller?.acknowledge(selected ?? 0); }, [selected, controller]);
     const displayed = new Map(visuals);
+    const unread = new Set<number>();
     for (const preview of previews) {
         if (!preview.unread || preview.assistantId === selected) continue;
-        if (!approvals.has(preview.assistantId)) {
+        unread.add(preview.assistantId);
+        const current = displayed.get(preview.assistantId);
+        // 正在干活或等待回复时不让未读感叹号盖掉工作动画；未读仍通过 unread 集合在右侧蓝点提示。
+        const inProgress = current ? IN_PROGRESS_STATES.has(current.state) : false;
+        if (!approvals.has(preview.assistantId) && !inProgress) {
             displayed.set(preview.assistantId, { state: "alerting", label: "有未读消息" });
         }
     }
-    return { visuals: displayed, approvals, error, acknowledge: controller?.acknowledge };
+    return { visuals: displayed, approvals, unread, error, acknowledge: controller?.acknowledge };
 }

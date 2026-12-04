@@ -15,18 +15,21 @@ export function useAvatarPerformance(state: AvatarState, active: boolean, compac
     const player = useRef<AvatarPlayer | null>(null);
     if (!player.current) player.current = new AvatarPlayer(state, [...seed].reduce((sum, char) => sum * 31 + char.charCodeAt(0) | 0, 7));
     const [playingState, setPlayingState] = useState(resolveRecipeState(state));
-    // 装饰种类只在切换时变化，用 React state 驱动图元结构；逐帧量走 motion value。
+    // 装饰种类与轮换段落只在切换时变化，用 React state 驱动图元结构与偶发配饰动作；逐帧量走 motion value。
     const [kinds, setKinds] = useState<{ kind: MorphKind | null; outgoing: MorphKind | null }>({ kind: null, outgoing: null });
-    useEffect(() => { player.current!.setState(state); setPlayingState(resolveRecipeState(state)); }, [state]);
+    const [segmentInfo, setSegmentInfo] = useState<{ segment: "morph" | "body"; bodyVisit: number }>({ segment: "morph", bodyVisit: 0 });
+    useEffect(() => { player.current!.setState(state); setPlayingState(resolveRecipeState(state)); setSegmentInfo({ segment: "morph", bodyVisit: 0 }); }, [state]);
     useEffect(() => {
         if (!active) {
             for (const key of Object.keys(restPose) as (keyof AvatarPose)[]) values[key].set(restPose[key]);
             for (const key of morphKeys) morph[key].set(morphRest[key]);
             setKinds({ kind: null, outgoing: null });
+            setSegmentInfo({ segment: "morph", bodyVisit: 0 });
             return;
         }
         let frame = 0, last = 0, lastState = player.current!.state;
         let lastKind: MorphKind | null = null, lastOutgoing: MorphKind | null = null;
+        let lastSegment: "morph" | "body" = "morph", lastBodyVisit = 0;
         const tick = (now: number) => {
             const sampled = player.current!.advance(last ? (now - last) / 1000 : 0, compact);
             last = now;
@@ -40,6 +43,10 @@ export function useAvatarPerformance(state: AvatarState, active: boolean, compac
                 lastKind = m.kind; lastOutgoing = m.outgoing;
                 setKinds({ kind: m.kind, outgoing: m.outgoing });
             }
+            if (sampled.segment !== lastSegment || sampled.bodyVisit !== lastBodyVisit) {
+                lastSegment = sampled.segment; lastBodyVisit = sampled.bodyVisit;
+                setSegmentInfo({ segment: sampled.segment, bodyVisit: sampled.bodyVisit });
+            }
             if (sampled.state !== lastState) { lastState = sampled.state; setPlayingState(sampled.state); }
             frame = requestAnimationFrame(tick);
         };
@@ -47,5 +54,5 @@ export function useAvatarPerformance(state: AvatarState, active: boolean, compac
         return () => cancelAnimationFrame(frame);
     }, [active, compact, values, morph, time]);
     const recipe: StateRecipe = avatarRecipes[playingState];
-    return { values, morph, time, ...kinds, overlay: recipe.effect === "confetti" ? "confetti" as const : null, playingState };
+    return { values, morph, time, ...kinds, ...segmentInfo, overlay: recipe.effect === "confetti" ? "confetti" as const : null, playingState };
 }

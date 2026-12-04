@@ -157,4 +157,12 @@ describe("contact activity subscriptions", () => {
         await act(async () => { await emit("approval_attention_changed", { conversation_id: 3 }); });
         await waitFor(() => expect(result.current.approvals.has(8)).toBe(false));
     });
+    it("should keep a busy assistant's working state even when unread replies exist", async () => {
+        const running = { ...row(), runtime: { ...row().runtime, is_running: true, phase: "assistant_streaming" as const } };
+        mockInvokeHandler("list_butler_contact_activity", () => [running]);
+        const previews = [{ assistantId: 8, conversationId: 3, messageId: 10, replyId: 10, unread: true, preview: "进度" }];
+        const { result } = renderHook(() => useContactAvatarActivity("1", previews, -1));
+        await waitFor(() => expect(result.current.visuals.get(8)?.state).toBe("streaming"));
+        expect(result.current.unread.has(8)).toBe(true);
+    });
 });

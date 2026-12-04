@@ -32,6 +32,9 @@ export const BUSY_STATES = new Set<AvatarState>([
     "writing", "coding", "running", "loading", "controlling", "sending", "spawning",
 ]);
 
+/** 需要在侧栏突出展示为「进行中」的活动态（含等待用户/协作回答，不含纯未读提醒、空闲和短收尾反馈）。 */
+export const IN_PROGRESS_STATES = new Set<AvatarState>([...BUSY_STATES, "waiting"]);
+
 const CODE_FILE = /\.(rs|ts|tsx|js|jsx|mjs|cjs|py|go|java|kt|kts|swift|c|cc|cpp|h|hpp|cs|rb|php|vue|svelte|sh|bash|ps1|sql|lua|dart|scala|zig)$/i;
 const toolVisuals: [string[], ContactVisual][] = [
     [["search_web", "search", "search_own_history", "search_bot_history"], { state: "searching", label: "搜索中" }],
