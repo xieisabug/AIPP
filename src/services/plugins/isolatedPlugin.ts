@@ -27,6 +27,7 @@ export async function startIsolatedPlugin(plugin: PluginIdentity, source: string
     vm.runtime.setInterruptHandler(() => Date.now() > deadline);
     const runs = new Map<number, { finish: (value: unknown) => void; fail: (error: Error) => void }>();
     let nextRun = 0;
+    let openForms = 0;
 
     function evaluate(js: string): unknown {
         if (!vm.alive) throw Error('插件已停止');
@@ -51,10 +52,14 @@ export async function startIsolatedPlugin(plugin: PluginIdentity, source: string
         if (vm.alive) vm.dispose();
     }
 
-    function run(js: string): Promise<unknown> {
+    function run(js: string, interactive = false): Promise<unknown> {
         const id = ++nextRun;
         return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => stop(Error('插件响应超时')), 60_000);
+            const timeout = () => {
+                if (interactive && openForms > 0) timer = setTimeout(timeout, 60_000);
+                else stop(Error('插件响应超时'));
+            };
+            let timer = setTimeout(timeout, 60_000);
             runs.set(id, { finish(value) { clearTimeout(timer); resolve(value); }, fail(error) { clearTimeout(timer); reject(error); } });
             try {
                 evaluate(`Promise.resolve(${js}).then(v=>hostFinish(${id},true,JSON.stringify(v??null)),e=>hostFinish(${id},false,String(e)));void 0`);
@@ -66,11 +71,14 @@ export async function startIsolatedPlugin(plugin: PluginIdentity, source: string
     // Guest requests select from a fixed map. No host objects, callable references or IPC commands cross the boundary.
     vm.newFunction('hostRequest', (token, name, payload) => {
         const id = vm.getNumber(token);
-        const method = methods.get(vm.getString(name));
+        const methodName = vm.getString(name);
+        const method = methods.get(methodName);
         const args: never[] = JSON.parse(vm.getString(payload));
         void Promise.resolve().then(() => {
             if (!vm.alive || !method || !Array.isArray(args)) throw Error('该操作未授权');
-            return method(...args);
+            if (methodName !== "ui.form") return method(...args);
+            openForms++;
+            return Promise.resolve().then(() => method(...args)).finally(() => openForms--);
         }).then(value => settle(true, value), error => settle(false, String(error)));
         function settle(ok: boolean, value: unknown) {
             if (!vm.alive) return;
@@ -98,21 +106,27 @@ export async function startIsolatedPlugin(plugin: PluginIdentity, source: string
         const props = {
             title: typeof item.title === 'string' ? item.title : undefined,
             disabled: item.disabled === true,
-            onClick: typeof item.click === 'number' ? () => { void run(`clicks.get(${encode(item.click)})?.()`).catch(e => console.error(e)); } : undefined,
+            onClick: typeof item.click === 'number' ? () => { void run(`clicks.get(${encode(item.click)})?.()`, true).catch(e => console.error(e)); } : undefined,
         };
         return createElement(item.type, props, ...(item.children ?? []).map(child => safeNode(child, depth + 1)));
     }
 
-    function render(method: string, id: string, context?: Record<string, unknown>) {
+    function allowedContext(context?: Record<string, unknown>) {
         // Host view contexts can include message text. Only send it with conversation.read.
         const input: Record<string, unknown> = {};
-        for (const key of ['conversationId','messageId','assistantId','groupId','groupMessageSeq','activeTheme','messageType']) {
+        for (const key of ['conversationId','messageId','assistantId','groupId','groupMessageSeq','messageUid','cardType','activeTheme','messageType']) {
             const value = context?.[key];
             if (typeof value === 'string' || typeof value === 'number') input[key] = value;
         }
+        if (hasPluginPermission(plugin.permissions, 'group.records') && Array.isArray(context?.records)) input.records = context.records;
         if (hasPluginPermission(plugin.permissions, 'conversation.read') && typeof context?.messageContent === 'string') {
             input.messageContent = context.messageContent;
         }
+        return input;
+    }
+
+    function render(method: string, id: string, context?: Record<string, unknown>) {
+        const input = allowedContext(context);
         const json = evaluate(`render(${encode(method)},${encode(id)},${encode(input)})`);
         return safeNode(JSON.parse(String(json)));
     }
@@ -127,6 +141,7 @@ export async function startIsolatedPlugin(plugin: PluginIdentity, source: string
             instance: {
                 config: () => ({ name: plugin.name, type: [] }),
                 onPluginLoad() {},
+                onCommand: async (command, context) => { await run("instance.onCommand(" + encode(command) + "," + encode(allowedContext(context)) + ")", true); },
                 renderView: (id: string, context?: Record<string, unknown>) => render('renderView', id, context),
                 renderAction: (id: string, context?: Record<string, unknown>) => render('renderAction', id, context),
                 renderSlot: (id: string, context?: Record<string, unknown>) => render('renderSlot', id, context),

@@ -147,6 +147,42 @@ beforeEach(() => {
 });
 
 describe("ButlerGroupChat", () => {
+    it("enables a group app, publishes a relay to selected members, and keeps a failed draft", async () => {
+        let enabled = false;
+        let attempts = 0;
+        const create = vi.fn();
+        mockInvokeHandler("list_group_apps", () => [{ id: 8, code: "sample-relay", enabled, records: [],
+            app: { title: "群接龙", card: { createLabel: "发起接龙", topicLabel: "接龙问题", closeLabel: "结束接龙", choices: false } } }]);
+        mockInvokeHandler("group_app_action", args => {
+            expect(args?.groupId).toBe(7);
+            expect(args?.pluginId).toBe(8);
+            const action = args?.action as { type: string; enabled: boolean };
+            if (action.type === "enable") enabled = action.enabled;
+            if (action.type === "create") {
+                create(action);
+                if (++attempts === 1) throw new Error("发布失败");
+            }
+        });
+        renderChat();
+        fireEvent.click(await screen.findByTitle("群聊信息"));
+        let dialog = within(screen.getByRole("dialog"));
+        fireEvent.mouseDown(dialog.getByRole("tab", { name: "群应用" }), { button: 0 });
+        fireEvent.click(await dialog.findByRole("switch", { name: "群接龙" }));
+        await waitFor(() => expect(dialog.getByRole("switch")).toBeChecked());
+        fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+        fireEvent.click(await screen.findByRole("button", { name: "发起接龙" }));
+        dialog = within(screen.getByRole("dialog"));
+        fireEvent.change(dialog.getByLabelText("接龙问题"), { target: { value: "本周的阻塞？" } });
+        fireEvent.click(dialog.getByLabelText("写作助手"));
+        fireEvent.click(dialog.getByRole("button", { name: "发布" }));
+        expect(await dialog.findByRole("alert")).toHaveTextContent("发布失败");
+        expect(dialog.getByLabelText("接龙问题")).toHaveValue("本周的阻塞？");
+        fireEvent.click(dialog.getByRole("button", { name: "发布" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(create.mock.calls[0][0]).toMatchObject({ topic: "本周的阻塞？", members: [1] });
+        expect(create.mock.calls[1][0].key).toBe(create.mock.calls[0][0].key);
+    });
+
     it("should update an old badge without fetching history or replacing either message", async () => {
         renderChat();
         const body = await screen.findByText("帮我写周报");
@@ -689,14 +725,14 @@ describe("ButlerGroupChat", () => {
         ] });
         api.getButlerGroup.mockResolvedValue(stored);
         const first = renderChat();
-        await screen.findByRole("link", { name: "report.pdf" });
+        await screen.findByRole("link", { name: /^report\.pdf\s+PDF 文件.*打开预览$/ });
         first.unmount();
         renderChat();
         fireEvent.click(await screen.findByRole("button", { name: "点击使用系统默认程序打开图片" }));
         await waitFor(() => expect(invoke).toHaveBeenCalledWith("open_image", {
             imageData: screenshot, conversationId: "7", messageId: "73",
         }));
-        expect(screen.getByRole("link", { name: "report.pdf" })).toBeInTheDocument();
+        expect(screen.getByRole("link", { name: /^report\.pdf\s+PDF 文件.*打开预览$/ })).toBeInTheDocument();
     });
 
     it("should show who is typing and offer stop when members are replying", async () => {

@@ -142,6 +142,7 @@ pub fn is_review_exempt_tool(
             "preview_message" | "report_progress" => true,
             // 助手间消息只发起内部协作；接收方后续工具调用仍独立审核。
             "message_bot" => true,
+            name if crate::api::group_apps::tool_name(name) => true,
             "search_own_history" | "search_bot_history" | "read_bot_message_context" | "read_group_history" | "react_to_group_message" | "list_group_emojis"
             | "read_work_context" | "list_assistants" | "get_assistant_details" | "get_assistant_exchange" => true,
             "butler_memory" => matches!(args["action"].as_str(), Some("remember" | "recall" | "update" | "forget" | "source")),

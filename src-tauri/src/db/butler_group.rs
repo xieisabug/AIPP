@@ -212,6 +212,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     }
     install_sync_schema(conn)?;
     super::butler_group_reactions::schema(conn)?;
+    conn.execute_batch(include_str!("group_apps.sql"))?;
     if !table_exists(conn, "butler_group_event")? {
         return Ok(());
     }
@@ -269,6 +270,8 @@ pub struct GroupFile {
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Message {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_uid: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reactions: Option<super::butler_group_reactions::Summary>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -374,7 +377,7 @@ fn member_row(r: &Row<'_>) -> rusqlite::Result<Member> {
 }
 fn message_row(r: &Row<'_>) -> rusqlite::Result<Message> {
     Ok(Message {
-        reactions: None,
+        message_uid: None, reactions: None,
         group_id: r.get(0)?, seq: r.get(1)?, sender_member: r.get(2)?, sender_assistant: r.get(3)?,
         sender_name: r.get(4)?, kind: r.get(5)?, body: r.get(6)?, reply_to: r.get(7)?, created_at: r.get(8)?,
         source_conversation_id: r.get(9)?, source_message_id: r.get(10)?, request_key: r.get(11)?, attachment_list: Vec::new(),
@@ -474,7 +477,7 @@ pub fn message(conn: &Connection, group: i64, seq: i64) -> Result<Message> {
 }
 
 fn public_messages_sql() -> String {
-    format!("SELECT {MESSAGE_COLUMNS},source.content,source.metadata_json FROM butler_chat_group_message
+    format!("SELECT {MESSAGE_COLUMNS},source.content,source.metadata_json,(SELECT p.uid FROM butler_group_position p WHERE p.group_id=butler_chat_group_message.group_id AND p.local_seq=butler_chat_group_message.seq) FROM butler_chat_group_message
         LEFT JOIN message source ON source.id=source_message_id AND source.conversation_id=source_conversation_id")
 }
 
@@ -495,6 +498,7 @@ fn load_files(conn: &Connection, mut row: Message, previews: bool) -> rusqlite::
 
 fn public_message_row(r: &Row<'_>) -> rusqlite::Result<Message> {
     let mut row = message_row(r)?;
+    row.message_uid = r.get(14)?;
     row.body = public_body(row.body, r.get(12)?, r.get(13)?);
     Ok(row)
 }
@@ -668,7 +672,7 @@ pub(crate) fn free_position(conn: &Connection, group: i64, preferred: i64) -> ru
     Ok(next)
 }
 
-fn notice(tx: &Connection, group: i64, kind: &str, body: &str) -> Result<Message> {
+pub(crate) fn notice(tx: &Connection, group: i64, kind: &str, body: &str) -> Result<Message> {
     append(tx, group, Sender::System, kind, body, None, None, false)
 }
 
@@ -813,13 +817,19 @@ pub fn post_user(conn: &mut Connection, group: i64, request_key: &str, body: &st
 }
 
 pub fn post_user_files(conn: &mut Connection, group: i64, request_key: &str, body: &str, reply_to: Option<i64>, files: &[i64]) -> Result<Message> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let result = post_user_in(&tx, group, request_key, body, reply_to, files, None)?;
+    tx.commit()?;
+    Ok(result)
+}
+
+pub(crate) fn post_user_in(tx: &Connection, group: i64, request_key: &str, body: &str, reply_to: Option<i64>, files: &[i64], recipients: Option<&[i64]>) -> Result<Message> {
     let key = request_key.trim();
     ensure!(!key.is_empty() && key.len() <= 128, "需要稳定的消息请求标识（1–128 字节）");
     let body = body.trim();
     ensure!(!body.is_empty() || !files.is_empty(), "消息不能为空");
     ensure!(body.chars().count() <= MAX_BODY_CHARS, "消息过长，最多 {MAX_BODY_CHARS} 个字符");
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    get(&tx, group)?;
+    get(tx, group)?;
     let previous: Option<i64> = tx.query_row("SELECT seq FROM butler_chat_group_message WHERE group_id=?1 AND request_key=?2",
         params![group, key], |r| r.get(0)).optional()?;
     if let Some(seq) = previous {
@@ -847,8 +857,9 @@ pub fn post_user_files(conn: &mut Connection, group: i64, request_key: &str, bod
     } else { false };
     let mut result = append(&tx, group, Sender::User, "message", body, reply_to, Some(key), !answered)?;
     if !answered {
-        tx.execute("UPDATE butler_chat_group_turn SET pending_interjection=?2 WHERE group_id=?1 AND state='running'",
-            params![group, result.seq])?;
+        tx.execute("UPDATE butler_chat_group_turn SET pending_interjection=?2 WHERE group_id=?1 AND state='running'
+            AND (?3 IS NULL OR member_id IN (SELECT value FROM json_each(?3)))",
+            params![group, result.seq, recipients.map(serde_json::to_string).transpose()?])?;
     }
     if !files.is_empty() {
         tx.execute("INSERT INTO message(conversation_id,message_type,content,created_time,token_count,input_token_count,output_token_count)
@@ -865,7 +876,7 @@ pub fn post_user_files(conn: &mut Connection, group: i64, request_key: &str, bod
         result.source_message_id = Some(owner);
         result = load_files(&tx, result, true)?;
     }
-    tx.commit()?;
+    super::group_apps::audience(tx, group, result.seq)?;
     Ok(result)
 }
 
@@ -900,6 +911,12 @@ fn insert_turn(tx: &Connection, turn: NewTurn) -> Result<i64> {
 /// 只处理仍在等待调度的消息，调度期间被停止的消息不会再派发。
 pub fn route(conn: &mut Connection, group: i64, seq: i64, responders: &[i64], rounds: i64) -> Result<Vec<i64>> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let created=route_in(&tx,group,seq,responders,rounds)?;
+    tx.commit()?;
+    Ok(created)
+}
+
+pub(crate) fn route_in(tx: &Connection, group:i64, seq:i64, responders:&[i64], rounds:i64) -> Result<Vec<i64>> {
     let state: Option<String> = tx.query_row("SELECT route_state FROM butler_chat_group_message WHERE group_id=?1 AND seq=?2",
         params![group, seq], |r| r.get(0)).optional()?.flatten();
     if state.as_deref() != Some("pending") {
@@ -915,7 +932,6 @@ pub fn route(conn: &mut Connection, group: i64, seq: i64, responders: &[i64], ro
     if responders.is_empty() {
         tx.execute("UPDATE butler_chat_group_message SET route_state='done' WHERE group_id=?1 AND seq=?2", params![group, seq])?;
         notice(&tx, group, "notice", "请 @ 一位成员来回复（配置轻量模型后可以自动安排）")?;
-        tx.commit()?;
         return Ok(Vec::new());
     }
     ensure!(!selected.is_empty(), "调度结果没有有效的群成员");
@@ -925,7 +941,6 @@ pub fn route(conn: &mut Connection, group: i64, seq: i64, responders: &[i64], ro
         created.push(insert_turn(&tx, NewTurn { group, member, trigger: seq, origin: seq, depth: 0, round: 1, rounds })?);
     }
     tx.execute("UPDATE butler_chat_group_message SET route_state='done' WHERE group_id=?1 AND seq=?2", params![group, seq])?;
-    tx.commit()?;
     Ok(created)
 }
 
@@ -1059,12 +1074,13 @@ pub fn start_turn(conn: &mut Connection, id: i64) -> Result<Start> {
     }
     let interjected_after: Option<i64> = tx.query_row("SELECT p.input_through FROM butler_chat_group_turn t
         LEFT JOIN butler_chat_group_turn p ON p.id=t.interjection_of WHERE t.id=?1", [id], |r| r.get(0))?;
-    let (mut input, attachment_ids) = format_input(&tx, &room, &delta, t.trigger_seq, background_through, m.joined_after, interjected_after)?;
+    let (mut input, attachment_ids, included) = format_input(&tx, &room, &delta, t.trigger_seq, background_through, m.joined_after, interjected_after)?;
     if interjected_after.is_some() {
         input.insert_str(0, "上一段执行尚未向群里交付。请接着已有结果处理原任务。如果有操作被中断，先核对实际结果，避免重复执行。\n\n");
     }
     tx.execute("UPDATE butler_chat_group_turn SET state='running', input_through=?2, updated_at=CURRENT_TIMESTAMP WHERE id=?1",
         params![id, room.seq])?;
+    super::group_apps::remember_input(&tx,id,room.id,&included,0)?;
     let started = turn(&tx, id)?;
     let peers = if t.depth == 0 {
         collect(&tx, "SELECT m.name FROM butler_chat_group_turn o JOIN butler_chat_group_member m ON m.id=o.member_id
@@ -1164,6 +1180,7 @@ pub enum Outcome {
 
 fn confirm_delivery(conn: &Connection, t: &Turn) -> Result<()> {
     if let (Some(_), Some(through)) = (t.input_message_id, t.input_through) {
+        super::group_apps::confirm_input(conn,t.id)?;
         conn.execute("UPDATE butler_chat_group_turn SET reaction_feedback=json_object('delivered',reaction_feedback->'$.pending')
             WHERE id=?1 AND json_type(reaction_feedback,'$.pending')='array'", [t.id])?;
         conn.execute("UPDATE butler_chat_group_member SET delivered_through=max(delivered_through,?2) WHERE id=?1",
@@ -1445,7 +1462,7 @@ fn clip_body(body: &str) -> String {
 }
 
 /// 成员看到的是一段普通的聊天记录：谁说了什么、回复了谁。不包含任何调度字段。
-fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq: i64, background_through: Option<i64>, joined_after: i64, interjected_after: Option<i64>) -> Result<(String, Vec<i64>)> {
+fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq: i64, background_through: Option<i64>, joined_after: i64, interjected_after: Option<i64>) -> Result<(String, Vec<i64>, Vec<i64>)> {
     let mut blocks = Vec::new();
     let mut size = 0usize;
     for message in delta.iter().rev() {
@@ -1481,6 +1498,7 @@ fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq
         size += chars;
         blocks.push((message.seq, block, files));
     }
+    let included = blocks.iter().map(|(seq,_,_)| *seq).collect();
     let omitted = delta.len() - blocks.len();
     blocks.reverse();
     let mut text = if interjected_after.is_some() {
@@ -1501,7 +1519,7 @@ fn format_input(conn: &Connection, group: &Group, delta: &[Message], trigger_seq
         }
         text.push_str(&block);
     }
-    Ok((text, attachment_ids))
+    Ok((text, attachment_ids, included))
 }
 
 fn message_or_none(conn: &Connection, group: i64, seq: i64) -> Result<Option<Message>> {

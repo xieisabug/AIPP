@@ -1841,6 +1841,7 @@ impl SyncUiDomains {
 /// Update reader caches before broadcasting invalidations to every window.
 async fn emit_sync_domain_events(app_handle: &AppHandle, types: &HashSet<String>) -> Result<(), String> {
     let mut domains = SyncUiDomains::from_types(types);
+    if types.contains("conversation.group_app_record") || types.contains("conversation.group_app_receipt") { let _ = app_handle.emit("group_apps_changed", ()); }
     if types.contains("assistant") || types.contains("conversation") || types.contains("conversation.group_member") {
         crate::api::assistant_api::type_switch::recover_revisions(app_handle).map_err(|e|e.to_string())?;
         domains.conversation = true;
@@ -3066,7 +3067,8 @@ fn required_sync_owner(object_type: &str, column: &str) -> bool {
             ("assistant.appearance", "assistant_id")
             | ("conversation.group_member", "group_id" | "conversation_id")
             | ("conversation.group_turn", "group_id" | "member_id")
-            | ("conversation.group_message", "group_id")
+            | ("conversation.group_message" | "conversation.group_app_record", "group_id")
+            | ("conversation.group_app_receipt", "message_id" | "assistant_id")
             | ("conversation.proactive_item","source_conversation_id")
             | ("conversation.proactive_occurrence","item_id")
             | ("conversation.proactive_source","item_id")

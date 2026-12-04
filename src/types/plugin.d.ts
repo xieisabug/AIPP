@@ -349,7 +349,24 @@ interface SystemApiMcpToolComponentRegistration {
     shouldRender?: (props: SystemApiMcpToolComponentProps) => boolean;
 }
 
+interface PluginFormSchema {
+    title: string;
+    submitLabel?: string;
+    fields: { key: string; label: string; type: "text" | "textarea" | "date" | "select" | "members" | "list";
+        required?: boolean; options?: {label: string; value: string}[] }[];
+}
+interface PluginGroupContext {
+    groupId: number; groupUid: string;
+    members: {memberId: number; assistantId: number; assistantUid: string; name: string; active: boolean}[];
+}
+interface PluginGroupRecord {
+    collection: string; key: string; data: unknown; seq: number | null; messageUid: string | null;
+}
+type PluginGroupCardInput =
+    | { key: string; topic: string; members: number[]; options?: string[] }
+    | { key: string; body: string; cardType: string; recordCollection: string; recordKey: string; mentions?: number[] };
 interface SystemApiUiKit {
+    form(schema: PluginFormSchema): Promise<Record<string,string | string[]> | null>;
     Alert?: React.ComponentType<any>;
     AlertDescription?: React.ComponentType<any>;
     AlertTitle?: React.ComponentType<any>;
@@ -387,6 +404,18 @@ interface SystemApiUiKit {
 }
 
 interface SystemApi {
+    group: {
+        get(groupId: number): Promise<PluginGroupContext>;
+        messages: { byUid(groupId: number, uids: string[]): Promise<{ messageUid: string; seq: number; body: string; speaker: string; createdAt: string }[]> };
+        locate(groupId: number, messageUid: string): Promise<void>;
+        receipts(groupId: number, message: string | number): Promise<{ name: string; confirmed: boolean }[]>;
+        postCard(groupId: number, card: PluginGroupCardInput): Promise<{ seq: number }>;
+        records: {
+            list(groupId: number, collection: string): Promise<PluginGroupRecord[]>;
+            put(groupId: number, collection: string, key: string, data: unknown, options?: {messageUid?: string}): Promise<void>;
+            remove(groupId: number, collection: string, key: string): Promise<void>;
+        };
+    };
     pluginId: number;
     pluginCode: string;
     listAssistants(): Promise<SystemApiAssistantItem[]>;
@@ -711,6 +740,7 @@ declare class Config {
 declare class AippPlugin {
     onPluginLoad(systemApi: SystemApi): void;
     renderView?(viewId: string, context?: Record<string, unknown>): React.ReactNode;
+    onCommand?(command: string, context: Record<string, unknown>): Promise<void> | void;
     renderAction?(actionId: string, context?: Record<string, unknown>): React.ReactNode;
     renderSlot?(slotId: string, context?: Record<string, unknown>): React.ReactNode;
     config(): Config;

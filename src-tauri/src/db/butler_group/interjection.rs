@@ -97,7 +97,7 @@ pub fn live_text(conn: &Connection, t: &Turn, seq: i64) -> Result<Option<String>
     let m = member(conn, t.member_id)?;
     let delta = messages_between(conn, t.group_id, through, seq)?.into_iter()
         .filter(|message| message.sender_member != Some(m.id)).collect::<Vec<_>>();
-    let (text, files) = format_input(conn, &get(conn, t.group_id)?, &delta, seq, None, m.joined_after, Some(through))?;
+    let (text, files, _) = format_input(conn, &get(conn, t.group_id)?, &delta, seq, None, m.joined_after, Some(through))?;
     Ok(files.is_empty().then_some(text))
 }
 
@@ -120,7 +120,13 @@ fn write_live_text(tx: &Connection, t: &Turn, seq: i64, text: &str) -> Result<()
             "member_id":m.id,"through_seq":seq});
         tx.execute("INSERT INTO message(conversation_id,message_type,content,created_time,token_count,input_token_count,output_token_count,metadata_json)
             VALUES(?1,'user',?2,?3,0,0,0,?4)", params![m.conversation_id,text,Utc::now(),metadata.to_string()])?;
-        tx.execute("UPDATE butler_chat_group_turn SET interjection_input_id=?2 WHERE id=?1", params![t.id, tx.last_insert_rowid()])?;
+        let input = tx.last_insert_rowid();
+        tx.execute("UPDATE butler_chat_group_turn SET interjection_input_id=?2 WHERE id=?1", params![t.id, input])?;
+        let through = t.input_through.context("群回复缺少输入位置")?;
+        let delta = messages_between(tx,t.group_id,through,seq)?.into_iter()
+            .filter(|message|message.sender_member!=Some(m.id)).collect::<Vec<_>>();
+        let (_,_,included) = format_input(tx,&get(tx,t.group_id)?,&delta,seq,None,m.joined_after,Some(through))?;
+        crate::db::group_apps::remember_input(tx,t.id,t.group_id,&included,input)?;
     }
     Ok(())
 }

@@ -19,7 +19,7 @@ export const invoke = vi.fn(
         if (handler) {
             return handler(args) as T;
         }
-        if (cmd === "get_butler_contact_order" || cmd === "get_all_feature_config") return [] as T;
+        if (cmd === "get_butler_contact_order" || cmd === "get_all_feature_config" || cmd === "list_group_apps") return [] as T;
 
         // 默认返回空对象或根据命令返回合理的默认值
         console.warn(`[Mock Tauri] No handler for command: ${cmd}`);

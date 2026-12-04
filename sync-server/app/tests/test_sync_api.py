@@ -72,6 +72,18 @@ def test_group_reactions_are_backfilled_for_v5_readers() -> None:
     assert [c["object_type"] for c in changes] == ["conversation.group_reaction", "conversation.group_emoji"]
 
 
+def test_group_apps_backfill_preserves_older_history_filters() -> None:
+    client = make_client()
+    kinds = ["conversation.group_app_record", "conversation.group_app_receipt"]
+    events = [dict(sample_event(kind, str(i)), object_type=kind) for i, kind in enumerate(kinds)]
+    assert client.post("/v1/sync/push", headers=auth_headers(),
+                       json={"device_id": "device-a", "events": events}).status_code == 200
+    headers = auth_headers(device_id="device-b")
+    assert client.get("/v1/sync/pull?butler_history_v6=true", headers=headers).json()["changes"] == []
+    rows = client.get("/v1/sync/pull?butler_history_v7=true", headers=headers).json()["changes"]
+    assert [row["object_type"] for row in rows] == kinds
+
+
 def test_push_is_idempotent_by_event_id() -> None:
     client = make_client()
     body = {"device_id": "device-a", "events": [sample_event("event-1", "conv-1")]}

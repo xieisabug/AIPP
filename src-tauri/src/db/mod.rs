@@ -1,6 +1,7 @@
 pub mod butler_approval;
 pub mod butler_group;
 pub mod butler_group_reactions;
+pub mod group_apps;
 pub mod butler_goal;
 
 pub mod butler_execution;

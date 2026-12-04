@@ -17,7 +17,7 @@ use crate::db::{
 };
 use crate::state::activity_state::ConversationActivityManager;
 use anyhow::{anyhow, ensure, Context};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -165,6 +165,14 @@ pub async fn tool(
             let mut conn = db.get_connection()?;
             let tx = conn.transaction()?;
             let result = crate::db::butler_group::read_history(&tx, current, request)?;
+            let active = tx.query_row("SELECT t.id,t.group_id FROM butler_chat_group_turn t JOIN butler_chat_group_member m ON m.id=t.member_id
+                WHERE m.conversation_id=?1 AND m.active=1 AND t.state='running' ORDER BY t.id DESC LIMIT 1",
+                [current],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).optional()?;
+            if let Some((turn,group))=active {
+                let after = tx.query_row("SELECT coalesce(max(id),0) FROM message WHERE conversation_id=?1",[current],|r|r.get(0))?;
+                let seqs = result["messages"].as_array().into_iter().flatten().filter_map(|m|m["seq"].as_i64()).collect::<Vec<_>>();
+                crate::db::group_apps::remember_input(&tx,turn,group,&seqs,after)?;
+            }
             tx.commit()?;
             Ok(result)
         }).await?;

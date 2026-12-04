@@ -616,6 +616,17 @@ button.input-area-attachment-name {
     pointer-events: auto;
 }
 
+.input-area-composer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: inherit;
+}
+
+/* 发起按钮在胶囊上方，避免上边框穿过图标与文字。 */
+.input-area-footer[data-layout="legend"] .input-area-composer-actions {
+    transform: translateY(calc(-50% - 5px));
+}
+
 .input-area.bottom:not(.mobile) .input-area-footer {
     left: var(--aipp-composer-legend-left, 118px);
     bottom: var(--aipp-composer-legend-bottom, 73px);

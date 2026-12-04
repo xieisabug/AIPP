@@ -128,6 +128,7 @@ interface InputAreaProps {
      * 两者互不影响：规划期间仍可选择方案确认后的执行审核方式。
      */
     permissionControl?: ReactNode;
+    composerActions?: ReactNode;
     planMode?: boolean;
     planModeSwitching?: boolean;
     onPlanModeToggle?: () => void;
@@ -182,6 +183,7 @@ const InputArea = React.memo(
                 onContextCommand,
                 acpAvailableCommands = EMPTY_ACP_COMMANDS,
                 permissionControl,
+                composerActions,
                 planMode = false,
                 planModeSwitching = false,
                 onPlanModeToggle,
@@ -198,7 +200,7 @@ const InputArea = React.memo(
             const rootRef = useRef<HTMLDivElement>(null);
             const capsuleRef = useRef<HTMLDivElement>(null);
             const showPlanModeToggle = Boolean(onPlanModeToggle) && placement === "bottom";
-            const showFooter = placement === "bottom" && (showPlanModeToggle || Boolean(permissionControl));
+            const showFooter = placement === "bottom" && (showPlanModeToggle || Boolean(permissionControl) || Boolean(composerActions));
             // 桌面端嵌在上边框；窄窗/移动端保留输入框下方一行
             const showModeLegend = showFooter && !isMobile;
             const topChipHeight = showModeLegend ? TOP_CHIP_HEIGHT_WITH_LEGEND : TOP_CHIP_HEIGHT;
@@ -1620,6 +1622,7 @@ const InputArea = React.memo(
                                 )}
                                 <span>{planMode ? "规划" : "先规划"}</span>
                             </button>}
+                            {composerActions && <div className="input-area-composer-actions">{composerActions}</div>}
                             {permissionControl}
                         </div>
                     ) : null}

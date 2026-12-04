@@ -2,6 +2,7 @@ import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "re
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import MessageItem from "@/components/MessageItem";
+import { GroupAppMessageActions, GroupAppMessageFooter, useGroupCardTitle } from "./groupApps";
 import type { Message } from "@/data/Conversation";
 import type { usePluginMessageActions } from "@/components/conversation/usePluginMessageActions";
 import { isUserGroupMessage, parseGroupTime, type ButlerGroupMember, type ButlerGroupMessage } from "@/data/ButlerGroup";
@@ -89,8 +90,8 @@ function ButlerGroupMessageRow({ groupId, message, chatMessage, renderPluginActi
     const close = useCallback(() => setPanel(null), []);
     const hasReactions = !!summary?.items.length;
     const actions = useMemo(() => <>{renderPluginActions?.(chatMessage, {
-        groupId, groupMessageSeq: message.seq, sourceMessageId: message.source_message_id,
-    })}{canReact && <GroupReactionActions open={open} hasReactions={hasReactions} />}<ButlerQuoteButton variant="toolbar" target={{
+        groupId, groupMessageSeq: message.seq, messageUid: message.message_uid, sourceMessageId: message.source_message_id,
+    })}<GroupAppMessageActions message={message} />{canReact && <GroupReactionActions open={open} hasReactions={hasReactions} />}<ButlerQuoteButton variant="toolbar" target={{
         kind: "message", id: message.seq, label: groupSpeaker(message), excerpt: quoteExcerpt(groupMessageExcerpt(message)),
     }} /></>, [chatMessage, groupId, message, renderPluginActions, canReact, open, hasReactions]);
     // 和私聊一样运行/预览代码；成员发言在它自己的执行会话里运行，产物归属不变。
@@ -98,10 +99,12 @@ function ButlerGroupMessageRow({ groupId, message, chatMessage, renderPluginActi
         invoke("run_artifacts", { lang, inputStr: code, conversationId: message.source_conversation_id })
             .catch(error => toast.error(`运行失败：${String(error)}`));
     }, [message.source_conversation_id]);
-    const item = <MessageItem message={chatMessage} conversationId={chatMessage.conversation_id}
+    const title = useGroupCardTitle(message.seq);
+    const visibleMessage = useMemo(() => title ? { ...chatMessage, content: title } : chatMessage, [chatMessage,title]);
+    const item = <MessageItem message={visibleMessage} conversationId={chatMessage.conversation_id}
         renderContextMenuHeader={canReact ? renderMenuHeader : undefined}
-        bubbleFooter={canReact && <GroupReactionFooter groupId={groupId} seq={message.seq} summary={summary}
-            panel={panel} open={open} close={close} toggle={toggle} chiefAssistantId={chiefAssistantId} />}
+        bubbleFooter={canReact && <><GroupAppMessageFooter message={message} /><GroupReactionFooter groupId={groupId} seq={message.seq} summary={summary}
+            panel={panel} open={open} close={close} toggle={toggle} chiefAssistantId={chiefAssistantId} /></>}
         onCodeRun={runCode} messageActions={actions} shouldShowShineBorder={highlighted} />;
     if (isUserGroupMessage(message)) {
         return <div ref={row} data-aipp-slot="butler-group-user-message">{item}</div>;

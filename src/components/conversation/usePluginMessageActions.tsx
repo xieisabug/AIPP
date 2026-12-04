@@ -9,10 +9,10 @@ export function usePluginMessageActions(plugins: LoadedPlugin[]) {
             .map(action => ({ plugin, action })))
             .sort((a, b) => (a.action.order ?? 100) - (b.action.order ?? 100));
         const cache = new Map<string, { type: string; content: string; rendered: ReactNode }>();
-        return (message: Message, group?: { groupId: number; groupMessageSeq: number; sourceMessageId: number | null }) => {
+        return (message: Message, group?: { groupId: number; groupMessageSeq: number; messageUid?: string; sourceMessageId: number | null }) => {
             if (!actions.length) return null;
             const messageId = group?.sourceMessageId ?? message.id;
-            const key = JSON.stringify([message.conversation_id, messageId, group?.groupId, group?.groupMessageSeq]);
+            const key = JSON.stringify([message.conversation_id, messageId, group?.groupId, group?.groupMessageSeq, group?.messageUid]);
             const cached = cache.get(key);
             if (cached && cached.type === message.message_type && cached.content === message.content) return cached.rendered;
             const context = {

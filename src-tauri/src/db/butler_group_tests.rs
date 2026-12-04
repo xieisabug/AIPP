@@ -510,7 +510,12 @@ fn test_group_interjection_native_ack_preserves_later_post_and_stop_cancels_hand
     let two = post_user(&mut conn,room.id,"c","第二句",None).unwrap();
     interjection::record_live_text(&mut conn,&t,one.seq,&text).unwrap();
     assert_eq!(interjection::pending(&conn,id).unwrap(),Some(two.seq));
+    assert_eq!(crate::db::group_apps::confirm_input(&conn,t.id).unwrap(),0);
+    assert_eq!(crate::db::group_apps::receipts(&conn,room.id,one.seq).unwrap()[0]["confirmed"],false);
     let response = reply(&conn,m.conversation_id,"工具完成");
+    crate::db::group_apps::confirm_input(&conn,t.id).unwrap();
+    assert_eq!(crate::db::group_apps::receipt_totals(&conn,room.id,&[one.seq,two.seq]).unwrap(),
+        [(one.seq,(1,1)),(two.seq,(0,1))].into_iter().collect());
     conn.execute("UPDATE message SET metadata_json=?2 WHERE id=?1",
         params![response,r#"{"agent_activities":[{"kind":"file_write","status":"executing"}]}"#]).unwrap();
     let input = t.input_message_id.unwrap();
@@ -1153,4 +1158,50 @@ fn test_group_attachment_failed_member_can_continue_without_replaying_image() {
     let next = route(&mut conn, group.id, text.seq, &[roster[0].id], 1).unwrap()[0];
     let Start::Run { attachment_ids, .. } = start_turn(&mut conn, next).unwrap() else { panic!() };
     assert!(attachment_ids.is_empty());
+}
+
+#[test]
+fn group_apps_receipts_follow_actual_input_and_original_audience() {
+    use crate::db::group_apps::receipts;
+    let mut conn=setup();
+    let (g,m)=group_with(&mut conn,&["甲","乙"]);
+    let mut posts=Vec::new();
+    for i in 0..INPUT_MESSAGE_LIMIT+5 {
+        posts.push(post_user(&mut conn,g.id,&format!("p{i}"),&format!("检查 {i}"),None).unwrap().seq);
+    }
+    let last=*posts.last().unwrap();
+    let ids=route(&mut conn,g.id,last,&[m[0].id,m[1].id],1).unwrap();
+    for (i,id) in ids.into_iter().enumerate() {
+        let (_,member,_)=run(&mut conn,id);
+        if i==0 {reply(&conn,member.conversation_id,"收到");finish_turn(&mut conn,id,Outcome::Reply("收到".into())).unwrap();}
+        else {finish_turn(&mut conn,id,Outcome::Failed("启动失败".into())).unwrap();}
+    }
+    let status=receipts(&conn,g.id,last).unwrap();
+    assert_eq!(status.len(),2);
+    assert_eq!(status[0]["confirmed"],true);
+    assert_eq!(status[1]["confirmed"],false);
+    assert!(receipts(&conn,g.id,posts[0]).unwrap().iter().all(|r|r["confirmed"]==false));
+    remove_member(&mut conn,g.id,m[1].id,"乙离开").unwrap();
+    insert_member(&conn,&get(&conn,g.id).unwrap(),99,"丙").unwrap();
+    assert_eq!(receipts(&conn,g.id,last).unwrap(),status);
+}
+
+#[test]
+fn group_apps_marks_are_unique_and_belong_to_the_group() {
+    use crate::db::group_apps as records;
+    let mut conn=setup();
+    let (g,_)=group_with(&mut conn,&["甲"]);
+    let (other,_)=group_with(&mut conn,&["乙"]);
+    let msg=post_user(&mut conn,g.id,"once","精华原文",None).unwrap();
+    let (post,uid)=records::post(&conn,g.id,msg.seq).unwrap();
+    let tx=conn.transaction().unwrap();
+    for _ in 0..2 {records::put(&tx,g.id,"stars","@markers",&uid,Some(post),Some(&serde_json::json!(true))).unwrap();}
+    let rows=records::list(&tx,g.id,"stars").unwrap();
+    assert_eq!(rows.len(),1);
+    assert_eq!(rows[0].seq,Some(msg.seq));
+    assert_eq!(rows[0].excerpt.as_deref(),Some("精华原文"));
+    assert!(records::list(&tx,other.id,"stars").unwrap().is_empty());
+    records::put(&tx,g.id,"stars","@markers",&uid,Some(post),None).unwrap();
+    assert!(records::list(&tx,g.id,"stars").unwrap().is_empty());
+    tx.commit().unwrap();
 }

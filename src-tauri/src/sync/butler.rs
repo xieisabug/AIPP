@@ -45,6 +45,8 @@ pub(super) fn specs() -> Vec<SyncTableSpec> {
         where_clause: None,
         order_by: "id",
     };
+    const APP_RECORD: &[ForeignKeySpec] = &[owner("group_id","conversation"),owner("message_id","conversation.group_message")];
+    const APP_RECEIPT: &[ForeignKeySpec] = &[owner("message_id","conversation.group_message"),owner("assistant_id","assistant")];
     const MEMBER: &[ForeignKeySpec] = &[
         owner("group_id", "conversation"),
         owner("conversation_id", "conversation"),
@@ -235,6 +237,14 @@ pub(super) fn specs() -> Vec<SyncTableSpec> {
             &["message_id"],
             DIRECT_READ,
         ),
+        SyncTableSpec {
+            natural_key_columns: &["operation_id"],
+            ..table("group_app_record","conversation.group_app_record",
+                &["id","operation_id","group_id","plugin","collection","record_key","message_id","data","deleted","revision","updated_at"],
+                &["operation_id"], APP_RECORD)
+        },
+        table("group_app_receipt","conversation.group_app_receipt",&["id","message_id","assistant_id","name","confirmed"],
+            &["message_id","assistant_id","confirmed"], APP_RECEIPT),
         table(
             "butler_read_group_reply",
             "conversation.read_group_reply",
@@ -301,7 +311,7 @@ pub(super) fn prepare_group_parent(
     }
     if matches!(
         spec.object_type,
-        "conversation.group_member" | "conversation.group_message" | "conversation.group_turn"
+        "conversation.group_member" | "conversation.group_message" | "conversation.group_turn" | "conversation.group_app_record"
     ) {
         let group = field_as_i64(fields, "group_id").ok_or("管家群聊缺少所属会话")?;
         ensure_room(conn, group)?;
@@ -735,7 +745,7 @@ pub(super) async fn backfill(
     cancel: &CancellationToken,
 ) -> Result<(), String> {
     let sync = open_sync_db(app)?;
-    let key = "butler_history_v6";
+    let key = "butler_history_v7";
     let checkpoint = get_sync_meta(&sync, key)?;
     if checkpoint.as_deref() == Some("done") {
         return Ok(());
@@ -750,7 +760,7 @@ pub(super) async fn backfill(
     while cursor < end {
         ensure_not_cancelled(cancel)?;
         let url = format!(
-            "{}/v1/sync/pull?cursor={cursor}&limit=1000&butler_history_v6=true&through={end}",
+            "{}/v1/sync/pull?cursor={cursor}&limit=1000&butler_history_v7=true&through={end}",
             settings.server_url
         );
         let response = await_or_cancel(

@@ -403,6 +403,10 @@ struct DiscoveredPlugin {
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginContributions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_app: Option<super::group_apps::GroupApp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_tools: Vec<super::group_apps::MemberTool>,
     #[serde(default)]
     pub bangs: Vec<PluginBangContribution>,
     #[serde(default)]
@@ -436,6 +440,10 @@ pub struct PluginViewContribution {
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginActionContribution {
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub when: Option<String>,
     pub id: String,
     pub location: String,
     pub title: String,
@@ -956,7 +964,7 @@ fn assert_plugin_permission(
     authorized_manifest(&db, app_handle, plugin_id, permission)
 }
 
-fn authorized_manifest(db: &PluginDatabase, app_handle: &tauri::AppHandle, plugin_id: i64, permission: &str) -> Result<ResolvedPluginManifest,String> {
+pub(super) fn authorized_manifest(db: &PluginDatabase, app_handle: &tauri::AppHandle, plugin_id: i64, permission: &str) -> Result<ResolvedPluginManifest,String> {
     let plugin = db
         .get_plugin(plugin_id)
         .map_err(|e| e.to_string())?
@@ -2169,8 +2177,8 @@ fn build_plan_plugin(
     }
     let has_avatar_assets = !manifest.contributions.avatars.is_empty()
         || !manifest.contributions.accessories.is_empty();
-    if runtime.runtime_type == "declarative" && !has_avatar_assets {
-        errors.push("声明式插件至少需要声明一个形象（contributions.avatars）或配饰（contributions.accessories）".to_string());
+    if runtime.runtime_type == "declarative" && !has_avatar_assets && manifest.contributions.group_app.is_none() {
+        errors.push("声明式插件需要声明形象、配饰或群应用".to_string());
     }
     if has_avatar_assets {
         let display_name = manifest.name.as_deref().unwrap_or(to);
@@ -4463,6 +4471,20 @@ mod tests {
         assert_eq!(schema.tables.len(), 1);
         assert_eq!(schema.tables[0].name, "cache");
         assert_eq!(schema.tables[0].columns[0].name, "key");
+    }
+
+    #[test]
+    fn group_apps_official_manifests_pass_the_installer() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugin");
+        let target=tempfile::tempdir().unwrap();
+        for code in ["group-relay","group-read-receipts","group-essentials"] {
+            let path=source.join(code);
+            assert!(probe_plugin_entry(&path).unwrap());
+            let manifest=resolve_plugin_manifest_from_dir(&path,code).unwrap();
+            assert!(manifest.contributions.group_app.is_some());
+            let plan=build_plan_plugin(".",code,&path,target.path()).unwrap();
+            assert!(plan.validation.is_installable,"{code}: {:?}",plan.validation.errors);
+        }
     }
 
     #[test]

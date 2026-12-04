@@ -29,6 +29,7 @@ export interface GroupReactionDetail {
 }
 
 export interface ButlerGroupMessage {
+    message_uid?: string;
     reactions?: GroupReactionSummary;
     request_key?: string;
     attachment_list?: {

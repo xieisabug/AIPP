@@ -131,6 +131,8 @@ impl Device {
                     | "conversation.read_group_reply"
                     | "conversation.group_reaction"
                     | "conversation.group_emoji"
+                    | "conversation.group_app_record"
+                    | "conversation.group_app_receipt"
             )
         }) {
             let (snapshots, _) = read_local_snapshots_from_db(
@@ -180,6 +182,34 @@ impl Device {
             .unwrap();
         assert_eq!(error, None);
     }
+}
+
+#[test]
+fn group_apps_sync_marks_audience_and_local_message_position() {
+    use crate::db::group_apps as apps;
+    let mut a=Device::new();
+    let b=Device::new();
+    a.db.execute("INSERT INTO assistant VALUES(17,'研发')",[]).unwrap();
+    b.db.execute("INSERT INTO assistant VALUES(17,'其他')",[]).unwrap();
+    b.db.execute("INSERT INTO conversation(id,name,conversation_kind) VALUES(88,'其他','normal')",[]).unwrap();
+    let group=group::create(&mut a.db,"计划",&[(17,"研发".into())]).unwrap();
+    let msg=group::post_user(&mut a.db,group.id,"question","原话",None).unwrap();
+    let (post,uid)=apps::post(&a.db,group.id,msg.seq).unwrap();
+    apps::put(&a.db,group.id,"stars","@enabled","",None,Some(&json!(true))).unwrap();
+    apps::put(&a.db,group.id,"stars","@markers",&uid,Some(post),Some(&json!(true))).unwrap();
+    let mut changes=a.changes();
+    changes.reverse();
+    b.receive(&changes);
+    b.receive(&changes);
+    let local=group::list(&b.db).unwrap().remove(0);
+    assert_ne!(local.id,group.id);
+    assert!(apps::enabled(&b.db,local.id,"stars").unwrap());
+    let marks=apps::list(&b.db,local.id,"stars").unwrap();
+    assert_eq!(marks.len(),1);
+    assert_eq!(marks[0].message_uid.as_deref(),Some(uid.as_str()));
+    let receipts=apps::receipts(&b.db,local.id,marks[0].seq.unwrap()).unwrap();
+    assert_eq!(receipts,vec![json!({"name":"研发","confirmed":false})]);
+    assert!(!group::has_pending_route(&b.db,local.id).unwrap());
 }
 
 #[test]

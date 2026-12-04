@@ -18,7 +18,8 @@ pub fn is_direct_tool(kind: &str, command: Option<&str>, tool: &str) -> bool {
         // 管家模式下所有助手（含群成员）与总管家一致：长期记忆、成员协作与定时任务都直接提供。
         // 群里读写本群与全局记忆，成员只读自己的个人记忆，看不到其他成员的个人记忆。
         Some("aipp:agent") if !super::builtin_mcp::templates::is_agent_tool_visible_in_butler(kind, tool) => false,
-        Some("aipp:agent") => crate::api::butler_memory::is_tool(tool)
+        Some("aipp:agent") => (kind == "butler_group_member" && crate::api::group_apps::tool_name(tool))
+            || crate::api::butler_memory::is_tool(tool)
             || crate::api::butler_peer::is_peer_tool(tool)
             || (kind == "butler_main" && super::builtin_mcp::templates::is_butler_main_only_agent_tool(tool))
             || tool == "schedule_task",
@@ -353,6 +354,7 @@ pub async fn collect_mcp_info_for_conversation(
     let mut info = collect_mcp_info_for_assistant(app, assistant_id, overrides, filters).await?;
     let kind = conversation_kind(app, conversation_id)?;
     inject(app, &mut info.enabled_servers, &kind)?;
+    crate::api::group_apps::inject(app,&mut info.enabled_servers,&kind,conversation_id).map_err(AppError::UnknownError)?;
     Ok(info)
 }
 

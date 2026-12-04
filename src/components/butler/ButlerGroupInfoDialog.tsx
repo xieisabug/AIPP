@@ -10,6 +10,7 @@ import type { ButlerGroupMember } from "@/data/ButlerGroup";
 import { FeishuPermissionPrompt } from "./FeishuPermissionPrompt";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupAvatar from "./ButlerGroupAvatar";
+import { GroupAppSettings } from "./groupApps";
 import ButlerMemoryPanel from "./ButlerMemoryPanel";
 import { getGroupFeishu, onButlerGroupChanged, syncGroupToFeishu, unbindGroupFeishu, type GroupFeishuState, type FeishuPermissionTicket } from "@/services/butlerGroupService";
 
@@ -160,9 +161,10 @@ export default function ButlerGroupInfoDialog({ groupId, name, members, returnFo
             </div>
             <Tabs defaultValue="members" className="min-h-0 flex-1 gap-0">
                 <div className="shrink-0 border-b border-border/60 px-4 pb-2.5 sm:px-5">
-                    <TabsList className="grid w-full grid-cols-3">
+                    <TabsList className="grid w-full grid-cols-4">
                         <TabsTrigger value="members">成员</TabsTrigger>
                         <TabsTrigger value="memory">记忆</TabsTrigger>
+                        <TabsTrigger value="apps">群应用</TabsTrigger>
                         <TabsTrigger value="settings">设置</TabsTrigger>
                     </TabsList>
                 </div>
@@ -194,6 +196,7 @@ export default function ButlerGroupInfoDialog({ groupId, name, members, returnFo
                 <TabsContent value="memory" className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
                     <ButlerMemoryPanel conversationId={groupId} scope="group" />
                 </TabsContent>
+                <TabsContent value="apps" className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5"><GroupAppSettings /></TabsContent>
                 <TabsContent value="settings" className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
                     <div className="divide-y divide-border rounded-lg border border-border">
                         <GroupFeishuRow key={groupId} groupId={groupId} />

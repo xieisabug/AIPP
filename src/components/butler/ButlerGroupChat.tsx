@@ -28,6 +28,7 @@ import ButlerGroupMemberPicker from "./ButlerGroupMemberPicker";
 import type { GroupPermission } from "./GroupPermissionCard";
 import { useGroupResults } from "./butlerGroupResults";
 import ButlerGroupSidebar from "./ButlerGroupSidebar";
+import { GroupAppsProvider, GroupReceiptCounts, useGroupAppComposer } from "./groupApps";
 import ButlerGroupTranscript from "./ButlerGroupTranscript";
 import { createGroupReactionStore, GroupReactionContext } from "./groupReactionStore";
 import { GroupEmojiProvider } from "./GroupEmojiCatalog";
@@ -51,7 +52,11 @@ interface Props {
 /** 首屏就绪后在后台补齐历史。 */
 const HISTORY_PAGE_SIZE = 200;
 
-export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
+export default function ButlerGroupChat(props: Props) {
+    return <GroupAppsProvider key={props.groupId} groupId={props.groupId} plugins={props.pluginList ?? undefined}><GroupChatContent {...props} /></GroupAppsProvider>;
+}
+
+function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
     const [detail, setDetail] = useState<(ButlerGroupDetail & { synced: boolean }) | null>(null);
     const [loadError, setLoadError] = useState("");
     // 管家窗口冷启动可能直接恢复到群聊：历史读完前继续盖着加载画面
@@ -229,6 +234,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
         localPost?.group_id === groupId && !messages.some(row => row.request_key === localPost.request_key)
             ? [...messages, localPost] : messages, [localPost, groupId, messages]);
     const members = useMemo(() => detail?.members ?? [], [detail?.members]);
+    const groupActions = useGroupAppComposer(members);
     const speakers = useMemo(() => {
         const map = new Map(members.map(m => [m.conversation_id, m]));
         for (const message of displayMessages) {
@@ -415,10 +421,10 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
             <ButlerQuoteContext.Provider value={quoteState}>
             {/* 消息列表与私聊同一套（见 ButlerGroupTranscript）：输入框悬浮在列表底部之上，尾部空间由列表留出。 */}
             <GroupEmojiProvider><GroupReactionContext.Provider value={reactionStore}>
-            <ButlerGroupTranscript openingSeq={opening?.seq} pagedAtOpen={opening?.paged} gapBefore={backfill ? opening?.gap : undefined} results={results} speakers={speakers} permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
+            <GroupReceiptCounts messages={displayMessages}><ButlerGroupTranscript openingSeq={opening?.seq} pagedAtOpen={opening?.paged} gapBefore={backfill ? opening?.gap : undefined} results={results} speakers={speakers} permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
                 pluginList={pluginList ?? undefined} syncedHistory={detail.synced && displayMessages === messages}
                 sourceSeq={sidebarSeq ?? sourceSeq} onSourceLocated={sidebarSeq === undefined ? onSourceLocated : () => setSidebarSeq(undefined)}
-                messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} />
+                messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} /></GroupReceiptCounts>
             </GroupReactionContext.Provider></GroupEmojiProvider>
 
             <InputArea
@@ -452,6 +458,7 @@ export default function ButlerGroupChat({ ref, groupId, pluginList, chiefName, a
                     if (failures.length) throw new Error(failures.join("；"));
                     toast.success(command === "reload" ? "群成员会话已重新加载" : "已向群成员会话执行压缩命令");
                 }}
+                composerActions={groupActions}
                 mentionCandidates={mentionCandidates}
                 placeholder="发消息，输入 @ 可以点名"
                 ariaLabel="群聊消息"

@@ -1304,6 +1304,8 @@ pub fn run() {
             crate::api::butler_group::list_group_custom_emoji,
             crate::api::butler_group::save_group_custom_emoji,
             crate::api::butler_group::list_butler_group_reactions,
+            crate::api::group_apps::list_group_apps,
+            crate::api::group_apps::group_app_action,
             crate::api::butler_group::post_butler_group_message,
             crate::api::butler_group::stop_butler_group_replies,
             crate::feishu::group::get_butler_group_feishu,

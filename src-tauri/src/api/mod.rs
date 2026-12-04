@@ -1,5 +1,6 @@
 pub mod butler_control;
 pub mod butler_group;
+pub mod group_apps;
 pub mod butler_group_runtime;
 mod butler_group_router;
 pub mod ai;

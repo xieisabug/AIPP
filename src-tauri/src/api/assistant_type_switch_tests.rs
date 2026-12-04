@@ -27,7 +27,7 @@ fn fixture() -> (AssistantDatabase, LLMDatabase, SystemDatabase, i64, i64, i64) 
             conversation_id INTEGER,joined_after INTEGER,delivered_through INTEGER,active INTEGER);
         CREATE TABLE switch_chat.butler_chat_group_turn(id INTEGER PRIMARY KEY, group_id INTEGER,member_id INTEGER,
             trigger_seq INTEGER,origin_seq INTEGER,depth INTEGER,round INTEGER,rounds INTEGER,state TEXT,
-            input_through INTEGER,input_message_id INTEGER,reply_seq INTEGER,error TEXT,created_at TEXT,updated_at TEXT);
+            input_through INTEGER,input_message_id INTEGER,reply_seq INTEGER,error TEXT,created_at TEXT,updated_at TEXT,pending_interjection INTEGER);
         INSERT INTO switch_chat.conversation(id,name,assistant_id,conversation_kind) VALUES
             (101,'普通历史',2,'normal'),(102,'私聊',2,'butler_contact'),(103,'讨论',NULL,'butler_group'),
             (104,'小林',2,'butler_group_member'),(105,'另一位',9,'butler_group_member');

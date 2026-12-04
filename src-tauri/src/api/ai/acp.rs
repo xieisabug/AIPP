@@ -301,6 +301,7 @@ pub fn build_selected_mcp_tools_with_catalog(
         dynamic_catalog = collect_native_dynamic_mcp_catalog(&servers);
     }
     crate::mcp::butler_tools::inject(app_handle, &mut servers, &kind).map_err(|e| e.to_string())?;
+    crate::api::group_apps::inject(app_handle,&mut servers,&kind,conversation_id)?;
     // Ordinary chats must not inherit administration just because it was configured on the assistant.
     if !crate::mcp::builtin_mcp::templates::is_butler_conversation_kind(&kind) {
         servers.retain(|s| s.command.as_deref() != Some("aipp:superadmin"));

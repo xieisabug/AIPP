@@ -1,3 +1,4 @@
+import { useGroupAppLists } from "./groupApps";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { CornerUpLeft } from "lucide-react";
 import { toast } from "sonner";
@@ -89,15 +90,16 @@ export default function ButlerGroupSidebar({ detail, speakers, results, onLocate
     const openArtifact = useCallback((item: GroupArtifact) => void openPublishedArtifact(item.conversation, item.publication)
         .catch(error => toast.error(`打开 Artifact 失败：${String(error)}`)), []);
     const openFile = useCallback((item: ContextItem) => setPreviewKey(item.id), []);
+    const pluginPanel = useGroupAppLists(onLocate);
     const selected = files.find(file => file.id === previewKey);
     return <>
         <ChatSidebar conversationId={`butler-group-${detail.id}`} todos={todos} artifacts={artifacts} contextItems={files}
             toggleRequestVersion={toggleRequestVersion} onExpandChange={onExpandChange} showWindowControls
             onArtifactClick={openArtifact} onContextClick={openFile} onLocateSource={onLocate}
-            topPanel={planErrors.length > 0 && <div role="alert" className="space-y-1 break-words border-b border-border px-4 py-2.5 text-xs text-destructive">
+            topPanel={(pluginPanel || planErrors.length > 0) ? <>{pluginPanel}{planErrors.length > 0 && <div role="alert" className="space-y-1 break-words border-b border-border px-4 py-2.5 text-xs text-destructive">
                 <p className="font-medium">规划读取失败</p>
                 {planErrors.map(line => <p key={line}>{line}</p>)}
-            </div>} />
+            </div>}</> : undefined} />
         <Dialog open={!!selected} onOpenChange={value => { if (!value) setPreviewKey(undefined); }}>
             {selected && <CompactDialogContent className="h-[min(690px,85dvh)] sm:max-w-3xl">
                 <CompactDialogHeader title={selected.name} subtitle={selected.messageSource.sender} description="群聊文件预览" />

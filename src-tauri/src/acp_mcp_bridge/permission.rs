@@ -27,6 +27,12 @@ pub(super) fn exempt_target(db: &MCPDatabase, tool: &Registration, args: &Value,
     if !server.is_builtin || server.transport_type != "stdio" { return None; }
     // These operations are filtered out of every native bridge registration.
     if server.command.as_deref() == Some("aipp:operation") && super::is_native_operation_duplicate(&tool.name) { return None; }
+    if kind == crate::db::butler_group::MEMBER_KIND && server.command.as_deref()==Some("aipp:agent")
+        && tool.id >= (1_i64<<48) && crate::api::group_apps::tool_name(&tool.name) {
+        // This identity came from the active prompt. Dispatch resolves grants, group and active member again.
+        let target=dynamic::resolve_target(db,server,&tool.name,&args.to_string(),cid,access).ok()?;
+        return exempt(&target).then_some(target);
+    }
     let current = db.get_mcp_server_tools(tool.server).ok()?.into_iter()
         .find(|t| t.id == tool.id && t.tool_name == tool.name)?;
     if !(server.is_enabled && current.is_enabled)

@@ -1,3 +1,4 @@
+import { groupPluginApi, showPluginForm } from "./plugins/groupApi";
 import React from "react";
 import ReactDOM from "react-dom";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
@@ -68,6 +69,8 @@ export interface PluginViewContribution {
 }
 
 export interface PluginActionContribution {
+    command?: string;
+    when?: "user" | "member";
     id: string;
     location: string;
     title: string;
@@ -95,6 +98,7 @@ export interface PluginAssistantFormFieldContribution {
 }
 
 export interface PluginContributions {
+    groupApp?: { title: string };
     hooks?: Array<{
         name: string;
         kind?: string;
@@ -493,6 +497,12 @@ class PluginRuntime {
                     }
                 }
             };
+            expose("conversation.read", { "group.messages.byUid": api.group.messages.byUid });
+            expose("group.records", { "group.get": api.group.get, "group.locate": api.group.locate,
+                "group.records.list": api.group.records.list, "group.records.put": api.group.records.put,
+                "group.records.remove": api.group.records.remove, "ui.form": showPluginForm });
+            expose("group.post", { "group.postCard": api.group.postCard });
+            expose("group.receipts.read", { "group.receipts": api.group.receipts });
             expose("plugin.storage", { getData: api.getData, getAllData: api.getAllData, setData: api.setData,
                 "storage.query": api.storage.query, "storage.execute": api.storage.execute, "storage.schema": api.storage.schema });
             expose("assistant.config", { "assistantConfig.get": api.assistantConfig.get, "assistantConfig.getAll": api.assistantConfig.getAll, "assistantConfig.set": api.assistantConfig.set });
@@ -652,6 +662,7 @@ class PluginRuntime {
         return {
             pluginId,
             pluginCode,
+            group: groupPluginApi(pluginId, pluginInvoke),
             listAssistants: async () => pluginInvoke<AssistantSystemItem[]>("get_assistants"),
             listModels: async () => pluginInvoke<ModelSystemItem[]>("get_models_for_select"),
             getData: async (key: string, sessionId = "global") => {
@@ -901,6 +912,7 @@ class PluginRuntime {
                 warning: (message: string) => toast.warning(message),
             },
             ui: {
+                form: showPluginForm,
                 Alert,
                 AlertDescription,
                 AlertTitle,

@@ -76,9 +76,14 @@ async fn settle(app: &AppHandle, state: &Shared, turn: group::Turn) -> anyhow::R
         return Ok(());
     }
     let snapshot = turn.clone();
-    let (evidence, conversation) = database(app, "确认回复", move |conn| {
-        Ok((group::evidence(conn, &snapshot)?, group::member(conn, snapshot.member_id)?.conversation_id))
+    let (evidence, conversation, receipts) = database(app, "确认回复", move |conn| {
+        Ok((group::evidence(conn, &snapshot)?, group::member(conn, snapshot.member_id)?.conversation_id,
+            crate::db::group_apps::confirm_input(conn,snapshot.id)?))
     }).await.map_err(anyhow::Error::msg)?;
+    if receipts>0 {
+        let _ = tauri::Emitter::emit(app,"group_receipts_changed",turn.group_id);
+        crate::sync::schedule_sync_after_local_change(app);
+    }
     let working = busy(app, conversation).await?;
     if !working && evidence == Evidence::Pending && turn.input_message_id.is_some() {
         // A declined/skipped tool batch may have no generic continuation. Its

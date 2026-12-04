@@ -9,6 +9,9 @@ const DATA_LABELS: Record<string, string> = {
 export function describePermission(permission: string): string {
     const p = permission.trim();
     switch (p) {
+        case 'group.records': return '读写本插件在已启用群聊中的记录';
+        case 'group.post': return '在已启用的群聊发布卡片并邀请成员参与';
+        case 'group.receipts.read': return '查看群消息发送时的成员名单和已读状态';
         case 'conversation.read': return '读取对话内容';
         case 'conversation.write': return '在对话里新增或修改消息';
         case 'assistant.read': return '读取助手信息';
