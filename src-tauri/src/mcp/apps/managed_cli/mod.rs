@@ -42,6 +42,7 @@ fn read(app: &tauri::AppHandle, binding: &str) -> Result<Installation, String> {
 
 #[derive(Serialize)]
 pub struct Detection {
+    local_tools: Vec<String>,
     login_unavailable: Option<String>,
     target: String,
     compatible: Option<String>,
@@ -69,6 +70,7 @@ pub async fn inspect_managed_cli(
         other => other,
     };
     let target = format!("{os} · {arch}");
+    let local_tools = recipe.tools.iter().filter(|tool| tool.local).map(|tool| tool.description.clone()).collect();
     let (compatible, mismatch) = tokio::task::spawn_blocking(move || {
         let mut reason = None;
         for path in install::candidates(&recipe) {
@@ -83,7 +85,7 @@ pub async fn inspect_managed_cli(
     })
     .await
     .map_err(|e| e.to_string())?;
-    Ok(Detection { target, compatible, mismatch, login_unavailable })
+    Ok(Detection { target, compatible, mismatch, login_unavailable, local_tools })
 }
 
 #[derive(Serialize)]
@@ -91,6 +93,7 @@ pub struct Resume {
     binding: String,
     reuse: bool,
     setup_ready: bool,
+    local_tools: bool,
 }
 
 #[tauri::command]
@@ -118,7 +121,8 @@ pub fn resume_managed_cli(
         return Ok(None);
     };
     let setup_ready = folder(&app_handle, &binding)?.join("setup-complete").is_file();
-    Ok(Some(Resume { binding, reuse: record.reuse, setup_ready }))
+    Ok(Some(Resume { binding, reuse: record.reuse, setup_ready,
+        local_tools: record.recipe.tools.iter().any(|tool| tool.local) }))
 }
 
 #[tauri::command]
@@ -190,7 +194,7 @@ impl Installation {
         Ok(cmd)
     }
 
-    async fn run(&self, folder: &Path, argv: &[String]) -> Result<Value, String> {
+    async fn output(&self, folder: &Path, argv: &[String]) -> Result<(std::process::ExitStatus, Vec<u8>), String> {
         let mut child =
             self.command(folder, argv)?.spawn().map_err(|e| format!("启动 CLI 失败：{e}"))?;
         tokio::time::timeout(Duration::from_secs(120), async {
@@ -207,29 +211,40 @@ impl Installation {
                 return Err("CLI 输出过大".into());
             }
             let status = child.wait().await.map_err(|e| e.to_string())?;
-            let json: Value = serde_json::from_slice(&output)
-                .map_err(|_| "CLI 未返回结构化结果，请检查登录与应用配置")?;
-            let format = &self.recipe.result;
-            if !status.success()
-                || format
-                    .success
-                    .as_ref()
-                    .is_some_and(|p| json.pointer(p) == Some(&Value::Bool(false)))
-            {
-                let hint = format
-                    .error_code
-                    .as_ref()
-                    .and_then(|p| json.pointer(p))
-                    .and_then(Value::as_str)
-                    .and_then(|code| format.recovery.get(code))
-                    .map(String::as_str)
-                    .unwrap_or("请检查账号授权和网络后重试");
-                return Err(format!("CLI 操作失败，{hint}"));
-            }
-            Ok(json)
+            Ok((status, output))
         })
         .await
         .map_err(|_| "CLI 操作超时，请核对授权或网络")?
+    }
+
+    async fn run(&self, folder: &Path, argv: &[String]) -> Result<Value, String> {
+        let (status, output) = self.output(folder, argv).await?;
+        let json: Value = serde_json::from_slice(&output)
+            .map_err(|_| "CLI 未返回结构化结果，请检查登录与应用配置")?;
+        let format = &self.recipe.result;
+        if !status.success()
+            || format.success.as_ref().is_some_and(|p| json.pointer(p) == Some(&Value::Bool(false)))
+        {
+            let hint = format.error_code.as_ref()
+                .and_then(|p| json.pointer(p))
+                .and_then(Value::as_str)
+                .and_then(|code| format.recovery.get(code))
+                .map(String::as_str)
+                .unwrap_or("请检查账号授权和网络后重试");
+            return Err(format!("CLI 操作失败，{hint}"));
+        }
+        Ok(json)
+    }
+
+    async fn run_tool(&self, folder: &Path, tool: &manifest::Tool, argv: &[String]) -> Result<String, String> {
+        match tool.output {
+            Some(manifest::ToolOutput::Text) => {
+                let (status, bytes) = self.output(folder, argv).await?;
+                if !status.success() { return Err(format!("CLI 执行失败（{status}）")); }
+                String::from_utf8(bytes).map_err(|_| "CLI 输出不是有效的 UTF-8 文本".to_owned())
+            }
+            None => Ok(self.run(folder, argv).await?.to_string()),
+        }
     }
 }
 
@@ -246,7 +261,13 @@ fn pointer(value: &Value, paths: &[String]) -> Option<String> {
 #[derive(Serialize)]
 pub struct Account {
     id: String,
-    label: String,
+    label: Option<String>,
+}
+
+fn account_label(value: &Value, paths: &[String], id: &str) -> Option<String> {
+    paths.iter().filter_map(|p| value.pointer(p)?.as_str()).map(str::trim)
+        .find(|s| !s.is_empty() && *s != id)
+        .map(str::to_owned)
 }
 
 async fn account(record: &Installation, dir: &Path) -> Result<Account, String> {
@@ -260,22 +281,53 @@ fn identify(check: &manifest::Identity, value: &Value) -> Result<Account, String
         return Err("当前登录身份未通过用户身份验证".into());
     }
     let id = pointer(value, &check.ids).ok_or("未能确认当前用户的账号标识")?;
-    Ok(Account { label: pointer(value, &check.labels).unwrap_or_else(|| id.clone()), id })
+    Ok(Account { label: account_label(value, &check.labels, &id), id })
 }
 
 pub(super) async fn confirm(
     app: &tauri::AppHandle,
     def: &AppDefinition,
     binding: &str,
-    expected: &str,
-) -> Result<(), String> {
+    expected: Option<&str>,
+) -> Result<Option<String>, String> {
     let record = read(app, binding)?;
-    if record.app_id != def.id || record.recipe.version != def.version || expected.is_empty() {
+    if record.app_id != def.id || record.recipe.version != def.version {
         return Err("CLI 安装记录与应用不符".into());
     }
-    if account(&record, &folder(app, binding)?).await?.id != expected {
-        return Err("当前账号已变化，请重新确认".into());
+    let current = def.connection.managed_cli.as_ref().ok_or("缺少 CLI 工具定义")?;
+    let dir = folder(app, binding)?;
+    if let Some(expected) = expected {
+        if expected.is_empty() || account(&record, &dir).await?.id != expected {
+            return Err("当前账号已变化，请重新确认".into());
+        }
+    } else if !current.tools.iter().any(|tool| tool.local) {
+        return Err("此应用未声明免登录工具".into());
     }
+    if current.program_name()? != record.recipe.program_name()? || current.platform()?.binary_sha256 != record.recipe.platform()?.binary_sha256 {
+        return Err("工具定义依赖其他 CLI 程序，请重新安装".into());
+    }
+    save_toolset(&dir, &record.recipe, current)
+}
+
+fn save_toolset(dir: &Path, installed: &Manifest, current: &Manifest) -> Result<Option<String>, String> {
+    let snapshot = |recipe: &Manifest| serde_json::to_vec(&(&recipe.tools, &recipe.probe_tool)).map_err(|e| e.to_string());
+    let bytes = snapshot(current)?;
+    if bytes == snapshot(installed)? { return Ok(None); }
+    // Keep the old binding usable until the connection transaction selects this exact snapshot.
+    let digest = install::hash(&bytes);
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(file.as_file_mut(), &bytes).map_err(|e| e.to_string())?;
+    file.persist(dir.join(format!("tools-{digest}.json"))).map_err(|e| e.to_string())?;
+    Ok(Some(digest))
+}
+
+fn load_toolset(dir: &Path, digest: &str, recipe: &mut Manifest) -> Result<(), String> {
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("CLI 工具清单标识无效".into());
+    }
+    let bytes = fs::read(dir.join(format!("tools-{digest}.json"))).map_err(|_| "请在本机重新配置工具")?;
+    if install::hash(&bytes) != digest { return Err("本地工具清单已变化，请重新配置".into()); }
+    (recipe.tools, recipe.probe_tool) = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -290,14 +342,29 @@ async fn connected(
     if server.command.as_deref() != Some(&binding) {
         return Err("CLI 连接已变更，请重新选择工具".into());
     }
-    let rec = read(app, &binding)?;
+    let mut rec = read(app, &binding)?;
     let dir = folder(app, &binding)?;
-    if rec.app_id != id
-        || config["account_id"].as_str() != Some(account(&rec, &dir).await?.id.as_str())
-    {
+    if rec.app_id != id {
+        return Err("CLI 安装记录与应用不符".into());
+    }
+    if let Some(digest) = config.get("toolset").and_then(Value::as_str) {
+        load_toolset(&dir, digest, &mut rec.recipe)?;
+    }
+    if config["mode"].as_str() == Some("local") {
+        select_local_tools(&mut rec.recipe)?;
+        // Even a reused executable runs local tools with a private configuration directory.
+        rec.reuse = false;
+    } else if config["account_id"].as_str() != Some(account(&rec, &dir).await?.id.as_str()) {
         return Err("当前账号与连接不一致，请重新连接".into());
     }
     Ok((rec, dir))
+}
+
+fn select_local_tools(recipe: &mut Manifest) -> Result<(), String> {
+    recipe.tools.retain(|tool| tool.local);
+    if recipe.tools.is_empty() { return Err("此应用未声明免登录工具".into()); }
+    recipe.probe_tool = recipe.tools.iter().find(|tool| tool.parameters.is_empty()).map(|t| t.name.clone());
+    Ok(())
 }
 
 pub async fn probe(
@@ -308,7 +375,7 @@ pub async fn probe(
     if let Some(name) = &record.recipe.probe_tool {
         let tool =
             record.recipe.tools.iter().find(|t| &t.name == name).ok_or("连接验证工具缺失")?;
-        record.run(&dir, &tool.argv).await?;
+        record.run_tool(&dir, tool, &tool.argv).await?;
     }
     Ok(record.recipe.tools)
 }
@@ -323,13 +390,11 @@ pub async fn execute(
     let args =
         crate::mcp::execution_api::parse_tool_arguments(parameters).map_err(|e| e.to_string())?;
     super::access::validate_execution(app, server, name, conversation)?;
-    if !args.is_empty() {
-        return Err("这个 CLI 工具不接受参数".into());
-    }
     let (rec, dir) = connected(app, server).await?;
     let tool = rec.recipe.tools.iter().find(|t| t.name == name).ok_or("未注册此 CLI 工具")?;
+    let argv = tool.arguments(&args)?;
     super::access::validate_execution(app, server, name, conversation)?;
-    Ok(rec.run(&dir, &tool.argv).await?.to_string())
+    rec.run_tool(&dir, tool, &argv).await
 }
 
 pub(crate) fn skill_program(data: &Path, skill_file: &Path) -> Option<PathBuf> {
@@ -340,6 +405,21 @@ pub(crate) fn skill_program(data: &Path, skill_file: &Path) -> Option<PathBuf> {
     install::verify_binary(&program, std::env::consts::OS, platform::host_arch().ok()?, &digest)
         .ok()?;
     Some(program)
+}
+
+// Installed packages record the executable. The local helper catalog also has the
+// application name, including for packages installed before displaying these groups.
+fn cached_cli_names(data: &Path) -> rusqlite::Result<std::collections::HashMap<String, String>> {
+    let db = rusqlite::Connection::open_with_flags(
+        data.join("db").join("mcp.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut query = db.prepare(
+        "SELECT json_extract(payload, '$.connection.managed_cli.executable'), json_extract(payload, '$.name')
+         FROM app_directory_detail WHERE json_extract(payload, '$.connection.transport') = 'managed_cli'",
+    )?;
+    let names = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    names.collect()
 }
 
 /// Keep each application's skill identifiers stable across reviewed upgrades.
@@ -369,11 +449,13 @@ pub(crate) fn skill_sources(data: &Path) -> Vec<crate::skills::types::SkillSourc
             *slot = (version, path);
         }
     }
+    let names = cached_cli_names(data).unwrap_or_default();
     newest
         .into_iter()
         .map(|(exe, (_, dir))| SkillSourceConfig {
             source_type: SkillSourceType::Custom(format!("managed_cli_{exe}")),
-            display_name: exe,
+            display_name: format!("插件 · {}", names.get(&exe).map(String::as_str)
+                .unwrap_or_else(|| exe.strip_suffix(".exe").unwrap_or(&exe))),
             paths: vec![dir.join("skills").display().to_string()],
             file_pattern: "SKILL.md".into(),
             is_enabled: true,

@@ -121,6 +121,7 @@ pub fn import_disabled_connections(
 #[derive(Serialize, Default)]
 pub struct RefreshPreview {
     token: String,
+    added_enabled: bool,
     added: Vec<String>,
     changed: Vec<String>,
     removed: Vec<String>,
@@ -409,6 +410,7 @@ pub async fn preview_connection_refresh(
         return Err("连接已重新授权，请重新检测".into());
     }
     let mut diff = changes(&signatures, &previous, discovery.0.as_deref());
+    diff.added_enabled = identity.is_some();
     diff.token = token;
     job.preview = Some(Pending { server, generation: identity, previous, signatures, discovery });
     Ok(diff)

@@ -45,6 +45,8 @@ pub struct Login {
     pub begin: Vec<String>,
     pub complete: Vec<String>,
     pub qr_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qr_hint: Option<String>,
     pub url: Option<String>,
     pub code: Option<String>,
     pub setup: Option<Vec<String>>,
@@ -66,8 +68,16 @@ pub struct Identity {
     pub argv: Vec<String>,
     pub ids: Vec<String>,
     pub labels: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<AccountProfile>,
     #[serde(default)]
     pub required: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccountProfile {
+    pub argv: Vec<String>,
+    pub labels: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,6 +85,61 @@ pub struct Tool {
     pub name: String,
     pub description: String,
     pub argv: Vec<String>,
+    /// Runs without an application credential or user account.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<ToolOutput>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, ToolParameter>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutput {
+    Text,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolParameter {
+    flag: String,
+    description: String,
+    #[serde(default)]
+    digits_only: bool,
+}
+
+impl Tool {
+    pub fn input_schema(&self) -> Value {
+        let mut properties = serde_json::Map::new();
+        for (name, param) in &self.parameters {
+            let mut field = serde_json::json!({"type":"string","description":param.description,"minLength":1,"maxLength":256});
+            if param.digits_only { field["pattern"] = "^[0-9]+$".into(); }
+            properties.insert(name.clone(), field);
+        }
+        let mut schema = serde_json::json!({"type":"object","properties":properties,"additionalProperties":false});
+        if !self.parameters.is_empty() {
+            schema["required"] = serde_json::json!(self.parameters.keys().collect::<Vec<_>>());
+        }
+        schema
+    }
+
+    pub fn arguments(&self, args: &serde_json::Map<String, Value>) -> Result<Vec<String>, String> {
+        if args.keys().any(|name| !self.parameters.contains_key(name)) {
+            return Err("CLI 工具收到未声明的参数".into());
+        }
+        let mut argv = self.argv.clone();
+        for (name, param) in &self.parameters {
+            let value = args.get(name).and_then(Value::as_str).ok_or_else(|| format!("请填写 {name}"))?;
+            if value.trim().is_empty() || value.chars().count() > 256 || value.chars().any(char::is_control)
+                || (param.digits_only && !value.bytes().all(|b| b.is_ascii_digit())) {
+                return Err(format!("{name} 的值无效"));
+            }
+            // Use one argv element so even a value starting with "--" stays a flag value.
+            argv.push(format!("{}={value}", param.flag));
+        }
+        Ok(argv)
+    }
 }
 
 fn digest(value: &str) -> bool {
@@ -145,6 +210,16 @@ impl Manifest {
             public_https(url)?;
         }
         for tool in &self.tools {
+            let mut flags = HashSet::new();
+            for (name, param) in &tool.parameters {
+                let flag = param.flag.strip_prefix("--").unwrap_or("");
+                if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    || !flag.starts_with(|c: char| c.is_ascii_lowercase())
+                    || !flag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    || !flags.insert(flag) || param.description.trim().is_empty() {
+                    return Err("CLI 工具参数定义无效".into());
+                }
+            }
             if tool.name.is_empty()
                 || !names.insert(&tool.name)
                 || !tool.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -152,8 +227,8 @@ impl Manifest {
                 return Err("CLI 工具名无效或重复".into());
             }
         }
-        if self.probe_tool.as_ref().is_some_and(|name| !names.contains(name)) {
-            return Err("连接验证必须引用已声明的只读工具".into());
+        if self.probe_tool.as_ref().is_some_and(|name| !self.tools.iter().any(|t| &t.name == name && t.parameters.is_empty())) {
+            return Err("连接验证必须引用无需参数的只读工具".into());
         }
         for argv in self
             .tools
@@ -161,6 +236,7 @@ impl Manifest {
             .map(|t| &t.argv)
             .chain([&self.identity.argv, &self.login.begin, &self.login.complete])
             .chain(&self.login.setup)
+            .chain(self.identity.profile.iter().map(|p| &p.argv))
         {
             if argv.is_empty()
                 || argv.iter().any(|s| s.is_empty() || s.chars().any(char::is_control))

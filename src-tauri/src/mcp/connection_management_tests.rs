@@ -18,6 +18,34 @@ fn request(name: &str) -> MCPServerRequest {
 }
 
 #[test]
+fn catalog_app_enables_initial_tools_and_preserves_switches_on_refresh() {
+    let db = database();
+    apps::init(&db.conn).unwrap();
+    db.conn.execute_batch("INSERT INTO mcp_server(id,name,transport_type) VALUES(18,'app','managed_cli');
+        INSERT INTO app_connection(server_id,request_id,app_id,definition,label,config,status)
+        VALUES(18,'binding','sample','{}','Sample','{}','unchecked');").unwrap();
+    let server = db.get_mcp_server(18).unwrap();
+    let refresh = |names: &[&str]| {
+        let tools = names.iter().map(|name| SimpleTool {
+            name: (*name).into(), description: None, params_json: "{}".into(), signature: "{}".into(),
+        }).collect();
+        persist_capability_sets(&db, &server, "test", Some(tools), None, None).unwrap();
+        db.get_mcp_server_tools(server.id).unwrap()
+    };
+    let first = refresh(&["one","two"]);
+    assert_eq!(first.len(), 2);
+    assert!(first.iter().all(|tool| tool.is_enabled && !tool.is_auto_run));
+    let disabled = first[0].id;
+    db.update_mcp_server_tool(disabled, false, false).unwrap();
+    let next = refresh(&["one","two","three"]);
+    assert_eq!(next.len(), 3);
+    for tool in next {
+        assert_eq!(tool.is_enabled, tool.id != disabled);
+        assert!(!tool.is_auto_run);
+    }
+}
+
+#[test]
 fn test_connection_import_stays_disabled_and_name_conflict_rolls_back_whole_batch() {
     let db = database();
     import_configs(&db, &[request("original")]).unwrap();

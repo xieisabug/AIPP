@@ -77,6 +77,9 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
     const server = servers.find(s => s.id === serverId);
     const connection = connections.find(c => c.server_id === serverId);
     const app = connection?.definition ?? catalogApp;
+    const localCli = app?.connection.transport === 'managed_cli' && (connection
+        ? connection.config.mode === 'local'
+        : app.connection.managed_cli?.tools?.some(tool => tool.local));
     const pluginSource = requestedSource ?? app?.plugin_source ?? apps.find(a => a.id === app?.id)?.plugin_source;
     const official = pluginCatalog?.entries.find(entry => sourceMatches(entry.source, pluginSource));
     const pluginOverview = !mobile && !!pluginSource;
@@ -235,7 +238,7 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
         ['提供方', definition.publisher || '—'],
         ['分类', definition.category || '—'],
         ['版本', definition.version || '—'],
-        ['登录方式', definition.connection.transport === 'managed_cli' ? 'CLI 用户授权' : authLabel(definition.connection.auth)],
+        ['登录方式', localCli ? '无需登录' : definition.connection.transport === 'managed_cli' ? 'CLI 用户授权' : authLabel(definition.connection.auth)],
         ...(definition.connection.auth === 'oauth' ? [['授权范围', definition.connection.scopes?.length ? definition.connection.scopes.join('、') : '由服务商决定，以授权页面为准'] as [string, ReactNode]] : []),
         ['工具', summary?.label ?? '连接后检测实际可用工具'],
         ['支持平台', definition.platforms.map(p => ({ windows: 'Windows', macos: 'macOS', linux: 'Linux', android: 'Android' } as Record<string, string>)[p] ?? p).join('、') || '—'],
@@ -280,7 +283,8 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
         </div>
         {appSupported(app)
             ? app.connection.transport === 'managed_cli'
-                ? <ManagedCliConnect key={`${app.id}-${connectView.generation}`} app={app} serverId={connectView.connection?.server_id} onConnected={onConnected} />
+                ? <ManagedCliConnect key={`${app.id}-${connectView.generation}`} app={app} serverId={connectView.connection?.server_id}
+                    localConnection={connectView.connection ? connectView.connection.config.mode === 'local' : undefined} onConnected={onConnected} />
                 : <AppConnectForm key={`${app.id}-${connectView.connection?.server_id ?? 'new'}-${connectView.generation}`} app={connectView.update ?? connectView.connection?.definition ?? catalogApp ?? app} updateDefinition={!!connectView.update} connection={connectView.connection} onConnected={onConnected} onCancel={() => setConnectView(undefined)} />
             : <p className="text-sm text-muted-foreground">当前平台不支持此应用的认证连接。</p>}
     </div>;
@@ -326,9 +330,9 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
                                 onRefreshManaged={!server.is_builtin ? () => verify(server.id) : undefined} /></TabsContent>
                             {!server.is_builtin && <TabsContent value="access" className="mt-0"><AppAssistantAccess serverId={server.id} /></TabsContent>}
                             {connection && <TabsContent value="settings" className="mt-0 space-y-4">
-                                <Panel title="账号与凭据" description={connection.definition.connection.transport === 'managed_cli' ? '登录凭据由本机 CLI 管理。' : connection.credential_status}>
+                                <Panel title={localCli ? '本地工具' : '账号与凭据'} description={localCli ? '工具使用本机 CLI 内置资料。' : connection.definition.connection.transport === 'managed_cli' ? '登录凭据由本机 CLI 管理。' : connection.credential_status}>
                                     <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-                                        <div className="space-y-0.5"><p>{connection.label}</p><p className="text-xs text-muted-foreground">{connection.definition.connection.transport === 'managed_cli' ? 'CLI 用户授权' : authLabel(connection.definition.connection.auth)}</p></div>
+                                        <div className="space-y-0.5"><p>{connection.label}</p><p className="text-xs text-muted-foreground">{localCli ? '无需登录' : connection.definition.connection.transport === 'managed_cli' ? 'CLI 用户授权' : authLabel(connection.definition.connection.auth)}</p></div>
                                         {connection.definition.connection.transport !== 'stdio'
                                             ? <Button size="sm" variant="outline" onClick={() => startConnect(connection)}>重新配置</Button>
                                             : <Button size="sm" variant="outline" onClick={() => void openPluginConnection(connection.definition)}>管理能力包本地连接</Button>}
@@ -337,7 +341,7 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
                                 {['http', 'http_api'].includes(server.transport_type) && <Panel title="网络" description="调整超时和代理不需要重新授权。">
                                     <AppTransportSettings key={`${server.id}-${server.timeout}-${server.proxy_enabled}`} server={server} onSaved={() => { toast.success('网络设置已保存'); void refresh().catch(() => {}); }} />
                                 </Panel>}
-                                <Panel danger title="断开连接" description={connection.definition.connection.transport === 'managed_cli'
+                                <Panel danger title="断开连接" description={localCli ? '断开后，助手将停用此连接的工具。已安装的 CLI 和 Skills 会保留。' : connection.definition.connection.transport === 'managed_cli'
                                     ? '断开会停用这个账号在 AIPP 中的工具。CLI 和 Skills 保留在本机，终端账号可继续使用。'
                                     : connection.credential_on_device === false
                                     ? '这台设备没有此连接的凭据，无法撤销服务商授权；断开会停用连接并同步到其他设备。建议在保存凭据的设备上断开。'

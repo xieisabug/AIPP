@@ -14,6 +14,47 @@ const app: AppDefinition = {
 describe('managed CLI connection', () => {
     beforeEach(() => { sessionStorage.clear(); vi.clearAllMocks(); });
 
+    it.each([false, true])('enables only local tools without inspecting an account (reuse=%s)', async reuse => {
+        const done = vi.fn();
+        vi.mocked(invoke).mockImplementation(async cmd => {
+            if (cmd === 'inspect_managed_cli') return {target:'Windows', compatible:reuse ? 'sample.exe' : null, local_tools:['读取文档指南']};
+            if (cmd === 'install_managed_cli') return 'private';
+            if (cmd === 'connect_catalog_app') return {server_id:17};
+            throw new Error(cmd);
+        });
+        render(<ManagedCliConnect app={app} onConnected={done} />);
+        fireEvent.click(await screen.findByRole('button', {name:reuse ? '使用已有 CLI 并启用本地工具' : '安装并启用本地工具'}));
+        await waitFor(() => expect(done).toHaveBeenCalledWith(17));
+        expect(invoke).toHaveBeenCalledWith('connect_catalog_app', {request:{
+            app_id:'sample', request_id:'private', server_id:null, label:'示例 · 本地工具', values:{mode:'local'},
+        }});
+        expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).toEqual(['inspect_managed_cli','install_managed_cli','connect_catalog_app']);
+    });
+
+    it('retries a pending local installation without login or reinstalling', async () => {
+        sessionStorage.setItem('aipp.managed-cli.pending.sample.new', 'pending');
+        const done = vi.fn();
+        let attempts = 0;
+        vi.mocked(invoke).mockImplementation(async cmd => {
+            if (cmd === 'inspect_managed_cli') return {target:'Windows',compatible:null,local_tools:['列出指南']};
+            if (cmd === 'resume_managed_cli') return {binding:'pending',reuse:false,setup_ready:false,local_tools:true};
+            if (cmd === 'connect_catalog_app') {
+                if (++attempts === 1) throw new Error('验证失败');
+                return {server_id:18};
+            }
+            throw new Error(cmd);
+        });
+        render(<ManagedCliConnect app={app} onConnected={done} />);
+        const enable = await screen.findByRole('button', {name:'启用本地工具'});
+        fireEvent.click(enable);
+        expect(await screen.findByRole('alert')).toHaveTextContent('验证失败');
+        fireEvent.click(enable);
+        await waitFor(() => expect(done).toHaveBeenCalledWith(18));
+        expect(vi.mocked(invoke).mock.calls.map(([cmd]) => cmd)).toEqual([
+            'inspect_managed_cli','resume_managed_cli','connect_catalog_app','connect_catalog_app',
+        ]);
+    });
+
     it('shows the reason for an unsupported native target before installation', async () => {
         vi.mocked(invoke).mockRejectedValue(new Error('linux-aarch64：首次扫码不受支持'));
         render(<ManagedCliConnect app={app} onConnected={vi.fn()} />);
@@ -87,15 +128,20 @@ describe('managed CLI connection', () => {
             }
         });
         const done = vi.fn();
-        render(<ManagedCliConnect app={app} onConnected={done} />);
+        const hint = '请打开抖音 App，使用「扫一扫」扫描下方二维码。';
+        const configured = {...app, connection:{...app.connection, managed_cli:{login:{qr_hint:hint}}}};
+        render(<ManagedCliConnect app={configured} onConnected={done} />);
         fireEvent.click(await screen.findByRole('button',{name:'单独安装 CLI 和 Skills'}));
         fireEvent.click(await screen.findByRole('button',{name:'开始账号授权'}));
         expect(await screen.findByRole('img',{name:'用手机扫码授权'})).toBeVisible();
+        expect(screen.getByText(hint)).toBeVisible();
         fireEvent.click(screen.getByRole('button',{name:'已授权，检查账号'}));
         await waitFor(() => expect(screen.getByRole('button',{name:'已授权，检查账号'})).toBeEnabled());
         expect(done).not.toHaveBeenCalled();
+        expect(screen.getByText(hint)).toBeVisible();
         fireEvent.click(screen.getByRole('button',{name:'已授权，检查账号'}));
         fireEvent.click(await screen.findByRole('button',{name:'使用此账号'}));
+        expect(screen.queryByText(hint)).toBeNull();
         await waitFor(() => expect(done).toHaveBeenCalledWith(42));
         expect(invoke).toHaveBeenCalledWith('connect_catalog_app', {request:expect.objectContaining({
             request_id:'binding',values:{account_id:'account-1'},
@@ -112,5 +158,27 @@ describe('managed CLI connection', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent('校验失败');
         expect(screen.getByRole('button',{name:'单独安装 CLI 和 Skills'})).toBeEnabled();
         expect(screen.queryByRole('button',{name:'开始账号授权'})).toBeNull();
+    });
+
+    it('lets the user retry a missing nickname without repeating authorization', async () => {
+        let reads = 0;
+        vi.mocked(invoke).mockImplementation(async cmd => {
+            if (cmd === 'inspect_managed_cli') return {target:'Windows x64',compatible:null};
+            if (cmd === 'install_managed_cli') return 'private';
+            if (cmd === 'managed_cli_login') return {pending:false};
+            if (cmd === 'managed_cli_identity') {
+                return {id:'opaque-open-id',label: ++reads === 1 ? 'opaque-open-id' : '小满'};
+            }
+            throw new Error(cmd);
+        });
+        render(<ManagedCliConnect app={app} onConnected={vi.fn()} />);
+        fireEvent.click(await screen.findByRole('button', {name:'单独安装 CLI 和 Skills'}));
+        fireEvent.click(await screen.findByRole('button', {name:'开始账号授权'}));
+        const retry = await screen.findByRole('button', {name:'重新读取账号资料'});
+        expect(screen.queryByRole('button', {name:'使用此账号'})).toBeNull();
+        fireEvent.click(retry);
+        expect(await screen.findByText('连接账号：小满')).toBeVisible();
+        expect(screen.queryByText(/opaque-open-id/)).toBeNull();
+        expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'managed_cli_login')).toHaveLength(1);
     });
 });

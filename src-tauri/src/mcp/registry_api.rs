@@ -134,6 +134,7 @@ fn persist_reviewed(db:&MCPDatabase, server:&MCPServer, label:&str, tools_opt:Op
         let remote_names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
         info!(server_id, tool_count = remote_names.len(), label, "Persisting tools");
         let previous = db.get_mcp_server_tools(server_id).map_err(|e| e.to_string())?;
+        let app_tools = db.app_connection_status(server_id).map_err(|e| e.to_string())?.is_some();
         let signatures = connection_management::tool_signatures(db,server_id)?;
         if expected.is_some_and(|(tools,saved)| tools != previous.as_slice() || saved != &signatures) {
             return Err("工具或权限在预览后已变更，请重新检测".into());
@@ -146,7 +147,7 @@ fn persist_reviewed(db:&MCPDatabase, server:&MCPServer, label:&str, tools_opt:Op
                 t.description.as_deref(),
                 Some(&t.params_json),
             ).map_err(|e| format!("连接 {server_id} 保存工具 {} 失败：{e}", t.name))?;
-            if !previous.iter().any(|old| old.id == id) {
+            if !app_tools && !previous.iter().any(|old| old.id == id) {
                 db.update_mcp_server_tool(id, false, false).map_err(|e| e.to_string())?;
             }
             if signatures.get(&id) != Some(&t.signature) {
@@ -613,9 +614,10 @@ async fn discover_capabilities(app: &tauri::AppHandle, server: &MCPServer) -> Re
         "http" => get_http_capabilities(app.clone(), server.clone()).await,
         "managed_cli" => {
             let tools = super::apps::managed_cli::probe(app, server).await?.into_iter().map(|tool| SimpleTool {
-                signature: serde_json::json!(tool.argv).to_string(),
+                signature: if tool.parameters.is_empty() { serde_json::json!(tool.argv) }
+                    else { serde_json::json!([tool.argv,tool.parameters]) }.to_string(),
+                params_json: tool.input_schema().to_string(),
                 name: tool.name, description: Some(tool.description),
-                params_json: serde_json::json!({"type":"object","properties":{},"additionalProperties":false}).to_string(),
             }).collect();
             Ok((Some(tools), Some(vec![]), Some(vec![])))
         }

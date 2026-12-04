@@ -9,6 +9,47 @@ fn databases() -> (Connection, Connection) {
     (data,sync)
 }
 
+#[test]
+fn app_connection_confirmation_with_incremental_sync() {
+    let (data, sync) = databases();
+    data.execute_batch("CREATE TABLE mcp_server(id INTEGER PRIMARY KEY);
+        INSERT INTO mcp_server VALUES(7),(8);
+        CREATE TABLE app_connection(
+            server_id INTEGER PRIMARY KEY REFERENCES mcp_server(id) ON DELETE CASCADE,
+            request_id TEXT NOT NULL UNIQUE, app_id TEXT NOT NULL, definition TEXT NOT NULL,
+            label TEXT NOT NULL, config TEXT NOT NULL, credential_ref TEXT,
+            status TEXT NOT NULL, error TEXT, verified_session TEXT, id INTEGER);
+        CREATE TRIGGER app_connection_sync_id AFTER INSERT ON app_connection BEGIN
+            UPDATE app_connection SET id=NEW.server_id WHERE server_id=NEW.server_id;
+        END;").unwrap();
+    let spec = specs().into_iter().find(|s| s.object_type == "mcp.app_connection").unwrap();
+    incremental::scan(&data, &sync, &spec, "device", None, &mut Default::default(),
+        |_, _| Ok(true), |_| Ok(true)).unwrap();
+    data.execute_batch("INSERT INTO app_connection(server_id,id,request_id,app_id,definition,label,config,status)
+        VALUES(7,7,'previous','feishu','{}','Existing','{}','available')").unwrap();
+    let pending = || data.query_row("SELECT epoch,rev FROM aipp_scan_epoch JOIN aipp_scan_dirty USING(kind)
+        WHERE kind='mcp.app_connection' AND id=7", [], |row| Ok((row.get::<_,String>(0)?, row.get::<_,i64>(1)?))).unwrap();
+    let before = pending();
+    let confirm = || data.execute("INSERT INTO app_connection(server_id,request_id,app_id,definition,label,config,status)
+        VALUES(8,'request','douyin','{}','Douyin','{}','connecting')
+        ON CONFLICT(server_id) DO UPDATE SET status=excluded.status", []);
+    assert!(confirm().unwrap_err().to_string().contains("aipp_scan_dirty.id"));
+
+    crate::mcp::apps::init(&data).unwrap();
+    crate::mcp::apps::init(&data).unwrap();
+    assert_eq!(pending(), before);
+    assert_eq!(data.query_row("SELECT label FROM app_connection WHERE id=7", [], |r| r.get::<_,String>(0)).unwrap(), "Existing");
+    confirm().unwrap();
+    let dirty = || data.query_row("SELECT membership FROM aipp_scan_dirty WHERE kind='mcp.app_connection' AND id=8",
+        [], |row| row.get::<_,i64>(0)).unwrap();
+    assert_eq!(dirty(), 1);
+    data.execute("DELETE FROM aipp_scan_dirty WHERE id=8", []).unwrap();
+    confirm().unwrap();
+    assert_eq!(dirty(), 0);
+    data.execute("DELETE FROM app_connection WHERE id=8 AND server_id=8", []).unwrap();
+    assert_eq!(dirty(), 1);
+}
+
 fn scan_conversations(data: &Connection,sync: &Connection) -> Result<usize,String> {
     let spec = specs().into_iter().find(|spec| spec.object_type=="conversation").unwrap();
     incremental::scan(data,sync,&spec,"device",None,&mut Default::default(),|_,_| Ok(true),

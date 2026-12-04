@@ -40,12 +40,15 @@ pub async fn detail(app: &tauri::AppHandle, id: &str, version: Option<&str>) -> 
         "SELECT payload,version,etag,checked FROM app_directory_detail WHERE id=?1",[id],
         |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional().map_err(|e|e.to_string())?;
     let now=chrono::Utc::now().timestamp();
-    if let Some((raw,saved,_,checked))=&cached {
+    if let Some((raw,saved,etag,checked))=&cached {
         if version.map_or(true,|v|v==saved) && (0..300).contains(&(now-checked)) {
-            return serde_json::from_str(raw).map_err(|e|format!("应用详情缓存无效：{e}"));
+            let entry: AppDefinition = serde_json::from_str(raw).map_err(|e|format!("应用详情缓存无效：{e}"))?;
+            if entry.connection.transport != "managed_cli" || etag.ends_with(":text\"") {
+                return Ok(entry);
+            }
         }
     }
-    let mut request=client()?.get(format!("{}/{id}?lang=zh-CN",catalog::CATALOG_URL)).timeout(Duration::from_secs(10));
+    let mut request=client()?.get(format!("{}/{id}?lang=zh-CN&cli_local=1&cli_args=1&cli_text=1",catalog::CATALOG_URL)).timeout(Duration::from_secs(10));
     if let Some((_,_,tag,_))=&cached { if !tag.is_empty() { request=request.header(reqwest::header::IF_NONE_MATCH,tag); } }
     let response=match request.send().await {
         Ok(r)=>r,

@@ -22,6 +22,7 @@ export async function importDisabled(requests: MCPServerRequest[]) {
 
 export interface RefreshPreview {
     token: string;
+    added_enabled?: boolean;
     added: string[];
     changed: string[];
     removed: string[];

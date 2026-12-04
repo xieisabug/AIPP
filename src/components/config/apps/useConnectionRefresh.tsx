@@ -41,7 +41,7 @@ export function useConnectionRefresh() {
     const refreshConnection = useCallback((serverId: number) => reviewRefresh(serverId, confirm), [confirm]);
     const groups = preview ? [
         { title: '更新', names: preview.changed, hint: '保留现有启用状态、自动运行设置和助手授权。' },
-        { title: '新增', names: preview.added, hint: '默认关闭，可在工具页开启。' },
+        { title: '新增', names: preview.added, hint: preview.added_enabled ? '应用新增的工具默认启用，可在工具页关闭。' : '默认关闭，可在工具页开启。' },
         { title: '移除', names: preview.removed, hint: '将删除这些工具及其授权。' },
     ] : [];
     const knownNames = new Set(groups.flatMap(group => group.names));

@@ -20,6 +20,120 @@ fn archive(bytes: &[u8]) -> Archive {
 }
 
 #[test]
+fn existing_account_can_select_a_new_toolset_without_replacing_the_installed_recipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let installed: Manifest = serde_json::from_value(serde_json::json!({
+        "executable":"sample", "version":"1.0.0", "platforms":{}, "environment_prefix":"TEST_",
+        "private_dirs":[], "identity":{"argv":["whoami"],"ids":["/id"],"labels":[]},
+        "login":{"begin":["login"],"complete":["check"]}, "probe_tool":"recent_videos",
+        "tools":[{"name":"recent_videos","description":"Account","argv":["video","list"]}]
+    })).unwrap();
+    let mut current = installed.clone();
+    current.tools = serde_json::from_value(serde_json::json!([{"name":"cli_help","description":"查看说明",
+        "argv":["--help"],"output":"text"}])).unwrap();
+    current.probe_tool = Some("cli_help".into());
+    assert!(super::super::save_toolset(dir.path(), &installed, &installed).unwrap().is_none());
+    let digest = super::super::save_toolset(dir.path(), &installed, &current).unwrap().unwrap();
+    let mut active = installed.clone();
+    super::super::load_toolset(dir.path(), &digest, &mut active).unwrap();
+    assert_eq!(active.tools.len(), 1);
+    assert_eq!(active.tools[0].name, "cli_help");
+    assert_eq!(active.probe_tool.as_deref(), Some("cli_help"));
+    assert!(matches!(active.tools[0].output, Some(super::super::manifest::ToolOutput::Text)));
+    fs::write(dir.path().join(format!("tools-{digest}.json")), b"[]").unwrap();
+    assert!(super::super::load_toolset(dir.path(), &digest, &mut active).is_err());
+    assert_eq!(installed.probe_tool.as_deref(), Some("recent_videos"));
+}
+
+#[tokio::test]
+#[ignore = "requires both pinned CLI binaries and the helper manifests"]
+async fn help_tools_return_the_complete_native_stdout() {
+    let manifests = PathBuf::from(std::env::var_os("AIPP_CLI_REVIEW_MANIFESTS").unwrap());
+    for (id, binary_var) in [("feishu-cli", "AIPP_TEST_LARK_BIN"), ("douyin-cli", "AIPP_TEST_DOUYIN_BIN")] {
+        let recipe: Manifest = serde_json::from_slice(&fs::read(manifests.join(format!("{id}.json"))).unwrap()).unwrap();
+        recipe.validate().unwrap();
+        let installation = super::super::Installation {
+            app_id: id.into(), recipe, program: std::env::var_os(binary_var).unwrap().into(), reuse: false,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let help = installation.recipe.tools.iter().find(|tool| tool.name == "cli_help").unwrap();
+        let argv = help.arguments(&serde_json::Map::new()).unwrap();
+        assert_eq!(argv, ["--help"]);
+        let expected = installation.command(dir.path(), &["--help".into()]).unwrap().output().await.unwrap();
+        assert!(expected.status.success() && expected.stdout.contains(&b'\n'));
+        let actual = installation.run_tool(dir.path(), help, &argv).await.unwrap();
+        assert_eq!(actual.as_bytes(), expected.stdout);
+    }
+}
+
+#[test]
+fn declared_parameters_stay_single_flag_values_and_match_the_discovery_schema() {
+    let tool: super::super::manifest::Tool = serde_json::from_value(serde_json::json!({
+        "name":"search_videos","description":"search","argv":["search","video","--count","5"],
+        "parameters":{"keyword":{"flag":"--keyword","description":"关键词"}}
+    })).unwrap();
+    let args = |value| serde_json::from_value(value).unwrap();
+    assert_eq!(tool.input_schema()["required"], serde_json::json!(["keyword"]));
+    assert_eq!(tool.arguments(&args(serde_json::json!({"keyword":"--debug 户外 徒步"}))).unwrap(),
+        ["search","video","--count","5","--keyword=--debug 户外 徒步"]);
+    for invalid in [serde_json::json!({}), serde_json::json!({"keyword":3}),
+        serde_json::json!({"keyword":"x","count":100}), serde_json::json!({"keyword":"a\nb"})] {
+        assert!(tool.arguments(&args(invalid)).is_err());
+    }
+    let text: super::super::manifest::Tool = serde_json::from_value(serde_json::json!({
+        "name":"read_video_text","description":"text","argv":["video","text"],
+        "parameters":{"video_id":{"flag":"--video-id","description":"作品 ID","digits_only":true}}
+    })).unwrap();
+    assert!(text.arguments(&args(serde_json::json!({"video_id":"1e12"}))).is_err());
+    assert_eq!(text.arguments(&args(serde_json::json!({"video_id":"7512345678901234567"}))).unwrap()[2],
+        "--video-id=7512345678901234567");
+}
+
+#[test]
+fn local_mode_filters_execution_and_replaces_the_account_probe() {
+    let mut recipe: Manifest = serde_json::from_value(serde_json::json!({
+        "executable":"sample", "version":"1.0.0", "platforms":{}, "environment_prefix":"TEST_",
+        "private_dirs":[], "identity":{"argv":["whoami"],"ids":["/id"],"labels":[]},
+        "login":{"begin":["login"],"complete":["check"]}, "probe_tool":"private_calendar",
+        "tools":[{"name":"private_calendar","description":"Account","argv":["calendar"]},
+                 {"name":"guides","description":"Local","argv":["skills","list"],"local":true}]
+    })).unwrap();
+    super::super::select_local_tools(&mut recipe).unwrap();
+    assert_eq!(recipe.probe_tool.as_deref(), Some("guides"));
+    assert_eq!(recipe.tools.len(), 1);
+    assert_eq!(recipe.tools[0].name, "guides");
+    recipe.tools[0].local = false;
+    assert!(super::super::select_local_tools(&mut recipe).is_err());
+}
+
+#[test]
+fn installed_skills_use_the_catalog_name_and_keep_their_identifiers() {
+    let temp = tempfile::tempdir().unwrap();
+    let db_dir = temp.path().join("db");
+    fs::create_dir(&db_dir).unwrap();
+    let db = rusqlite::Connection::open(db_dir.join("mcp.db")).unwrap();
+    db.execute_batch("CREATE TABLE app_directory_detail(payload TEXT)").unwrap();
+    for (exe, app_name) in [("lark-cli.exe", "飞书"), ("douyin-open-cli.exe", "抖音")] {
+        let app = serde_json::json!({"name":app_name, "connection":{
+            "transport":"managed_cli", "managed_cli":{"executable":exe}
+        }});
+        db.execute("INSERT INTO app_directory_detail VALUES(?1)", [app.to_string()]).unwrap();
+        let package = temp.path().join("managed-cli/packages").join(hash(exe.as_bytes()));
+        let skill = package.join("skills/sample");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(package.join("version.json"), serde_json::to_vec(&(exe, "1.0.0")).unwrap()).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: Sample\ndescription: Test skill\n---\nSample").unwrap();
+    }
+    let scanner = crate::skills::scanner::SkillScanner::new(temp.path().join("home"), temp.path().into());
+    let skills = scanner.scan_all();
+    for (id, group) in [("managed_cli_lark-cli.exe:sample", "插件 · 飞书"),
+                        ("managed_cli_douyin-open-cli.exe:sample", "插件 · 抖音")] {
+        assert_eq!(skills.iter().find(|s| s.identifier == id).unwrap().source_display_name, group);
+        assert_eq!(scanner.get_skill(id).unwrap().source_display_name, group);
+    }
+}
+
+#[test]
 fn test_reuse_extracts_only_skills_and_dependencies_from_same_zip() {
     let bytes = zip(&[
         ("sample.exe", b"binary"),
@@ -192,7 +306,9 @@ fn identity_requires_all_declared_conditions_and_a_stable_account_id() {
     let mut response =
         json!({"type":"user","verified":true,"account":{"id":"sample","name":"个人账号"}});
     let account = super::super::identify(&schema, &response).unwrap();
-    assert_eq!((account.id.as_str(), account.label.as_str()), ("sample", "个人账号"));
+    assert_eq!((account.id.as_str(), account.label.as_deref()), ("sample", Some("个人账号")));
+    response["account"]["name"] = json!("sample");
+    assert!(super::super::identify(&schema, &response).unwrap().label.is_none());
     response["type"] = json!("bot");
     assert!(super::super::identify(&schema, &response).is_err());
     response["type"] = json!("user");

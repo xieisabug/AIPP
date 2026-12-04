@@ -1,4 +1,4 @@
-use super::{account, folder, read, Account};
+use super::{account, account_label, directory, folder, read, Account};
 use base64::Engine;
 use serde::Serialize;
 use serde_json::Value;
@@ -23,7 +23,27 @@ pub async fn managed_cli_identity(
     app_handle: tauri::AppHandle,
     binding: String,
 ) -> Result<Account, String> {
-    account(&read(&app_handle, &binding)?, &folder(&app_handle, &binding)?).await
+    let record = read(&app_handle, &binding)?;
+    let dir = folder(&app_handle, &binding)?;
+    let mut identity = account(&record, &dir).await?;
+    if identity.label.is_some() {
+        return Ok(identity);
+    }
+    // Existing installations can predate the display-profile declaration.
+    let profile = match &record.recipe.identity.profile {
+        Some(profile) => Some(profile.clone()),
+        None => directory::detail(&app_handle, &record.app_id, None).await?
+            .connection.managed_cli.filter(|recipe| recipe.version == record.recipe.version)
+            .and_then(|recipe| recipe.identity.profile),
+    }.ok_or("未能读取账号名称，请重新读取账号资料")?;
+    let details = record.run(&dir, &profile.argv).await?;
+    let label = account_label(&details, &profile.labels, &identity.id)
+        .ok_or("账号资料未返回昵称，请检查账号授权后重新读取")?;
+    if account(&record, &dir).await?.id != identity.id {
+        return Err("登录账号已切换，请重新读取账号资料".into());
+    }
+    identity.label = Some(label);
+    Ok(identity)
 }
 
 #[derive(Serialize)]

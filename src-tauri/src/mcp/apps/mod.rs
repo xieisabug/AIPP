@@ -23,6 +23,44 @@ struct LoginJob { reference: String, url: String, abort: tokio::task::AbortHandl
 static LOGIN_JOBS: LazyLock<Mutex<HashMap<i64, LoginJob>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 pub(super) static SESSION: LazyLock<String> = LazyLock::new(|| uuid::Uuid::new_v4().to_string());
 
+fn migrate_connection_sync_id(conn: &Connection) -> rusqlite::Result<()> {
+    let column_kind = || conn.query_row(
+        "SELECT hidden FROM pragma_table_xinfo('app_connection') WHERE name='id'",
+        [], |row| row.get::<_, i64>(0),
+    ).optional();
+    if column_kind()? == Some(2) { return Ok(()); }
+
+    conn.execute_batch("SAVEPOINT migrate_app_connection_id")?;
+    let migration = (|| -> rusqlite::Result<()> {
+        // Obtain the schema write lock before rechecking in case another connection migrated first.
+        conn.execute_batch("DROP TRIGGER IF EXISTS app_connection_sync_id")?;
+        match column_kind()? {
+            Some(2) => return Ok(()),
+            Some(_) => {
+                // Keep the installed capture triggers and their epoch/dirty queue intact across
+                // the column replacement, including when sync has already started on this device.
+                let mut query = conn.prepare("SELECT name, sql FROM sqlite_schema WHERE type='trigger'
+                    AND tbl_name='app_connection' AND name IN ('aipp_dirty_mcp_app_connection_insert',
+                    'aipp_dirty_mcp_app_connection_update','aipp_dirty_mcp_app_connection_delete')")?;
+                let triggers = query.query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                drop(query);
+                for (name, _) in &triggers { conn.execute_batch(&format!("DROP TRIGGER {name}"))?; }
+                conn.execute_batch("ALTER TABLE app_connection DROP COLUMN id;
+                    ALTER TABLE app_connection ADD COLUMN id INTEGER GENERATED ALWAYS AS (server_id) VIRTUAL")?;
+                for (_, sql) in triggers { conn.execute_batch(&sql)?; }
+            }
+            None => conn.execute_batch("ALTER TABLE app_connection ADD COLUMN id INTEGER GENERATED ALWAYS AS (server_id) VIRTUAL")?,
+        }
+        Ok(())
+    })();
+    if let Err(err) = migration {
+        conn.execute_batch("ROLLBACK TO migrate_app_connection_id; RELEASE migrate_app_connection_id")?;
+        return Err(err);
+    }
+    conn.execute_batch("RELEASE migrate_app_connection_id")
+}
+
 pub fn init(conn: &Connection) -> Result<(), String> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS app_catalog_cache (
         id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL, fetched_at TEXT NOT NULL);
@@ -33,20 +71,15 @@ pub fn init(conn: &Connection) -> Result<(), String> {
         server_id INTEGER PRIMARY KEY REFERENCES mcp_server(id) ON DELETE CASCADE,
         request_id TEXT NOT NULL UNIQUE, app_id TEXT NOT NULL, definition TEXT NOT NULL,
         label TEXT NOT NULL, config TEXT NOT NULL, credential_ref TEXT,
-        status TEXT NOT NULL, error TEXT, verified_session TEXT);
+        status TEXT NOT NULL, error TEXT, verified_session TEXT,
+        id INTEGER GENERATED ALWAYS AS (server_id) VIRTUAL);
         CREATE TABLE IF NOT EXISTS app_credential_cleanup (
         reference TEXT PRIMARY KEY, server_id INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS app_tool_call_binding (
         call_id INTEGER PRIMARY KEY REFERENCES mcp_tool_call(id) ON DELETE CASCADE,
         request_id TEXT NOT NULL);")
         .map_err(|e| format!("应用连接数据库初始化失败：{e}"))?;
-    let has_id = conn.prepare("PRAGMA table_info(app_connection)").map_err(|e| e.to_string())?
-        .query_map([], |r| r.get::<_,String>(1)).map_err(|e| e.to_string())?
-        .collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?.iter().any(|name| name == "id");
-    if !has_id { conn.execute_batch("ALTER TABLE app_connection ADD COLUMN id INTEGER;").map_err(|e| e.to_string())?; }
-    conn.execute_batch("UPDATE app_connection SET id=server_id WHERE id IS NULL;
-        CREATE TRIGGER IF NOT EXISTS app_connection_sync_id AFTER INSERT ON app_connection BEGIN
-        UPDATE app_connection SET id=NEW.server_id WHERE server_id=NEW.server_id; END;").map_err(|e|e.to_string())?;
+    migrate_connection_sync_id(conn).map_err(|e| format!("应用连接同步标识迁移失败：{e}"))?;
     // Sync can initialize connection metadata before all transport columns have migrated.
     let full_server:bool=conn.query_row("SELECT COUNT(*)=8 FROM pragma_table_info('mcp_server')
         WHERE name IN ('is_enabled','url','headers','command','environment_variables','timeout','transport_type','proxy_enabled')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -271,7 +304,7 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
     let _change = CHANGE_LOCK.lock().await;
     uuid::Uuid::parse_str(&request.request_id).map_err(|_| "连接请求标识无效")?;
     if request.label.trim().is_empty() || request.label.chars().count() > 80 { return Err("请填写不超过 80 个字符的连接名称".into()); }
-    let (app, existing) = {
+    let (mut app, existing) = {
         let db = db(&app_handle)?;
         let app = definition(&db.conn, &request)?;
         let existing: Option<(i64, String, String)> = db.conn.query_row("SELECT server_id,status,app_id FROM app_connection WHERE request_id=?1", [&request.request_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|e| e.to_string())?;
@@ -297,11 +330,26 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
             return Err("HTTP 应用定义已变化，请重新打开详情并确认凭据目标".into());
         }
     }
+    if app.connection.transport == "managed_cli" {
+        let latest = directory::detail(&app_handle, &app.id, None).await?;
+        if latest.connection.transport != "managed_cli" {
+            return Err("应用连接方式已变化，请重新打开应用目录".into());
+        }
+        app = latest;
+    }
     let (mut config, headers) = app.configuration(&request.values)?;
     if app.connection.transport == "managed_cli" {
-        let account = request.values.get("account_id").ok_or("请先确认当前账号")?;
-        managed_cli::confirm(&app_handle, &app, &request.request_id, account).await?;
-        config.insert("account_id".into(),account.clone());
+        let expected = if request.values.get("mode").is_some_and(|mode| mode == "local") {
+            config.insert("mode".into(), "local".into());
+            None
+        } else {
+            let account = request.values.get("account_id").ok_or("请先确认当前账号")?;
+            config.insert("account_id".into(),account.clone());
+            Some(account.as_str())
+        };
+        if let Some(digest) = managed_cli::confirm(&app_handle, &app, &request.request_id, expected).await? {
+            config.insert("toolset".into(), digest);
+        }
     }
     let reference = uuid::Uuid::new_v4().to_string();
     let needs_credentials = app.connection.auth != "none" || !headers.is_empty();
