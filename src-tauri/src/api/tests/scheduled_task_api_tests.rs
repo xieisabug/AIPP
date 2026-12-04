@@ -114,7 +114,12 @@ mod tests {
         let (reason, msg) = loop_status_failure(&AgenticLoopStatus::Timeout, 4, 2, 1).unwrap();
         assert_eq!(reason, "timeout");
         assert!(msg.contains("超时") && msg.contains("无法撤回"));
-        assert_eq!(loop_status_failure(&AgenticLoopStatus::MaxRoundsReached, 50, 0, 0).unwrap().0, "max_rounds_reached");
+        let (reason, msg) = loop_status_failure(&AgenticLoopStatus::MaxRoundsReached, 200, 0, 0).unwrap();
+        assert_eq!(reason, "max_rounds_reached");
+        assert!(msg.contains("200"));
+        let (reason, msg) = loop_status_failure(&AgenticLoopStatus::LoopStuck("连续 5 轮重复".into()), 6, 0, 5).unwrap();
+        assert_eq!(reason, "loop_stuck");
+        assert!(msg.contains("连续 5 轮重复") && msg.contains("无法撤回"));
         let (reason, msg) = loop_status_failure(&AgenticLoopStatus::Cancelled, 1, 0, 0).unwrap();
         assert_eq!(reason, "cancelled");
         assert!(!msg.contains("无法撤回"));

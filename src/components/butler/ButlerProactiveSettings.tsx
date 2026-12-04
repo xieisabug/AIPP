@@ -19,6 +19,7 @@ const INHERIT = "__inherit__";
 const scopes = [
     ["private_chats", "总管家与联系人私聊"],
     ["groups", "管家群聊"],
+    ["scheduled_tasks", "定时任务"],
     ["normal_chats", "普通聊天"],
 ] as const;
 
@@ -135,7 +136,7 @@ export default function ButlerProactiveSettings({ value, error, onChange, onOpen
             </Row>
             {enabled && <>
                 <div className={stackedRowClassName}>
-                    <SettingRowText label="整理范围" description="管家可以回顾哪些聊天。普通聊天需要单独勾选。" />
+                    <SettingRowText label="整理范围" description="管家可以主动翻看哪些内容（聊天记录与定时任务运行情况）。普通聊天需要单独勾选。" />
                     <CheckboxGroup items={scopes} value={value} onToggle={set} />
                 </div>
                 <Row

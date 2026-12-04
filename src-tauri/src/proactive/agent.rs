@@ -215,6 +215,7 @@ async fn execute_llm_loop_with_selection(
         app,
         &mut mcp_info.enabled_servers,
         cfg.allow_notifications,
+        cfg.scheduled_tasks,
         include_escalate,
     )
     .map_err(|e| anyhow!("准备主动整理工具失败：{e}"))?;
@@ -354,7 +355,7 @@ async fn execute_llm_loop_with_selection(
             final_text: loop_result.final_text,
             tool_calls_total: loop_result.tool_calls_total,
         }),
-        AgenticLoopStatus::MaxRoundsReached => Ok(ExecutionOutput {
+        AgenticLoopStatus::MaxRoundsReached | AgenticLoopStatus::LoopStuck(_) => Ok(ExecutionOutput {
             final_text: loop_result.final_text,
             tool_calls_total: loop_result.tool_calls_total,
         }),

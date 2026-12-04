@@ -261,7 +261,8 @@ fn has_paused_work(conn: &Connection, conversation: i64) -> anyhow::Result<bool>
     Ok(paused)
 }
 
-/// 用户消息这一轮发给模型的完整补充上下文：工作引用/近期工作、存在暂停工作时的恢复说明，以及私聊里的引用回复写法。
+/// 用户消息这一轮发给模型的完整补充上下文：工作引用/近期工作以及存在暂停工作时的恢复说明。
+/// 私聊引用回复规则已写入系统提示词，不再每轮重复附带；旧会话的一次性兜底见 [`legacy_reply_quote_reminder`]。
 pub(crate) fn user_turn_context(conn: &Connection, conversation: i64, quote: Option<&WorkQuote>) -> anyhow::Result<TurnContext> {
     let mut context = turn_context_with(conn, conversation, quote)?;
     if let Some(prefix) = context.prefix.as_mut() {
@@ -270,25 +271,43 @@ pub(crate) fn user_turn_context(conn: &Connection, conversation: i64, quote: Opt
             prefix.push_str(RESUME_GUIDANCE);
         }
     }
-    if is_private_chat(conn, conversation)? {
-        context.prefix = Some(match context.prefix.take() {
-            Some(prefix) => format!("{prefix}\n\n{REPLY_QUOTE_HINT}"),
-            None => REPLY_QUOTE_HINT.to_string(),
-        });
-    }
     Ok(context)
 }
 
-/// 管家私聊（联系人与总管家）里助手引用回复的写法。系统提示词在会话首轮就固定了，
-/// 所以随每条用户消息提醒，规则加入前创建的会话同样生效。
+/// 管家私聊（联系人与总管家）里助手引用回复的写法。
+/// 规则已写入系统提示词（`BUTLER_MAIN_PROMPT` / `BUTLER_MEMBER_CONTACT_PROMPT`）；
+/// 本常量仅用于升级前创建的普通模型旧会话做**一次性**兜底，不再每轮重复注入。
 /// 界面按原话片段找到被引用的消息（`src/components/butler/butlerReplyQuote.ts`）。
 pub(crate) const REPLY_QUOTE_HINT: &str = "<reply_quote>要回应的不是用户最新这条（例如用户连着发了几条，或要回到之前说过的某句话）时，可以引用：回复第一行只写 [[QUOTE:原话片段]]，片段从那条消息里原样抄 5～20 个字，第二行起写回复，界面会显示成引用。一次只引一条；直接回答最新这条时不用引用。</reply_quote>";
 
-fn is_private_chat(conn: &Connection, conversation: i64) -> anyhow::Result<bool> {
-    let kind: Option<String> = conn
-        .query_row("SELECT conversation_kind FROM conversation WHERE id=?1", [conversation], |r| r.get(0))
-        .optional()?;
-    Ok(matches!(kind.as_deref(), Some("butler_contact" | "butler_main")))
+/// 仅对升级前创建的普通模型旧私聊会话兜底一次：
+/// - 非管家私聊（`butler_main` / `butler_contact`）不附带；
+/// - 原生 Agent 每次都读取最新 `native_butler_role`，不附带；
+/// - 新建会话（尚无 system 消息）即将写入新版系统提示词，不附带；
+/// - 已有首条系统提示词已包含 `[[QUOTE:`（含 `/reload` 或新建会话），不附带；
+/// - 可见历史里已经出现过 `<reply_quote>` 或 `[[QUOTE:`，不再重复附带。
+pub(crate) fn legacy_reply_quote_reminder(
+    kind: &str,
+    replayed: &[(&str, &str)],
+    is_native_agent: bool,
+) -> Option<&'static str> {
+    if is_native_agent || !matches!(kind, "butler_main" | "butler_contact") {
+        return None;
+    }
+    let (_, head_system) = replayed
+        .iter()
+        .find(|(msg_kind, content)| *msg_kind == "system" && !content.contains("<context_summary>"))?;
+    if head_system.contains("[[QUOTE:") {
+        return None;
+    }
+    let already_reminded = replayed.iter().any(|(msg_kind, content)| {
+        *msg_kind != "system" && (content.contains("<reply_quote>") || content.contains("[[QUOTE:"))
+    });
+    if already_reminded {
+        None
+    } else {
+        Some(REPLY_QUOTE_HINT)
+    }
 }
 
 pub async fn tool(app: &AppHandle, current: i64, name: &str, args: &Value) -> anyhow::Result<Value> {

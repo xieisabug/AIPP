@@ -270,6 +270,13 @@ pub async fn admit_call(app: &tauri::AppHandle, conversation_id: i64, call_id: i
     if let Some(reason) = proactive_tool_restriction(server.is_builtin, command, &call.tool_name, &call.parameters) {
         return refuse_with_proposal_hint(&reason);
     }
+    if server.is_builtin
+        && command == Some("aipp:agent")
+        && call.tool_name == "schedule_task"
+        && !super::allow_scheduled_tasks(app).unwrap_or(false)
+    {
+        return refuse_with_proposal_hint("主动整理未开启「定时任务」翻看范围");
+    }
     if server.is_builtin && command == Some("aipp:operation") {
         if let Some(reason) = is_readonly_proactive_operation(app, &call.tool_name, &call.parameters) {
             return Admission::Run(reason.to_string());
@@ -299,6 +306,13 @@ pub(crate) async fn admit_proxy_tool(
             Admission::Refuse(msg) => msg,
             Admission::Run(_) => reason,
         });
+    }
+    if server.is_builtin
+        && command == Some("aipp:agent")
+        && tool_name == "schedule_task"
+        && !super::allow_scheduled_tasks(app).unwrap_or(false)
+    {
+        return Err("主动整理未开启「定时任务」翻看范围".to_string());
     }
     let record = crate::mcp::execution_api::create_mcp_tool_call_with_llm_id(
         app.clone(),

@@ -12,6 +12,7 @@ const base: ProactiveConfig = {
     enabled: true,
     private_chats: true,
     groups: true,
+    scheduled_tasks: true,
     normal_chats: false,
     allow_notifications: true,
     custom_instructions: "",
@@ -60,6 +61,8 @@ describe("ButlerProactiveSettings", () => {
         render(<ButlerProactiveSettings value={base} onChange={onChange} onOpenCenter={vi.fn()} />);
         fireEvent.click(screen.getByRole("checkbox", { name: "普通聊天" }));
         expect(onChange).toHaveBeenCalledWith({ ...base, normal_chats: true });
+        fireEvent.click(screen.getByRole("checkbox", { name: "定时任务" }));
+        expect(onChange).toHaveBeenCalledWith({ ...base, scheduled_tasks: false });
         fireEvent.change(screen.getByRole("textbox", { name: "整理偏好与关注重点" }), {
             target: { value: "重点关注项目截止日期" },
         });

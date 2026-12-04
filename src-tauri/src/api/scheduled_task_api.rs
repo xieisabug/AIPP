@@ -66,7 +66,7 @@ struct ScheduledTaskRunUpdateEvent {
     pub status: String,
 }
 
-const AGENTIC_LOOP_MAX_ROUNDS: usize = 50;
+const AGENTIC_LOOP_MAX_ROUNDS: usize = 200;
 const AGENTIC_LOOP_PER_TOOL_TIMEOUT_SECS: u64 = 120;
 const AGENTIC_LOOP_TOTAL_TIMEOUT_SECS: u64 = 3000;
 /// 模型接口的临时错误在本次运行内重试的等待时间。

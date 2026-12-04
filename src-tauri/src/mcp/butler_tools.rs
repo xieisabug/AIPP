@@ -247,6 +247,7 @@ pub fn prepare_proactive_run_tools(
     app: &tauri::AppHandle,
     servers: &mut Vec<MCPServerWithTools>,
     allow_notifications: bool,
+    allow_scheduled_tasks: bool,
     include_escalate: bool,
 ) -> Result<(), AppError> {
     let db = MCPDatabase::new(app)?;
@@ -269,8 +270,11 @@ pub fn prepare_proactive_run_tools(
             "load_mcp_tool",
             "call_mcp_tool",
             "load_skill",
-            "schedule_task",
         ];
+        if allow_scheduled_tasks {
+            wanted.push(crate::proactive::tools::TOOL_SCHEDULED_TASKS);
+            wanted.push("schedule_task");
+        }
         if allow_notifications {
             wanted.push(crate::proactive::tools::TOOL_NOTIFY);
         }
@@ -318,6 +322,9 @@ pub fn prepare_proactive_run_tools(
             Some("aipp:agent") => server.tools.retain(|t| {
                 if t.name == crate::proactive::tools::TOOL_NOTIFY {
                     return allow_notifications;
+                }
+                if t.name == crate::proactive::tools::TOOL_SCHEDULED_TASKS || t.name == "schedule_task" {
+                    return allow_scheduled_tasks;
                 }
                 if t.name == crate::proactive::tools::TOOL_ESCALATE {
                     return include_escalate;

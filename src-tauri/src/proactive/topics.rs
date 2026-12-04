@@ -96,7 +96,8 @@ pub(super) fn local_brief(db: &Connection, item: i64) -> Result<Option<i64>> {
 
 const SCOPE: &str = "((?1 AND (c.conversation_kind IN ('butler_contact','butler_task') OR (c.conversation_kind='butler_main'
     AND c.id IN (SELECT butler_conversation_id FROM butler_main_state)))) OR (?2 AND c.conversation_kind='normal'
-    AND c.is_hidden_from_normal_chat_list=0) OR (?3 AND c.conversation_kind='butler_group'))";
+    AND c.is_hidden_from_normal_chat_list=0) OR (?3 AND c.conversation_kind='butler_group')
+    OR (?4 AND c.conversation_kind='scheduled_run'))";
 
 #[derive(Serialize)]
 pub(super) struct Topic {
@@ -122,7 +123,7 @@ pub(super) fn active(db: &Connection, cfg: &Config) -> Result<Vec<Topic>> {
         ORDER BY i.updated_at DESC,i.id LIMIT 60"
     ))?;
     let items = stmt
-        .query_map(params![cfg.private_chats, cfg.normal_chats, cfg.groups], |r| {
+        .query_map(params![cfg.private_chats, cfg.normal_chats, cfg.groups, cfg.scheduled_tasks], |r| {
             Ok(Topic {
                 id: r.get(0)?,
                 revision: r.get(1)?,
@@ -161,8 +162,8 @@ fn wake_query() -> String {
         JOIN conversation c ON c.id=i.source_conversation_id
         WHERE q.status='queued' AND q.delivered_at IS NULL AND q.researched=0 AND i.status='active'
         AND (q.stage='prepare' OR (i.kind='prep_topic' AND (i.event_date IS NOT NULL OR i.tracking_summary!='')))
-        AND q.occurrence>=?4 AND (q.stage!='prepare' OR q.occurrence>?4) AND {SCOPE}
-        AND (?5 IS NULL OR i.id=?5)
+        AND q.occurrence>=?5 AND (q.stage!='prepare' OR q.occurrence>?5) AND {SCOPE}
+        AND (?6 IS NULL OR i.id=?6)
         AND NOT EXISTS(SELECT 1 FROM butler_proactive_wake_retry b WHERE b.queue_id=q.id AND b.retry_at>unixepoch())
         ORDER BY q.occurrence,q.id LIMIT 6"
     )
@@ -175,6 +176,7 @@ pub(super) fn pending(db: &Connection, cfg: &Config) -> Result<bool> {
             cfg.private_chats,
             cfg.normal_chats,
             cfg.groups,
+            cfg.scheduled_tasks,
             Local::now().date_naive().to_string(), Option::<i64>::None
         ],
         |r| r.get(0),
@@ -186,7 +188,7 @@ pub(super) fn waking_jobs(db: &Connection, cfg: &Config, item: Option<i64>) -> R
     let today = Local::now().date_naive().to_string();
     let mut stmt = db.prepare(&wake_query())?;
     let rows = stmt
-        .query_map(params![cfg.private_chats, cfg.normal_chats, cfg.groups, today, item], |r| {
+        .query_map(params![cfg.private_chats, cfg.normal_chats, cfg.groups, cfg.scheduled_tasks, today, item], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,

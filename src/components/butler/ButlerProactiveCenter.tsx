@@ -334,6 +334,7 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
                                     {r.trace && (
                                         (r.trace.read_conversations?.length ?? 0) > 0
                                         || (r.trace.checked_watches?.length ?? 0) > 0
+                                        || (r.trace.inspected_scheduled_tasks?.length ?? 0) > 0
                                         || (r.trace.mcp_servers?.length ?? 0) > 0
                                         || (r.trace.skills?.length ?? 0) > 0
                                     ) && <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs text-muted-foreground">
@@ -347,6 +348,11 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
                                         {r.trace.checked_watches?.map(w => (
                                             <span key={`watch-${w.id}`} className="rounded bg-muted px-1.5 py-0.5">
                                                 巡检：{w.label}
+                                            </span>
+                                        ))}
+                                        {r.trace.inspected_scheduled_tasks?.map(t => (
+                                            <span key={`sched-${t.id}`} className="rounded bg-muted px-1.5 py-0.5">
+                                                定时任务：{t.label}
                                             </span>
                                         ))}
                                         {r.trace.mcp_servers?.map(s => (

@@ -200,14 +200,37 @@ fn test_current_time_prefix_throttles_group_member_within_ten_minutes_same_day()
 }
 
 #[test]
-fn test_user_turn_context_teaches_reply_quotes_only_in_private_butler_chats() {
+fn test_reply_quote_is_in_system_prompt_and_only_falls_back_once_for_legacy_sessions() {
     let conn = fixture();
-    // 总管家主会话与联系人私聊都带引用回复的写法，有近期工作时附在工作上下文之后
-    let main = user_turn_context(&conn, 10, None).unwrap().prefix.unwrap();
-    assert!(main.contains("[[QUOTE:原话片段]]"));
+    // 常规 user_turn_context 不再每轮附带 <reply_quote>
+    assert!(user_turn_context(&conn, 10, None).unwrap().prefix.map_or(true, |p| !p.contains("[[QUOTE:")));
     let contact = user_turn_context(&conn, 20, None).unwrap().prefix.unwrap();
-    assert!(contact.contains("task:41") && contact.ends_with(REPLY_QUOTE_HINT));
-    // 普通聊天和独立任务不提供
+    assert!(contact.contains("task:41") && !contact.contains("[[QUOTE:"));
     assert_eq!(user_turn_context(&conn, 50, None).unwrap(), TurnContext::default());
     assert!(user_turn_context(&conn, 41, None).unwrap().prefix.map_or(true, |p| !p.contains("[[QUOTE:")));
+
+    // 新会话（尚无 system）不补发
+    assert_eq!(legacy_reply_quote_reminder("butler_contact", &[], false), None);
+    // 新版系统提示词已含 [[QUOTE: 不补发
+    let modern_sys = [("system", "规则：回复第一行只写 [[QUOTE:原话片段]]")];
+    assert_eq!(legacy_reply_quote_reminder("butler_contact", &modern_sys, false), None);
+    assert_eq!(legacy_reply_quote_reminder("butler_main", &modern_sys, false), None);
+
+    // 升级前创建的普通模型旧会话：首次补发一次，历史已出现过则不再重复
+    let legacy_sys = [("system", "旧版管家系统提示词")];
+    assert_eq!(legacy_reply_quote_reminder("butler_contact", &legacy_sys, false), Some(REPLY_QUOTE_HINT));
+    assert_eq!(legacy_reply_quote_reminder("butler_main", &legacy_sys, false), Some(REPLY_QUOTE_HINT));
+    // 原生 Agent 始终拿最新 native_butler_role，不补发
+    assert_eq!(legacy_reply_quote_reminder("butler_contact", &legacy_sys, true), None);
+    // 非私聊（普通/独立任务/群聊）不补发
+    assert_eq!(legacy_reply_quote_reminder("normal", &legacy_sys, false), None);
+    assert_eq!(legacy_reply_quote_reminder("butler_task", &legacy_sys, false), None);
+    assert_eq!(legacy_reply_quote_reminder("butler_group_member", &legacy_sys, false), None);
+
+    // 已经提醒过一次后不再重复附带
+    let already_reminded = [
+        ("system", "旧版管家系统提示词"),
+        ("user", "上一句\n<aipp_turn_context>\n<reply_quote>...</reply_quote>\n</aipp_turn_context>"),
+    ];
+    assert_eq!(legacy_reply_quote_reminder("butler_contact", &already_reminded, false), None);
 }

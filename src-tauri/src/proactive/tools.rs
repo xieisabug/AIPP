@@ -19,6 +19,7 @@ pub const TOOL_LIST_CONVERSATIONS: &str = "proactive_list_conversations";
 pub const TOOL_READ_THREAD: &str = "proactive_read_thread";
 pub const TOOL_LIST_ASSISTANTS: &str = "proactive_list_assistants";
 pub const TOOL_SEARCH_HISTORY: &str = "proactive_search_history";
+pub const TOOL_SCHEDULED_TASKS: &str = "proactive_scheduled_tasks";
 pub const TOOL_WATCH: &str = "proactive_watch";
 pub const TOOL_MEMORY: &str = "proactive_memory";
 pub const TOOL_TRACK: &str = "proactive_track";
@@ -38,6 +39,7 @@ pub fn is_proactive_tool(name: &str) -> bool {
             | TOOL_READ_THREAD
             | TOOL_LIST_ASSISTANTS
             | TOOL_SEARCH_HISTORY
+            | TOOL_SCHEDULED_TASKS
             | TOOL_WATCH
             | TOOL_MEMORY
             | TOOL_TRACK
@@ -58,8 +60,8 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                 "properties": {
                     "kind": {
                         "type": "string",
-                        "enum": ["butler_main", "butler_contact", "butler_task", "butler_group", "normal"],
-                        "description": "可选：按会话类型过滤；留空返回全部授权会话"
+                        "enum": ["butler_main", "butler_contact", "butler_task", "butler_group", "normal", "scheduled_run"],
+                        "description": "可选：按会话类型过滤；留空返回常规授权会话（不含定时任务运行会话），传 scheduled_run 可专门列举定时任务运行会话"
                     },
                     "limit": {
                         "type": "integer",
@@ -142,6 +144,41 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "minimum": 1,
                         "maximum": 24,
                         "description": "返回条数，默认 12"
+                    }
+                }
+            }),
+        },
+        BuiltinToolInfo {
+            name: TOOL_SCHEDULED_TASKS.into(),
+            description: "主动翻看定时任务的配置、执行健康度、近期运行记录与执行日志（需在主动整理中开启「定时任务」范围）。支持 list（列出全部/启用/需关注定时任务及近期运行统计）、detail（查看单任务的完整指令、调度设置、近期运行及每轮工具成败统计）、run_logs（查看某次运行的过程日志：轮次、工具调用、重试、被拒、空转/超时与报错）。拿到 conversation_id 后还可配合 proactive_read_thread 翻看该次运行的完整对话过程。".into(),
+            input_schema: json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "detail", "run_logs"],
+                        "description": "list 列出定时任务与近期运行统计；detail 查看单个任务详情和运行列表；run_logs 查看某次运行的过程日志"
+                    },
+                    "filter": {
+                        "type": "string",
+                        "enum": ["all", "enabled", "attention"],
+                        "description": "list 时可选：all 全部任务（默认）；enabled 仅启用；attention 仅连续失败/自动暂停/最近失败任务"
+                    },
+                    "task_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "detail / run_logs 必填：定时任务 ID"
+                    },
+                    "run_id": {
+                        "type": "string",
+                        "description": "run_logs 必填：运行 ID"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "返回条数上限（list 默认 20，detail 运行列表默认 10，run_logs 默认 40）"
                     }
                 }
             }),
@@ -378,10 +415,15 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "minimum": 1,
                         "description": "可选：来自关注对象巡检的新发现时传入对应 watch_id（此时可不传 source_position/quote）"
                     },
+                    "scheduled_task_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：来自定时任务巡检发现的问题或优化点时传入对应 task_id（此时可不传 source_position/quote）"
+                    },
                     "evidence_note": {
                         "type": "string",
                         "maxLength": 500,
-                        "description": "配合 watch_id 使用：本次工具核查到的外部证据摘要（如 PR URL、commit SHA、CI 状态）"
+                        "description": "配合 watch_id 或 scheduled_task_id 使用：本次核查到的证据摘要（如 PR URL、CI 状态、定时任务 run_id/报错/空转统计）"
                     }
                 }
             }),
@@ -403,10 +445,15 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "minimum": 1,
                         "description": "可选：来自关注对象巡检的变化/风险通知时传入对应 watch_id（此时无需提供用户原话 quote）"
                     },
+                    "scheduled_task_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：来自定时任务巡检发现的异常或优化通知时传入对应 task_id（此时无需提供用户原话 quote）"
+                    },
                     "evidence_note": {
                         "type": "string",
                         "maxLength": 500,
-                        "description": "配合 watch_id 使用：本次外部核查证据（如 PR 链接、新评论数、失败 job）"
+                        "description": "配合 watch_id 或 scheduled_task_id 使用：本次核查证据（如 PR 链接、失败 job、定时任务 run_id 与异常摘要）"
                     },
                     "title": {
                         "type": "string",
@@ -482,10 +529,15 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "minimum": 1,
                         "description": "可选：来自关注对象巡检发现的建议时传入对应 watch_id（此时无需提供用户原话 quote）"
                     },
+                    "scheduled_task_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：针对定时任务提出的修复或优化建议时传入对应 task_id（此时无需提供用户原话 quote）"
+                    },
                     "evidence_note": {
                         "type": "string",
                         "maxLength": 500,
-                        "description": "配合 watch_id 使用：本次外部核查证据（如 PR 链接、diff 风险位置）"
+                        "description": "配合 watch_id 或 scheduled_task_id 使用：本次核查证据（如 PR 链接、定时任务 run_id、失败/空转数据）"
                     },
                     "source_conversation_id": {
                         "type": "integer",
@@ -611,48 +663,56 @@ enum ResolvedEvidence {
         owner_assistant_id: Option<i64>,
         evidence_key: String,
     },
+    ScheduledTask {
+        conversation_id: i64,
+        owner_assistant_id: Option<i64>,
+        evidence_key: String,
+    },
 }
 
 impl ResolvedEvidence {
     fn conversation_id(&self) -> i64 {
         match self {
             Self::Conversation(s) => s.conversation,
-            Self::Watch { conversation_id, .. } => *conversation_id,
+            Self::Watch { conversation_id, .. } | Self::ScheduledTask { conversation_id, .. } => *conversation_id,
         }
     }
     fn position(&self) -> i64 {
         match self {
             Self::Conversation(s) => s.position,
-            Self::Watch { .. } => 0,
+            Self::Watch { .. } | Self::ScheduledTask { .. } => 0,
         }
     }
     fn owner(&self) -> Option<i64> {
         match self {
             Self::Conversation(s) => if s.kind == "butler_contact" { s.assistant } else { None },
-            Self::Watch { owner_assistant_id, .. } => *owner_assistant_id,
+            Self::Watch { owner_assistant_id, .. } | Self::ScheduledTask { owner_assistant_id, .. } => {
+                *owner_assistant_id
+            }
         }
     }
     fn source_kind(&self) -> &str {
         match self {
             Self::Conversation(s) => &s.kind,
             Self::Watch { .. } => "watch",
+            Self::ScheduledTask { .. } => "scheduled_task",
         }
     }
     fn evidence_quote(&self) -> &str {
         match self {
             Self::Conversation(s) => &s.text,
-            Self::Watch { evidence_key, .. } => evidence_key,
+            Self::Watch { evidence_key, .. } | Self::ScheduledTask { evidence_key, .. } => evidence_key,
         }
     }
     fn conversation_source(&self) -> Option<&delta::Source> {
         match self {
             Self::Conversation(s) => Some(s),
-            Self::Watch { .. } => None,
+            Self::Watch { .. } | Self::ScheduledTask { .. } => None,
         }
     }
 }
 
-/// 统一证据溯源：优先验证对话原话（支持用户发言与助手回复），也支持以已登记的 `watch_id` + 外部实测证据作为来源。
+/// 统一证据溯源：优先验证对话原话（支持用户发言与助手回复），也支持以已登记的 `watch_id` 或 `scheduled_task_id` 作为来源。
 fn resolve_evidence(
     app: &AppHandle,
     conn: &Connection,
@@ -692,7 +752,47 @@ fn resolve_evidence(
             evidence_key,
         });
     }
-    bail!("缺少来源证据：请提供 (source_conversation_id, source_position, quote) 或 watch_id")
+    if let Some(task_id) = args["scheduled_task_id"].as_i64() {
+        ensure!(cfg.scheduled_tasks, "主动整理未开启「定时任务」翻看范围");
+        let (task_name, assistant_id, created_in): (String, i64, Option<i64>) = conn
+            .query_row(
+                "SELECT name, assistant_id, created_in_conversation_id FROM scheduled_task WHERE id=?1",
+                [task_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .with_context(|| format!("定时任务 #{task_id} 不存在"))?;
+        let note = args["evidence_note"].as_str().map(str::trim).unwrap_or("");
+        ensure!(!delta::sensitive(note), "定时任务证据说明含疑似敏感信息");
+        let main_cid = crate::api::butler_api::active_butler_main_conversation_id(app)
+            .ok()
+            .flatten();
+        let durable_created = created_in.filter(|&cid| {
+            conn.query_row(
+                "SELECT conversation_kind!='scheduled_run' FROM conversation WHERE id=?1",
+                [cid],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+        });
+        let conversation_id = durable_created
+            .or(main_cid)
+            .context("无法解析定时任务关联会话（请先配置总管家主会话）")?;
+        let evidence_key = if note.is_empty() {
+            format!("scheduled_task:{task_id}:{task_name}")
+        } else {
+            format!(
+                "scheduled_task:{task_id}:{}",
+                note.chars().take(300).collect::<String>()
+            )
+        };
+        return Ok(ResolvedEvidence::ScheduledTask {
+            conversation_id,
+            owner_assistant_id: Some(assistant_id),
+            evidence_key,
+        });
+    }
+    bail!("缺少来源证据：请提供 (source_conversation_id, source_position, quote)、watch_id 或 scheduled_task_id")
 }
 
 pub async fn dispatch(app: &AppHandle, conversation_id: i64, tool_name: &str, args: &Value) -> Result<Value> {
@@ -714,6 +814,7 @@ pub async fn dispatch(app: &AppHandle, conversation_id: i64, tool_name: &str, ar
             let hits = delta::search_all(&conn, &cfg, &names, query, assistant_filter, conv_filter, limit)?;
             Ok(json!({ "hits": hits, "count": hits.len() }))
         }
+        TOOL_SCHEDULED_TASKS => handle_scheduled_tasks(app, &mut conn, &cfg, conversation_id, args),
         TOOL_WATCH => {
             let result = handle_watch(&mut conn, conversation_id, Local::now().timestamp(), args)?;
             if args["action"] != "list" {
@@ -781,6 +882,432 @@ fn handle_list_conversations(app: &AppHandle, conn: &Connection, cfg: &Config, a
     let names = load_assistant_names(app);
     let conversations = delta::list_conversations(conn, cfg, &names, kind_filter, limit)?;
     Ok(json!({ "conversations": conversations, "count": conversations.len() }))
+}
+
+fn sanitize_clip(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if delta::sensitive(trimmed) {
+        return "[已隐藏敏感内容]".into();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    if trimmed.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+fn duration_secs_between(start: &str, finish: Option<&str>) -> Option<i64> {
+    let finish = finish?;
+    let s = chrono::DateTime::parse_from_rfc3339(start).ok()?;
+    let f = chrono::DateTime::parse_from_rfc3339(finish).ok()?;
+    Some((f - s).num_seconds().max(0))
+}
+
+pub(super) fn inspect_scheduled_tasks_db(
+    conn: &Connection,
+    cfg: &Config,
+    assistant_names: &HashMap<i64, String>,
+    args: &Value,
+) -> Result<(Value, Option<(i64, String)>)> {
+    ensure!(cfg.scheduled_tasks, "主动整理未开启「定时任务」翻看范围");
+    let action = args["action"].as_str().context("缺少 action")?;
+    match action {
+        "list" => {
+            let filter = args["filter"].as_str().unwrap_or("all");
+            ensure!(
+                matches!(filter, "all" | "enabled" | "attention"),
+                "filter 只能是 all、enabled 或 attention"
+            );
+            let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 50) as usize;
+            let mut stmt = conn.prepare(
+                "SELECT id, name, is_enabled, COALESCE(schedule_expr,''), assistant_id,
+                        COALESCE(deliver_policy,'always'), COALESCE(run_count,0),
+                        COALESCE(consecutive_failures,0), paused_reason, last_run_at, next_run_at
+                 FROM scheduled_task
+                 ORDER BY is_enabled DESC, consecutive_failures DESC, COALESCE(last_run_at, updated_time) DESC, id DESC
+                 LIMIT 100",
+            )?;
+            let rows: Vec<(
+                i64,
+                String,
+                bool,
+                String,
+                i64,
+                String,
+                i64,
+                i64,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            )> = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                        r.get(8)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            let mut run_stmt = conn.prepare(
+                "SELECT run_id, status, notify, summary, error_message, started_time, finished_time,
+                        conversation_id, delivery_error
+                 FROM scheduled_task_run
+                 WHERE task_id=?1
+                 ORDER BY started_time DESC, id DESC
+                 LIMIT 10",
+            )?;
+            let mut tasks = Vec::new();
+            for (
+                id,
+                name,
+                enabled,
+                schedule_expr,
+                assistant_id,
+                deliver_policy,
+                run_count,
+                consecutive_failures,
+                paused_reason,
+                last_run_at,
+                next_run_at,
+            ) in rows
+            {
+                let runs: Vec<(
+                    String,
+                    String,
+                    bool,
+                    Option<String>,
+                    Option<String>,
+                    String,
+                    Option<String>,
+                    Option<i64>,
+                    Option<String>,
+                )> = run_stmt
+                    .query_map([id], |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                            r.get(8)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+
+                let (mut delivered, mut quiet, mut failed, mut skipped, mut missed, mut cancelled) =
+                    (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+                for (_, st, notify, _, _, _, _, _, _) in &runs {
+                    match st.as_str() {
+                        "delivered" => delivered += 1,
+                        "quiet" => quiet += 1,
+                        "success" if *notify => delivered += 1,
+                        "success" => quiet += 1,
+                        "failed" => failed += 1,
+                        "skipped" => skipped += 1,
+                        "missed" => missed += 1,
+                        "cancelled" => cancelled += 1,
+                        _ => {}
+                    }
+                }
+                let last_run = runs.first().map(|(rid, st, notify, summary, err, started, finished, cid, del_err)| {
+                    json!({
+                        "run_id": rid,
+                        "status": st,
+                        "status_text": crate::scheduler::service::status_text(st, *notify),
+                        "summary": summary.as_deref().map(|s| sanitize_clip(s, 200)),
+                        "error": err.as_deref().map(|s| sanitize_clip(s, 300)),
+                        "started_time": started,
+                        "finished_time": finished,
+                        "duration_secs": duration_secs_between(started, finished.as_deref()),
+                        "conversation_id": cid,
+                        "delivery_error": del_err.as_deref().map(|s| sanitize_clip(s, 200)),
+                    })
+                });
+                let last_failed = runs
+                    .first()
+                    .is_some_and(|(_, st, _, _, _, _, _, _, del_err)| st == "failed" || del_err.is_some());
+                let auto_paused = !enabled
+                    && paused_reason
+                        .as_deref()
+                        .is_some_and(|r| r != "已完成" && r != "已手动暂停");
+                let needs_attention = consecutive_failures >= 2 || auto_paused || last_failed;
+
+                if filter == "enabled" && !enabled {
+                    continue;
+                }
+                if filter == "attention" && !needs_attention {
+                    continue;
+                }
+
+                let assistant_name = assistant_names
+                    .get(&assistant_id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("助手 #{assistant_id}"));
+                tasks.push(json!({
+                    "task_id": id,
+                    "name": sanitize_clip(&name, 120),
+                    "enabled": enabled,
+                    "schedule_expr": schedule_expr,
+                    "assistant_id": assistant_id,
+                    "assistant_name": assistant_name,
+                    "deliver_policy": deliver_policy,
+                    "run_count": run_count,
+                    "consecutive_failures": consecutive_failures,
+                    "paused_reason": paused_reason.as_deref().map(|s| sanitize_clip(s, 200)),
+                    "needs_attention": needs_attention,
+                    "last_run_at": last_run_at,
+                    "next_run_at": next_run_at,
+                    "recent_stats": {
+                        "sample_size": runs.len(),
+                        "delivered": delivered,
+                        "quiet": quiet,
+                        "failed": failed,
+                        "skipped": skipped,
+                        "missed": missed,
+                        "cancelled": cancelled,
+                    },
+                    "last_run": last_run,
+                }));
+                if tasks.len() >= limit {
+                    break;
+                }
+            }
+            Ok((json!({ "tasks": tasks, "count": tasks.len(), "filter": filter }), None))
+        }
+        "detail" => {
+            let task_id = args["task_id"].as_i64().context("detail 缺少 task_id")?;
+            let run_limit = args["limit"].as_u64().unwrap_or(10).clamp(1, 30) as i64;
+            let task = conn
+                .query_row(
+                    "SELECT name, is_enabled, COALESCE(schedule_expr,''), assistant_id, task_prompt,
+                            COALESCE(deliver_policy,'always'), COALESCE(deliver_to,'owner_chat'),
+                            COALESCE(butler_mode,0), ends_at, max_runs, COALESCE(run_count,0),
+                            COALESCE(missed_policy,'run_once'), COALESCE(consecutive_failures,0),
+                            paused_reason, last_run_at, next_run_at
+                     FROM scheduled_task WHERE id=?1",
+                    [task_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, bool>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, String>(5)?,
+                            r.get::<_, String>(6)?,
+                            r.get::<_, bool>(7)?,
+                            r.get::<_, Option<String>>(8)?,
+                            r.get::<_, Option<i64>>(9)?,
+                            r.get::<_, i64>(10)?,
+                            r.get::<_, String>(11)?,
+                            r.get::<_, i64>(12)?,
+                            r.get::<_, Option<String>>(13)?,
+                            r.get::<_, Option<String>>(14)?,
+                            r.get::<_, Option<String>>(15)?,
+                        ))
+                    },
+                )
+                .optional()?
+                .with_context(|| format!("定时任务 #{task_id} 不存在"))?;
+            let (
+                name,
+                enabled,
+                schedule_expr,
+                assistant_id,
+                task_prompt,
+                deliver_policy,
+                deliver_to,
+                butler_mode,
+                ends_at,
+                max_runs,
+                run_count,
+                missed_policy,
+                consecutive_failures,
+                paused_reason,
+                last_run_at,
+                next_run_at,
+            ) = task;
+
+            let mut run_stmt = conn.prepare(
+                "SELECT run_id, status, notify, summary, error_message, scheduled_for,
+                        started_time, finished_time, conversation_id, delivery_error
+                 FROM scheduled_task_run
+                 WHERE task_id=?1
+                 ORDER BY started_time DESC, id DESC
+                 LIMIT ?2",
+            )?;
+            let mut loop_stmt = conn.prepare(
+                "SELECT content FROM scheduled_task_log
+                 WHERE task_id=?1 AND run_id=?2 AND message_type='loop_done'
+                 ORDER BY id DESC LIMIT 1",
+            )?;
+            let mut warn_stmt = conn.prepare(
+                "SELECT count(*) FROM scheduled_task_log
+                 WHERE task_id=?1 AND run_id=?2
+                   AND message_type IN ('error','timeout','max_rounds','loop_stuck','loop_nudge','llm_retry')",
+            )?;
+            let runs_raw: Vec<_> = run_stmt
+                .query_map(params![task_id, run_limit], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, bool>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, Option<i64>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            let mut runs = Vec::with_capacity(runs_raw.len());
+            for (rid, st, notify, summary, err, scheduled_for, started, finished, cid, del_err) in runs_raw {
+                let loop_done: Option<String> = loop_stmt
+                    .query_row(params![task_id, &rid], |r| r.get(0))
+                    .optional()?;
+                let warning_log_count: i64 = warn_stmt
+                    .query_row(params![task_id, &rid], |r| r.get(0))
+                    .unwrap_or(0);
+                runs.push(json!({
+                    "run_id": rid,
+                    "status": st,
+                    "status_text": crate::scheduler::service::status_text(&st, notify),
+                    "summary": summary.as_deref().map(|s| sanitize_clip(s, 260)),
+                    "error": err.as_deref().map(|s| sanitize_clip(s, 400)),
+                    "scheduled_for": scheduled_for,
+                    "started_time": started,
+                    "finished_time": finished,
+                    "duration_secs": duration_secs_between(&started, finished.as_deref()),
+                    "conversation_id": cid,
+                    "delivery_error": del_err.as_deref().map(|s| sanitize_clip(s, 240)),
+                    "loop_summary": loop_done.as_deref().map(|s| sanitize_clip(s, 200)),
+                    "warning_log_count": warning_log_count,
+                }));
+            }
+            let safe_name = sanitize_clip(&name, 120);
+            let assistant_name = assistant_names
+                .get(&assistant_id)
+                .cloned()
+                .unwrap_or_else(|| format!("助手 #{assistant_id}"));
+            let payload = json!({
+                "task_id": task_id,
+                "name": safe_name,
+                "enabled": enabled,
+                "schedule_expr": schedule_expr,
+                "assistant_id": assistant_id,
+                "assistant_name": assistant_name,
+                "task_prompt": sanitize_clip(&task_prompt, 4000),
+                "deliver_policy": deliver_policy,
+                "deliver_to": deliver_to,
+                "butler_mode": butler_mode,
+                "ends_at": ends_at,
+                "max_runs": max_runs,
+                "run_count": run_count,
+                "missed_policy": missed_policy,
+                "consecutive_failures": consecutive_failures,
+                "paused_reason": paused_reason.as_deref().map(|s| sanitize_clip(s, 200)),
+                "last_run_at": last_run_at,
+                "next_run_at": next_run_at,
+                "runs": runs,
+            });
+            Ok((payload, Some((task_id, safe_name))))
+        }
+        "run_logs" => {
+            let task_id = args["task_id"].as_i64().context("run_logs 缺少 task_id")?;
+            let run_id = args["run_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("run_logs 缺少 run_id")?;
+            let limit = args["limit"].as_u64().unwrap_or(40).clamp(1, 100) as i64;
+            let name: String = conn
+                .query_row("SELECT name FROM scheduled_task WHERE id=?1", [task_id], |r| r.get(0))
+                .optional()?
+                .with_context(|| format!("定时任务 #{task_id} 不存在"))?;
+            let total_logs: i64 = conn.query_row(
+                "SELECT count(*) FROM scheduled_task_log WHERE task_id=?1 AND run_id=?2",
+                params![task_id, run_id],
+                |r| r.get(0),
+            )?;
+            let mut stmt = conn.prepare(
+                "SELECT id, message_type, content, created_time
+                 FROM scheduled_task_log
+                 WHERE task_id=?1 AND run_id=?2
+                 ORDER BY id DESC
+                 LIMIT ?3",
+            )?;
+            let mut rows: Vec<(i64, String, String, String)> = stmt
+                .query_map(params![task_id, run_id, limit], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.reverse();
+            let logs: Vec<Value> = rows
+                .into_iter()
+                .map(|(id, message_type, content, created_time)| {
+                    json!({
+                        "id": id,
+                        "type": message_type,
+                        "content": sanitize_clip(&content, 800),
+                        "time": created_time,
+                    })
+                })
+                .collect();
+            let safe_name = sanitize_clip(&name, 120);
+            let payload = json!({
+                "task_id": task_id,
+                "task_name": safe_name,
+                "run_id": run_id,
+                "total_logs": total_logs,
+                "truncated": total_logs > logs.len() as i64,
+                "logs": logs,
+            });
+            Ok((payload, Some((task_id, safe_name))))
+        }
+        other => bail!("不支持的 proactive_scheduled_tasks action: {other}"),
+    }
+}
+
+fn handle_scheduled_tasks(
+    app: &AppHandle,
+    conn: &mut Connection,
+    cfg: &Config,
+    session: i64,
+    args: &Value,
+) -> Result<Value> {
+    let names = load_assistant_names(app);
+    let (payload, inspected) = inspect_scheduled_tasks_db(conn, cfg, &names, args)?;
+    if let Some((task_id, label)) = inspected {
+        update_run_trace(conn, session, |doc| {
+            let list = doc
+                .as_object_mut()
+                .unwrap()
+                .entry("inspected_scheduled_tasks")
+                .or_insert_with(|| json!([]));
+            if let Some(arr) = list.as_array_mut() {
+                push_unique_labeled(arr, task_id, &label);
+            }
+        })?;
+    }
+    Ok(payload)
 }
 
 fn handle_read_thread(
@@ -1152,7 +1679,7 @@ fn handle_track(
                 "INSERT INTO butler_proactive_item(uuid,kind,title,detail,tracking_summary,source_conversation_id,source_position,owner_assistant_id,
                  event_date,yearly,calendar_type,lead_days,next_check_at,action_prompt,updated_at,source_message_id,source_group_post_id,high_priority)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,'',unixepoch(),
-                    CASE WHEN ?14!='butler_group' AND ?14!='watch' AND ?7>0 THEN ?7 END,
+                    CASE WHEN ?14 NOT IN ('butler_group','watch','scheduled_task') AND ?7>0 THEN ?7 END,
                     CASE WHEN ?14='butler_group' THEN (SELECT id FROM butler_chat_group_message WHERE group_id=?6 AND seq=?7) END,?15)",
                 params![
                     item_uuid, kind, final_title, detail, tracking_summary,
@@ -1189,7 +1716,7 @@ fn handle_track(
             let extra_source = if args.get("source_conversation_id").and_then(Value::as_i64).is_some() {
                 match resolve_evidence(app, conn, cfg, args)? {
                     ResolvedEvidence::Conversation(src) => Some(src),
-                    ResolvedEvidence::Watch { .. } => None,
+                    ResolvedEvidence::Watch { .. } | ResolvedEvidence::ScheduledTask { .. } => None,
                 }
             } else {
                 None
@@ -1377,7 +1904,7 @@ fn handle_notify(
             "INSERT INTO butler_proactive_item(uuid,kind,title,detail,source_conversation_id,source_position,owner_assistant_id,
              event_date,yearly,calendar_type,lead_days,next_check_at,action_prompt,updated_at,source_message_id,source_group_post_id,high_priority)
              VALUES(?1,?2,?3,?4,?5,?6,?7,NULL,0,'solar',0,NULL,'',unixepoch(),
-                CASE WHEN ?8!='butler_group' AND ?8!='watch' AND ?6>0 THEN ?6 END,
+                CASE WHEN ?8 NOT IN ('butler_group','watch','scheduled_task') AND ?6>0 THEN ?6 END,
                 CASE WHEN ?8='butler_group' THEN (SELECT id FROM butler_chat_group_message WHERE group_id=?5 AND seq=?6) END,?9)",
             params![
                 item_uuid, kind, title, brief, src_conv, src_pos, owner, src_kind, high_priority
@@ -1467,7 +1994,7 @@ fn handle_propose(
         "INSERT INTO butler_proactive_item(uuid,kind,title,detail,source_conversation_id,source_position,owner_assistant_id,
          event_date,yearly,calendar_type,lead_days,next_check_at,action_prompt,updated_at,source_message_id,source_group_post_id,high_priority)
          VALUES(?1,'proposal',?2,?3,?4,?5,?6,NULL,0,'solar',0,?7,?8,unixepoch(),
-            CASE WHEN ?9!='butler_group' AND ?9!='watch' AND ?5>0 THEN ?5 END,
+            CASE WHEN ?9 NOT IN ('butler_group','watch','scheduled_task') AND ?5>0 THEN ?5 END,
             CASE WHEN ?9='butler_group' THEN (SELECT id FROM butler_chat_group_message WHERE group_id=?4 AND seq=?5) END,0)",
         params![
             item_uuid, title, reason, src_conv, src_pos, owner,

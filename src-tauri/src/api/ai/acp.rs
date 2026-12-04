@@ -267,10 +267,17 @@ pub fn build_selected_mcp_tools_with_catalog(
     let mut dynamic_catalog = Vec::new();
     if is_proactive {
         let allow_notifications = crate::proactive::allow_notifications(app_handle).unwrap_or(true);
+        let allow_scheduled_tasks = crate::proactive::allow_scheduled_tasks(app_handle).unwrap_or(true);
         servers = crate::mcp::prompt::collect_all_enabled_servers_for_dynamic_mode(app_handle)
             .map_err(|e| e.to_string())?;
-        crate::mcp::butler_tools::prepare_proactive_run_tools(app_handle, &mut servers, allow_notifications, false)
-            .map_err(|e| e.to_string())?;
+        crate::mcp::butler_tools::prepare_proactive_run_tools(
+            app_handle,
+            &mut servers,
+            allow_notifications,
+            allow_scheduled_tasks,
+            false,
+        )
+        .map_err(|e| e.to_string())?;
         dynamic_catalog = collect_native_dynamic_mcp_catalog(&servers);
         for server in &mut servers {
             server.tools.retain(|tool| {

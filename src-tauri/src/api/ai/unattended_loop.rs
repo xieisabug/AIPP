@@ -22,6 +22,7 @@ pub(crate) enum AgenticLoopStatus {
     Completed { message_id: i64 },
     Cancelled,
     MaxRoundsReached,
+    LoopStuck(String),
     Timeout,
     Error(String),
 }
@@ -32,6 +33,7 @@ impl fmt::Display for AgenticLoopStatus {
             AgenticLoopStatus::Completed { .. } => write!(f, "completed"),
             AgenticLoopStatus::Cancelled => write!(f, "cancelled"),
             AgenticLoopStatus::MaxRoundsReached => write!(f, "max_rounds_reached"),
+            AgenticLoopStatus::LoopStuck(reason) => write!(f, "loop_stuck: {}", reason),
             AgenticLoopStatus::Timeout => write!(f, "timeout"),
             AgenticLoopStatus::Error(e) => write!(f, "error: {}", e),
         }
@@ -362,6 +364,10 @@ pub(crate) fn loop_status_failure_with_limits(
             "max_rounds_reached",
             format!("达到最大执行轮次 {max_rounds}，任务未完成{executed}"),
         )),
+        AgenticLoopStatus::LoopStuck(reason) => Some((
+            "loop_stuck",
+            format!("检测到重复空转或连续工具失败，已提前收尾：{reason}（已进行 {rounds} 轮）{executed}"),
+        )),
         AgenticLoopStatus::Error(e) => Some(("error", format!("{e}（已进行 {rounds} 轮）{executed}"))),
     }
 }
@@ -488,6 +494,133 @@ pub(crate) fn save_round_response(
     Ok(SavedRoundResponse { message, tool_calls: captured_tool_calls })
 }
 
+const IDENTICAL_NUDGE_STREAK: usize = 3;
+const IDENTICAL_BREAK_STREAK: usize = 5;
+const ALL_FAILED_NUDGE_STREAK: usize = 5;
+const ALL_FAILED_BREAK_STREAK: usize = 8;
+const WRAP_UP_RESERVE_SECS: u64 = 60;
+const WRAP_UP_MIN_TOTAL_TIMEOUT_SECS: u64 = 180;
+const WRAP_UP_MAX_CALL_SECS: u64 = 45;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LoopGuardAction {
+    Continue,
+    Nudge(&'static str),
+    Break(String),
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct LoopStuckDetector {
+    last_signature: Option<Vec<(String, String, String)>>,
+    identical_streak: usize,
+    identical_nudged: bool,
+    all_failed_streak: usize,
+    all_failed_nudged: bool,
+}
+
+impl LoopStuckDetector {
+    pub(crate) fn observe(
+        &mut self,
+        calls: &[(String, String, String)],
+        round_success: usize,
+        round_failed: usize,
+    ) -> LoopGuardAction {
+        let mut sig: Vec<(String, String, String)> = calls.to_vec();
+        sig.sort();
+        if self.last_signature.as_ref() == Some(&sig) {
+            self.identical_streak += 1;
+        } else {
+            self.last_signature = Some(sig);
+            self.identical_streak = 1;
+            self.identical_nudged = false;
+        }
+
+        if round_success == 0 && round_failed > 0 {
+            self.all_failed_streak += 1;
+        } else {
+            self.all_failed_streak = 0;
+            self.all_failed_nudged = false;
+        }
+
+        if self.identical_streak >= IDENTICAL_BREAK_STREAK {
+            let names: Vec<String> = calls.iter().map(|(s, t, _)| format!("{s}/{t}")).collect();
+            return LoopGuardAction::Break(format!(
+                "连续 {} 轮调用完全相同的工具与参数（{}）",
+                self.identical_streak,
+                names.join(", ")
+            ));
+        }
+        if self.all_failed_streak >= ALL_FAILED_BREAK_STREAK {
+            return LoopGuardAction::Break(format!(
+                "连续 {} 轮所有工具调用均失败或被拒绝",
+                self.all_failed_streak
+            ));
+        }
+        if self.identical_streak >= IDENTICAL_NUDGE_STREAK && !self.identical_nudged {
+            self.identical_nudged = true;
+            return LoopGuardAction::Nudge(
+                "系统提示：检测到你已连续多轮调用完全相同的工具和参数。请不要再重复相同调用；请换一种思路、检查参数，或直接基于已有结果整理最终回复。",
+            );
+        }
+        if self.all_failed_streak >= ALL_FAILED_NUDGE_STREAK && !self.all_failed_nudged {
+            self.all_failed_nudged = true;
+            return LoopGuardAction::Nudge(
+                "系统提示：检测到连续多轮工具调用均失败或被拒绝。请停止反复重试失败操作，改为换用可行方法，或直接整理当前进展与卡点作为最终回复。",
+            );
+        }
+        LoopGuardAction::Continue
+    }
+}
+
+async fn run_soft_wrap_up(
+    ctx: &UnattendedLoopContext<'_>,
+    messages: &[(String, String, Vec<MessageAttachment>)],
+    generation_group_id: &str,
+    deadline: Instant,
+    reason: &str,
+) -> String {
+    if ctx.cancel_token.is_cancelled() {
+        return String::new();
+    }
+    let now = Instant::now();
+    if now >= deadline {
+        return String::new();
+    }
+    ctx.observer.on_log("wrap_up", format!("{reason}，请求模型做最后收尾总结"));
+    let mut wrap_messages = messages.to_vec();
+    wrap_messages.push((
+        "user".to_string(),
+        format!(
+            "系统提示：{reason}。请立即停止调用任何工具，直接基于目前已获取的信息整理最终回复：清楚说明已完成的结果、尚未完成的部分以及卡在哪一步。"
+        ),
+        Vec::new(),
+    ));
+    let request = build_chat_request_from_messages(&wrap_messages, ToolCallStrategy::NonNative, None).chat_request;
+    let wrap_options = ctx.chat_options.clone().with_capture_tool_calls(false);
+    let wrap_deadline = std::cmp::min(deadline, now + Duration::from_secs(WRAP_UP_MAX_CALL_SECS));
+    let LlmWait::Done(Ok(response)) = await_llm_or_stop(
+        ctx.client.exec_chat(ctx.model_name, request, Some(&wrap_options)),
+        &ctx.cancel_token,
+        wrap_deadline,
+    )
+    .await
+    else {
+        return String::new();
+    };
+    ctx.observer.on_response(&response);
+    match save_round_response(
+        ctx.conversation_db,
+        ctx.conversation_id,
+        &response,
+        ctx.llm_model_id,
+        &ctx.llm_model_code,
+        generation_group_id,
+    ) {
+        Ok(saved) => saved.message.content.trim().to_string(),
+        Err(_) => response.first_text().unwrap_or("").trim().to_string(),
+    }
+}
+
 pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> AgenticLoopResult {
     let mut messages: Vec<(String, String, Vec<MessageAttachment>)> = Vec::new();
     let mut round: usize = 0;
@@ -496,7 +629,10 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
     let mut tool_calls_failed: usize = 0;
     let mut final_text = String::new();
     let mut progress = String::new();
+    let mut stuck_detector = LoopStuckDetector::default();
     let deadline = Instant::now() + Duration::from_secs(ctx.limits.total_timeout_secs);
+    let wrap_up_at = (ctx.limits.total_timeout_secs >= WRAP_UP_MIN_TOTAL_TIMEOUT_SECS)
+        .then(|| deadline - Duration::from_secs(WRAP_UP_RESERVE_SECS));
 
     let result = |final_text: String, rounds, total, success, failed, status| AgenticLoopResult {
         final_text,
@@ -541,9 +677,32 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
             );
             return result(final_text, round, tool_calls_total, tool_calls_success, tool_calls_failed, AgenticLoopStatus::Timeout);
         }
+        if round > 0 && wrap_up_at.is_some_and(|at| Instant::now() >= at) {
+            ctx.observer.on_log(
+                "timeout",
+                format!("临近总超时 ({}s)，已完成 {} 轮，进入收尾", ctx.limits.total_timeout_secs, round),
+            );
+            let summary = run_soft_wrap_up(
+                ctx,
+                &messages,
+                &generation_group_id,
+                deadline,
+                &format!("执行时间已临近总时限（{} 秒）", ctx.limits.total_timeout_secs),
+            )
+            .await;
+            return result(summary, round, tool_calls_total, tool_calls_success, tool_calls_failed, AgenticLoopStatus::Timeout);
+        }
         if round >= ctx.limits.max_rounds {
             ctx.observer.on_log("max_rounds", format!("达到最大轮次 ({})", ctx.limits.max_rounds));
-            return result(final_text, round, tool_calls_total, tool_calls_success, tool_calls_failed, AgenticLoopStatus::MaxRoundsReached);
+            let summary = run_soft_wrap_up(
+                ctx,
+                &messages,
+                &generation_group_id,
+                deadline,
+                &format!("已达到最大执行轮次（{} 轮）", ctx.limits.max_rounds),
+            )
+            .await;
+            return result(summary, round, tool_calls_total, tool_calls_success, tool_calls_failed, AgenticLoopStatus::MaxRoundsReached);
         }
 
         round += 1;
@@ -634,12 +793,21 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
         }
         messages.push(("response".to_string(), response_content.clone(), Vec::new()));
 
+        let mut round_success: usize = 0;
+        let mut round_failed: usize = 0;
+        let mut round_signatures: Vec<(String, String, String)> = Vec::with_capacity(prepared_tool_calls.len());
+
         for tool_call in &prepared_tool_calls {
             if ctx.cancel_token.is_cancelled() {
                 ctx.observer.on_log("cancel", "任务已停止".to_string());
                 return result(final_text, round, tool_calls_total, tool_calls_success, tool_calls_failed, AgenticLoopStatus::Cancelled);
             }
             tool_calls_total += 1;
+            round_signatures.push((
+                tool_call.server_name.clone(),
+                tool_call.tool_name.clone(),
+                tool_call.params_str.clone(),
+            ));
             ctx.observer.on_log(
                 "tool_call",
                 serde_json::json!({
@@ -681,8 +849,10 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
             };
             if success {
                 tool_calls_success += 1;
+                round_success += 1;
             } else {
                 tool_calls_failed += 1;
+                round_failed += 1;
             }
 
             let tool_result_call_id = if tool_call.llm_call_id.trim().is_empty() {
@@ -735,5 +905,76 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
             }
         }
         final_text.clear();
+
+        match stuck_detector.observe(&round_signatures, round_success, round_failed) {
+            LoopGuardAction::Continue => {}
+            LoopGuardAction::Nudge(hint) => {
+                ctx.observer.on_log("loop_nudge", hint.to_string());
+                messages.push(("user".to_string(), hint.to_string(), Vec::new()));
+            }
+            LoopGuardAction::Break(reason) => {
+                ctx.observer.on_log("loop_stuck", reason.clone());
+                let summary = run_soft_wrap_up(
+                    ctx,
+                    &messages,
+                    &generation_group_id,
+                    deadline,
+                    &format!("检测到执行空转（{reason}）"),
+                )
+                .await;
+                return result(
+                    summary,
+                    round,
+                    tool_calls_total,
+                    tool_calls_success,
+                    tool_calls_failed,
+                    AgenticLoopStatus::LoopStuck(reason),
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_loop_stuck_detector_nudges_and_breaks_on_identical_calls() {
+        let mut detector = LoopStuckDetector::default();
+        let same = vec![("srv".to_string(), "fetch".to_string(), r#"{"id":1}"#.to_string())];
+        assert_eq!(detector.observe(&same, 1, 0), LoopGuardAction::Continue);
+        assert_eq!(detector.observe(&same, 1, 0), LoopGuardAction::Continue);
+        assert!(matches!(detector.observe(&same, 1, 0), LoopGuardAction::Nudge(_)));
+        assert_eq!(detector.observe(&same, 1, 0), LoopGuardAction::Continue);
+        assert!(matches!(detector.observe(&same, 1, 0), LoopGuardAction::Break(ref r) if r.contains("srv/fetch")));
+    }
+
+    #[test]
+    fn test_loop_stuck_detector_resets_when_calls_differ() {
+        let mut detector = LoopStuckDetector::default();
+        let a = vec![("srv".to_string(), "fetch".to_string(), r#"{"id":1}"#.to_string())];
+        let b = vec![("srv".to_string(), "fetch".to_string(), r#"{"id":2}"#.to_string())];
+        assert_eq!(detector.observe(&a, 1, 0), LoopGuardAction::Continue);
+        assert_eq!(detector.observe(&a, 1, 0), LoopGuardAction::Continue);
+        assert_eq!(detector.observe(&b, 1, 0), LoopGuardAction::Continue);
+        assert_eq!(detector.observe(&a, 1, 0), LoopGuardAction::Continue);
+    }
+
+    #[test]
+    fn test_loop_stuck_detector_nudges_and_breaks_on_consecutive_failures() {
+        let mut detector = LoopStuckDetector::default();
+        for i in 1..=4 {
+            let call = vec![("srv".to_string(), "op".to_string(), format!(r#"{{"i":{i}}}"#))];
+            assert_eq!(detector.observe(&call, 0, 1), LoopGuardAction::Continue);
+        }
+        let c5 = vec![("srv".to_string(), "op".to_string(), r#"{"i":5}"#.to_string())];
+        assert!(matches!(detector.observe(&c5, 0, 1), LoopGuardAction::Nudge(_)));
+        for i in 6..=7 {
+            let call = vec![("srv".to_string(), "op".to_string(), format!(r#"{{"i":{i}}}"#))];
+            assert_eq!(detector.observe(&call, 0, 1), LoopGuardAction::Continue);
+        }
+        let c8 = vec![("srv".to_string(), "op".to_string(), r#"{"i":8}"#.to_string())];
+        assert!(matches!(detector.observe(&c8, 0, 1), LoopGuardAction::Break(ref r) if r.contains("均失败")));
     }
 }

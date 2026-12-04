@@ -32,6 +32,7 @@ fn test_proactive_config_migrates_legacy_fields_and_ignores_removed_keys() {
     }"#;
     let cfg: Config = serde_json::from_str(legacy).unwrap();
     assert!(cfg.enabled);
+    assert!(cfg.scheduled_tasks, "missing scheduled_tasks should default to true");
     assert!(!cfg.allow_notifications, "legacy reminders=false should map to allow_notifications=false");
     assert_eq!(cfg.deep_model, "assistant:42");
     assert_eq!(agent::parse_native_assistant_id(&cfg.deep_model), Some(42));
@@ -478,4 +479,142 @@ fn test_proactive_browsing_sees_assistant_replies_and_tasks() {
     let tea = enriched.iter().find(|t| t.conversation == 10 && t.user_text.contains("喝茶")).unwrap();
     assert_eq!(tea.assistant_name, "代码助手");
     assert!(tea.assistant_reply_preview.contains("我的推断"));
+}
+
+#[test]
+fn test_proactive_scheduled_tasks_scope_and_pull_inspection() {
+    let db = db();
+    db.execute_batch(
+        "DROP TABLE scheduled_task;
+        CREATE TABLE scheduled_task(
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            schedule_expr TEXT,
+            assistant_id INTEGER NOT NULL,
+            task_prompt TEXT NOT NULL,
+            deliver_policy TEXT DEFAULT 'always',
+            deliver_to TEXT DEFAULT 'owner_chat',
+            butler_mode INTEGER DEFAULT 1,
+            ends_at TEXT,
+            max_runs INTEGER,
+            run_count INTEGER DEFAULT 0,
+            missed_policy TEXT DEFAULT 'run_once',
+            consecutive_failures INTEGER DEFAULT 0,
+            paused_reason TEXT,
+            last_run_at TEXT,
+            next_run_at TEXT,
+            created_time TEXT DEFAULT CURRENT_TIMESTAMP,
+            updated_time TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE scheduled_task_run(
+            id INTEGER PRIMARY KEY,
+            task_id INTEGER NOT NULL,
+            run_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            notify INTEGER NOT NULL DEFAULT 0,
+            summary TEXT,
+            error_message TEXT,
+            scheduled_for TEXT,
+            started_time TEXT NOT NULL,
+            finished_time TEXT,
+            conversation_id INTEGER,
+            delivery_error TEXT
+        );
+        CREATE TABLE scheduled_task_log(
+            id INTEGER PRIMARY KEY,
+            task_id INTEGER NOT NULL,
+            run_id TEXT NOT NULL,
+            message_type TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_time TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO conversation(id,name,assistant_id,conversation_kind,is_hidden_from_normal_chat_list)
+            VALUES(30,'定时任务：每日巡检',8,'scheduled_run',1);
+        INSERT INTO message(id,conversation_id,message_type,content)
+            VALUES(301,30,'user','检查日报与错误日志'),(302,30,'response','达到最大轮次，仍有 3 个接口失败');
+        INSERT INTO scheduled_task(id,name,is_enabled,schedule_expr,assistant_id,task_prompt,deliver_policy,run_count,consecutive_failures,paused_reason,last_run_at)
+            VALUES(1,'每日巡检',1,'0 9 * * *',8,'每天检查接口状态','always',5,2,NULL,'2026-12-04T09:00:00Z'),
+                  (2,'周报汇总',1,'0 18 * * 5',8,'汇总本周进展','if_needed',10,0,NULL,'2026-12-03T18:00:00Z');
+        INSERT INTO scheduled_task_run(id,task_id,run_id,status,notify,summary,error_message,started_time,finished_time,conversation_id)
+            VALUES(1,1,'run-1','failed',0,NULL,'连续 5 轮重复调用','2026-12-04T09:00:00Z','2026-12-04T09:02:30Z',30),
+                  (2,2,'run-2','quiet',0,'无更新',NULL,'2026-12-03T18:00:00Z','2026-12-03T18:00:20Z',NULL);
+        INSERT INTO scheduled_task_log(task_id,run_id,message_type,content)
+            VALUES(1,'run-1','loop_done','status=loop_stuck, rounds=6, tools=1/5/6'),
+                  (1,'run-1','loop_stuck','连续 5 轮调用完全相同的工具与参数');",
+    )
+    .unwrap();
+
+    let mut names = std::collections::HashMap::new();
+    names.insert(8, "运维助手".to_string());
+
+    // 开启时：不混入默认 recent_conversations（非推送），但支持显式按 kind='scheduled_run' 翻看、read_thread 和 pull 工具
+    let cfg_on = Config::default();
+    assert!(cfg_on.scheduled_tasks);
+    let default_convs = delta::list_conversations(&db, &cfg_on, &names, None, 20).unwrap();
+    assert!(!default_convs.iter().any(|c| c.conversation_id == 30));
+    let sched_convs = delta::list_conversations(&db, &cfg_on, &names, Some("scheduled_run"), 20).unwrap();
+    assert_eq!(sched_convs.len(), 1);
+    assert_eq!(sched_convs[0].conversation_id, 30);
+    let thread = delta::read_thread(&db, &cfg_on, &names, 30, None, None, None, 10).unwrap();
+    assert_eq!(thread.messages.len(), 2);
+    assert!(delta::quote_any(&db, &cfg_on, 30, 302, "仍有 3 个接口失败").unwrap().is_some());
+
+    // pull 工具：list / attention / detail / run_logs
+    let (list_all, _) = tools::inspect_scheduled_tasks_db(&db, &cfg_on, &names, &json!({"action":"list"})).unwrap();
+    assert_eq!(list_all["count"], 2);
+    let (list_att, _) = tools::inspect_scheduled_tasks_db(
+        &db,
+        &cfg_on,
+        &names,
+        &json!({"action":"list","filter":"attention"}),
+    )
+    .unwrap();
+    assert_eq!(list_att["count"], 1);
+    assert_eq!(list_att["tasks"][0]["task_id"], 1);
+    assert_eq!(list_att["tasks"][0]["last_run"]["duration_secs"], 150);
+
+    let (detail, inspected) = tools::inspect_scheduled_tasks_db(
+        &db,
+        &cfg_on,
+        &names,
+        &json!({"action":"detail","task_id":1}),
+    )
+    .unwrap();
+    assert_eq!(inspected, Some((1, "每日巡检".to_string())));
+    assert_eq!(detail["runs"][0]["loop_summary"], "status=loop_stuck, rounds=6, tools=1/5/6");
+    assert_eq!(detail["runs"][0]["warning_log_count"], 1);
+
+    let (logs, _) = tools::inspect_scheduled_tasks_db(
+        &db,
+        &cfg_on,
+        &names,
+        &json!({"action":"run_logs","task_id":1,"run_id":"run-1"}),
+    )
+    .unwrap();
+    assert_eq!(logs["total_logs"], 2);
+
+    // 关闭定时任务开关时：不可翻看 scheduled_run，pull 工具拒绝，prompt 不带定时任务指引
+    let cfg_off = Config { scheduled_tasks: false, ..Config::default() };
+    assert!(delta::read_thread(&db, &cfg_off, &names, 30, None, None, None, 10).is_err());
+    assert!(delta::quote_any(&db, &cfg_off, 30, 302, "仍有 3 个接口失败").unwrap().is_none());
+    assert!(tools::inspect_scheduled_tasks_db(&db, &cfg_off, &names, &json!({"action":"list"})).is_err());
+    assert!(!prompt::system_prompt(&cfg_off, "digest").contains("proactive_scheduled_tasks"));
+    assert!(prompt::system_prompt(&cfg_on, "digest").contains("proactive_scheduled_tasks"));
+
+    // user_input 不再推送 existing_schedules
+    let input = prompt::user_input(
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
+        "digest",
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        &[],
+        None,
+    );
+    assert!(!input.contains("existing_schedules"));
 }

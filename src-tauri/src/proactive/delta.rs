@@ -261,12 +261,13 @@ fn sanitize_text(raw: &str, max_chars: usize) -> String {
     clip_text(visible, max_chars)
 }
 
-/// 授权扫描范围内的会话过滤条件（含 butler_task 独立任务供翻看上下文）。
-/// 参数占位符：?1=private_chats, ?2=normal_chats, ?3=groups
+/// 授权扫描范围内的会话过滤条件（含 butler_task 独立任务；开启定时任务范围时含 scheduled_run 运行会话）。
+/// 参数占位符：?1=private_chats, ?2=normal_chats, ?3=groups, ?4=scheduled_tasks
 const BROWSE_SCOPE_SQL: &str = "((?1 AND (c.conversation_kind IN ('butler_contact','butler_task')
     OR (c.conversation_kind='butler_main' AND c.id IN (SELECT butler_conversation_id FROM butler_main_state))))
     OR (?2 AND c.conversation_kind='normal' AND c.is_hidden_from_normal_chat_list=0)
-    OR (?3 AND c.conversation_kind='butler_group'))";
+    OR (?3 AND c.conversation_kind='butler_group')
+    OR (?4 AND c.conversation_kind='scheduled_run'))";
 
 fn check_conversation_in_scope(
     conn: &Connection,
@@ -276,12 +277,18 @@ fn check_conversation_in_scope(
     use rusqlite::OptionalExtension;
     let sql = format!(
         "SELECT c.conversation_kind, coalesce(c.name,''), c.assistant_id
-         FROM conversation c WHERE c.id=?4 AND {BROWSE_SCOPE_SQL}"
+         FROM conversation c WHERE c.id=?5 AND {BROWSE_SCOPE_SQL}"
     );
     Ok(conn
         .query_row(
             &sql,
-            params![cfg.private_chats, cfg.normal_chats, cfg.groups, conversation_id],
+            params![
+                cfg.private_chats,
+                cfg.normal_chats,
+                cfg.groups,
+                cfg.scheduled_tasks,
+                conversation_id
+            ],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?)
@@ -372,14 +379,21 @@ pub(super) fn list_conversations(
                 END AS latest_ts
          FROM conversation c
          WHERE {BROWSE_SCOPE_SQL}
-           AND (?4 IS NULL OR c.conversation_kind=?4)
+           AND ((?5 IS NULL AND c.conversation_kind!='scheduled_run') OR c.conversation_kind=?5)
          ORDER BY latest_ts DESC, c.id DESC
-         LIMIT ?5"
+         LIMIT ?6"
     );
     let mut stmt = conn.prepare(&sql)?;
     let raw_rows: Vec<(i64, String, String, Option<i64>, i64, i64)> = stmt
         .query_map(
-            params![cfg.private_chats, cfg.normal_chats, cfg.groups, kind_filter, limit],
+            params![
+                cfg.private_chats,
+                cfg.normal_chats,
+                cfg.groups,
+                cfg.scheduled_tasks,
+                kind_filter,
+                limit
+            ],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -727,18 +741,18 @@ pub(super) fn search_all(
          WHERE {BROWSE_SCOPE_SQL}
            AND c.conversation_kind!='butler_group'
            AND m.message_type IN ('user','response','assistant')
-           AND instr(lower({vis_msg}), lower(?4))>0
-           AND (?5 IS NULL OR c.assistant_id=?5)
-           AND (?6 IS NULL OR c.id=?6)
+           AND instr(lower({vis_msg}), lower(?5))>0
+           AND (?6 IS NULL OR c.assistant_id=?6)
+           AND (?7 IS NULL OR c.id=?7)
          UNION ALL
          SELECT g.group_id, coalesce(c.name,''), 'butler_group', g.sender_member,
                 g.seq, CASE WHEN g.sender_member IS NULL THEN 'user' ELSE 'assistant' END,
                 coalesce(unixepoch(g.created_at),0) AS ts, g.body
          FROM butler_chat_group_message g JOIN conversation c ON c.id=g.group_id
          WHERE ?3 AND c.conversation_kind='butler_group' AND g.kind='message'
-           AND instr(lower({vis_grp}), lower(?4))>0
-           AND (?5 IS NULL OR g.sender_member=?5)
-           AND (?6 IS NULL OR g.group_id=?6)
+           AND instr(lower({vis_grp}), lower(?5))>0
+           AND (?6 IS NULL OR g.sender_member=?6)
+           AND (?7 IS NULL OR g.group_id=?7)
          ORDER BY ts DESC
          LIMIT 60"
     );
@@ -747,6 +761,7 @@ pub(super) fn search_all(
         cfg.private_chats,
         cfg.normal_chats,
         cfg.groups,
+        cfg.scheduled_tasks,
         trimmed,
         assistant_filter,
         conversation_filter,

@@ -460,6 +460,8 @@ fn build_turn_context(
     goal_conversation: bool,
     work_prefix: Option<&str>,
     memory_text: &str,
+    allow_legacy_reply_quote: bool,
+    is_native_agent: bool,
 ) -> Result<Option<String>, AppError> {
     let mut sections: Vec<String> = Vec::new();
     let Some(id) = conversation_id else {
@@ -500,6 +502,12 @@ fn build_turn_context(
     }
     if let Some(work) = work_prefix.filter(|work| !repeats_last_section(&history, work, &["recent_work", "available_work"])) {
         sections.push(work.to_owned());
+    }
+    if allow_legacy_reply_quote {
+        let replayed_refs: Vec<(&str, &str)> = replayed.iter().map(|(k, c)| (k.as_str(), c.as_str())).collect();
+        if let Some(hint) = crate::api::butler_work::legacy_reply_quote_reminder(&kind, &replayed_refs, is_native_agent) {
+            sections.push(hint.to_owned());
+        }
     }
     let seen = crate::api::butler_memory::seen_in_history(replayed.iter().map(|(kind, content)| (kind.as_str(), content.as_str())));
     match crate::api::butler_memory::turn_block(&conn, id, memory_text, &seen, chrono::Utc::now().timestamp_millis()) {
@@ -1777,6 +1785,11 @@ pub async fn ask_ai(
     );
     let artifact_reference_sections: Vec<String> =
         artifact_references.iter().map(crate::artifacts::references::context_section).collect();
+    let is_direct_user_turn = !(peer_turn || group_turn.is_some() || relay_origin.as_deref() == Some("internal"));
+    let is_native_agent_assistant = crate::db::assistant_db::AssistantDatabase::new(&app_handle)
+        .ok()
+        .and_then(|db| db.get_assistant(processed_request.assistant_id).ok())
+        .is_some_and(|a| a.assistant_type == Some(4));
     let turn_context_block = build_turn_context(
         &app_handle,
         processed_request.conversation_id.parse::<i64>().ok(),
@@ -1786,6 +1799,8 @@ pub async fn ask_ai(
         butler_goal_conversation,
         work_context.prefix.as_deref(),
         &processed_request.prompt,
+        is_direct_user_turn,
+        is_native_agent_assistant,
     )?;
 
     let template_engine = build_template_engine(&app_handle)

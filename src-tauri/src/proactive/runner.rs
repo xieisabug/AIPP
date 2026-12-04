@@ -85,7 +85,7 @@ fn collect_context_snapshot(
     cfg: &Config,
     chief: i64,
     rows: &[delta::Source],
-) -> Result<(Vec<Value>, Vec<topics::Topic>, Vec<String>, Vec<Value>)> {
+) -> Result<(Vec<Value>, Vec<topics::Topic>, Vec<Value>)> {
     let mut memories = Vec::new();
     let mut seen_memory_ids = std::collections::HashSet::new();
     let push_viewer = |memories: &mut Vec<Value>,
@@ -124,14 +124,6 @@ fn collect_context_snapshot(
 
     let tracked = topics::active(conn, cfg)?;
 
-    let mut tasks_stmt = conn.prepare("SELECT name FROM scheduled_task WHERE is_enabled=1 ORDER BY id DESC LIMIT 40")?;
-    let existing_schedules: Vec<String> = tasks_stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .into_iter()
-        .filter(|s| !delta::sensitive(s))
-        .collect();
-
     let mut notes_stmt = conn.prepare(
         "SELECT trigger_kind, status, summary, started_at FROM butler_proactive_run
          WHERE summary!='' AND status IN ('acted','quiet','partial') ORDER BY started_at DESC LIMIT 6",
@@ -147,7 +139,77 @@ fn collect_context_snapshot(
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
-    Ok((memories, tracked, existing_schedules, recent_notes))
+    Ok((memories, tracked, recent_notes))
+}
+
+/// 仅用于判断本轮是否有必要启动定时任务巡检（不向提示词注入任务详情，由整理 Agent 主动按需翻看）。
+pub(super) fn has_scheduled_task_activity(
+    conn: &Connection,
+    cfg: &Config,
+    kind: &str,
+    manual: bool,
+) -> Result<bool> {
+    if !cfg.scheduled_tasks {
+        return Ok(false);
+    }
+    let has_tables: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scheduled_task')
+            AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scheduled_task_run')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_tables {
+        return Ok(false);
+    }
+    if manual {
+        return Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM scheduled_task)", [], |r| r.get(0))?);
+    }
+    if kind == "digest" {
+        let last_digest: i64 = conn
+            .query_row(
+                "SELECT COALESCE(max(started_at), unixepoch() - 86400) FROM butler_proactive_run
+                 WHERE trigger_kind='digest' AND status IN ('quiet','acted','partial')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let ran_recently: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_task_run WHERE COALESCE(unixepoch(started_time),0) >= ?1)",
+            [last_digest],
+            |r| r.get(0),
+        )?;
+        if ran_recently {
+            return Ok(true);
+        }
+        return Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_task
+             WHERE consecutive_failures >= 2
+                OR (is_enabled=0 AND paused_reason IS NOT NULL AND paused_reason NOT IN ('已完成','已手动暂停')))",
+            [],
+            |r| r.get(0),
+        )?);
+    }
+    if kind == "pulse" {
+        let last_check: i64 = conn
+            .query_row(
+                "SELECT COALESCE(max(started_at), 0) FROM butler_proactive_run
+                 WHERE trigger_kind IN ('pulse','digest','manual') AND status IN ('quiet','acted','partial')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        return Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_task_run
+             WHERE status='failed' AND COALESCE(unixepoch(started_time),0) > ?1)
+             OR EXISTS(SELECT 1 FROM scheduled_task
+             WHERE (consecutive_failures >= 2
+                    OR (is_enabled=0 AND paused_reason IS NOT NULL AND paused_reason NOT IN ('已完成','已手动暂停')))
+               AND COALESCE(unixepoch(updated_time),0) > ?1)",
+            [last_check],
+            |r| r.get(0),
+        )?);
+    }
+    Ok(false)
 }
 
 pub(super) async fn light_model(app: &AppHandle, cfg: &Config) -> Result<Option<String>> {
@@ -393,9 +455,11 @@ async fn run_batch(
         }
         due
     };
+    let has_scheduled_activity = has_scheduled_task_activity(conn, &cfg, kind, manual)?;
     let has_work = !rows.is_empty()
         || waking
         || !due_watches.is_empty()
+        || has_scheduled_activity
         || (manual && !recent_conversations.is_empty());
     if !has_work {
         if kind == "digest" {
@@ -435,7 +499,7 @@ async fn run_batch(
     }
 
     let active_watches = watch::list(conn, false)?;
-    let (memories, tracked, existing_schedules, recent_notes) =
+    let (memories, tracked, recent_notes) =
         collect_context_snapshot(conn, &cfg, chief, &rows)?;
     let (waking_stages, waking_items) = if deep_cursor {
         topics::waking_jobs(conn, &cfg, None)?
@@ -457,7 +521,6 @@ async fn run_batch(
             &active_watches,
             &memories,
             &tracked,
-            &existing_schedules,
             &recent_notes,
             &waking_items,
             None,
@@ -494,7 +557,7 @@ async fn run_batch(
             used_sessions.push(deep_session);
             let refreshed_watches = watch::list(conn, false)?;
             let remaining_checks = watch::pending_checks(conn, run_id)?;
-            let (m2, t2, s2, n2) = collect_context_snapshot(conn, &cfg, chief, &rows)?;
+            let (m2, t2, n2) = collect_context_snapshot(conn, &cfg, chief, &rows)?;
             let deep_system = prompt::system_prompt(&cfg, kind);
             let deep_input = prompt::user_input(
                 today,
@@ -505,7 +568,6 @@ async fn run_batch(
                 &refreshed_watches,
                 &m2,
                 &t2,
-                &s2,
                 &n2,
                 &waking_items,
                 Some(&handoff),
@@ -534,7 +596,6 @@ async fn run_batch(
             &active_watches,
             &memories,
             &tracked,
-            &existing_schedules,
             &recent_notes,
             &waking_items,
             None,

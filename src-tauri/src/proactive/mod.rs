@@ -39,6 +39,8 @@ pub struct Config {
     pub private_chats: bool,
     pub groups: bool,
     pub normal_chats: bool,
+    /// 是否允许主动整理主动翻看定时任务配置、执行历史与运行日志。
+    pub scheduled_tasks: bool,
     /// 是否允许主动发送桌面提醒与管家飞书推送（关闭为静默模式，后台照常整理）。
     #[serde(alias = "reminders")]
     pub allow_notifications: bool,
@@ -62,6 +64,7 @@ impl Default for Config {
             private_chats: true,
             groups: true,
             normal_chats: false,
+            scheduled_tasks: true,
             allow_notifications: true,
             custom_instructions: String::new(),
             pulse_hours: 3,
@@ -119,6 +122,9 @@ fn stored_config(db: &SystemDatabase) -> Result<Config> {
 }
 pub(crate) fn allow_notifications(app: &AppHandle) -> Result<bool> {
     Ok(config(app)?.allow_notifications)
+}
+pub(crate) fn allow_scheduled_tasks(app: &AppHandle) -> Result<bool> {
+    Ok(config(app)?.scheduled_tasks)
 }
 fn connection(app: &AppHandle) -> Result<Connection> {
     Ok(ConversationDatabase::new(app)?.get_connection()?)
