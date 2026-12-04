@@ -124,14 +124,13 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
     interface ActiveEntry {
         id: string;
         label: string;
-        approval: boolean;
+        status: "approval" | "working" | "unread";
         onJump: () => void;
         chip: ReactNode;
         content: ReactNode;
     }
 
     const activeEntries: ActiveEntry[] = [];
-    const activeIds = new Set<string>();
 
     const groupRows = groups.map(group => {
         const active = selectedGroup === group.id;
@@ -166,11 +165,10 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
             </ContextMenuContent>
         </ContextMenu>;
         if (inProgress) {
-            activeIds.add(rowId);
             activeEntries.push({
                 id: rowId,
                 label: group.name,
-                approval: hasApproval,
+                status: hasApproval ? "approval" : "working",
                 onJump: () => onSelectGroup(group),
                 chip: <ButlerGroupAvatar members={group.members} size={18} typingMembers={group.typing} />,
                 content,
@@ -184,8 +182,8 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
         const currentState = state(assistant.id);
         const hasApproval = approvals.has(assistant.id);
         const isWorking = IN_PROGRESS_STATES.has(currentState);
-        const inProgress = hasApproval || isWorking;
         const hasUnread = unreadAssistants?.has(assistant.id) ?? (currentState === "alerting" && !hasApproval);
+        const showInWorkSection = hasApproval || isWorking || hasUnread;
         const rowId = `assistant:${assistant.id}`;
         const content = <AssistantItemContextMenu assistant={assistant} onAction={onAssistantAction} canReset><button onClick={() => { acknowledge?.(assistant.id); onSelect(assistant); }} disabled={!ready}
             aria-pressed={selected === assistant.id} className="butler-contact">
@@ -204,32 +202,32 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
                 : hasUnread ? <UnreadDot/>
                     : isWorking ? <BusyDot/> : null}
         </button></AssistantItemContextMenu>;
-        if (inProgress) {
-            activeIds.add(rowId);
+        if (showInWorkSection) {
             activeEntries.push({
                 id: rowId,
                 label: assistant.name,
-                approval: hasApproval,
+                status: hasApproval ? "approval" : isWorking ? "working" : "unread",
                 onJump: () => { acknowledge?.(assistant.id); onSelect(assistant); },
                 chip: <ButlerAvatar id={assistant.id} size={16} compact figure />,
                 content,
             });
         }
-        return { id: rowId, label: assistant.name, content, hidden: inProgress };
+        return { id: rowId, label: assistant.name, content, hidden: showInWorkSection };
     });
 
-    // 待审批优先排在「进行中」卡片顶部，配合 layout="position" 顺滑滑入。
-    activeEntries.sort((a, b) => Number(b.approval) - Number(a.approval));
+    const priority = { approval: 0, working: 1, unread: 2 };
+    activeEntries.sort((a, b) => priority[a.status] - priority[b.status]);
     const chiefState = state(0);
     const chiefApproval = approvals.has(0);
     const chiefWorking = IN_PROGRESS_STATES.has(chiefState);
-    const approvalCount = activeEntries.filter(entry => entry.approval).length;
-    const workingCount = activeEntries.length - approvalCount;
-    const summaryText = workingCount > 0 && approvalCount > 0
-        ? `${workingCount} 位工作中 · ${approvalCount} 待审批`
-        : approvalCount > 0
-            ? `${approvalCount} 项待审批`
-            : `${workingCount} 位工作中`;
+    const approvalCount = activeEntries.filter(entry => entry.status === "approval").length;
+    const workingCount = activeEntries.filter(entry => entry.status === "working").length;
+    const unreadCount = activeEntries.filter(entry => entry.status === "unread").length;
+    const summaryText = [
+        workingCount > 0 && `${workingCount} 位工作中`,
+        approvalCount > 0 && `${approvalCount} 项待审批`,
+        unreadCount > 0 && `${unreadCount} 位有未读回复`,
+    ].filter(Boolean).join(" · ");
     const allRows = [...groupRows, ...assistantRows];
     const hasIdleRows = allRows.some(row => !row.hidden);
 
@@ -273,8 +271,8 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
                 className="shrink-0 overflow-hidden px-2.5">
                 <div className="butler-active-summary mb-2">
                     <span className="inline-flex min-w-0 items-center gap-1.5">
-                        <span aria-hidden="true" className="butler-busy-pulse"/>
-                        <span className="truncate">{summaryText}</span>
+                        {workingCount || approvalCount ? <span aria-hidden="true" className="butler-busy-pulse"/> : <UnreadDot/>}
+                        <span className="truncate" title={summaryText}>{summaryText}</span>
                     </span>
                     <span className="flex shrink-0 items-center">
                         <AnimatePresence initial={false}>
@@ -311,7 +309,7 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
                     transition={smoothTransition}
                     className="mb-2.5 overflow-hidden">
                     <div className="flex items-center justify-between px-1.5 pb-1 text-[11px] font-medium text-muted-foreground">
-                        <span>进行中</span>
+                        <span>工作</span>
                         <span>{activeEntries.length}</span>
                     </div>
                     <div className="butler-active-section">

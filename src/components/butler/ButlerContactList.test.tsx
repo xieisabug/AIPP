@@ -90,8 +90,9 @@ describe("ButlerContactList", () => {
         expect(onOpenSettings).toHaveBeenCalledOnce();
     });
 
-    it("should render compact contact and group avatars with a larger chief avatar", () => {
-        const { container } = render(<ButlerContactList
+    it("should keep an assistant with an unread reply in the work section until the reply is read", async () => {
+        const onSelect = vi.fn();
+        const list = (unread: boolean) => <ButlerContactList
             chief="总管家"
             contacts={[{ id: 8, name: "写作助手", assistant_type: 0 }]}
             ready
@@ -99,7 +100,7 @@ describe("ButlerContactList", () => {
             plugins={[]}
             error=""
             onRefresh={() => {}}
-            onSelect={() => {}}
+            onSelect={onSelect}
             onSearch={() => {}}
             onOpenSettings={() => {}}
             onAssistantAction={() => {}}
@@ -117,8 +118,14 @@ describe("ButlerContactList", () => {
             onSelectGroup={() => {}}
             onCreateGroup={() => {}}
             onDeleteGroup={() => {}}
-            activity={{ visuals: new Map([[0, { state: "alerting", label: "有未读消息" }], [8, { state: "alerting", label: "有未读消息" }]]), approvals: new Set(), error: "", acknowledge: undefined }}
-        />);
+            activity={{
+                visuals: new Map([[0, { state: "alerting", label: "有未读消息" }], [8, unread
+                    ? { state: "alerting", label: "有未读消息" }
+                    : { state: "finished", label: "已完成" }]]),
+                approvals: new Set(), unread: new Set(unread ? [8] : []), error: "", acknowledge: undefined,
+            }}
+        />;
+        const { container, rerender } = render(list(true));
 
         const chiefAvatar = container.querySelector('[data-avatar-shape="aipp"]') as HTMLElement;
         expect(chiefAvatar).toHaveAttribute("data-avatar-state", "alerting");
@@ -134,8 +141,17 @@ describe("ButlerContactList", () => {
         expect(contactAvatar).toHaveAttribute("data-avatar-state", "alerting");
         expect(contactAvatar).toHaveStyle({ width: "36px", height: "36px" });
         expect(contactAvatar.querySelector("svg")).toHaveAttribute("viewBox", "-12 -12 534 534");
-        expect(container.querySelector('[data-aipp-slot="butler-active-summary"]')).toBeNull();
-        expect(container.querySelector('[data-aipp-slot="butler-active-section"]')).toBeNull();
+        const summary = container.querySelector('[data-aipp-slot="butler-active-summary"]');
+        expect(summary).toHaveTextContent("1 位有未读回复");
+        expect(summary).not.toHaveTextContent("工作中");
+        expect(container.querySelector('[data-butler-active-id="assistant:8"]')).toContainElement(contactButton);
+        expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toBeNull();
+
+        fireEvent.click(contactButton);
+        expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 8 }));
+        rerender(list(false));
+        await waitFor(() => expect(container.querySelector('[data-aipp-slot="butler-active-section"]')).toBeNull());
+        expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toHaveTextContent("写作助手");
     });
 
     it("should pin active assistants and typing groups into the top summary and active section with quick jump", () => {
