@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod declarative;
 pub mod directory;
+pub mod managed_cli;
 mod startup;
 pub use startup::recheck_available_connections;
 pub mod credentials;
@@ -280,7 +281,7 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
         if app_id != request.app_id { return Err("重复请求的应用身份不匹配".into()); }
         if status == "connecting" {
             if let Some(job) = LOGIN_JOBS.lock().await.get(&id) { return Ok(ConnectResult { server_id: id, authorization_url: Some(job.url.clone()) }); }
-        } else if ["available", "unchecked"].contains(&status.as_str()) { return Ok(ConnectResult { server_id: id, authorization_url: None }); }
+        } else if app.connection.transport != "managed_cli" && ["available", "unchecked"].contains(&status.as_str()) { return Ok(ConnectResult { server_id: id, authorization_url: None }); }
         request.server_id = Some(id);
     }
     let created_new = request.server_id.is_none();
@@ -296,7 +297,12 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
             return Err("HTTP 应用定义已变化，请重新打开详情并确认凭据目标".into());
         }
     }
-    let (config, headers) = app.configuration(&request.values)?;
+    let (mut config, headers) = app.configuration(&request.values)?;
+    if app.connection.transport == "managed_cli" {
+        let account = request.values.get("account_id").ok_or("请先确认当前账号")?;
+        managed_cli::confirm(&app_handle, &app, &request.request_id, account).await?;
+        config.insert("account_id".into(),account.clone());
+    }
     let reference = uuid::Uuid::new_v4().to_string();
     let needs_credentials = app.connection.auth != "none" || !headers.is_empty();
     if needs_credentials {
@@ -326,6 +332,9 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
                 params![name, app.description, app.connection.url, header_json, app.connection.transport]).map_err(|e| e.to_string())?;
             transaction.last_insert_rowid()
         };
+        if app.connection.transport == "managed_cli" {
+            transaction.execute("UPDATE mcp_server SET command=?2 WHERE id=?1", params![id,request.request_id]).map_err(|e|e.to_string())?;
+        }
         transaction.execute("INSERT INTO app_connection(server_id,request_id,app_id,definition,label,config,credential_ref,status,verified_session) VALUES(?1,?2,?3,?4,?5,?6,?7,'connecting',?8) ON CONFLICT(server_id) DO UPDATE SET request_id=excluded.request_id,definition=excluded.definition,label=excluded.label,config=excluded.config,credential_ref=excluded.credential_ref,status='connecting',error=NULL,verified_session=excluded.verified_session",
             params![id, request.request_id, app.id, serde_json::to_string(&app).map_err(|e| e.to_string())?, request.label.trim(), serde_json::to_string(&config).map_err(|e| e.to_string())?, needs_credentials.then_some(&reference), SESSION.as_str()]).map_err(|e| e.to_string())?;
         if let Some(old) = &old_reference {
@@ -417,7 +426,8 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
         }
         db(&app_handle)?.toggle_mcp_server(id, true).map_err(|e| e.to_string())?;
         drop(_change);
-        let _ = verify_app_connection(app_handle, id).await;
+        let verified = verify_app_connection(app_handle, id).await;
+        if app.connection.transport == "managed_cli" { verified?; }
         Ok(ConnectResult { server_id: id, authorization_url: None })
     }
 }
@@ -475,6 +485,9 @@ pub(super) async fn disconnect_locked(app_handle:tauri::AppHandle,server_id:i64,
         reference.flatten()
     };
     set_status(&app_handle, server_id, "disconnected", None)?;
+    if db(&app_handle)?.get_mcp_server(server_id).map_err(|e|e.to_string())?.transport_type == "managed_cli" {
+        return Ok("已断开 AIPP 工具连接，CLI 的本机登录状态已保留".into());
+    }
     let result = clear_disconnected(&app_handle, server_id, reference, revoke_remote.unwrap_or(true)).await;
     if let Err(error) = &result { set_status(&app_handle, server_id, "disconnected", Some(error))?; }
     result

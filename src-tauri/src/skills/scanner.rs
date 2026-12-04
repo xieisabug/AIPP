@@ -26,7 +26,9 @@ impl SkillScanner {
             display_name: "应用内 Skills".into(), paths: vec!["{app_data}/skills".into()],
             file_pattern: "SKILL.md".into(), is_enabled: true, is_builtin: true,
         }] };
-        Self { home_dir, app_data_dir, sources: SkillSourceConfig::builtin_sources() }
+        let mut sources = SkillSourceConfig::builtin_sources();
+        sources.extend(crate::mcp::apps::managed_cli::skill_sources(&app_data_dir));
+        Self { home_dir, app_data_dir, sources }
     }
 
     /// Get all configured sources

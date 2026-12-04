@@ -16,6 +16,7 @@ pub async fn fetch_app_directory(category: Option<String>, query: Option<String>
     {
         let mut args = url.query_pairs_mut();
         args.append_pair("lang","zh-CN");
+        args.append_pair("managed_cli","1");
         if native_only { args.append_pair("scope","native"); }
         if let Some(category) = category { args.append_pair("category",&category); }
         if let Some(query) = query { args.append_pair("q",&query); }

@@ -1,5 +1,6 @@
 //! Portable, data-only agent plugin packages. Kept separate from AIPP JS plugins.
 mod format;
+pub(crate) use format::safe_path;
 mod store;
 mod api;
 mod dependencies;

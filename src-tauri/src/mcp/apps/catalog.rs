@@ -42,6 +42,8 @@ pub struct AppDefinition {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConnectionRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_cli: Option<super::managed_cli::Manifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_api: Option<super::declarative::HttpApi>,
     pub transport: String,
     pub url: String,
@@ -143,6 +145,15 @@ impl AppCatalog {
 /// Everything about one entry except its identity, which is checked across the whole catalog.
 pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
     if app.version.is_empty() || app.name.is_empty() { return Err("应用缺少名称或版本".into()); }
+    if app.connection.transport == "managed_cli" {
+        let recipe = app.connection.managed_cli.as_ref().ok_or("缺少 CLI 应用清单")?;
+        if recipe.version != app.version || app.connection.auth != "none" || !app.fields.is_empty() || app.connection.http_api.is_some() {
+            return Err("CLI 应用定义不一致".into());
+        }
+        public_https(&app.connection.url)?;
+        return recipe.validate();
+    }
+    if app.connection.managed_cli.is_some() { return Err("应用连接方式与 CLI 清单不符".into()); }
     if !matches!(app.connection.transport.as_str(), "http" | "http_api") || !["none", "fields", "oauth"].contains(&app.connection.auth.as_str()) {
         return Err(format!("{} 的连接方式不受当前客户端支持", app.name));
     }

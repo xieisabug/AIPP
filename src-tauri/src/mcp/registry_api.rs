@@ -443,6 +443,7 @@ pub(super) async fn probe_connection(app_handle: &tauri::AppHandle, server: &MCP
             }
         }
         "sse" => test_sse_connection(server).await,
+        "managed_cli" => super::apps::managed_cli::probe(app_handle, server).await.map(|_| ()),
         "http_api" => super::apps::declarative::probe(app_handle, server).await.map(|_| ()),
         "http" => test_http_connection(app_handle, server).await,
         _ => Err(format!("Unsupported transport type: {}", server.transport_type)),
@@ -610,6 +611,14 @@ async fn discover_capabilities(app: &tauri::AppHandle, server: &MCPServer) -> Re
     match server.transport_type.as_str() {
         "stdio" => get_stdio_capabilities(app.clone(), server.clone()).await,
         "http" => get_http_capabilities(app.clone(), server.clone()).await,
+        "managed_cli" => {
+            let tools = super::apps::managed_cli::probe(app, server).await?.into_iter().map(|tool| SimpleTool {
+                signature: serde_json::json!(tool.argv).to_string(),
+                name: tool.name, description: Some(tool.description),
+                params_json: serde_json::json!({"type":"object","properties":{},"additionalProperties":false}).to_string(),
+            }).collect();
+            Ok((Some(tools), Some(vec![]), Some(vec![])))
+        }
         "http_api" => {
             let api = super::apps::declarative::probe(app, server).await?;
             let tools = api.tools.into_iter().map(|t| SimpleTool {

@@ -3458,6 +3458,10 @@ pub async fn execute_tool_by_transport(
         )
         .await
         .map_err(|e| e.to_string()),
+        "managed_cli" => tokio::select! {
+            result = super::apps::managed_cli::execute(app_handle, server, tool_name, parameters, conversation_id) => result,
+            _ = cancel_token.cancelled() => Err("CLI 工具调用已取消".into()),
+        },
         "http_api" => tokio::select! {
             result = crate::mcp::apps::declarative::execute(app_handle, server, tool_name, parameters, conversation_id) => result,
             _ = cancel_token.cancelled() => Err("HTTP 工具调用已取消".into()),

@@ -385,6 +385,14 @@ pub async fn get_skill_content_internal(
         crate::errors::AppError::UnknownError(format!("Failed to parse skill: {}", e))
     })?;
 
+    let mut content = content;
+    if identifier.starts_with("managed_cli_") {
+        let program = app_handle.path().app_data_dir().ok()
+            .and_then(|data| crate::mcp::apps::managed_cli::skill_program(&data, &file_path))
+            .map(|path| format!("此版本 CLI 的本机路径为 {}。", path.display()))
+            .unwrap_or_else(|| "本机 CLI 路径未通过校验，请在应用与工具中检查安装。".into());
+        content.content = format!("【AIPP 应用连接】{program} 使用本轮工具目录中该应用已连接账号的工具。下文的 CLI 命令用于理解上游能力与数据。需要的操作未注册或连接失效时，请提示用户检查应用与工具；勿改用终端的其他账号。\n\n{}",content.content);
+    }
     #[cfg(mobile)]
     let content = {
         let mut content = content;

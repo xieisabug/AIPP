@@ -91,3 +91,15 @@ Windows Credential Manager / macOS Keychain / Linux Secret Service 使用 keyrin
 目录详情可声明 `connection.transport = "http_api"`、`auth = "fields"` 及 `connection.http_api`。协议版本 1 包含可选的 HTTPS 密钥创建链接 `key_url`、无参数 GET 工具名 `probe` 和 `tools`。每项声明 name、description、input_schema、method 和 path。路径模板只接受完整片段参数；query 绑定标量查询参数，headers 绑定经过编码的自定义元数据头；body 可为 json 或 base64，后者发送原始二进制。可用 result_pointer 提取 JSON 字段。
 
 安装将校验后的定义存入 app_connection.definition，凭据按连接 ID 和固定 HTTPS 目标绑定。验证时执行 probe 并将快照中的工具交给现有 MCP 目录。调用使用同一助手授权、工具审核、取消、代理、凭据注入与结果遮盖机制。HTTP 请求禁止跟随重定向或自动重试。重新获取在线目录不改变已安装定义；详情菜单的“更新接口定义”要求在表单确认当前服务地址、重新填写凭据，并以事务替换快照。
+
+## CLI 应用
+
+支持此协议的客户端在分类与分页请求中传入 `managed_cli=1`。详情使用 `connection.transport = managed_cli`，`connection.managed_cli` 声明固定版本、原生系统和架构对应的归档、归档和可执行文件各自的 SHA-256、包内程序及 Skills 路径、授权步骤、账号检测和已注册工具的参数数组。Windows 程序使用 ZIP，macOS 和 Linux 程序使用 tar.gz。抖音将 Skills 随程序分发，飞书另取同版本的 Skills 源码 ZIP。两项均从上游官方地址下载。目录中的命令只作为已校验程序的参数执行。
+
+客户端按本机原生架构选包，安装、缓存和复用分别核对 Windows PE、macOS Mach-O 或 Linux ELF 的架构及程序摘要。Unix 托管程序具有当前用户执行权限，账号目录只允许当前用户访问。兼容文件可复用终端账号；隔离安装使用连接专属配置目录。助手只能通过已注册且被授权的连接调用映射工具。当前映射飞书用户日历列表和抖音本人最近十个作品。账号发送和发布操作需另行定义工具、具体内容确认与验收。
+
+飞书与抖音均支持 Windows、macOS 和 Linux 的 x64、ARM64 安装，飞书还提供 Linux RISC-V 64。抖音 Linux ARM64 可安装程序和 Skills；上游设备 SDK 无法发起扫码和续期。该目标通过清单中的 `login_unavailable` 说明限制，客户端保留复用有效账号的入口。抖音 macOS 和 Linux 的 `update_endpoints` 将 AIPP 启动的 CLI 版本检查和升级下载限定在 helper 的当前审核版本路径；终端独立启动时沿用其原有更新配置。
+
+抖音 CLI 1.0.5 在默认 Windows 登录环境使用 DPAPI。隔离安装按连接设置上游支持的 `DOUYIN_OPEN_CLI_AUTH_DIR`，CLI 在该目录以明文保存令牌和私钥。应用目录的说明展示这项区别。这些文件保存在当前设备，AIPP 仅保存绑定的账号标识。断开连接停用 AIPP 工具，保留本机 CLI 的登录状态。
+
+安装完成后即可扫描并读取配套 Skills。登录由用户单独发起。helper 在 `login` 中声明初始化、开始和完成授权的参数，以及从返回值读取二维码文件、浏览器链接、临时设备码、等待状态和重试间隔的 JSON Pointer。用户点击“已授权，检查账号”后，客户端按清单检查原授权。临时设备码仅在进程内传给同一连接的完成命令。读取账号时按 `identity` 声明的字段核对身份，用户确认后运行 `probe_tool` 指定的只读工具，成功后连接才可用。读取配套 Skill 时附上经过摘要和架构校验的本机 CLI 路径；访问连接账号时通过本轮获准的工具执行。
