@@ -3,6 +3,9 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use serde_json::Value;
 
+#[path = "butler_artifact_delivery.rs"]
+pub(crate) mod artifact;
+
 tokio::task_local! {
     /// Original bridge parameters, before vault expansion or temporary relay URL generation.
     pub(crate) static PREVIEW_ARGUMENTS: String;
@@ -30,9 +33,11 @@ pub fn is_group_member(conn: &Connection, conversation: i64) -> Result<bool> {
 /// Display history only. The original execution owns any pending interaction.
 pub fn save_event(conn: &Connection, cid: i64, anchor: i64, kind: &str, request_id: &str, payload: &str) -> Result<()> {
     schema(conn)?;
-    conn.execute("INSERT INTO butler_interaction_event(conversation_id,anchor,occurred_ms,kind,request_id,payload)
+    let inserted = conn.execute("INSERT INTO butler_interaction_event(conversation_id,anchor,occurred_ms,kind,request_id,payload)
         SELECT ?1,id,?3,?4,?5,?6 FROM message WHERE id=?2 AND conversation_id=?1",
         params![cid, anchor, chrono::Utc::now().timestamp_millis(), kind, request_id, payload])?;
+    anyhow::ensure!(kind != "message_preview" || inserted == 1, "本次转发所属的管家消息已不存在");
+    anyhow::ensure!(kind != "artifact" || inserted == 1, "本次发布所属的管家消息已不存在");
     Ok(())
 }
 
@@ -98,6 +103,8 @@ fn list(conn: &Connection, cid: i64) -> Result<Vec<InteractionRow>> {
             answers: row.get::<_,Option<String>>(6)?.map(|s| serde_json::from_str(&s)).transpose()?,
         });
     }
+    artifact::append_history(conn, cid, &mut result)?;
+    result.sort_by(|a, b| a.occurred_ms.total_cmp(&b.occurred_ms).then(a.id.cmp(&b.id)));
     Ok(result)
 }
 

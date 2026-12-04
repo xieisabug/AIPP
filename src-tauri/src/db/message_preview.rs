@@ -124,11 +124,14 @@ pub fn load(conn: &Connection, message_id: i64) -> rusqlite::Result<Option<Previ
                 c.conversation_kind='butler_contact_archive' OR (c.conversation_kind='butler_main'
                     AND NOT EXISTS(SELECT 1 FROM butler_main_state s WHERE s.butler_conversation_id=c.id)),
                 (SELECT t.name FROM scheduled_task_run r JOIN scheduled_task t ON t.id=r.task_id
-                  WHERE r.conversation_id=c.id AND COALESCE(t.butler_mode, 0)=1 LIMIT 1)
+                  WHERE r.conversation_id=c.id AND COALESCE(t.butler_mode, 0)=1 LIMIT 1), m.metadata_json
            FROM message m JOIN conversation c ON c.id=m.conversation_id
           WHERE m.id=?1",
         [message_id],
         |r| {
+            let body: String = r.get(6)?;
+            let metadata: Option<String> = r.get(11)?;
+            let content = super::butler_execution::agent_final_text(&body, metadata.as_deref()).unwrap_or(body);
             Ok(PreviewRow {
                 message_id: r.get(0)?,
                 conversation_id: r.get(1)?,
@@ -136,7 +139,7 @@ pub fn load(conn: &Connection, message_id: i64) -> rusqlite::Result<Option<Previ
                 conversation_name: r.get(3)?,
                 assistant_id: r.get(4)?,
                 message_type: r.get(5)?,
-                content: r.get(6)?,
+                content,
                 origin: r.get(7)?,
                 created_time: r.get(8)?,
                 archived: r.get(9)?,

@@ -6,7 +6,7 @@ import type { MCPToolCall } from "@/data/MCPToolCall";
 import type { ButlerReport, PublishedButlerReport } from "@/data/Conversation";
 import { parseGroupTime, type ButlerGroupInteractionTurn, type ButlerGroupMessage } from "@/data/ButlerGroup";
 import { parsePreviewFileRequest, parsePreviewFileRequestId } from "@/hooks/useInlineInteraction";
-import { interactionContent, type InteractionRow } from "./butlerInteractions";
+import { interactionContent, representedArtifactCalls, type InteractionRow } from "./butlerInteractions";
 import { isButlerInteractionTool } from "./ButlerPresentationContext";
 import ButlerInteractionResult from "./ButlerInteractionResult";
 import McpToolCall from "@/components/McpToolCall";
@@ -54,6 +54,7 @@ function groupResults(conversation: number, calls: MCPToolCall[], rows: Interact
     const events: GroupResult[] = [];
     const requests = new Set<string>();
     const represented = new Set<number>();
+    const representedArtifact = representedArtifactCalls(rows);
     for (const row of rows) {
         if (row.anchor == null || row.kind === "task") continue;
         const report = row.kind === "report" ? { text: row.request.text, anchor: row.anchor, request_id: row.request_id } : undefined;
@@ -62,7 +63,9 @@ function groupResults(conversation: number, calls: MCPToolCall[], rows: Interact
         requests.add(row.request_id);
         if ((row.kind === "question" || row.kind === "report") && row.request.call_id) represented.add(row.request.call_id);
         let delivery: GroupDelivery | undefined;
-        if (row.kind === "file") {
+        if (row.kind === "artifact") {
+            delivery = { kind: "artifact", title: row.request.title || row.request.artifact_key, artifact: row.request };
+        } else if (row.kind === "file") {
             const title = row.request?.title || "文件预览";
             const count = row.request?.count ?? 0;
             delivery = { kind: "file", title: count > 1 ? `${title} 等 ${count} 个文件` : title };
@@ -91,7 +94,8 @@ function groupResults(conversation: number, calls: MCPToolCall[], rows: Interact
         if (call.tool_name === "preview_file" && requests.has(parsePreviewFileRequestId(call.result) ?? "")) continue;
         let delivery: GroupDelivery | undefined;
         if (isGroupResultCard(call.tool_name)) {
-            const artifact = parseShowArtifactResult(call.result);
+            if (representedArtifact(owner, call.result, call.parameters)) continue;
+            const artifact = parseShowArtifactResult(call.result, call.parameters);
             if (artifact) delivery = { kind: "artifact", title: artifact.title || artifact.artifact_key, artifact };
         } else if (call.tool_name === "preview_file") {
             const files = parsePreviewFileRequest(call.parameters, conversation, String(call.id))?.files;

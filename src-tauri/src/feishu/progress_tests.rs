@@ -63,10 +63,12 @@ fn test_report_progress_relays_each_report_before_or_separately_from_the_finishe
     let file = r#"{"files":[{"title":"结果","type":"text","content":"文件正文"}]}"#;
     crate::db::butler_interactions::save_preview(&conn, 1, 10, "file", 1.0, file).unwrap();
     save_event(&conn, 1, 12, "message_preview", "quoted", r#"{"message_id":99}"#).unwrap();
+    save_event(&conn, 1, 12, "artifact", "published", r#"{"artifact_key":"brief","title":"周报","version":2}"#).unwrap();
     let notices = pending_notices(&conn, &aipp, input_id, &cursor).unwrap();
-    assert_eq!(notices.len(), 2);
+    assert_eq!(notices.len(), 3);
     assert!(matches!(&notices[0].content, NoticeContent::FilePreview(request) if request.files.len() == 1));
     assert!(matches!(&notices[1].content, NoticeContent::MessagePreview(params) if params["message_id"] == 99));
+    assert!(matches!(&notices[2].content, NoticeContent::Artifact(card) if card["title"] == "周报" && card["version"] == 2));
     for notice in &notices { cursor.advance(notice); }
     assert!(pending_notices(&conn, &aipp, input_id, &cursor).unwrap().is_empty());
 }

@@ -3,11 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { AskUserQuestionCard, PreviewFileCard, type AskUserQuestionRequest, type PreviewFileRequest } from "@/components/InlineInteractionCards";
 import type { InlineInteractionItem } from "@/components/ConversationUI";
-import type { MCPToolCallUpdateEvent } from "@/data/Conversation";
+import type { AgentActivityEvent, MCPToolCallUpdateEvent } from "@/data/Conversation";
 import ButlerInteractionResult from "./ButlerInteractionResult";
 import InlineCodePreviewCard from "@/components/InlineCodePreviewCard";
-import MessagePreviewToolCall from "@/components/mcp-tool-components/MessagePreviewToolCall";
+import MessagePreviewToolCall, { receiptMessageId } from "@/components/mcp-tool-components/MessagePreviewToolCall";
+import { isRecord, splitToolName } from "@/components/permission/toolCallView";
 import InlineChoicesCard from "@/components/choices/InlineChoicesCard";
+import ArtifactToolCall, { parseShowArtifactResult, type ShowArtifactResult } from "@/components/mcp-tool-components/ArtifactToolCall";
 
 type Position = { id: number; request_id: string; anchor: number | null; occurred_ms: number };
 export type InteractionRow = Position & (
@@ -16,6 +18,7 @@ export type InteractionRow = Position & (
     | { kind: "choices" }
     | { kind: "code"; request: { parameters: string; status?: string } }
     | { kind: "message_preview"; request: { message_id: number } }
+    | { kind: "artifact"; request: ShowArtifactResult }
     | { kind: "task" }
     | { kind: "report"; request: { text: string; call_id?: number } }
 );
@@ -61,6 +64,8 @@ function HistoricalFile({ requestId, conversationId }: { requestId: string; conv
 }
 
 export function interactionContent(row: InteractionRow, live: InlineInteractionItem | undefined, conversationId: number) {
+    if (row.kind === "artifact") return <ArtifactToolCall key={row.request_id} conversationId={conversationId}
+        publication={row.request} status="success" />;
     if (row.kind === "message_preview") return <MessagePreviewToolCall key={row.request_id}
         conversationId={conversationId} parameters={JSON.stringify(row.request)} status="success" />;
     if (row.kind === "choices") return <InlineChoicesCard key={row.request_id} conversationId={conversationId} requestId={row.request_id} />;
@@ -77,7 +82,38 @@ export function interactionContent(row: InteractionRow, live: InlineInteractionI
 }
 
 export function storedCallContent(call: MCPToolCallUpdateEvent) {
+    if (call.tool_name === "show_artifact") return <ArtifactToolCall currentToolCall={call} />;
+    if (call.tool_name === "preview_message") return <MessagePreviewToolCall
+        conversationId={call.conversation_id} parameters={call.parameters} currentToolCall={call} />;
     return <ButlerInteractionResult toolName={call.tool_name} callId={call.call_id} status={call.status}
         conversationId={call.conversation_id} messageId={call.message_id} llmCallId={call.llm_call_id}
         parameters={call.parameters} isLastMessage={call.status === "executing"} />;
+}
+
+/** Some native drivers also project a successful bridge call into the ordinary MCP call list. */
+export function representedArtifactCalls(rows: InteractionRow[]) {
+    const published = rows.filter(row => row.kind === "artifact");
+    return (owner: number, result?: string, parameters?: string) => {
+        const card = parseShowArtifactResult(result, parameters);
+        if (!card) return false;
+        const index = published.findIndex(row => row.anchor === owner && row.request.artifact_key === card.artifact_key
+            && row.request.version === card.version && row.request.updated_at === card.updated_at);
+        if (index < 0) return false;
+        published.splice(index, 1);
+        return true;
+    };
+}
+
+/** Older native turns can contain a successful tool receipt without a separate interaction row. */
+export function nativeMessagePreview(activity: AgentActivityEvent) {
+    if (activity.kind !== "tool" || activity.status !== "success") return;
+    const meta = isRecord(activity.metadata) ? activity.metadata : {};
+    const tool = meta.display_tool ?? meta.tool ?? activity.title;
+    if (typeof tool !== "string") return;
+    const parsed = splitToolName(tool);
+    if (parsed.name !== "preview_message" || (parsed.server && parsed.server !== "aipp")) return;
+    const id = receiptMessageId(meta.rawResult) ?? receiptMessageId(meta.result) ?? receiptMessageId(activity.output);
+    if (!id) return;
+    const args = activity.input ?? meta.arguments;
+    return { message_id: id, title: isRecord(args) && typeof args.title === "string" ? args.title : undefined };
 }

@@ -7,6 +7,8 @@ import MessagePreviewToolCall, {
 } from "@/components/mcp-tool-components/MessagePreviewToolCall";
 import type { McpToolComponentProps } from "@/services/mcpToolComponentRegistry";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
+import { withPeerTimeline } from "@/components/butler/butlerTimeline";
+import type { Message, MCPToolCallUpdateEvent } from "@/data/Conversation";
 
 vi.mock("@/components/UnifiedMarkdown", () => ({
     default: ({ children }: { children: string }) => <div data-testid="markdown">{children}</div>,
@@ -63,6 +65,17 @@ describe("MessagePreviewToolCall", () => {
     beforeEach(() => {
         clearAllMockHandlers();
         invoke.mockClear();
+    });
+
+    it("opens the resolved message from the compact timeline while the assistant is still responding", async () => {
+        const call: MCPToolCallUpdateEvent = { call_id: 9, conversation_id: 3, message_id: 8,
+            tool_name: "preview_message", status: "success", parameters: '{"work_ref":"task:5"}', result: receipt(42) };
+        const owner = { id: 8, conversation_id: 3, message_type: "response", content: "", finish_time: null } as Message;
+        const [row] = withPeerTimeline([owner], new Set([8]), [], 3, [], [], new Map([[9, call]]));
+        mockInvokeHandler("get_message_preview", () => preview("被转发的最终答复"));
+        render(<>{row.butler_interaction}</>);
+        expect(await screen.findByText("被转发的最终答复")).toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledWith("get_message_preview", { viewerConversationId: 3, messageId: 42, workRef: null });
     });
 
     it("should show the referenced reply with its author and source when the tool succeeded", async () => {

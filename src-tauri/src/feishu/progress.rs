@@ -6,6 +6,7 @@ use super::types::RelayScopeRecord;
 pub(super) enum NoticeContent {
     Progress(String),
     MessagePreview(serde_json::Value),
+    Artifact(serde_json::Value),
     FilePreview(crate::mcp::builtin_mcp::interaction::PreviewFileRequest),
 }
 
@@ -114,7 +115,7 @@ pub(super) fn pending_notices(
             WHERE m.conversation_id=:conversation AND m.message_type IN ('assistant','response','tool_result','reasoning')
          )
          SELECT id,anchor,kind,payload,occurred_ms FROM butler_interaction_event
-         WHERE conversation_id=:conversation AND kind IN ('report','message_preview') AND id>:event AND anchor IN turn
+         WHERE conversation_id=:conversation AND kind IN ('report','message_preview','artifact') AND id>:event AND anchor IN turn
          UNION ALL SELECT id,anchor,'file',parameters,occurred_ms FROM butler_file_preview
          WHERE conversation_id=:conversation AND id>:file AND anchor IN turn
          ORDER BY 5,1"
@@ -127,7 +128,7 @@ pub(super) fn pending_notices(
             WHERE m.conversation_id=:conversation AND m.message_type IN ('assistant','response','tool_result','reasoning')
          )
          SELECT id,anchor,kind,payload,occurred_ms FROM butler_interaction_event
-         WHERE conversation_id=:conversation AND kind IN ('report','message_preview') AND id>:event AND anchor IN turn
+         WHERE conversation_id=:conversation AND kind IN ('report','message_preview','artifact') AND id>:event AND anchor IN turn
          UNION ALL SELECT id,anchor,'file',parameters,occurred_ms FROM butler_file_preview
          WHERE conversation_id=:conversation AND id>:file AND anchor IN turn
          ORDER BY 5,1"
@@ -142,6 +143,7 @@ pub(super) fn pending_notices(
         let content = match kind.as_str() {
             "file" => serde_json::from_str(&payload).map(NoticeContent::FilePreview),
             "message_preview" => serde_json::from_str(&payload).map(NoticeContent::MessagePreview),
+            "artifact" => serde_json::from_str(&payload).map(NoticeContent::Artifact),
             _ => {
                 #[derive(serde::Deserialize)]
                 struct Report { text: String }

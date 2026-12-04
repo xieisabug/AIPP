@@ -594,9 +594,16 @@ async fn flush_feishu_relay_scope(
         let message = match item {
             RelayItem::Message(message) => message,
             RelayItem::Notice(notice) => {
+                // A forwarded answer is a final delivery. Propagate a failed part to the
+                // relay worker so it cannot mark a partial answer as completed.
+                let final_delivery = matches!(&notice.content, NoticeContent::MessagePreview(_) | NoticeContent::Artifact(_));
                 notice_cursor.advance(&notice);
                 let (parts, plain_text) = match notice.content {
                     NoticeContent::Progress(text) => (vec![text], true),
+                    NoticeContent::Artifact(card) => {
+                        use crate::external_channels::presentation::{artifact_label, artifact_notice};
+                        (vec![artifact_notice(artifact_label(&card))], true)
+                    }
                     NoticeContent::MessagePreview(parameters) => (
                         super::api::render_message_preview(app_handle, scope.conversation_id, &parameters).await, false),
                     NoticeContent::FilePreview(request) => {
@@ -618,6 +625,9 @@ async fn flush_feishu_relay_scope(
                     };
                     let (outbound, payload_type) = match sent {
                         Ok(sent) => sent,
+                        Err(error) if final_delivery => {
+                            return Err(format!("交付结果到飞书失败（记录 #{}）：{error}", notice.id));
+                        }
                         Err(error) => {
                             warn!(scope_id, notice_id = notice.id, %error, "Feishu Butler update delivery failed");
                             super::runtime::mutate_status(app_handle, |status| {

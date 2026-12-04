@@ -51,7 +51,8 @@ export function useButlerTranscript({ conversationId, compact, running, messages
             }
         }
         const reports = reportedProgressByMessage(conversationId, activities.values(), calls.values(), interactions);
-        const visible = withPeerTimeline(messages, unpublished, posts ?? [], conversationId, interactions, liveItems, calls, reports);
+        const visible = withPeerTimeline(messages, unpublished, posts ?? [], conversationId,
+            interactions, liveItems, calls, reports, activities.values());
         // 插话会新增用户消息，运行中的工具仍属于原回复。
         const publishedReports = visible.filter(row => row.message_type === "butler_report").map(row => ({
             text: row.content, anchor: row.parent_id ?? null, request_id: row.butler_report_request_id,

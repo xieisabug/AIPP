@@ -40,6 +40,13 @@ fn previewable(conn: &Connection, id: i64) -> Result<PreviewRow, String> {
 }
 
 #[test]
+fn preview_reads_only_the_native_final_answer_for_desktop_and_feishu() {
+    let conn = database();
+    let id = message(&conn, 20, "response", "过程。最终答复", Some(r#"{"agent_final":{"start":3}}"#));
+    assert_eq!(previewable(&conn, id).unwrap().content, "最终答复");
+}
+
+#[test]
 fn test_message_ref_parse_accepts_id_or_work_ref() {
     assert_eq!(MessageRef::parse(Some(7), None), Ok(MessageRef::Message(7)));
     assert_eq!(MessageRef::parse(None, Some("exchange:5")), Ok(MessageRef::Exchange(5)));

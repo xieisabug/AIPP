@@ -9,6 +9,8 @@ import { artifactPreviewTarget } from "@/components/artifact/artifactPane";
 
 export interface ShowArtifactResult {
     artifact_key: string;
+    conversation_id?: number;
+    updated_at?: string;
     title?: string;
     language?: string;
     preview_type?: string;
@@ -34,18 +36,29 @@ const isResult = (value: unknown): value is ShowArtifactResult =>
     Boolean(value && typeof value === "object" && typeof (value as ShowArtifactResult).artifact_key === "string");
 
 /** 成功结果存为 MCP content 数组：`[{"type":"json","json":{…}}]`。 */
-export function parseShowArtifactResult(result: string | undefined): ShowArtifactResult | null {
-    const parsed = parseJson(result);
-    const parts = Array.isArray(parsed) ? parsed : (parsed as { content?: unknown[] } | undefined)?.content;
-    if (Array.isArray(parts)) {
-        for (const part of parts) {
-            const p = part as { json?: unknown; text?: string } | null;
-            if (isResult(p?.json)) return p.json;
-            const inner = parseJson(p?.text);
-            if (isResult(inner)) return inner;
+export function parseShowArtifactResult(result: string | undefined, parameters?: string): ShowArtifactResult | null {
+    function unwrap(value: unknown, depth: number): ShowArtifactResult | null {
+        if (!value || depth > 8) return null;
+        if (typeof value === "string") return unwrap(parseJson(value), depth + 1);
+        if (Array.isArray(value)) {
+            for (const part of value) {
+                const card = unwrap(part, depth + 1);
+                if (card) return card;
+            }
+        } else if (typeof value === "object") {
+            if ("isError" in value && value.isError) return null;
+            if (isResult(value)) return value;
+            for (const key of ["content", "json", "text", "structuredContent"]) {
+                const card = unwrap((value as Record<string, unknown>)[key], depth + 1);
+                if (card) return card;
+            }
         }
+        return null;
     }
-    return isResult(parsed) ? parsed : null;
+    const card = unwrap(parseJson(result), 0);
+    if (!card || card.conversation_id != null) return card;
+    const target = Number((parseJson(parameters) as Partial<ShowArtifactResult> | null)?.conversation_id);
+    return Number.isSafeInteger(target) && target > 0 ? { ...card, conversation_id: target } : card;
 }
 
 /** 失败时错误文本形如 `工具执行错误: [{"type":"text","text":"…"}]`，只取说明。 */
@@ -77,7 +90,8 @@ function artifactKindLabel(language?: string): string {
     return `${label} · Artifact`;
 }
 
-export async function openPublishedArtifact(conversationId: number, result: ShowArtifactResult) {
+export async function openPublishedArtifact(ownerConversationId: number, result: ShowArtifactResult) {
+    const conversationId = result.conversation_id ?? ownerConversationId;
     if (result.version != null) {
         await invoke("run_artifacts", {
             conversationId, artifactKey: result.artifact_key, version: result.version,
@@ -105,14 +119,16 @@ export async function openPublishedArtifact(conversationId: number, result: Show
 }
 
 /**
- * show_artifact 的成果卡：发布成功后显示标题，点击打开最新版本的预览（带上发布时绑定的数据库与助手）。
+ * show_artifact 的成果卡：发布成功后显示标题，点击打开当次发布的版本。
  * 管家简洁聊天和群聊里没有执行卡片，这张卡就是用户看到 Artifact 的入口。
  */
-export default function ArtifactToolCall(props: McpToolComponentProps) {
+export default function ArtifactToolCall(props: McpToolComponentProps & { publication?: ShowArtifactResult }) {
     const call = props.currentToolCall;
     const status = call?.status ?? props.status;
     const conversationId = props.conversationId ?? call?.conversation_id;
-    const result = useMemo(() => parseShowArtifactResult(call?.result), [call?.result]);
+    const parameters = call?.parameters ?? props.parameters;
+    const result = useMemo(() => props.publication ?? parseShowArtifactResult(call?.result, parameters),
+        [props.publication, call?.result, parameters]);
     const params = useMemo(
         () => (parseJson(call?.parameters ?? props.parameters) ?? {}) as Partial<ShowArtifactResult>,
         [call?.parameters, props.parameters],

@@ -44,6 +44,7 @@ fn test_butler_tools_inject_unconfigured_assistants_in_all_butler_conversations(
                 .map(|t|t.name.as_str()).collect();
             // 受托助手可在自己的会话里向用户提问；其余界面交互工具仍按助手自身配置。
             assert!(!names.contains(&"preview_code"),"{kind} should not force preview tools");
+            assert!(names.contains(&"preview_message"), "{kind} dynamic={dynamic} missing preview_message");
             for expected in ["list_assistants","get_assistant_details","get_assistant_exchange","stop_assistant_exchange","message_bot","read_work_context","continue_work","resume_work","butler_memory","superadmin_execute","superadmin_undo","ask_user_question","schedule_task"] {
                 assert!(names.contains(&expected),"{kind} dynamic={dynamic} missing {expected}");
             }
@@ -78,7 +79,7 @@ fn test_butler_tools_group_member_has_same_permissions_as_other_butler_assistant
     for expected in ["butler_memory","superadmin_execute","superadmin_undo","ask_user_question","message_bot","list_assistants","search_bot_history","schedule_task"] {
         assert!(names.contains(&expected),"group member missing {expected}");
     }
-    for hidden in ["spawn_task_conversation","task_conversation_operation"] {
+    for hidden in ["spawn_task_conversation","task_conversation_operation","preview_message"] {
         assert!(!names.contains(&hidden),"group member should not see {hidden}");
     }
     assert!(is_direct_tool("butler_group_member",Some("aipp:agent"),"message_bot"));

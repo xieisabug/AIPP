@@ -9,6 +9,8 @@ import type { ProgressReport } from "./reportedProgress";
 // Kept in sync with BUTLER_SILENT_REPLY in src-tauri/src/api/butler_api.rs.
 export const BUTLER_SILENT_REPLY = "[[NO_REPLY]]";
 
+const toolSegments = /(`+)[\s\S]*?\1|(~{3,})[\s\S]*?\2|<!--\s*MCP_TOOL_CALL(?:_STREAMING)?\s*:(?:"(?:\\.|[^"\\])*(?:"|\\?$)|[^"])*?(?:-->|$)|<mcp_tool_call(?:\s[^>]*)?>[\s\S]*?(?:<\/mcp_tool_call>|$)/gi;
+
 // Rendering only. Conversation history, runtime and export retain the original messages.
 export function butlerTranscript(messages: Message[], unpublished = new Set<number>(), questionIds = new Set<string>(),
     calls?: ReadonlyMap<number, { tool_name?: string }>, reports?: ReadonlyMap<number, ProgressReport[]>,
@@ -76,13 +78,26 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
         }
         result.push(...(interactionRows?.get(message.id) ?? []));
         const body = message.butler_final_text ?? message.content;
-        if (body.trim() === BUTLER_SILENT_REPLY || parseStreamRetryMeta(message)?.status === "interrupted") continue;
+        if (parseStreamRetryMeta(message)?.status === "interrupted") continue;
         const pending = (!background && unpublished.has(message.id)) || message.finish_time === null;
         const publishBody = !pending && (delivery || background === "wake" || lastResponses.has(message)) && !isInterrupted(message);
         // 交互卡可以在当前轮结束前显示，正文仍等到正式交付。
         const shownPreviews: string[] = [];
+        // A native final-text boundary can follow an inline result in older transcripts.
+        // Keep only the preview marker from the execution text; its surrounding prose stays hidden.
+        if (!pending && message.butler_final_text != null && /mcp_tool_call/i.test(message.content)) {
+            for (const [segment, code, fence] of message.content.matchAll(toolSegments)) {
+                if (code || fence || body.includes(segment) || segment.startsWith("<!-- MCP_TOOL_CALL_STREAMING")) continue;
+                const { name, callId } = completeTool(segment, calls);
+                if ((name === "preview_message" || name === "show_artifact") && !(callId && positionedCalls?.has(callId))) shownPreviews.push(segment);
+            }
+        }
+        if (body.trim() === BUTLER_SILENT_REPLY) {
+            if (shownPreviews.length) result.push({ ...message, content: shownPreviews.join("\n\n"), large_message_preview: null });
+            continue;
+        }
         const content = /MCP_TOOL_CALL/i.test(body) ? body.replace(
-            /(`+)[\s\S]*?\1|(~{3,})[\s\S]*?\2|<!--\s*MCP_TOOL_CALL(?:_STREAMING)?\s*:(?:"(?:\\.|[^"\\])*(?:"|\\?$)|[^"])*?(?:-->|$)|<mcp_tool_call(?:\s[^>]*)?>[\s\S]*?(?:<\/mcp_tool_call>|$)/gi,
+            toolSegments,
             (segment, backticks, tildes) => {
                 if (backticks || tildes) return segment;
                 const { name, callId } = completeTool(segment, calls);
@@ -109,7 +124,8 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
                 result.push({ ...message, content: "", tool_calls_json: null, large_message_preview: null });
             }
         } else {
-            result.push(withReplyQuote(body === message.content ? message : { ...message, content: body }, result));
+            const reply = withReplyQuote(body === message.content ? message : { ...message, content: body }, result);
+            result.push(shownPreviews.length ? { ...reply, content: [...shownPreviews, reply.content].filter(Boolean).join("\n\n") } : reply);
         }
     }
     return result;

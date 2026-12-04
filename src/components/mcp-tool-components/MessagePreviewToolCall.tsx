@@ -46,7 +46,7 @@ const toMessageId = (value: unknown): number | undefined => {
 };
 
 /** 回执里的 message_id：Agent 工具把回执 JSON 放在 text 内容里，也兼容 json 内容。 */
-const receiptMessageId = (result?: string): number | undefined => {
+export const receiptMessageId = (result: unknown): number | undefined => {
     const visit = (node: unknown): number | undefined => {
         if (typeof node === "string") return visit(parseJson(node));
         if (Array.isArray(node)) {
@@ -60,7 +60,7 @@ const receiptMessageId = (result?: string): number | undefined => {
         if (node.status === "preview_shown") return toMessageId(node.message_id);
         return visit(node.content) ?? visit(node.text) ?? visit(node.json);
     };
-    return visit(parseJson(result));
+    return visit(result);
 };
 
 /**
@@ -69,10 +69,10 @@ const receiptMessageId = (result?: string): number | undefined => {
  */
 export function resolvePreviewReference(parameters?: string, result?: string): MessagePreviewReference | null {
     const args = parseJson(parameters);
-    if (!isRecord(args)) return null;
-    const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
+    const title = isRecord(args) && typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
     const resolved = receiptMessageId(result);
     if (resolved) return { messageId: resolved, title };
+    if (!isRecord(args)) return null;
     const messageId = toMessageId(args.message_id);
     const workRef = typeof args.work_ref === "string" && args.work_ref.trim() ? args.work_ref.trim() : undefined;
     if (!messageId && !workRef) return null;
@@ -134,6 +134,7 @@ const MessagePreviewToolCall: React.FC<McpToolComponentProps> = (props) => {
         const reason = props.currentToolCall?.error ?? props.error ?? "工具执行失败";
         return <PreviewNotice>引用的消息无法展示：{reason}</PreviewNotice>;
     }
+    if (!waiting && !key) return <PreviewNotice>引用的消息无法展示：缺少消息编号或工作引用。</PreviewNotice>;
     if (waiting || !current || current.kind === "loading") {
         return (
             <PreviewNotice>

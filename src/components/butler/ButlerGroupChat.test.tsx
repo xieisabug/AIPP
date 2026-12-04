@@ -752,21 +752,30 @@ describe("ButlerGroupChat", () => {
         expect(await screen.findByText("讨论中 · 第 2/3 轮")).toBeInTheDocument();
     });
 
-    it("should show separate member plans and open the published Artifact in its original conversation", async () => {
+    it.each(["mcp", "native", "both"])("opens the %s publication from the group card and sidebar at its published version", async source => {
+        const publication = { artifact_key: "brief", title: "周报预览", version: 2, conversation_id: 104 };
         const artifact = { id: 22, conversation_id: 102, message_id: 9000, status: "success", tool_name: "show_artifact",
-            result: JSON.stringify({ artifact_key: "brief", title: "周报预览", version: 2 }) };
-        mockInvokeHandler("get_mcp_tool_calls_by_conversation", args => args?.conversationId === 102 ? [artifact] : []);
+            result: JSON.stringify(publication) };
+        mockInvokeHandler("get_mcp_tool_calls_by_conversation", args => args?.conversationId === 102 && source !== "native" ? [artifact] : []);
+        mockInvokeHandler("list_butler_interactions", args => args?.conversationId === 102 && source !== "mcp" ? [{
+            id: 14, anchor: 9000, occurred_ms: Date.parse("2026-11-09T08:01:30Z"), kind: "artifact", request_id: "published", request: publication,
+        }] : []);
         mockInvokeHandler("get_todos", args => args?.conversationId === 101 ? [{ content: "汇总", status: "pending" }] : []);
         mockInvokeHandler("get_acp_session_state", args => args?.conversationId === 102 ? { plan: [{ content: "校对", status: "completed" }] } : null);
-        mockInvokeHandler("list_conversation_artifacts", () => [{ artifact_key: "brief", language: "html", code: "<main/>", db_id: 13 }]);
+        mockInvokeHandler("run_artifacts", () => undefined);
         renderChat();
+        const target = expect.objectContaining({ conversationId: 104, artifactKey: "brief", version: 2 });
         const sidebar = await detailsSidebar();
         expect(await sidebar.findByText("汇总")).toBeInTheDocument();
         expect(sidebar.getByText("校对")).toBeInTheDocument();
         fireEvent.click(await sidebar.findByRole("button", { name: "周报预览 写作助手" }));
-        await waitFor(() => expect(invoke).toHaveBeenCalledWith("run_artifacts", expect.objectContaining({
-            conversationId: 102, artifactKey: "brief", dbId: 13, version: 2,
-        })));
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("run_artifacts", target));
+        const card = await screen.findByTestId("artifact-card");
+        expect(card).toHaveTextContent("周报预览");
+        fireEvent.click(await within(card).findByText("打开", { selector: "button" }));
+        await waitFor(() => expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "run_artifacts")).toEqual([
+            ["run_artifacts", target], ["run_artifacts", target],
+        ]));
     });
 
     it("should keep the name editable after a failed save and preserve the chat draft when leaving group info", async () => {

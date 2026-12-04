@@ -193,8 +193,8 @@ pub(crate) fn desktop_result_for_feishu(content: &str) -> Option<String> {
         }
         _ => {
             let params = tool_result_parameters(&result);
-            let title = params.as_ref().and_then(artifact_label).unwrap_or("Artifact");
-            Some(format!("已发布 {title}，可在 AIPP 中查看。"))
+            let title = tool_result_content_json(&result).and_then(artifact_label).or_else(|| params.as_ref().and_then(artifact_label));
+            Some(artifact_notice(title))
         }
     }
 }
@@ -237,9 +237,17 @@ fn parse_tool_calls_from_response(content: &str) -> Vec<ExternalToolCall> {
 /// 成功的 `preview_message` 工具结果的参数；失败结果交给通用渲染说明原因。
 pub fn successful_preview_message_parameters(content: &str) -> Option<Value> {
     let result = parse_tool_result(content)?;
-    if result.tool_name.as_deref() != Some("preview_message") || !tool_result_effective_success(&result) {
+    if result.tool_name.as_deref() != Some("preview_message") || !tool_result_effective_success(&result)
+        || result.output.starts_with("Error: ") {
         return None;
     }
+    let text_receipt = tool_result_content_text(&result).and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let receipt = tool_result_content_json(&result).or(text_receipt.as_ref()).or(result.parsed_output.as_ref());
+    if let Some(id) = receipt.filter(|r| r["status"] == "preview_shown")
+        .and_then(|r| r["message_id"].as_i64()).filter(|id| *id > 0) {
+        return Some(serde_json::json!({ "message_id": id, "title": result.parameters.as_ref().and_then(|p| p["title"].as_str()) }));
+    }
+    // Older receipts had no resolved id. Use the original reference for those only.
     result.parameters
 }
 
@@ -1552,7 +1560,7 @@ impl ToolPresenter for AgentToolPresenter {
 
     fn present_result(&self, tool_result: &ExternalToolResult) -> Option<String> {
         match tool_result.tool_name.as_deref() {
-            Some("preview_message") if tool_result_effective_success(tool_result) => {
+            Some("preview_message") if tool_result_effective_success(tool_result) && !tool_result.output.starts_with("Error: ") => {
                 // Agent 工具把回执 JSON 放在文本内容里。
                 let receipt = tool_result_content_text(tool_result)
                     .and_then(|text| serde_json::from_str::<Value>(text).ok());
@@ -1980,7 +1988,11 @@ impl ToolPresenter for OperationToolPresenter {
 }
 
 /// `show_artifact` 的展示名：优先标题，其次 `artifact_key`。
-fn artifact_label(params: &Value) -> Option<&str> {
+pub(crate) fn artifact_notice(title: Option<&str>) -> String {
+    format!("已发布 {}，可在 AIPP 中查看。", title.unwrap_or("Artifact"))
+}
+
+pub(crate) fn artifact_label(params: &Value) -> Option<&str> {
     value_string(params, "title")
         .filter(|title| !title.trim().is_empty())
         .or_else(|| value_string(params, "artifact_key"))
@@ -2173,6 +2185,13 @@ mod tests {
         );
         let params = super::successful_preview_message_parameters(&ok.content).unwrap();
         assert_eq!(params["message_id"], 12);
+        let by_work = build_tool_result_message("preview_message", "Agent 工具",
+            json!({"work_ref":"task:5","title":"交付"}), json!([{"type":"text",
+                "text":json!({"status":"preview_shown","message_id":71}).to_string()}]));
+        assert_eq!(super::successful_preview_message_parameters(&by_work.content),
+            Some(json!({"message_id":71,"title":"交付"})));
+        let failed_result = by_work.content.split_once("Result:\n").unwrap().0.to_owned() + "Result:\nError: 消息已删除";
+        assert!(super::successful_preview_message_parameters(&failed_result).is_none());
         let fallback = render_joined(&ok, &RenderContext { channel: "feishu", relay_origin: "aipp" }).unwrap();
         assert!(fallback.contains("已展示 写作 的回复：周报初稿"));
 

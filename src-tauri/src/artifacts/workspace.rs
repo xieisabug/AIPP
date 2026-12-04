@@ -65,6 +65,7 @@ pub struct ShowArtifactRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShowArtifactResponse {
+    pub conversation_id: i64,
     pub artifact_key: String,
     pub title: String,
     pub language: String,
@@ -416,6 +417,7 @@ pub fn show_artifact(
         .map_err(|e| format!("Failed to emit artifact manifest update event: {}", e))?;
 
     Ok(ShowArtifactResponse {
+        conversation_id: request.conversation_id,
         artifact_key: entry_to_persist.artifact_key,
         title: entry_to_persist.title,
         language: entry_to_persist.language,

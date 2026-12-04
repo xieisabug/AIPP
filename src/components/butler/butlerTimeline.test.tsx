@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Message, MCPToolCallUpdateEvent } from "@/data/Conversation";
+import type { AgentActivityEvent, Message, MCPToolCallUpdateEvent } from "@/data/Conversation";
 import { hasPublishedReply, withButlerProcessing, withPeerTimeline, type PeerPost } from "./butlerTimeline";
 
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 4, 12, minute));
@@ -115,4 +115,38 @@ it("should keep two native previews before their final reply in invocation order
     const live = files.map(row => ({ key: row.request_id, requestId: row.request_id, content: "file-" + row.id }));
     const rows = withPeerTimeline([raw(1, "user", "预览"), raw(3, "response", "完成")], new Set(), [], 20, files, live);
     expect(rows.map(row => row.butler_interaction ?? row.content)).toEqual(["预览","file-1","file-2","完成"]);
+});
+
+it("restores a successful forwarded reply from native history once per invocation", () => {
+    const messages = [raw(1, "user", "转发"), { ...raw(2, "response", "过程。已转发"), butler_final_text: "已转发" }];
+    const activity: AgentActivityEvent = { conversation_id: 20, response_message_id: 2, item_id: "a", sequence: 1,
+        agent_kind: "codex_app_server", kind: "tool", status: "success", title: "aipp_t7_preview_message",
+        input: { work_ref: "task:9", title: "初稿" }, output: '{"status":"preview_shown","message_id":71}' };
+    const saved = { id: 5, anchor: 2, request_id: "saved", occurred_ms: at(2).getTime(),
+        kind: "message_preview" as const, request: { message_id: 71, title: "初稿" } };
+    const cards = (savedRows: typeof saved[], activities: AgentActivityEvent[]) => withPeerTimeline(
+        messages, new Set(), [], 20, savedRows, [], undefined, undefined, activities).filter(row => row.butler_interaction);
+    expect(cards([], [activity])[0].butler_interaction).toMatchObject({
+        props: { conversationId: 20, parameters: JSON.stringify(saved.request) },
+    });
+    expect(cards([saved], [activity, { ...activity, item_id: "b", sequence: 2 }])).toHaveLength(2);
+    expect(cards([], [{ ...activity, status: "failed" }, { ...activity, conversation_id: 21 }])).toHaveLength(0);
+});
+
+it.each(["preview_message", "show_artifact"])("retains %s before the final-text boundary and replaces its marker with the stored call", tool => {
+    const marker = '<!-- MCP_TOOL_CALL:{"tool_name":"' + tool + '","call_id":9} -->';
+    const messages = [raw(1, "user", "转发"), { ...raw(2, "response", "过程。" + marker + "已转发"), butler_final_text: "已转发" }];
+    expect(withPeerTimeline(messages, new Set(), [], 20).map(row => row.content)).toEqual(["转发", marker + "\n\n已转发"]);
+    const call: MCPToolCallUpdateEvent = { conversation_id: 20, message_id: 2, call_id: 9, tool_name: tool,
+        status: "success", result: tool === "show_artifact" ? '{"artifact_key":"brief","version":2}' : '{"status":"preview_shown","message_id":71}', started_time: at(2) };
+    const rows = withPeerTimeline(messages, new Set(), [], 20, [], [], new Map([[9, call]]));
+    expect(rows.map(row => row.content)).toEqual(["转发", "", "已转发"]);
+    expect(rows[1].butler_interaction).toMatchObject({ props: { currentToolCall: call } });
+    if (tool === "show_artifact") {
+        const saved = { id: 3, anchor: 2, request_id: "pub", occurred_ms: at(2).getTime(),
+            kind: "artifact" as const, request: { artifact_key: "brief", version: 2 } };
+        const combined = withPeerTimeline(messages, new Set(), [], 20, [saved], [], new Map([[9, call]]));
+        expect(combined.map(row => row.content)).toEqual(["转发", "", "已转发"]);
+        expect(combined[1].butler_interaction).toMatchObject({ props: { publication: saved.request } });
+    }
 });

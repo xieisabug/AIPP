@@ -251,6 +251,7 @@ async fn execute_proxy_tool(
         }
     }
     let is_proactive = kind == crate::proactive::tools::PROACTIVE_RUN_KIND;
+    let butler = crate::mcp::builtin_mcp::templates::is_butler_conversation_kind(&kind);
     prompt.ensure_active()?;
     let exempt_prompt = prompt.clone();
     let execute = dynamic::dispatch(&db, server, tool_name, &parameters, conversation_id, &access, |target| async move {
@@ -276,6 +277,16 @@ async fn execute_proxy_tool(
             Some(cancel),
         )
         .await;
+        if butler && target.server.is_builtin && target.server.command.as_deref() == Some("aipp:artifact")
+            && target.tool_name == "show_artifact" {
+            if let Ok(result) = &out {
+                if let Err(error) = crate::db::butler_interactions::artifact::record(
+                    app_handle, conversation_id, exempt_prompt.source_message_id(), result,
+                ) {
+                    tracing::warn!(conversation_id, %error, "Failed to record Butler Artifact publication");
+                }
+            }
+        }
         if let Some(call_id) = audited_call_id {
             if let Ok(mcp_db) = MCPDatabase::new(app_handle) {
                 match &out {
@@ -387,8 +398,7 @@ pub(crate) fn native_butler_instructions_with_catalog(
         let tool = matches.next()?;
         matches.next().is_none().then(|| acp_loaded_tool_name(tool.tool_id, name))
     };
-    // These two product-authored rules require the transcript card. The native
-    // tool catalog currently omits the card until the native UI can render it.
+    // Only mention forwarding when this conversation actually exposes the preview tool.
     let preview_available = registered("preview_message").is_some();
     let mut instructions = role.lines().filter(|line| {
         preview_available || !(line.starts_with("- 要把成员的答复、独立任务的最终答复或定时任务的产出原样交给用户时，用 `preview_message`")

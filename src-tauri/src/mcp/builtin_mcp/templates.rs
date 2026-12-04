@@ -117,6 +117,7 @@ pub fn is_agent_tool_visible_in_butler(kind: &str, tool_name: &str) -> bool {
         return kind == crate::proactive::tools::PROACTIVE_RUN_KIND;
     }
     if is_group_member_tool(tool_name) { return kind == GROUP_MEMBER_KIND; }
+    if tool_name == "preview_message" { return is_butler_conversation_kind(kind) && kind != GROUP_MEMBER_KIND; }
     kind == "butler_main" || !is_butler_main_only_agent_tool(tool_name)
 }
 
