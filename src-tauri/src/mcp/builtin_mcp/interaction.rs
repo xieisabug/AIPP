@@ -1009,6 +1009,13 @@ pub(crate) async fn request_ask_user_question_scoped(
 ) -> Result<HashMap<String, String>, String> {
     request.validate()?;
 
+    // 后台运行（定时任务、主动整理）用户不在场：智能体自带的提问工具直接拒绝，不挂起等人。
+    if let Some(id) = conversation_id {
+        if crate::api::ai::agent_driver::unattended::conversation_unattended_kind(app_handle, id).is_some() {
+            return Err("用户此刻不在场，无法回答提问。请按任务指令自行判断；需要用户决定的事写进最终回复。".to_string());
+        }
+    }
+
     if let Some(id) = conversation_id {
         if let Ok(conn) = crate::db::conversation_db::ConversationDatabase::new(app_handle)
             .and_then(|db| db.get_connection())

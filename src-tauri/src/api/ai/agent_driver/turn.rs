@@ -136,7 +136,7 @@ pub(crate) async fn send_turn(app_handle: tauri::AppHandle, window: tauri::Windo
         metadata = registry().driver(&instance.driver_id)?.metadata();
         provider_id = Some(instance.provider_id);
         preparation_stage = super::failure::AgentFailureStage::Mcp;
-        let (payload, dynamic_catalog) = build_selected_mcp_tools_with_catalog(&app_handle, request.assistant.assistant.id, Some(request.conversation_id)).map_err(AppError::UnknownError)?;
+        let (payload, dynamic_catalog) = build_selected_mcp_tools_with_catalog(&app_handle, request.assistant.assistant.id, Some(request.conversation_id), Some(&instance.driver_id)).map_err(AppError::UnknownError)?;
         if let Some(role) = request.native_butler_role.take() {
             request.native_butler_role = Some(
                 crate::acp_mcp_bridge::native_butler_instructions_with_catalog(&role, &payload, &dynamic_catalog)

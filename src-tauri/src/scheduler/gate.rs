@@ -28,7 +28,11 @@ pub struct GateContext<'a> {
 }
 
 /// 运行中对 `schedule_task` 的限制：只能查看任务，或管理正在运行的这个任务本身。
+/// 个人保险箱需要用户在场填值或批准，定时任务不提供，经动态加载等途径调用也直接拒绝。
 pub(crate) fn scheduled_tool_restriction(command: Option<&str>, tool: &str, parameters: &str, own_task_id: i64) -> Option<String> {
+    if command == Some(crate::vault::tool::COMMAND) {
+        return Some("定时任务不使用个人保险箱；需要凭据的步骤请在最终回复里告诉用户".to_string());
+    }
     if command != Some("aipp:agent") || tool != "schedule_task" {
         return None;
     }
@@ -139,6 +143,8 @@ mod tests {
         }
         assert!(scheduled_tool_restriction(Some("aipp:agent"), "load_skill", "{}", 6).is_none());
         assert!(scheduled_tool_restriction(None, "schedule_task", r#"{"action":"create"}"#, 6).is_none(), "外部同名工具不按内置处理");
+        assert!(scheduled_tool_restriction(Some("aipp:vault"), "vault_http_request", "{}", 6).is_some());
+        assert!(scheduled_tool_restriction(Some("aipp:vault"), "vault_list", "{}", 6).is_some());
     }
 
     #[test]

@@ -26,3 +26,4 @@ pub(crate) mod next_permissions;
 pub(crate) mod queued_permission_fixture;
 
 pub(crate) mod manual_compact;
+pub(crate) mod unattended;

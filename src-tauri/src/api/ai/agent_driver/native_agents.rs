@@ -97,7 +97,7 @@ impl AgentDriver for NativeDriver {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PermissionReview { Manual, Model, Proactive }
+enum PermissionReview { Manual, Model, Unattended }
 
 #[derive(Clone)]
 pub(crate) struct NativeConfig {
@@ -115,7 +115,7 @@ impl NativeConfig {
         if let Some((key, default)) = startup_permission {
             if self.wire[key].is_null() { self.wire[key] = json!(default); }
         }
-        if self.review != PermissionReview::Proactive {
+        if self.review != PermissionReview::Unattended {
             let selections = super::next_permissions::read(conn, cid, driver, Some(provider), None)?;
             self.apply_next_permissions(driver, selections)?;
         }
@@ -153,18 +153,12 @@ impl NativeConfig {
     }
 
     fn apply_conversation_permissions(&mut self, driver: &str, kind: &str) {
-        if kind != crate::proactive::tools::PROACTIVE_RUN_KIND { return; }
-        self.review = PermissionReview::Proactive;
+        if super::unattended::UnattendedKind::of(kind).is_none() { return; }
+        self.review = PermissionReview::Unattended;
         self.wire["aipp_review"] = json!(true);
-        match driver {
-            "pi" => self.wire["pi_approval"] = json!("all"),
-            "kiro" => self.wire["kiro_autopilot"] = json!("off"),
-            "cursor" => self.wire["cursor_auto_review"] = json!("on"),
-            "opencode" => self.wire["opencode_permission"] = json!("default"),
-            "antigravity" if matches!(self.wire["antigravity_mode"].as_str(), Some("auto_edit" | "auto" | "yolo")) => {
-                self.wire["antigravity_mode"] = json!("default");
-            }
-            _ => {}
+        let configured = self.wire["antigravity_mode"].as_str().map(str::to_owned);
+        if let Some((key, value)) = super::unattended::native_wire_permission(driver, configured.as_deref()) {
+            self.wire[key] = json!(value);
         }
     }
 
@@ -971,13 +965,13 @@ pub(crate) async fn register_session_permission(
     prompt: Option<&crate::acp_mcp_bridge::provenance::CapturedNativeMcpPrompt>, call: Option<(&str, &Value)>,
 ) -> Result<(), String> {
     let conversation_id = event.conversation_id.ok_or("原生权限请求缺少会话编号")?;
-    let (is_proactive, review_turn) = {
+    let (unattended, review_turn) = {
         let db = ConversationDatabase::new(app).map_err(|e| e.to_string())?;
         let conversation = db.conversation_repo().map_err(|e| e.to_string())?.read(conversation_id)
             .map_err(|e| e.to_string())?.ok_or_else(|| format!("审核会话 {conversation_id} 不存在"))?;
-        let is_proactive = conversation.conversation_kind == crate::proactive::tools::PROACTIVE_RUN_KIND;
+        let unattended = super::unattended::UnattendedKind::of(&conversation.conversation_kind).is_some();
         let review_turn = if let Some(id) = turn {
-            let uses_model = if is_proactive
+            let uses_model = if unattended
                 || crate::mcp::builtin_mcp::templates::is_butler_conversation_kind(&conversation.conversation_kind)
             {
                 true
@@ -990,17 +984,17 @@ pub(crate) async fn register_session_permission(
                     crate::mcp::tool_review::has_configured_review_model(&features))
             } else { false };
             uses_model.then_some(id)
-        } else if is_proactive {
+        } else if unattended {
             Some(0)
         } else { None };
-        (is_proactive, review_turn)
+        (unattended, review_turn)
     };
     let state = app.state::<crate::api::ai::acp::AcpPermissionState>();
     state.store_request_guarded(event.clone(), sender, scope.clone(), guard).await?;
     if approve_exempt_mcp_call(app, event, &scope, prompt, call).await { return Ok(()); }
     if let Some(turn) = review_turn {
-        if is_proactive {
-            tauri::async_runtime::spawn(review_proactive_permission(
+        if unattended {
+            tauri::async_runtime::spawn(review_unattended_permission(
                 app.clone(), event.clone(), scope, turn, agent, cwd.display().to_string(),
             ));
         } else {
@@ -1015,8 +1009,9 @@ pub(crate) async fn register_session_permission(
     Ok(())
 }
 
-/// 主动整理后台运行时的原生权限审核：安全则自动一次性放行，不安全或异常时直接自动拒绝，绝不挂起弹窗。
-pub(crate) async fn review_proactive_permission(
+/// 后台运行（主动整理、定时任务）的原生权限审核：安全则自动一次性放行，不安全或异常时直接自动拒绝，绝不挂起弹窗。
+/// 两种运行各用自己的审核规则：主动整理放行只读核查命令，定时任务以任务指令作为用户意图。
+pub(crate) async fn review_unattended_permission(
     app: tauri::AppHandle,
     event: crate::api::ai::acp::AcpPermissionRequestEvent,
     scope: super::approval::AgentRequestScope,
@@ -1029,9 +1024,14 @@ pub(crate) async fn review_proactive_permission(
     let conversation_id = event.conversation_id.unwrap_or_default();
     let state = app.state::<AcpPermissionState>();
     if state.get_request(&event.request_id).await.is_none() { return; }
-    let decision = crate::proactive::gate::review_native_permission(
-        &app, conversation_id, turn, agent, &event, &working_directory,
-    ).await;
+    let decision = match super::unattended::conversation_unattended_kind(&app, conversation_id) {
+        Some(super::unattended::UnattendedKind::Scheduled) => crate::scheduler::agent_run::review_native_permission(
+            &app, conversation_id, turn, agent, &event, &working_directory,
+        ).await,
+        _ => crate::proactive::gate::review_native_permission(
+            &app, conversation_id, turn, agent, &event, &working_directory,
+        ).await,
+    };
     if state.get_request(&event.request_id).await.is_none() { return; }
     let target = AgentReplyTarget { request_id: event.request_id.clone(), scope };
     match decision {
@@ -1039,11 +1039,11 @@ pub(crate) async fn review_proactive_permission(
             if let Err(error) = crate::api::operation_api::resolve_agent_interaction_response(
                 &app, target, AgentInteractionReply::Permission(AgentPermissionReply::Select { option_id }),
             ).await {
-                tracing::warn!(conversation_id, request_id = %event.request_id, agent, %error, "Proactive native permission allow failed");
+                tracing::warn!(conversation_id, request_id = %event.request_id, agent, %error, "Unattended native permission allow failed");
             }
         }
         Err((reject_option, reason)) => {
-            tracing::info!(conversation_id, request_id = %event.request_id, agent, %reason, "Proactive native permission auto-rejected");
+            tracing::info!(conversation_id, request_id = %event.request_id, agent, %reason, "Unattended native permission auto-rejected");
             let reply = match reject_option {
                 Some(option_id) => AgentPermissionReply::Select { option_id },
                 None => AgentPermissionReply::Cancel,
@@ -1154,8 +1154,8 @@ async fn queue_permission(app: &tauri::AppHandle, identity: &AgentEventIdentity,
     if !approve_exempt_mcp_call(app, &event, &scope, prompt, call).await {
         let agent = prepared.driver.metadata().display_name;
         match prepared.config.review {
-            PermissionReview::Proactive => {
-                tauri::async_runtime::spawn(review_proactive_permission(app.clone(), event, scope, turn, agent, prepared.config.cwd.display().to_string()));
+            PermissionReview::Unattended => {
+                tauri::async_runtime::spawn(review_unattended_permission(app.clone(), event, scope, turn, agent, prepared.config.cwd.display().to_string()));
             }
             PermissionReview::Model => {
                 tauri::async_runtime::spawn(review_permission(app.clone(), event, scope, turn, agent, prepared.config.cwd.display().to_string()));

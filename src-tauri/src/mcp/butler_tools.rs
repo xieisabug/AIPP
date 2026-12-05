@@ -181,7 +181,8 @@ pub fn inject(app: &tauri::AppHandle, servers: &mut Vec<MCPServerWithTools>, kin
 }
 
 /// 定时任务运行的工具：管家模式创建的任务使用管家基线（全局 MCP、SuperAdmin、定时任务）；
-/// 其余按助手自己的配置。运行无人在场，去掉向用户提问；运行中不做成员协作、不写长期记忆、不派独立任务。
+/// 其余按助手自己的配置。普通模型和 Agent 助手（经 MCP 桥接）用同一份。运行无人在场，去掉向用户提问和
+/// 个人保险箱（填值、批准都要用户在场）；运行中不做成员协作、不写长期记忆、不派独立任务。
 pub fn prepare_scheduled_run_tools(app: &tauri::AppHandle, servers: &mut Vec<MCPServerWithTools>, butler_mode: bool) -> Result<(), AppError> {
     let db = MCPDatabase::new(app)?;
     if butler_mode {
@@ -233,9 +234,46 @@ pub fn prepare_scheduled_run_tools(app: &tauri::AppHandle, servers: &mut Vec<MCP
             _ => {}
         }
     }
-    crate::vault::tool::inject(app, servers);
+    servers.retain(|s| s.command.as_deref() != Some(crate::vault::tool::COMMAND));
     super::builtin_mcp::office::inject(app, servers);
     servers.retain(|s| !s.tools.is_empty());
+    servers.sort_by_key(|s| s.id);
+    Ok(())
+}
+
+/// 定时任务里自动审核会静默拦下操作的智能体（见 `agent_driver::unattended`）额外拿到 AIPP 命令与文件工具，
+/// 被拦下的操作改用它们重试，经定时任务准入审核。
+pub fn add_operation_fallback_tools(app: &tauri::AppHandle, servers: &mut Vec<MCPServerWithTools>) -> Result<(), AppError> {
+    let names = crate::api::ai::agent_driver::unattended::OPERATION_FALLBACK_TOOLS;
+    let db = MCPDatabase::new(app)?;
+    let stored = db.get_mcp_servers()?;
+    let Some(server) = stored.iter().find(|s| s.is_builtin && s.command.as_deref() == Some("aipp:operation")) else {
+        return Err(AppError::UnknownError("内置工具集 aipp:operation 未初始化，无法提供定时任务接管工具".into()));
+    };
+    let tools = db.get_mcp_server_tools(server.id)?;
+    let direct: Vec<MCPToolInfo> = get_builtin_tools_for_command("aipp:operation")
+        .iter()
+        .filter(|d| names.contains(&d.name.as_str()))
+        .filter_map(|d| {
+            let stored = tools.iter().find(|t| t.tool_name == d.name)?;
+            Some(MCPToolInfo {
+                id: stored.id,
+                name: d.name.clone(),
+                description: d.description.clone(),
+                parameters: d.input_schema.to_string(),
+                is_enabled: true,
+                is_auto_run: stored.is_auto_run,
+            })
+        })
+        .collect();
+    add_baseline(servers, vec![MCPServerWithTools {
+        id: server.id,
+        name: server.name.clone(),
+        summary: String::new(),
+        command: server.command.clone(),
+        is_enabled: true,
+        tools: direct,
+    }]);
     servers.sort_by_key(|s| s.id);
     Ok(())
 }

@@ -2,6 +2,7 @@
 //!
 //! 每分钟扫描一次到期任务（见 [`scheduled_task`]），并定时执行对话总结。
 
+pub(crate) mod agent_run;
 pub mod delivery;
 pub mod escalation;
 pub mod expr;

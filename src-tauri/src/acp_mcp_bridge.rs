@@ -115,6 +115,9 @@ struct AcpSelectedMcpTool {
     parameters: String,
     #[serde(default = "default_true")]
     is_enabled: bool,
+    /// 定时任务的接管工具：即使和智能体自带工具重名也保留（见 `agent_driver::unattended`）。
+    #[serde(default)]
+    keep_with_native: bool,
 }
 
 fn default_true() -> bool {
@@ -250,23 +253,31 @@ async fn execute_proxy_tool(
             return Err("群里有新的用户插话，本次工具尚未执行，请先处理插话。".into());
         }
     }
-    let is_proactive = kind == crate::proactive::tools::PROACTIVE_RUN_KIND;
+    let unattended = crate::api::ai::agent_driver::unattended::UnattendedKind::of(&kind);
     let butler = crate::mcp::builtin_mcp::templates::is_butler_conversation_kind(&kind);
     prompt.ensure_active()?;
     let exempt_prompt = prompt.clone();
     let execute = dynamic::dispatch(&db, server, tool_name, &parameters, conversation_id, &access, |target| async move {
         exempt_prompt.check_exempt_target(server_id, tool_name, &arguments, &target)?;
-        let audited_call_id = if is_proactive {
-            crate::proactive::gate::admit_proxy_tool(
+        use crate::api::ai::agent_driver::unattended::UnattendedKind;
+        let audited_call_id = match unattended {
+            Some(UnattendedKind::Proactive) => crate::proactive::gate::admit_proxy_tool(
                 app_handle,
                 conversation_id,
                 &target.server,
                 &target.tool_name,
                 &target.parameters,
             )
-            .await?
-        } else {
-            None
+            .await?,
+            Some(UnattendedKind::Scheduled) => crate::scheduler::agent_run::admit_proxy_tool(
+                app_handle,
+                conversation_id,
+                &target.server,
+                &target.tool_name,
+                &target.parameters,
+            )
+            .await?,
+            None => None,
         };
         let out = crate::mcp::execution_api::execute_tool_by_transport_on_large_stack(
             app_handle,
@@ -663,11 +674,12 @@ impl AcpManualMcpBridge {
             .cloned()
             .into_iter()
             .filter(|tool| {
-                !self.is_acp_native_duplicate_tool(
-                    &operation_server_ids,
-                    tool.server_id,
-                    &tool.tool_name,
-                )
+                tool.keep_with_native
+                    || !self.is_acp_native_duplicate_tool(
+                        &operation_server_ids,
+                        tool.server_id,
+                        &tool.tool_name,
+                    )
             })
             .collect::<Vec<_>>();
         tools.sort_by(|left, right| {
@@ -832,6 +844,22 @@ mod tests {
         let flags: Vec<_> = catalog["tools"].as_array().unwrap().iter()
             .map(|tool| tool["_meta"]["aipp/waitsForAnswer"] == true).collect();
         assert_eq!(flags, [true, true, false, false]);
+    }
+
+    #[test]
+    fn native_duplicate_filter_keeps_marked_scheduled_fallback_tools() {
+        let db = MCPDatabase { conn: Connection::open_in_memory().unwrap() };
+        db.create_tables().unwrap();
+        let op = db.upsert_mcp_server_with_builtin("op", None, "stdio", Some("aipp:operation"), None, None, None, None, false, true, true, false, false).unwrap();
+        let tools = parse_selected_mcp_tools(&json!([{ "server_id": op, "server_name": "op", "tools": [
+            { "tool_id": 1, "tool_name": "execute_bash", "keep_with_native": true },
+            { "tool_id": 2, "tool_name": "read_file" },
+            { "tool_id": 3, "tool_name": "edit_file" },
+        ]}]).to_string()).unwrap();
+        let mut bridge = AcpManualMcpBridge { db, conversation_id: 1, filter_acp_native_duplicates: true,
+            proxy_addr: None, proxy_token: None, selected_tools: tools };
+        let names: Vec<_> = bridge.loaded_mcp_tools().unwrap().into_iter().map(|tool| tool.tool_name).collect();
+        assert_eq!(names, ["execute_bash", "edit_file"]);
     }
 
     #[test]

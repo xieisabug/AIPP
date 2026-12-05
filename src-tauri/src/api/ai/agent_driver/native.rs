@@ -415,23 +415,23 @@ impl AgentDriver for BuiltinDriver {
 impl super::registry::PreparedAgentSession for PreparedAgentSession {
     fn metadata(&self) -> AgentDriverMetadata { self.kind().into() }
     async fn finalize(&mut self, app: &tauri::AppHandle, conversation_id: i64, payload: String) -> Result<(), AppError> {
-        let is_proactive = crate::mcp::butler_tools::conversation_kind(app, Some(conversation_id))?
-            == crate::proactive::tools::PROACTIVE_RUN_KIND;
-        if is_proactive {
-            // 主动整理后台运行时强制走审批回调与受控沙箱，防止原生 Agent 绕过 AIPP 安全审核。
+        let kind = crate::mcp::butler_tools::conversation_kind(app, Some(conversation_id))?;
+        if super::unattended::UnattendedKind::of(&kind).is_some() {
+            // 后台运行（主动整理、定时任务）：智能体自己的自动审核档 + 受控沙箱，要询问的交给 AIPP 审核。
+            use super::unattended::{claude_permission_mode, codex_approval_policy, codex_sandbox, CODEX_APPROVALS_REVIEWER};
             match self {
                 Self::Codex(config) => {
                     config.composer_defaults = None;
-                    config.approval_policy = Some("on-request".to_string());
-                    if config.sandbox.as_deref() == Some("danger-full-access") || config.sandbox.is_none() {
-                        config.sandbox = Some("workspace-write".to_string());
-                    }
+                    config.approval_policy = Some(codex_approval_policy(config.approval_policy.as_deref()).to_string());
+                    config.sandbox = Some(codex_sandbox(config.sandbox.as_deref()).to_string());
+                    config.approvals_reviewer = Some(CODEX_APPROVALS_REVIEWER.to_string());
                 }
                 Self::Claude(config) => {
-                    config.permission_mode = Some("default".to_string());
+                    config.permission_mode = Some(claude_permission_mode(config.permission_mode.as_deref()).to_string());
                     config.turn_permission_mode = None;
                     config.interactive_permissions = false;
                 }
+                // 通用 ACP 没有统一的权限档位，AIPP 只能审核它发来的请求。
                 Self::Acp(_) => {}
             }
         }

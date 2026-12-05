@@ -469,19 +469,5 @@ async fn wait_native_turn_completion(app: &AppHandle, session: i64, user_msg_id:
 }
 
 async fn release_native_session(app: &AppHandle, conversation_id: i64) {
-    if let Some(state) = app.try_state::<crate::AcpSessionState>() {
-        let mut sessions = state.sessions.lock().await;
-        sessions.remove(&conversation_id);
-    }
-    if let Some(state) = app.try_state::<crate::CodexSessionState>() {
-        let mut sessions = state.sessions.lock().await;
-        if let Some(entry) = sessions.remove(&conversation_id) {
-            entry.handle.shutdown("主动整理临时会话结束，释放 Codex 进程".to_string());
-        }
-    }
-    if let Some(state) = app.try_state::<crate::ClaudeSessionState>() {
-        let mut sessions = state.sessions.lock().await;
-        sessions.remove(&conversation_id);
-    }
-    crate::api::ai::agent_driver::native_agents::release_conversation(conversation_id).await;
+    crate::api::ai::agent_driver::unattended::release_background_session(app, conversation_id).await;
 }

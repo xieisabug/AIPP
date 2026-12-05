@@ -141,8 +141,11 @@ fn test_status_text_maps_legacy_success_by_notify() {
 }
 
 #[test]
-fn test_onboarding_aux_native_scheduled_executor_is_rejected_before_creation() {
+fn test_api_and_agent_assistants_can_execute_scheduled_tasks() {
+    assert!(validate_executor_type(None, "API").is_ok());
     assert!(validate_executor_type(Some(0), "API").is_ok());
-    let message = validate_executor_type(Some(4), "总管家").unwrap_err();
-    assert!(message.contains("本机智能体") && message.contains("绑定 API 模型的普通助手"));
+    assert!(validate_executor_type(Some(4), "总管家").is_ok());
+    for other in [1, 2, 3] {
+        assert!(validate_executor_type(Some(other), "多模型").unwrap_err().contains("不能执行定时任务"));
+    }
 }

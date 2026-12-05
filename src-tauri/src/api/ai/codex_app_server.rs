@@ -635,6 +635,14 @@ fn codex_permission_options(method: &str, params: &Value) -> Vec<AcpPermissionOp
             vec!["accept", "acceptForSession", "decline", "cancel"]
         };
     }
+    // Real command/file approvals may advertise only accept + cancel. Codex still accepts
+    // Decline (denied, the turn continues); without it every rejection would abort the turn.
+    if matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval")
+        && !decisions.contains(&"decline")
+    {
+        let at = decisions.iter().position(|d| *d == "cancel").unwrap_or(decisions.len());
+        decisions.insert(at, "decline");
+    }
     let mut options: Vec<_> = decisions
         .into_iter()
         .filter(|value| matches!(*value, "accept" | "acceptForSession" | "cancel" | "decline"))
@@ -836,7 +844,7 @@ async fn handle_approval_request(
         app_handle, conversation_id, cancellation.and_then(|c| c.source_message_id),
         "codex.permission", serde_json::to_value(&event).map_err(|e| e.to_string())?,
     )?;
-    let (is_proactive, review_turn) = {
+    let (unattended, review_turn) = {
         let conversation = ConversationDatabase::new(app_handle)
             .map_err(|error| format!("Codex 审批连接数据库失败：{error}"))?
             .conversation_repo()
@@ -844,9 +852,9 @@ async fn handle_approval_request(
             .read(conversation_id)
             .map_err(|error| format!("Codex 审批读取会话 {conversation_id} 失败：{error}"))?
             .ok_or_else(|| format!("Codex 审批会话 {conversation_id} 不存在"))?;
-        let is_proactive = conversation.conversation_kind == crate::proactive::tools::PROACTIVE_RUN_KIND;
+        let unattended = super::agent_driver::unattended::UnattendedKind::of(&conversation.conversation_kind).is_some();
         let turn = cancellation.and_then(|context| context.source_message_id);
-        let review_turn = if is_proactive {
+        let review_turn = if unattended {
             Some(turn.unwrap_or(0))
         } else if let Some(turn) = turn {
             if crate::mcp::tool_review::effective_review_mode(
@@ -859,7 +867,7 @@ async fn handle_approval_request(
         } else {
             None
         };
-        (is_proactive, review_turn)
+        (unattended, review_turn)
     };
     permission_state.store_request_guarded(event.clone(), decision_tx, scope.clone(), butler_guard.clone()).await?;
     let exempt = super::agent_driver::native_agents::approve_exempt_mcp_call(
@@ -867,8 +875,8 @@ async fn handle_approval_request(
         crate::acp_mcp_bridge::permission::codex_call(method, &params),
     ).await;
     if let Some(turn) = review_turn.filter(|_| !exempt) {
-        if is_proactive {
-            tauri::async_runtime::spawn(super::agent_driver::native_agents::review_proactive_permission(
+        if unattended {
+            tauri::async_runtime::spawn(super::agent_driver::native_agents::review_unattended_permission(
                 app_handle.clone(), event.clone(), scope, turn, "Codex",
                 params["cwd"].as_str().unwrap_or("未提供").to_string(),
             ));
@@ -3361,6 +3369,17 @@ mod tests {
         let params = json!({"availableDecisions":["accept","decline"]});
         let options = codex_permission_options("item/commandExecution/requestApproval", &params);
         assert_eq!(options.iter().map(|item| item.option_id.as_str()).collect::<Vec<_>>(), vec!["accept", "decline"]);
+        let accept_or_cancel = json!({"availableDecisions":["accept","cancel"]});
+        let options = codex_permission_options("item/commandExecution/requestApproval", &accept_or_cancel);
+        assert_eq!(options.iter().map(|item| (item.option_id.as_str(), item.kind.as_str())).collect::<Vec<_>>(),
+            vec![("accept", "allow_once"), ("decline", "reject_once"), ("cancel", "reject_always")],
+            "a rejection must be able to continue the turn");
+        assert_eq!(crate::proactive::gate::select_reject_option(&options).as_deref(), Some("decline"));
+        assert_eq!(
+            codex_approval_response("item/commandExecution/requestApproval", &accept_or_cancel,
+                AcpPermissionDecision::Selected("decline".to_string())),
+            json!({"decision":"decline"})
+        );
         assert_eq!(
             codex_approval_response(
                 "item/commandExecution/requestApproval",

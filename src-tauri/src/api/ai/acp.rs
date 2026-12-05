@@ -181,7 +181,7 @@ pub fn build_selected_mcp_tools_payload(
     assistant_id: i64,
     conversation_id: Option<i64>,
 ) -> Result<String, String> {
-    build_selected_mcp_tools_with_catalog(app_handle, assistant_id, conversation_id)
+    build_selected_mcp_tools_with_catalog(app_handle, assistant_id, conversation_id, None)
         .map(|(payload, _)| payload)
 }
 
@@ -232,10 +232,12 @@ pub(crate) fn collect_native_dynamic_mcp_catalog(
 
 /// 返回 `(selected_mcp_tools_payload, dynamic_catalog)`：开启原生动态 MCP 时，
 /// `dynamic_catalog` 包含可供 `load_mcp_server` / `load_mcp_tool` 发现的工具集摘要。
+/// `driver` 为本轮实际使用的智能体驱动，定时任务据此决定是否提供 AIPP 接管工具。
 pub fn build_selected_mcp_tools_with_catalog(
     app_handle: &tauri::AppHandle,
     assistant_id: i64,
     conversation_id: Option<i64>,
+    driver: Option<&str>,
 ) -> Result<(String, Vec<(String, String)>), String> {
     use crate::api::assistant_api::{MCPServerWithTools, MCPToolInfo};
     let db = AssistantDatabase::new(app_handle).map_err(|e| e.to_string())?;
@@ -264,6 +266,23 @@ pub fn build_selected_mcp_tools_with_catalog(
         }).collect();
     let kind = crate::mcp::butler_tools::conversation_kind(app_handle, conversation_id).map_err(|e| e.to_string())?;
     let is_proactive = kind == crate::proactive::tools::PROACTIVE_RUN_KIND;
+    if kind == crate::db::message_preview::SCHEDULED_RUN_KIND {
+        // 与普通模型的定时任务同一份工具（不使用动态加载）；工具调用经桥接走定时任务准入。
+        let butler_mode = conversation_id.is_some_and(|id| crate::scheduler::is_butler_mode_run(app_handle, id));
+        crate::mcp::butler_tools::prepare_scheduled_run_tools(app_handle, &mut servers, butler_mode)
+            .map_err(|e| e.to_string())?;
+        let mut fallback = false;
+        if let Some(driver) = driver {
+            let detail = crate::api::assistant_api::get_assistant(app_handle.clone(), assistant_id)?;
+            if crate::scheduler::agent_run::operation_fallback_needed(app_handle, &detail, driver) {
+                crate::mcp::butler_tools::add_operation_fallback_tools(app_handle, &mut servers)
+                    .map_err(|e| e.to_string())?;
+                fallback = true;
+            }
+        }
+        let payload = selected_tools_payload(servers)?;
+        return Ok((if fallback { mark_operation_fallback_tools(&payload)? } else { payload }, Vec::new()));
+    }
     let mut dynamic_catalog = Vec::new();
     if is_proactive {
         let allow_notifications = crate::proactive::allow_notifications(app_handle).unwrap_or(true);
@@ -314,6 +333,22 @@ pub fn build_selected_mcp_tools_with_catalog(
         selected_tools_payload_with_mode(servers,true)?
     } else { selected_tools_payload(servers)? };
     Ok((payload, dynamic_catalog))
+}
+
+/// 桥接默认隐藏与智能体自带工具重名的 AIPP 命令与文件工具；定时任务的接管工具要保留，在快照里标记出来。
+/// 桥接只对 `aipp:operation` 的工具做重名隐藏，按名称标记即可，不影响其他工具集。
+fn mark_operation_fallback_tools(payload: &str) -> Result<String, String> {
+    let mut servers: Vec<serde_json::Value> = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+    for server in &mut servers {
+        let Some(tools) = server["tools"].as_array_mut() else { continue };
+        for tool in tools {
+            let name = tool["tool_name"].as_str().unwrap_or_default();
+            if crate::api::ai::agent_driver::unattended::OPERATION_FALLBACK_TOOLS.contains(&name) {
+                tool["keep_with_native"] = serde_json::json!(true);
+            }
+        }
+    }
+    serde_json::to_string(&servers).map_err(|e| e.to_string())
 }
 
 pub(crate) fn selected_tools_payload(servers: Vec<crate::api::assistant_api::MCPServerWithTools>) -> Result<String, String> {
@@ -4437,6 +4472,9 @@ impl AcpTauriClient {
                 return decline("elicitation schema serialization failed".into());
             }
         };
+        if super::agent_driver::unattended::conversation_unattended_kind(&self.app_handle, self.conversation_id).is_some() {
+            return decline("用户此刻不在场，无法填写表单".into());
+        }
 
         let request_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = oneshot::channel();

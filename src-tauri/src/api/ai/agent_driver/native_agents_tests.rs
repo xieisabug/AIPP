@@ -20,7 +20,7 @@ fn test_native_profile_permission_defaults_reach_dispatch_and_respect_proactive_
     let queue = Queue::new();
     for (driver, key, selected, proactive) in [
         ("cursor", "cursor_auto_review", "off", "on"),
-        ("opencode", "opencode_permission", "allow", "default"),
+        ("opencode", "opencode_permission", "allow", "ask"),
     ] {
         let saved = AssistantModelConfig { id: 1, assistant_id: 1, assistant_model_id: 1,
             name: key.into(), value: Some(selected.into()), value_type: "string".into() };
@@ -319,13 +319,14 @@ fn test_native_agents_review_and_permission_settings_follow_the_assistant() {
 }
 
 #[test]
-fn test_proactive_permissions_use_native_modes_only_for_background_runs() {
+fn test_unattended_permissions_use_native_modes_only_for_background_runs() {
     let base = configuration(&[], &[], None).unwrap();
     for (driver, key, modes) in [
         ("kiro", "kiro_autopilot", vec![("on", "off"), ("off", "off")]),
         ("pi", "pi_approval", vec![("none", "all"), ("read_only", "all"), ("all", "all")]),
-        ("antigravity", "antigravity_mode", vec![("yolo", "default"), ("auto", "default"),
-            ("auto_edit", "default"), ("plan", "plan"), ("default", "default")]),
+        ("opencode", "opencode_permission", vec![("default", "ask"), ("allow", "ask"), ("ask", "ask")]),
+        ("antigravity", "antigravity_mode", vec![("yolo", "auto"), ("auto", "auto"),
+            ("auto_edit", "auto"), ("plan", "plan"), ("default", "default")]),
     ] {
         for (saved, expected) in modes {
             let mut config = base.clone();
@@ -333,16 +334,19 @@ fn test_proactive_permissions_use_native_modes_only_for_background_runs() {
             config.apply_conversation_permissions(driver, "butler_contact");
             assert_eq!(config.wire[key], saved);
             assert_eq!(config.review, PermissionReview::Manual);
-            config.apply_conversation_permissions(driver, crate::proactive::tools::PROACTIVE_RUN_KIND);
-            assert_eq!(config.wire[key], expected);
-            assert_eq!(config.wire["aipp_review"], true);
-            assert_eq!(config.review, PermissionReview::Proactive);
+            for kind in [crate::proactive::tools::PROACTIVE_RUN_KIND, "scheduled_run"] {
+                let mut config = config.clone();
+                config.apply_conversation_permissions(driver, kind);
+                assert_eq!(config.wire[key], expected, "{driver} {kind} {saved}");
+                assert_eq!(config.wire["aipp_review"], true);
+                assert_eq!(config.review, PermissionReview::Unattended);
+            }
         }
     }
     for driver in DRIVER_IDS {
         let mut config = base.clone();
-        config.apply_conversation_permissions(driver, crate::proactive::tools::PROACTIVE_RUN_KIND);
-        assert_eq!(config.review, PermissionReview::Proactive, "{driver}");
+        config.apply_conversation_permissions(driver, "scheduled_run");
+        assert_eq!(config.review, PermissionReview::Unattended, "{driver}");
         if driver == "kiro" { assert_eq!(config.wire["kiro_autopilot"], "off"); }
         if driver == "pi" { assert_eq!(config.wire["pi_approval"], "all"); }
     }

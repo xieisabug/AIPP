@@ -571,7 +571,7 @@ pub(crate) fn unattended_contract(
         "\n\n<scheduled_task_run>\n现在是定时任务《{name}》（task_id={id}）的第 {run_number} 次运行，{timing}。\n\
 - 用户此刻不在场，不能向用户提问或等待回答；需要用户决定的事写进最终回复。\n\
 - {delivery}直接写给用户，不要复述这段说明。\n\
-- 自动审核没通过的操作会交给总管家裁决；被拒绝的操作不要反复尝试，在最终回复里说明卡在哪一步。\n\
+- 自动审核没通过的操作会被拒绝或交给总管家裁决；被拒绝的操作不要反复尝试，在最终回复里说明卡在哪一步。\n\
 - 任务已经完成、条件已经达成、不需要再运行时，用 schedule_task 的 pause 暂停本任务（task_id={id}）。{previous}\n</scheduled_task_run>",
         name = task.name,
         id = task.id,
@@ -624,6 +624,14 @@ enum RunError {
     Failed(String),
 }
 
+/// 执行方式：普通助手调用 API 模型走无头循环；Agent 助手交给本机智能体（见 `agent`）。
+enum Executor {
+    Api(Box<crate::db::llm_db::ModelDetail>),
+    Agent(String),
+}
+
+mod agent;
+
 async fn execute_run_inner(
     app_handle: &tauri::AppHandle,
     task: &ScheduledTask,
@@ -637,7 +645,8 @@ async fn execute_run_inner(
     let assistant_name = service::executor_name(app_handle, &assistant_detail.assistant.name);
     service::validate_executor_type(assistant_detail.assistant.assistant_type, &assistant_name)
         .map_err(RunError::Preflight)?;
-    if assistant_detail.model.is_empty() {
+    let is_agent = assistant_detail.assistant.assistant_type == Some(4);
+    if !is_agent && assistant_detail.model.is_empty() {
         return Err(RunError::Preflight(format!("执行助手「{assistant_name}」没有配置模型")));
     }
     let system_prompt = assistant_detail
@@ -648,11 +657,21 @@ async fn execute_run_inner(
     crate::api::mobile_capability::ensure_assistant_execution(app_handle, task.assistant_id, "scheduled_run_preflight", "not_created")
         .await
         .map_err(RunError::Preflight)?;
-    let llm_db = LLMDatabase::new(app_handle).map_err(|e| RunError::Failed(e.to_string()))?;
-    let model_info = &assistant_detail.model[0];
-    let model_detail = llm_db
-        .get_model_for_request(&model_info.provider_id, &model_info.model_code)
-        .map_err(|e| RunError::Preflight(format!("执行助手配置的模型不可用（{} / provider {}）：{e}", model_info.model_code, model_info.provider_id)))?;
+    let executor = if is_agent {
+        if cfg!(mobile) {
+            return Err(RunError::Preflight(format!("「{assistant_name}」是本机智能体，移动端不能执行它的定时任务")));
+        }
+        let driver = crate::scheduler::agent_run::agent_driver_id(app_handle, &assistant_detail)
+            .map_err(|e| RunError::Preflight(format!("执行助手「{assistant_name}」的智能体不可用：{e}")))?;
+        Executor::Agent(driver)
+    } else {
+        let llm_db = LLMDatabase::new(app_handle).map_err(|e| RunError::Failed(e.to_string()))?;
+        let model_info = &assistant_detail.model[0];
+        let model_detail = llm_db
+            .get_model_for_request(&model_info.provider_id, &model_info.model_code)
+            .map_err(|e| RunError::Preflight(format!("执行助手配置的模型不可用（{} / provider {}）：{e}", model_info.model_code, model_info.provider_id)))?;
+        Executor::Api(Box::new(model_detail))
+    };
 
     // ── 2. 提示词 ─────────────────────────────────────────────────────
     let template_engine = build_template_engine(app_handle).map_err(|e| RunError::Failed(e.to_string()))?;
@@ -690,7 +709,8 @@ async fn execute_run_inner(
         .map_err(|e| RunError::Failed(e.to_string()))?;
     crate::mcp::butler_tools::prepare_scheduled_run_tools(app_handle, &mut mcp_info.enabled_servers, task.butler_mode)
         .map_err(|e| RunError::Failed(e.to_string()))?;
-    let mut assistant_prompt = if !mcp_info.enabled_servers.is_empty() && !mcp_info.use_native_toolcall {
+    // Agent 助手的工具定义由智能体经 MCP 桥接自行发布，不写进提示词。
+    let mut assistant_prompt = if !is_agent && !mcp_info.enabled_servers.is_empty() && !mcp_info.use_native_toolcall {
         format_mcp_prompt(system_prompt_rendered.clone(), &mcp_info).await
     } else {
         system_prompt_rendered.clone()
@@ -723,6 +743,16 @@ async fn execute_run_inner(
     };
     assistant_prompt.push_str(&unattended_contract(task, run_number, scheduled_for, Utc::now(), &deliver_target, previous.as_deref()));
     let task_prompt_with_skills = compose_user_message_with_active_skills(&task_prompt_rendered, &slash.active_skills);
+    let model_detail = match executor {
+        Executor::Agent(driver) => {
+            let run = agent::AgentRun {
+                app_handle, task, run_id, scheduled_for, cancel_token,
+                assistant_detail: &assistant_detail, assistant_name: &assistant_name, driver: &driver,
+            };
+            return agent::execute(run, assistant_prompt, task_prompt_with_skills).await;
+        }
+        Executor::Api(model_detail) => *model_detail,
+    };
     let active_skill_attachments = build_active_skill_attachments(&slash.active_skills).map_err(|e| RunError::Failed(e.to_string()))?;
 
     // ── 4. 隐藏的运行会话 ─────────────────────────────────────────────

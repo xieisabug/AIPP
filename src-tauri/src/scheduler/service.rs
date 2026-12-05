@@ -492,7 +492,7 @@ pub fn view_names(app: &tauri::AppHandle, tasks: &[ScheduledTask]) -> Result<Vie
     Ok(ViewNames { assistants: assistant_names(app)?, conversations, butler_assistant_id })
 }
 
-/// 执行助手必须存在且是普通对话助手（多模型对比、工作流、ACP 等助手不能无人值守运行）。
+/// 执行助手必须存在，且是普通对话助手或 Agent 助手（多模型对比、工作流、展示助手不能无人值守运行）。
 pub fn validate_assistant(app: &tauri::AppHandle, assistant_id: i64) -> Result<String, String> {
     let assistant = AssistantDatabase::new(app)
         .map_err(|e| e.to_string())?
@@ -505,9 +505,9 @@ pub fn validate_assistant(app: &tauri::AppHandle, assistant_id: i64) -> Result<S
 
 pub(crate) fn validate_executor_type(kind: Option<i64>, name: &str) -> Result<(), String> {
     match kind.unwrap_or(0) {
-        0 => Ok(()),
-        4 => Err(format!("「{name}」使用本机智能体通道，无法保证每项操作都经过定时任务的无人值守审核。请选择绑定 API 模型的普通助手执行任务；只有本机智能体时，请先添加 API 模型并绑定普通助手。")),
-        _ => Err(format!("「{name}」不是普通对话助手，不能执行定时任务")),
+        // Agent 助手用智能体自己的自动审核档运行，要询问的操作由 AIPP 审核（见 `agent_driver::unattended`）。
+        0 | 4 => Ok(()),
+        _ => Err(format!("「{name}」不是普通对话助手或 Agent 助手，不能执行定时任务")),
     }
 }
 
