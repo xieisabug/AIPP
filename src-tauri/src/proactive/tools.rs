@@ -430,7 +430,7 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
         },
         BuiltinToolInfo {
             name: TOOL_NOTIFY.into(),
-            description: "向用户安排或送达一条主动提醒、巡检简报或纪念日祝福（自动遵守免打扰时段、夜间合并、每日配额、未读退避，高优先级会由总管家自动同步到已开启的飞书通道）。只有在确实有实质变化、风险或重要事项时才调用。".into(),
+            description: "向用户安排或送达一条主动提醒、巡检简报或纪念日祝福（自动遵守免打扰时段、夜间合并、每日配额、未读退避，高优先级会由总管家自动同步到已开启的飞书通道）。只有在确实有实质变化、风险或重要事项时才调用；检查后一切正常、没有需要用户改动或处理的地方时禁止调用（不要报平安或汇报“查了几个、都没问题”），改用 proactive_note 记录。".into(),
             input_schema: json!({
                 "type": "object",
                 "required": ["summary"],
@@ -477,7 +477,7 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                     "deliver_via": {
                         "type": "string",
                         "enum": ["auto", "butler"],
-                        "description": "投递身份：auto（默认，私聊事项优先由原联系人发，其余由总管家发）或 butler（强制由总管家主会话发）"
+                        "description": "投递身份：auto（默认，私聊事项优先由原联系人发，定时任务复盘等其余由总管家发）或 butler（强制由总管家主会话发）"
                     },
                     "source_conversation_id": {
                         "type": "integer",
@@ -754,11 +754,11 @@ fn resolve_evidence(
     }
     if let Some(task_id) = args["scheduled_task_id"].as_i64() {
         ensure!(cfg.scheduled_tasks, "主动整理未开启「定时任务」翻看范围");
-        let (task_name, assistant_id, created_in): (String, i64, Option<i64>) = conn
+        let (task_name, created_in): (String, Option<i64>) = conn
             .query_row(
-                "SELECT name, assistant_id, created_in_conversation_id FROM scheduled_task WHERE id=?1",
+                "SELECT name, created_in_conversation_id FROM scheduled_task WHERE id=?1",
                 [task_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?
             .with_context(|| format!("定时任务 #{task_id} 不存在"))?;
@@ -786,9 +786,11 @@ fn resolve_evidence(
                 note.chars().take(300).collect::<String>()
             )
         };
+        // 定时任务复盘是总管家的整理结论，不归某个任务的执行助手：一次汇总常覆盖多个任务，
+        // 按被引用任务的执行助手投递会让无关助手发言。采纳后的修改也由总管家用 schedule_task 完成。
         return Ok(ResolvedEvidence::ScheduledTask {
             conversation_id,
-            owner_assistant_id: Some(assistant_id),
+            owner_assistant_id: None,
             evidence_key,
         });
     }

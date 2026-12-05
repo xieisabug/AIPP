@@ -1,29 +1,51 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { toast } from "sonner";
 import {
+    AlertTriangle,
     Check,
     ChevronDown,
     FileDiff,
+    FolderGit2,
+    FolderOpen,
     GitBranch,
     GitCommitHorizontal,
+    GitFork,
     Loader2,
+    Lock,
+    Plus,
     RefreshCw,
+    RotateCcw,
     Shrink,
     Sparkles,
     Upload,
+    X,
 } from "lucide-react";
 
 import { cn } from "@/utils/utils";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
+import {
+    Dialog,
+    CompactDialogContent,
+    CompactDialogHeader,
+    CompactDialogBody,
+    CompactDialogFooter,
+} from "@/components/ui/dialog";
+import { WorktreeCreateDialog } from "@/components/workspace/WorktreeCreateDialog";
 import type {
     AgentGitBranch,
     AgentGitChangedFile,
     AgentGitCommitResult,
     AgentGitStatus,
+    ConversationWorkspaceInput,
+    ConversationWorkspacesInfo,
+    RepoWorktreeItem,
+    RepoWorktreeList,
 } from "@/data/AgentWorkspace";
 import { filterBranches, formatLineCount } from "@/utils/agentWorkspace";
 
@@ -37,6 +59,8 @@ export interface AgentWorkspacePanelProps {
     onCompact: () => Promise<void>;
     /** 让当前 Agent 起草提交信息，返回提交信息文本；失败时抛出带原因的错误 */
     onGenerateCommitMessage: () => Promise<string>;
+    /** 在工作树中开启新对话（Fork）后的跳转回调 */
+    onForkConversation?: (newConversationId: number) => void;
     mobile?: boolean;
 }
 
@@ -81,20 +105,88 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     busy,
     onCompact,
     onGenerateCommitMessage,
+    onForkConversation,
     mobile = false,
 }) => {
     const conversationIdNum = Number(conversationId);
+    const [wsInfo, setWsInfo] = useState<ConversationWorkspacesInfo | null>(null);
+    const [activeSlotKey, setActiveSlotKey] = useState<string | null>(null);
+    const [workspacePopoverOpen, setWorkspacePopoverOpen] = useState(false);
+    const [slotWorktrees, setSlotWorktrees] = useState<RepoWorktreeItem[] | null>(null);
+    const [loadingSlotWorktrees, setLoadingSlotWorktrees] = useState(false);
+    const [savingWorkspace, setSavingWorkspace] = useState(false);
+    const [createDialogOpen, setCreateDialogOpen] = useState(false);
+    const [createDialogTarget, setCreateDialogTarget] = useState<{
+        repoPath: string;
+        repoName: string;
+        slotKey: string;
+        asPrimary: boolean;
+        forFork?: boolean;
+    } | null>(null);
+
+    // Fork dialog state (for started Agent conversations whose primary cwd is locked)
+    const [forkDialogOpen, setForkDialogOpen] = useState(false);
+    const [forkWorktrees, setForkWorktrees] = useState<RepoWorktreeItem[]>([]);
+    const [loadingForkWorktrees, setLoadingForkWorktrees] = useState(false);
+    const [selectedForkWorktreePath, setSelectedForkWorktreePath] = useState<string>("");
+    const [forkIncludeSummary, setForkIncludeSummary] = useState(true);
+    const [forking, setForking] = useState(false);
+
     const [status, setStatus] = useState<AgentGitStatus | null>(null);
     const [statusError, setStatusError] = useState<string | null>(null);
     const [refreshing, setRefreshing] = useState(false);
     const requestIdRef = useRef(0);
+
+    const activeWorkspace = useMemo(() => {
+        if (!wsInfo || wsInfo.workspaces.length === 0) return null;
+        if (activeSlotKey) {
+            const found = wsInfo.workspaces.find((w) => w.slot_key === activeSlotKey);
+            if (found) return found;
+        }
+        return wsInfo.workspaces.find((w) => w.is_primary) ?? wsInfo.workspaces[0];
+    }, [wsInfo, activeSlotKey]);
+
+    // Only pass workspacePath when explicitly inspecting a non-default / secondary workspace
+    // so single-workspace invocations keep the canonical `{ conversationId }` payload.
+    const explicitWorkspacePath = useMemo(() => {
+        if (!wsInfo || !activeWorkspace) return undefined;
+        const primary = wsInfo.workspaces.find((w) => w.is_primary) ?? wsInfo.workspaces[0];
+        if (primary && activeWorkspace.slot_key !== primary.slot_key) {
+            return activeWorkspace.path;
+        }
+        return undefined;
+    }, [wsInfo, activeWorkspace]);
+
+    const buildGitArgs = useCallback(
+        <T extends Record<string, unknown>>(extra?: T): Record<string, unknown> => {
+            const base: Record<string, unknown> = { conversationId: conversationIdNum };
+            if (explicitWorkspacePath) {
+                base.workspacePath = explicitWorkspacePath;
+            }
+            return extra ? { ...base, ...extra } : base;
+        },
+        [conversationIdNum, explicitWorkspacePath],
+    );
+
+    const loadWorkspacesInfo = useCallback(async () => {
+        if (!conversationIdNum) return;
+        try {
+            const info = await invoke<ConversationWorkspacesInfo>("get_conversation_workspaces_info", {
+                conversationId: conversationIdNum,
+            });
+            setWsInfo(info);
+        } catch {
+            // Backward-compatible fallback when command is unavailable or unmocked
+            setWsInfo(null);
+        }
+    }, [conversationIdNum]);
 
     const refreshStatus = useCallback(async () => {
         if (!conversationIdNum) return;
         const requestId = ++requestIdRef.current;
         setRefreshing(true);
         try {
-            const next = await invoke<AgentGitStatus>("get_agent_git_status", { conversationId: conversationIdNum });
+            const next = await invoke<AgentGitStatus>("get_agent_git_status", buildGitArgs());
             if (requestId !== requestIdRef.current) return;
             setStatus(next);
             setStatusError(null);
@@ -105,9 +197,18 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         } finally {
             if (requestId === requestIdRef.current) setRefreshing(false);
         }
-    }, [conversationIdNum]);
+    }, [conversationIdNum, buildGitArgs]);
 
     // 切换会话：清空旧状态再拉取
+    useEffect(() => {
+        setActiveSlotKey(null);
+        setWorkspacePopoverOpen(false);
+        setSlotWorktrees(null);
+        setForkDialogOpen(false);
+        setWsInfo(null);
+        void loadWorkspacesInfo();
+    }, [conversationIdNum, loadWorkspacesInfo]);
+
     useEffect(() => {
         setStatus(null);
         setStatusError(null);
@@ -117,14 +218,206 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     // Agent 一轮结束（可能改了文件、切了分支）后刷新；窗口回到前台也刷新
     const wasBusyRef = useRef(busy);
     useEffect(() => {
-        if (wasBusyRef.current && !busy) void refreshStatus();
+        if (wasBusyRef.current && !busy) {
+            void loadWorkspacesInfo();
+            void refreshStatus();
+        }
         wasBusyRef.current = busy;
-    }, [busy, refreshStatus]);
+    }, [busy, loadWorkspacesInfo, refreshStatus]);
     useEffect(() => {
         const onFocus = () => void refreshStatus();
         window.addEventListener("focus", onFocus);
         return () => window.removeEventListener("focus", onFocus);
     }, [refreshStatus]);
+
+    // ---------------- 工作区 / 工作树操作 ----------------
+    const loadSlotWorktrees = useCallback(async (repoRoot: string) => {
+        setLoadingSlotWorktrees(true);
+        try {
+            const list = await invoke<RepoWorktreeList>("list_repo_worktrees", { repoPath: repoRoot });
+            setSlotWorktrees(list.worktrees);
+        } catch {
+            setSlotWorktrees([]);
+        } finally {
+            setLoadingSlotWorktrees(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        if (!workspacePopoverOpen) return;
+        if (activeWorkspace?.is_repo && activeWorkspace.repo_root) {
+            void loadSlotWorktrees(activeWorkspace.repo_root);
+        } else {
+            setSlotWorktrees(null);
+        }
+    }, [workspacePopoverOpen, activeWorkspace, loadSlotWorktrees]);
+
+    const persistConversationWorkspaces = useCallback(
+        async (nextInputs: ConversationWorkspaceInput[], successMsg?: string) => {
+            setSavingWorkspace(true);
+            try {
+                const updated = await invoke<ConversationWorkspacesInfo>("update_conversation_workspaces", {
+                    conversationId: conversationIdNum,
+                    entries: nextInputs,
+                });
+                setWsInfo(updated);
+                if (successMsg) toast.success(successMsg);
+                await refreshStatus();
+            } catch (error) {
+                toast.error("更新工作区失败", { description: errorText(error) });
+            } finally {
+                setSavingWorkspace(false);
+            }
+        },
+        [conversationIdNum, refreshStatus],
+    );
+
+    const toWorkspaceInputs = useCallback(
+        (info: ConversationWorkspacesInfo): ConversationWorkspaceInput[] =>
+            info.workspaces.map((w, idx) => ({
+                slot_key: w.slot_key,
+                path: w.path,
+                worktree_id: w.worktree_id ?? null,
+                is_primary: w.is_primary,
+                sort_order: idx,
+                origin: w.source === "added" ? "added" : "override",
+                trusted: w.trusted,
+            })),
+        [],
+    );
+
+    const handleSwitchSlotWorktree = useCallback(
+        async (targetPath: string, worktreeId: number | null, label: string) => {
+            if (!wsInfo || !activeWorkspace) return;
+            const inputs = toWorkspaceInputs(wsInfo).map((item) =>
+                item.slot_key === activeWorkspace.slot_key
+                    ? { ...item, path: targetPath, worktree_id: worktreeId, origin: "override", trusted: true }
+                    : item,
+            );
+            await persistConversationWorkspaces(inputs, `已切换到 ${label}`);
+            setWorkspacePopoverOpen(false);
+        },
+        [wsInfo, activeWorkspace, toWorkspaceInputs, persistConversationWorkspaces],
+    );
+
+    const handleAddExtraDirectory = useCallback(async () => {
+        if (!wsInfo) return;
+        const selected = await openFileDialog({
+            directory: true,
+            multiple: false,
+            title: "添加附加工作区目录",
+        });
+        if (!selected || typeof selected !== "string") return;
+        const normalized = selected.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+        if (wsInfo.workspaces.some((w) => w.path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === normalized)) {
+            toast.info("该目录已在当前会话工作区中");
+            return;
+        }
+        const inputs = toWorkspaceInputs(wsInfo);
+        inputs.push({
+            slot_key: selected,
+            path: selected,
+            worktree_id: null,
+            is_primary: inputs.length === 0,
+            sort_order: inputs.length,
+            origin: "added",
+            trusted: true,
+        });
+        await persistConversationWorkspaces(inputs, "已添加附加工作区");
+    }, [wsInfo, toWorkspaceInputs, persistConversationWorkspaces]);
+
+    const handleRemoveExtraWorkspace = useCallback(
+        async (slotKey: string) => {
+            if (!wsInfo) return;
+            const target = wsInfo.workspaces.find((w) => w.slot_key === slotKey);
+            const remaining = toWorkspaceInputs(wsInfo).filter((w) => w.slot_key !== slotKey);
+            if (remaining.length === 0) return;
+            if (!remaining.some((w) => w.is_primary)) {
+                remaining[0].is_primary = true;
+            }
+            // Keep a removed tombstone when removing an assistant-default slot
+            if (target && target.source === "assistant_default") {
+                remaining.push({
+                    slot_key: target.slot_key,
+                    path: target.path,
+                    worktree_id: null,
+                    is_primary: false,
+                    sort_order: remaining.length,
+                    origin: "removed",
+                    trusted: false,
+                });
+            }
+            if (activeSlotKey === slotKey) {
+                setActiveSlotKey(null);
+            }
+            await persistConversationWorkspaces(remaining, "已移除附加工作区");
+        },
+        [wsInfo, activeSlotKey, toWorkspaceInputs, persistConversationWorkspaces],
+    );
+
+    const handleRecoverMissingWorkspace = useCallback(async () => {
+        if (!wsInfo || !activeWorkspace) return;
+        const fallbackPath = activeWorkspace.repo_root;
+        if (fallbackPath && fallbackPath !== activeWorkspace.path) {
+            const inputs = toWorkspaceInputs(wsInfo).map((item) =>
+                item.slot_key === activeWorkspace.slot_key
+                    ? { ...item, path: fallbackPath, worktree_id: null, origin: "override", trusted: true }
+                    : item,
+            );
+            await persistConversationWorkspaces(inputs, "已恢复到原仓库目录");
+            return;
+        }
+        // Fallback: drop the broken override so assistant default takes effect
+        const remaining = toWorkspaceInputs(wsInfo).filter((item) => item.slot_key !== activeWorkspace.slot_key);
+        await persistConversationWorkspaces(remaining, "已恢复默认工作区");
+    }, [wsInfo, activeWorkspace, toWorkspaceInputs, persistConversationWorkspaces]);
+
+    const openForkDialog = useCallback(async () => {
+        const primary = wsInfo?.workspaces.find((w) => w.is_primary) ?? activeWorkspace;
+        const repoRoot = primary?.repo_root;
+        setForkDialogOpen(true);
+        setWorkspacePopoverOpen(false);
+        setForkIncludeSummary(true);
+        setSelectedForkWorktreePath("");
+        if (!repoRoot) {
+            setForkWorktrees([]);
+            return;
+        }
+        setLoadingForkWorktrees(true);
+        try {
+            const list = await invoke<RepoWorktreeList>("list_repo_worktrees", { repoPath: repoRoot });
+            setForkWorktrees(list.worktrees);
+            const firstOther = list.worktrees.find(
+                (w) => w.path.replace(/\\/g, "/").toLowerCase() !== primary?.path.replace(/\\/g, "/").toLowerCase(),
+            );
+            setSelectedForkWorktreePath(firstOther?.path ?? list.worktrees[0]?.path ?? "");
+        } catch {
+            setForkWorktrees([]);
+        } finally {
+            setLoadingForkWorktrees(false);
+        }
+    }, [wsInfo, activeWorkspace]);
+
+    const handleConfirmFork = useCallback(async () => {
+        if (!selectedForkWorktreePath) return;
+        const matched = forkWorktrees.find((w) => w.path === selectedForkWorktreePath);
+        setForking(true);
+        try {
+            const newId = await invoke<number>("fork_conversation_with_worktree", {
+                sourceConversationId: conversationIdNum,
+                primaryPath: selectedForkWorktreePath,
+                worktreeId: matched?.worktree_id ?? null,
+                includeSummary: forkIncludeSummary,
+            });
+            setForkDialogOpen(false);
+            toast.success("已在新工作树中开启新对话");
+            onForkConversation?.(newId);
+        } catch (error) {
+            toast.error("开启新对话失败", { description: errorText(error) });
+        } finally {
+            setForking(false);
+        }
+    }, [selectedForkWorktreePath, forkWorktrees, conversationIdNum, forkIncludeSummary, onForkConversation]);
 
     // ---------------- 分支 ----------------
     const [branchOpen, setBranchOpen] = useState(false);
@@ -141,10 +434,10 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         }
         setBranches(null);
         setBranchError(null);
-        invoke<AgentGitBranch[]>("list_agent_git_branches", { conversationId: conversationIdNum })
+        invoke<AgentGitBranch[]>("list_agent_git_branches", buildGitArgs())
             .then(setBranches)
             .catch((error) => setBranchError(errorText(error)));
-    }, [conversationIdNum]);
+    }, [buildGitArgs]);
 
     const handleSwitchBranch = useCallback(async (branch: AgentGitBranch) => {
         if (branch.is_current) {
@@ -153,20 +446,27 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         }
         setSwitchingBranch(branch.name);
         try {
-            const next = await invoke<AgentGitStatus>("switch_agent_git_branch", {
-                conversationId: conversationIdNum,
+            const next = await invoke<AgentGitStatus>("switch_agent_git_branch", buildGitArgs({
                 branch: branch.name,
                 isRemote: branch.is_remote,
-            });
+            }));
             setStatus(next);
             setBranchOpen(false);
             toast.success(`已切换到 ${next.branch ?? branch.name}`);
+            void loadWorkspacesInfo();
         } catch (error) {
-            toast.error("切换分支失败", { description: errorText(error) });
+            const msg = errorText(error);
+            if (/already used by worktree|already checked out/i.test(msg)) {
+                toast.error("切换分支失败", {
+                    description: `${msg}（该分支已在其他工作树检出，可在上方工作区菜单切换或开启新对话）`,
+                });
+            } else {
+                toast.error("切换分支失败", { description: msg });
+            }
         } finally {
             setSwitchingBranch(null);
         }
-    }, [conversationIdNum]);
+    }, [buildGitArgs, loadWorkspacesInfo]);
 
     const visibleBranches = useMemo(() => filterBranches(branches ?? [], branchQuery), [branches, branchQuery]);
     const localBranches = visibleBranches.filter((branch) => !branch.is_remote);
@@ -183,10 +483,10 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
 
     const loadChanges = useCallback(() => {
         setChangesError(null);
-        invoke<AgentGitChangedFile[]>("list_agent_git_changes", { conversationId: conversationIdNum })
+        invoke<AgentGitChangedFile[]>("list_agent_git_changes", buildGitArgs())
             .then(setChanges)
             .catch((error) => setChangesError(errorText(error)));
-    }, [conversationIdNum]);
+    }, [buildGitArgs]);
 
     useEffect(() => {
         setCommitOpen(false);
@@ -228,11 +528,10 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     const handleCommit = useCallback(async (push: boolean) => {
         setCommitting(push ? "push" : "commit");
         try {
-            const result = await invoke<AgentGitCommitResult>("commit_agent_git_changes", {
-                conversationId: conversationIdNum,
+            const result = await invoke<AgentGitCommitResult>("commit_agent_git_changes", buildGitArgs({
                 message,
                 push,
-            });
+            }));
             setStatus(result.status);
             setMessage("");
             setCommitOpen(false);
@@ -246,13 +545,13 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         } finally {
             setCommitting(null);
         }
-    }, [conversationIdNum, message]);
+    }, [buildGitArgs, message]);
 
     const [pushing, setPushing] = useState(false);
     const handlePush = useCallback(async () => {
         setPushing(true);
         try {
-            const next = await invoke<AgentGitStatus>("push_agent_git_branch", { conversationId: conversationIdNum });
+            const next = await invoke<AgentGitStatus>("push_agent_git_branch", buildGitArgs());
             setStatus(next);
             toast.success(`已推送到 ${next.upstream ?? "远程仓库"}`);
         } catch (error) {
@@ -260,7 +559,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         } finally {
             setPushing(false);
         }
-    }, [conversationIdNum]);
+    }, [buildGitArgs]);
 
     // ---------------- 压缩 ----------------
     const [compactPending, setCompactPending] = useState(false);
@@ -310,12 +609,234 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         </CommandItem>
     );
 
+    const activePrimaryLocked = Boolean(wsInfo?.primary_locked && activeWorkspace?.is_primary);
+    const showCompactRow = wsInfo ? wsInfo.is_agent : true;
+
     return (
         <section
             className={cn("shrink-0", mobile ? "mx-1 my-4" : "mx-2 my-5")}
             data-aipp-slot="chat-sidebar-agent-workspace"
             aria-label="Agent 工作区"
         >
+            {/* 工作区 / 工作树切换行 */}
+            {wsInfo && activeWorkspace ? (
+                <div className="mb-1">
+                    <Popover open={workspacePopoverOpen} onOpenChange={setWorkspacePopoverOpen}>
+                        <PopoverTrigger asChild>
+                            <button
+                                type="button"
+                                className={interactiveRowClass}
+                                disabled={busy || savingWorkspace}
+                                title={activeWorkspace.path}
+                                data-aipp-slot="chat-sidebar-workspace-selector"
+                            >
+                                {activeWorkspace.is_repo ? (
+                                    <FolderGit2 className={iconClass} />
+                                ) : (
+                                    <FolderOpen className={iconClass} />
+                                )}
+                                <span className="min-w-0 flex-1 truncate font-medium">
+                                    {activeWorkspace.repo_name}
+                                </span>
+                                {wsInfo.workspaces.length > 1 ? (
+                                    <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                                        {activeWorkspace.is_primary ? "主" : "附"}
+                                    </Badge>
+                                ) : null}
+                                {activeWorkspace.is_worktree ? (
+                                    <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                                        工作树
+                                    </Badge>
+                                ) : null}
+                                {activePrimaryLocked ? (
+                                    <Lock className="h-3 w-3 shrink-0 text-muted-foreground" />
+                                ) : null}
+                                <ChevronDown className={iconClass} />
+                            </button>
+                        </PopoverTrigger>
+                        <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-80 p-2 space-y-2">
+                            <div className="space-y-1">
+                                <div className="flex items-center justify-between px-1">
+                                    <span className="text-[11px] font-medium text-muted-foreground">
+                                        会话工作区（{wsInfo.workspaces.length}）
+                                    </span>
+                                    {!wsInfo.multi_workspace && wsInfo.is_agent ? (
+                                        <span className="text-[10px] text-muted-foreground">单工作区</span>
+                                    ) : null}
+                                </div>
+                                <div className="space-y-0.5">
+                                    {wsInfo.workspaces.map((ws) => {
+                                        const selected = ws.slot_key === activeWorkspace.slot_key;
+                                        return (
+                                            <div
+                                                key={ws.slot_key}
+                                                className={cn(
+                                                    "flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors",
+                                                    selected ? "bg-muted" : "hover:bg-muted/60",
+                                                )}
+                                            >
+                                                <button
+                                                    type="button"
+                                                    className="flex min-w-0 flex-1 flex-col text-left"
+                                                    onClick={() => setActiveSlotKey(ws.slot_key)}
+                                                >
+                                                    <span className="flex items-center gap-1.5">
+                                                        <span className="truncate font-medium">{ws.repo_name}</span>
+                                                        {wsInfo.workspaces.length > 1 ? (
+                                                            <Badge variant="outline" className="h-4 px-1 text-[10px]">
+                                                                {ws.is_primary ? "主" : "附"}
+                                                            </Badge>
+                                                        ) : null}
+                                                        {ws.is_worktree ? (
+                                                            <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                                                                工作树
+                                                            </Badge>
+                                                        ) : null}
+                                                        {!ws.exists ? (
+                                                            <AlertTriangle className="h-3 w-3 shrink-0 text-destructive" />
+                                                        ) : null}
+                                                    </span>
+                                                    <span className="truncate font-mono text-[10px] text-muted-foreground">
+                                                        {ws.path}
+                                                    </span>
+                                                </button>
+                                                {wsInfo.multi_workspace && !ws.is_primary ? (
+                                                    <button
+                                                        type="button"
+                                                        className="rounded p-1 text-muted-foreground hover:bg-background hover:text-destructive"
+                                                        title="移除附加工作区"
+                                                        onClick={() => void handleRemoveExtraWorkspace(ws.slot_key)}
+                                                        disabled={savingWorkspace}
+                                                    >
+                                                        <X className="h-3 w-3" />
+                                                    </button>
+                                                ) : null}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            {!activeWorkspace.exists ? (
+                                <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs space-y-1.5">
+                                    <div className="flex items-center gap-1.5 font-medium text-destructive">
+                                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                        目录不存在或已被外部删除
+                                    </div>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 w-full text-xs"
+                                        onClick={() => void handleRecoverMissingWorkspace()}
+                                        disabled={savingWorkspace}
+                                    >
+                                        <RotateCcw className="h-3 w-3 mr-1" />回到原仓库目录
+                                    </Button>
+                                </div>
+                            ) : activePrimaryLocked ? (
+                                <div className="space-y-1.5 border-t pt-2">
+                                    <p className="px-1 text-[11px] text-muted-foreground leading-relaxed">
+                                        对话已开始，主工作区已锁定。要切换到其他工作树，可基于当前会话开启新对话。
+                                    </p>
+                                    {activeWorkspace.is_repo && activeWorkspace.repo_root ? (
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 w-full justify-start text-xs"
+                                            onClick={() => void openForkDialog()}
+                                        >
+                                            <GitFork className="h-3.5 w-3.5 mr-1.5" />
+                                            在工作树中开新对话…
+                                        </Button>
+                                    ) : null}
+                                </div>
+                            ) : activeWorkspace.is_repo && activeWorkspace.repo_root ? (
+                                <div className="space-y-1 border-t pt-2">
+                                    <div className="px-1 text-[11px] font-medium text-muted-foreground">
+                                        切换工作树（{activeWorkspace.repo_name}）
+                                    </div>
+                                    {loadingSlotWorktrees ? (
+                                        <div className="flex items-center gap-1.5 px-2 py-2 text-xs text-muted-foreground">
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                            加载工作树…
+                                        </div>
+                                    ) : (
+                                        <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                                            {(slotWorktrees ?? []).map((wt) => {
+                                                const isCurrent =
+                                                    wt.path.replace(/\\/g, "/").toLowerCase() ===
+                                                    activeWorkspace.path.replace(/\\/g, "/").toLowerCase();
+                                                return (
+                                                    <button
+                                                        key={wt.path}
+                                                        type="button"
+                                                        className={cn(
+                                                            "flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-muted",
+                                                            isCurrent && "bg-muted font-medium",
+                                                        )}
+                                                        disabled={savingWorkspace}
+                                                        onClick={() =>
+                                                            void handleSwitchSlotWorktree(
+                                                                wt.path,
+                                                                wt.worktree_id ?? null,
+                                                                wt.branch || (wt.is_main ? "主仓库" : wt.path),
+                                                            )
+                                                        }
+                                                    >
+                                                        <Check className={cn("h-3 w-3 shrink-0", isCurrent ? "opacity-100" : "opacity-0")} />
+                                                        <span className="truncate flex-1">
+                                                            {wt.branch || (wt.is_main ? "主仓库" : "分离 HEAD")}
+                                                        </span>
+                                                        {wt.is_main ? (
+                                                            <span className="text-[10px] text-muted-foreground">主</span>
+                                                        ) : null}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-7 w-full justify-start text-xs text-primary"
+                                        onClick={() => {
+                                            setWorkspacePopoverOpen(false);
+                                            setCreateDialogTarget({
+                                                repoPath: activeWorkspace.repo_root!,
+                                                repoName: activeWorkspace.repo_name,
+                                                slotKey: activeWorkspace.slot_key,
+                                                asPrimary: activeWorkspace.is_primary,
+                                            });
+                                            setCreateDialogOpen(true);
+                                        }}
+                                    >
+                                        <Plus className="h-3.5 w-3.5 mr-1" />新建工作树…
+                                    </Button>
+                                </div>
+                            ) : null}
+
+                            {wsInfo.multi_workspace ? (
+                                <div className="border-t pt-1.5">
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-7 w-full justify-start text-xs"
+                                        onClick={() => void handleAddExtraDirectory()}
+                                        disabled={savingWorkspace}
+                                    >
+                                        <Plus className="h-3.5 w-3.5 mr-1" />添加附加工作区目录…
+                                    </Button>
+                                </div>
+                            ) : null}
+                        </PopoverContent>
+                    </Popover>
+                </div>
+            ) : null}
+
             {statusError ? (
                 <div className={cn(rowClass, "text-xs text-muted-foreground")} title={statusError}>
                     <GitBranch className={iconClass} />
@@ -523,31 +1044,193 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
             ) : null}
 
             {/* 短操作：压缩，以及以后并排的其它按钮 */}
-            <div className="flex flex-wrap items-center gap-1 px-1" data-aipp-slot="chat-sidebar-agent-actions">
-                <button
-                    type="button"
-                    className={cn(
-                        "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 text-sm transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent",
-                        mobile ? "min-h-11" : "h-8",
-                    )}
-                    onClick={() => void handleCompact()}
-                    disabled={!compactSupported || busy || compactPending}
-                    title={
-                        !compactSupported
-                            ? "当前 Agent 暂不支持手动压缩"
-                            : compactPending
-                                ? "正在压缩上下文…"
-                                : busy
-                                    ? busyTitle
-                                    : "让 Agent 压缩当前会话的上下文，释放上下文窗口"
-                    }
-                    data-aipp-slot="chat-sidebar-agent-compact"
-                >
-                    {compactPending ? <Loader2 className={cn(iconClass, "animate-spin")} /> : <Shrink className={iconClass} />}
-                    <span>压缩</span>
-                    {!compactSupported ? <span className="text-xs text-muted-foreground">不支持</span> : null}
-                </button>
-            </div>
+            {showCompactRow ? (
+                <div className="flex flex-wrap items-center gap-1 px-1" data-aipp-slot="chat-sidebar-agent-actions">
+                    <button
+                        type="button"
+                        className={cn(
+                            "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 text-sm transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent",
+                            mobile ? "min-h-11" : "h-8",
+                        )}
+                        onClick={() => void handleCompact()}
+                        disabled={!compactSupported || busy || compactPending}
+                        title={
+                            !compactSupported
+                                ? "当前 Agent 暂不支持手动压缩"
+                                : compactPending
+                                    ? "正在压缩上下文…"
+                                    : busy
+                                        ? busyTitle
+                                        : "让 Agent 压缩当前会话的上下文，释放上下文窗口"
+                        }
+                        data-aipp-slot="chat-sidebar-agent-compact"
+                    >
+                        {compactPending ? <Loader2 className={cn(iconClass, "animate-spin")} /> : <Shrink className={iconClass} />}
+                        <span>压缩</span>
+                        {!compactSupported ? <span className="text-xs text-muted-foreground">不支持</span> : null}
+                    </button>
+                </div>
+            ) : null}
+
+            {/* 新建工作树弹框 */}
+            {createDialogTarget ? (
+                <WorktreeCreateDialog
+                    open={createDialogOpen}
+                    onOpenChange={(open) => {
+                        setCreateDialogOpen(open);
+                        if (!open) setCreateDialogTarget(null);
+                    }}
+                    repoPath={createDialogTarget.repoPath}
+                    repoName={createDialogTarget.repoName}
+                    createdIn="conversation"
+                    createdInId={conversationIdNum}
+                    bindConversationId={createDialogTarget.forFork ? undefined : conversationIdNum}
+                    bindSlotKey={createDialogTarget.forFork ? undefined : createDialogTarget.slotKey}
+                    bindAsPrimary={createDialogTarget.asPrimary}
+                    onCreated={(result) => {
+                        if (createDialogTarget.forFork) {
+                            setForkWorktrees((prev) => [
+                                ...prev,
+                                {
+                                    path: result.worktree.path,
+                                    branch: result.worktree.branch,
+                                    detached: false,
+                                    is_main: false,
+                                    is_managed: true,
+                                    worktree_id: result.worktree.id,
+                                    exists: true,
+                                    dirty_files: 0,
+                                    ahead: 0,
+                                    behind: 0,
+                                    in_use_conversation_ids: [],
+                                },
+                            ]);
+                            setSelectedForkWorktreePath(result.worktree.path);
+                        } else {
+                            void loadWorkspacesInfo();
+                            void refreshStatus();
+                        }
+                    }}
+                />
+            ) : null}
+
+            {/* 在工作树中开启新对话（Fork）弹框 */}
+            <Dialog open={forkDialogOpen} onOpenChange={setForkDialogOpen}>
+                <CompactDialogContent className="sm:max-w-[460px]">
+                    <CompactDialogHeader
+                        title="在工作树中开新对话"
+                        description="原对话保持不变，新对话将在所选工作树目录中启动"
+                    />
+                    <CompactDialogBody className="space-y-3">
+                        <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                                <span className="text-xs font-medium">选择目标工作树</span>
+                                {activeWorkspace?.repo_root ? (
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="h-6 px-2 text-xs text-primary"
+                                        onClick={() => {
+                                            setCreateDialogTarget({
+                                                repoPath: activeWorkspace.repo_root!,
+                                                repoName: activeWorkspace.repo_name,
+                                                slotKey: activeWorkspace.slot_key,
+                                                asPrimary: true,
+                                                forFork: true,
+                                            });
+                                            setCreateDialogOpen(true);
+                                        }}
+                                    >
+                                        <Plus className="h-3 w-3 mr-1" />新建工作树…
+                                    </Button>
+                                ) : null}
+                            </div>
+                            {loadingForkWorktrees ? (
+                                <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    正在读取工作树列表…
+                                </div>
+                            ) : forkWorktrees.length === 0 ? (
+                                <p className="text-xs text-muted-foreground py-2">暂无可用工作树，请先新建一个。</p>
+                            ) : (
+                                <div className="max-h-44 space-y-1 overflow-y-auto rounded-md border p-1.5">
+                                    {forkWorktrees.map((wt) => (
+                                        <label
+                                            key={wt.path}
+                                            className={cn(
+                                                "flex items-start gap-2 rounded px-2 py-1.5 text-xs cursor-pointer hover:bg-muted/60",
+                                                selectedForkWorktreePath === wt.path && "bg-muted",
+                                            )}
+                                        >
+                                            <input
+                                                type="radio"
+                                                name="fork-worktree"
+                                                className="mt-0.5"
+                                                checked={selectedForkWorktreePath === wt.path}
+                                                onChange={() => setSelectedForkWorktreePath(wt.path)}
+                                            />
+                                            <span className="min-w-0 flex-1">
+                                                <span className="flex items-center gap-1.5 font-medium">
+                                                    <span className="truncate">{wt.branch || (wt.is_main ? "主仓库" : "分离 HEAD")}</span>
+                                                    {wt.is_main ? (
+                                                        <Badge variant="outline" className="h-4 px-1 text-[10px]">主</Badge>
+                                                    ) : null}
+                                                </span>
+                                                <span className="block truncate font-mono text-[10px] text-muted-foreground">
+                                                    {wt.path}
+                                                </span>
+                                            </span>
+                                        </label>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="space-y-1.5">
+                            <span className="text-xs font-medium">新对话上下文</span>
+                            <div className="grid grid-cols-2 gap-2">
+                                <button
+                                    type="button"
+                                    className={cn(
+                                        "rounded-md border px-2.5 py-2 text-left text-xs transition-colors",
+                                        forkIncludeSummary ? "border-primary bg-primary/5" : "hover:bg-muted/50",
+                                    )}
+                                    onClick={() => setForkIncludeSummary(true)}
+                                >
+                                    <div className="font-medium">带入当前对话摘要</div>
+                                    <div className="text-[11px] text-muted-foreground mt-0.5">保留近期讨论背景</div>
+                                </button>
+                                <button
+                                    type="button"
+                                    className={cn(
+                                        "rounded-md border px-2.5 py-2 text-left text-xs transition-colors",
+                                        !forkIncludeSummary ? "border-primary bg-primary/5" : "hover:bg-muted/50",
+                                    )}
+                                    onClick={() => setForkIncludeSummary(false)}
+                                >
+                                    <div className="font-medium">空白开始</div>
+                                    <div className="text-[11px] text-muted-foreground mt-0.5">仅复用助手与新工作树</div>
+                                </button>
+                            </div>
+                        </div>
+                    </CompactDialogBody>
+                    <CompactDialogFooter>
+                        <Button type="button" variant="outline" size="sm" onClick={() => setForkDialogOpen(false)} disabled={forking}>
+                            取消
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => void handleConfirmFork()}
+                            disabled={!selectedForkWorktreePath || forking}
+                        >
+                            {forking ? <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> : null}
+                            开启新对话
+                        </Button>
+                    </CompactDialogFooter>
+                </CompactDialogContent>
+            </Dialog>
         </section>
     );
 };

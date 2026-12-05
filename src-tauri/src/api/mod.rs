@@ -54,6 +54,7 @@ pub mod system_api;
 pub mod todo_api;
 pub mod token_statistics_api;
 pub mod updater_api;
+pub mod worktree_api;
 
 #[cfg(test)]
 mod tests;

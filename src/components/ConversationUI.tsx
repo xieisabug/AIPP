@@ -61,6 +61,7 @@ import {
     extractCommitMessage,
 } from "@/utils/agentWorkspace";
 import AgentWorkspacePanel from "./chat-sidebar/AgentWorkspacePanel";
+import type { ConversationWorkspaceInput, ConversationWorkspacesInfo } from "@/data/AgentWorkspace";
 import { agentAllowsConfigMutation, agentSessionRestoreUnsupported } from "@/utils/agentCapabilities";
 
 interface AgentRuntimeInfo {
@@ -379,6 +380,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const [localAssistants, setAssistants] = useState<AssistantListItem[]>([]);
         const assistants = assistantRoster ?? localAssistants;
         const [selectedAssistant, setSelectedAssistant] = useState(-1);
+        const [initialWorkspaces, setInitialWorkspaces] = useState<ConversationWorkspaceInput[]>([]);
+        const [normalHasWorkspaces, setNormalHasWorkspaces] = useState(false);
         const [selectedAgentModel, setSelectedAgentModel] = useState("");
         const [selectedAgentEffort, setSelectedAgentEffort] = useState("");
         const handleAgentConfigChange = useCallback((model: string, effort: string) => {
@@ -1469,6 +1472,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             quietRuntimeErrors: resultOnly,
             conversation,
             selectedAssistant,
+            initialWorkspaces,
             assistants,
             onMessageSaved: refreshPersistedMessage,
             inputText,
@@ -2035,17 +2039,45 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             setPendingScrollMessageId(null);
             setShowBackToBottom(false);
             setFocusedContextId(null);
+            setInitialWorkspaces([]);
         }, [conversationId]);
 
-        // ============= 详情面板：Agent 工作区（分支/提交/改动/压缩） =============
-        // 只在聊天窗口的 Agent 会话里显示；助手列表未加载时以会话快照里的 Agent 类型为准
+        // ============= 详情面板：工作区（分支/工作树/提交/改动/压缩） =============
+        // Agent 会话与配置了工作区的普通助手会话都显示工作区面板；助手列表未加载时以会话快照里的 Agent 类型为准
         const isAgentConversation = activeAssistantIsAgent === true
             || (activeAssistantIsAgent === null && Boolean(acpSessionState?.agent_kind));
-        const showAgentWorkspacePanel = windowLabel === "chat_ui"
+        useEffect(() => {
+            if (!conversationId || isAgentConversation || readOnly || isMobilePlatform) {
+                setNormalHasWorkspaces(false);
+                return;
+            }
+            const convIdNum = Number(conversationId);
+            if (!convIdNum) {
+                setNormalHasWorkspaces(false);
+                return;
+            }
+            let cancelled = false;
+            invoke<ConversationWorkspacesInfo>("get_conversation_workspaces_info", {
+                conversationId: convIdNum,
+            })
+                .then((info) => {
+                    if (!cancelled) {
+                        setNormalHasWorkspaces((info?.workspaces?.length ?? 0) > 0);
+                    }
+                })
+                .catch(() => {
+                    if (!cancelled) setNormalHasWorkspaces(false);
+                });
+            return () => {
+                cancelled = true;
+            };
+        }, [conversationId, isAgentConversation, readOnly, isMobilePlatform]);
+
+        const showAgentWorkspacePanel = (windowLabel === "chat_ui" || windowLabel === "butler_experiment")
             && Boolean(conversationId)
             && !readOnly
             && !isMobilePlatform
-            && isAgentConversation;
+            && (isAgentConversation || normalHasWorkspaces);
         const manualCompactSupported = agentSupportsManualCompact(
             acpSessionState?.agent_kind ?? configuredAgentKind,
             acpSessionState?.available_commands,
@@ -2116,6 +2148,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 busy={effectiveAiIsResponsing}
                 onCompact={handleCompactAgentContext}
                 onGenerateCommitMessage={handleGenerateCommitMessage}
+                onForkConversation={(newId) => onChangeConversationId(String(newId))}
                 mobile={mobile}
             />
         ) : null;
@@ -2592,6 +2625,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 selectedModel={selectedAgentModel}
                                 selectedEffort={selectedAgentEffort}
                                 onAgentConfigChange={handleAgentConfigChange}
+                                onInitialWorkspacesChange={setInitialWorkspaces}
                             />
                             </ButlerQuoteJumpContext.Provider>
                             </ButlerResultsOnlyContext.Provider>

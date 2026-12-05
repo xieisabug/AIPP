@@ -75,6 +75,10 @@ pub struct AssistantWorkspace {
     pub assistant_id: i64,
     pub path: String,
     pub created_time: Option<String>,
+    #[serde(default)]
+    pub sort_order: i64,
+    #[serde(default)]
+    pub is_primary: bool,
 }
 
 /// Seed values written by `init_assistant` for the quick assistant (id 1).
@@ -232,11 +236,14 @@ impl AssistantDatabase {
                 assistant_id INTEGER NOT NULL,
                 path TEXT NOT NULL,
                 created_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                is_primary INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (assistant_id) REFERENCES assistant(id) ON DELETE CASCADE,
                 UNIQUE(assistant_id, path)
             );",
             [],
         )?;
+        self.ensure_assistant_workspace_columns()?;
         if let Err(err) = self.init_assistant() {
             error!(error = ?err, "init_assistant failed during create_tables");
         } else {
@@ -890,11 +897,35 @@ impl AssistantDatabase {
 
     // Assistant Workspace Methods
 
+    fn ensure_assistant_workspace_columns(&self) -> Result<()> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(assistant_workspace)")?;
+        let columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>>>()?;
+        if !columns.iter().any(|c| c == "sort_order") {
+            self.conn.execute(
+                "ALTER TABLE assistant_workspace ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !columns.iter().any(|c| c == "is_primary") {
+            self.conn.execute(
+                "ALTER TABLE assistant_workspace ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Get all workspace paths for an assistant
     #[instrument(level = "debug", skip(self), fields(assistant_id = assistant_id))]
     pub fn get_assistant_workspaces(&self, assistant_id: i64) -> Result<Vec<AssistantWorkspace>> {
+        let _ = self.ensure_assistant_workspace_columns();
         let mut stmt = self.conn.prepare(
-            "SELECT id, assistant_id, path, created_time FROM assistant_workspace WHERE assistant_id = ? ORDER BY created_time DESC"
+            "SELECT id, assistant_id, path, created_time, sort_order, is_primary
+             FROM assistant_workspace
+             WHERE assistant_id = ?
+             ORDER BY is_primary DESC, sort_order ASC, id ASC"
         )?;
         let workspace_iter = stmt.query_map(params![assistant_id], |row| {
             Ok(AssistantWorkspace {
@@ -902,6 +933,8 @@ impl AssistantDatabase {
                 assistant_id: row.get(1)?,
                 path: row.get(2)?,
                 created_time: row.get(3)?,
+                sort_order: row.get(4)?,
+                is_primary: row.get::<_, i64>(5)? != 0,
             })
         })?;
 
@@ -916,13 +949,34 @@ impl AssistantDatabase {
     /// Add a workspace path for an assistant
     #[instrument(level = "debug", skip(self), fields(assistant_id = assistant_id, path = path))]
     pub fn add_assistant_workspace(&self, assistant_id: i64, path: &str) -> Result<i64> {
+        let _ = self.ensure_assistant_workspace_columns();
+        let next_order: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM assistant_workspace WHERE assistant_id = ?1",
+            params![assistant_id],
+            |row| row.get(0),
+        )?;
         self.conn.execute(
-            "INSERT OR IGNORE INTO assistant_workspace (assistant_id, path) VALUES (?, ?)",
-            params![assistant_id, path],
+            "INSERT OR IGNORE INTO assistant_workspace (assistant_id, path, sort_order) VALUES (?1, ?2, ?3)",
+            params![assistant_id, path, next_order],
         )?;
         let id = self.conn.last_insert_rowid();
         debug!(workspace_id = id, "assistant workspace inserted");
         Ok(id)
+    }
+
+    /// Mark an existing workspace row as the assistant's primary workspace.
+    #[instrument(level = "debug", skip(self), fields(assistant_id = assistant_id, workspace_id = workspace_id))]
+    pub fn set_primary_assistant_workspace(&self, assistant_id: i64, workspace_id: i64) -> Result<()> {
+        let _ = self.ensure_assistant_workspace_columns();
+        self.conn.execute(
+            "UPDATE assistant_workspace SET is_primary = 0 WHERE assistant_id = ?1",
+            params![assistant_id],
+        )?;
+        self.conn.execute(
+            "UPDATE assistant_workspace SET is_primary = 1, sort_order = 0 WHERE assistant_id = ?1 AND id = ?2",
+            params![assistant_id, workspace_id],
+        )?;
+        Ok(())
     }
 
     /// Remove a workspace path by ID

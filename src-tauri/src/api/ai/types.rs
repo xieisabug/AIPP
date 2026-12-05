@@ -36,6 +36,9 @@ pub struct AiRequest {
     pub butler_intent: Option<String>,
     #[serde(default)]
     pub butler_goal_revision: Option<i64>,
+    /// Pre-chat workspace/worktree selections to bind atomically when creating a new conversation (394 + 379).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_workspaces: Option<Vec<crate::db::workspace_db::ConversationWorkspaceInput>>,
 }
 
 /// 聊天式引用回复携带的稳定身份：`message`（某条回复）、`task`（任务交付）、`exchange`（助手间委托）。

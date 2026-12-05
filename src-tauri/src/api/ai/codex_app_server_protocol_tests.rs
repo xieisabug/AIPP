@@ -112,7 +112,7 @@ fn handshake_steps() -> Vec<Value> {
 fn thread_request(stored_thread: Option<&str>) -> Value {
     // Explicit protocol expectations, independent of the production builder.
     let (method, params) = match stored_thread {
-        Some(id) => ("thread/resume", json!({"threadId":id,"approvalPolicy":"on-request", "sandbox":"workspace-write","approvalsReviewer":"user","config":null})),
+        Some(id) => ("thread/resume", json!({"threadId":id,"cwd":std::env::current_dir().unwrap(),"approvalPolicy":"on-request", "sandbox":"workspace-write","approvalsReviewer":"user","config":null})),
         None => ("thread/start", json!({"model":"configured-model","reasoningEffort":"high", "cwd":std::env::current_dir().unwrap(),"approvalPolicy":"on-request", "sandbox":"workspace-write","approvalsReviewer":"user","config":null})),
     };
     json!({"jsonrpc":"2.0","id":2,"method":method,"params":params})

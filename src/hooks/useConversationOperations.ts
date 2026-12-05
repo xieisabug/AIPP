@@ -14,6 +14,7 @@ import { AskAiResponse, describeAskAiError } from "../lib/askAiError";
 import { splitTurnContext, withTurnContext } from "../utils/turnContext";
 import type { ArtifactRunBinding } from "../components/chat-sidebar/types";
 import { artifactPreviewTarget } from "@/components/artifact/artifactPane";
+import type { ConversationWorkspaceInput } from "@/data/AgentWorkspace";
 
 export interface UseConversationOperationsProps {
     conversation?: Conversation;
@@ -49,6 +50,7 @@ export interface UseConversationOperationsProps {
     quote?: ButlerQuoteState["quote"];
     setQuote?: ButlerQuoteState["setQuote"];
     draftSubmission?: { current: string | undefined };
+    initialWorkspaces?: ConversationWorkspaceInput[];
 }
 
 export interface UseConversationOperationsReturn {
@@ -105,6 +107,7 @@ export function useConversationOperations({
     quote = null,
     setQuote,
     draftSubmission,
+    initialWorkspaces,
 }: UseConversationOperationsProps): UseConversationOperationsReturn {
     const isMobilePlatform = useIsMobilePlatform();
     const viewId = viewConversationId ?? String(conversation?.id ?? "");
@@ -563,6 +566,7 @@ export function useConversationOperations({
                         attachment_list: composerFiles?.map((i) => i.id),
                         override_model_id: agentOverrides.overrideModelId,
                         quote: composerQuote ? { kind: composerQuote.kind, id: composerQuote.id } : undefined,
+                        initial_workspaces: !conversationId && initialWorkspaces?.length ? initialWorkspaces : undefined,
                     },
                     overrideModelConfig: agentOverrides.overrideModelConfig,
                 })

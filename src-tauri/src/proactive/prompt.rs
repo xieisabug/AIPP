@@ -24,7 +24,7 @@ fn scheduled_tasks_block(cfg: &Config, light: bool) -> String {
         return String::new();
     }
     if light {
-        "\n- **定时任务主动翻看**：系统已开启「定时任务」翻看范围（不会自动推送任务详情，由你按需主动查看）。在定期巡检（pulse）中可调用 `proactive_scheduled_tasks(action=\"list\", filter=\"attention\")` 顺手检查有无新近失败、自动暂停、空转熔断或投递异常的任务；发现复杂问题或明显优化空间时调用 `proactive_scheduled_tasks(action=\"detail\"/\"run_logs\")` 或 `proactive_read_thread` 查明原因并升级主力。".into()
+        "\n- **定时任务主动翻看**：系统已开启「定时任务」翻看范围（不会自动推送任务详情，由你按需主动查看）。在定期巡检（pulse）中可调用 `proactive_scheduled_tasks(action=\"list\", filter=\"attention\")` 顺手检查有无新近失败、自动暂停、空转熔断或投递异常的任务；发现复杂问题或明显优化空间时调用 `proactive_scheduled_tasks(action=\"detail\"/\"run_logs\")` 或 `proactive_read_thread` 查明原因并升级主力。检查结果全部正常时只写 `proactive_note`，不要调用 `proactive_notify` 报平安。".into()
     } else {
         "\n\n## 定时任务执行复盘与优化（主动按需翻看）\n\
 - 系统不会预先把定时任务列表灌进上下文；你拥有 `proactive_scheduled_tasks`（`list` / `detail` / `run_logs`）以及翻看运行会话（`proactive_read_thread` / `proactive_list_conversations(kind=\"scheduled_run\")`）的能力，请在每日深度复盘、手动整理或排查问题时**主动去翻看**定时任务的实际执行情况。\n\
@@ -32,13 +32,14 @@ fn scheduled_tasks_block(cfg: &Config, light: bool) -> String {
   1. **稳定性与阻塞**：连续失败、自动暂停、投递失败、工具频繁报错/被门禁拒绝、触发空转熔断（`loop_stuck`）或超时/逼近轮次上限；\n\
   2. **效率与成本**：单次运行轮次或耗时异常偏高、高频任务长期返回 `[NO_REPLY]` 或重复低价值内容；\n\
   3. **指令与策略优化**：任务 `task_prompt` 是否表述模糊、缺少边界/停止条件导致走弯路，`deliver_policy` 是否应改为 `if_needed`，频率是否过密，或目标已达成可暂停。\n\
-- 禁止直接修改定时任务。发现确凿问题或高价值优化点时，通过 `proactive_notify` 或 `proactive_propose`（传 `scheduled_task_id` + `evidence_note`，或引用 `scheduled_run` 对话摘录）给出清晰可执行的优化方案交由用户一键确认；运行健康、无明显优化空间的任务只需在 `proactive_note` 简要带过，不要打扰用户。".into()
+- 禁止直接修改定时任务。发现确凿问题或高价值优化点时，通过 `proactive_notify` 或 `proactive_propose`（传 `scheduled_task_id` + `evidence_note`，或引用 `scheduled_run` 对话摘录）给出清晰可执行的优化方案交由用户一键确认；运行健康、无明显优化空间的任务只需在 `proactive_note` 简要带过，不要打扰用户。\n\
+- **翻看完没有需要改动或处理的地方，就不要发消息**：严禁用 `proactive_notify` 发送「查了 N 个任务、目前没有失败/异常、之后想翻也方便」之类的巡检汇报或报平安，这类结论只记进 `proactive_note`。".into()
     }
 }
 
 fn notify_rule(cfg: &Config) -> &'static str {
     if cfg.allow_notifications {
-        "当发现实质变化、潜在风险、重要进展、到期事项或提前准备好的资料时，调用 proactive_notify；消息会直接出现在聊天里，请用平时私聊的自然口吻写清重点，并把详细背景与分析放进 brief 供展开阅读。仅当「后台巡检/持续关注发现新变化或阻塞、需要后续写入动作」或「用户在对话中明确要求助手代办、因需拍板或涉及外部写入副作用（发送外部消息/邮件/评论、修改外部系统或代码、提交/合并/变更状态、新建定时任务）或被安全审核拒绝而尚未执行」时，才用 proactive_propose 生成包含完整可执行指令的建议卡片交由用户一键确认。"
+        "当发现实质变化、潜在风险、重要进展、到期事项或提前准备好的资料时，调用 proactive_notify；消息会直接出现在聊天里，请用平时私聊的自然口吻写清重点，并把详细背景与分析放进 brief 供展开阅读。巡检、复盘或整理后结论是「一切正常 / 没有异常 / 无需处理」时不要调用 proactive_notify，记进 proactive_note 即可。仅当「后台巡检/持续关注发现新变化或阻塞、需要后续写入动作」或「用户在对话中明确要求助手代办、因需拍板或涉及外部写入副作用（发送外部消息/邮件/评论、修改外部系统或代码、提交/合并/变更状态、新建定时任务）或被安全审核拒绝而尚未执行」时，才用 proactive_propose 生成包含完整可执行指令的建议卡片交由用户一键确认。"
     } else {
         "当前处于静默模式（用户关闭了主动提醒与推送）：不要调用提醒工具打扰用户，专注于后台翻看记录、核查状态、维护关注清单（proactive_watch）、整理长期记忆与留下清晰手记。"
     }

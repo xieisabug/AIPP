@@ -28,14 +28,27 @@ it("should show the confirmed target and instruction before dispatching and open
     } finally {window.removeEventListener("butler-proactive-open",open);}
 });
 
-it("should open the linked brief and stop the delivered occurrence when dismissed",async()=>{
+it("should offer only acknowledge and detail on a notice, opening the brief and confirming the delivery",async()=>{
     invoke.mockResolvedValue({item:5,delivery:4,state:"active",status:"delivered"});
     render(<ProactiveCard data={{...data,kind:"prep_topic",brief:9}} conversation={10} message={12}/>);
-    fireEvent.click(await screen.findByRole("button",{name:"查看简报"}));
+    fireEvent.click(await screen.findByRole("button",{name:"查看详情"}));
     expect(screen.getByText("指定的最终简报")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button",{name:"不再跟进"}));
-    expect(await screen.findByText("已停止跟进")).toBeInTheDocument();
-    expect(invoke).toHaveBeenCalledWith("update_butler_proactive_item",expect.objectContaining({id:5,action:"dismiss",deliveryId:4}));
+    expect(screen.queryByRole("button",{name:"明天再提醒"})).not.toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:"不再跟进"})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button",{name:"知道了"}));
+    expect(await screen.findByText("已确认本次提醒")).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("update_butler_proactive_item",expect.objectContaining({id:5,action:"done",deliveryId:4}));
+});
+
+it("should jump to the source message as detail when a notice has no brief",async()=>{
+    invoke.mockResolvedValue({item:5,delivery:4,state:"active",status:"delivered"});
+    const open=vi.fn();
+    window.addEventListener("butler-proactive-open",open);
+    try {
+        render(<ProactiveCard data={{...data,kind:"prep_topic"}} conversation={10} message={12}/>);
+        fireEvent.click(await screen.findByRole("button",{name:"查看详情"}));
+        expect((open.mock.calls[0][0] as CustomEvent).detail).toEqual({conversation:10,position:11});
+    } finally {window.removeEventListener("butler-proactive-open",open);}
 });
 
 it("should hide local controls when a synced message has no matching delivery",async()=>{

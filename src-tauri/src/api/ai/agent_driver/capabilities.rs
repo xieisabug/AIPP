@@ -52,6 +52,9 @@ pub struct AgentCapabilityDeclaration {
     /// Whether the native driver constructs an exhaustive configuration catalog.
     /// ACP instead reports config_options_complete from its negotiated response.
     pub config_catalog_complete: bool,
+    /// Whether this driver natively supports attaching multiple workspace directories
+    /// alongside its primary working directory (e.g. Claude `--add-dir`, Codex `writableRoots`).
+    pub multi_workspace: bool,
 }
 
 impl AgentCapabilityDeclaration {
@@ -61,6 +64,7 @@ impl AgentCapabilityDeclaration {
             attachment_input,
             image_input: None, audio_input: None, embedded_context_input: None,
             load_session: None, resume_session: None, config_catalog_complete: false,
+            multi_workspace: false,
         }
     }
 
@@ -75,7 +79,8 @@ impl AgentCapabilityDeclaration {
         Self {
             respond_permission: Some(true), image_input: Some(true), audio_input: Some(false),
             embedded_context_input: Some(false), load_session: Some(false), resume_session: Some(true),
-            config_catalog_complete: true, ..Self::unknown(true, true, AttachmentInput::PromptTextWithImages)
+            config_catalog_complete: true, multi_workspace: true,
+            ..Self::unknown(true, true, AttachmentInput::PromptTextWithImages)
         }
     }
 
@@ -83,7 +88,8 @@ impl AgentCapabilityDeclaration {
         Self {
             respond_permission: Some(true), image_input: Some(true), audio_input: Some(false),
             embedded_context_input: Some(false), load_session: Some(false), resume_session: Some(true),
-            config_catalog_complete: true, ..Self::unknown(true, true, AttachmentInput::PromptTextWithImagesAndPdf)
+            config_catalog_complete: true, multi_workspace: true,
+            ..Self::unknown(true, true, AttachmentInput::PromptTextWithImagesAndPdf)
         }
     }
 }

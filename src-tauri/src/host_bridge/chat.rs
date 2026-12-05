@@ -248,6 +248,7 @@ async fn deliver(
         butler_intent: None,
         client_request_id: Some(turn),
         butler_goal_revision: None,
+        initial_workspaces: None,
     };
     let result = REMOTE
         .scope(

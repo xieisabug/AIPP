@@ -1822,6 +1822,7 @@ async fn enqueue_butler_main_followup(
             butler_intent: None,
             client_request_id: None,
             butler_goal_revision: None,
+            initial_workspaces: None,
         };
 
         FOLLOWUP_KEYS
@@ -3280,6 +3281,7 @@ async fn enqueue_butler_task_attention_followup(
         butler_intent: None,
         client_request_id: None,
         butler_goal_revision: None,
+        initial_workspaces: None,
     };
 
     ask_ai(
@@ -3876,6 +3878,7 @@ async fn spawn_butler_task_inner(
         butler_intent: None,
         client_request_id: None,
         butler_goal_revision: None,
+        initial_workspaces: None,
     };
 
     let updated_conversation = conversation_repo

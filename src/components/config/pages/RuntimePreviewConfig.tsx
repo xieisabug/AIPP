@@ -18,6 +18,7 @@ import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName
 import { useVersionManager } from "@/hooks/feature/useVersionManager";
 import { useUnsavedLeaveGuard } from "@/hooks/useUnsavedLeaveGuard";
 import { parseSubNav, useSettingsAnchorHighlight } from "@/lib/settingsNavigation";
+import type { WorktreeSettings } from "@/data/AgentWorkspace";
 import { getErrorMessage } from "@/utils/error";
 import SettingsPageShell from "./SettingsPageShell";
 
@@ -72,6 +73,13 @@ function normalizePolicy(raw: any): PreviewExternalResourcePolicy {
     };
 }
 
+const DEFAULT_WORKTREE_SETTINGS: WorktreeSettings = {
+    location_template: "{repo_parent}/{repo}.worktrees/{branch}",
+    branch_prefix: "aipp/",
+    start_from_remote: true,
+    copy_ignored: true,
+};
+
 interface RuntimePreviewConfigProps {
     subNav?: string;
     onSubNavConsumed?: () => void;
@@ -91,6 +99,42 @@ export const RuntimePreviewConfig: React.FC<RuntimePreviewConfigProps> = ({
     const [newDomain, setNewDomain] = useState("");
     const [anchor, setAnchor] = useState<string | null>(null);
     const baselineJsonRef = useRef("");
+    const [wtSettings, setWtSettings] = useState<WorktreeSettings>(DEFAULT_WORKTREE_SETTINGS);
+    const [wtBaseline, setWtBaseline] = useState<WorktreeSettings>(DEFAULT_WORKTREE_SETTINGS);
+    const [savingWt, setSavingWt] = useState(false);
+
+    useEffect(() => {
+        let active = true;
+        invoke<WorktreeSettings>("get_worktree_settings")
+            .then((loaded) => {
+                if (!active) return;
+                setWtSettings(loaded);
+                setWtBaseline(loaded);
+            })
+            .catch(() => undefined);
+        return () => { active = false; };
+    }, []);
+
+    const wtDirty = JSON.stringify(wtSettings) !== JSON.stringify(wtBaseline);
+    const wtPreviewExample = wtSettings.location_template
+        .replace("{repo_parent}", "E:/workspace/rust")
+        .replace("{repo}", "aipp")
+        .replace("{branch}", `${(wtSettings.branch_prefix || "aipp/").replace(/\//g, "-")}feature-name`)
+        .replace(/\//g, "\\");
+
+    const handleSaveWorktree = useCallback(async () => {
+        setSavingWt(true);
+        try {
+            const saved = await invoke<WorktreeSettings>("save_worktree_settings", { settings: wtSettings });
+            setWtSettings(saved);
+            setWtBaseline(saved);
+            toast.success("已保存 Git 工作树设置");
+        } catch (err) {
+            toast.error("保存 Git 工作树设置失败", { description: getErrorMessage(err) });
+        } finally {
+            setSavingWt(false);
+        }
+    }, [wtSettings]);
 
     useEffect(() => {
         if (!subNav) return;
@@ -439,6 +483,101 @@ export const RuntimePreviewConfig: React.FC<RuntimePreviewConfigProps> = ({
                             ) : null}
                         </div>
                     ) : null}
+                </SettingsGroup>
+
+                <SettingsGroup
+                    id="git-worktree"
+                    title="Git 工作树"
+                    description="全局工作树默认规则：新建群聊或对话工作树时使用，已建好的工作树不受影响。"
+                    action={
+                        <div className="flex items-center gap-2">
+                            {wtDirty ? (
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={savingWt}
+                                    onClick={() => setWtSettings(wtBaseline)}
+                                >
+                                    重置
+                                </Button>
+                            ) : null}
+                            <Button
+                                type="button"
+                                size="sm"
+                                disabled={!wtDirty || savingWt}
+                                onClick={() => void handleSaveWorktree()}
+                            >
+                                {savingWt ? "保存中…" : "保存工作树设置"}
+                            </Button>
+                        </div>
+                    }
+                >
+                    <div className={stackedRowClassName}>
+                        <SettingRowText
+                            label="默认位置模板"
+                            description="可用变量：{repo_parent} 仓库上级目录，{repo} 仓库目录名，{branch} 分支名（/ 替换为 -）。重名自动追加 -2、-3。"
+                        />
+                        <div className="flex items-center gap-2">
+                            <Input
+                                className="font-mono text-xs"
+                                value={wtSettings.location_template}
+                                onChange={(e) => setWtSettings((prev) => ({ ...prev, location_template: e.target.value }))}
+                                placeholder="{repo_parent}/{repo}.worktrees/{branch}"
+                            />
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                    setWtSettings((prev) => ({
+                                        ...prev,
+                                        location_template: DEFAULT_WORKTREE_SETTINGS.location_template,
+                                    }))
+                                }
+                            >
+                                恢复默认
+                            </Button>
+                        </div>
+                        <div className="rounded-md bg-muted/60 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground break-all">
+                            示例：{wtPreviewExample}
+                        </div>
+                    </div>
+
+                    <div className={settingRowClassName}>
+                        <SettingRowText
+                            label="默认分支名前缀"
+                            description="新建工作树分支时自动加在名称前面，例如 aipp/。"
+                        />
+                        <Input
+                            className="w-36 shrink-0 font-mono text-xs"
+                            value={wtSettings.branch_prefix}
+                            onChange={(e) => setWtSettings((prev) => ({ ...prev, branch_prefix: e.target.value }))}
+                            placeholder="aipp/"
+                        />
+                    </div>
+
+                    <div className={settingRowClassName}>
+                        <SettingRowText
+                            label="从远程最新提交开始"
+                            description="新建工作树前先拉取基线分支的远程版本；无远程或离线时自动改用本地分支。"
+                        />
+                        <Switch
+                            checked={wtSettings.start_from_remote}
+                            onCheckedChange={(checked) => setWtSettings((prev) => ({ ...prev, start_from_remote: checked }))}
+                        />
+                    </div>
+
+                    <div className={settingRowClassName}>
+                        <SettingRowText
+                            label="复制被忽略的文件"
+                            description="按仓库根目录的 .worktreeinclude 清单复制 .env 等被 git 忽略的本地文件。"
+                        />
+                        <Switch
+                            checked={wtSettings.copy_ignored}
+                            onCheckedChange={(checked) => setWtSettings((prev) => ({ ...prev, copy_ignored: checked }))}
+                        />
+                    </div>
                 </SettingsGroup>
 
                 <SettingsGroup

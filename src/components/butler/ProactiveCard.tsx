@@ -54,18 +54,18 @@ export default function ProactiveCard({ data, conversation, message, grouped }: 
                 if (reply.status === "sent" && reply.conversation) showConversation(reply.conversation, reply.message);
             } else {
                 await changeItem(data.item, confirmation?.revision ?? item?.revision ?? data.revision, action, data.delivery);
-                setReceipt(action === "snooze" ? "明天再提醒" : action === "dismiss" ? "已停止跟进" : "已确认本次提醒");
+                setReceipt(action === "dismiss" ? "已停止跟进" : "已确认本次提醒");
             }
         } catch (error) { toast.error(String(error)); }
         finally { setBusy(false); }
     }
+    // 详情优先展开简报；没有简报时跳回触发它的原话。
+    const detail = !local ? undefined : data.brief
+        ? { label: showBrief ? "收起详情" : "查看详情", run: () => setShowBrief(!showBrief) }
+        : data.position > 0 ? { label: "查看详情", run: () => showConversation(data.source, data.position) } : undefined;
+    const small = "h-6 px-2 text-xs";
     return <div className="mt-2 space-y-2 border-t pt-2 text-xs">
         {grouped && item?.title && <p>{item.title}</p>}
-        <div className="flex items-center gap-3 text-muted-foreground">
-            <span>{data.kind === "proposal" ? "主动建议" : data.kind === "milestone" ? "纪念日关怀" : data.brief ? "提前准备" : "管家整理"}</span>
-            {local && data.position > 0 && <button type="button" className="underline" onClick={() => showConversation(data.source, data.position)}>查看原话</button>}
-            {local && data.brief && <button type="button" className="underline" onClick={() => setShowBrief(!showBrief)}>{showBrief ? "收起简报" : "查看简报"}</button>}
-        </div>
         {showBrief && data.brief && <MessagePreviewToolCall conversationId={conversation} parameters={JSON.stringify({ message_id: data.brief, title: "预研简报" })} />}
         {confirmation?.status === "confirm" && <p className="whitespace-pre-wrap">{confirmation.redirected ? "原联系人不可用，改由" : "交给"} {confirmation.name} 执行：{confirmation.instruction}</p>}
         {draft !== undefined && <label className="block">待执行指令
@@ -73,13 +73,16 @@ export default function ProactiveCard({ data, conversation, message, grouped }: 
             <Button size="sm" disabled={busy || !draft.trim()} onClick={() => void act("edit")}>保存并核对</Button>
             <Button size="sm" variant="ghost" onClick={() => setDraft(undefined)}>取消</Button></label>}
         {receipt || confirmation?.status === "sent" || confirmation?.status === "pending"
-            ? <p role="status">{receipt || (confirmation?.status === "sent" ? "已派发" : "等待目标会话空闲")}</p>
-            : local && <div className="flex flex-wrap gap-1">
-                {data.kind === "proposal" ? <><Button size="sm" disabled={busy || !confirmation || draft !== undefined} onClick={() => void act("accept")}>采纳并执行</Button>
-                    <Button size="sm" variant="ghost" disabled={busy || !confirmation} onClick={() => setDraft(confirmation?.instruction)}>改一下再发</Button></>
-                    : <><Button size="sm" variant="outline" disabled={busy} onClick={() => void act("done")}>知道了</Button>
-                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act("snooze")}>明天再提醒</Button></>}
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act("dismiss")}>{data.kind === "proposal" ? "暂不需要" : "不再跟进"}</Button>
+            ? <div className="flex items-center gap-1">
+                <p role="status" className="text-muted-foreground">{receipt || (confirmation?.status === "sent" ? "已派发" : "等待目标会话空闲")}</p>
+                {detail && <Button size="sm" variant="ghost" className={small} onClick={detail.run}>{detail.label}</Button>}
+            </div>
+            : local && <div className="flex flex-wrap items-center gap-1">
+                {data.kind === "proposal" ? <><Button size="sm" className={small} disabled={busy || !confirmation || draft !== undefined} onClick={() => void act("accept")}>采纳并执行</Button>
+                    <Button size="sm" variant="ghost" className={small} disabled={busy || !confirmation} onClick={() => setDraft(confirmation?.instruction)}>改一下再发</Button>
+                    <Button size="sm" variant="ghost" className={small} disabled={busy} onClick={() => void act("dismiss")}>暂不需要</Button></>
+                    : <Button size="sm" variant="outline" className={small} disabled={busy} onClick={() => void act("done")}>知道了</Button>}
+                {detail && <Button size="sm" variant="ghost" className={small} onClick={detail.run}>{detail.label}</Button>}
             </div>}
     </div>;
 }

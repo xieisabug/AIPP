@@ -1604,6 +1604,31 @@ async fn compose_conversation_instructions(
         assistant_prompt_result
     };
 
+    // 普通助手工作区上下文（394 + 379）：当本会话绑定了工作区/工作树时告知模型当前工作目录集合。
+    let assistant_prompt_result = if assistant_detail.assistant.assistant_type != Some(4) {
+        if let Some(conv) = conversation {
+            if let Ok(ws) = crate::api::ai::working_directory::resolve_conversation_workspaces(app_handle, conv.id, true) {
+                if !ws.slots.is_empty() {
+                    let mut lines = vec!["## 当前会话工作区".to_string()];
+                    for slot in &ws.slots {
+                        let role = if slot.is_primary { "主工作区" } else { "附加工作区" };
+                        let wt = if slot.worktree_id.is_some() { "（Git 工作树）" } else { "" };
+                        lines.push(format!("- {role}{wt}：{}", slot.path));
+                    }
+                    format!("{}\n\n{}", assistant_prompt_result, lines.join("\n"))
+                } else {
+                    assistant_prompt_result
+                }
+            } else {
+                assistant_prompt_result
+            }
+        } else {
+            assistant_prompt_result
+        }
+    } else {
+        assistant_prompt_result
+    };
+
     Ok((assistant_prompt_result, native_butler_role, butler_mode_conversation))
 }
 
@@ -3620,7 +3645,7 @@ pub async fn regenerate_ai(
         let request = AiRequest {
             conversation_id: conversation_id.to_string(), assistant_id, prompt,
             model: None, override_model_id: None, temperature: None, top_p: None, max_tokens: None,
-            stream: None, attachment_list: Some(attachment_ids), quote: None, butler_intent: None, client_request_id: None, butler_goal_revision: None,
+            stream: None, attachment_list: Some(attachment_ids), quote: None, butler_intent: None, client_request_id: None, butler_goal_revision: None, initial_workspaces: None,
         };
         return ask_ai(app_handle.clone(), app_handle.state(), app_handle.state(), feature_config_state,
             message_token_manager, activity_manager, window, request, None, None, None, None, None).await;
@@ -4332,6 +4357,13 @@ async fn initialize_conversation(
             &db_init_message_list,
             user_metadata.as_deref(),
         )?;
+        // 新建对话前选择的工作区/工作树，在会话刚落库时立刻绑定，确保首轮 Agent 启动直接生效。
+        if let Some(initial) = request.initial_workspaces.as_ref().filter(|v| !v.is_empty()) {
+            let mut conn = db.get_connection()?;
+            let tx = conn.transaction()?;
+            crate::db::workspace_db::replace_conversation_workspaces(&tx, conversation.id, initial)?;
+            tx.commit()?;
+        }
         // 获取用户消息的 ID（第二条消息是 user 类型）
         let user_msg_id =
             created_messages.iter().find(|m| m.message_type == "user").map(|m| m.id).unwrap_or(0);

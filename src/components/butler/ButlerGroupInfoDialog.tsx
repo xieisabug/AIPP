@@ -12,6 +12,7 @@ import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupAvatar from "./ButlerGroupAvatar";
 import { GroupAppSettings } from "./groupApps";
 import ButlerMemoryPanel from "./ButlerMemoryPanel";
+import ButlerGroupWorkspaceTab from "./ButlerGroupWorkspaceTab";
 import { getGroupFeishu, onButlerGroupChanged, syncGroupToFeishu, unbindGroupFeishu, type GroupFeishuState, type FeishuPermissionTicket } from "@/services/butlerGroupService";
 
 interface Props {
@@ -139,7 +140,7 @@ export default function ButlerGroupInfoDialog({ groupId, name, members, returnFo
                 event.preventDefault();
                 returnFocusRef.current.focus();
             }}>
-            <CompactDialogHeader title="群聊信息" description="群成员、记忆与设置" showCloseButton={!saving} />
+            <CompactDialogHeader title="群聊信息" description="群成员、工作区、记忆与设置" showCloseButton={!saving} />
             <div className="flex shrink-0 items-center gap-4 px-4 pt-4 pb-3 sm:px-5">
                 <ButlerGroupAvatar members={members} size={52} />
                 <div className="min-w-0 flex-1">
@@ -163,6 +164,7 @@ export default function ButlerGroupInfoDialog({ groupId, name, members, returnFo
                 <div className="shrink-0 border-b border-border/60 px-4 pb-2.5 sm:px-5">
                     <TabsList className="grid w-full grid-cols-4">
                         <TabsTrigger value="members">成员</TabsTrigger>
+                        <TabsTrigger value="workspace">工作区</TabsTrigger>
                         <TabsTrigger value="memory">记忆</TabsTrigger>
                         <TabsTrigger value="apps">群应用</TabsTrigger>
                         <TabsTrigger value="settings">设置</TabsTrigger>
@@ -192,6 +194,9 @@ export default function ButlerGroupInfoDialog({ groupId, name, members, returnFo
                             </li>;
                         })}
                     </ul>
+                </TabsContent>
+                <TabsContent value="workspace" className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
+                    <ButlerGroupWorkspaceTab groupId={groupId} />
                 </TabsContent>
                 <TabsContent value="memory" className="min-h-0 overflow-y-auto px-4 py-4 sm:px-5">
                     <ButlerMemoryPanel conversationId={groupId} scope="group" />

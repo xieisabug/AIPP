@@ -348,6 +348,7 @@ pub struct ClaudeSdkConfig {
     pub instance_id: Option<i64>,
     pub cli_command: String,
     pub working_directory: PathBuf,
+    pub additional_directories: Vec<PathBuf>,
     pub env_vars: HashMap<String, String>,
     pub model: Option<String>,
     pub permission_mode: Option<String>,
@@ -635,6 +636,7 @@ pub fn extract_claude_sdk_config(
         instance_id: None,
         cli_command,
         working_directory,
+        additional_directories: Vec::new(),
         env_vars,
         model,
         permission_mode,
@@ -656,7 +658,8 @@ pub fn extract_claude_sdk_config(
 
 pub fn refresh_claude_session_signature(config: &mut ClaudeSdkConfig) {
     config.session_signature = serde_json::to_string(&json!({
-        "instance_id": config.instance_id, "cli": config.cli_command, "cwd": config.working_directory, "model": config.model,
+        "instance_id": config.instance_id, "cli": config.cli_command, "cwd": config.working_directory,
+        "additional_dirs": config.additional_directories, "model": config.model,
         "interactive_permissions": config.interactive_permissions, "effort": config.effort, "env": config.env_vars,
         "selected_mcp": config.selected_mcp_tools_payload,
         "instructions": config.butler_instructions,
@@ -1455,6 +1458,9 @@ fn build_claude_command(
     }
     command.args(["--permission-mode", config.permission_mode.as_deref().unwrap_or("default")]);
     if let Some(effort) = &config.effort { command.args(["--effort", effort]); }
+    for dir in &config.additional_directories {
+        command.arg("--add-dir").arg(dir);
+    }
     command.current_dir(&config.working_directory).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     command
 }
@@ -2784,6 +2790,50 @@ mod tests {
             Some("继续")
         );
         assert!(updated.get("questions").is_some());
+    }
+
+    #[test]
+    fn test_claude_command_emits_repeatable_add_dir_and_updates_signature() {
+        let mut config = ClaudeSdkConfig {
+            instance_id: Some(1),
+            cli_command: "claude".to_string(),
+            working_directory: PathBuf::from("/repo/main"),
+            additional_directories: vec![PathBuf::from("/repo/lib"), PathBuf::from("/repo/shared")],
+            env_vars: HashMap::new(),
+            model: None,
+            permission_mode: None,
+            turn_permission_mode: None,
+            interactive_permissions: false,
+            effort: None,
+            model_choices: vec![],
+            resolved_model: None,
+            butler_instructions: None,
+            instructions_file: None,
+            selected_mcp_tools_payload: String::new(),
+            mcp_config_file: None,
+            mcp_scope: None,
+            session_signature: String::new(),
+        };
+        let cmd = build_claude_command(&config, None, std::path::Path::new("claude"));
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let add_dir_positions: Vec<usize> = args
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| (a == "--add-dir").then_some(i))
+            .collect();
+        assert_eq!(add_dir_positions.len(), 2);
+        assert_eq!(args[add_dir_positions[0] + 1], "/repo/lib");
+        assert_eq!(args[add_dir_positions[1] + 1], "/repo/shared");
+
+        refresh_claude_session_signature(&mut config);
+        let sig_two = config.session_signature.clone();
+        config.additional_directories.pop();
+        refresh_claude_session_signature(&mut config);
+        assert_ne!(sig_two, config.session_signature);
     }
 }
 
