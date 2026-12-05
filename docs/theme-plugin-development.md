@@ -45,6 +45,8 @@ Theme Plugin **不直接修改宿主源码**，而是通过宿主提供的 `Syst
 
 `index.html` 启动脚本会在 React 挂载前读取 `theme-mode/theme-name` 与 plugin registry，预先应用主题，减少闪烁（FOUC）。
 
+启动加载画面（`.aipp-loading-screen`）直接使用通用色板：背景 `--background`、标题 `--foreground`、说明 `--muted-foreground`、转圈 `--muted` / `--primary`。主题只要定义好这些变量，加载画面就会自动跟随，无需额外 CSS。
+
 ---
 
 ## 3. 插件工程结构

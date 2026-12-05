@@ -129,21 +129,25 @@
         })();
     </script>
     <style>
-        /* 使用CSS媒体查询确保加载屏幕立即响应系统主题 */
+        /*
+         * 加载画面直接取主题的通用色板（--background/--foreground/--primary/--muted…），
+         * 内置主题与插件主题无需额外 CSS 即可生效。release 包里主题样式表在 <head> 里阻塞渲染，
+         * 插件主题由上面的启动脚本预注入；兜底值只在开发模式（样式由 JS 注入）首帧用到。
+         */
         :root {
-            /* 亮色模式的加载屏幕颜色 */
-            --loading-bg: #ffffff;
-            --loading-text: #666666;
-            --loading-spinner-bg: #f3f3f3;
-            --loading-spinner-accent: #27272a;
+            --loading-bg: hsl(var(--background, 0 0% 100%));
+            --loading-text: hsl(var(--foreground, 240 10% 3.9%));
+            --loading-text-muted: hsl(var(--muted-foreground, 240 3.8% 46.1%));
+            --loading-spinner-bg: hsl(var(--muted, 240 4.8% 95.9%));
+            --loading-spinner-accent: hsl(var(--primary, 240 5.9% 10%));
         }
 
-        /* 为JavaScript设置的dark类提供覆盖 */
         .dark {
-            --loading-bg: hsl(240, 10%, 3.9%);
-            --loading-text: hsl(0, 0%, 98%);
-            --loading-spinner-bg: hsl(240, 3.7%, 15.9%);
-            --loading-spinner-accent: #fafafa;
+            --loading-bg: hsl(var(--background, 240 10% 3.9%));
+            --loading-text: hsl(var(--foreground, 0 0% 98%));
+            --loading-text-muted: hsl(var(--muted-foreground, 240 5% 64.9%));
+            --loading-spinner-bg: hsl(var(--muted, 240 3.7% 15.9%));
+            --loading-spinner-accent: hsl(var(--primary, 0 0% 98%));
         }
 
         body {
@@ -202,7 +206,7 @@
             max-width: 28ch;
             font-size: 14px;
             line-height: 1.7;
-            opacity: 0.75;
+            color: var(--loading-text-muted);
         }
 
         @media (prefers-reduced-motion: reduce) {
