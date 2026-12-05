@@ -498,8 +498,15 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             ((forceScroll?: boolean, behaviorOverride?: ScrollBehavior) => void) | null
         >(null);
 
-        // AI响应状态管理
-        const [aiIsResponsing, setAiIsResponsing] = useState<boolean>(false);
+        // 后端运行状态返回前，只沿用本次打开会话期间的发送和流式事件。
+        const [localReply, setLocalReply] = useState({ conversationId, running: false });
+        if (localReply.conversationId !== conversationId) {
+            setLocalReply({ conversationId, running: false });
+        }
+        const setAiIsResponsing = useCallback((running: boolean) => {
+            setLocalReply(previous => previous.conversationId === conversationId && previous.running !== running
+                ? { conversationId, running } : previous);
+        }, [conversationId]);
 
         const [showBackToBottom, setShowBackToBottom] = useState(false);
         const inputAreaRef = useRef<InputAreaRef>(null);
@@ -757,14 +764,14 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
 
         const handleAiResponseComplete = useCallback(() => {
             setAiIsResponsing(false);
-        }, []);
+        }, [setAiIsResponsing]);
 
         const handleError = useCallback((errorMessage: string) => {
             console.error("Stream error from conversation events:", errorMessage);
             // 确保AI响应状态被重置
             setAiIsResponsing(false);
             // 不再显示toast，错误信息将在对话框中显示
-        }, []);
+        }, [setAiIsResponsing]);
 
         const handleMCPToolCallUpdate = useCallback((mcpUpdateData: MCPToolCallUpdateEvent) => {
             console.log("ConversationUI received MCP update:", mcpUpdateData);
@@ -1048,17 +1055,9 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             conversationId,
         ]);
 
-        const effectiveAiIsResponsing = useMemo(() => {
-            if (runtimeState && runtimeState.conversation_id === Number(conversationId || 0)) {
-                return runtimeState.is_running;
-            }
-            return aiIsResponsing;
-        }, [
-            aiIsResponsing,
-            runtimeState?.conversation_id,
-            runtimeState?.is_running,
-            conversationId,
-        ]);
+        const effectiveAiIsResponsing = runtimeState?.conversation_id === Number(conversationId || 0)
+            ? runtimeState.is_running
+            : localReply.conversationId === conversationId && localReply.running;
 
         const queuedDisplayMessages = useMemo<Message[]>(() => {
             return queuedMessages.map((queued) => {
@@ -2422,6 +2421,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // 监听错误通知事件
         useEffect(() => {
             const unsubscribe = listen<{ conversation_id: number | null, error_message: string }>("conversation-window-error-notification", (event) => {
+                if (event.payload.conversation_id != null && String(event.payload.conversation_id) !== conversationId) return;
                 const { error_message: errorMessage } = event.payload;
                 console.error("Received error notification:", errorMessage);
 
@@ -2437,7 +2437,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     unsubscribe.then((f) => f());
                 }
             };
-        }, [clearShiningMessages]);
+        }, [conversationId, setAiIsResponsing, clearShiningMessages]);
 
         useEffect(() => {
             if (!inlineInteractionVisible) {
