@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import {
+    fetchButlerInteractions,
+    getCachedButlerInteractions,
+    invalidateConversationSnapshot,
+} from "@/services/conversationSnapshotCache";
 import { AskUserQuestionCard, PreviewFileCard, type AskUserQuestionRequest, type PreviewFileRequest } from "@/components/InlineInteractionCards";
 import type { InlineInteractionItem } from "@/components/ConversationUI";
 import type { AgentActivityEvent, MCPToolCallUpdateEvent } from "@/data/Conversation";
@@ -29,24 +34,34 @@ export function useButlerInteractions(conversationId: number, enabled: boolean) 
         if (!enabled || !conversationId) return;
         let active = true;
         let revision = 0;
-        async function refresh() {
+        const cached = getCachedButlerInteractions(conversationId);
+        if (cached) {
+            setSnapshot({ id: conversationId, rows: cached });
+        }
+        async function refresh(force = false) {
             const ticket = ++revision;
             try {
-                const rows = await invoke<InteractionRow[]>("list_butler_interactions", { conversationId });
+                const rows = await fetchButlerInteractions(conversationId, { force });
                 if (active && ticket === revision) setSnapshot({ id: conversationId, rows });
             } catch (error) {
                 if (active) console.error("读取管家交互记录失败", conversationId, error);
             }
         }
+        const onChanged = () => {
+            invalidateConversationSnapshot(conversationId);
+            void refresh(true);
+        };
         const subscriptions = [
-            listen<number>("butler_interactions_changed", e => { if (e.payload === conversationId) void refresh(); }),
+            listen<number>("butler_interactions_changed", e => { if (e.payload === conversationId) onChanged(); }),
             ...["ask-user-question-request", "preview-file-request", "preview-code-request"].map(event =>
-                listen<{ conversation_id?: number }>(event, e => { if (e.payload.conversation_id === conversationId) void refresh(); })),
+                listen<{ conversation_id?: number }>(event, e => { if (e.payload.conversation_id === conversationId) onChanged(); })),
         ];
-        void Promise.all(subscriptions).then(refresh).catch(console.error);
+        void refresh(Boolean(cached));
         return () => { active = false; subscriptions.forEach(p => void p.then(off => off()).catch(console.error)); };
     }, [conversationId, enabled]);
-    return enabled && snapshot?.id === conversationId ? snapshot.rows : undefined;
+    if (!enabled || !conversationId) return undefined;
+    if (snapshot?.id === conversationId) return snapshot.rows;
+    return getCachedButlerInteractions(conversationId);
 }
 
 function HistoricalFile({ requestId, conversationId }: { requestId: string; conversationId: number }) {

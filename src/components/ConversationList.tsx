@@ -22,6 +22,10 @@ import ButlerAvatar from "./butler/ButlerAvatar";
 import { appearanceKey, defaultAppearance, parseAppearance, type ButlerAppearance } from "./butler/butlerAppearance";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useIsMobilePlatform } from "../hooks/use-platform";
+import {
+    invalidateConversationSnapshot,
+    prefetchConversation,
+} from "@/services/conversationSnapshotCache";
 
 const LONG_PRESS_DELAY_MS = 500;
 const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
@@ -124,10 +128,17 @@ const ConversationItem = memo(function ConversationItem({
             data-aipp-slot="chat-conversation-list-item"
             data-status={status}
             {...longPress.handlers}
+            onPointerDown={(event) => {
+                if (!isSelected) prefetchConversation(conversation.id);
+                longPress.handlers.onPointerDown?.(event);
+            }}
             onContextMenu={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
                 openMenu();
+            }}
+            onPointerEnter={() => {
+                if (!isSelected) prefetchConversation(conversation.id);
             }}
             onClick={() => {
                 if (longPress.consumeClick()) return;
@@ -302,6 +313,44 @@ const ConversationList = memo(function ConversationList({
         return () => container.removeEventListener("scroll", handleScroll);
     }, [hasMoreData, isLoadingMore, loadNextPage]);
 
+    // Warm up the top 5 most recent conversations on idle so clicking any recent chat is instant.
+    useEffect(() => {
+        if (conversations.length === 0) return;
+        const activeId = Number(conversationId || 0);
+        const candidates = conversations
+            .filter((item) => item.id > 0 && item.id !== activeId)
+            .slice(0, 5)
+            .map((item) => item.id);
+        if (candidates.length === 0) return;
+        let cancelled = false;
+        let index = 0;
+        let idleId: number | null = null;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        const pump = () => {
+            if (cancelled || index >= candidates.length) return;
+            prefetchConversation(candidates[index++]);
+            if (index < candidates.length) {
+                timerId = setTimeout(scheduleNext, 120);
+            }
+        };
+        const scheduleNext = () => {
+            if (cancelled) return;
+            if (typeof window.requestIdleCallback === "function") {
+                idleId = window.requestIdleCallback(pump, { timeout: 1500 });
+            } else {
+                timerId = setTimeout(pump, 120);
+            }
+        };
+        timerId = setTimeout(scheduleNext, 300);
+        return () => {
+            cancelled = true;
+            if (idleId !== null && typeof window.cancelIdleCallback === "function") {
+                window.cancelIdleCallback(idleId);
+            }
+            if (timerId !== null) clearTimeout(timerId);
+        };
+    }, [conversations.length > 0 ? conversations[0]?.id : 0]);
+
     const [titleEditDialogIsOpen, setTitleEditDialogIsOpen] =
         useState<boolean>(false);
     const [editingConversationId, setEditingConversationId] =
@@ -339,6 +388,7 @@ const ConversationList = memo(function ConversationList({
                     number,
                     string,
                 ];
+                invalidateConversationSnapshot(conversationIdFromEvent);
 
                 setConversations((prev) => {
                     const index = prev.findIndex(

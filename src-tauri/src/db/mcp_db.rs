@@ -262,9 +262,10 @@ impl MCPDatabase {
     #[instrument(level = "trace", skip(app_handle))]
     pub fn new(app_handle: &tauri::AppHandle) -> Result<Self> {
         let db_path = Self::db_path(app_handle).map_err(DbError::InvalidParameterName)?;
-        let conn = Connection::open(db_path)?;
+        let conn = Connection::open(&db_path)?;
+        super::ensure_wal_once(&conn, &db_path)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL;\nPRAGMA synchronous=NORMAL;\nPRAGMA foreign_keys=ON;\nPRAGMA busy_timeout=5000;",
+            "PRAGMA synchronous=NORMAL;\nPRAGMA foreign_keys=ON;\nPRAGMA busy_timeout=5000;",
         )?;
         Ok(MCPDatabase { conn })
     }
@@ -475,6 +476,10 @@ impl MCPDatabase {
         if !has_source {
             self.conn.execute("ALTER TABLE mcp_tool_catalog ADD COLUMN summary_source TEXT", [])?;
         }
+        self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_mcp_tool_call_conversation_created ON mcp_tool_call(conversation_id, created_time DESC)",
+            (),
+        )?;
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mcp_tool_catalog_server_tool_name ON mcp_tool_catalog(server_id, tool_name)",
             (),

@@ -441,21 +441,39 @@ export function useContextList({
 }: UseContextListOptions): UseContextListReturn {
     const [loadedMcpTools, setLoadedMcpTools] = useState<LoadedMcpToolItem[]>([]);
 
+    // Only re-fetch loaded MCP tools when conversationId changes or a load_mcp_tool call updates,
+    // avoiding a duplicate IPC round-trip on every unrelated tool call state change.
+    const loadToolVersion = useMemo(() => {
+        let key = "";
+        mcpToolCallStates.forEach((call, callId) => {
+            if (call.tool_name === "load_mcp_tool" || call.tool_name === "load_tool") {
+                key += `${callId}:${call.status}|`;
+            }
+        });
+        return key;
+    }, [mcpToolCallStates]);
+
     useEffect(() => {
         const cid = Number(conversationId);
         if (!conversationId || Number.isNaN(cid)) {
             setLoadedMcpTools([]);
             return;
         }
+        let cancelled = false;
         invoke<LoadedMcpToolItem[]>("get_conversation_loaded_mcp_tools", {
             conversationId: cid,
         })
-            .then((tools) => setLoadedMcpTools(tools))
+            .then((tools) => {
+                if (!cancelled) setLoadedMcpTools(tools);
+            })
             .catch((error) => {
-                console.warn("Failed to fetch loaded MCP tools", error);
-                setLoadedMcpTools([]);
+                if (!cancelled) {
+                    console.warn("Failed to fetch loaded MCP tools", error);
+                    setLoadedMcpTools([]);
+                }
             });
-    }, [conversationId, mcpToolCallStates]);
+        return () => { cancelled = true; };
+    }, [conversationId, loadToolVersion]);
 
     const contextItems = useMemo(() => {
         const items: ContextItem[] = [];

@@ -29,6 +29,11 @@ import { parseDatabaseTime } from "@/utils/messageOrdering";
 import { messageContainsPreviewCode } from "@/utils/previewCodeDetection";
 import { noteToolReview } from "@/hooks/toolReviewStore";
 import { invalidateMcpToolCall } from "@/services/conversationResourceCache";
+import {
+    fetchMcpToolCallsByConversation,
+    getCachedMcpToolCalls,
+    invalidateConversationMcpToolCalls,
+} from "@/services/conversationSnapshotCache";
 import { useMobileResume } from "./useMobileResume";
 import { finalizeStreamingEventWithPending } from "@/utils/streamingOverlayHandoff";
 
@@ -549,8 +554,8 @@ export function useConversationEvents(options: UseConversationEventsOptions) {
             }
 
             try {
-                const calls = await invoke<MCPToolCall[]>("get_mcp_tool_calls_by_conversation", {
-                    conversationId: conversationIdNum,
+                const calls = await fetchMcpToolCallsByConversation(conversationIdNum, {
+                    force: generationGuard !== undefined,
                 });
 
                 if (
@@ -952,6 +957,7 @@ export function useConversationEvents(options: UseConversationEventsOptions) {
                 invalidateMcpToolCall(mcpUpdateData.call_id);
 
                 // 更新MCP工具调用状态
+                invalidateConversationMcpToolCalls(mcpUpdateData.conversation_id);
                 setMCPToolCallStates((prev) => {
                     const newMap = new Map(prev);
                     const existing = newMap.get(mcpUpdateData.call_id);
@@ -1028,6 +1034,7 @@ export function useConversationEvents(options: UseConversationEventsOptions) {
                 activeMcpCallIdsRef.current = clearedActiveSet;
                 setActiveMcpCallIds(clearedActiveSet);
                 // 保留已完成的 MCP 工具调用状态（搜索结果等），仅移除进行中的
+                invalidateConversationMcpToolCalls(cancelData.conversation_id);
                 setMCPToolCallStates((prev) => {
                     const kept = new Map<number, MCPToolCallUpdateEvent>();
                     prev.forEach((state, callId) => {
@@ -1276,12 +1283,19 @@ export function useConversationEvents(options: UseConversationEventsOptions) {
         }
 
         const cancelRef = { cancelled: false };
+        const conversationIdNum = Number(options.conversationId);
+        const cachedCalls = conversationIdNum && !Number.isNaN(conversationIdNum)
+            ? getCachedMcpToolCalls(conversationIdNum)
+            : undefined;
+        if (cachedCalls) {
+            applyMcpToolCalls(cachedCalls);
+        }
         void refreshMcpToolCalls(cancelRef);
 
         return () => {
             cancelRef.cancelled = true;
         };
-    }, [options.conversationId, refreshMcpToolCalls]);
+    }, [options.conversationId, refreshMcpToolCalls, applyMcpToolCalls]);
 
     useEffect(() => {
         // Reset on (re-)mount — critical for React StrictMode double-mount cycle

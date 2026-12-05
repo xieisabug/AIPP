@@ -306,6 +306,10 @@ impl ConversationRepository {
         ConversationRepository { conn, write_lock }
     }
 
+    pub fn into_connection(self) -> Connection {
+        self.conn
+    }
+
     // 与简洁聊天一致，协作输入决定这一轮的最终答复是否面向用户。
     pub(crate) const PUBLIC_BUTLER_REPLY: &'static str = "r.finish_time IS NOT NULL
         AND r.message_type IN ('assistant','response') AND trim(r.content) NOT IN ('','[[NO_REPLY]]')
@@ -359,6 +363,19 @@ impl ConversationRepository {
     }
 
     pub fn open_butler_contact(&self, assistant_id: i64, name: &str) -> Result<i64> {
+        // Fast lock-free read path: existing contacts need neither the write mutex nor an INSERT.
+        if let Some(existing) = self
+            .conn
+            .query_row(
+                "SELECT id FROM conversation WHERE assistant_id=?1 AND conversation_kind='butler_contact'
+                 ORDER BY id LIMIT 1",
+                [assistant_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+        {
+            return Ok(existing);
+        }
         self.with_serialized_write(|conn| {
             // The guarded INSERT is one SQLite write statement even across connections.
             conn.execute(
@@ -945,13 +962,39 @@ impl MessageRepository {
         if has_goal {
             let snapshot=crate::db::butler_goal::prompt(&self.conn,conversation_id).map_err(|e|rusqlite::Error::InvalidParameterName(e.to_string()))?;
             messages.retain(|(m,_)| m.message_type != "system" || !(m.content.starts_with("<!-- compacted_ids:") || m.content.starts_with("<!-- compacted_range:")) || crate::db::butler_goal::checkpoint_is_current(&m.content,snapshot.as_deref()));
-            for (message,_) in &mut messages {
-                let stale:bool=self.conn.query_row("SELECT EXISTS(SELECT 1 FROM butler_goal_stale_message WHERE message_id=?1)",[message.id],|r|r.get(0))?;
-                if stale {
-                    let mut metadata:serde_json::Value=message.metadata_json.as_deref().and_then(|v|serde_json::from_str(v).ok()).unwrap_or_else(||serde_json::json!({}));
-                    if !metadata.is_object() {metadata=serde_json::json!({});}
-                    metadata["butler_goal_stale"]=serde_json::json!(true);
-                    message.metadata_json=Some(metadata.to_string());
+            if !messages.is_empty() {
+                // Single batch query instead of N+1 per-message EXISTS queries.
+                let stale_ids: std::collections::HashSet<i64> = if let Some(mid) = message_id {
+                    let is_stale: bool = self.conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM butler_goal_stale_message WHERE message_id=?1)",
+                        [mid],
+                        |r| r.get(0),
+                    )?;
+                    if is_stale { std::iter::once(mid).collect() } else { std::collections::HashSet::new() }
+                } else {
+                    let mut stale_stmt = self.conn.prepare(
+                        "SELECT s.message_id FROM butler_goal_stale_message s
+                         JOIN message m ON m.id = s.message_id
+                         WHERE m.conversation_id = ?1",
+                    )?;
+                    let ids = stale_stmt
+                        .query_map([conversation_id], |r| r.get::<_, i64>(0))?
+                        .collect::<Result<std::collections::HashSet<i64>>>()?;
+                    ids
+                };
+                if !stale_ids.is_empty() {
+                    for (message, _) in &mut messages {
+                        if stale_ids.contains(&message.id) {
+                            let mut metadata: serde_json::Value = message
+                                .metadata_json
+                                .as_deref()
+                                .and_then(|v| serde_json::from_str(v).ok())
+                                .unwrap_or_else(|| serde_json::json!({}));
+                            if !metadata.is_object() { metadata = serde_json::json!({}); }
+                            metadata["butler_goal_stale"] = serde_json::json!(true);
+                            message.metadata_json = Some(metadata.to_string());
+                        }
+                    }
                 }
             }
         }
@@ -2057,12 +2100,13 @@ impl ConversationDatabase {
     pub fn get_connection(&self) -> rusqlite::Result<Connection> {
         let conn = Connection::open(&self.db_path)?;
         // 性能优化：为所有连接设置更合适的 PRAGMA
-        // - WAL 能改善读写并发性能
+        // - WAL 只需对同一数据库文件执行一次，后续连接跳过以减少文件头锁探测
         // - synchronous=NORMAL 在保证安全的同时提升速度
         // - busy_timeout 防止短暂锁竞争导致的失败
         // - temp_store=MEMORY、适度增大 cache_size 提升查询性能
+        super::ensure_wal_once(&conn, &self.db_path)?;
         conn.execute_batch(
-            "PRAGMA journal_mode=WAL;\nPRAGMA synchronous=NORMAL;\nPRAGMA foreign_keys=ON;\nPRAGMA busy_timeout=5000;\nPRAGMA temp_store=MEMORY;\nPRAGMA cache_size=-20000;",
+            "PRAGMA synchronous=NORMAL;\nPRAGMA foreign_keys=ON;\nPRAGMA busy_timeout=5000;\nPRAGMA temp_store=MEMORY;\nPRAGMA cache_size=-20000;",
         )?;
         Ok(conn)
     }
@@ -2247,6 +2291,10 @@ impl ConversationDatabase {
         )?;
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_conversation_kind_hidden_created ON conversation(conversation_kind, is_hidden_from_normal_chat_list, created_time DESC)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_conversation_kind_assistant ON conversation(conversation_kind, assistant_id, id)",
             [],
         )?;
         conn.execute(
@@ -2491,6 +2539,10 @@ impl ConversationDatabase {
         ensure_column_exists(&conn, "butler_proactive_run", "trace_json", "TEXT NOT NULL DEFAULT '{}'")?;
         ensure_column_exists(&conn, "butler_proactive_watch", "pending_check_run", "TEXT")?;
         super::butler_goal::initialize_sync_schema(&conn)?;
+        super::butler_interactions::schema(&conn)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+        super::butler_question_history::schema(&conn)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
         super::workspace_db::schema(&conn)?;
 
         Ok(())

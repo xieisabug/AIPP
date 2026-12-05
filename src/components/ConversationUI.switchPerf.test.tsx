@@ -1,0 +1,161 @@
+import { act, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
+import ConversationUI from "./ConversationUI";
+import {
+    clearConversationSnapshotCache,
+    prefetchConversation,
+} from "@/services/conversationSnapshotCache";
+import type { ConversationWithMessages } from "@/data/Conversation";
+
+vi.mock("@tauri-apps/api/core", async () => ({ ...(await import("@/__tests__/mocks/tauri")), isTauri: () => false }));
+vi.mock("@/contexts/AntiLeakageContext", () => ({ useAntiLeakage: () => ({ resetReveal: vi.fn() }) }));
+vi.mock("./conversation/InputArea", () => ({ default: () => null }));
+
+function makeConversationSnapshot(id: number, count: number): ConversationWithMessages {
+    const base = Date.now() - count * 1000;
+    const messages = Array.from({ length: count }, (_, idx) => ({
+        id: id * 1000 + idx + 1,
+        conversation_id: id,
+        message_type: idx % 2 === 0 ? "user" : "response",
+        content: idx === count - 1 ? `最新消息-${id}` : `消息内容 ${id}-${idx}`,
+        llm_model_id: null,
+        created_time: new Date(base + idx * 1000),
+        start_time: new Date(base + idx * 1000),
+        finish_time: new Date(base + idx * 1000 + 200),
+        token_count: 10,
+        input_token_count: 5,
+        output_token_count: 5,
+        generation_group_id: null,
+        parent_group_id: null,
+        regenerate: null,
+    }));
+    return {
+        conversation: {
+            id,
+            name: `会话 ${id}`,
+            assistant_id: 2,
+            assistant_name: "测试助手",
+            created_time: new Date(base),
+            updated_time: new Date(),
+            conversation_kind: "butler_contact",
+        } as ConversationWithMessages["conversation"],
+        messages,
+    };
+}
+
+describe("ConversationUI instant switching & loading overlay", () => {
+    beforeEach(() => {
+        clearConversationSnapshotCache();
+        vi.mocked(invoke).mockClear();
+        for (const cmd of [
+            "get_all_feature_config",
+            "get_conversation_loaded_mcp_tools",
+            "get_mcp_tool_calls_by_conversation",
+            "get_todos",
+            "list_butler_interactions",
+            "list_butler_peer_posts",
+            "list_conversation_artifacts",
+            "list_queued_conversation_messages",
+            "list_native_choices",
+        ]) {
+            mockInvokeHandler(cmd, () => []);
+        }
+        mockInvokeHandler("get_assistant", () => ({ assistant: { assistant_type: 0 }, model: [] }));
+        mockInvokeHandler("get_platform", () => "windows");
+        mockInvokeHandler("get_selected_text_api", () => "");
+        mockInvokeHandler("get_acp_session_state", () => null);
+        mockInvokeHandler("get_conversation_runtime_state", args => ({
+            conversation_id: args?.conversationId,
+            is_running: false,
+            epoch: 1,
+            revision: 1,
+        }));
+        mockInvokeHandler("get_shine_state", () => ({ primary_target: { target_type: "none" } }));
+    });
+
+    it("renders prefetched/cached conversation synchronously with zero loading overlay", async () => {
+        const snapA = makeConversationSnapshot(101, 20);
+        const snapB = makeConversationSnapshot(102, 20);
+        mockInvokeHandler("get_conversation_with_messages", (args) =>
+            args?.conversationId === 101 ? snapA : snapB,
+        );
+
+        const props = {
+            windowLabel: "butler_experiment",
+            onChangeConversationId: vi.fn(),
+            pluginList: [],
+            hideHeader: true,
+            hideSidebar: true,
+        };
+        const view = render(<ConversationUI {...props} conversationId="101" />);
+        await screen.findByText("最新消息-101");
+
+        // Simulate hover/pointerdown prefetch on contact B before click.
+        prefetchConversation(102, { butler: true });
+        await vi.waitFor(() => {
+            expect(vi.mocked(invoke)).toHaveBeenCalledWith("get_conversation_with_messages", { conversationId: 102 });
+        });
+
+        // Switch to 102: must appear synchronously in the exact same render with NO loading overlay!
+        const t0 = performance.now();
+        view.rerender(<ConversationUI {...props} conversationId="102" />);
+        const switchMs = performance.now() - t0;
+
+        expect(screen.getByText("最新消息-102")).toBeInTheDocument();
+        expect(document.querySelector("[data-aipp-slot='chat-loading-overlay']")).toBeNull();
+        expect(document.querySelector("[data-aipp-initial-bottom-positioning='true']")).toBeNull();
+        console.log(`[PERF-TEST] Cached/prefetched ConversationUI switch time: ${switchMs.toFixed(2)}ms`);
+
+        // Switching BACK to 101 is also synchronous with zero overlay!
+        const t1 = performance.now();
+        view.rerender(<ConversationUI {...props} conversationId="101" />);
+        const switchBackMs = performance.now() - t1;
+        expect(screen.getByText("最新消息-101")).toBeInTheDocument();
+        expect(document.querySelector("[data-aipp-slot='chat-loading-overlay']")).toBeNull();
+        console.log(`[PERF-TEST] Revisit cached ConversationUI switch time: ${switchBackMs.toFixed(2)}ms`);
+    });
+
+    it("does not flash loading overlay on fast cold miss, but shows it when slow (>120ms)", async () => {
+        vi.useFakeTimers();
+        try {
+            let resolveSlow!: (snap: ConversationWithMessages) => void;
+            const snapFast = makeConversationSnapshot(201, 10);
+            const snapSlow = makeConversationSnapshot(202, 10);
+            mockInvokeHandler("get_conversation_with_messages", (args) => {
+                if (args?.conversationId === 201) return Promise.resolve(snapFast);
+                return new Promise<ConversationWithMessages>((r) => { resolveSlow = r; });
+            });
+
+            const props = {
+                onChangeConversationId: vi.fn(),
+                pluginList: [],
+                hideHeader: true,
+                hideSidebar: true,
+            };
+            const view = render(<ConversationUI {...props} conversationId="201" />);
+            // Before 120ms threshold: no loading overlay flash!
+            expect(document.querySelector("[data-aipp-slot='chat-loading-overlay']")).toBeNull();
+            await act(async () => { await Promise.resolve(); });
+            expect(screen.getByText("最新消息-201")).toBeInTheDocument();
+            expect(document.querySelector("[data-aipp-slot='chat-loading-overlay']")).toBeNull();
+
+            // Switch to slow uncached conversation 202
+            view.rerender(<ConversationUI {...props} conversationId="202" />);
+            expect(document.querySelector("[data-aipp-slot='chat-loading-overlay']")).toBeNull();
+
+            // After 130ms of waiting, loading overlay appears so the user gets feedback
+            await act(async () => { vi.advanceTimersByTime(130); });
+            expect(document.querySelector("[data-aipp-slot='chat-loading-overlay']")).not.toBeNull();
+            expect(screen.getByText("正在读取对话…")).toBeInTheDocument();
+
+            // Once slow response resolves, overlay clears and message renders
+            await act(async () => { resolveSlow(snapSlow); });
+            expect(screen.getByText("最新消息-202")).toBeInTheDocument();
+            expect(document.querySelector("[data-aipp-slot='chat-loading-overlay']")).toBeNull();
+            view.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

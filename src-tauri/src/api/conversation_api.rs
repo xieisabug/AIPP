@@ -159,6 +159,10 @@ pub fn build_large_message_preview_metadata(
     if message_type != "response" {
         return None;
     }
+    // A substring's char count can never exceed the outer string's byte length.
+    if content.len() < LARGE_MCP_PAYLOAD_CHAR_THRESHOLD {
+        return None;
+    }
     if !content.contains("MCP_TOOL_CALL") && !content.contains("<mcp_tool_call") {
         return None;
     }
@@ -473,10 +477,12 @@ pub fn conversation_exists(app_handle: tauri::AppHandle, conversation_id: i64) -
 }
 
 fn build_message_details(messages: Vec<(Message, Option<MessageAttachment>)>, butler: bool) -> Vec<MessageDetail> {
-    let mut grouped = HashMap::new();
+    let mut grouped: HashMap<i64, (Message, Vec<MessageAttachment>)> = HashMap::with_capacity(messages.len());
     for (message, attachment) in messages {
         let (_, attachments) = grouped.entry(message.id).or_insert_with(|| (message, Vec::new()));
-        attachments.extend(attachment);
+        if let Some(att) = attachment {
+            attachments.push(att);
+        }
     }
     grouped.into_values().map(|(row, files)| message_detail(row, files, butler)).collect()
 }
@@ -537,36 +543,43 @@ pub async fn get_conversation_with_messages(
 
     let db = ConversationDatabase::new(&app_handle).map_err(|e| e.to_string())?;
 
-    // 查询 conversation
-    let conv_query_start = Instant::now();
-    let conversation = db
-        .conversation_repo()
-        .unwrap()
-        .read(conversation_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "Conversation not found".to_string())?;
-    let conv_query_duration = conv_query_start.elapsed();
+    // Offload synchronous SQLite + message assembly to blocking pool and reuse a single connection.
+    let (conversation, final_messages, conv_query_duration, msg_query_duration, process_duration, version_duration) =
+        tokio::task::spawn_blocking(move || -> Result<_, String> {
+            let conv_query_start = Instant::now();
+            let conv_repo = db.conversation_repo().map_err(|e| e.to_string())?;
+            let conversation = conv_repo
+                .read(conversation_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "Conversation not found".to_string())?;
+            let conv_query_duration = conv_query_start.elapsed();
+
+            let msg_query_start = Instant::now();
+            let msg_repo = crate::db::conversation_db::MessageRepository::new_with_write_lock(
+                conv_repo.into_connection(),
+                db.write_lock(),
+            );
+            let messages = msg_repo
+                .list_by_conversation_id(conversation_id)
+                .map_err(|e| e.to_string())?;
+            let msg_query_duration = msg_query_start.elapsed();
+
+            let process_start = Instant::now();
+            let message_details = build_message_details(messages, conversation.conversation_kind.starts_with("butler"));
+            let process_duration = process_start.elapsed();
+
+            let version_start = Instant::now();
+            let final_messages = process_message_versions(message_details);
+            let version_duration = version_start.elapsed();
+
+            Ok((conversation, final_messages, conv_query_duration, msg_query_duration, process_duration, version_duration))
+        })
+        .await
+        .map_err(|e| format!("Failed to join conversation query task: {}", e))??;
+
     println!("[PERF] 查询 conversation 耗时: {:?}", conv_query_duration);
-
-    // 查询 messages
-    let msg_query_start = Instant::now();
-    let messages = db
-        .message_repo()
-        .unwrap()
-        .list_by_conversation_id(conversation_id)
-        .map_err(|e| e.to_string())?;
-    let msg_query_duration = msg_query_start.elapsed();
-    println!("[PERF] 查询 messages 耗时: {:?}, 消息数量: {}", msg_query_duration, messages.len());
-
-    let process_start = Instant::now();
-    let message_details = build_message_details(messages, conversation.conversation_kind.starts_with("butler"));
-    let process_duration = process_start.elapsed();
+    println!("[PERF] 查询 messages 耗时: {:?}, 消息数量: {}", msg_query_duration, final_messages.len());
     println!("[PERF] 构建 MessageDetail 耗时: {:?}", process_duration);
-
-    // 处理消息版本管理逻辑
-    let version_start = Instant::now();
-    let final_messages = process_message_versions(message_details);
-    let version_duration = version_start.elapsed();
     println!("[PERF] 处理消息版本管理耗时: {:?}", version_duration);
 
     let assistant_name_cache = name_cache_state.assistant_names.lock().await;

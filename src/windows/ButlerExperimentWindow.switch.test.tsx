@@ -104,3 +104,25 @@ it("从顶部编辑智能体的默认模型与审批人，保存后重新打开�
     await user.click(screen.getByRole("button", { name: "取消" }));
     expect(save).toHaveBeenCalledTimes(1);
 });
+
+it("已知联系人直接同步切换且不重复调用 open_butler_contact 和摘要查询", async () => {
+    const openContact = vi.fn(() => 999);
+    const previews = vi.fn(() => [
+        { assistantId: 2, conversationId: 302, messageId: 50, replyId: 50, unread: false, preview: "最近消息" },
+    ]);
+    mockInvokeHandler("list_butler_contact_previews", previews);
+    mockInvokeHandler("open_butler_contact", openContact);
+    render(<ButlerExperimentWindow />);
+    await screen.findByText("10", { selector: "output" });
+    await waitFor(() => expect(previews).toHaveBeenCalledTimes(1));
+
+    const button = await screen.findByRole("button", { name: /测试联系人/ });
+    const t0 = performance.now();
+    fireEvent.click(button);
+    const dt = performance.now() - t0;
+
+    expect(screen.getByText("302", { selector: "output" })).toBeInTheDocument();
+    expect(openContact).not.toHaveBeenCalled();
+    expect(previews).toHaveBeenCalledTimes(1);
+    console.log(`[PERF-TEST] Butler known-contact click switch time: ${dt.toFixed(2)}ms`);
+});

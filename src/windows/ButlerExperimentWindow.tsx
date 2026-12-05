@@ -11,6 +11,10 @@ import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFocusedWindow } from "@/hooks/useFocusedWindow";
 import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
+import {
+    invalidateConversationSnapshot,
+    prefetchConversation,
+} from "@/services/conversationSnapshotCache";
 import ButlerContactList, { ButlerAppActions, type ContactPreview } from "@/components/butler/ButlerContactList";
 import { useContactRailWidth } from "@/components/butler/useContactRailWidth";
 import { cn } from "@/utils/utils";
@@ -285,6 +289,7 @@ function ButlerExperimentWindow() {
     const [rosterError, setRosterError] = useState("");
     const rosterRequest = useRef(0);
     const [previews, setPreviews] = useState<ContactPreview[]>([]);
+    const knownContactConversationsRef = useRef(new Map<number, number>());
     const restoreContact = useRef(true);
     const previewRequest = useRef(0);
     const loadPreviews = useCallback(async () => {
@@ -292,11 +297,58 @@ function ButlerExperimentWindow() {
         try {
             const rows = await invoke<ContactPreview[]>("list_butler_contact_previews");
             await Promise.all(rows.map(row => butlerGroups.importLegacyRead(row.conversationId, false)));
-            if (request === previewRequest.current) setPreviews(rows);
+            if (request === previewRequest.current) {
+                const nextMap = new Map<number, number>();
+                for (const row of rows) {
+                    if (row.assistantId > 0 && row.conversationId > 0) {
+                        nextMap.set(row.assistantId, row.conversationId);
+                    }
+                }
+                knownContactConversationsRef.current = nextMap;
+                setPreviews(rows);
+            }
         } catch (error) {
             console.warn("读取联系人摘要失败", error);
         }
     }, []);
+    // Warm up the most recently active contacts during browser idle time so even first clicks are instant.
+    useEffect(() => {
+        if (!mainConversationId || previews.length === 0) return;
+        const activeId = Number(activeConversationId || 0);
+        const candidates = [...previews]
+            .filter(row => row.conversationId > 0 && row.conversationId !== activeId)
+            .sort((left, right) => (right.messageId ?? 0) - (left.messageId ?? 0))
+            .slice(0, 5)
+            .map(row => row.conversationId);
+        if (candidates.length === 0) return;
+        let cancelled = false;
+        let index = 0;
+        let idleId: number | null = null;
+        let timerId: ReturnType<typeof setTimeout> | null = null;
+        const pump = () => {
+            if (cancelled || index >= candidates.length) return;
+            prefetchConversation(candidates[index++], { butler: true });
+            if (index < candidates.length) {
+                timerId = setTimeout(scheduleNext, 120);
+            }
+        };
+        const scheduleNext = () => {
+            if (cancelled) return;
+            if (typeof window.requestIdleCallback === "function") {
+                idleId = window.requestIdleCallback(pump, { timeout: 1500 });
+            } else {
+                timerId = setTimeout(pump, 120);
+            }
+        };
+        timerId = setTimeout(scheduleNext, 300);
+        return () => {
+            cancelled = true;
+            if (idleId !== null && typeof window.cancelIdleCallback === "function") {
+                window.cancelIdleCallback(idleId);
+            }
+            if (timerId !== null) clearTimeout(timerId);
+        };
+    }, [mainConversationId, previews]);
     useEffect(() => {
         if (!mainConversationId) return;
         void loadPreviews();
@@ -311,15 +363,28 @@ function ButlerExperimentWindow() {
             clearTimeout(timer);
             timer = setTimeout(loadPreviews, 200);
         };
-        const activity = listen<{ kind: string }>("conversation_list_activity", ({ payload }) => {
-            if (payload.kind === "stream_complete") schedule();
+        const invalidateAllAndSchedule = () => {
+            invalidateConversationSnapshot();
+            schedule();
+        };
+        const activity = listen<{ kind: string; conversation_id?: number }>("conversation_list_activity", ({ payload }) => {
+            if (payload.kind === "stream_complete") {
+                if (payload.conversation_id) invalidateConversationSnapshot(payload.conversation_id);
+                schedule();
+            }
         });
-        const reply = listen("butler_reply_received", schedule);
-        const scheduled = listen("scheduled_task_delivered", schedule);
-        const proactive = listen("butler_proactive_changed", schedule);
-        const peer = listen("butler_peer_changed", schedule);
-        const task = listen("butler_task_updated", schedule);
-        const sync = listen("conversation_data_changed", schedule);
+        const reply = listen<{ conversation_id?: number }>("butler_reply_received", ({ payload }) => {
+            invalidateConversationSnapshot(payload?.conversation_id);
+            schedule();
+        });
+        const scheduled = listen<{ conversation_id?: number }>("scheduled_task_delivered", ({ payload }) => {
+            invalidateConversationSnapshot(payload?.conversation_id);
+            schedule();
+        });
+        const proactive = listen("butler_proactive_changed", invalidateAllAndSchedule);
+        const peer = listen("butler_peer_changed", invalidateAllAndSchedule);
+        const task = listen("butler_task_updated", invalidateAllAndSchedule);
+        const sync = listen("conversation_data_changed", invalidateAllAndSchedule);
         const read = listen("butler_read_changed", schedule);
         return () => {
             disposed = true;
@@ -335,27 +400,47 @@ function ButlerExperimentWindow() {
             void butlerGroups.markRepliesRead(activePreview.conversationId, activePreview.replyId, false).catch(console.warn);
         }
     }, [activePreview]);
+    const prefetchContact = useCallback((assistant?: AssistantListItem) => {
+        const targetId = assistant
+            ? knownContactConversationsRef.current.get(assistant.id)
+            : Number(mainConversationId || 0);
+        if (targetId && targetId > 0) {
+            prefetchConversation(targetId, { butler: true });
+        }
+    }, [mainConversationId]);
     const selectContact = useCallback(async (assistant?: AssistantListItem) => {
         restoreContact.current = false;
         const request = ++contactRequest.current;
-        try {
-            const conversationId = assistant
-                ? await invoke<number>("open_butler_contact", { assistantId: assistant.id })
-                : null;
-            if (request !== contactRequest.current) return;
+        if (!assistant) {
             setHistoryView(null);
             setGroupId(null);
             localStorage.removeItem("butler-last-group");
-            if (assistant && conversationId !== null) {
-                setContact({ assistantId: assistant.id, conversationId });
-                localStorage.setItem("butler-last-contact", String(assistant.id));
-                void loadPreviews();
-            } else {
-                setContact(null);
-                localStorage.removeItem("butler-last-contact");
-            }
+            setContact(null);
+            localStorage.removeItem("butler-last-contact");
+            return;
+        }
+        // Known contacts already have a stable conversation ID from previews: switch synchronously with 0 IPC wait.
+        const knownConversationId = knownContactConversationsRef.current.get(assistant.id);
+        if (knownConversationId !== undefined && knownConversationId > 0) {
+            setHistoryView(null);
+            setGroupId(null);
+            localStorage.removeItem("butler-last-group");
+            setContact({ assistantId: assistant.id, conversationId: knownConversationId });
+            localStorage.setItem("butler-last-contact", String(assistant.id));
+            return;
+        }
+        try {
+            const conversationId = await invoke<number>("open_butler_contact", { assistantId: assistant.id });
+            if (request !== contactRequest.current) return;
+            knownContactConversationsRef.current.set(assistant.id, conversationId);
+            setHistoryView(null);
+            setGroupId(null);
+            localStorage.removeItem("butler-last-group");
+            setContact({ assistantId: assistant.id, conversationId });
+            localStorage.setItem("butler-last-contact", String(assistant.id));
+            void loadPreviews();
         } catch (error) {
-            if (assistant && request === contactRequest.current) toast.error(`无法打开${assistant.name}的私聊：${error}`);
+            if (request === contactRequest.current) toast.error(`无法打开${assistant.name}的私聊：${error}`);
         }
     }, [loadPreviews]);
     const selectGroup = useCallback((group: Pick<ButlerGroupSummary, "id">) => {
@@ -672,7 +757,12 @@ function ButlerExperimentWindow() {
     // 重开联系人私聊（与总管家「重开新会话」一致）：旧私聊归档，仍停留在该助手时切到新私聊。
     const [resettingContactId, setResettingContactId] = useState<number | null>(null);
     const showResetContact = useCallback((assistantId: number, result: Omit<ButlerContactResetResult, "stopNotes">) => {
-        result.archivedConversationIds.forEach(id => localStorage.removeItem(`butler-read-${id}`));
+        result.archivedConversationIds.forEach(id => {
+            localStorage.removeItem(`butler-read-${id}`);
+            invalidateConversationSnapshot(id);
+        });
+        invalidateConversationSnapshot(result.conversationId);
+        knownContactConversationsRef.current.set(assistantId, result.conversationId);
         setContact(active => active?.assistantId === assistantId && active.conversationId < result.conversationId
             ? { assistantId, conversationId: result.conversationId }
             : active);
@@ -1204,7 +1294,7 @@ function ButlerExperimentWindow() {
                 >
                     <ButlerContactList chief={butlerDisplayName} contacts={assistants} selected={contact?.assistantId}
                         focused={focused} ready={!!mainConversationId} previews={previews} plugins={pluginList ?? []} activity={contactActivity}
-                        error={rosterError} onRefresh={loadAssistants} onSelect={selectContact}
+                        error={rosterError} onRefresh={loadAssistants} onSelect={selectContact} onPrefetch={prefetchContact}
                         onSearch={() => setSearchOpen(true)} onOpenSettings={handleOpenSettings}
                         onOpenProactive={proactive.saved?.enabled ? () => setProactiveCenterOpen(true) : undefined}
                         onAssistantAction={(assistant, action) => { void assistantItemActions.run(assistant, action); }}

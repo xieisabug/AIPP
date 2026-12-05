@@ -53,6 +53,22 @@ const CURRENT_VERSION: &str = "0.0.11";
 
 static SQLITE_WRITE_LOCKS: OnceLock<Mutex<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>> =
     OnceLock::new();
+static WAL_INITIALIZED_DBS: OnceLock<Mutex<std::collections::HashSet<PathBuf>>> = OnceLock::new();
+
+/// WAL mode is persisted in the SQLite file header once enabled; running
+/// `PRAGMA journal_mode=WAL` on every read connection unnecessarily probes page 1
+/// and contends on Windows file locks. Execute it once per DB path per process.
+pub(crate) fn ensure_wal_once(conn: &rusqlite::Connection, db_path: &PathBuf) -> rusqlite::Result<()> {
+    let initialized = WAL_INITIALIZED_DBS.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    if initialized.lock().map(|set| set.contains(db_path)).unwrap_or(false) {
+        return Ok(());
+    }
+    conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+    if let Ok(mut set) = initialized.lock() {
+        set.insert(db_path.clone());
+    }
+    Ok(())
+}
 
 pub(crate) fn get_db_path(app_handle: &tauri::AppHandle, db_name: &str) -> Result<PathBuf, String> {
     let app_dir = app_handle.path().app_data_dir().unwrap();

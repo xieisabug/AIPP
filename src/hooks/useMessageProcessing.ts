@@ -9,6 +9,10 @@ export interface UseMessageProcessingProps {
     generationGroups: Map<string, any>;
     groupRootMessageIds: Map<string, number>;
     getMessageVersionInfo: (message: Message) => any;
+    /** Skip computing allDisplayMessages when only combinedMessagesForGrouping is needed. */
+    skipDisplayMessages?: boolean;
+    /** Reuse an already-computed combinedMessagesForGrouping array to avoid duplicating work. */
+    precombinedMessages?: Message[];
 }
 
 export interface UseMessageProcessingReturn {
@@ -18,6 +22,8 @@ export interface UseMessageProcessingReturn {
     setGroupMergeMap: React.Dispatch<React.SetStateAction<Map<string, string>>>;
 }
 
+const EMPTY_MESSAGES: Message[] = [];
+
 export function useMessageProcessing({
     messages,
     streamingMessages,
@@ -25,6 +31,8 @@ export function useMessageProcessing({
     generationGroups,
     groupRootMessageIds,
     getMessageVersionInfo,
+    skipDisplayMessages = false,
+    precombinedMessages,
 }: UseMessageProcessingProps): UseMessageProcessingReturn {
     // 管理组合并关系：new_group_id -> original_group_id
     const [groupMergeMap, setGroupMergeMap] = useState<Map<string, string>>(
@@ -33,6 +41,12 @@ export function useMessageProcessing({
 
     // 首先合并常规消息和流式消息（不排序）
     const combinedMessagesForGrouping = useMemo(() => {
+        if (precombinedMessages) {
+            return precombinedMessages;
+        }
+        if (streamingMessages.size === 0) {
+            return messages;
+        }
         const combinedMessages = [...messages];
 
         // 找到最后一个用户消息，用于确定当前对话轮次的基准时间
@@ -90,10 +104,13 @@ export function useMessageProcessing({
         });
 
         return combinedMessages;
-    }, [messages, streamingMessages, conversation?.id]);
+    }, [precombinedMessages, messages, streamingMessages, conversation?.id]);
 
     // 智能排序逻辑：先过滤可见消息，再基于分组基准时间排序
     const allDisplayMessages = useMemo(() => {
+        if (skipDisplayMessages) {
+            return EMPTY_MESSAGES;
+        }
         const planParentMessageIds = new Set(
             combinedMessagesForGrouping
                 .filter((message) => message.message_type === "agent_plan" && message.parent_id)
@@ -144,7 +161,7 @@ export function useMessageProcessing({
                 ? { ...message, isSupersededError: supersededErrors.has(message.id) }
                 : message)
             .sort((a, b) => compareMessagesChronologically(a, b));
-    }, [combinedMessagesForGrouping, generationGroups, groupRootMessageIds, getMessageVersionInfo]);
+    }, [skipDisplayMessages, combinedMessagesForGrouping, generationGroups, groupRootMessageIds, getMessageVersionInfo]);
 
     return {
         combinedMessagesForGrouping,

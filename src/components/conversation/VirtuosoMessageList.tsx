@@ -75,11 +75,11 @@ interface VirtuosoMessageListContext {
 }
 
 const MAX_SCROLL_HIGHLIGHT_ATTEMPTS = 180;
-const INITIAL_BOTTOM_PIN_MIN_FRAME_COUNT = 10;
-const INITIAL_BOTTOM_PIN_MAX_FRAME_COUNT = 90;
-const INITIAL_BOTTOM_PIN_STABLE_FRAME_COUNT = 4;
+const INITIAL_BOTTOM_PIN_MIN_FRAME_COUNT = 2;
+const INITIAL_BOTTOM_PIN_MAX_FRAME_COUNT = 24;
+const INITIAL_BOTTOM_PIN_STABLE_FRAME_COUNT = 2;
 /** 硬超时：pin 被打断时也不能永久 visibility:hidden；长对话布局常超过 500ms */
-const INITIAL_BOTTOM_PIN_FAILSAFE_MS = 2500;
+const INITIAL_BOTTOM_PIN_FAILSAFE_MS = 1200;
 /** 打开后继续跟随晚到布局（代码高亮 / 图片 / Virtuoso 估高校正） */
 const INITIAL_BOTTOM_FOLLOW_MAX_DURATION_MS = 15_000;
 /** 流式输出期间持续贴底；实际结束由 streamingMessages 清空时的 effect cleanup 负责 */
@@ -812,6 +812,33 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
             };
         }
 
+        // retainHistory（<=80 条消息的普通 DOM 列表）与 live-only 一样不经过 Virtuoso 估高替换：
+        // 在首次绘制前的 useLayoutEffect 里同步贴底即可做到 0 帧隐藏、零闪动，并继续用 follow 跟踪晚到增高。
+        if (retainHistory) {
+            if (!container || !hasCurrentConversationMessages) {
+                return;
+            }
+            if (initialBottomConversationRef.current !== conversationId) {
+                initialBottomConversationRef.current = conversationId;
+                initialBottomPinConversationRef.current = null;
+                if (latestUserMessageIdRef.current !== null) {
+                    lastPinnedUserMessageIdRef.current = latestUserMessageIdRef.current;
+                }
+                setInitialBottomVisibleConversationId(conversationId);
+                if (!container.closest('[data-aipp-mobile-shell] [hidden]')) {
+                    container.scrollTop = Math.max(
+                        0,
+                        container.scrollHeight - container.clientHeight,
+                    );
+                    onScrollStateChange?.(container);
+                }
+            }
+            const stopFollow = startFollow(container);
+            return () => {
+                stopFollow();
+            };
+        }
+
         if (
             !container
             || !hasCurrentConversationMessages
@@ -885,6 +912,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         // 仅用是否存在 history 区分 live-only / virtuoso；避免 live 长度抖动反复 cancel pin
         openingMessageId,
         historyItems.length > 0,
+        retainHistory,
         isSendScrollAnimating,
         onScrollStateChange,
         pendingScrollMessageId,
@@ -1080,10 +1108,11 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
             return sum + item.estimatedHeight + (hasGapAfter ? VIRTUAL_ROW_GAP_PX : 0);
         }, 0);
     }, [liveItems]);
-    // history 在初始贴底时暂时隐藏；无滚动容器时不会启动 pin，不能隐藏消息。
-    // live-only（短会话 / 总管家常见）没有 Virtuoso 定位，绝不能藏气泡。
+    // 仅虚拟列表（Virtuoso）在初始贴底时短暂隐藏；
+    // live-only 与 retainHistory（<=80 条消息的普通 DOM 列表）在首帧 useLayoutEffect 同步贴底，无需隐藏。
     const shouldHideInitialBottomPositioning =
-        historyItems.length > 0
+        !retainHistory
+        && historyItems.length > 0
         && !!effectiveScrollParent
         && pendingScrollMessageId === null
         && hasCurrentConversationMessages

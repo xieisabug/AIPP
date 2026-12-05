@@ -10,6 +10,13 @@ import { useMobileResume } from "@/hooks/useMobileResume";
 import MobileRecoveryNotice from "./conversation/MobileRecoveryNotice";
 import { invoke } from "@tauri-apps/api/core";
 import {
+    fetchConversationWithMessages,
+    getCachedConversationSnapshot,
+    getCachedQueuedMessages,
+    setCachedConversationSnapshot,
+    setCachedQueuedMessages,
+} from "@/services/conversationSnapshotCache";
+import {
     Fragment,
     useCallback,
     useEffect,
@@ -373,7 +380,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // ============= 基础状态管理 =============
 
         // 当前对话信息和助手列表
-        const [conversation, setConversation] = useState<Conversation>();
+        const initialCachedSnapshot = conversationId ? getCachedConversationSnapshot(Number(conversationId)) : undefined;
+        const [conversation, setConversation] = useState<Conversation | undefined>(() => initialCachedSnapshot?.conversation);
         const typeArchived = conversation?.id === Number(conversationId) && conversation?.conversation_kind === "normal_archive";
         const readOnly = externalReadOnly || typeArchived;
         const newChatAssistant = useRef<number | null>(null);
@@ -395,9 +403,29 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // 冷启动时盖住窗口的加载画面等这里读完、排好版再淡出，免得淡出动画和读消息、排版挤在同一段时间里
         useColdStartHold(!!conversationId && (isLoadingShow || renderingConversationId === conversationId || String(conversation?.id) !== conversationId));
         const readingPositions = useRef(new Map<string, number>());
+        const restoredReadingConversationRef = useRef<string | null>(null);
 
-        useEffect(() => {
+        useLayoutEffect(() => {
             if (renderingConversationId !== conversationId || isLoadingShow) return;
+            const applyReadingPositionAndClear = () => {
+                const saved = readingPositions.current.get(conversationId);
+                if (saved !== undefined && scrollContainerRef.current) {
+                    handleUserScrollIntent();
+                    // Saved relative to the bottom: history above may still be mounting.
+                    const container = scrollContainerRef.current;
+                    container.scrollTop = container.scrollHeight - saved;
+                    syncScrollState();
+                }
+                restoredReadingConversationRef.current = conversationId;
+                setRenderingConversationId(null);
+            };
+            const isPositioningNow = scrollContainerRef.current?.querySelector(
+                "[data-aipp-initial-bottom-positioning='true']",
+            );
+            if (!isPositioningNow) {
+                applyReadingPositionAndClear();
+                return;
+            }
             const deadline = performance.now() + 2000;
             const finishAfterPositioning = () => {
                 const isPositioning = scrollContainerRef.current?.querySelector(
@@ -406,35 +434,18 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 if (isPositioning && performance.now() < deadline) {
                     frame = requestAnimationFrame(finishAfterPositioning);
                 } else {
-                    const saved = readingPositions.current.get(conversationId);
-                    if (saved !== undefined && scrollContainerRef.current) {
-                        handleUserScrollIntent();
-                        // Saved relative to the bottom: history above may still be mounting.
-                        const container = scrollContainerRef.current;
-                        container.scrollTop = container.scrollHeight - saved;
-                        syncScrollState();
-                    }
-                    setRenderingConversationId(null);
+                    applyReadingPositionAndClear();
                 }
             };
-            let frame = requestAnimationFrame(() => {
-                frame = requestAnimationFrame(finishAfterPositioning);
-            });
+            let frame = requestAnimationFrame(finishAfterPositioning);
             return () => cancelAnimationFrame(frame);
         }, [renderingConversationId, conversationId, isLoadingShow]);
 
-        // ACP assistant working directory (resolved by backend)
-        const [acpWorkingDirectory, setAcpWorkingDirectory] = useState<string | null>(null);
-        // 运行时信息按助手记录，换助手后旧助手迟到的结果不会被当成当前助手的 Agent 类型
-        const [configuredAgent, setConfiguredAgent] = useState<{ assistantId: number; kind: string | null; permissionMode?: string | null } | null>(null);
-        const [acpMutation, setAcpMutation] = useState<{ conversationId: string; key: string } | null>(null);
-        const acpMutationKey = acpMutation?.conversationId === conversationId ? acpMutation.key : null;
-
-        // 常规消息列表
-        const [messages, setMessages] = useState<Array<Message>>([]);
+        // 常规消息列表（命中内存快照缓存时首帧即完整呈现，无需清空或闪烁加载层）
+        const [messages, setMessages] = useState<Array<Message>>(() => initialCachedSnapshot?.messages ?? []);
         // The normal list intentionally materializes finished streams. Compact Butler must
         // only publish an authoritative snapshot with the internal trigger's provenance.
-        const [persistedSnapshot, setPersistedSnapshot] = useState<ConversationWithMessages>();
+        const [persistedSnapshot, setPersistedSnapshot] = useState<ConversationWithMessages | undefined>(() => initialCachedSnapshot);
         const persistedSnapshotRevision = useRef(0);
         const [composerRows, setComposerRows] = useState<Message[]>([]);
         // 新会话的首条消息在会话建好之前就已上屏。从这一刻起按「已有会话」布局（标题栏、详情栏、列表），
@@ -445,11 +456,26 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // Sends the backend has confirmed. The open conversation drops them when the saved row
         // arrives; one left before that would reopen as a "sending" bubble and replay the send motion.
         const savedComposerKeys = useRef(new Set<string>());
+        const [queuedMessages, setQueuedMessages] = useState<QueuedConversationMessage[]>(() =>
+            (conversationId ? getCachedQueuedMessages(Number(conversationId)) : undefined) ?? []
+        );
         const [composerView, setComposerView] = useState(conversationId);
         if (composerView !== conversationId) {
-            // Same render as the switch: the reopened list must never see the leftover row.
+            // Same render as the switch: hydrate cached snapshot synchronously (0ms switch) and drop leftover composer rows.
             setComposerView(conversationId);
             setComposerRows(rows => dropSavedComposerRows(rows, savedComposerKeys.current, Number(conversationId || 0)));
+            const nextCached = conversationId ? getCachedConversationSnapshot(Number(conversationId)) : undefined;
+            if (nextCached) {
+                setConversation(nextCached.conversation);
+                setMessages(nextCached.messages);
+                setPersistedSnapshot(nextCached);
+            } else {
+                setConversation(undefined);
+                setMessages([]);
+            }
+            setQueuedMessages((conversationId ? getCachedQueuedMessages(Number(conversationId)) : undefined) ?? []);
+            setIsLoadingShow(false);
+            setRenderingConversationId(null);
         }
         // Only the initiating composer may adopt a newly allocated conversation ID.
         const submitting = useRef(new Map<string, { conversationId: number; accepted: boolean }>());
@@ -480,6 +506,13 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             rowReads.current.clear();
             return ++persistedSnapshotRevision.current;
         }, []);
+        // ACP assistant working directory (resolved by backend)
+        const [acpWorkingDirectory, setAcpWorkingDirectory] = useState<string | null>(null);
+        // 运行时信息按助手记录，换助手后旧助手迟到的结果不会被当成当前助手的 Agent 类型
+        const [configuredAgent, setConfiguredAgent] = useState<{ assistantId: number; kind: string | null; permissionMode?: string | null } | null>(null);
+        const [acpMutation, setAcpMutation] = useState<{ conversationId: string; key: string } | null>(null);
+        const acpMutationKey = acpMutation?.conversationId === conversationId ? acpMutation.key : null;
+
         const acceptPersistedSnapshot = useCallback((snapshot: ConversationWithMessages, revision: number) => {
             if (revision !== persistedSnapshotRevision.current) return;
             snapshotInFlight.current = false;
@@ -489,13 +522,13 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 }
             }
             snapshotDeltas.current.clear();
+            setCachedConversationSnapshot(snapshot.conversation.id, snapshot);
             setPersistedSnapshot((previous) => previous?.conversation.id === snapshot.conversation.id
                 ? { ...snapshot, messages: reuseEquivalentMessages(previous.messages, snapshot.messages) }
                 : snapshot);
             return snapshot;
         }, []);
         const syncScrollPositionRef = useRef<{ conversationId: string; top: number; messages: Message[] } | null>(null);
-        const [queuedMessages, setQueuedMessages] = useState<QueuedConversationMessage[]>([]);
         const streamingMessagesRef = useRef<Map<number, StreamEvent>>(new Map());
         const smartScrollRef = useRef<
             ((forceScroll?: boolean, behaviorOverride?: ScrollBehavior) => void) | null
@@ -647,8 +680,12 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 if (request) request.accepted = true;
                 if (snapshotInFlight.current) snapshotDeltas.current.set(id, row);
                 syncScrollPositionRef.current = null;
-                setPersistedSnapshot(previous => previous?.conversation.id === row.conversation_id
-                    ? { ...previous, messages: upsertPersistedRow(previous.messages, row) } : previous);
+                setPersistedSnapshot(previous => {
+                    if (previous?.conversation.id !== row.conversation_id) return previous;
+                    const updated = { ...previous, messages: upsertPersistedRow(previous.messages, row) };
+                    setCachedConversationSnapshot(row.conversation_id, updated);
+                    return updated;
+                });
                 setMessages(previous => upsertPersistedRow(previous, row));
             };
             if (persistedRow) apply(persistedRow);
@@ -675,9 +712,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 }
                 const snapshotRevision = startSnapshot();
                 // 重新获取对话消息，以确保获得完整的消息数据（包括generation_group_id等）
-                invoke<ConversationWithMessages>("get_conversation_with_messages", {
-                    conversationId: +conversationId,
-                })
+                fetchConversationWithMessages(+conversationId, { force: true })
                     .then((updatedConversation) => {
                         const accepted = acceptPersistedSnapshot(updatedConversation, snapshotRevision);
                         if (!accepted || currentView.current !== conversationId) return;
@@ -945,7 +980,9 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     if (cancelled) {
                         return;
                     }
-                    setQueuedMessages(items.sort((left, right) => left.id - right.id));
+                    const sorted = items.sort((left, right) => left.id - right.id);
+                    setCachedQueuedMessages(conversationIdNum, sorted);
+                    setQueuedMessages(sorted);
                 })
                 .catch((error) => {
                     if (cancelled) {
@@ -1134,7 +1171,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // 消息处理 - 首先需要获取 groupMergeMap
         const [groupMergeMap, setGroupMergeMap] = useState<Map<string, string>>(new Map());
 
-        // 第一步：消息处理 - 获取合并的消息用于分组
+        // 第一步：消息处理 - 获取合并的消息用于分组（跳过冗余的展示列表计算）
         const { combinedMessagesForGrouping } = useMessageProcessing({
             messages: messagesWithQueued,
             // Stream-only messages have no persisted origin yet; never publish them in compact mode.
@@ -1143,6 +1180,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             generationGroups: EMPTY_GENERATION_GROUPS,
             groupRootMessageIds: EMPTY_GROUP_ROOT_MESSAGE_IDS,
             getMessageVersionInfo: showAllMessageVersions,
+            skipDisplayMessages: true,
         });
 
         // 第二步：使用合并后的消息进行分组计算
@@ -1151,7 +1189,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             groupMergeMap,
         });
 
-        // 第三步：基于分组信息与选择的版本，计算最终需要展示的消息列表
+        // 第三步：基于分组信息与选择的版本，计算最终需要展示的消息列表（复用第一步合并结果）
         const { allDisplayMessages } = useMessageProcessing({
             messages: messagesWithQueued,
             // Stream-only messages have no persisted origin yet; never publish them in compact mode.
@@ -1160,6 +1198,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             generationGroups: messageGroupsData.generationGroups,
             groupRootMessageIds: messageGroupsData.groupRootMessageIds,
             getMessageVersionInfo: messageGroupsData.getMessageVersionInfo,
+            precombinedMessages: combinedMessagesForGrouping,
         });
         const displayAgentActivities = useMemo(() => {
             const combined = new Map<string, AgentActivityEvent>();
@@ -1629,30 +1668,36 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 return;
             }
 
-            // 使用递增的 requestId 避免旧请求覆盖最新状态
-
-            // 加载指定对话的消息和信息
-            setIsLoadingShow(true);
-            console.log(`[DEBUG] Starting to load conversation: ${conversationId}, requestId: ${requestId}`);
-
-            // 在切换对话时立即清理所有与前一个对话相关的状态
+            // 切换对话时立即清理所有与前一个对话相关的瞬态状态
             setGroupMergeMap(new Map()); // 切换对话时清理组合并状态
             clearStreamingMessages(); // 清理流式消息
             clearShiningMessages(); // 清理闪烁状态
-            // 立即清空当前消息与会话，避免先渲染旧数据再渲染新数据导致的双次渲染
-            setMessages([]);
-            setConversation(undefined);
-
             // 切换对话时，重置防泄露模式的临时显示状态
             resetReveal();
+            restoredReadingConversationRef.current = null;
 
-            console.log(`[PERF-FRONTEND] conversationId change : ${conversationId}`);
+            const conversationIdNum = +conversationId;
+            const cached = getCachedConversationSnapshot(conversationIdNum);
+            console.log(`[PERF-FRONTEND] conversationId change : ${conversationId} (cache=${cached ? "HIT" : "MISS"})`);
             const frontendStartTime = performance.now();
 
-            invoke<ConversationWithMessages>("get_conversation_with_messages", {
-                conversationId: +conversationId,
-            })
+            // 缓存未命中时仅在超过 120ms 才展示加载遮罩，避免 2~20ms 的快速切换闪烁转圈；
+            // 缓存命中时已首帧同步渲染，后台静默刷新并按增量复用。
+            let overlayShown = false;
+            const loadingOverlayTimer = cached
+                ? null
+                : window.setTimeout(() => {
+                    if (loadRequestIdRef.current === requestId) {
+                        overlayShown = true;
+                        setIsLoadingShow(true);
+                    }
+                }, 120);
+
+            fetchConversationWithMessages(conversationIdNum, { force: Boolean(cached) })
                 .then((res: ConversationWithMessages) => {
+                    if (loadingOverlayTimer !== null) {
+                        window.clearTimeout(loadingOverlayTimer);
+                    }
                     // 仅处理最新请求
                     if (loadRequestIdRef.current !== requestId) {
                         console.log(`[DEBUG] Skip stale response for conversationId: ${conversationId}, requestId: ${requestId}`);
@@ -1660,13 +1705,29 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     }
 
                     const backendDuration = performance.now() - frontendStartTime;
-                    console.log(`[PERF-FRONTEND] 后端返回数据耗时: ${backendDuration.toFixed(2)}ms, 消息数: ${res.messages.length}`);
+                    console.log(`[PERF-FRONTEND] 后端返回数据耗时: ${backendDuration.toFixed(2)}ms, 消息数: ${res.messages.length}, cache=${cached ? "HIT" : "MISS"}`);
 
                     const setStateStartTime = performance.now();
                     const accepted = acceptPersistedSnapshot(res, snapshotRevision);
-                    if (accepted) setMessages(accepted.messages);
-                    setConversation(res.conversation);
-                    setRenderingConversationId(conversationId);
+                    if (accepted) {
+                        setMessages((previous) =>
+                            cached ? reuseEquivalentMessages(previous, accepted.messages) : accepted.messages,
+                        );
+                    }
+                    setConversation((previous) =>
+                        previous
+                        && previous.id === res.conversation.id
+                        && previous.name === res.conversation.name
+                        && previous.updated_time === res.conversation.updated_time
+                        && previous.assistant_id === res.conversation.assistant_id
+                        && previous.conversation_kind === res.conversation.conversation_kind
+                            ? previous
+                            : res.conversation,
+                    );
+                    // 仅在真正进入虚拟列表定位（>80 条消息）或已显示过加载遮罩时等待排版收尾
+                    if (!cached && (overlayShown || (accepted?.messages.length ?? res.messages.length) > 80)) {
+                        setRenderingConversationId(conversationId);
+                    }
                     setIsLoadingShow(false); // 这里会触发 useLayoutEffect 中的聚焦
 
                     if (res.messages.length === 2) {
@@ -1679,6 +1740,9 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     console.log(`[PERF-FRONTEND] 设置状态耗时: ${setStateDuration.toFixed(2)}ms`);
                 })
                 .catch((error) => {
+                    if (loadingOverlayTimer !== null) {
+                        window.clearTimeout(loadingOverlayTimer);
+                    }
                     if (loadRequestIdRef.current !== requestId) {
                         console.log(`[DEBUG] Skip stale error for conversationId: ${conversationId}, requestId: ${requestId}`);
                         return;
@@ -1687,7 +1751,11 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     setIsLoadingShow(false);
                 });
 
-            // 不使用清理函数的取消标记，依赖 requestId 判定最新请求
+            return () => {
+                if (loadingOverlayTimer !== null) {
+                    window.clearTimeout(loadingOverlayTimer);
+                }
+            };
         }, [conversationId]);
 
         const hasActiveComposerSend = composerRows.some(
@@ -1701,9 +1769,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 if (!conversationId) return;
                 const requestId = ++loadRequestIdRef.current;
                 const snapshotRevision = startSnapshot();
-                const result = await invoke<ConversationWithMessages>("get_conversation_with_messages", {
-                    conversationId: +conversationId,
-                });
+                const result = await fetchConversationWithMessages(+conversationId, { force: true });
                 if (!isCurrent() || requestId !== loadRequestIdRef.current) return;
                 const accepted = acceptPersistedSnapshot(result, snapshotRevision);
                 if (!accepted) return;
@@ -1750,15 +1816,40 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             ) {
                 container.scrollTop = position.top;
                 syncScrollState();
+                return;
             }
-        }, [messages, conversationId, syncScrollState]);
+            // 命中缓存或快速切换未走 renderingConversationId 时，首帧绘制前直接恢复上次阅读位置
+            if (
+                conversationId
+                && String(conversation?.id) === conversationId
+                && !isLoadingShow
+                && renderingConversationId === null
+                && restoredReadingConversationRef.current !== conversationId
+                && container
+            ) {
+                restoredReadingConversationRef.current = conversationId;
+                const saved = readingPositions.current.get(conversationId);
+                if (saved !== undefined) {
+                    handleUserScrollIntent();
+                    container.scrollTop = container.scrollHeight - saved;
+                    syncScrollState();
+                }
+            }
+        }, [messages, conversationId, conversation?.id, isLoadingShow, renderingConversationId, syncScrollState, handleUserScrollIntent]);
 
         // 监听对话标题变化
         useEffect(() => {
             const unsubscribe = listen("title_change", (event) => {
-                const [conversationId, title] = event.payload as [number, string];
+                const [changedConversationId, title] = event.payload as [number, string];
+                const cached = getCachedConversationSnapshot(changedConversationId);
+                if (cached) {
+                    setCachedConversationSnapshot(changedConversationId, {
+                        ...cached,
+                        conversation: { ...cached.conversation, name: title },
+                    });
+                }
 
-                if (conversation && conversation.id === conversationId) {
+                if (conversation && conversation.id === changedConversationId) {
                     const newConversation = { ...conversation, name: title };
                     setConversation(newConversation);
                 }

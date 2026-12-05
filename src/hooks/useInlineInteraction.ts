@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { fetchMcpToolCallsByConversation } from "@/services/conversationSnapshotCache";
 import { toast } from "sonner";
 import { AskUserQuestionRequest, PreviewFileRequest } from "@/components/InlineInteractionCards";
 import { MCPToolCall } from "@/data/MCPToolCall";
@@ -554,9 +555,7 @@ export function useAskUserQuestion(options: UseAskUserQuestionOptions = {}) {
             return;
         }
         try {
-            const calls = await invoke<MCPToolCall[]>("get_mcp_tool_calls_by_conversation", {
-                conversationId,
-            });
+            const calls = await fetchMcpToolCallsByConversation(conversationId);
             if (!scope.active || revision !== scope.revision) return;
             setPersistedState(getLatestAskUserQuestionState(calls.filter(c => c.conversation_id === conversationId), conversationId));
         } catch (error) {
@@ -796,9 +795,7 @@ export function usePreviewFile(options: UsePreviewFileOptions = {}) {
             return;
         }
         try {
-            const calls = await invoke<MCPToolCall[]>("get_mcp_tool_calls_by_conversation", {
-                conversationId,
-            });
+            const calls = await fetchMcpToolCallsByConversation(conversationId);
             if (!isCurrent()) return;
             const latest = getLatestPreviewFileState(
                 calls,

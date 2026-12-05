@@ -72,10 +72,7 @@ pub struct InteractionRow {
     request: Value, answers: Option<Value>,
 }
 
-fn list(conn: &Connection, cid: i64) -> Result<Vec<InteractionRow>> {
-    schema(conn)?;
-    super::butler_goal::schema(conn)?;
-    super::butler_question_history::schema(conn)?;
+fn query_list(conn: &Connection, cid: i64) -> Result<Vec<InteractionRow>> {
     // Legacy questions contain no message ID. Their expiry was set to exactly one day after asking.
     let mut stmt = conn.prepare("SELECT q.rowid,'question',q.request_id,json_extract(q.event_json,'$.message_id'),
         coalesce(json_extract(q.event_json,'$.occurred_ms'),(q.expires_at-86400)*1000),q.event_json,
@@ -106,6 +103,20 @@ fn list(conn: &Connection, cid: i64) -> Result<Vec<InteractionRow>> {
     artifact::append_history(conn, cid, &mut result)?;
     result.sort_by(|a, b| a.occurred_ms.total_cmp(&b.occurred_ms).then(a.id.cmp(&b.id)));
     Ok(result)
+}
+
+fn list(conn: &Connection, cid: i64) -> Result<Vec<InteractionRow>> {
+    // Avoid executing DDL on every read; lazily initialize missing tables (e.g. minimal test DBs).
+    match query_list(conn, cid) {
+        Ok(rows) => Ok(rows),
+        Err(err) if err.to_string().contains("no such table") => {
+            schema(conn)?;
+            super::butler_goal::schema(conn)?;
+            super::butler_question_history::schema(conn)?;
+            query_list(conn, cid)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 #[tauri::command]

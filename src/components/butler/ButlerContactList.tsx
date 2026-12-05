@@ -48,6 +48,7 @@ interface Props {
     error: string;
     onRefresh: () => void;
     onSelect: (assistant?: AssistantListItem) => void;
+    onPrefetch?: (assistant?: AssistantListItem) => void;
     /** 打开管家消息搜索（与 ChatUI 搜索一致，范围限定为管家模式产生的消息） */
     onSearch: () => void;
     /** 打开总管家设置。入口在联系人列表左上角（macOS 由窗口放到侧栏底部）。 */
@@ -107,7 +108,7 @@ export function ButlerAppActions({ ready, onOpenSettings, onOpenProactive, onOpe
     </>;
 }
 
-export default function ButlerContactList({chief, contacts, selected, focused, ready, previews, plugins, error, onRefresh, onSelect, onSearch, onOpenSettings, onOpenProactive, onAssistantAction,
+export default function ButlerContactList({chief, contacts, selected, focused, ready, previews, plugins, error, onRefresh, onSelect, onPrefetch, onSearch, onOpenSettings, onOpenProactive, onAssistantAction,
     groups, selectedGroup, onSelectGroup, onCreateGroup, onDeleteGroup, activity}: Props) {
     const titleBarLayout = useWindowTitleBarLayout();
     const framelessTitleBar = useFramelessTitleBar();
@@ -185,7 +186,7 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
         const hasUnread = unreadAssistants?.has(assistant.id) ?? (currentState === "alerting" && !hasApproval);
         const showInWorkSection = hasApproval || isWorking || hasUnread;
         const rowId = `assistant:${assistant.id}`;
-        const content = <AssistantItemContextMenu assistant={assistant} onAction={onAssistantAction} canReset><button onClick={() => { acknowledge?.(assistant.id); onSelect(assistant); }} disabled={!ready}
+        const content = <AssistantItemContextMenu assistant={assistant} onAction={onAssistantAction} canReset><button onClick={() => { acknowledge?.(assistant.id); onSelect(assistant); }} onPointerEnter={() => ready && onPrefetch?.(assistant)} onPointerDown={() => ready && onPrefetch?.(assistant)} disabled={!ready}
             aria-pressed={selected === assistant.id} className="butler-contact">
             <ButlerAvatar id={assistant.id} size={AVATAR_SIZE} compact figure animated={currentState !== "idle"} state={currentState} />
             <span className="min-w-0 flex-1">
@@ -251,7 +252,7 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
                 <div className="flex items-center gap-1.5">{listActions}</div>
             </div>}
         <div className="mb-3 flex shrink-0 justify-center" {...dragRegionProps(framelessTitleBar)}>
-            <button onClick={() => { acknowledge?.(0); onSelect(); }} aria-pressed={selected === undefined && selectedGroup === undefined}
+            <button onClick={() => { acknowledge?.(0); onSelect(); }} onPointerEnter={() => ready && onPrefetch?.()} onPointerDown={() => ready && onPrefetch?.()} aria-pressed={selected === undefined && selectedGroup === undefined}
                 className="flex max-w-full flex-col items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-medium hover:bg-muted aria-pressed:bg-muted">
                 <ButlerAvatar id={0} chief size={50} compact figure animated={chiefState !== "idle"} state={chiefState}/>
                 <span className="inline-flex max-w-full items-center gap-1.5">{chief}{chiefApproval ? <ApprovalDot/> : null}</span>

@@ -6,6 +6,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
+import { clearConversationSnapshotCache } from "@/services/conversationSnapshotCache";
 
 type EventCallback = (event: { payload: any }) => void;
 const eventListeners = new Map<string, Set<EventCallback>>();
@@ -53,6 +54,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 afterEach(() => {
     eventListeners.clear();
     onceListeners.clear();
+    clearConversationSnapshotCache();
 });
 
 // Mock window.__TAURI__
