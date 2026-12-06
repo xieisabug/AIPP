@@ -6,7 +6,6 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, future::Future, sync::{Arc, LazyLock, Weak}};
 use tokio::sync::Mutex;
 
-const TTL_MS: i64 = 15 * 60 * 1000;
 // Owner 0 is the machine's agy CLI. Other providers use their local database ID.
 static GATES: LazyLock<Mutex<HashMap<i64, Weak<Mutex<()>>>>> = LazyLock::new(Default::default);
 
@@ -19,8 +18,9 @@ pub(crate) struct QuotaReading {
 }
 
 impl QuotaReading {
-    fn new(checked_at: i64, windows: Vec<QuotaWindow>) -> Self {
-        Self { checked_at, expires_at: checked_at + TTL_MS, windows }
+    fn new(provider_type: &str, checked_at: i64, windows: Vec<QuotaWindow>) -> Self {
+        let minutes = if provider_type == "antigravity" { 30 } else { 15 };
+        Self { checked_at, expires_at: checked_at + minutes * 60_000, windows }
     }
 }
 
@@ -35,7 +35,7 @@ impl QuotaCache {
         hex::encode(Sha256::new().chain_update(provider_type).chain_update([0]).chain_update(account).finalize())
     }
 
-    pub(super) fn latest(&self, provider_type: &str, account: &str) -> Result<Option<QuotaReading>, String> {
+    fn latest(&self, provider_type: &str, account: &str) -> Result<Option<QuotaReading>, String> {
         let row = self.conn.query_row(
             "SELECT checked_at, windows FROM provider_quota_cache WHERE owner=?1 AND identity=?2",
             params![self.owner, Self::identity(provider_type, account)],
@@ -43,7 +43,7 @@ impl QuotaCache {
         ).optional().map_err(|e| format!("读取额度缓存失败：{e}"))?;
         Ok(row.and_then(|(checked_at, json)| {
             let windows = serde_json::from_str::<Vec<QuotaWindow>>(&json).ok()?;
-            (!windows.is_empty()).then(|| QuotaReading::new(checked_at, windows))
+            (!windows.is_empty()).then(|| QuotaReading::new(provider_type, checked_at, windows))
         }))
     }
 
@@ -76,6 +76,6 @@ impl QuotaCache {
              ON CONFLICT(owner) DO UPDATE SET identity=excluded.identity, checked_at=excluded.checked_at, windows=excluded.windows",
             params![self.owner, Self::identity(provider_type, account), checked_at, json],
         ).map_err(|e| format!("保存额度缓存失败：{e}"))?;
-        Ok(QuotaReading::new(checked_at, windows))
+        Ok(QuotaReading::new(provider_type, checked_at, windows))
     }
 }

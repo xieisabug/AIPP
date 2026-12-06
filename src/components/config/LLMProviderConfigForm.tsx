@@ -1074,7 +1074,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                         key={`${id}-${quotaRevision}`}
                         providerId={id}
                         label={quotaLabel}
-                        manualOnly={apiType === "antigravity"}
+                        apiType={apiType}
                         showInChat={showQuotaInChat}
                         onShowInChatChange={(enabled) => {
                             form.setValue("show_quota_in_chat", String(enabled));

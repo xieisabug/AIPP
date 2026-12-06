@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
+import { useProviderQuotaExpiry } from "@/hooks/useProviderQuotaExpiry";
 import { cn } from "@/utils/utils";
 import {
     classifyQuotaDisplay,
@@ -15,7 +16,7 @@ import {
 export interface ProviderQuotaProps {
     providerId: number;
     label?: string;
-    manualOnly?: boolean;
+    apiType?: string;
     showInChat?: boolean;
     onShowInChatChange?: (enabled: boolean) => void;
 }
@@ -23,7 +24,7 @@ export interface ProviderQuotaProps {
 export function ProviderQuota({
     providerId,
     label = "订阅额度",
-    manualOnly = false,
+    apiType,
     showInChat,
     onShowInChatChange,
 }: ProviderQuotaProps) {
@@ -33,7 +34,7 @@ export function ProviderQuota({
     const intent = useRef<"manual" | "expiry" | null>(null);
     const refresh = useDataRefresh({
         identity: providerId,
-        events: manualOnly ? [] : [`cursor-account-changed-${providerId}`],
+        events: apiType === "cursor" ? [`cursor-account-changed-${providerId}`] : [],
         onInvalidate: (fromEvent) => {
             if (fromEvent || !intent.current) setReading(null);
             setLoading(true);
@@ -46,7 +47,7 @@ export function ProviderQuota({
         refresh: async (isCurrent) => {
             const manual = intent.current === "manual";
             intent.current = null;
-            const result = await invoke<QuotaReading | null>("get_provider_quota", manual
+            const result = await invoke<QuotaReading>("get_provider_quota", manual
                 ? { providerId, manual: true }
                 : { providerId, force: false });
             if (isCurrent()) {
@@ -62,15 +63,11 @@ export function ProviderQuota({
         return () => clearTimeout(timer);
     }, [refresh, providerId]);
 
-    useEffect(() => {
-        if (manualOnly || loading || (!reading && !error)) return;
-        const delay = error ? 15 * 60_000 : Math.max(0, reading!.expiresAt - Date.now());
-        const timer = setTimeout(() => {
-            intent.current = "expiry";
-            refresh();
-        }, delay);
-        return () => clearTimeout(timer);
-    }, [manualOnly, refresh, reading, loading, error]);
+    const refreshOnExpiry = useCallback(() => {
+        intent.current = "expiry";
+        refresh();
+    }, [refresh]);
+    useProviderQuotaExpiry(apiType, loading ? undefined : reading?.expiresAt, !loading && !!error, refreshOnExpiry);
 
     const display = useMemo(
         () => (reading ? classifyQuotaDisplay(reading.windows) : null),

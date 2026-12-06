@@ -162,26 +162,44 @@ describe("ProviderQuotaBadge", () => {
         expect(invoke.mock.calls.filter(([cmd]) => cmd === "get_provider_quota")).toHaveLength(3);
     });
 
-    it("should query Antigravity only on click across completed chat turns", async () => {
+    it("should poll at Antigravity cache expiry and restart the timer after a finished turn", async () => {
+        vi.useFakeTimers();
+        const minute = 60_000;
         mockInvokeHandler("get_chat_quota_provider", () => ({
             providerId: 46, providerName: "Antigravity", apiType: "antigravity", label: "本机 Antigravity CLI 额度",
         }));
-        const lookup = vi.fn((args) => args?.manual
-            ? makeReading([{ label: "每周", remainingPercent: 35, resetsAt: null }])
-            : null);
+        const lookup = vi.fn(() => {
+            const checkedAt = Date.now();
+            return { windows: [], checkedAt, expiresAt: checkedAt + 30 * minute };
+        });
         mockInvokeHandler("get_provider_quota", lookup);
-        render(<ProviderQuotaBadge conversationId={16} assistantId={5} settleDelayMs={0} />);
-        const button = await screen.findByRole("button", { name: /本机 Antigravity CLI 额度/ });
-        await waitFor(() => expect(button).toHaveTextContent("查询额度"));
+        const view = render(<ProviderQuotaBadge conversationId={16} assistantId={5} settleDelayMs={0} />);
+        const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+        await advance(0);
         expect(lookup).toHaveBeenCalledWith({ providerId: 46, force: false });
-
-        fireEvent.click(button);
-        await waitFor(() => expect(screen.getByTestId("quota-ring")).toHaveAttribute("data-ring-percent", "35"));
+        await advance(29 * minute);
+        expect(lookup).toHaveBeenCalledTimes(1);
         await emitRuntime(16, true);
         await emitRuntime(16, false);
-        await act(() => new Promise<void>(resolve => setTimeout(resolve, 10)));
+        await advance(1000);
+        expect(lookup).toHaveBeenCalledTimes(1);
+        const completion = {
+            kind: "stream_complete",
+            identity: { driver_id: "antigravity", instance_id: "46", response_message_id: 200 },
+        };
+        await act(async () => {
+            await emit("agent_event_16", completion);
+            await emit("agent_event_16", completion);
+        });
+        expect(lookup).toHaveBeenLastCalledWith({ providerId: 46, force: true });
+        await advance(30 * minute - 1);
         expect(lookup).toHaveBeenCalledTimes(2);
-        expect(lookup).toHaveBeenLastCalledWith({ providerId: 46, manual: true });
+        await advance(1);
+        expect(lookup).toHaveBeenCalledTimes(3);
+        expect(lookup).toHaveBeenLastCalledWith({ providerId: 46, force: false });
+        view.unmount();
+        await advance(30 * minute);
+        expect(lookup).toHaveBeenCalledTimes(3);
     });
 
     it("hides immediately when the setting toggle is turned off", async () => {

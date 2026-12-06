@@ -28,17 +28,22 @@ async fn test_quota_cache_ttl_manual_refresh_failure_and_account_scope() {
 }
 
 #[tokio::test]
-async fn test_antigravity_latest_snapshot_survives_expiry() {
+async fn test_antigravity_refreshes_after_half_an_hour_or_when_forced() {
     let db = LLMDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
     db.create_tables().unwrap();
-    let mut cache = QuotaCache { conn: db.conn, owner: 0, force: true };
-    assert!(cache.latest("antigravity", "").unwrap().is_none());
-    cache.read("antigravity", "", async { Ok(vec![QuotaWindow::new("每周", 20.0, None)]) }).await.unwrap();
-    let yesterday = Utc::now().timestamp_millis() - 86_400_000;
-    cache.conn.execute("UPDATE provider_quota_cache SET checked_at=?1", [yesterday]).unwrap();
-    let snapshot = cache.latest("antigravity", "").unwrap().unwrap();
-    assert_eq!(snapshot.checked_at, yesterday);
-    assert_eq!(snapshot.windows[0].remaining_percent, Some(80.0));
+    let mut cache = QuotaCache { conn: db.conn, owner: 0, force: false };
+    let query = |used| async move { Ok(vec![QuotaWindow::new("每周", used, None)]) };
+    cache.read("antigravity", "", query(20.0)).await.unwrap();
+    let now = Utc::now().timestamp_millis();
+    cache.conn.execute("UPDATE provider_quota_cache SET checked_at=?1", [now - 29 * 60_000]).unwrap();
+    let cached = cache.read("antigravity", "", async { panic!("cache is valid for 30 minutes") }).await.unwrap();
+    assert_eq!(cached.windows[0].remaining_percent, Some(80.0));
+    cache.conn.execute("UPDATE provider_quota_cache SET checked_at=?1", [now - 30 * 60_000]).unwrap();
+    let expired = cache.read("antigravity", "", query(30.0)).await.unwrap();
+    assert_eq!(expired.windows[0].remaining_percent, Some(70.0));
+    cache.force = true;
+    let forced = cache.read("antigravity", "", query(40.0)).await.unwrap();
+    assert_eq!(forced.windows[0].remaining_percent, Some(60.0));
 }
 
 #[test]
