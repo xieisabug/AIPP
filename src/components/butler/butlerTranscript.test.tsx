@@ -10,6 +10,58 @@ describe("Butler transcript", () => {
     const history = [message(1, "user", "查编号"), message(2, "reasoning", "找文件"), step,
         message(4, "tool_result", "原始输出"), message(5, "response", "编号 LT-7042")];
 
+    const silent = message(8, "response", "  [[NO_REPLY]]  ");
+    const memory = '<!-- MCP_TOOL_CALL:{"tool_name":"butler_memory","call_id":7} -->';
+    const read = '<mcp_tool_call><tool_name>read_file</tool_name></mcp_tool_call>';
+    const coach = "本周先做全身力量训练。\n\n过去七天完成了几次？";
+    const bodies = (rows: Message[]) => butlerTranscript(rows).map(row => row.content);
+
+    it("should recover only the nearest body before consecutive tools and a silent ending", () => {
+        const first = message(2, "response", "较早的说明" + read);
+        const answer = message(3, "response", coach + memory);
+        const secondTool = message(5, "response", "", { tool_calls_json: '[{"id":"tool-2"}]' });
+        const result = message(6, "tool_result", "返回给模型的原始数据");
+        const rows = [history[0], first, answer, secondTool, result, silent];
+        expect(bodies(rows)).toEqual([history[0].content, coach]);
+        expect(bodies([history[0], message(2, "response", "较早的说明" + read + coach + memory + read + silent.content)]))
+            .toEqual([history[0].content, coach]);
+        expect(bodies([history[0], message(2, "assistant", coach), secondTool, silent])).toEqual([history[0].content, coach]);
+        expect(bodies([...rows, history[4]])).toEqual([history[0].content, history[4].content]);
+    });
+
+    it("should use native tool positions, including Unicode offsets and an SDK-only final answer", () => {
+        const older = "先核查🏋️。";
+        const text = older + coach;
+        const activities = [
+            { kind: "command", content_offset: Array.from(older).length },
+            { kind: "tool", content_offset: Array.from(text).length },
+        ];
+        for (const raw of [text, text + silent.content]) {
+            const native = message(2, "response", raw, {
+                metadata_json: JSON.stringify({ agent_activities: activities }), butler_final_text: silent.content,
+            });
+            expect(bodies([history[0], native])).toEqual([history[0].content, coach]);
+        }
+    });
+
+    it("should require adjacent real calls and a completed user-facing turn", () => {
+        const answer = message(2, "response", coach + memory);
+        const callback = message(3, "user", "内部回调", { metadata_json: '{"origin":"internal"}' });
+        const next = message(4, "user", "下一个问题");
+        for (const prefix of [
+            [answer, message(3, "response", "工具后的文字")],
+            [message(2, "response", "示例：`" + memory + "`")],
+            [message(2, "response", coach + "<!-- MCP_TOOL_CALL_STREAMING:")],
+            [message(2, "reasoning", "思考"), message(3, "response", memory)],
+            [callback, answer],
+        ]) expect(bodies([history[0], ...prefix, silent])).toEqual([history[0].content]);
+        expect(bodies([history[0], answer, next, message(5, "response", read), silent])).toEqual([history[0].content, next.content]);
+        const delegated = message(1, "user", "代用户处理", { metadata_json: '{"origin":"butler_peer","audience":"user"}' });
+        expect(bodies([delegated, answer, silent])).toEqual([coach]);
+        expect(bodies([history[0], answer, { ...silent, metadata_json: '{"end_reason":"cancelled"}' }])).toEqual([history[0].content]);
+        expect(butlerTranscript([history[0], answer, silent], new Set([silent.id]))).toEqual([history[0]]);
+    });
+
     it("should preserve the completed reply when a background wake starts and finishes", () => {
         const wake = message(6, "response", "截图已完成", {parent_id: 5, metadata_json: '{"origin":"native_background_wake"}'});
         expect(butlerTranscript([...history, {...wake, finish_time: null}])).toEqual([history[0], history[4]]);

@@ -37,6 +37,26 @@ function Transcript({ running, calls, messages = history, live = [liveReport], i
 
 afterEach(() => vi.useRealTimers());
 
+it("should show the pre-tool answer once the silent turn settles and when opening its saved history", () => {
+    vi.useFakeTimers();
+    const answer = "全身训练完成了几次？";
+    const rows = [history[0], message(2, "response", answer + '<!-- MCP_TOOL_CALL:{"tool_name":"butler_memory","call_id":11} -->'),
+        message(3, "response", "[[NO_REPLY]]")];
+    const calls = new Map([[11, { ...sibling, tool_name: "butler_memory" }]]);
+    const view = renderHook(({ running }) => useButlerTranscript({
+        conversationId, compact: true, running, messages: rows, calls, activities,
+    }), { initialProps: { running: true } });
+    expect(view.result.current.map(row => row.message_type)).toEqual(["user", "butler_processing"]);
+    view.rerender({ running: false });
+    act(() => vi.advanceTimersByTime(2000));
+    expect(view.result.current.map(row => row.content)).toEqual([history[0].content, answer]);
+    view.unmount();
+    const reopened = renderHook(() => useButlerTranscript({
+        conversationId, compact: true, running: false, messages: structuredClone(rows), calls: new Map(), activities,
+    }));
+    expect(reopened.result.current.map(row => row.content)).toEqual([history[0].content, answer]);
+});
+
 it("should keep working on the foreground question while a delivered reminder is visible", () => {
     vi.useFakeTimers();
     const calls = new Map<number, MCPToolCallUpdateEvent>();

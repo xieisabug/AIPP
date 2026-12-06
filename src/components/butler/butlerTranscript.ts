@@ -1,5 +1,6 @@
 import { parseStreamRetryMeta } from "@/utils/streamRetryAttempts";
-import { backgroundMessageKind, type Message } from "@/data/Conversation";
+import { backgroundMessageKind, type AgentActivityEvent, type Message } from "@/data/Conversation";
+import { buildActivitySegments } from "../conversation/agent-activity/activitySegments";
 import { isButlerInteractionTool, isResultCardTool } from "./ButlerPresentationContext";
 import { quoteExcerpt } from "./ButlerQuote";
 import { findQuotedMessage, splitReplyQuote } from "./butlerReplyQuote";
@@ -29,13 +30,15 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
         }
     }
     let internalTurn = false;
+    let visibleTurnStart = -1;
     const responseIsInternal = new Map<number, boolean>();
-    for (const message of messages) {
+    for (const [index, message] of messages.entries()) {
         const background = backgroundMessageKind(message);
         if (background === "trigger" || background === "prompt_update") continue;
         const delivery = background === "delivery";
         if (message.message_type === "user") {
             internalTurn = false;
+            visibleTurnStart = -1;
             // Older continuations predate origin metadata. Match the generated envelope and a real question in this conversation.
             const recovery = /^\[用户回答已恢复的问题，问题编号 ([\w-]+)\]\n问题：/.exec(message.content);
             if (recovery && questionIds.has(recovery[1]) && visibleText(message.content).trimEnd().endsWith("旧权限不自动恢复。")) continue;
@@ -50,6 +53,7 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
                         internalTurn = metadata.audience
                             ? metadata.audience !== "user"
                             : metadata.leg !== "reply" && metadata.leg !== "receipt";
+                        if (metadata.audience === "user") visibleTurnStart = index;
                         continue;
                     }
                     if (metadata?.origin === "internal") continue;
@@ -61,7 +65,10 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
         const internal = background === "wake" ? (responseIsInternal.get(message.parent_id!) ?? internalTurn) : internalTurn && !delivery;
         if (message.message_type === "response" || message.message_type === "assistant") responseIsInternal.set(message.id, internal);
         if (internal) continue;
-        if (message.message_type === "user") result.push(message);
+        if (message.message_type === "user") {
+            visibleTurnStart = index;
+            result.push(message);
+        }
         for (const [index, report] of (reports?.get(message.id) ?? []).entries()) {
             result.push({ ...message, id: -5_000_000_000_000 - message.id * 65536 - index, parent_id: message.id,
                 created_time: Number.isFinite(report.time) ? new Date(report.time!) : message.created_time,
@@ -92,10 +99,6 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
                 if ((name === "preview_message" || name === "show_artifact") && !(callId && positionedCalls?.has(callId))) shownPreviews.push(segment);
             }
         }
-        if (body.trim() === BUTLER_SILENT_REPLY) {
-            if (shownPreviews.length) result.push({ ...message, content: shownPreviews.join("\n\n"), large_message_preview: null });
-            continue;
-        }
         const content = /MCP_TOOL_CALL/i.test(body) ? body.replace(
             toolSegments,
             (segment, backticks, tildes) => {
@@ -109,9 +112,17 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
                 return "";
             },
         ) : body;
+        const recovered = publishBody && !background && visibleTurnStart >= 0 && body.trimEnd().endsWith(BUTLER_SILENT_REPLY)
+            ? textBeforeSilentTools(messages, index, visibleTurnStart, toolOwners)
+            : undefined;
+        if (body.trim() === BUTLER_SILENT_REPLY || recovered !== undefined) {
+            const reply = withReplyQuote({ ...message, content: recovered ?? "", tool_calls_json: null, large_message_preview: null }, result);
+            const displayed = [...shownPreviews, reply.content].filter(Boolean).join("\n\n");
+            if (displayed) result.push({ ...reply, content: displayed });
+            continue;
+        }
         const hasTool = content !== body
-            || (toolOwners?.has(message.id) && message.butler_final_text == null && !/"agent_(?:activities|final)"/.test(message.metadata_json ?? ""))
-            || (!!message.tool_calls_json && !["[]", "null"].includes(message.tool_calls_json.trim()))
+            || hasSeparateToolCall(message, toolOwners)
             || message.large_message_preview?.reason === "mcp_payload";
         if (!content.trim() && !message.attachment_list?.length && !shownPreviews.length) continue;
         if (delivery && publishBody && hasTool) {
@@ -129,6 +140,79 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
         }
     }
     return result;
+}
+
+// A response can store tool boundaries inline, as native activity offsets, or as
+// structured calls after its text. Keep code examples and Markdown paragraphs intact.
+function responseParts(message: Message, toolOwners?: ReadonlySet<number>): Array<string | null> | undefined {
+    let text = message.content;
+    const final = message.butler_final_text;
+    if (final && text.endsWith(final)) text = text.slice(0, -final.length);
+    let activities: AgentActivityEvent[] = [];
+    if (message.metadata_json?.includes('"agent_activities"')) {
+        try {
+            const saved = JSON.parse(message.metadata_json).agent_activities;
+            if (Array.isArray(saved)) activities = saved.filter(a => a && Number.isInteger(a.content_offset)
+                && ["tool", "command", "patch", "sub_agent", "file_read", "file_search", "file_write", "file_delete"].includes(a.kind));
+        } catch { /* Older messages can have incomplete metadata. */ }
+    }
+    const parts: Array<string | null> = [];
+    for (const segment of buildActivitySegments(text, activities) ?? [{ text, activities: [] }]) {
+        let start = 0;
+        for (const match of segment.text.matchAll(toolSegments)) {
+            if (match[1] || match[2]) continue;
+            if (/^<!--\s*MCP_TOOL_CALL_STREAMING/i.test(match[0])
+                || !/(?:-->|<\/mcp_tool_call>)$/i.test(match[0])) return undefined;
+            parts.push(segment.text.slice(start, match.index), null);
+            start = match.index + match[0].length;
+        }
+        parts.push(segment.text.slice(start));
+        if (segment.activities.length) parts.push(null);
+    }
+    if (!parts.includes(null) && hasSeparateToolCall(message, toolOwners)) parts.push(null);
+    if (final) parts.push(final);
+    return parts;
+}
+
+function hasSeparateToolCall(message: Message, toolOwners?: ReadonlySet<number>): boolean {
+    const calls = message.tool_calls_json?.trim();
+    if (calls && calls !== "[]" && calls !== "null") return true;
+    return !!toolOwners?.has(message.id) && message.butler_final_text == null
+        && !/"agent_(?:activities|final)"/.test(message.metadata_json ?? "");
+}
+
+/** Walk back over the terminal marker and its adjacent calls. Never return tool output. */
+function textBeforeSilentTools(messages: Message[], end: number, user: number, toolOwners?: ReadonlySet<number>): string | undefined {
+    let foundMarker = false;
+    let foundCall = false;
+    for (let i = end; i > user; i--) {
+        const row = messages[i];
+        if (backgroundMessageKind(row) || row.message_type === "reasoning") continue;
+        if (row.message_type === "tool_result" || row.message_type === "tool_call") {
+            foundCall = true;
+            continue;
+        }
+        if (!["assistant", "response"].includes(row.message_type) || row.finish_time === null
+            || isInterrupted(row) || parseStreamRetryMeta(row)?.status === "interrupted") break;
+        const parts = responseParts(row, toolOwners);
+        if (!parts) break;
+        for (const part of parts.reverse()) {
+            if (part === null) {
+                if (!foundMarker) return undefined;
+                foundCall = true;
+                continue;
+            }
+            const text = part.trim();
+            if (!text) continue;
+            if (!foundMarker) {
+                if (text !== BUTLER_SILENT_REPLY) return undefined;
+                foundMarker = true;
+            } else {
+                return foundCall && text !== BUTLER_SILENT_REPLY ? text : "";
+            }
+        }
+    }
+    return foundMarker ? "" : undefined;
 }
 
 function isInterrupted(message: Message): boolean {
