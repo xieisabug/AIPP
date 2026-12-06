@@ -2,6 +2,31 @@ use crate::api::ai::agent_driver::capabilities::AttachmentInput;
 use super::*;
 
 #[test]
+fn test_antigravity_plan_reads_successful_update_steps() {
+    let call = json!({"id":"call_1", "kind":"tool", "title":"Run update_steps", "status":"running",
+        "metadata":{"tool":"update_steps"}, "input":{"steps":[
+            {"title":"Count", "status":"done"}, {"title":"Report", "status":"in_progress"},
+            {"title":"Review", "status":"pending"}]}});
+    let running = merge_activity(None, &call, 0, 0);
+    assert!(antigravity_plan(&running).is_none());
+    let mut activity = merge_activity(Some(&running), &json!({"id":"call_1","status":"success"}), 0, 0);
+    assert_eq!(antigravity_plan(&activity).unwrap(), vec![
+        json!({"content":"Count","status":"completed","priority":"medium"}),
+        json!({"content":"Report","status":"in_progress","priority":"medium"}),
+        json!({"content":"Review","status":"pending","priority":"medium"}),
+    ]);
+    activity["metadata"]["server"] = json!("external");
+    assert!(antigravity_plan(&activity).is_none());
+    activity["metadata"].as_object_mut().unwrap().remove("server");
+    activity["input"]["steps"][2]["status"] = json!("unknown");
+    assert!(antigravity_plan(&activity).is_none());
+    activity["input"]["steps"] = json!([]);
+    assert_eq!(antigravity_plan(&activity), Some(vec![]));
+    activity["status"] = json!("failed");
+    assert!(antigravity_plan(&activity).is_none());
+}
+
+#[test]
 fn test_native_activity_checkpoint_timing() {
     let running = merge_activity(None, &json!({"id":"cmd","status":"running"}), 0, 0);
     let progress = merge_activity(Some(&running), &json!({"id":"cmd","output":"partial"}), 0, 0);

@@ -8,6 +8,8 @@ Codex app-server、Claude Code、Pi、Cursor、OpenCode、Kiro、Antigravity 与
 
 Pi、Cursor、OpenCode、Kiro、Antigravity 首次返回正文、推理或工具活动时，聊天边框从用户消息移到承载输出的助手消息，管家状态同步结束“投递中”。Codex 的推理和计划有独立消息，边框会跟随当前收到内容的消息；正在执行的 MCP 工具仍优先高亮。
 
+Antigravity CLI 每次成功调用 `update_steps` 后，会话侧栏和独立侧栏窗口的「规划」都会显示最新的完整步骤清单，标出当前步骤和已完成数量。更新在本轮回复期间生效。
+
 点击会话右上角的「对话信息」可查看累计 Token、输入、输出和缓存读写。各智能体的上报方式见 [Token 统计](./12-Token统计.md)。
 
 ### 管家会话的角色和工具说明

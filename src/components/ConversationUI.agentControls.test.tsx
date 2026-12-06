@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { emit } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ConversationUI from "./ConversationUI";
@@ -176,4 +176,42 @@ it("会话连接返回前收到更新的快照，迟到的连接结果不能覆�
     expect(await screen.findByRole("button", { name: "权限模式：工作区可写" })).toBeVisible();
     await act(async () => finish());
     expect(screen.getByRole("button", { name: "权限模式：工作区可写" })).toBeVisible();
+});
+
+it("Antigravity 在回复中更新步骤时，规划侧栏和独立窗口同步显示进度", async () => {
+    mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: "antigravity", working_directory: "." }));
+    mockInvokeHandler("get_conversation_workspaces_info", () => ({ workspaces: [] }));
+    mockInvokeHandler("get_agent_git_status", () => null);
+    render(<ConversationUI {...props} hideSidebar={false} />);
+    await screen.findByRole("textbox");
+    const update = (statuses: string[]) => act(() => emit("conversation_event_20", {
+        type: "acp_session_state_snapshot", data: { state: {
+            conversation_id: 20, session_id: "agy", agent_kind: "antigravity", is_busy: true,
+            plan: statuses.map((status, i) => ({ content: ["Count", "Report"][i], status, priority: "medium" })),
+        } },
+    }));
+    await update(["in_progress", "pending"]);
+    expect(await screen.findByText("0/2")).toBeVisible();
+    expect(screen.getByText("Count")).toBeVisible();
+    await update(["completed", "in_progress"]);
+    expect(await screen.findByText("1/2")).toBeVisible();
+    expect(screen.getByText("Count")).toHaveClass("line-through");
+    expect(screen.getByText("Report").parentElement).toHaveTextContent("正在执行");
+
+    const synced = vi.fn();
+    const off = await listen("sidebar-data-sync", ({ payload }) => synced(payload));
+    try {
+        await act(() => emit("sidebar-window-opened"));
+        expect(synced).toHaveBeenLastCalledWith(expect.objectContaining({ todos: [
+            expect.objectContaining({ content: "Count", status: "completed" }),
+            expect.objectContaining({ content: "Report", status: "in_progress" }),
+        ] }));
+        await update(["completed", "completed"]);
+        expect(synced).toHaveBeenLastCalledWith(expect.objectContaining({ todos: [
+            expect.objectContaining({ content: "Count", status: "completed" }),
+            expect.objectContaining({ content: "Report", status: "completed" }),
+        ] }));
+        await act(() => emit("sidebar-window-closed"));
+        expect(await screen.findByText("2/2")).toBeVisible();
+    } finally { off(); }
 });

@@ -465,6 +465,26 @@ fn is_native_output(frame: &Value) -> bool {
     }
 }
 
+// Antigravity CLI reports a full plan in the successful update_steps tool call.
+// Read the merged activity: a completion update may omit the original arguments.
+fn antigravity_plan(activity: &Value) -> Option<Vec<Value>> {
+    if activity["status"] != "success" || activity["metadata"]["tool"] != "update_steps"
+        || !activity["metadata"]["server"].is_null() {
+        return None;
+    }
+    activity["input"]["steps"].as_array()?.iter().map(|step| {
+        let title = step["title"].as_str()?.trim();
+        if title.is_empty() { return None; }
+        let status = match step["status"].as_str()? {
+            "pending" => "pending",
+            "in_progress" => "in_progress",
+            "done" => "completed",
+            _ => return None,
+        };
+        Some(json!({"content":title, "priority":"medium", "status":status}))
+    }).collect()
+}
+
 struct ActiveTurn { id: i64, wire_turn: String, text: String, window: tauri::Window, activities: HashMap<String, Value>, last_activity_save: tokio::time::Instant, usage: Option<TurnUsage>, _mcp_prompt: Option<crate::acp_mcp_bridge::provenance::NativeMcpPrompt>, questions: Vec<tauri::async_runtime::JoinHandle<()>> }
 impl Drop for ActiveTurn { fn drop(&mut self) { for task in &self.questions { task.abort(); } } }
 
@@ -702,6 +722,12 @@ async fn run_actor(app: tauri::AppHandle, cid: i64, run: String, mut prepared: P
                             activity["agent_kind"] = json!(driver.0);
                             activity["session_id"] = json!(native_session);
                             let previous = turn.activities.insert(id, activity.clone());
+                            if driver.0 == "antigravity" && previous.as_ref().is_none_or(|item| item["status"] != "success") {
+                                if let Some(entries) = antigravity_plan(&activity) {
+                                    snapshot.lock().unwrap()["plan"] = Value::Array(entries);
+                                    publish_snapshot(&app, &identity, driver, &snapshot)?;
+                                }
+                            }
                             if should_save_activity(previous.as_ref(), &activity, turn.last_activity_save.elapsed()) {
                                 let db = ConversationDatabase::new(&app).map_err(|e| e.to_string())?;
                                 let repo = db.message_repo().map_err(|e| e.to_string())?;

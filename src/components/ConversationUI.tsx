@@ -1319,40 +1319,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // Inline-mode focus target (used only when the sidebar window is NOT open)
         const [focusedContextId, setFocusedContextId] = useState<string | null>(null);
 
-        // Listen for sidebar window open/close events
-        useEffect(() => {
-            const unlistenOpened = listen("sidebar-window-opened", () => {
-                setSidebarWindowOpen(true);
-                // Send data immediately when window opens
-                emit("sidebar-data-sync", {
-                    todos,
-                    artifacts,
-                    contextItems,
-                    conversationId,
-                });
-            });
-
-            const unlistenClosed = listen("sidebar-window-closed", () => {
-                setSidebarWindowOpen(false);
-            });
-
-            // Listen for sidebar window ready event and send data
-            const unlistenReady = listen("sidebar-window-ready", () => {
-                emit("sidebar-data-sync", {
-                    todos,
-                    artifacts,
-                    contextItems,
-                    conversationId,
-                });
-            });
-
-            return () => {
-                unlistenOpened.then((f) => f());
-                unlistenClosed.then((f) => f());
-                unlistenReady.then((f) => f());
-            };
-        }, [todos, artifacts, contextItems, conversationId]);
-
         // Listen for focus-context requests from inline MCP tool cards. Only react
         // when the separate sidebar window is NOT open — otherwise the sidebar
         // window handles its own focus/scroll/highlight.
@@ -1373,18 +1339,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             const timer = setTimeout(() => setFocusedContextId(null), 1000);
             return () => clearTimeout(timer);
         }, [focusedContextId]);
-
-        // Sync sidebar data to window when data changes (if window is open)
-        useEffect(() => {
-            if (sidebarWindowOpen) {
-                emit("sidebar-data-sync", {
-                    todos,
-                    artifacts,
-                    contextItems,
-                    conversationId,
-                });
-            }
-        }, [sidebarWindowOpen, todos, artifacts, contextItems, conversationId]);
 
         // Handle opening the sidebar window
         const handleOpenSidebarWindow = useCallback(() => {
@@ -2541,6 +2495,34 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 activeForm: "正在执行",
             }));
         }, [acpSessionState?.plan, isAcpAssistant, todos]);
+
+        const syncSidebarWindow = useCallback(() => emit("sidebar-data-sync", {
+            todos: sidebarTodos, artifacts, contextItems, conversationId,
+        }), [sidebarTodos, artifacts, contextItems, conversationId]);
+
+        useEffect(() => {
+            const unlistenOpened = listen("sidebar-window-opened", () => {
+                setSidebarWindowOpen(true);
+                void syncSidebarWindow();
+            });
+
+            const unlistenClosed = listen("sidebar-window-closed", () => {
+                setSidebarWindowOpen(false);
+            });
+
+            const unlistenReady = listen("sidebar-window-ready", syncSidebarWindow);
+
+            return () => {
+                unlistenOpened.then((f) => f());
+                unlistenClosed.then((f) => f());
+                unlistenReady.then((f) => f());
+            };
+        }, [syncSidebarWindow]);
+
+        // Sync sidebar data to window when data changes (if window is open)
+        useEffect(() => {
+            if (sidebarWindowOpen) void syncSidebarWindow();
+        }, [sidebarWindowOpen, syncSidebarWindow]);
 
         // 监听错误通知事件
         useEffect(() => {
