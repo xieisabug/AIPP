@@ -301,8 +301,8 @@ fn publish(
             || (row.kind == "proposal" && row.high_priority)
         {
             tx.execute(
-                "UPDATE butler_proactive_delivery_queue SET external_key=?2,external_recipient='butler_feishu',external_status='queued',external_error=NULL WHERE id=?1",
-                params![row.queue, external_key],
+                "UPDATE butler_proactive_delivery_queue SET external_key=?2,external_recipient='butler_feishu',external_status='queued',external_error=NULL,summary=?3 WHERE id=?1",
+                params![row.queue, external_key, row.summary()],
             )?;
         }
     }
@@ -312,37 +312,34 @@ fn publish(
     Ok(message)
 }
 
-fn fallback_summary(conn: &Connection, rows: &[Reminder]) -> Result<String> {
+fn fallback_line(conn: &Connection, item: i64, title: &str, kind: &str, date: &str) -> Result<String> {
     use rusqlite::OptionalExtension;
-    let mut summaries = Vec::new();
-    for row in rows {
-        let source:Option<String>=conn.query_row("SELECT m.content FROM butler_proactive_item i JOIN message m
-            ON m.id=i.source_message_id AND m.conversation_id=i.source_conversation_id WHERE i.id=?1",
-            [row.item],|r|r.get(0)).optional()?;
-        let label = match row.kind.as_str() {
-            "milestone" => "纪念日",
-            "prep_topic" => "预研简报",
-            "proposal" => "待确认的建议",
-            _ => "待跟进事项",
-        };
-        let title = row.title.trim();
-        let chars = title.chars().collect::<Vec<_>>();
-        let concise =
-            source.as_deref().map(crate::utils::turn_context::visible).is_some_and(|original| {
-                !original.is_empty()
-                    && !title.contains(original)
-                    && !original.contains(title)
-                    && !chars
-                        .windows(8)
-                        .any(|part| original.contains(&part.iter().collect::<String>()))
-            });
-        let topic = if concise && chars.len() <= 40 && !title.contains(['\n', '\r']) {
-            title
-        } else {
-            label
-        };
-        summaries.push(format!("{} · {topic}", row.date));
-    }
+    let source: Option<String> = conn.query_row(
+        "SELECT m.content FROM butler_proactive_item i JOIN message m
+         ON m.id=i.source_message_id AND m.conversation_id=i.source_conversation_id WHERE i.id=?1",
+        [item], |r| r.get(0),
+    ).optional()?;
+    let label = match kind {
+        "milestone" => "纪念日",
+        "prep_topic" => "预研简报",
+        "proposal" => "待确认的建议",
+        _ => "待跟进事项",
+    };
+    let title = title.trim();
+    let chars = title.chars().collect::<Vec<_>>();
+    let concise = source.as_deref().map(crate::utils::turn_context::visible).is_some_and(|original| {
+        !original.is_empty()
+            && !title.contains(original)
+            && !original.contains(title)
+            && !chars.windows(8).any(|part| original.contains(&part.iter().collect::<String>()))
+    });
+    let topic = if concise && chars.len() <= 40 && !title.contains(['\n', '\r']) { title } else { label };
+    Ok(format!("{date} · {topic}"))
+}
+
+fn fallback_summary(conn: &Connection, rows: &[Reminder]) -> Result<String> {
+    let summaries = rows.iter().map(|row| fallback_line(conn, row.item, &row.title, &row.kind, &row.date))
+        .collect::<Result<Vec<_>>>()?;
     Ok(format!("原联系人暂时无法送达，我来转达。\n{}", summaries.join("\n")))
 }
 
@@ -571,21 +568,61 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
 }
 
 fn external_summary(conn: &Connection) -> Result<Option<(String, String)>> {
-    use rusqlite::OptionalExtension;
-    let row = conn
-        .query_row(
-            "SELECT q.external_key,count(*),group_concat(DISTINCT CASE i.kind WHEN 'milestone' THEN '纪念日'
-        WHEN 'prep_topic' THEN '预研简报' WHEN 'proposal' THEN '主动建议' ELSE '到期待办' END)
-        FROM butler_proactive_delivery_queue q JOIN butler_proactive_item i ON i.id=q.item_id
-        WHERE q.external_status='queued' AND q.status='delivered' AND i.status='active'
-        AND date(q.delivered_at,'unixepoch','localtime')=date('now','localtime') GROUP BY q.external_key ORDER BY min(q.id) LIMIT 1",
-            [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?, r.get::<_, String>(2)?)),
+    let mut stmt = conn.prepare(
+        "WITH eligible AS (
+            SELECT q.*, i.title, i.kind, m.content AS wording, card.key AS position,
+                   json_array_length(m.metadata_json,'$.cards') AS card_count
+            FROM butler_proactive_delivery_queue q
+            JOIN butler_proactive_item i ON i.id=q.item_id
+            JOIN message m ON m.id=q.message_id AND m.conversation_id=q.conversation_id
+            JOIN json_each(m.metadata_json,'$.cards') card ON json_extract(card.value,'$.delivery')=q.id
+            WHERE q.external_status='queued' AND q.status='delivered' AND i.status='active'
+              AND date(q.delivered_at,'unixepoch','localtime')=date('now','localtime')
         )
-        .optional()?;
-    Ok(row.map(|(key, count, kinds)| {
-        (key, format!("管家有 {count} 项提醒（{}），可在 AIPP 查看。", kinds.replace(',', "、")))
-    }))
+        SELECT q.external_key, q.wording, q.card_count=count(*) OVER () AS whole_message,
+               coalesce(nullif(q.summary,''),q.title) AS item_text, q.fallback_reason IS NOT NULL AS fallback,
+               b.content AS brief, q.item_id, q.title, q.kind, q.occurrence
+        FROM eligible q
+        LEFT JOIN message b ON b.id=q.brief_message_id AND q.fallback_reason IS NULL
+            AND json_extract(b.metadata_json,'$.origin')='proactive_brief'
+        WHERE q.external_key=(SELECT external_key FROM eligible ORDER BY id LIMIT 1)
+        ORDER BY q.position",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut key = None;
+    let mut parts = Vec::new();
+    let mut briefs = Vec::new();
+    while let Some(row) = rows.next()? {
+        if row.get::<_, bool>("whole_message")? {
+            // 整条桌面提醒都可外发时，保留联系人实际发出的措辞。
+            if parts.is_empty() {
+                parts.push(row.get("wording")?);
+            }
+        } else if row.get::<_, bool>("fallback")? {
+            parts.push(fallback_line(
+                conn, row.get("item_id")?, row.get_ref("title")?.as_str()?,
+                row.get_ref("kind")?.as_str()?, row.get_ref("occurrence")?.as_str()?,
+            )?);
+        } else {
+            parts.push(row.get("item_text")?);
+        }
+        if let Some(brief) = row.get::<_, Option<String>>("brief")? {
+            if !brief.trim().is_empty() && !briefs.contains(&brief) {
+                briefs.push(brief);
+            }
+        }
+        if key.is_none() {
+            key = Some(row.get::<_, String>("external_key")?);
+        }
+    }
+    let mut text = parts.join("\n");
+    for brief in briefs {
+        if !text.contains(brief.trim()) {
+            text.push_str("\n\n");
+            text.push_str(&brief);
+        }
+    }
+    Ok(key.map(|key| (key, text)))
 }
 
 pub async fn external(app: &AppHandle, cfg: &Config) -> Result<()> {

@@ -865,10 +865,22 @@ pub(crate) async fn send_butler_proactive_summary(
         return Ok(None);
     };
     let token = fetch_tenant_access_token(app, &cfg).await?;
-    let mut body = build_feishu_text_payload(text);
-    body["uuid"] = json!(key);
-    let msg_id = send_message_request(&feishu_http_client(app), &cfg, &token, receive_id_type, &receive_id, body).await?;
-    Ok(Some(msg_id))
+    let client = feishu_http_client(app);
+    let parts = crate::external_channels::presentation::split_group_text_for_feishu(text);
+    if parts.is_empty() {
+        return Err("提醒缺少可发送的正文".into());
+    }
+    let mut last_message = None;
+    for (index, part) in parts.iter().enumerate() {
+        let mut body = build_feishu_text_payload(part);
+        body["uuid"] = if index == 0 {
+            json!(key)
+        } else {
+            json!(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, format!("{key}/{index}").as_bytes()))
+        };
+        last_message = Some(send_message_request(&client, &cfg, &token, receive_id_type, &receive_id, body).await?);
+    }
+    Ok(last_message)
 }
 
 pub(super) async fn send_text_message_to_open_id(

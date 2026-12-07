@@ -162,11 +162,12 @@ fn test_proactive_batch_delivery_is_atomic_and_backoff_counts_messages() {
         .unwrap();
     assert_eq!(cards, 2);
     let (_, external) = external_summary(&db).unwrap().unwrap();
-    assert!(
-        external.contains("2 项提醒")
-            && !external.contains("联系医生")
-            && !external.contains("已整理资料")
-    );
+    assert_eq!(external, summary);
+    assert!(!external.contains("联系医生"));
+    db.execute("UPDATE butler_proactive_delivery_queue SET status='acknowledged'
+        WHERE item_id=(SELECT id FROM butler_proactive_item WHERE uuid='a')", []).unwrap();
+    let (_, remaining) = external_summary(&db).unwrap().unwrap();
+    assert_eq!(remaining, format!("{} · 已整理资料", now.date_naive()));
     assert!(due(&db, now.timestamp()).unwrap().is_empty());
     assert!(!backoff(&db).unwrap());
     assert!(publish(&mut db, 10, &batch, &summary, None, &cfg, now.date_naive()).is_err());
@@ -201,8 +202,8 @@ fn test_proactive_quiet_boundary_rechecked_after_contact_wording() {
 fn test_proactive_synced_final_brief_materialized_on_delivery() {
     let mut db=db();
     let cfg=Config{quiet_start:"00:00".into(),quiet_end:"00:00".into(),..Config::default()};
-    db.execute_batch("INSERT INTO butler_proactive_item(uuid,kind,title,detail,source_conversation_id,source_message_id,next_check_at,updated_at)
-        VALUES('from-other-device','prep_topic','成都行前准备','最新预研全文',10,1,'2000-01-01',0);").unwrap();
+    db.execute_batch("INSERT INTO butler_proactive_item(uuid,kind,title,detail,source_conversation_id,source_message_id,next_check_at,updated_at,high_priority)
+        VALUES('from-other-device','prep_topic','成都行前准备','最新预研全文',10,1,'2000-01-01',0,1);").unwrap();
     let now=Local::now();
     schedule(&db,now,&cfg).unwrap();
     let rows=due(&db,now.timestamp()).unwrap();
@@ -211,6 +212,25 @@ fn test_proactive_synced_final_brief_materialized_on_delivery() {
     let content:String=db.query_row("SELECT b.content FROM message m JOIN butler_proactive_delivery_queue q ON q.message_id=m.id
         JOIN message b ON q.brief_message_id=b.id AND b.id=json_extract(m.metadata_json,'$.cards[0].brief') WHERE m.id=?1",[id],|r|r.get(0)).unwrap();
     assert_eq!(content,"最新预研全文");
+    assert_eq!(external_summary(&db).unwrap().unwrap().1, "行前简报\n\n最新预研全文");
+}
+
+#[test]
+fn test_proactive_feishu_only_includes_eligible_reminders_in_a_mixed_message() {
+    let mut db = db();
+    let cfg = Config { quiet_start: "00:00".into(), quiet_end: "00:00".into(), ..Config::default() };
+    db.execute_batch("INSERT INTO butler_proactive_item(uuid,kind,title,source_conversation_id,next_check_at,updated_at,high_priority)
+        VALUES('local','open_loop','仅桌面可见',10,'2000-01-01',0,0),
+              ('external','open_loop','约好复查',10,'2000-01-01',0,1);").unwrap();
+    let now = Local::now();
+    schedule(&db, now, &cfg).unwrap();
+    db.execute("UPDATE butler_proactive_delivery_queue SET summary='明早九点去复查，记得带检查报告。'
+        WHERE item_id=(SELECT id FROM butler_proactive_item WHERE uuid='external')", []).unwrap();
+    let batch = due(&db, now.timestamp()).unwrap();
+    publish(&mut db, 10, &batch, "合并提醒中有仅桌面可见的内容", None, &cfg, now.date_naive()).unwrap();
+    assert_eq!(external_summary(&db).unwrap().unwrap().1, "明早九点去复查，记得带检查报告。");
+    db.execute("UPDATE butler_proactive_delivery_queue SET external_status='sent' WHERE external_status='queued'", []).unwrap();
+    assert!(external_summary(&db).unwrap().is_none());
 }
 
 #[test]
