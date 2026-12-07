@@ -162,7 +162,7 @@ export default function ButlerGroupInfoDialog({ groupId, name, members, returnFo
             </div>
             <Tabs defaultValue="members" className="min-h-0 flex-1 gap-0">
                 <div className="shrink-0 border-b border-border/60 px-4 pb-2.5 sm:px-5">
-                    <TabsList className="grid w-full grid-cols-4">
+                    <TabsList className="grid w-full auto-cols-fr grid-flow-col">
                         <TabsTrigger value="members">成员</TabsTrigger>
                         <TabsTrigger value="workspace">工作区</TabsTrigger>
                         <TabsTrigger value="memory">记忆</TabsTrigger>
