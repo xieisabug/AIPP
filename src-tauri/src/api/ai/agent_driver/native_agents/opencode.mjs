@@ -167,7 +167,10 @@ export async function openOpenCode(config, emit, dependencies = {}) {
         pending.push({ event, size }); waitingParts.set(messageID, pending); waitingBytes += size;
         return;
       }
-      if (event.type === 'message.updated') {
+      if (event.type === 'todo.updated' && Array.isArray(p.todos)) {
+        sawActivity = true;
+        emit({ type: 'plan', turn, todos: p.todos });
+      } else if (event.type === 'message.updated') {
         roles.set(p.info.id, p.info.role);
         const pending = waitingParts.get(p.info.id) || [];
         waitingParts.delete(p.info.id);

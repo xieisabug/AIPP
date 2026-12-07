@@ -69,6 +69,29 @@ function cursorFixture(steer) {
   return { turns, events, sdk: { Agent: { async create() { return agent; } } } };
 }
 
+test('Cursor publishes the confirmed updateTodos result while the turn is running', async () => {
+  const f = cursorFixture();
+  const runtime = await openCursor({ cwd: '/repo' }, e => f.events.push(e), f);
+  try {
+    await runtime.prompt('task', 'turn');
+    const delta = update => f.turns[0].options.onDelta({ update });
+    const plans = () => f.events.filter(e => e.type === 'plan');
+    for (const [i, status] of ['pending', 'inProgress', 'completed', 'cancelled'].entries()) {
+      const callId = String(i), todos = [{ content: 'Count', status }];
+      delta({ type: 'tool-call-started', callId, toolCall: { type: 'updateTodos', args: { todos: [] } } });
+      assert.equal(plans().length, i);
+      delta({ type: 'tool-call-completed', callId, toolCall: { type: 'updateTodos', result: {
+        status: 'success', value: { todos, totalCount: 1 },
+      } } });
+      assert.deepEqual(plans().at(-1), { type: 'plan', turn: 'turn', todos });
+    }
+    delta({ type: 'tool-call-completed', callId: 'error', toolCall: { type: 'updateTodos', result: { status: 'error' } } });
+    assert.equal(plans().length, 4);
+    delta({ type: 'text-delta', text: 'OK' });
+    f.turns[0].finish({ status: 'finished' }); await tick();
+  } finally { await runtime.close(); }
+});
+
 test('Cursor steers the active run and lets the caller handle declined or unavailable steering', async () => {
   for (const outcome of ['complete_delivered', 'revert_to_followup', undefined]) {
     const received = [];

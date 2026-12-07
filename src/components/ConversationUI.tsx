@@ -126,7 +126,7 @@ import { cn } from "@/utils/utils";
 // 导入 Chat Sidebar 相关
 import { ChatSidebar, ChatSidebarContent, type ContextItem, type TodoItem } from "./chat-sidebar";
 import { artifactRunBinding, type ArtifactRunBinding } from "./chat-sidebar/types";
-import { useTodoList } from "@/hooks/useTodoList";
+import { mapBackendTodo, useTodoList } from "@/hooks/useTodoList";
 import { useArtifactExtractor } from "@/hooks/useArtifactExtractor";
 import { useExplicitArtifacts } from "@/hooks/useExplicitArtifacts";
 import { useContextList } from "@/hooks/useContextList";
@@ -2484,16 +2484,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
 
         const sidebarTodos = useMemo<TodoItem[]>(() => {
             if (!isAcpAssistant) return todos;
-            return (acpSessionState?.plan ?? []).map((entry) => ({
-                content: entry.content,
-                status:
-                    entry.status === "completed"
-                        ? "completed"
-                        : entry.status === "in_progress"
-                            ? "in_progress"
-                            : "pending",
-                activeForm: "正在执行",
-            }));
+            return (acpSessionState?.plan ?? []).map(entry => mapBackendTodo({ ...entry, active_form: "正在执行" }));
         }, [acpSessionState?.plan, isAcpAssistant, todos]);
 
         const syncSidebarWindow = useCallback(() => emit("sidebar-data-sync", {

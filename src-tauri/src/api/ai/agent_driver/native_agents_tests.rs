@@ -2,6 +2,22 @@ use crate::api::ai::agent_driver::capabilities::AttachmentInput;
 use super::*;
 
 #[test]
+fn test_native_todo_plan_maps_cursor_and_opencode_snapshots() {
+    for running in ["inProgress", "in_progress"] {
+        let entries = native_todo_plan(&json!([
+            {"content":"Count","status":running},{"content":"Report","status":"pending","priority":"high"},
+            {"content":"Verify","status":"completed"},{"content":"Optional","status":"cancelled"}
+        ])).unwrap();
+        assert_eq!(entries[0], json!({"content":"Count","status":"in_progress","priority":"medium"}));
+        assert_eq!(entries[1]["priority"], "high");
+        assert_eq!(entries[2]["status"], "completed");
+        assert_eq!(entries[3]["status"], "cancelled");
+    }
+    assert!(native_todo_plan(&json!([{"content":"Missing status"}])).is_none());
+    assert_eq!(native_todo_plan(&json!([])), Some(vec![]));
+}
+
+#[test]
 fn test_antigravity_plan_reads_successful_update_steps() {
     let call = json!({"id":"call_1", "kind":"tool", "title":"Run update_steps", "status":"running",
         "metadata":{"tool":"update_steps"}, "input":{"steps":[

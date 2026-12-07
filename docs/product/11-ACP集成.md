@@ -10,6 +10,8 @@ Pi、Cursor、OpenCode、Kiro、Antigravity 首次返回正文、推理或工具
 
 Antigravity CLI 每次成功调用 `update_steps` 后，会话侧栏和独立侧栏窗口的「规划」都会显示最新的完整步骤清单，标出当前步骤和已完成数量。更新在本轮回复期间生效。
 
+OpenCode 的 `todo.updated` 和 Cursor 的 `updateTodos` 成功结果也会实时替换步骤清单。已取消的步骤保留取消标记，并从进度总数中扣除。Claude Code 使用 `TaskCreate`、`TaskUpdate` 时，侧栏按工具确认的任务 ID 新增步骤、更新状态或移除已删除的任务。
+
 点击会话右上角的「对话信息」可查看累计 Token、输入、输出和缓存读写。各智能体的上报方式见 [Token 统计](./12-Token统计.md)。
 
 ### 管家会话的角色和工具说明

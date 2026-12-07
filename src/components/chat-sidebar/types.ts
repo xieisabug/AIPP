@@ -9,7 +9,7 @@ export interface SidebarMessageSource {
 export interface TodoItem {
     owner?: { id: number; name: string };
     content: string;
-    status: 'pending' | 'in_progress' | 'completed';
+    status: 'pending' | 'in_progress' | 'completed' | 'cancelled';
     activeForm: string;
 }
 

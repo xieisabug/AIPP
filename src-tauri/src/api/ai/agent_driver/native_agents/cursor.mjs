@@ -128,8 +128,9 @@ export async function openCursor(config, emit, dependencies = {}) {
         const command = /^\/[\w-]+(?:\s|$)/.test(text.trimStart());
         const includeInstructions = instructionsPending && !command;
         const input = includeInstructions ? text + '\n\n' + config.butlerInstructions : text;
-        admission = Promise.resolve(agent.send(images.length ? { text: input, images } : input, { ...(model ? { model: { id: model } } : {}), onDelta(update) {
+        admission = Promise.resolve(agent.send(images.length ? { text: input, images } : input, { ...(model ? { model: { id: model } } : {}), onDelta(delta) {
           if (active !== current) return;
+          const update = delta.update ?? delta;
           if (update.type === 'text-delta') {
             thinking.end(turn);
             sawText = true;
@@ -154,6 +155,10 @@ export async function openCursor(config, emit, dependencies = {}) {
                 ...(typeof value?.exitCode === 'number' ? { exitCode: value.exitCode } : {}), ...(typeof value?.diffString === 'string' ? { diff: value.diffString } : {}) },
               error: failed ? (result?.error ? readableResult(result.error) : typeof value?.exitCode === 'number' && value.exitCode !== 0 ? `Process exited with code ${value.exitCode}` : readableResult(value)) : undefined,
               output: update.type === 'tool-call-completed' ? readableResult(value) : undefined });
+            if (update.type === 'tool-call-completed' && call.type === 'updateTodos'
+              && result?.status === 'success' && Array.isArray(value?.todos)) {
+              emit({ type: 'plan', turn, todos: value.todos });
+            }
           }
         } }));
         run = await admission;

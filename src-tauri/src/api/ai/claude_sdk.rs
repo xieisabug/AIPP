@@ -1,6 +1,8 @@
 use super::official_cli;
 #[path = "claude_background.rs"]
 mod background;
+#[path = "claude_task_plan.rs"]
+mod task_plan;
 use background::{BackgroundTasks, IdleEvent};
 use futures::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
 use std::collections::VecDeque;
@@ -1804,6 +1806,7 @@ pub fn spawn_claude_session_task(
         let mut restored_session_method: Option<String> = None;
         let mut connection_event_id: Option<String> = None;
         let mut current_plan = Vec::<AcpPlanEntryPayload>::new();
+        let mut tasks = task_plan::ClaudeTaskPlan::default();
         emit_snapshot(&event_identity,
             &app,
             _conversation_id,
@@ -2199,6 +2202,15 @@ pub fn spawn_claude_session_task(
                     break;
                 }
                 match frame.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "user" => {
+                        if let Some(plan) = tasks.observe(&frame, &activities) {
+                            current_plan = plan;
+                            emit_snapshot(&event_identity, &app, _conversation_id, claude_session_snapshot(
+                                _conversation_id, session_id.clone(), &config, true,
+                                restored_session_method.clone(), connection_event_id.clone(), &current_plan,
+                            )).await;
+                        }
+                    }
                     "system" => {
                         if let Some(pre_tokens) = claude_compact_boundary(&frame) {
                             compact_boundary = Some(pre_tokens);

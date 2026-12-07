@@ -27,6 +27,8 @@ export function mapBackendTodo(item: BackendTodoItem): TodoItem {
         status = 'in_progress';
     } else if (item.status === 'completed') {
         status = 'completed';
+    } else if (item.status === 'cancelled') {
+        status = 'cancelled';
     }
     return {
         content: item.content,

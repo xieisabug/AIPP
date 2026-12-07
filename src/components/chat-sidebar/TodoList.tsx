@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, Circle, Loader2 } from 'lucide-react';
+import { CheckCircle2, Circle, CircleMinus, Loader2 } from 'lucide-react';
 import { TodoItem } from './types';
 import { cn } from '@/utils/utils';
 
@@ -12,6 +12,8 @@ const TodoStatusIcon: React.FC<{ status: TodoItem['status'] }> = ({ status }) =>
     switch (status) {
         case 'completed':
             return <CheckCircle2 className="h-4 w-4 text-primary flex-shrink-0" />;
+        case 'cancelled':
+            return <CircleMinus role="img" aria-label="已取消" className="h-4 w-4 text-muted-foreground flex-shrink-0" />;
         case 'in_progress':
             return <Loader2 className="h-4 w-4 text-primary animate-spin flex-shrink-0" />;
         case 'pending':
@@ -31,7 +33,7 @@ const Plan: React.FC<TodoListProps> = ({ todos, className }) => {
 
     // Calculate progress
     const completed = todos.filter(t => t.status === 'completed').length;
-    const total = todos.length;
+    const total = todos.filter(t => t.status !== 'cancelled').length;
     const progressPercent = total > 0 ? Math.round((completed / total) * 100) : 0;
 
     return (
@@ -64,7 +66,7 @@ const Plan: React.FC<TodoListProps> = ({ todos, className }) => {
                         <div className="flex-1 min-w-0">
                             <p className={cn(
                                 "text-sm leading-tight",
-                                todo.status === 'completed' && "line-through text-muted-foreground"
+                                (todo.status === 'completed' || todo.status === 'cancelled') && "line-through text-muted-foreground"
                             )}>
                                 {todo.content}
                             </p>

@@ -178,15 +178,15 @@ it("会话连接返回前收到更新的快照，迟到的连接结果不能覆�
     expect(screen.getByRole("button", { name: "权限模式：工作区可写" })).toBeVisible();
 });
 
-it("Antigravity 在回复中更新步骤时，规划侧栏和独立窗口同步显示进度", async () => {
-    mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: "antigravity", working_directory: "." }));
+it.each(["antigravity", "cursor", "opencode", "claude_sdk"])("%s 在回复中更新步骤时，规划侧栏和独立窗口同步显示进度", async (driver) => {
+    mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: driver, working_directory: "." }));
     mockInvokeHandler("get_conversation_workspaces_info", () => ({ workspaces: [] }));
     mockInvokeHandler("get_agent_git_status", () => null);
     render(<ConversationUI {...props} hideSidebar={false} />);
     await screen.findByRole("textbox");
     const update = (statuses: string[]) => act(() => emit("conversation_event_20", {
         type: "acp_session_state_snapshot", data: { state: {
-            conversation_id: 20, session_id: "agy", agent_kind: "antigravity", is_busy: true,
+            conversation_id: 20, session_id: "test-session", agent_kind: driver, is_busy: true,
             plan: statuses.map((status, i) => ({ content: ["Count", "Report"][i], status, priority: "medium" })),
         } },
     }));
@@ -213,5 +213,10 @@ it("Antigravity 在回复中更新步骤时，规划侧栏和独立窗口同步�
         ] }));
         await act(() => emit("sidebar-window-closed"));
         expect(await screen.findByText("2/2")).toBeVisible();
+        if (driver === "cursor" || driver === "opencode") {
+            await update(["completed", "cancelled"]);
+            expect(await screen.findByText("1/1")).toBeVisible();
+            expect(screen.getByRole("img", { name: "已取消" })).toBeVisible();
+        }
     } finally { off(); }
 });

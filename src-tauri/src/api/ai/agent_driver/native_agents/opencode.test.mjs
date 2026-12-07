@@ -4,6 +4,29 @@ import { openOpenCode } from './opencode.mjs';
 import { tick, openCodeFixture } from './test-helpers.mjs';
 import workspacePermissions from './opencode-workspaces.mjs';
 
+test('OpenCode sends each todo.updated snapshot during its own active session', async () => {
+  const f = openCodeFixture(), events = [];
+  const runtime = await openOpenCode({ cwd: '/repo', session: 's1' }, e => events.push(e), f);
+  try {
+    await runtime.prompt('task', 'turn');
+    f.event('todo.updated', { sessionID: 'another', todos: [] });
+    const update = async todos => {
+      f.event('todo.updated', { sessionID: 's1', todos });
+      await tick();
+      assert.deepEqual(events.at(-1), { type: 'plan', turn: 'turn', todos });
+    };
+    for (const status of ['pending', 'in_progress', 'completed', 'cancelled']) {
+      await update([{ content: 'Count', status, priority: 'high' }]);
+    }
+    await update([]);
+    assert.equal(events.filter(e => e.type === 'plan').length, 5);
+    f.event('session.idle', { sessionID: 's1' });
+    f.event('todo.updated', { sessionID: 's1', todos: [] });
+    await tick();
+    assert.equal(events.at(-1).type, 'done');
+  } finally { await runtime.close(); }
+});
+
 test('OpenCode exposes only this turn configuration’s workspace paths and retains native tool policies', async () => {
   const dirs = ['/lib space', '/shared'];
   const f = openCodeFixture();

@@ -500,6 +500,19 @@ fn antigravity_plan(activity: &Value) -> Option<Vec<Value>> {
     }).collect()
 }
 
+fn native_todo_plan(todos: &Value) -> Option<Vec<Value>> {
+    todos.as_array()?.iter().map(|todo| {
+        let content = todo["content"].as_str()?.trim();
+        if content.is_empty() { return None; }
+        let status = match todo["status"].as_str()? {
+            "inProgress" => "in_progress",
+            status @ ("pending" | "in_progress" | "completed" | "cancelled") => status,
+            _ => return None,
+        };
+        Some(json!({"content":content, "status":status, "priority":todo["priority"].as_str().unwrap_or("medium")}))
+    }).collect()
+}
+
 struct ActiveTurn { id: i64, wire_turn: String, text: String, window: tauri::Window, activities: HashMap<String, Value>, last_activity_save: tokio::time::Instant, usage: Option<TurnUsage>, _mcp_prompt: Option<crate::acp_mcp_bridge::provenance::NativeMcpPrompt>, questions: Vec<tauri::async_runtime::JoinHandle<()>> }
 impl Drop for ActiveTurn { fn drop(&mut self) { for task in &self.questions { task.abort(); } } }
 
@@ -727,6 +740,12 @@ async fn run_actor(app: tauri::AppHandle, cid: i64, run: String, mut prepared: P
                             }
                         }
                         Some("text") => { turn.text.push_str(frame["text"].as_str().ok_or("Native text frame omitted text")?); publish_text(&identity, turn, false); }
+                        Some("plan") if matches!(driver.0, "cursor" | "opencode") => {
+                            if let Some(entries) = native_todo_plan(&frame["todos"]) {
+                                snapshot.lock().unwrap()["plan"] = Value::Array(entries);
+                                publish_snapshot(&app, &identity, driver, &snapshot)?;
+                            }
+                        }
                         Some("activity") => {
                             let id = frame["id"].as_str().ok_or("Native activity omitted ID")?.to_string();
                             let mut activity = merge_activity(turn.activities.get(&id), &frame, turn.text.chars().count(), turn.activities.len() as u64);
