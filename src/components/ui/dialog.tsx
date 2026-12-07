@@ -3,6 +3,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { XIcon } from "lucide-react";
 
 import { cn } from "@/utils/utils";
+import { withMobileOpenAutoFocus } from "./mobileOpenAutoFocus";
 
 function Dialog({ ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
     return <DialogPrimitive.Root data-slot="dialog" {...props} />;
@@ -46,6 +47,7 @@ function DialogContent({
     children,
     showCloseButton = true,
     disableAnimation = false,
+    onOpenAutoFocus,
     ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
     showCloseButton?: boolean;
@@ -56,6 +58,7 @@ function DialogContent({
             <DialogOverlay disableAnimation={disableAnimation} />
             <DialogPrimitive.Content
                 data-slot="dialog-content"
+                onOpenAutoFocus={withMobileOpenAutoFocus(onOpenAutoFocus)}
                 className={cn(
                     "bg-background fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border p-6 shadow-lg sm:max-w-lg",
                     !disableAnimation &&

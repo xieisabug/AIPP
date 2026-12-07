@@ -139,3 +139,16 @@
 .aipp-mobile-platform [data-aipp-window="config"] .bottom-space { margin-bottom: 0; }
 .aipp-mobile-platform [data-aipp-window="config"] [data-aipp-slot="config-form-save-footer"] > div { flex-direction: row-reverse; }
 .aipp-mobile-platform [data-aipp-window="config"] [data-aipp-slot="config-form-save-footer"] button { flex: 1 1 auto; }
+
+/* Conversation drawer: flat like the desktop sidebar (no gray info block, no white toolbar card). */
+[data-aipp-slot="chat-mobile-sidebar"] [data-aipp-slot="chat-info-bar"],
+[data-aipp-slot="chat-mobile-sidebar"] [data-aipp-slot="chat-info-logo"] {
+    background: transparent;
+}
+[data-aipp-slot="chat-mobile-sidebar"] [data-aipp-slot="chat-info-bar"] {
+    padding: .75rem .75rem .75rem 1.25rem;
+}
+[data-aipp-slot="chat-mobile-sidebar"] [data-aipp-slot="chat-toolbar"] {
+    background: transparent; border-radius: 0;
+    padding: .75rem .75rem .5rem;
+}

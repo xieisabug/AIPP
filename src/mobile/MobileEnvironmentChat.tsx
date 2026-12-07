@@ -1,6 +1,6 @@
 import { lazy, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronDown } from "lucide-react";
+import { Check, ChevronDown, Monitor, Smartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
@@ -47,22 +47,47 @@ export default function MobileEnvironmentChat() {
         } catch (e) { setError(String(e)); } finally { setPairing(false); }
     }
     const switcher = <Sheet open={open} onOpenChange={next => { if (!pairing) setOpen(next); }}>
-        <SheetTrigger asChild><Button variant="ghost" size="sm" className="min-h-11 max-w-32 gap-1"
-            aria-label={`切换运行环境，当前为${active?.name ?? "该手机"}`}>
-            <span className="truncate">{active?.name ?? "该手机"}</span><ChevronDown className="size-3 shrink-0" />
+        <SheetTrigger asChild><Button variant="outline" size="sm" className="min-h-9 max-w-36 gap-1 rounded-full px-3 font-normal"
+            aria-label={`切换运行环境，当前为${active?.name ?? "该手机"}`} data-aipp-slot="mobile-env-trigger">
+            {active ? <Monitor className="size-3.5 shrink-0" /> : <Smartphone className="size-3.5 shrink-0" />}
+            <span className="truncate">{active?.name ?? "该手机"}</span><ChevronDown className="size-3 shrink-0 text-muted-foreground" />
         </Button></SheetTrigger>
-        <SheetContent side="bottom" className="safe-bottom max-h-[85dvh] overflow-y-auto p-4" aria-describedby={undefined}>
-            <SheetHeader><SheetTitle>运行环境</SheetTitle></SheetHeader>
-            <div className="grid gap-1">
-                {[null, ...hosts].map(host => <Button key={host?.id ?? "local"} disabled={pairing}
-                    variant={host?.id === active?.id ? "secondary" : "ghost"} aria-pressed={host?.id === active?.id}
-                    className="min-h-11 justify-start" onClick={() => choose(host)}>{host?.name ?? "该手机"}</Button>)}
+        <SheetContent side="bottom" hideCloseButton aria-describedby={undefined}
+            onOpenAutoFocus={event => event.preventDefault()}
+            className="max-h-[85dvh] gap-0 overflow-y-auto rounded-t-2xl border-t-0 px-4 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))]"
+            data-aipp-slot="mobile-env-sheet">
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-muted-foreground/30" aria-hidden />
+            <SheetHeader className="p-0 pb-3">
+                <SheetTitle className="text-base">运行环境</SheetTitle>
+                <p className="text-xs text-muted-foreground">选择对话在哪台设备上运行</p>
+            </SheetHeader>
+            <div className="overflow-hidden rounded-xl border border-border">
+                {[null, ...hosts].map((host, index) => {
+                    const selected = host?.id === active?.id;
+                    const label = host?.name ?? "该手机";
+                    return <button type="button" key={host?.id ?? "local"} disabled={pairing} aria-label={label} aria-pressed={selected}
+                        className={`flex h-14 w-full items-center gap-3 px-3 text-left active:bg-muted disabled:opacity-50 ${index > 0 ? "border-t border-border" : ""}`}
+                        onClick={() => choose(host)}>
+                        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted">
+                            {host ? <Monitor className="size-4" /> : <Smartphone className="size-4" />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[15px]">{label}</span>
+                            <span className="block truncate text-xs text-muted-foreground">{host ? "已配对的电脑" : "在本机直接对话"}</span>
+                        </span>
+                        {selected && <Check className="size-4 shrink-0" />}
+                    </button>;
+                })}
             </div>
-            <div className="mt-4 space-y-2 border-t pt-3">
-                <label htmlFor="phone-name" className="text-sm">配对时显示的手机名称</label>
-                <Input id="phone-name" maxLength={64} value={name} disabled={pairing} onChange={e => setName(e.target.value)} />
-                <Button disabled={pairing || !name.trim()} onClick={() => void pair()}>{pairing ? "等待扫码和电脑确认…" : "扫码配对电脑"}</Button>
-                {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
+            <div className="mt-5 space-y-2">
+                <h3 className="px-1 text-xs font-medium text-muted-foreground">配对新电脑</h3>
+                <label htmlFor="phone-name" className="sr-only">配对时显示的手机名称</label>
+                <Input id="phone-name" maxLength={64} value={name} disabled={pairing} placeholder="配对时显示的手机名称" onChange={e => setName(e.target.value)} />
+                <p className="px-1 text-xs text-muted-foreground">电脑上会显示这个名称，确认后即可在这里切换到电脑运行。</p>
+                <Button className="min-h-11 w-full" disabled={pairing || !name.trim()} onClick={() => void pair()}>
+                    {pairing ? "等待扫码和电脑确认…" : "扫码配对电脑"}
+                </Button>
+                {error && <p role="alert" className="break-words rounded-lg bg-muted px-3 py-2 text-sm text-destructive">{error}</p>}
             </div>
         </SheetContent>
     </Sheet>;

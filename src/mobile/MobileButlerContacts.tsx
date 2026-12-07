@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button } from "@/components/ui/button";
+import ButlerAvatar from "@/components/butler/ButlerAvatar";
 import type { AssistantListItem } from "@/data/Assistant";
 import type { ButlerMainLoadResponse } from "@/data/Butler";
 
@@ -25,10 +25,21 @@ export default function MobileButlerContacts({ onSelect }: { onSelect: (id: stri
         } catch (e) { if (mounted.current) setError(String(e)); }
         finally { if (mounted.current) setOpening(false); }
     }
-    return <div className="min-h-0 overflow-y-auto px-2">
-        <Button variant="ghost" disabled={opening} className="min-h-11 w-full justify-start" onClick={() => void select()}>总管家</Button>
-        {assistants.map(assistant => <Button key={assistant.id} variant="ghost" disabled={opening}
-            className="min-h-11 w-full justify-start" onClick={() => void select(assistant)}>{assistant.name}</Button>)}
-        {error && <p role="alert" className="px-2 text-sm text-destructive">{error}</p>}
+    const row = "flex h-14 w-full items-center gap-3 rounded-xl px-2 text-left active:bg-muted disabled:opacity-50";
+    return <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-2" data-aipp-slot="mobile-butler-contacts">
+        <button type="button" disabled={opening} className={row} onClick={() => void select()}>
+            <ButlerAvatar id={0} chief size={36} figure />
+            <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm font-medium">总管家</span>
+                <span className="block truncate text-xs text-muted-foreground">统筹任务与助手</span>
+            </span>
+        </button>
+        {assistants.length > 0 && <h3 className="mb-1 mt-3 px-2 text-xs font-medium text-muted-foreground">助手</h3>}
+        {assistants.map(assistant => <button type="button" key={assistant.id} disabled={opening} className={row}
+            onClick={() => void select(assistant)}>
+            <ButlerAvatar id={assistant.id} size={36} compact figure />
+            <span className="min-w-0 flex-1 truncate text-sm font-medium">{assistant.name}</span>
+        </button>)}
+        {error && <p role="alert" className="mt-2 break-words rounded-lg bg-muted px-3 py-2 text-sm text-destructive">{error}</p>}
     </div>;
 }

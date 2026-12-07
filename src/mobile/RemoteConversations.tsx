@@ -144,9 +144,9 @@ export default function RemoteConversations({ host, switcher }: { host: PairedHo
         catch (e) { setError(String(e)); } finally { setOpening(false); }
     }
     return <section className="safe-top safe-bottom flex h-full min-h-0 flex-col bg-background">
-        <header className="flex min-h-14 items-center gap-1 border-b bg-secondary px-2">
+        <header className="flex min-h-14 items-center gap-1 border-b border-border bg-background px-2">
             {conversation && <Button variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="返回会话列表" onClick={() => select(null)}><ChevronLeft /></Button>}
-            <h1 className="min-w-0 flex-1 truncate text-center text-sm font-medium">{conversation?.name ?? "会话"}</h1>{switcher}
+            <h1 className="min-w-0 flex-1 truncate px-2 text-base font-semibold text-foreground">{conversation?.name ?? "会话"}</h1>{switcher}
         </header>
         {error && <p role="alert" className="p-3 text-sm text-destructive">{error}</p>}
         {conversation ? <Transcript key={conversation.id} host={host} conversation={conversation} writable={writable} onAccepted={openConversation} /> :

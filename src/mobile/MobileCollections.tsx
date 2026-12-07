@@ -98,12 +98,11 @@ export default function MobileCollections() {
     };
     const visibleItems = items.filter(item => item.name.toLowerCase().includes(query.toLowerCase()));
     return <section className="h-full flex flex-col bg-background">
-        <header className={`flex shrink-0 items-center gap-2 border-b border-border bg-secondary px-2 py-1 safe-top ${platform === "android" ? "safe-top-android" : ""}`}>
-            <Button className="min-h-11 gap-1 px-2" variant="ghost" onClick={() => window.__aippMobileBack?.()}>
+        <header className={`flex shrink-0 items-center gap-1 border-b border-border bg-background px-2 py-1 safe-top ${platform === "android" ? "safe-top-android" : ""}`}>
+            <Button size="icon" className="min-h-11 min-w-11" variant="ghost" aria-label="返回" onClick={() => window.__aippMobileBack?.()}>
                 <ChevronLeft className="h-5 w-5" />
-                返回
             </Button>
-            <h1 className="min-w-0 flex-1 truncate text-center text-sm font-medium">收藏</h1>
+            <h1 className="min-w-0 flex-1 truncate px-2 text-base font-semibold text-foreground">收藏</h1>
             {!creating ? (
                 <Button className="min-h-11" variant="ghost" onClick={() => setCreating(true)}>新建收藏</Button>
             ) : <span className="min-w-11" aria-hidden />}

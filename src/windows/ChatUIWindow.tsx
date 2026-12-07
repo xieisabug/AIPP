@@ -941,7 +941,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                 <div className="flex flex-col h-screen bg-background" data-aipp-window="chat_ui" data-aipp-slot="window-root">
                     {/* 移动端顶部栏 */}
                     <div
-                        className={`flex-none flex select-none items-center justify-between px-2 py-3 bg-secondary border-b border-border safe-top${platform === "android" ? " safe-top-android" : ""}`}
+                        className={`flex-none flex select-none items-center justify-between gap-1 px-2 py-3 bg-background border-b border-border safe-top${platform === "android" ? " safe-top-android" : ""}`}
                         style={{ ...narrowHeaderInset, ...(macOverlayTitleBar ? { paddingLeft: MAC_TRAFFIC_LIGHTS_SAFE_LEFT } : undefined) }}
                         {...drag}
                         data-aipp-slot="chat-mobile-header"
@@ -954,16 +954,20 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                             </SheetTrigger>
                             <SheetContent
                                 side="left"
-                                className={`w-[280px] p-0 flex flex-col safe-top${platform === "android" ? " safe-top-android" : ""}`}
+                                className={`w-[300px] max-w-[85vw] p-0 flex flex-col gap-0 overflow-hidden rounded-r-2xl border-r-0 bg-background safe-top${platform === "android" ? " safe-top-android" : ""}`}
                                 aria-describedby={undefined}
                                 hideCloseButton
+                                // 关闭时不把焦点还给菜单按钮：否则从抽屉打开搜索后，约 300ms 的关闭动画结束会抢走搜索框焦点、收起键盘。
+                                onCloseAutoFocus={event => event.preventDefault()}
                                 data-aipp-slot="chat-mobile-sidebar"
                             >
                                 <SheetTitle className="sr-only">导航菜单</SheetTitle>
                                 <ChatUIInfomation showArtifacts={true} showSchedule={false} isMobile={true} preferInAppNavigation={isMobilePlatform} onNavigate={() => setSidebarOpen(false)} />
-                                {isMobilePlatform && <div className="flex gap-1 px-2">
-                                    {(["chat", "butler"] as const).map(mode => <Button key={mode} variant={mobileList === mode ? "secondary" : "ghost"}
-                                        aria-pressed={mobileList === mode} className="min-h-11 flex-1" onClick={() => setMobileList(mode)}>
+                                {isMobilePlatform && <div className="mx-3 grid grid-cols-2 gap-1 rounded-lg bg-muted p-1" data-aipp-slot="chat-mobile-list-switch">
+                                    {(["chat", "butler"] as const).map(mode => <Button key={mode} variant="ghost"
+                                        aria-pressed={mobileList === mode}
+                                        className={`min-h-11 rounded-md font-medium ${mobileList === mode ? "bg-background text-foreground shadow-sm hover:bg-background" : "text-muted-foreground"}`}
+                                        onClick={() => setMobileList(mode)}>
                                         {mode === "chat" ? "聊天" : "管家"}
                                     </Button>)}
                                 </div>}
@@ -980,29 +984,29 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                             </SheetContent>
                         </Sheet>
                         {/* 标题 + 助手名副标题；有会话时点击标题重命名，两侧空白和无会话标题可拖动窗口 */}
-                        <div className="mx-1 flex min-w-0 flex-1 items-center justify-center self-stretch" {...drag}>
+                        <div className="flex min-w-0 flex-1 items-center justify-start self-stretch" {...drag}>
                             {selectedConversation && !mobileButler ? (
                                 <button
                                     type="button"
-                                    className="flex min-h-11 max-w-full flex-col items-center justify-center rounded-md px-2 leading-tight"
+                                    className="flex min-h-11 max-w-full flex-col items-start justify-center rounded-md px-2 text-left leading-tight active:bg-muted"
                                     data-aipp-slot="chat-mobile-title"
                                     aria-label={`重命名会话：${mobileTitle}`}
                                     onClick={() => conversationUIRef.current?.openTitleEdit()}
                                 >
-                                    <span className="max-w-full truncate text-sm font-medium">{mobileTitle}</span>
+                                    <span className="max-w-full truncate text-base font-semibold text-foreground">{mobileTitle}</span>
                                     {conversationAssistantName ? (
-                                        <span className="max-w-full truncate text-xs text-muted-foreground" data-aipp-slot="chat-mobile-subtitle">
+                                        <span className="mt-0.5 max-w-full truncate text-xs text-muted-foreground" data-aipp-slot="chat-mobile-subtitle">
                                             {conversationAssistantName}
                                         </span>
                                     ) : null}
                                 </button>
                             ) : (
                                 <div
-                                    className="flex min-h-11 max-w-full flex-col items-center justify-center px-2 leading-tight"
+                                    className="flex min-h-11 max-w-full flex-col items-start justify-center px-2 leading-tight"
                                     data-aipp-slot="chat-mobile-title"
                                     {...drag}
                                 >
-                                    <span className="max-w-full truncate text-sm font-medium" {...drag}>{mobileTitle}</span>
+                                    <span className="max-w-full truncate text-base font-semibold text-foreground" {...drag}>{mobileTitle}</span>
                                 </div>
                             )}
                         </div>

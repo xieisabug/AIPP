@@ -90,7 +90,7 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
         >
             <CollapsibleTrigger className={cn(
                 "flex items-center justify-between w-full p-2 hover:bg-muted/50 rounded-md transition-colors flex-shrink-0",
-                mobile && "sticky top-0 z-10 min-h-11 bg-background px-3 active:bg-muted"
+                mobile && "sticky top-0 z-10 min-h-11 rounded-none border-b border-border bg-background px-4 hover:bg-background active:bg-muted"
             )}>
                 <div className="flex items-center gap-2">
                     <span className="text-sm font-medium">{title}</span>
@@ -192,7 +192,7 @@ function ChatSidebarContent<T extends SidebarArtifact>({
 
     return (
         <SectionsContext.Provider value={contextValue}>
-            <div className={cn("flex flex-col gap-1", mobile ? "px-1 pb-2" : "h-full", className)}>
+            <div className={cn("flex flex-col", mobile ? "pb-2" : "h-full gap-1", className)}>
                 {separatePlan ? (
                     <div className="border-t border-border" role="separator" data-aipp-slot="chat-sidebar-plan-separator" />
                 ) : null}

@@ -118,7 +118,7 @@ import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { Bot, Check, ChevronDown, LoaderCircle, X } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronLeft, LoaderCircle } from "lucide-react";
 import { ComposerPermissionPill, type PermissionPillGroup } from "./conversation/ComposerPermissionPill";
 import { toast } from "sonner";
 import { cn } from "@/utils/utils";
@@ -2798,25 +2798,12 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                         <Sheet open={mobileDetailsOpen} onOpenChange={setMobileDetailsOpen}>
                             <SheetContent
                                 side="right"
-                                className="w-full max-w-none gap-0 p-0 sm:max-w-none safe-top safe-bottom"
+                                className="w-full max-w-none gap-0 border-l-0 p-0 sm:max-w-none safe-top safe-bottom"
                                 aria-describedby={undefined}
                                 data-aipp-slot="chat-mobile-details-sheet"
                                 hideCloseButton
                             >
-                                <div className="flex min-h-11 items-center gap-2 border-b border-border px-2 py-1">
-                                    <SheetTitle className="min-w-0 flex-1 px-2 text-sm font-medium">会话详情</SheetTitle>
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        className="min-h-11"
-                                        onClick={() => {
-                                            setMobileDetailsOpen(false);
-                                            setExportDialogOpen(true);
-                                        }}
-                                    >
-                                        导出对话
-                                    </Button>
+                                <div className="flex min-h-14 items-center gap-1 border-b border-border px-2 py-1" data-aipp-slot="chat-mobile-details-header">
                                     <Button
                                         type="button"
                                         variant="ghost"
@@ -2825,7 +2812,20 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                         aria-label="关闭会话详情"
                                         onClick={() => setMobileDetailsOpen(false)}
                                     >
-                                        <X className="h-5 w-5" />
+                                        <ChevronLeft className="h-5 w-5" />
+                                    </Button>
+                                    <SheetTitle className="min-w-0 flex-1 truncate px-2 text-base font-semibold">会话详情</SheetTitle>
+                                    <Button
+                                        type="button"
+                                        variant="ghost"
+                                        size="sm"
+                                        className="min-h-11 px-3"
+                                        onClick={() => {
+                                            setMobileDetailsOpen(false);
+                                            setExportDialogOpen(true);
+                                        }}
+                                    >
+                                        导出对话
                                     </Button>
                                 </div>
                                 <div ref={detailsScrollRef} className="min-h-0 flex-1 overflow-y-auto">

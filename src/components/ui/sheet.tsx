@@ -3,6 +3,7 @@ import * as SheetPrimitive from "@radix-ui/react-dialog";
 import { XIcon } from "lucide-react";
 
 import { cn } from "@/utils/utils";
+import { withMobileOpenAutoFocus } from "./mobileOpenAutoFocus";
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
     return <SheetPrimitive.Root data-slot="sheet" {...props} />;
@@ -38,6 +39,7 @@ function SheetContent({
     children,
     side = "right",
     hideCloseButton = false,
+    onOpenAutoFocus,
     ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
     side?: "top" | "right" | "bottom" | "left";
@@ -48,6 +50,7 @@ function SheetContent({
             <SheetOverlay />
             <SheetPrimitive.Content
                 data-slot="sheet-content"
+                onOpenAutoFocus={withMobileOpenAutoFocus(onOpenAutoFocus)}
                 className={cn(
                     "bg-background data-[state=open]:animate-in data-[state=closed]:animate-out fixed z-50 flex flex-col gap-4 shadow-lg transition ease-in-out data-[state=closed]:duration-300 data-[state=open]:duration-500",
                     side === "right" &&

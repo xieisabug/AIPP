@@ -420,6 +420,13 @@ button.input-area-attachment-name {
     display: flex;
     align-items: flex-end;
     overflow: hidden;
+    /* 与桌面一致：静止时描边减弱（桌面为整体 0.4 透明度），聚焦后恢复实色；只改描边，不让已输入文字变淡。 */
+    border-color: hsl(var(--primary) / 0.35);
+    transition: border-color 0.15s ease;
+}
+
+.input-area.mobile.bottom .input-area-textarea-container:focus-within {
+    border-color: hsl(var(--primary));
 }
 
 .input-area.mobile .input-area-textarea {

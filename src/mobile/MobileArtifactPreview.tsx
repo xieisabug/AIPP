@@ -61,12 +61,11 @@ export default function MobileArtifactPreview({ preview }: { preview: MobilePrev
     }, [preview.language, preview.code, preview.title, isChoice]);
     const fromCollection = preview.collectionId != null;
     return <section className="h-full flex flex-col safe-bottom bg-background">
-        <header className={`flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-secondary px-2 py-1 safe-top ${platform === "android" ? "safe-top-android" : ""}`}>
-            <Button className="min-h-11 gap-1 px-2" variant="ghost" onClick={() => window.__aippMobileBack?.()}>
+        <header className={`flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-background px-2 py-1 safe-top ${platform === "android" ? "safe-top-android" : ""}`}>
+            <Button size="icon" className="min-h-11 min-w-11" variant="ghost" aria-label="返回" onClick={() => window.__aippMobileBack?.()}>
                 <ChevronLeft className="h-5 w-5" />
-                返回
             </Button>
-            <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{preview.title || "Artifact 预览"}</h1>
+            <h1 className="min-w-0 flex-1 truncate px-2 text-base font-semibold text-foreground">{preview.title || "Artifact 预览"}</h1>
             {fromCollection
                 ? <span className="px-2 text-sm text-muted-foreground">已收藏</span>
                 : !isChoice && <Button className="min-h-11" variant="outline" onClick={() => setSaveOpen(true)}>保存到收藏</Button>}

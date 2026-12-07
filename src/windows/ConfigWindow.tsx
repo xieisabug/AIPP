@@ -7,6 +7,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
     Bot,
     ChevronLeft,
+    ChevronRight,
     Cloud,
     Cpu,
     Database,
@@ -193,14 +194,25 @@ function ConfigWindow() {
         setSelectedMenu(menu);
     }, []);
 
-    const [visitedMenus, setVisitedMenus] = useState<SettingsMenuId[]>(["llm-provider-config"]);
+    // 移动平台：设置首页是一级菜单列表（Android 设置的列表 → 详情），不再用侧滑抽屉。
+    // enteredDirect：从聊天等外部直接跳到某个分区时，返回直接回到来源页，不经过菜单页。
+    const [mobileMenuOpen, setMobileMenuOpen] = useState(true);
+    const mobileMenuOpenRef = useRef(mobileMenuOpen);
+    mobileMenuOpenRef.current = mobileMenuOpen;
+    const enteredDirectRef = useRef(false);
+    const resetMobileMenu = useCallback(() => {
+        enteredDirectRef.current = false;
+        setMobileMenuOpen(true);
+    }, []);
+
+    const [visitedMenus, setVisitedMenus] = useState<SettingsMenuId[]>([]);
     useEffect(() => {
-        if (isMobilePlatform) {
+        if (isMobilePlatform && !mobileMenuOpen) {
             setVisitedMenus((previous) =>
                 previous.includes(selectedMenu) ? previous : [...previous, selectedMenu]
             );
         }
-    }, [selectedMenu, isMobilePlatform]);
+    }, [selectedMenu, isMobilePlatform, mobileMenuOpen]);
 
     useEffect(() => {
         window.dispatchEvent(new CustomEvent("aipp:config-menu-activated", { detail: selectedMenu }));
@@ -223,6 +235,7 @@ function ConfigWindow() {
             requestConfigLeave(() => {
                 setSubNav(resolved.subNav);
                 goToSection(resolved.menu);
+                setMobileMenuOpen(false);
             });
         },
         [availableMenuSet, goToSection]
@@ -253,6 +266,8 @@ function ConfigWindow() {
     useEffect(() => {
         if (!isMobilePlatform) return;
         return subscribeMobileConfigNavigation(({ menu, subNav: sub }) => {
+            // 外部（聊天链接等）直接打开某个分区：返回时回到来源页，不停在设置菜单。
+            if (mobileMenuOpenRef.current) enteredDirectRef.current = true;
             navigateResolved(menu, sub);
         });
     }, [isMobilePlatform, navigateResolved]);
@@ -300,12 +315,31 @@ function ConfigWindow() {
         };
     }, [navigateResolved]);
 
+    // 移动端返回顺序：分区内详情 → 设置菜单（外部直达的分区跳过）→ 退出设置；每一步都经过未保存守卫。
+    // 返回 true 表示已消费（系统返回时壳体不再出栈）；fromHeader 时由这里负责出栈。
+    const mobileBack = useCallback((fromHeader: boolean): boolean => {
+        if (backConfigSection(selectedMenuRef.current)) return true;
+        if (!mobileMenuOpenRef.current && !enteredDirectRef.current) {
+            requestConfigLeave(() => {
+                setSubNav(undefined);
+                setMobileMenuOpen(true);
+            });
+            return true;
+        }
+        const leave = () => { resetMobileMenu(); popMobile(); };
+        if (fromHeader) {
+            requestConfigLeave(leave);
+            return true;
+        }
+        const leaveNow = canLeaveConfigNow(leave);
+        if (leaveNow) resetMobileMenu();
+        return !leaveNow;
+    }, [resetMobileMenu]);
+
     useEffect(() => {
         if (!isMobilePlatform) return;
-        return registerMobileBackHandler("config", () =>
-            backConfigSection(selectedMenuRef.current) || !canLeaveConfigNow(popMobile)
-        );
-    }, [isMobilePlatform]);
+        return registerMobileBackHandler("config", () => mobileBack(false));
+    }, [isMobilePlatform, mobileBack]);
 
     useEffect(() => {
         let mounted = true;
@@ -409,6 +443,10 @@ function ConfigWindow() {
 
     const currentSectionName = menuList.find((item) => item.id === selectedMenu)?.name ?? "设置";
     const handleHeaderBack = () => {
+        if (isMobilePlatform) {
+            mobileBack(true);
+            return;
+        }
         if (backConfigSection(selectedMenu)) return;
         requestConfigLeave(popMobile);
     };
@@ -417,7 +455,7 @@ function ConfigWindow() {
         return (
             <div className="flex flex-col h-screen bg-background" data-aipp-window="config" data-aipp-slot="window-root">
                 <div
-                    className={`flex select-none items-center justify-between px-4 py-3 bg-secondary border-b border-border safe-top${platform === "android" ? " safe-top-android" : ""}`}
+                    className={`flex select-none items-center justify-between gap-1 px-2 py-3 bg-background border-b border-border safe-top${platform === "android" ? " safe-top-android" : ""}`}
                     style={{
                         ...narrowHeaderInset,
                         ...(macOverlayTitleBar ? { paddingLeft: MAC_TRAFFIC_LIGHTS_SAFE_LEFT } : undefined),
@@ -425,51 +463,42 @@ function ConfigWindow() {
                     {...drag}
                     data-aipp-slot="config-mobile-header"
                 >
+                    {isMobilePlatform ? (
+                        <>
+                            <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={handleHeaderBack}
+                                aria-label={mobileMenuOpen ? "退出设置" : sectionDetailTitle !== null ? "返回列表" : "返回设置菜单"}
+                                data-aipp-slot="config-mobile-back"
+                            >
+                                <ChevronLeft className="h-5 w-5" />
+                            </Button>
+                            <div
+                                className="flex min-h-11 min-w-0 flex-1 flex-col justify-center px-2 leading-tight"
+                                data-aipp-slot="config-mobile-title"
+                            >
+                                <span className="max-w-full truncate text-base font-semibold text-foreground">
+                                    {mobileMenuOpen ? "设置" : sectionDetailTitle || currentSectionName}
+                                </span>
+                                {!mobileMenuOpen && sectionDetailTitle ? (
+                                    <span className="mt-0.5 max-w-full truncate text-xs text-muted-foreground">
+                                        {currentSectionName}
+                                    </span>
+                                ) : null}
+                            </div>
+                        </>
+                    ) : (
+                    <>
                     <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
-                        {isMobilePlatform ? (
-                            <>
-                                <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={handleHeaderBack}
-                                    aria-label={sectionDetailTitle !== null ? "返回列表" : "退出设置"}
-                                    data-aipp-slot="config-mobile-back"
-                                >
-                                    <ChevronLeft className="h-5 w-5" />
-                                </Button>
-                                <button
-                                    type="button"
-                                    className="min-h-11 min-w-0 flex-1 truncate px-2 text-center text-sm font-medium"
-                                    onClick={() => setSidebarOpen(true)}
-                                    aria-label={`${sectionDetailTitle || currentSectionName}，打开设置菜单`}
-                                >
-                                    {sectionDetailTitle ? (
-                                        <span className="flex min-w-0 flex-col items-center leading-tight">
-                                            <span className="max-w-full truncate">{sectionDetailTitle}</span>
-                                            <span className="max-w-full truncate text-[11px] font-normal text-muted-foreground">
-                                                {currentSectionName}
-                                            </span>
-                                        </span>
-                                    ) : (
-                                        currentSectionName
-                                    )}
-                                </button>
-                                <SheetTrigger asChild>
-                                    <Button variant="ghost" size="icon" aria-label="设置菜单">
-                                        <Menu className="h-5 w-5" />
-                                    </Button>
-                                </SheetTrigger>
-                            </>
-                        ) : (
-                            <SheetTrigger asChild>
-                                <Button iconLabel="打开设置菜单" variant="ghost" size="icon">
-                                    <Menu className="h-5 w-5" />
-                                </Button>
-                            </SheetTrigger>
-                        )}
+                        <SheetTrigger asChild>
+                            <Button iconLabel="打开设置菜单" variant="ghost" size="icon">
+                                <Menu className="h-5 w-5" />
+                            </Button>
+                        </SheetTrigger>
                         <SheetContent
                             side="left"
-                            className={`w-[280px] p-0 flex flex-col safe-top${platform === "android" ? " safe-top-android" : ""}`}
+                            className={`w-[300px] max-w-[85vw] p-0 flex flex-col gap-0 overflow-hidden rounded-r-2xl border-r-0 bg-background safe-top${platform === "android" ? " safe-top-android" : ""}`}
                             aria-describedby={undefined}
                             hideCloseButton
                             data-aipp-slot="config-mobile-sidebar"
@@ -490,30 +519,62 @@ function ConfigWindow() {
                             </div>
                         </SheetContent>
                     </Sheet>
-                    {!isMobilePlatform && (
-                        <>
-                            <span
-                                className="font-medium text-sm truncate flex-1 text-center select-none"
-                                {...drag}
-                                data-aipp-slot="config-mobile-title"
-                            >
-                                {currentSectionName}
-                            </span>
-                            <Button variant="ghost" size="icon" onClick={handleBackHome} aria-label="返回首页">
-                                <Home className="h-5 w-5" />
-                            </Button>
-                        </>
+                    <span
+                        className="font-medium text-sm truncate flex-1 text-center select-none"
+                        {...drag}
+                        data-aipp-slot="config-mobile-title"
+                    >
+                        {currentSectionName}
+                    </span>
+                    <Button variant="ghost" size="icon" onClick={handleBackHome} aria-label="返回首页">
+                        <Home className="h-5 w-5" />
+                    </Button>
+                    </>
                     )}
                 </div>
                 <FloatingWindowControls centerY={30} right={16} />
 
                 <div className="flex-1 min-h-0 overflow-hidden flex flex-col bg-card" data-aipp-slot="config-content">
+                    {isMobilePlatform && mobileMenuOpen && (
+                        <div className="h-full min-h-0 overflow-y-auto bg-background px-4 pb-6 pt-3 safe-bottom" data-aipp-slot="config-mobile-menu">
+                            <SettingsSearch
+                                isMobilePlatform
+                                availableMenus={availableMenuSet}
+                                compact
+                                onSelect={(menu, targetSubNav) => navigateResolved(menu, targetSubNav)}
+                            />
+                            <nav aria-label="设置分区" className="mt-4 flex flex-col gap-5">
+                                {groupedMenus.map((group) => (
+                                    <section key={group.id}>
+                                        <h2 className="mb-1.5 px-1 text-xs font-medium text-muted-foreground select-none">{group.label}</h2>
+                                        <div className="overflow-hidden rounded-xl border border-border bg-card">
+                                            {group.items.map((item, index) => (
+                                                <button
+                                                    type="button"
+                                                    key={item.id}
+                                                    className={`flex h-14 w-full items-center gap-3 px-3 text-left active:bg-muted ${index > 0 ? "border-t border-border" : ""}`}
+                                                    onClick={() => navigateResolved(item.id)}
+                                                    data-aipp-slot="config-mobile-menu-item"
+                                                >
+                                                    <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
+                                                        <item.icon className="size-4" />
+                                                    </span>
+                                                    <span className="min-w-0 flex-1 truncate text-[15px] text-foreground">{item.name}</span>
+                                                    <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </section>
+                                ))}
+                            </nav>
+                        </div>
+                    )}
                     <Suspense fallback={configPageFallback}>
                         {isMobilePlatform ? (
                             visitedMenus.map((menu) => {
                                 const Page = contentMap[menu];
                                 return (
-                                    <div key={menu} hidden={menu !== selectedMenu} className="h-full min-h-0">
+                                    <div key={menu} hidden={mobileMenuOpen || menu !== selectedMenu} className="h-full min-h-0">
                                         <ConfigSectionContext.Provider value={menu}>
                                             <Page
                                                 pluginList={stablePluginList}
