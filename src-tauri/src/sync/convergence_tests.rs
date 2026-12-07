@@ -105,6 +105,62 @@ fn history(source: &Device) -> Vec<PullChange> {
     }).collect()
 }
 
+#[test]
+fn test_tool_response_backfill_unblocks_incremental_sync_of_final_reply() {
+    let source = Device::new("mac");
+    let receiver = Device::new("windows");
+    for device in [&source, &receiver] {
+        device.data.execute_batch("ALTER TABLE message ADD COLUMN created_time TEXT;
+            ALTER TABLE message ADD COLUMN first_token_time TEXT;
+            ALTER TABLE message ADD COLUMN metadata_json TEXT;
+            ALTER TABLE message ADD COLUMN tool_calls_json TEXT;").unwrap();
+    }
+    source.data.execute("INSERT INTO conversation(id,name) VALUES(201,'one chat')", []).unwrap();
+    receiver.data.execute("INSERT INTO conversation(id,name) VALUES(1,'one chat')", []).unwrap();
+    receiver.data.execute("INSERT INTO message(id,conversation_id,message_type,content)
+        VALUES(200,1,'user','older history')", []).unwrap();
+    let conv = ensure_object_id(&source.sync, "conversation", "conversation", 201).unwrap();
+    remap_sync_object_map(&receiver.sync, "conversation", "conversation", 1, &conv).unwrap();
+    source.data.execute_batch(r#"INSERT INTO message
+        (id,conversation_id,message_type,content,parent_id,created_time,finish_time,tool_calls_json) VALUES
+        (10,201,'user','question',NULL,'2026-12-06 15:23:11',NULL,NULL),
+        (11,201,'response','tool one',10,'2026-12-06 15:23:39',NULL,'[{"call_id":"one"}]'),
+        (12,201,'tool_result','one result',NULL,'2026-12-06 15:24:09','finished',NULL),
+        (13,201,'response','tool two',11,'2026-12-06 15:24:20',NULL,'[{"call_id":"two"}]'),
+        (14,201,'response','final answer',13,'2026-12-06 15:26:15','finished',NULL),
+        (15,201,'response','unfinished text',NULL,'2026-12-06 16:00:00',NULL,NULL),
+        (16,201,'response','unconfirmed tool',NULL,'2026-12-06 16:01:00',NULL,'[{"call_id":"three"}]');
+        UPDATE message SET first_token_time='2026-12-06 15:23:40', metadata_json='{"generation_duration_ms":1234}'
+        WHERE id=11;"#).unwrap();
+    let spec = specs().into_iter().find(|s| s.object_type=="conversation.message").unwrap();
+    let scan = || incremental::scan(&source.data, &source.sync, &spec, source.id, None,
+        &mut Default::default(), |_, _| Ok(true), |_| Ok(true)).unwrap();
+    assert_eq!(scan(), 2, "only question and independent tool result can upload");
+    scan(); // Drain the initial reference retries before upgrading.
+    let repair = || crate::db::conversation_db::backfill_tool_response_finish_times(&source.data).unwrap();
+    assert_eq!(repair(), 2);
+    assert_eq!(repair(), 0);
+    scan();
+    scan(); // Newly mapped parents wake the previously skipped final reply.
+    let mut seq = 0;
+    loop {
+        let batch = load_pending_outbox_from_db(&source.sync, 32).unwrap();
+        if batch.is_empty() { break; }
+        for (id, event) in batch {
+            seq += 1;
+            receiver.receive(&[change(&event.object_type, &event.object_id, seq, event.payload.unwrap())]);
+            source.sync.execute("DELETE FROM sync_outbox WHERE id=?1", [id]).unwrap();
+        }
+    }
+    let lineage = receiver.data.query_row("SELECT p.content, p.finish_time, gp.content, gp.finish_time
+        FROM message final JOIN message p ON p.id=final.parent_id JOIN message gp ON gp.id=p.parent_id
+        WHERE final.content='final answer'", [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,
+            r.get::<_,String>(2)?,r.get::<_,String>(3)?))).unwrap();
+    assert_eq!(lineage, ("tool two".into(),"2026-12-06 15:26:15".into(),
+        "tool one".into(),"2026-12-06 15:23:41.234+00:00".into()));
+    assert_eq!(receiver.count("message"), 6); // Includes the receiver's older message.
+}
+
 // A real new client has already initialized assistant 1 and its empty model.
 // The empty-receiver fixture alone cannot catch collisions with these seeds.
 fn initialized_quick_assistant_device(id: &'static str) -> Device {

@@ -114,6 +114,34 @@ pub(super) fn ensure_column_exists(
     Ok(())
 }
 
+/// Recover completed model requests whose tool response was left open by older stream writers.
+pub(crate) fn backfill_tool_response_finish_times(conn: &Connection) -> Result<usize> {
+    conn.execute(
+        "WITH candidates AS (
+            SELECT id, conversation_id, created_time, first_token_time,
+                   json_extract(CASE WHEN json_valid(metadata_json) THEN metadata_json END,
+                                '$.generation_duration_ms') AS duration_ms
+            FROM message
+            WHERE message_type='response' AND finish_time IS NULL
+              AND json_array_length(CASE WHEN json_valid(tool_calls_json) THEN tool_calls_json END)>0
+        ), completed AS MATERIALIZED (
+            SELECT c.id, COALESCE(
+                CASE WHEN typeof(c.duration_ms)='integer' AND c.duration_ms>0 THEN
+                    strftime('%Y-%m-%d %H:%M:%f+00:00', c.first_token_time,
+                             printf('+%.3f seconds', c.duration_ms/1000.0))
+                END,
+                (SELECT min(child.created_time) FROM message child
+                 WHERE child.parent_id=c.id AND child.conversation_id=c.conversation_id
+                   AND child.message_type IN ('reasoning','response') AND child.id>c.id
+                   AND child.created_time>=c.created_time)
+            ) AS ended_at FROM candidates c
+        )
+        UPDATE message SET finish_time=completed.ended_at FROM completed
+        WHERE message.id=completed.id AND completed.ended_at IS NOT NULL",
+        [],
+    )
+}
+
 fn sqlite_write_lock_poisoned_error(db_name: &str) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
         std::io::ErrorKind::Other,

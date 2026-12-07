@@ -1,6 +1,22 @@
 use super::{prepare_empty_model_reply, EMPTY_MODEL_REPLY_NOTICE, REASONING_ONLY_MODEL_REPLY_NOTICE};
 
 #[test]
+fn test_tool_response_finishes_even_when_last_text_was_reasoning() {
+    use super::{pending_stream_ends, OutputType};
+    let start = chrono::Utc::now();
+    let reasoning = Some((42, start));
+    let tool_response = Some((43, start));
+    assert_eq!(pending_stream_ends(OutputType::Reasoning, reasoning, tool_response),
+        vec![("reasoning", 42, start), ("response", 43, start)]);
+    assert_eq!(pending_stream_ends(OutputType::Reasoning, reasoning, None),
+        vec![("reasoning", 42, start)]);
+    // A transition to text already closed the reasoning row.
+    assert_eq!(pending_stream_ends(OutputType::Response, reasoning, tool_response),
+        vec![("response", 43, start)]);
+    assert!(pending_stream_ends(OutputType::None, None, tool_response).is_empty());
+}
+
+#[test]
 fn test_http_diagnostics_reject_header_urls_and_surface_bad_request() {
     let message = "Unsupported parameter: 'temperature' is not supported with this model.";
     let body = serde_json::json!({"error": {"message": message, "param": "temperature"}});

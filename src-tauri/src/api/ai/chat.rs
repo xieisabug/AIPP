@@ -523,6 +523,27 @@ impl Default for OutputType {
     }
 }
 
+/// A tool chunk can create a response row while reasoning remains the active text stream.
+fn pending_stream_ends(
+    active: OutputType,
+    reasoning: Option<(i64, chrono::DateTime<chrono::Utc>)>,
+    response: Option<(i64, chrono::DateTime<chrono::Utc>)>,
+) -> Vec<(&'static str, i64, chrono::DateTime<chrono::Utc>)> {
+    if active == OutputType::None {
+        return Vec::new(); // Keep the existing finish_stream_messages path for streams without text.
+    }
+    let mut ends = Vec::with_capacity(2);
+    if active == OutputType::Reasoning {
+        if let Some((id, start)) = reasoning {
+            ends.push(("reasoning", id, start));
+        }
+    }
+    if let Some((id, start)) = response {
+        ends.push(("response", id, start));
+    }
+    ends
+}
+
 fn emit_message_add_event(
     window: &tauri::Window,
     conversation_id: i64,
@@ -3634,80 +3655,41 @@ async fn attempt_stream_chat(
                                 });
                             }
                         }
-                        // 按当前输出类型收尾，确保 response 触发 MCP 检测与事件
-                        match current_output_type {
-                            OutputType::Reasoning => {
-                                if let (Some(msg_id), Some(start_time)) =
-                                    (reasoning_message_id, reasoning_start_time)
-                                {
-                                    if let Err(e) = super::conversation::handle_message_type_end(
-                                        msg_id,
-                                        "reasoning",
-                                        &reasoning_content,
-                                        start_time,
-                                        &conversation_db,
-                                        &window,
-                                        conversation_id,
-                                        &app_handle,
-                                        false, // allow MCP detection
-                                        mcp_override_config.as_ref(),
-                                    )
-                                    .await
-                                    {
-                                        warn!(error = %e, "reasoning type end failed");
-                                    }
-                                }
+                        let ends = pending_stream_ends(
+                            current_output_type,
+                            reasoning_message_id.zip(reasoning_start_time),
+                            response_message_id.zip(response_start_time),
+                        );
+                        if ends.is_empty() {
+                            super::conversation::finish_stream_messages(
+                                &conversation_db,
+                                reasoning_message_id,
+                                response_message_id,
+                                &reasoning_content,
+                                &response_content,
+                                &window,
+                                conversation_id,
+                            )?;
+                            if current_output_type == OutputType::None && response_chunk_count == 0 && reasoning_chunk_count == 0 {
+                                info!("stream ended with no content chunks");
                             }
-                            OutputType::Response => {
-                                if let (Some(msg_id), Some(start_time)) =
-                                    (response_message_id, response_start_time)
-                                {
-                                    let skip_mcp_detection = !captured_tool_calls.is_empty();
-                                    if let Err(e) = super::conversation::handle_message_type_end(
-                                        msg_id,
-                                        "response",
-                                        &response_content,
-                                        start_time,
-                                        &conversation_db,
-                                        &window,
-                                        conversation_id,
-                                        &app_handle,
-                                        skip_mcp_detection,
-                                        mcp_override_config.as_ref(),
-                                    )
-                                    .await
-                                    {
-                                        warn!(error = %e, "response type end failed");
-                                    }
-                                } else {
-                                    // 兜底：如果缺少 start_time 或 msg_id，至少完成事件更新
-                                    super::conversation::finish_stream_messages(
-                                        &conversation_db,
-                                        reasoning_message_id,
-                                        response_message_id,
-                                        &reasoning_content,
-                                        &response_content,
-                                        &window,
-                                        conversation_id,
-                                    )?;
-                                }
-                            }
-                            OutputType::None => {
-                                // 无活跃类型时，走统一收尾
-                                super::conversation::finish_stream_messages(
-                                    &conversation_db,
-                                    reasoning_message_id,
-                                    response_message_id,
-                                    &reasoning_content,
-                                    &response_content,
-                                    &window,
-                                    conversation_id,
-                                )?;
-
-                                // 明确记录无内容结束的情况
-                                if response_chunk_count == 0 && reasoning_chunk_count == 0 {
-                                    info!("stream ended with no content chunks");
-                                }
+                        }
+                        for (kind, id, start) in ends {
+                            let is_response = kind == "response";
+                            let content = if is_response { &response_content } else { &reasoning_content };
+                            if let Err(e) = super::conversation::handle_message_type_end(
+                                id,
+                                kind,
+                                content,
+                                start,
+                                &conversation_db,
+                                &window,
+                                conversation_id,
+                                &app_handle,
+                                is_response && !captured_tool_calls.is_empty(),
+                                mcp_override_config.as_ref(),
+                            ).await {
+                                warn!(error = %e, message_id = id, kind, "stream message finalization failed");
                             }
                         }
 

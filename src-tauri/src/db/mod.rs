@@ -49,7 +49,7 @@ pub mod workspace_db;
 #[cfg(test)]
 mod tests;
 
-const CURRENT_VERSION: &str = "0.0.11";
+const CURRENT_VERSION: &str = "0.0.12";
 
 static SQLITE_WRITE_LOCKS: OnceLock<Mutex<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>> =
     OnceLock::new();
@@ -138,6 +138,7 @@ pub fn database_upgrade(
                     ("0.0.9", special_logic_0_0_9),
                     ("0.0.10", special_logic_0_0_10),
                     ("0.0.11", special_logic_0_0_11),
+                    ("0.0.12", special_logic_0_0_12),
                 ];
 
                 for (version_str, logic) in special_versions.iter() {
@@ -162,6 +163,7 @@ pub fn database_upgrade(
                             Err(err) => {
                                 error!(target = version_str, error = ?err, "Special logic failed; exiting");
                                 app_handle.exit(-1);
+                                return Err(err);
                             }
                         }
                     } else {
@@ -652,6 +654,20 @@ fn special_logic_0_0_11(
     info!("special_logic_0_0_11: 初始化 llm_model_request_mode_preference 表");
     llm_db.create_model_request_mode_preference_table().map_err(|e| e.to_string())?;
     info!("special_logic_0_0_11 done: llm_model_request_mode_preference 表初始化完成");
+    Ok(())
+}
+
+fn special_logic_0_0_12(
+    _system_db: &SystemDatabase,
+    _llm_db: &LLMDatabase,
+    _assistant_db: &AssistantDatabase,
+    conversation_db: &ConversationDatabase,
+    _app_handle: &tauri::AppHandle,
+) -> Result<(), String> {
+    let conn = conversation_db.get_connection().map_err(|e| e.to_string())?;
+    let repaired = conversation_db::backfill_tool_response_finish_times(&conn)
+        .map_err(|e| format!("修复历史工具回复完成时间失败: {e}"))?;
+    info!(repaired, "Backfilled finish times for completed tool responses");
     Ok(())
 }
 
