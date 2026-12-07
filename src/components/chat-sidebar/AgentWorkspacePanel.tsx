@@ -6,7 +6,6 @@ import {
     AlertTriangle,
     Check,
     ChevronDown,
-    FileDiff,
     FolderGit2,
     FolderOpen,
     GitBranch,
@@ -96,8 +95,11 @@ const LineCounts: React.FC<{ insertions: number; deletions: number; showZero?: b
 );
 
 /**
- * 详情侧栏顶部的 Agent 工作区面板：当前分支（下拉筛选/切换）、提交（可让 Agent 起草提交信息）、
- * 改动统计、手动压缩上下文。Git 相关行只在工作目录是 Git 仓库时显示。
+ * 详情侧栏顶部的 Agent 工作区面板，三层：
+ * 1. 标题行「工作区」+ 图标操作（压缩上下文、刷新），与下方各分区标题同一样式；
+ * 2. 位置面包屑「仓库 / 分支」，两段各自打开工作区（工作树）与分支选择浮层；
+ * 3. 改动汇总行 + 提交 / 推送，没有改动也没有待推送提交时整行不出现。
+ * Git 相关内容只在工作目录是 Git 仓库时显示。
  */
 const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     conversationId,
@@ -577,13 +579,18 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     }, [onCompact]);
 
     // ---------------- 渲染 ----------------
-    const rowClass = cn(
-        "flex w-full min-w-0 items-center gap-2 px-3 text-left text-sm transition-colors",
-        mobile ? "min-h-11" : "h-8",
-    );
-    const interactiveRowClass = cn(rowClass, "rounded-md hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent");
     const iconClass = "h-4 w-4 shrink-0 text-muted-foreground";
     const busyTitle = "Agent 回复中，结束后再操作";
+    // 面包屑里的可点段：只在悬停时显出底色，不画边框，避免一列"菜单行"的观感
+    const segmentClass = cn(
+        "flex min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-sm transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent",
+        mobile ? "min-h-11" : "h-8",
+    );
+    const headerIconButtonClass = cn(
+        "aipp-icon-button inline-flex shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground",
+        mobile ? "h-11 w-11" : "h-7 w-7",
+    );
+    const smallActionClass = cn("shrink-0 px-2 text-xs", mobile ? "h-9" : "h-6");
 
     const isRepo = Boolean(status?.is_repo);
     const hasChanges = Boolean(status?.has_uncommitted_changes);
@@ -591,6 +598,9 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     const behind = status?.behind ?? 0;
     const diff = status?.diff;
     const branchLabel = status?.detached ? "分离 HEAD" : status?.branch ?? "（无分支）";
+    const canPush = !hasChanges && ahead > 0 && Boolean(status?.has_remote);
+    // 没有任何改动、也没有待推送的提交时整行不出现，面板只剩标题和位置两行
+    const showChangesRow = isRepo && Boolean(diff) && (hasChanges || canPush || (diff?.files_changed ?? 0) > 0);
 
     const renderBranchItem = (branch: AgentGitBranch) => (
         <CommandItem
@@ -610,465 +620,489 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     );
 
     const activePrimaryLocked = Boolean(wsInfo?.primary_locked && activeWorkspace?.is_primary);
-    const showCompactRow = wsInfo ? wsInfo.is_agent : true;
+    const showCompactAction = wsInfo ? wsInfo.is_agent : true;
+    const workspaceCount = wsInfo?.workspaces.length ?? 0;
+    const WorkspaceIcon = activeWorkspace?.is_worktree ? GitFork : activeWorkspace?.is_repo ? FolderGit2 : FolderOpen;
+    const hasWorkspaceSegment = Boolean(wsInfo && activeWorkspace);
+    const hasBranchSegment = isRepo && Boolean(status);
+
+    const handleRefreshAll = () => {
+        void loadWorkspacesInfo();
+        void refreshStatus();
+    };
 
     return (
         <section
-            className={cn("shrink-0", mobile ? "mx-1 my-4" : "mx-2 my-5")}
+            className={cn("shrink-0", mobile ? "px-3 pb-3" : "px-1 pb-2")}
             data-aipp-slot="chat-sidebar-agent-workspace"
             aria-label="Agent 工作区"
         >
-            {/* 工作区 / 工作树切换行 */}
-            {wsInfo && activeWorkspace ? (
-                <div className="mb-1">
-                    <Popover open={workspacePopoverOpen} onOpenChange={setWorkspacePopoverOpen}>
-                        <PopoverTrigger asChild>
-                            <button
-                                type="button"
-                                className={interactiveRowClass}
-                                disabled={busy || savingWorkspace}
-                                title={activeWorkspace.path}
-                                data-aipp-slot="chat-sidebar-workspace-selector"
-                            >
-                                {activeWorkspace.is_repo ? (
-                                    <FolderGit2 className={iconClass} />
-                                ) : (
-                                    <FolderOpen className={iconClass} />
-                                )}
-                                <span className="min-w-0 flex-1 truncate font-medium">
-                                    {activeWorkspace.repo_name}
-                                </span>
-                                {wsInfo.workspaces.length > 1 ? (
-                                    <Badge variant="outline" className="h-4 px-1 text-[10px]">
-                                        {activeWorkspace.is_primary ? "主" : "附"}
-                                    </Badge>
-                                ) : null}
-                                {activeWorkspace.is_worktree ? (
-                                    <Badge variant="secondary" className="h-4 px-1 text-[10px]">
-                                        工作树
-                                    </Badge>
-                                ) : null}
-                                {activePrimaryLocked ? (
-                                    <Lock className="h-3 w-3 shrink-0 text-muted-foreground" />
-                                ) : null}
-                                <ChevronDown className={iconClass} />
-                            </button>
-                        </PopoverTrigger>
-                        <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-80 p-2 space-y-2">
-                            <div className="space-y-1">
-                                <div className="flex items-center justify-between px-1">
-                                    <span className="text-[11px] font-medium text-muted-foreground">
-                                        会话工作区（{wsInfo.workspaces.length}）
-                                    </span>
-                                    {!wsInfo.multi_workspace && wsInfo.is_agent ? (
-                                        <span className="text-[10px] text-muted-foreground">单工作区</span>
+            {/* 标题行：与下方「规划 / Artifact / 上下文」同一字号；短操作收成图标按钮 */}
+            <div
+                className={cn("flex items-center justify-between gap-2 px-1", mobile ? "min-h-11" : "h-10")}
+                data-aipp-slot="chat-sidebar-agent-actions"
+            >
+                <span className="text-sm font-medium">工作区</span>
+                <div className="flex items-center gap-0.5">
+                    {showCompactAction ? (
+                        <button
+                            type="button"
+                            className={headerIconButtonClass}
+                            onClick={() => void handleCompact()}
+                            disabled={!compactSupported || busy || compactPending}
+                            aria-label="压缩上下文"
+                            title={
+                                !compactSupported
+                                    ? "当前 Agent 暂不支持手动压缩"
+                                    : compactPending
+                                        ? "正在压缩上下文…"
+                                        : busy
+                                            ? busyTitle
+                                            : "压缩上下文：让 Agent 精简当前会话，释放上下文窗口"
+                            }
+                            data-aipp-slot="chat-sidebar-agent-compact"
+                        >
+                            {compactPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Shrink className="h-4 w-4" />}
+                        </button>
+                    ) : null}
+                    <button
+                        type="button"
+                        className={headerIconButtonClass}
+                        onClick={handleRefreshAll}
+                        aria-label="刷新工作区状态"
+                        title="刷新工作区状态"
+                        data-aipp-slot="chat-sidebar-agent-refresh"
+                    >
+                        <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} />
+                    </button>
+                </div>
+            </div>
+
+            {/* 位置：仓库 / 分支 面包屑，两段各自打开原来的选择浮层 */}
+            {hasWorkspaceSegment || hasBranchSegment ? (
+                <div className="flex min-w-0 items-center" data-aipp-slot="chat-sidebar-agent-location">
+                    {wsInfo && activeWorkspace ? (
+                        <Popover open={workspacePopoverOpen} onOpenChange={setWorkspacePopoverOpen}>
+                            <PopoverTrigger asChild>
+                                <button
+                                    type="button"
+                                    className={cn(segmentClass, hasBranchSegment ? "max-w-[50%] shrink-0" : "flex-1")}
+                                    disabled={busy || savingWorkspace}
+                                    title={activeWorkspace.path}
+                                    data-aipp-slot="chat-sidebar-workspace-selector"
+                                >
+                                    <WorkspaceIcon className={iconClass} />
+                                    <span className="min-w-0 truncate font-medium">{activeWorkspace.repo_name}</span>
+                                    {!activeWorkspace.exists ? (
+                                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-destructive" />
                                     ) : null}
-                                </div>
-                                <div className="space-y-0.5">
-                                    {wsInfo.workspaces.map((ws) => {
-                                        const selected = ws.slot_key === activeWorkspace.slot_key;
-                                        return (
-                                            <div
-                                                key={ws.slot_key}
-                                                className={cn(
-                                                    "flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors",
-                                                    selected ? "bg-muted" : "hover:bg-muted/60",
-                                                )}
-                                            >
-                                                <button
-                                                    type="button"
-                                                    className="flex min-w-0 flex-1 flex-col text-left"
-                                                    onClick={() => setActiveSlotKey(ws.slot_key)}
+                                    {workspaceCount > 1 ? (
+                                        <span className="shrink-0 text-xs text-muted-foreground">
+                                            {activeWorkspace.is_primary ? `+${workspaceCount - 1}` : "附加"}
+                                        </span>
+                                    ) : null}
+                                    {hasBranchSegment ? null : <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+                                </button>
+                            </PopoverTrigger>
+                            <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-80 p-2 space-y-2">
+                                <div className="space-y-1">
+                                    <div className="flex items-center justify-between px-1">
+                                        <span className="text-[11px] font-medium text-muted-foreground">
+                                            会话工作区（{wsInfo.workspaces.length}）
+                                        </span>
+                                        {!wsInfo.multi_workspace && wsInfo.is_agent ? (
+                                            <span className="text-[10px] text-muted-foreground">单工作区</span>
+                                        ) : null}
+                                    </div>
+                                    <div className="space-y-0.5">
+                                        {wsInfo.workspaces.map((ws) => {
+                                            const selected = ws.slot_key === activeWorkspace.slot_key;
+                                            return (
+                                                <div
+                                                    key={ws.slot_key}
+                                                    className={cn(
+                                                        "flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors",
+                                                        selected ? "bg-muted" : "hover:bg-muted/60",
+                                                    )}
                                                 >
-                                                    <span className="flex items-center gap-1.5">
-                                                        <span className="truncate font-medium">{ws.repo_name}</span>
-                                                        {wsInfo.workspaces.length > 1 ? (
-                                                            <Badge variant="outline" className="h-4 px-1 text-[10px]">
-                                                                {ws.is_primary ? "主" : "附"}
-                                                            </Badge>
-                                                        ) : null}
-                                                        {ws.is_worktree ? (
-                                                            <Badge variant="secondary" className="h-4 px-1 text-[10px]">
-                                                                工作树
-                                                            </Badge>
-                                                        ) : null}
-                                                        {!ws.exists ? (
-                                                            <AlertTriangle className="h-3 w-3 shrink-0 text-destructive" />
-                                                        ) : null}
-                                                    </span>
-                                                    <span className="truncate font-mono text-[10px] text-muted-foreground">
-                                                        {ws.path}
-                                                    </span>
-                                                </button>
-                                                {wsInfo.multi_workspace && !ws.is_primary ? (
                                                     <button
                                                         type="button"
-                                                        className="rounded p-1 text-muted-foreground hover:bg-background hover:text-destructive"
-                                                        title="移除附加工作区"
-                                                        onClick={() => void handleRemoveExtraWorkspace(ws.slot_key)}
-                                                        disabled={savingWorkspace}
+                                                        className="flex min-w-0 flex-1 flex-col text-left"
+                                                        onClick={() => setActiveSlotKey(ws.slot_key)}
                                                     >
-                                                        <X className="h-3 w-3" />
+                                                        <span className="flex items-center gap-1.5">
+                                                            <span className="truncate font-medium">{ws.repo_name}</span>
+                                                            {wsInfo.workspaces.length > 1 ? (
+                                                                <span className="shrink-0 text-[10px] text-muted-foreground">
+                                                                    {ws.is_primary ? "主" : "附加"}
+                                                                </span>
+                                                            ) : null}
+                                                            {ws.is_worktree ? (
+                                                                <span className="shrink-0 text-[10px] text-muted-foreground">工作树</span>
+                                                            ) : null}
+                                                            {ws.is_primary && wsInfo.primary_locked ? (
+                                                                <Lock className="h-3 w-3 shrink-0 text-muted-foreground" />
+                                                            ) : null}
+                                                            {!ws.exists ? (
+                                                                <AlertTriangle className="h-3 w-3 shrink-0 text-destructive" />
+                                                            ) : null}
+                                                        </span>
+                                                        <span className="truncate font-mono text-[10px] text-muted-foreground">
+                                                            {ws.path}
+                                                        </span>
                                                     </button>
-                                                ) : null}
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-
-                            {!activeWorkspace.exists ? (
-                                <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs space-y-1.5">
-                                    <div className="flex items-center gap-1.5 font-medium text-destructive">
-                                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                                        目录不存在或已被外部删除
+                                                    {wsInfo.multi_workspace && !ws.is_primary ? (
+                                                        <button
+                                                            type="button"
+                                                            className="rounded p-1 text-muted-foreground hover:bg-background hover:text-destructive"
+                                                            title="移除附加工作区"
+                                                            onClick={() => void handleRemoveExtraWorkspace(ws.slot_key)}
+                                                            disabled={savingWorkspace}
+                                                        >
+                                                            <X className="h-3 w-3" />
+                                                        </button>
+                                                    ) : null}
+                                                </div>
+                                            );
+                                        })}
                                     </div>
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="outline"
-                                        className="h-7 w-full text-xs"
-                                        onClick={() => void handleRecoverMissingWorkspace()}
-                                        disabled={savingWorkspace}
-                                    >
-                                        <RotateCcw className="h-3 w-3 mr-1" />回到原仓库目录
-                                    </Button>
                                 </div>
-                            ) : activePrimaryLocked ? (
-                                <div className="space-y-1.5 border-t pt-2">
-                                    <p className="px-1 text-[11px] text-muted-foreground leading-relaxed">
-                                        对话已开始，主工作区已锁定。要切换到其他工作树，可基于当前会话开启新对话。
-                                    </p>
-                                    {activeWorkspace.is_repo && activeWorkspace.repo_root ? (
+
+                                {!activeWorkspace.exists ? (
+                                    <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2 text-xs space-y-1.5">
+                                        <div className="flex items-center gap-1.5 font-medium text-destructive">
+                                            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                                            目录不存在或已被外部删除
+                                        </div>
                                         <Button
                                             type="button"
                                             size="sm"
                                             variant="outline"
-                                            className="h-7 w-full justify-start text-xs"
-                                            onClick={() => void openForkDialog()}
+                                            className="h-7 w-full text-xs"
+                                            onClick={() => void handleRecoverMissingWorkspace()}
+                                            disabled={savingWorkspace}
                                         >
-                                            <GitFork className="h-3.5 w-3.5 mr-1.5" />
-                                            在工作树中开新对话…
+                                            <RotateCcw className="h-3 w-3 mr-1" />回到原仓库目录
                                         </Button>
-                                    ) : null}
-                                </div>
-                            ) : activeWorkspace.is_repo && activeWorkspace.repo_root ? (
-                                <div className="space-y-1 border-t pt-2">
-                                    <div className="px-1 text-[11px] font-medium text-muted-foreground">
-                                        切换工作树（{activeWorkspace.repo_name}）
                                     </div>
-                                    {loadingSlotWorktrees ? (
-                                        <div className="flex items-center gap-1.5 px-2 py-2 text-xs text-muted-foreground">
-                                            <Loader2 className="h-3 w-3 animate-spin" />
-                                            加载工作树…
+                                ) : activePrimaryLocked ? (
+                                    <div className="space-y-1.5 border-t pt-2">
+                                        <p className="px-1 text-[11px] text-muted-foreground leading-relaxed">
+                                            对话已开始，主工作区已锁定。要切换到其他工作树，可基于当前会话开启新对话。
+                                        </p>
+                                        {activeWorkspace.is_repo && activeWorkspace.repo_root ? (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 w-full justify-start text-xs"
+                                                onClick={() => void openForkDialog()}
+                                            >
+                                                <GitFork className="h-3.5 w-3.5 mr-1.5" />
+                                                在工作树中开新对话…
+                                            </Button>
+                                        ) : null}
+                                    </div>
+                                ) : activeWorkspace.is_repo && activeWorkspace.repo_root ? (
+                                    <div className="space-y-1 border-t pt-2">
+                                        <div className="px-1 text-[11px] font-medium text-muted-foreground">
+                                            切换工作树（{activeWorkspace.repo_name}）
                                         </div>
-                                    ) : (
-                                        <div className="max-h-40 space-y-0.5 overflow-y-auto">
-                                            {(slotWorktrees ?? []).map((wt) => {
-                                                const isCurrent =
-                                                    wt.path.replace(/\\/g, "/").toLowerCase() ===
-                                                    activeWorkspace.path.replace(/\\/g, "/").toLowerCase();
-                                                return (
-                                                    <button
-                                                        key={wt.path}
-                                                        type="button"
-                                                        className={cn(
-                                                            "flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-muted",
-                                                            isCurrent && "bg-muted font-medium",
-                                                        )}
-                                                        disabled={savingWorkspace}
-                                                        onClick={() =>
-                                                            void handleSwitchSlotWorktree(
-                                                                wt.path,
-                                                                wt.worktree_id ?? null,
-                                                                wt.branch || (wt.is_main ? "主仓库" : wt.path),
-                                                            )
-                                                        }
-                                                    >
-                                                        <Check className={cn("h-3 w-3 shrink-0", isCurrent ? "opacity-100" : "opacity-0")} />
-                                                        <span className="truncate flex-1">
-                                                            {wt.branch || (wt.is_main ? "主仓库" : "分离 HEAD")}
-                                                        </span>
-                                                        {wt.is_main ? (
-                                                            <span className="text-[10px] text-muted-foreground">主</span>
-                                                        ) : null}
-                                                    </button>
-                                                );
-                                            })}
-                                        </div>
-                                    )}
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="ghost"
-                                        className="h-7 w-full justify-start text-xs text-primary"
-                                        onClick={() => {
-                                            setWorkspacePopoverOpen(false);
-                                            setCreateDialogTarget({
-                                                repoPath: activeWorkspace.repo_root!,
-                                                repoName: activeWorkspace.repo_name,
-                                                slotKey: activeWorkspace.slot_key,
-                                                asPrimary: activeWorkspace.is_primary,
-                                            });
-                                            setCreateDialogOpen(true);
-                                        }}
-                                    >
-                                        <Plus className="h-3.5 w-3.5 mr-1" />新建工作树…
-                                    </Button>
-                                </div>
-                            ) : null}
+                                        {loadingSlotWorktrees ? (
+                                            <div className="flex items-center gap-1.5 px-2 py-2 text-xs text-muted-foreground">
+                                                <Loader2 className="h-3 w-3 animate-spin" />
+                                                加载工作树…
+                                            </div>
+                                        ) : (
+                                            <div className="max-h-40 space-y-0.5 overflow-y-auto">
+                                                {(slotWorktrees ?? []).map((wt) => {
+                                                    const isCurrent =
+                                                        wt.path.replace(/\\/g, "/").toLowerCase() ===
+                                                        activeWorkspace.path.replace(/\\/g, "/").toLowerCase();
+                                                    return (
+                                                        <button
+                                                            key={wt.path}
+                                                            type="button"
+                                                            className={cn(
+                                                                "flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-muted",
+                                                                isCurrent && "bg-muted font-medium",
+                                                            )}
+                                                            disabled={savingWorkspace}
+                                                            onClick={() =>
+                                                                void handleSwitchSlotWorktree(
+                                                                    wt.path,
+                                                                    wt.worktree_id ?? null,
+                                                                    wt.branch || (wt.is_main ? "主仓库" : wt.path),
+                                                                )
+                                                            }
+                                                        >
+                                                            <Check className={cn("h-3 w-3 shrink-0", isCurrent ? "opacity-100" : "opacity-0")} />
+                                                            <span className="truncate flex-1">
+                                                                {wt.branch || (wt.is_main ? "主仓库" : "分离 HEAD")}
+                                                            </span>
+                                                            {wt.is_main ? (
+                                                                <span className="text-[10px] text-muted-foreground">主</span>
+                                                            ) : null}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        )}
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            className="h-7 w-full justify-start text-xs"
+                                            onClick={() => {
+                                                setWorkspacePopoverOpen(false);
+                                                setCreateDialogTarget({
+                                                    repoPath: activeWorkspace.repo_root!,
+                                                    repoName: activeWorkspace.repo_name,
+                                                    slotKey: activeWorkspace.slot_key,
+                                                    asPrimary: activeWorkspace.is_primary,
+                                                });
+                                                setCreateDialogOpen(true);
+                                            }}
+                                        >
+                                            <Plus className="h-3.5 w-3.5 mr-1" />新建工作树…
+                                        </Button>
+                                    </div>
+                                ) : null}
 
-                            {wsInfo.multi_workspace ? (
-                                <div className="border-t pt-1.5">
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        variant="ghost"
-                                        className="h-7 w-full justify-start text-xs"
-                                        onClick={() => void handleAddExtraDirectory()}
-                                        disabled={savingWorkspace}
-                                    >
-                                        <Plus className="h-3.5 w-3.5 mr-1" />添加附加工作区目录…
-                                    </Button>
-                                </div>
-                            ) : null}
-                        </PopoverContent>
-                    </Popover>
+                                {wsInfo.multi_workspace ? (
+                                    <div className="border-t pt-1.5">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="ghost"
+                                            className="h-7 w-full justify-start text-xs"
+                                            onClick={() => void handleAddExtraDirectory()}
+                                            disabled={savingWorkspace}
+                                        >
+                                            <Plus className="h-3.5 w-3.5 mr-1" />添加附加工作区目录…
+                                        </Button>
+                                    </div>
+                                ) : null}
+                            </PopoverContent>
+                        </Popover>
+                    ) : null}
+
+                    {hasWorkspaceSegment && hasBranchSegment ? (
+                        <span className="shrink-0 px-0.5 text-sm text-muted-foreground/60" aria-hidden>/</span>
+                    ) : null}
+
+                    {status && hasBranchSegment ? (
+                        <Popover open={branchOpen} onOpenChange={handleBranchOpenChange}>
+                            <PopoverTrigger asChild>
+                                <button
+                                    type="button"
+                                    className={cn(segmentClass, "shrink")}
+                                    disabled={busy}
+                                    title={busy ? busyTitle : status.upstream ? `切换分支（跟踪 ${status.upstream}）` : "切换分支"}
+                                    data-aipp-slot="chat-sidebar-agent-branch"
+                                >
+                                    {hasWorkspaceSegment ? null : <GitBranch className={iconClass} />}
+                                    <span className="min-w-0 truncate">{branchLabel}</span>
+                                    {ahead > 0 || behind > 0 ? (
+                                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                                            {ahead > 0 ? `↑${ahead}` : ""}{ahead > 0 && behind > 0 ? " " : ""}{behind > 0 ? `↓${behind}` : ""}
+                                        </span>
+                                    ) : null}
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                </button>
+                            </PopoverTrigger>
+                            <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-72 p-0">
+                                <Command shouldFilter={false}>
+                                    <CommandInput
+                                        placeholder="筛选分支…"
+                                        value={branchQuery}
+                                        onValueChange={setBranchQuery}
+                                    />
+                                    <CommandList>
+                                        {branchError ? (
+                                            <div className="px-3 py-4 text-xs text-muted-foreground break-all">读取分支失败：{branchError}</div>
+                                        ) : branches === null ? (
+                                            <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
+                                                <Loader2 className="h-3.5 w-3.5 animate-spin" />读取分支…
+                                            </div>
+                                        ) : (
+                                            <>
+                                                <CommandEmpty>没有匹配的分支</CommandEmpty>
+                                                {localBranches.length > 0 ? (
+                                                    <CommandGroup heading="本地">{localBranches.map(renderBranchItem)}</CommandGroup>
+                                                ) : null}
+                                                {remoteBranches.length > 0 ? (
+                                                    <CommandGroup heading="远程">{remoteBranches.map(renderBranchItem)}</CommandGroup>
+                                                ) : null}
+                                            </>
+                                        )}
+                                    </CommandList>
+                                </Command>
+                            </PopoverContent>
+                        </Popover>
+                    ) : null}
                 </div>
             ) : null}
 
             {statusError ? (
-                <div className={cn(rowClass, "text-xs text-muted-foreground")} title={statusError}>
-                    <GitBranch className={iconClass} />
+                <div
+                    className={cn("flex min-w-0 items-center gap-2 px-1.5 text-xs text-muted-foreground", mobile ? "min-h-11" : "h-8")}
+                    title={statusError}
+                >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     <span className="min-w-0 flex-1 truncate">Git 状态读取失败：{statusError}</span>
                     <button
                         title="重试读取 Git 状态"
                         type="button"
-                        className="aipp-icon-button shrink-0 rounded p-0.5 hover:bg-muted"
+                        className="aipp-icon-button shrink-0 rounded px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
                         onClick={() => void refreshStatus()}
                         aria-label="重试读取 Git 状态"
                     >
-                        <RefreshCw className={cn("h-3.5 w-3.5", refreshing && "animate-spin")} />
+                        重试
                     </button>
                 </div>
             ) : null}
 
-            {isRepo && status ? (
-                <>
-                    {/* 分支 */}
-                    <Popover open={branchOpen} onOpenChange={handleBranchOpenChange}>
-                        <PopoverTrigger asChild>
-                            <button
-                                type="button"
-                                className={interactiveRowClass}
-                                disabled={busy}
-                                title={busy ? busyTitle : status.upstream ? `跟踪 ${status.upstream}` : "切换分支"}
-                                data-aipp-slot="chat-sidebar-agent-branch"
-                            >
-                                <GitBranch className={iconClass} />
-                                <span className="min-w-0 flex-1 truncate">{branchLabel}</span>
-                                {ahead > 0 || behind > 0 ? (
-                                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                                        {ahead > 0 ? `↑${ahead}` : ""}{ahead > 0 && behind > 0 ? " " : ""}{behind > 0 ? `↓${behind}` : ""}
-                                    </span>
-                                ) : null}
-                                <ChevronDown className={iconClass} />
-                            </button>
-                        </PopoverTrigger>
-                        <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-72 p-0">
-                            <Command shouldFilter={false}>
-                                <CommandInput
-                                    placeholder="筛选分支…"
-                                    value={branchQuery}
-                                    onValueChange={setBranchQuery}
-                                />
-                                <CommandList>
-                                    {branchError ? (
-                                        <div className="px-3 py-4 text-xs text-muted-foreground break-all">读取分支失败：{branchError}</div>
-                                    ) : branches === null ? (
-                                        <div className="flex items-center justify-center gap-2 py-6 text-xs text-muted-foreground">
-                                            <Loader2 className="h-3.5 w-3.5 animate-spin" />读取分支…
-                                        </div>
-                                    ) : (
-                                        <>
-                                            <CommandEmpty>没有匹配的分支</CommandEmpty>
-                                            {localBranches.length > 0 ? (
-                                                <CommandGroup heading="本地">{localBranches.map(renderBranchItem)}</CommandGroup>
-                                            ) : null}
-                                            {remoteBranches.length > 0 ? (
-                                                <CommandGroup heading="远程">{remoteBranches.map(renderBranchItem)}</CommandGroup>
-                                            ) : null}
-                                        </>
-                                    )}
-                                </CommandList>
-                            </Command>
-                        </PopoverContent>
-                    </Popover>
-
-                    {/* 提交 / 推送 */}
+            {/* 改动：一行汇总（对比上游的文件数与行数）+ 提交 / 推送动作 */}
+            {status && diff && showChangesRow ? (
+                <div
+                    className={cn("flex min-w-0 items-center gap-2 pl-1.5 pr-0.5", mobile ? "min-h-11" : "h-8")}
+                    title={`${diff.base ? `对比 ${diff.base}` : "全部文件（还没有提交）"}：${diff.files_changed} 个文件，+${diff.insertions} −${diff.deletions}${diff.untracked_files > 0 ? `（含 ${diff.untracked_files} 个未跟踪文件）` : ""}`}
+                    data-aipp-slot="chat-sidebar-agent-changes"
+                >
+                    <span className="min-w-0 truncate text-xs text-muted-foreground">
+                        {diff.files_changed} 个文件改动
+                    </span>
+                    <LineCounts insertions={diff.insertions} deletions={diff.deletions} />
+                    <span className="flex-1" />
                     {hasChanges ? (
-                        <button
+                        commitOpen ? null : (
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className={smallActionClass}
+                                onClick={() => setCommitOpen(true)}
+                                aria-expanded={commitOpen}
+                                data-aipp-slot="chat-sidebar-agent-commit"
+                            >
+                                <GitCommitHorizontal className="h-3.5 w-3.5" />
+                                提交
+                            </Button>
+                        )
+                    ) : canPush ? (
+                        <Button
                             type="button"
-                            className={interactiveRowClass}
-                            onClick={() => setCommitOpen((open) => !open)}
-                            aria-expanded={commitOpen}
-                            data-aipp-slot="chat-sidebar-agent-commit"
-                        >
-                            <GitCommitHorizontal className={iconClass} />
-                            <span className="min-w-0 flex-1 truncate">{status.has_remote ? "提交与推送" : "提交"}</span>
-                            <ChevronDown className={cn(iconClass, "transition-transform", commitOpen && "rotate-180")} />
-                        </button>
-                    ) : ahead > 0 && status.has_remote ? (
-                        <button
-                            type="button"
-                            className={interactiveRowClass}
+                            variant="outline"
+                            size="sm"
+                            className={smallActionClass}
                             onClick={() => void handlePush()}
                             disabled={pushing || busy}
-                            title={busy ? busyTitle : `推送 ${ahead} 个提交到 ${status.upstream ?? "远程仓库"}`}
+                            title={busy ? busyTitle : `推送到 ${status.upstream ?? "远程仓库"}`}
                             data-aipp-slot="chat-sidebar-agent-commit"
                         >
-                            {pushing ? <Loader2 className={cn(iconClass, "animate-spin")} /> : <Upload className={iconClass} />}
-                            <span className="min-w-0 flex-1 truncate">推送 {ahead} 个提交</span>
-                        </button>
-                    ) : (
-                        <div className={cn(rowClass, "text-muted-foreground")} data-aipp-slot="chat-sidebar-agent-commit">
-                            <GitCommitHorizontal className={iconClass} />
-                            <span className="min-w-0 flex-1 truncate">没有待提交的改动</span>
-                        </div>
-                    )}
-
-                    {hasChanges && commitOpen ? (
-                        <div className="space-y-2 border-y bg-muted/20 px-3 py-2" data-aipp-slot="chat-sidebar-agent-commit-form">
-                            <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-                                <span className="min-w-0 truncate">
-                                    {changes ? `${changes.length} 个文件` : "待提交的改动"}
-                                </span>
-                                {generating ? (
-                                    <span className="flex shrink-0 items-center gap-1.5">
-                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                        Agent 正在起草…
-                                        <button type="button" className="underline-offset-2 hover:underline" onClick={handleCancelGenerate}>
-                                            不等了
-                                        </button>
-                                    </span>
-                                ) : (
-                                    <Button
-                                        type="button"
-                                        variant="ghost"
-                                        size="sm"
-                                        className="-mr-2 h-6 shrink-0 px-2 text-xs"
-                                        onClick={() => void handleGenerateMessage()}
-                                        disabled={busy || Boolean(committing)}
-                                        title={busy ? busyTitle : "在对话里让 Agent 根据改动起草提交信息"}
-                                    >
-                                        <Sparkles className="h-3.5 w-3.5" />让 Agent 生成
-                                    </Button>
-                                )}
-                            </div>
-                            {changesError ? (
-                                <div className="text-xs text-muted-foreground break-all">读取改动失败：{changesError}</div>
-                            ) : changes === null ? (
-                                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />读取改动…
-                                </div>
-                            ) : (
-                                <ul className="max-h-36 space-y-0.5 overflow-y-auto text-xs" aria-label="待提交的文件">
-                                    {changes.map((file) => {
-                                        const { name, dir } = splitPath(file.path);
-                                        return (
-                                            <li key={file.path} className="flex min-w-0 items-center gap-1.5" title={file.original_path ? `${file.original_path} → ${file.path}` : file.path}>
-                                                <span className="w-3 shrink-0 text-center font-mono text-muted-foreground">{STATUS_LETTER[file.status] ?? "M"}</span>
-                                                <span className="shrink-0 truncate">{name}</span>
-                                                <span className="min-w-0 flex-1 truncate text-muted-foreground">{dir}</span>
-                                                {file.binary ? (
-                                                    <span className="shrink-0 text-muted-foreground">二进制</span>
-                                                ) : (
-                                                    <LineCounts insertions={file.insertions} deletions={file.deletions} />
-                                                )}
-                                            </li>
-                                        );
-                                    })}
-                                </ul>
-                            )}
-                            <Textarea
-                                value={message}
-                                onChange={(event) => setMessage(event.target.value)}
-                                placeholder="提交信息"
-                                aria-label="提交信息"
-                                rows={3}
-                                className="min-h-16 resize-none bg-background text-sm"
-                                disabled={generating}
-                            />
-                            <div className="flex items-center justify-end gap-1.5">
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    className="h-7 px-2.5 text-xs"
-                                    onClick={() => void handleCommit(false)}
-                                    disabled={!message.trim() || busy || generating || Boolean(committing)}
-                                >
-                                    {committing === "commit" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}提交
-                                </Button>
-                                {status.has_remote ? (
-                                    <Button
-                                        type="button"
-                                        size="sm"
-                                        className="h-7 px-2.5 text-xs"
-                                        onClick={() => void handleCommit(true)}
-                                        disabled={!message.trim() || busy || generating || Boolean(committing)}
-                                    >
-                                        {committing === "push" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}提交并推送
-                                    </Button>
-                                ) : null}
-                            </div>
-                        </div>
+                            {pushing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                            推送 {ahead} 个提交
+                        </Button>
                     ) : null}
-
-                    {/* 改动统计 */}
-                    {diff ? (
-                        <div
-                            className={rowClass}
-                            title={`${diff.base ? `对比 ${diff.base}` : "全部文件（还没有提交）"}：${diff.files_changed} 个文件，+${diff.insertions} −${diff.deletions}${diff.untracked_files > 0 ? `（含 ${diff.untracked_files} 个未跟踪文件）` : ""}`}
-                            data-aipp-slot="chat-sidebar-agent-changes"
-                        >
-                            <FileDiff className={iconClass} />
-                            <span className="shrink-0">改动</span>
-                            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                                {diff.base ? `对比 ${diff.base}` : "全部文件"}
-                            </span>
-                            <LineCounts insertions={diff.insertions} deletions={diff.deletions} showZero />
-                        </div>
-                    ) : null}
-                </>
+                </div>
             ) : null}
 
-            {/* 短操作：压缩，以及以后并排的其它按钮 */}
-            {showCompactRow ? (
-                <div className="flex flex-wrap items-center gap-1 px-1" data-aipp-slot="chat-sidebar-agent-actions">
-                    <button
-                        type="button"
-                        className={cn(
-                            "inline-flex shrink-0 items-center gap-1.5 rounded-md px-2 text-sm transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent",
-                            mobile ? "min-h-11" : "h-8",
+            {hasChanges && commitOpen ? (
+                <div className="mt-1 space-y-2 rounded-md border bg-muted/30 p-2" data-aipp-slot="chat-sidebar-agent-commit-form">
+                    <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span className="min-w-0 truncate">
+                            {changes ? `${changes.length} 个文件待提交` : "待提交的改动"}
+                        </span>
+                        {generating ? (
+                            <span className="flex shrink-0 items-center gap-1.5">
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Agent 正在起草…
+                                <button type="button" className="underline-offset-2 hover:underline" onClick={handleCancelGenerate}>
+                                    不等了
+                                </button>
+                            </span>
+                        ) : (
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="-mr-1 h-6 shrink-0 px-2 text-xs"
+                                onClick={() => void handleGenerateMessage()}
+                                disabled={busy || Boolean(committing)}
+                                title={busy ? busyTitle : "在对话里让 Agent 根据改动起草提交信息"}
+                            >
+                                <Sparkles className="h-3.5 w-3.5" />让 Agent 生成
+                            </Button>
                         )}
-                        onClick={() => void handleCompact()}
-                        disabled={!compactSupported || busy || compactPending}
-                        title={
-                            !compactSupported
-                                ? "当前 Agent 暂不支持手动压缩"
-                                : compactPending
-                                    ? "正在压缩上下文…"
-                                    : busy
-                                        ? busyTitle
-                                        : "让 Agent 压缩当前会话的上下文，释放上下文窗口"
-                        }
-                        data-aipp-slot="chat-sidebar-agent-compact"
-                    >
-                        {compactPending ? <Loader2 className={cn(iconClass, "animate-spin")} /> : <Shrink className={iconClass} />}
-                        <span>压缩</span>
-                        {!compactSupported ? <span className="text-xs text-muted-foreground">不支持</span> : null}
-                    </button>
+                    </div>
+                    {changesError ? (
+                        <div className="text-xs text-muted-foreground break-all">读取改动失败：{changesError}</div>
+                    ) : changes === null ? (
+                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />读取改动…
+                        </div>
+                    ) : (
+                        <ul className="max-h-36 space-y-0.5 overflow-y-auto text-xs" aria-label="待提交的文件">
+                            {changes.map((file) => {
+                                const { name, dir } = splitPath(file.path);
+                                return (
+                                    <li key={file.path} className="flex min-w-0 items-center gap-1.5" title={file.original_path ? `${file.original_path} → ${file.path}` : file.path}>
+                                        <span className="w-3 shrink-0 text-center font-mono text-muted-foreground">{STATUS_LETTER[file.status] ?? "M"}</span>
+                                        <span className="shrink-0 truncate">{name}</span>
+                                        <span className="min-w-0 flex-1 truncate text-muted-foreground">{dir}</span>
+                                        {file.binary ? (
+                                            <span className="shrink-0 text-muted-foreground">二进制</span>
+                                        ) : (
+                                            <LineCounts insertions={file.insertions} deletions={file.deletions} />
+                                        )}
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    )}
+                    <Textarea
+                        value={message}
+                        onChange={(event) => setMessage(event.target.value)}
+                        placeholder="提交信息"
+                        aria-label="提交信息"
+                        rows={3}
+                        className="min-h-16 resize-none bg-background text-sm"
+                        disabled={generating}
+                    />
+                    <div className="flex items-center justify-end gap-1.5">
+                        <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="mr-auto h-7 px-2 text-xs text-muted-foreground"
+                            onClick={() => setCommitOpen(false)}
+                            disabled={Boolean(committing)}
+                        >
+                            取消
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2.5 text-xs"
+                            onClick={() => void handleCommit(false)}
+                            disabled={!message.trim() || busy || generating || Boolean(committing)}
+                        >
+                            {committing === "commit" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}提交
+                        </Button>
+                        {status?.has_remote ? (
+                            <Button
+                                type="button"
+                                size="sm"
+                                className="h-7 px-2.5 text-xs"
+                                onClick={() => void handleCommit(true)}
+                                disabled={!message.trim() || busy || generating || Boolean(committing)}
+                            >
+                                {committing === "push" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}提交并推送
+                            </Button>
+                        ) : null}
+                    </div>
                 </div>
             ) : null}
 

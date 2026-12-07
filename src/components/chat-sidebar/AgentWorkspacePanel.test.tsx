@@ -114,20 +114,20 @@ describe("AgentWorkspacePanel", () => {
         });
     });
 
-    it("should show branch, commit, diff stats and compact rows for a git repo", async () => {
+    it("should show branch, change summary, commit and compact actions for a git repo", async () => {
         mockInvokeHandler("get_agent_git_status", () => repoStatus());
         renderPanel();
 
         expect(await screen.findByText("main")).toBeInTheDocument();
-        expect(screen.getByText("提交与推送")).toBeInTheDocument();
-        expect(screen.getByText("对比 origin/main")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "提交" })).toBeInTheDocument();
+        expect(screen.getByText("3 个文件改动").closest("[title]")).toHaveAttribute("title", expect.stringContaining("对比 origin/main"));
         expect(screen.getByText("+1,331")).toBeInTheDocument();
         expect(screen.getByText("−37")).toBeInTheDocument();
         expect(screen.getByRole("button", { name: /压缩/ })).toBeEnabled();
         expect(invoke).toHaveBeenCalledWith("get_agent_git_status", { conversationId: 42 });
     });
 
-    it("should only show the compact row when the working directory is not a git repo", async () => {
+    it("should only show the header actions when the working directory is not a git repo", async () => {
         mockInvokeHandler("get_agent_git_status", () => repoStatus({ is_repo: false, branch: null }));
         renderPanel();
 
@@ -172,7 +172,7 @@ describe("AgentWorkspacePanel", () => {
         );
         const compact = screen.getByRole("button", { name: /压缩/ });
         expect(compact).toBeDisabled();
-        expect(compact).toHaveTextContent("不支持");
+        expect(compact).toHaveAttribute("title", "当前 Agent 暂不支持手动压缩");
     });
 
     it("should disable branch switching and compact while the agent is responding", async () => {
@@ -258,7 +258,7 @@ describe("AgentWorkspacePanel", () => {
         const user = userEvent.setup();
         const { onGenerateCommitMessage } = renderPanel();
 
-        await user.click(await screen.findByText("提交与推送"));
+        await user.click(await screen.findByRole("button", { name: "提交" }));
         expect(await screen.findByText("app.ts")).toBeInTheDocument();
         const commitButton = screen.getByRole("button", { name: "提交" });
         expect(commitButton).toBeDisabled();
@@ -274,7 +274,8 @@ describe("AgentWorkspacePanel", () => {
             push: true,
         });
         await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("已提交并推送 abc1234", { description: "feat: generated" }));
-        expect(await screen.findByText("没有待提交的改动")).toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByRole("button", { name: "提交" })).not.toBeInTheDocument());
+        expect(screen.queryByLabelText("提交信息")).not.toBeInTheDocument();
     });
 
     it("should report a push failure after a successful commit", async () => {
@@ -290,7 +291,7 @@ describe("AgentWorkspacePanel", () => {
         const user = userEvent.setup();
         renderPanel();
 
-        await user.click(await screen.findByText("提交与推送"));
+        await user.click(await screen.findByRole("button", { name: "提交" }));
         await user.type(screen.getByLabelText("提交信息"), "fix");
         await user.click(screen.getByRole("button", { name: "提交并推送" }));
         await waitFor(() =>
@@ -307,7 +308,8 @@ describe("AgentWorkspacePanel", () => {
 
         await user.click(await screen.findByText("推送 2 个提交"));
         expect(invoke).toHaveBeenCalledWith("push_agent_git_branch", { conversationId: 42 });
-        expect(await screen.findByText("没有待提交的改动")).toBeInTheDocument();
+        await waitFor(() => expect(screen.queryByText("推送 2 个提交")).not.toBeInTheDocument());
+        expect(screen.queryByText(/个文件改动/)).toBeInTheDocument();
     });
 
     it("should show the generation failure reason", async () => {
@@ -316,7 +318,7 @@ describe("AgentWorkspacePanel", () => {
         const user = userEvent.setup();
         renderPanel({ onGenerateCommitMessage: async () => { throw new Error("会话 42 正在回复，请结束后再试"); } });
 
-        await user.click(await screen.findByText("提交与推送"));
+        await user.click(await screen.findByRole("button", { name: "提交" }));
         await act(async () => {
             await user.click(screen.getByRole("button", { name: /让 Agent 生成/ }));
         });
