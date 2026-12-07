@@ -254,9 +254,11 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
                     });
                 }
                 showSavedPulse();
+                return true;
             } catch (e) {
                 setValues(prev);
                 toast.error("保存失败: " + e);
+                return false;
             }
         },
         [values, saveFeatureConfig, showSavedPulse]
@@ -319,14 +321,20 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
                             toast.error("通知权限未获取，无法开启系统通知功能");
                             return;
                         }
-                        sendNotification({ title: "AIPP - 系统通知已开启", body: testBody });
                     }
                 } catch (e) {
                     toast.error("获取通知权限时发生错误: " + e);
                     return;
                 }
             }
-            await persistDisplay({ ...values, [key]: checked });
+            const saved = await persistDisplay({ ...values, [key]: checked });
+            if (saved && checked) {
+                sendNotification({
+                    title: "AIPP - 系统通知已开启",
+                    body: testBody,
+                    ...(isMobilePlatform && { channelId: "aipp_conversation_events" }),
+                });
+            }
         },
         [isMobilePlatform, values, persistDisplay]
     );

@@ -116,3 +116,37 @@ describe("ConversationList remote invalidation", () => {
         expect(invoke).toHaveBeenLastCalledWith("list_conversations", { page: 1, pageSize: 200 });
     });
 });
+
+describe("ConversationList touch menu trigger", () => {
+    const trigger = async () => {
+        mockInvokeHandler("list_conversations", () => [row(1)]);
+        const rendered = show();
+        const li = (await screen.findByText("Chat 1")).closest("li")!;
+        const button = li.querySelector<HTMLButtonElement>('[data-aipp-slot="chat-conversation-item-menu-trigger"]')!;
+        return { ...rendered, li, button };
+    };
+
+    it("should open the menu on release rather than on touch down", async () => {
+        const { button, onSelectConversation } = await trigger();
+        fireEvent.pointerDown(button, { pointerType: "touch", button: 0 });
+        expect(screen.queryByRole("menuitem", { name: "删除" })).toBeNull();
+        fireEvent.click(button);
+        expect(await screen.findByRole("menuitem", { name: "删除" })).toBeInTheDocument();
+        expect(onSelectConversation).not.toHaveBeenCalled();
+    });
+
+    it("should not open the menu when a swipe starts on the menu button", async () => {
+        vi.stubGlobal("innerWidth", 400);
+        try {
+            const { li, button } = await trigger();
+            fireEvent.pointerDown(button, { pointerType: "touch", button: 0 });
+            fireEvent.touchStart(li, { touches: [{ clientX: 300, clientY: 20 }] });
+            fireEvent.touchMove(li, { touches: [{ clientX: 240, clientY: 22 }] });
+            fireEvent.touchEnd(li, { touches: [] });
+            fireEvent.click(button);
+            expect(screen.queryByRole("menuitem", { name: "删除" })).toBeNull();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+});

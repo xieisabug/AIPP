@@ -779,13 +779,16 @@ html.aipp-mobile-platform[data-aipp-keyboard-open="true"] [data-aipp-slot="chat-
     transform: translateX(-40px);
 }
 /* 标题/副标题为右侧常驻图标让位，先截断再碰到图标：菜单 44px（占右侧约 52px），状态图标再左移 40px */
+/* 内边距只能加在可滑动的前景行上：外层 li 是左滑删除的容器，给它加 padding 会让前景行变窄、露出底下的删除按钮 */
 .aipp-mobile-platform [data-aipp-slot="chat-conversation-list-item"] {
-    padding-right: 56px;
     -webkit-touch-callout: none;
 }
-.aipp-mobile-platform [data-aipp-slot="chat-conversation-list-item"][data-status="responding"],
-.aipp-mobile-platform [data-aipp-slot="chat-conversation-list-item"][data-status="completed_unread"],
-.aipp-mobile-platform [data-aipp-slot="chat-conversation-list-item"][data-status="pending_approval"] {
+.aipp-mobile-platform [data-aipp-slot="chat-conversation-item-row"] {
+    padding-right: 56px;
+}
+.aipp-mobile-platform [data-aipp-slot="chat-conversation-list-item"][data-status="responding"] > [data-aipp-slot="chat-conversation-item-row"],
+.aipp-mobile-platform [data-aipp-slot="chat-conversation-list-item"][data-status="completed_unread"] > [data-aipp-slot="chat-conversation-item-row"],
+.aipp-mobile-platform [data-aipp-slot="chat-conversation-list-item"][data-status="pending_approval"] > [data-aipp-slot="chat-conversation-item-row"] {
     padding-right: 92px;
 }
 /* 表单控件高度 ≥44px */

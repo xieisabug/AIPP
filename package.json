@@ -11,6 +11,7 @@
     "tauri": "node scripts/tauri.mjs",
     "package": "tauri build",
     "android": "powershell -ExecutionPolicy Bypass -File ./scripts/android-dev.ps1",
+    "android:install": "powershell -ExecutionPolicy Bypass -File ./scripts/android-install.ps1",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",

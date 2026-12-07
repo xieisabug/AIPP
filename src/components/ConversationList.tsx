@@ -43,6 +43,8 @@ const LONG_PRESS_DELAY_MS = 500;
 const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
 const SWIPE_DELETE_WIDTH_PX = 80;
 const SWIPE_EDGE_GUARD_PX = 24;
+/** 与前景行 transition-transform duration-200 对齐，略长一点，确保回弹动画结束后再隐藏删除层。 */
+const SWIPE_SETTLE_MS = 250;
 const UNDO_DELETE_DELAY_MS = 5000;
 
 export function isConversationRunningStatus(status: ConversationListItemStatus): boolean {
@@ -152,6 +154,7 @@ const ConversationItem = memo(function ConversationItem({
         locked: "horizontal" | "vertical" | null;
     } | null>(null);
     const suppressNextClickRef = useRef(false);
+    const menuTriggerTouchRef = useRef(false);
 
     const openMenu = useCallback(() => {
         onSwipeOpenChange(null);
@@ -160,9 +163,23 @@ const ConversationItem = memo(function ConversationItem({
     const longPress = useLongPress(touchMenuEnabled, openMenu);
 
     const activeOffset = dragOffset ?? (isSwipeOpen ? -SWIPE_DELETE_WIDTH_PX : 0);
+    // 删除层只在拖动、展开和回弹过程中绘制：完全收起时即使前景行不透明，
+    // 行边缘/圆角的抗锯齿仍会混入底下的红色，露出一圈细边。
+    const [deleteLayerLingering, setDeleteLayerLingering] = useState(false);
+    useEffect(() => {
+        if (activeOffset < 0) {
+            setDeleteLayerLingering(true);
+            return;
+        }
+        const timer = window.setTimeout(() => setDeleteLayerLingering(false), SWIPE_SETTLE_MS);
+        return () => window.clearTimeout(timer);
+    }, [activeOffset]);
+    const deleteLayerVisible = activeOffset < 0 || deleteLayerLingering;
 
     const handleTouchStart = useCallback(
         (event: ReactTouchEvent<HTMLLIElement>) => {
+            // 每次新手势重置：上一次横滑若没有产生 click，标记不能残留去吞掉这次点按。
+            suppressNextClickRef.current = false;
             if (!swipeEnabled || event.touches.length !== 1) return;
             const touch = event.touches[0];
             // Avoid Android 10+ edge back gesture zone (~20dp).
@@ -242,7 +259,7 @@ const ConversationItem = memo(function ConversationItem({
             onTouchEnd={handleTouchEnd}
             onTouchCancel={handleTouchEnd}
         >
-            {swipeEnabled ? (
+            {swipeEnabled && deleteLayerVisible ? (
                 <div
                     className="absolute inset-y-0 right-0 flex items-stretch"
                     style={{ width: SWIPE_DELETE_WIDTH_PX }}
@@ -267,8 +284,9 @@ const ConversationItem = memo(function ConversationItem({
             ) : null}
 
             <div
-                className={`group h-16 w-full mx-0 text-sm border-0 rounded-xl cursor-pointer select-none flex flex-col justify-center p-3 box-border relative ${dragOffset === null ? "transition-transform duration-200" : ""} ${isSelected ? "font-bold text-primary bg-primary-foreground" : "bg-background hover:bg-muted hover:translate-x-0.5"}`}
+                className={`group h-16 w-full mx-0 text-sm border-0 rounded-xl cursor-pointer select-none flex flex-col justify-center p-3 box-border relative ${dragOffset === null ? "transition-transform duration-200" : ""} ${isSelected ? "font-bold text-primary bg-primary-foreground" : `${swipeEnabled ? "bg-background" : "bg-transparent"} hover:bg-muted hover:translate-x-0.5`}`}
                 style={swipeEnabled ? { transform: `translateX(${activeOffset}px)` } : undefined}
+                data-aipp-slot="chat-conversation-item-row"
                 {...longPress.handlers}
                 onPointerDown={(event) => {
                     if (!isSelected) prefetchConversation(conversation.id);
@@ -339,9 +357,26 @@ const ConversationItem = memo(function ConversationItem({
                                 className="invisible absolute inset-0 h-9 w-9 p-0 group-hover:visible focus-visible:visible data-[state=open]:visible transition-opacity duration-200"
                                 aria-label="会话操作"
                                 data-aipp-slot="chat-conversation-item-menu-trigger"
+                                onPointerDown={(e) => {
+                                    // Radix 在 pointerdown 就打开菜单；触屏上手指按在按钮上开始横滑时会误开。
+                                    // 非鼠标指针阻止 Radix 默认打开，改为抬起后的 click 再打开。
+                                    menuTriggerTouchRef.current = e.pointerType !== "mouse";
+                                    if (menuTriggerTouchRef.current) e.preventDefault();
+                                }}
                                 onClick={(e) => {
                                     // 避免点击菜单按钮时触发列表项选择
                                     e.stopPropagation();
+                                    const fromTouch = menuTriggerTouchRef.current;
+                                    menuTriggerTouchRef.current = false;
+                                    // 鼠标已在 pointerdown 打开；键盘由 Radix onKeyDown 处理。
+                                    if (!fromTouch) return;
+                                    // 本次手势是横滑，或已由长按打开：不再切换菜单。
+                                    if (suppressNextClickRef.current) {
+                                        suppressNextClickRef.current = false;
+                                        return;
+                                    }
+                                    if (longPress.consumeClick()) return;
+                                    openMenu();
                                 }}
                             >
                                 <EllipsisVertical className="h-4 w-4 text-icon" />

@@ -211,8 +211,7 @@ pub(crate) fn deliver_to_chat(
 
 /// 窗口不在前台时发系统通知；在前台时由会话列表的未读提示承担。
 fn notify(app: &tauri::AppHandle, task: &ScheduledTask, conversation_id: i64, text: &str) {
-    use crate::utils::window_utils::{is_chat_or_ask_window_focused, is_window_focused};
-    if is_chat_or_ask_window_focused(app) || is_window_focused(app, "butler_experiment") {
+    if crate::utils::window_utils::is_chat_or_ask_window_focused(app) {
         return;
     }
     let body = crate::api::approval_attention::truncate_chars(text, NOTIFICATION_BODY_LIMIT);

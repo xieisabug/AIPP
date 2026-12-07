@@ -96,7 +96,7 @@ pub fn show_android_conversation_notification(
     title: &str,
     body: &str,
     kind: &str,
-) -> Result<bool, String> {
+) -> Result<(), String> {
     use tauri::Manager;
     let plugin = app
         .try_state::<MobileNativePluginHandle>()
@@ -122,7 +122,11 @@ pub fn show_android_conversation_notification(
             }),
         )
         .map_err(|e| format!("MOBILE_NATIVE showConversationNotification: {e}"))?;
-    Ok(result.get("shown").and_then(Value::as_bool).unwrap_or(false))
+    if result.get("shown").and_then(Value::as_bool) == Some(true) {
+        Ok(())
+    } else {
+        Err(format!("Android notification not posted: {}", result["reason"].as_str().unwrap_or("unknown")))
+    }
 }
 
 #[tauri::command]

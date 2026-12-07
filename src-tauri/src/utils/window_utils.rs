@@ -4,35 +4,18 @@ use crate::api::ai::events::{
 };
 use tauri::{Emitter, Manager, Window};
 
-/// 检查主要聊天相关窗口是否有任何一个聚焦
-/// 如果有任何一个窗口聚焦，返回true；否则返回false
 pub fn is_chat_or_ask_window_focused(app_handle: &tauri::AppHandle) -> bool {
-    #[cfg(target_os = "android")]
-    {
-        if let Some(foreground) = crate::mobile_native::is_android_app_in_foreground(app_handle) {
-            return foreground;
-        }
-    }
-
-    for label in ["ask", "chat_ui", "butler_experiment"] {
-        if let Some(window) = app_handle.get_webview_window(label) {
-            if let Ok(is_visible) = window.is_visible() {
-                if is_visible {
-                    if let Ok(is_focused) = window.is_focused() {
-                        if is_focused {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    false
+    ["chat_ui", "ask", "butler_experiment"].iter().any(|label| is_window_focused(app_handle, label))
 }
 
 /// 指定窗口是否可见且聚焦。
 pub fn is_window_focused(app_handle: &tauri::AppHandle, label: &str) -> bool {
+    // Android 的所有页面都在 chat_ui 里，是否在前台由 Activity 的 onResume/onPause 确定。
+    #[cfg(target_os = "android")]
+    {
+        label == "chat_ui" && crate::mobile_native::is_android_app_in_foreground(app_handle) == Some(true)
+    }
+    #[cfg(not(target_os = "android"))]
     app_handle.get_webview_window(label).is_some_and(|window| {
         window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
     })

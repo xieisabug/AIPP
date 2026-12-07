@@ -717,13 +717,15 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             : !["false", "0"].includes(
                 getConfigValue("tool_error_continue", "enabled", "true").trim().toLowerCase(),
             );
-        const completionNotificationEnabled =
+        const notificationPermissionNeeded =
             !featureConfigLoading &&
-            getConfigValue("display", "notification_on_completion", "false").trim().toLowerCase() === "true";
+            (["true", "1"].includes(getConfigValue("display", "notification_on_completion", "false")) ||
+                !["false", "0"].includes(getConfigValue("display", "notification_on_permission", "true")) ||
+                !["false", "0"].includes(getConfigValue("display", "notification_on_butler_reply", "true")));
 
         // Android 13+ 首次进入通知相关场景时请求通知权限，拒绝不阻塞聊天（#251）
         useEffect(() => {
-            if (!mobileSharePlatform || !completionNotificationEnabled) return;
+            if (!mobileSharePlatform || !notificationPermissionNeeded) return;
             const promptedKey = "aipp:mobile-notif-permission-prompted";
             try {
                 if (window.localStorage.getItem(promptedKey) === "1") return;
@@ -747,7 +749,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             return () => {
                 cancelled = true;
             };
-        }, [mobileSharePlatform, completionNotificationEnabled]);
+        }, [mobileSharePlatform, notificationPermissionNeeded]);
 
         // ============= Chat Sidebar Hooks =============
 

@@ -62,9 +62,7 @@ pub(crate) fn notify_butler_reply(app: &tauri::AppHandle, conversation_id: i64, 
     if !butler_reply_notifications_enabled(config) || matches!(content.trim(), "" | "[[NO_REPLY]]") {
         return;
     }
-    let app_focused = app.webview_windows().values().any(|window| {
-        window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
-    });
+    let app_focused = app.webview_windows().keys().any(|label| crate::utils::window_utils::is_window_focused(app, label));
     if app_focused {
         return;
     }

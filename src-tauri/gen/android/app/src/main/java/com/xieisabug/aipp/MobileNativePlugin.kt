@@ -45,7 +45,7 @@ class MobileNativePlugin(private val activity: Activity) : Plugin(activity) {
         private var activePluginRef: WeakReference<MobileNativePlugin>? = null
 
         @Volatile
-        private var appInForeground: Boolean = true
+        private var appInForeground: Boolean = false
 
         @Volatile
         private var replyKeepAliveWanted: Boolean = false
@@ -133,7 +133,9 @@ class MobileNativePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun buildNotificationPermissionStatus(): JSObject {
-        val notificationsEnabled = NotificationManagerCompat.from(activity).areNotificationsEnabled()
+        ensureNotificationChannel()
+        val notificationsEnabled = NotificationManagerCompat.from(activity).areNotificationsEnabled() &&
+            isConversationChannelEnabled()
         val status = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 activity,
@@ -226,6 +228,13 @@ class MobileNativePlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    private fun isConversationChannelEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        val manager = activity.getSystemService(NotificationManager::class.java) ?: return false
+        val channel = manager.getNotificationChannel(NOTIFICATION_CHANNEL_ID) ?: return false
+        return channel.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     @Command
     fun showConversationNotification(invoke: Invoke) {
         try {
@@ -255,12 +264,18 @@ class MobileNativePlugin(private val activity: Activity) : Plugin(activity) {
             }
 
             ensureNotificationChannel()
+            if (!isConversationChannelEnabled()) {
+                invoke.resolve(JSObject().put("shown", false).put("reason", "channel_disabled"))
+                return
+            }
 
             val tapIntent = Intent(activity, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(MobileIntentRouter.EXTRA_ACTION, MobileIntentRouter.ACTION_OPEN_CONVERSATION)
-                putExtra(MobileIntentRouter.EXTRA_CONVERSATION_ID, conversationId)
-                putExtra(MobileIntentRouter.EXTRA_NOTIFICATION_KIND, kind)
+                if (conversationId > 0L) {
+                    putExtra(MobileIntentRouter.EXTRA_ACTION, MobileIntentRouter.ACTION_OPEN_CONVERSATION)
+                    putExtra(MobileIntentRouter.EXTRA_CONVERSATION_ID, conversationId)
+                    putExtra(MobileIntentRouter.EXTRA_NOTIFICATION_KIND, kind)
+                }
             }
             val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             val pendingIntent = PendingIntent.getActivity(activity, notificationId, tapIntent, pendingFlags)
