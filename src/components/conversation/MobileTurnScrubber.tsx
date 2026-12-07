@@ -8,6 +8,7 @@ import {
     type RefObject,
 } from "react";
 import { cn } from "@/utils/utils";
+import { triggerHaptic } from "@/utils/haptics";
 import { useTurnRailTracking, type TurnRailItem } from "./ConversationTurnRail";
 import { railOffsetTop, tickOffset, tickThickness, turnIndexFromOffset } from "./turnRailLayout";
 
@@ -15,6 +16,7 @@ export interface MobileTurnScrubberProps {
     turns: TurnRailItem[];
     scrollContainerRef: RefObject<HTMLDivElement | null>;
     onSelect: (messageId: number) => void;
+    onActiveTurnChange?: (messageId: number | null) => void;
 }
 
 /** 每轮在滑轨上占用的理想高度；轮次多时整体压缩到容器高度的 TRACK_HEIGHT_RATIO。 */
@@ -36,8 +38,12 @@ export default function MobileTurnScrubber({
     turns,
     scrollContainerRef,
     onSelect,
+    onActiveTurnChange,
 }: MobileTurnScrubberProps) {
     const { containerHeight, containerTop, activeTurnId, setActiveTurnId } = useTurnRailTracking(turns, scrollContainerRef);
+    useEffect(() => {
+        onActiveTurnChange?.(activeTurnId);
+    }, [activeTurnId, onActiveTurnChange]);
     const [visible, setVisible] = useState(false);
     const [dragIndex, setDragIndex] = useState<number | null>(null);
     const trackRef = useRef<HTMLDivElement>(null);
@@ -125,7 +131,11 @@ export default function MobileTurnScrubber({
             return;
         }
         const next = indexFromPointer(event.clientY);
-        setDragIndex((current) => (current === next ? current : next));
+        setDragIndex((current) => {
+            if (current === next) return current;
+            triggerHaptic("tick");
+            return next;
+        });
     };
 
     const finishDrag = (commit: boolean) => {

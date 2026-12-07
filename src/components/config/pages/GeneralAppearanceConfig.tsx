@@ -12,7 +12,15 @@ import { SettingsGroup, SettingRowText, settingRowClassName } from "@/components
 import { ConfigPageLoading } from "@/components/common";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
+import { useMobileResume } from "@/hooks/useMobileResume";
 import { useFeatureAvailableOnPlatform } from "@/lib/mobileUnsupported";
+import {
+    getMobileNotificationPermissionStatus,
+    openMobileNotificationSettings,
+    requestMobileNotificationPermission,
+    type MobileNotificationPermissionStatus,
+} from "@/services/mobileNativeService";
+import { setMobileHapticsEnabled } from "@/utils/haptics";
 import { useSyntectThemes } from "@/hooks/highlight/useSyntectThemes";
 import { pluginRuntime } from "@/services/PluginRuntime";
 import {
@@ -55,6 +63,22 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
     const [savedIndicator, setSavedIndicator] = useState(false);
     const savedTimerRef = useRef<number | null>(null);
     const [anchor, setAnchor] = useState<string | null>(null);
+    const [mobileNotifPermission, setMobileNotifPermission] =
+        useState<MobileNotificationPermissionStatus | null>(null);
+
+    const refreshMobileNotificationPermission = useCallback(() => {
+        if (!isMobilePlatform) return;
+        void getMobileNotificationPermissionStatus()
+            .then((status) => setMobileNotifPermission(status))
+            .catch(() => {
+                // Keep previous state on transient error.
+            });
+    }, [isMobilePlatform]);
+
+    useEffect(() => {
+        refreshMobileNotificationPermission();
+    }, [refreshMobileNotificationPermission]);
+    useMobileResume(refreshMobileNotificationPermission, "general-notifications");
 
     const showSavedPulse = useCallback(() => {
         setSavedIndicator(true);
@@ -81,6 +105,7 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
         if (loading) return;
         const next = buildDisplayFormValues(featureConfig.get("display"), featureConfig.get("experimental"));
         setValues(next);
+        setMobileHapticsEnabled(next.mobile_haptics_enabled);
         setInitialLoaded(true);
     }, [loading, featureConfig]);
 
@@ -277,16 +302,25 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
         ) => {
             if (checked) {
                 try {
-                    let granted = await isPermissionGranted();
-                    if (!granted) {
-                        const permission = await requestPermission();
-                        granted = permission === "granted";
+                    if (isMobilePlatform) {
+                        const result = await requestMobileNotificationPermission();
+                        setMobileNotifPermission(result);
+                        if (result.status !== "granted" || !result.notificationsEnabled) {
+                            toast.error("系统通知权限未授予或已被关闭，聊天不受影响，可在下方前往系统设置开启");
+                            return;
+                        }
+                    } else {
+                        let granted = await isPermissionGranted();
+                        if (!granted) {
+                            const permission = await requestPermission();
+                            granted = permission === "granted";
+                        }
+                        if (!granted) {
+                            toast.error("通知权限未获取，无法开启系统通知功能");
+                            return;
+                        }
+                        sendNotification({ title: "AIPP - 系统通知已开启", body: testBody });
                     }
-                    if (!granted) {
-                        toast.error("通知权限未获取，无法开启系统通知功能");
-                        return;
-                    }
-                    sendNotification({ title: "AIPP - 系统通知已开启", body: testBody });
                 } catch (e) {
                     toast.error("获取通知权限时发生错误: " + e);
                     return;
@@ -294,7 +328,7 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
             }
             await persistDisplay({ ...values, [key]: checked });
         },
-        [values, persistDisplay]
+        [isMobilePlatform, values, persistDisplay]
     );
 
     if (!initialLoaded) {
@@ -363,6 +397,61 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
             ) : null}
 
             <SettingsGroup id="notifications" title="系统通知" description="在后台等待或任务完成时发送系统级提醒，窗口聚焦时不打扰。">
+                {isMobilePlatform &&
+                mobileNotifPermission &&
+                (mobileNotifPermission.status !== "granted" || !mobileNotifPermission.notificationsEnabled) ? (
+                    <div
+                        role="status"
+                        data-aipp-slot="mobile-notification-permission-notice"
+                        className="mb-3 rounded-lg border border-border bg-muted/60 p-3 text-xs text-muted-foreground space-y-2"
+                    >
+                        <p>
+                            {mobileNotifPermission.status === "prompt"
+                                ? "尚未授予 Android 通知权限。未开启通知不影响正常聊天与回复，但后台无法弹出完成或中断提醒。"
+                                : "系统通知权限已关闭或被拒绝。聊天与回复不受影响，但无法接收回复完成与中断通知。"}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                            {mobileNotifPermission.status === "prompt" || mobileNotifPermission.status === "denied" ? (
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="min-h-11"
+                                    onClick={async () => {
+                                        try {
+                                            const next = await requestMobileNotificationPermission();
+                                            setMobileNotifPermission(next);
+                                            if (next.status === "granted" && next.notificationsEnabled) {
+                                                toast.success("已开启系统通知权限");
+                                            } else {
+                                                toast.info("通知权限仍未开启，可前往系统设置授权");
+                                            }
+                                        } catch (e) {
+                                            toast.error("请求通知权限失败: " + String(e));
+                                        }
+                                    }}
+                                >
+                                    请求通知权限
+                                </Button>
+                            ) : null}
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="min-h-11"
+                                onClick={async () => {
+                                    try {
+                                        await openMobileNotificationSettings();
+                                    } catch (e) {
+                                        toast.error("无法打开系统通知设置: " + String(e));
+                                    }
+                                }}
+                            >
+                                前往系统设置
+                            </Button>
+                        </div>
+                    </div>
+                ) : null}
                 <div className={settingRowClassName}>
                     <SettingRowText
                         label="管家收到回复时通知"
@@ -582,6 +671,22 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
                         </Select>
                     </div>
                 </div>
+                {isMobilePlatform ? (
+                    <div className={settingRowClassName}>
+                        <SettingRowText
+                            label="触觉反馈（震动）"
+                            description="在发送消息、长按菜单、删除确认和轮次导航时提供轻微震动反馈。"
+                        />
+                        <Switch
+                            aria-label="触觉反馈（震动）"
+                            checked={values.mobile_haptics_enabled}
+                            onCheckedChange={(checked) => {
+                                setMobileHapticsEnabled(checked);
+                                void persistDisplay({ ...values, mobile_haptics_enabled: checked }, { emitDisplay: true });
+                            }}
+                        />
+                    </div>
+                ) : null}
             </SettingsGroup>
         </SettingsPageShell>
     );

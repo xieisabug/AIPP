@@ -113,6 +113,64 @@ pub(super) fn notify_completion(app: &tauri::AppHandle, conversation_id: i64, me
     crate::conversation_notification::show(app, Some(conversation_id), title, truncate_notification_body(content), false);
 }
 
+pub(crate) fn format_interruption_notification_body(
+    conversation_id: i64,
+    stage: &str,
+    reason: &str,
+) -> String {
+    let trimmed = reason.trim();
+    let detail = if trimmed.is_empty() {
+        "底层未提供具体错误原因（连接中断或进程被系统冻结）"
+    } else {
+        trimmed
+    };
+    let summary = format!("会话 #{conversation_id}（{stage}）: {detail}");
+    if summary.chars().count() > 140 {
+        format!("{}...", summary.chars().take(137).collect::<String>())
+    } else {
+        summary
+    }
+}
+
+/// Send an "AI reply interrupted" system notification when enabled by `notification_on_completion`.
+/// Returns true if a notification dispatch was triggered.
+#[allow(dead_code)]
+pub(crate) fn notify_interruption(
+    app: &tauri::AppHandle,
+    conversation_id: i64,
+    stage: &str,
+    reason: &str,
+    config: &ConfigMap,
+    force_when_foreground: bool,
+) -> bool {
+    if !notification_enabled(config) {
+        return false;
+    }
+    if !force_when_foreground && crate::utils::window_utils::is_chat_or_ask_window_focused(app) {
+        return false;
+    }
+    let assistant_name = ConversationDatabase::new(app)
+        .ok()
+        .and_then(|db| db.conversation_repo().ok())
+        .and_then(|repo| repo.read(conversation_id).ok().flatten())
+        .and_then(|c| c.assistant_id)
+        .and_then(|id| AssistantDatabase::new(app).ok()?.get_assistant(id).ok())
+        .map(|a| a.name);
+    let title = assistant_name
+        .map(|n| format!("回复被中断 - {n}"))
+        .unwrap_or_else(|| "回复被中断".to_string());
+    let body = format_interruption_notification_body(conversation_id, stage, reason);
+    crate::conversation_notification::show_with_kind(
+        app,
+        Some(conversation_id),
+        title,
+        body,
+        false,
+        "interrupted",
+    );
+    true
+}
+
 pub async fn handle_agent_success(
     app_handle: &tauri::AppHandle,
     window: &tauri::Window,
@@ -201,5 +259,17 @@ mod tests {
         let body = truncate_notification_body(&"好".repeat(61));
         assert_eq!(body.chars().count(), 60);
         assert!(body.ends_with("..."));
+    }
+
+    #[test]
+    fn test_interruption_notification_body_includes_conversation_id_and_reason() {
+        let body = format_interruption_notification_body(88, "stream", "TLS handshake timed out");
+        assert!(body.contains("#88"));
+        assert!(body.contains("stream"));
+        assert!(body.contains("TLS handshake timed out"));
+
+        let fallback = format_interruption_notification_body(99, "process_freeze", "   ");
+        assert!(fallback.contains("#99"));
+        assert!(fallback.contains("底层未提供具体错误原因"));
     }
 }

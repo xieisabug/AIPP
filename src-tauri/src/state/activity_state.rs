@@ -264,7 +264,7 @@ impl ConversationActivityManager {
     where
         F: FnOnce(&mut ConversationActivity),
     {
-        let (state_changed, focus_changed, focus, runtime_state, shine_snapshot) = {
+        let (state_changed, focus_changed, focus, runtime_state, shine_snapshot, has_any_running) = {
             let mut activities = self.activities.write().await;
             let activity = activities.entry(conversation_id).or_default();
             let before = activity.clone();
@@ -283,18 +283,27 @@ impl ConversationActivityManager {
             }
 
             let focus_changed = activity.current != before.current;
+            let focus = activity.current.clone();
+            let runtime_state = Self::build_runtime_state(conversation_id, activity);
+            let shine_snapshot = Self::build_shine_state(conversation_id, activity);
+            let has_any_running = activities
+                .values()
+                .any(|item| !matches!(item.current, ActivityFocus::None));
             (
                 state_changed,
                 focus_changed,
-                activity.current.clone(),
-                Self::build_runtime_state(conversation_id, activity),
-                Self::build_shine_state(conversation_id, activity),
+                focus,
+                runtime_state,
+                shine_snapshot,
+                has_any_running,
             )
         };
 
         if !state_changed {
             return;
         }
+
+        crate::mobile_native::sync_reply_keep_alive(app_handle, has_any_running);
 
         if focus_changed {
             debug!(conversation_id, ?focus, "Activity focus changed");

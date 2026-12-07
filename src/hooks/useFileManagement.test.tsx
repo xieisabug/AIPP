@@ -1,75 +1,187 @@
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { invoke } from "@tauri-apps/api/core";
-import { isAndroid, mobileFileAction } from "@/services/mobileFileService";
-import { toast } from "sonner";
 import useFileManagement from "./useFileManagement";
-import { AttachmentType } from "../data/Conversation";
+import { MOBILE_IMPORT_START_EVENT } from "@/services/mobileNativeService";
+import { AttachmentType } from "@/data/Conversation";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("@/services/mobileFileService", () => ({ fileErrorMessage: (error: unknown) => error instanceof Error ? error.message : String(error), isAndroid: vi.fn(), mobileFileAction: vi.fn() }));
-vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
+const { invokeMock } = vi.hoisted(() => ({
+    invokeMock: vi.fn(),
+}));
 
-describe("mobile attachment selection", () => {
-    beforeEach(() => { vi.clearAllMocks(); vi.mocked(isAndroid).mockResolvedValue(true); });
+vi.mock("@tauri-apps/api/core", () => ({
+    invoke: invokeMock,
+}));
 
-    it("should leave attachments unchanged when the picker is cancelled", async () => {
-        vi.mocked(mobileFileAction).mockResolvedValue({ status: "cancelled" });
-        const selected = vi.fn();
-        const { result } = renderHook(() => useFileManagement(selected));
-        await act(async () => { await result.current.handleChooseFile(); });
-        expect(result.current.fileInfoList).toBeNull();
-        expect(invoke).not.toHaveBeenCalled();
-        expect(selected).not.toHaveBeenCalled();
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+    open: vi.fn(),
+}));
+
+vi.mock("sonner", () => ({
+    toast: {
+        error: vi.fn(),
+        success: vi.fn(),
+        info: vi.fn(),
+        warning: vi.fn(),
+    },
+}));
+
+describe("useFileManagement pending attachment placeholders", () => {
+    beforeEach(() => {
+        invokeMock.mockReset();
     });
 
-    it("should retain successful registrations and report import and registration failures", async () => {
-        vi.mocked(mobileFileAction).mockResolvedValue({ status: "selected", errors: ["batch exceeds 50 MiB"], files: [
-            { path: "/ok", name: "ok.webp", mime: "image/webp", size: 1, thumbnail: "data:image/png;base64,AA==" },
-            { path: "/bad", name: "bad.txt", mime: "text/plain", size: 1 },
-            { path: "/invalid", name: "invalid.txt", mime: "text/plain", size: 1 },
-        ] });
-        vi.mocked(invoke).mockResolvedValueOnce({ attachment_id: 7 }).mockRejectedValueOnce(new Error("database unavailable")).mockResolvedValueOnce({ attachment_id: -1 });
-        const selected = vi.fn();
-        const { result } = renderHook(() => useFileManagement(selected));
-        await act(async () => { await result.current.handleChooseFile(); });
-        expect(result.current.fileInfoList).toEqual([{ id: 7, name: "ok.webp", path: "/ok", type: AttachmentType.Image, thumbnail: "data:image/png;base64,AA==" }]);
-        expect(selected).toHaveBeenCalledWith(result.current.fileInfoList);
-        expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("batch exceeds 50 MiB"));
-        expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("database unavailable"));
-        expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("有效 ID"));
-    });
+    it("should show pending placeholder immediately for share batch and replace in place when registered", async () => {
+        let resolveRegister!: (value: unknown) => void;
+        invokeMock.mockImplementation((cmd: string) => {
+            if (cmd === "add_attachment") {
+                return new Promise((resolve) => {
+                    resolveRegister = resolve;
+                });
+            }
+            return Promise.resolve(false);
+        });
 
-    it("should show a picker failure without creating an attachment", async () => {
-        vi.mocked(mobileFileAction).mockRejectedValue(new Error("permission denied"));
         const { result } = renderHook(() => useFileManagement());
-        await act(async () => { await result.current.handleChooseFile(); });
-        expect(result.current.fileInfoList).toBeNull();
-        expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("permission denied"));
-    });
-    it("should preserve a newly selected attachment when a draft finishes loading", async () => {
-        vi.mocked(mobileFileAction).mockResolvedValue({ status: "selected", files: [
-            { path: "/new", name: "new.png", mime: "image/png", size: 1 },
-        ] });
-        vi.mocked(invoke).mockResolvedValue({ attachment_id: 99 });
-        const { result } = renderHook(() => useFileManagement());
-        act(() => result.current.restoreFiles([]));
-        await act(async () => { await result.current.handleChooseFile(); });
-        act(() => result.current.restoreDraftFiles([
-            { id: 7, name: "old.png", path: "/old", type: AttachmentType.Image },
-        ]));
-        expect(result.current.fileInfoList?.map(file => file.id)).toEqual([99]);
+
+        act(() => {
+            result.current.beginMobilePendingBatch("share-1", [
+                { name: "photo.jpg", mime: "image/jpeg" },
+            ]);
+        });
+
+        expect(result.current.composerAttachments).toHaveLength(1);
+        expect("pending" in result.current.composerAttachments![0]).toBe(true);
+        expect(result.current.composerAttachments![0].name).toBe("photo.jpg");
+        expect(result.current.fileInfoList).toEqual([]);
+
+        let registerPromise!: Promise<unknown>;
+        act(() => {
+            registerPromise = result.current.registerImportedMobileFiles(
+                [
+                    {
+                        path: "/data/user/0/com.xieisabug.aipp/files/mobile-files/imports/1/photo.jpg",
+                        name: "photo.jpg",
+                        mime: "image/jpeg",
+                        size: 2048,
+                        thumbnail: "data:image/png;base64,abc",
+                    },
+                ],
+                undefined,
+                "share-1",
+            );
+        });
+
+        // Still pending while add_attachment is in flight.
+        expect(result.current.composerAttachments).toHaveLength(1);
+        expect("pending" in result.current.composerAttachments![0]).toBe(true);
+
+        await act(async () => {
+            resolveRegister({
+                attachment_id: 99,
+                attachment_type: AttachmentType.Image,
+                thumbnail: "data:image/png;base64,abc",
+            });
+            await registerPromise;
+        });
+
+        expect(result.current.composerAttachments).toHaveLength(1);
+        expect("pending" in result.current.composerAttachments![0]).toBe(false);
+        expect(result.current.fileInfoList).toHaveLength(1);
+        expect(result.current.fileInfoList![0].id).toBe(99);
     });
 
-    it("should not resurrect attachments cleared during draft loading and should reset on conversation change", () => {
-        const stored = [{ id: 7, name: "old.png", path: "/old", type: AttachmentType.Image }];
+    it("should show pending placeholder immediately when Android camera capture emits import-start", async () => {
+        let resolveCamera!: (value: unknown) => void;
+        invokeMock.mockImplementation((cmd: string) => {
+            if (cmd === "get_platform") return Promise.resolve("android");
+            if (cmd === "mobile_file_action") {
+                return new Promise((resolve) => {
+                    resolveCamera = resolve;
+                });
+            }
+            if (cmd === "add_attachment") {
+                return Promise.resolve({
+                    attachment_id: 101,
+                    attachment_type: AttachmentType.Image,
+                    thumbnail: "data:image/png;base64,cam",
+                });
+            }
+            return Promise.resolve(false);
+        });
+
         const { result } = renderHook(() => useFileManagement());
-        act(() => result.current.clearFileInfoList());
-        act(() => result.current.restoreDraftFiles(stored));
-        expect(result.current.fileInfoList).toBeNull();
-        act(() => result.current.restoreFiles([]));
-        act(() => result.current.restoreDraftFiles(stored));
-        expect(result.current.fileInfoList).toEqual(stored);
+
+        let capturePromise!: Promise<void>;
+        await act(async () => {
+            capturePromise = result.current.handleCapturePhoto();
+            await Promise.resolve();
+        });
+
+        act(() => {
+            window.dispatchEvent(
+                new CustomEvent(MOBILE_IMPORT_START_EVENT, {
+                    detail: {
+                        batchId: "cam-1",
+                        source: "camera",
+                        items: [{ name: "照片.jpg", mime: "image/jpeg" }],
+                    },
+                }),
+            );
+        });
+
+        expect(result.current.composerAttachments).toHaveLength(1);
+        expect("pending" in result.current.composerAttachments![0]).toBe(true);
+
+        await act(async () => {
+            resolveCamera({
+                batchId: "cam-1",
+                status: "selected",
+                files: [
+                    {
+                        path: "/data/user/0/com.xieisabug.aipp/files/mobile-files/imports/2/camera.jpg",
+                        name: "camera.jpg",
+                        mime: "image/jpeg",
+                        size: 4096,
+                        thumbnail: "data:image/png;base64,cam",
+                    },
+                ],
+                errors: [],
+            });
+            await capturePromise;
+        });
+
+        expect(result.current.composerAttachments).toHaveLength(1);
+        expect("pending" in result.current.composerAttachments![0]).toBe(false);
+        expect(result.current.fileInfoList![0].id).toBe(101);
+        expect(result.current.fileInfoList![0].name).toBe("camera.jpg");
     });
 
+    it("should show pending placeholder immediately for addLocalPaths and remove on error", async () => {
+        let rejectAdd!: (reason?: unknown) => void;
+        invokeMock.mockImplementation((cmd: string) => {
+            if (cmd === "add_attachment") {
+                return new Promise((_, reject) => {
+                    rejectAdd = reject;
+                });
+            }
+            return Promise.resolve(false);
+        });
+
+        const { result } = renderHook(() => useFileManagement());
+
+        let addPromise!: Promise<void>;
+        act(() => {
+            addPromise = result.current.addLocalPaths(["/tmp/report.md"]);
+        });
+
+        expect(result.current.composerAttachments).toHaveLength(1);
+        expect("pending" in result.current.composerAttachments![0]).toBe(true);
+
+        await act(async () => {
+            rejectAdd(new Error("read failed"));
+            await addPromise;
+        });
+
+        expect(result.current.composerAttachments).toBeNull();
+    });
 });

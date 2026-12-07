@@ -1,4 +1,10 @@
 <resources>
     <string name="app_name">Aipp</string>
     <string name="main_activity_title">Aipp</string>
+    <string name="shortcut_new_chat_short">新建对话</string>
+    <string name="shortcut_new_chat_long">开始新的 AI 对话</string>
+    <string name="shortcut_collections_short">收藏</string>
+    <string name="shortcut_collections_long">查看收藏的制品</string>
+    <string name="shortcut_tasks_short">本机任务</string>
+    <string name="shortcut_tasks_long">查看本机任务与状态</string>
 </resources>

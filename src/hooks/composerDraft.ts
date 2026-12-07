@@ -24,6 +24,7 @@ export function createFileDraft() {
     return {
         attachments: createDraftValue<ComposerAttachment[] | null>(null),
         activeImports: new Set<number>(),
+        pendingBatches: new Map<string, number[]>(),
         nextPendingId: -1,
         revision: 0,
         editedSinceRestore: false,

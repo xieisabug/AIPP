@@ -7,6 +7,13 @@ use tauri::{Emitter, Manager, Window};
 /// 检查主要聊天相关窗口是否有任何一个聚焦
 /// 如果有任何一个窗口聚焦，返回true；否则返回false
 pub fn is_chat_or_ask_window_focused(app_handle: &tauri::AppHandle) -> bool {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(foreground) = crate::mobile_native::is_android_app_in_foreground(app_handle) {
+            return foreground;
+        }
+    }
+
     for label in ["ask", "chat_ui", "butler_experiment"] {
         if let Some(window) = app_handle.get_webview_window(label) {
             if let Ok(is_visible) = window.is_visible() {

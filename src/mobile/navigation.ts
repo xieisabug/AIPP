@@ -52,13 +52,29 @@ export function isMobileRoute(value: unknown): value is MobileRoute {
 export type MobileBackHandler = () => boolean;
 
 const backHandlers = new Map<MobileRoute, MobileBackHandler[]>();
+const backHandlerListeners = new Set<() => void>();
+
+function notifyBackHandlersChanged(): void {
+    for (const listener of backHandlerListeners) listener();
+}
 
 /** Let a page intercept system back before MobileShell pops it; the latest registration runs first. */
 export function registerMobileBackHandler(route: MobileRoute, handler: MobileBackHandler): () => void {
     backHandlers.set(route, [...(backHandlers.get(route) ?? []), handler]);
+    notifyBackHandlersChanged();
     return () => {
         backHandlers.set(route, (backHandlers.get(route) ?? []).filter(item => item !== handler));
+        notifyBackHandlersChanged();
     };
+}
+
+export function hasMobileBackHandlers(route: MobileRoute): boolean {
+    return (backHandlers.get(route)?.length ?? 0) > 0;
+}
+
+export function subscribeMobileBackHandlersChanged(listener: () => void): () => void {
+    backHandlerListeners.add(listener);
+    return () => { backHandlerListeners.delete(listener); };
 }
 
 export function runMobileBackHandlers(route: MobileRoute): boolean {

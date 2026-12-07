@@ -2678,6 +2678,26 @@ pub async fn handle_stream_chat(
                         Some(conversation_id),
                     );
 
+                    #[cfg(mobile)]
+                    {
+                        let notified = super::agent_completion::notify_interruption(
+                            app_handle,
+                            conversation_id,
+                            "stream",
+                            &user_friendly,
+                            &config_feature_map,
+                            false,
+                        );
+                        crate::api::mobile_recovery::record_mobile_interruption(
+                            app_handle,
+                            conversation_id,
+                            "stream",
+                            &user_friendly,
+                            notified,
+                        )
+                        .await;
+                    }
+
                     // 清除活动焦点（闪亮边框）
                     if let Some(activity_manager) =
                         app_handle.try_state::<ConversationActivityManager>()
@@ -3708,6 +3728,8 @@ async fn attempt_stream_chat(
                         if super::events::output_goal_current(app_handle, conversation_id, response_message_id) {
                             super::agent_completion::notify_completion(app_handle, conversation_id, response_message_id, &response_content, &config_feature_map, None);
                         }
+                        #[cfg(mobile)]
+                        crate::api::mobile_recovery::clear_mobile_interruption(app_handle, conversation_id).await;
 
                         // 清理消息焦点（保留 MCP 执行焦点）
                         let app_handle = window.app_handle();
@@ -4384,6 +4406,8 @@ pub async fn handle_non_stream_chat(
             if super::events::output_goal_current(app_handle, conversation_id, Some(response_message_id)) {
                 super::agent_completion::notify_completion(app_handle, conversation_id, Some(response_message_id), &content, &config_feature_map, None);
             }
+            #[cfg(mobile)]
+            crate::api::mobile_recovery::clear_mobile_interruption(app_handle, conversation_id).await;
 
             if let Some(activity_manager) = app_handle.try_state::<ConversationActivityManager>() {
                 activity_manager.clear_message_focus_keep_mcp(app_handle, conversation_id).await;
@@ -4416,6 +4440,26 @@ pub async fn handle_non_stream_chat(
             );
             let now = chrono::Utc::now();
             send_error_to_appropriate_window(&window, &user_friendly_error, Some(conversation_id));
+
+            #[cfg(mobile)]
+            {
+                let notified = super::agent_completion::notify_interruption(
+                    app_handle,
+                    conversation_id,
+                    "non_stream",
+                    &user_friendly_error,
+                    &config_feature_map,
+                    false,
+                );
+                crate::api::mobile_recovery::record_mobile_interruption(
+                    app_handle,
+                    conversation_id,
+                    "non_stream",
+                    &user_friendly_error,
+                    notified,
+                )
+                .await;
+            }
 
             // 清除活动焦点（闪亮边框）
             if let Some(activity_manager) = app_handle.try_state::<ConversationActivityManager>() {

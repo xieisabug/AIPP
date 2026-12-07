@@ -4,6 +4,11 @@ import { Check, ChevronDown, Monitor, Smartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import {
+    MOBILE_INCOMING_SHARE_EVENT,
+    MOBILE_NEW_CHAT_EVENT,
+    MOBILE_OPEN_CONVERSATION_EVENT,
+} from "@/services/mobileNativeService";
 import RemoteConversations from "./RemoteConversations";
 
 const Chat = lazy(() => import("../windows/ChatUIWindow"));
@@ -36,6 +41,21 @@ export default function MobileEnvironmentChat() {
         setActive(host); setOpen(false);
         if (host) localStorage.setItem(selectionKey, JSON.stringify(host)); else localStorage.removeItem(selectionKey);
     }
+    useEffect(() => {
+        const switchToLocal = () => {
+            setActive(null);
+            setOpen(false);
+            localStorage.removeItem(selectionKey);
+        };
+        window.addEventListener(MOBILE_OPEN_CONVERSATION_EVENT, switchToLocal);
+        window.addEventListener(MOBILE_NEW_CHAT_EVENT, switchToLocal);
+        window.addEventListener(MOBILE_INCOMING_SHARE_EVENT, switchToLocal);
+        return () => {
+            window.removeEventListener(MOBILE_OPEN_CONVERSATION_EVENT, switchToLocal);
+            window.removeEventListener(MOBILE_NEW_CHAT_EVENT, switchToLocal);
+            window.removeEventListener(MOBILE_INCOMING_SHARE_EVENT, switchToLocal);
+        };
+    }, []);
     async function pair() {
         setError(""); setPairing(true);
         try {

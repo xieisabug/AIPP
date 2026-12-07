@@ -109,6 +109,7 @@ import ConversationContent from "./conversation/ConversationContent";
 import ConversationTurnRail, { makeTurnPreview } from "./conversation/ConversationTurnRail";
 import { visibleText } from "../utils/turnContext";
 import MobileTurnScrubber from "./conversation/MobileTurnScrubber";
+import MobileTurnSheet from "./conversation/MobileTurnSheet";
 import type { MessageScrollAlign } from "./conversation/scrollHighlight";
 import { ToolErrorContinueProvider } from "./McpToolCall";
 import IconButton from "./IconButton";
@@ -118,7 +119,14 @@ import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { Bot, Check, ChevronDown, ChevronLeft, LoaderCircle } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronLeft, ListOrdered, LoaderCircle, Undo2, X } from "lucide-react";
+import {
+    MOBILE_INCOMING_SHARE_EVENT,
+    getMobileNotificationPermissionStatus,
+    requestMobileNotificationPermission,
+} from "@/services/mobileNativeService";
+import { drainMobileShares } from "@/mobile/mobileIntentQueue";
+import { mergeSharedTextIntoDraft } from "@/mobile/mobileShareDraft";
 import { ComposerPermissionPill, type PermissionPillGroup } from "./conversation/ComposerPermissionPill";
 import { toast } from "sonner";
 import { cn } from "@/utils/utils";
@@ -545,6 +553,12 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         }, [conversationId]);
 
         const [showBackToBottom, setShowBackToBottom] = useState(false);
+        const [mobileTurnSheetOpen, setMobileTurnSheetOpen] = useState(false);
+        const [activeMobileTurnId, setActiveMobileTurnId] = useState<number | null>(null);
+        const [turnJumpReturnOrigin, setTurnJumpReturnOrigin] = useState<{
+            conversationId: string;
+            scrollTop: number;
+        } | null>(null);
         const inputAreaRef = useRef<InputAreaRef>(null);
         // 管家会话的引用回复状态（普通聊天没有 Provider，为 null）
         const butlerQuote = useButlerQuote();
@@ -570,7 +584,10 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             restoreFiles,
             returnFiles,
             restoreDraftFiles,
+            beginMobilePendingBatch,
             handleChooseFile,
+            handleCapturePhoto,
+            registerImportedMobileFiles,
             handleDeleteFile,
             handlePaste,
             handleDropFiles, addLocalPaths,
@@ -617,6 +634,67 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             void currentWindow.setFocus().catch(() => {});
         });
 
+        // 移动端系统分享接入草稿（#253）：
+        // share_start 瞬间先把文本填进草稿并把附件作为 loading 占位放进输入框；
+        // share_ready 完成后原地替换为带缩略图的正式附件，loading 完成前禁止发送。
+        const mobileSharePlatform = useIsMobilePlatform();
+        useEffect(() => {
+            if (!mobileSharePlatform || readOnly) return;
+            const applyPendingShares = async () => {
+                const shares = drainMobileShares();
+                if (!shares.length) return;
+                for (const share of shares) {
+                    if (share.phase === "start") {
+                        const hasText = Boolean(share.text.trim() || share.subject.trim());
+                        if (hasText) {
+                            setInputText((prev) => mergeSharedTextIntoDraft(prev, share));
+                        }
+                        if (share.batchId && share.pendingItems.length > 0) {
+                            beginMobilePendingBatch(share.batchId, share.pendingItems);
+                        }
+                        continue;
+                    }
+
+                    if (share.unsupportedMimeTypes.length > 0) {
+                        toast.error(`以下分享类型暂不支持：${share.unsupportedMimeTypes.join("、")}`);
+                    }
+                    for (const err of share.errors) {
+                        toast.error(err);
+                    }
+                    const hasText = Boolean(share.text.trim() || share.subject.trim());
+                    if (hasText) {
+                        setInputText((prev) => mergeSharedTextIntoDraft(prev, share));
+                    }
+                    let addedFiles = 0;
+                    if (share.files.length > 0 || share.batchId) {
+                        const registered = await registerImportedMobileFiles(
+                            share.files,
+                            undefined,
+                            share.batchId,
+                        );
+                        addedFiles = registered.length;
+                    }
+                    if (hasText || addedFiles > 0) {
+                        toast.success("已添加到草稿，确认后点击发送");
+                    }
+                }
+            };
+            void applyPendingShares();
+            const onShare = () => {
+                void applyPendingShares();
+            };
+            window.addEventListener(MOBILE_INCOMING_SHARE_EVENT, onShare);
+            return () => {
+                window.removeEventListener(MOBILE_INCOMING_SHARE_EVENT, onShare);
+            };
+        }, [mobileSharePlatform, readOnly, beginMobilePendingBatch, registerImportedMobileFiles, setInputText]);
+
+        // 移动端切换会话时清除旧的轮次返回点与面板状态（#256）
+        useEffect(() => {
+            setTurnJumpReturnOrigin(null);
+            setMobileTurnSheetOpen(false);
+        }, [conversationId]);
+
         // 文件拖拽
         const { isDragging, setIsDragging, dropRef } = useFileDropHandler(handleDropFiles, addLocalPaths);
 
@@ -639,6 +717,37 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             : !["false", "0"].includes(
                 getConfigValue("tool_error_continue", "enabled", "true").trim().toLowerCase(),
             );
+        const completionNotificationEnabled =
+            !featureConfigLoading &&
+            getConfigValue("display", "notification_on_completion", "false").trim().toLowerCase() === "true";
+
+        // Android 13+ 首次进入通知相关场景时请求通知权限，拒绝不阻塞聊天（#251）
+        useEffect(() => {
+            if (!mobileSharePlatform || !completionNotificationEnabled) return;
+            const promptedKey = "aipp:mobile-notif-permission-prompted";
+            try {
+                if (window.localStorage.getItem(promptedKey) === "1") return;
+            } catch {
+                return;
+            }
+            let cancelled = false;
+            void getMobileNotificationPermissionStatus()
+                .then(async (status) => {
+                    if (cancelled || status.status !== "prompt") return;
+                    try {
+                        window.localStorage.setItem(promptedKey, "1");
+                    } catch {
+                        // Ignore storage errors.
+                    }
+                    await requestMobileNotificationPermission();
+                })
+                .catch(() => {
+                    // Never block chat on permission check failure.
+                });
+            return () => {
+                cancelled = true;
+            };
+        }, [mobileSharePlatform, completionNotificationEnabled]);
 
         // ============= Chat Sidebar Hooks =============
 
@@ -2565,12 +2674,36 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         }, [isMobile, smartScroll]);
 
         const handleSelectTurn = useCallback((messageId: number) => {
+            // 移动端首次跳转前记录原阅读位置，支持一键返回原位置（#256）
+            if (isMobile && scrollContainerRef.current) {
+                const currentTop = scrollContainerRef.current.scrollTop;
+                setTurnJumpReturnOrigin((prev) =>
+                    prev && prev.conversationId === conversationId
+                        ? prev
+                        : { conversationId, scrollTop: currentTop },
+                );
+            }
             // 先断开存活的 ResizeObserver + 抑制自动滚动，避免刚跳转就被抢回底部
             handleUserScrollIntent();
             // 轮次导航把提问顶到视口顶部，便于从这一轮开始往下读
             setPendingScrollAlign("start");
             setPendingScrollMessageId(messageId);
-        }, [handleUserScrollIntent]);
+        }, [conversationId, handleUserScrollIntent, isMobile]);
+
+        const handleReturnToTurnOrigin = useCallback(() => {
+            const origin = turnJumpReturnOrigin;
+            if (!origin || origin.conversationId !== conversationId) {
+                setTurnJumpReturnOrigin(null);
+                return;
+            }
+            handleUserScrollIntent();
+            setPendingScrollMessageId(null);
+            const container = scrollContainerRef.current;
+            if (container) {
+                container.scrollTo({ top: origin.scrollTop, behavior: "auto" });
+            }
+            setTurnJumpReturnOrigin(null);
+        }, [conversationId, handleUserScrollIntent, turnJumpReturnOrigin]);
 
         // ============= 组件渲染 =============
 
@@ -2589,11 +2722,21 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                         />
                     )}
                     {isMobile && conversationId && (
-                        <MobileTurnScrubber
-                            turns={userTurns}
-                            scrollContainerRef={scrollContainerRef}
-                            onSelect={handleSelectTurn}
-                        />
+                        <>
+                            <MobileTurnScrubber
+                                turns={userTurns}
+                                scrollContainerRef={scrollContainerRef}
+                                onSelect={handleSelectTurn}
+                                onActiveTurnChange={setActiveMobileTurnId}
+                            />
+                            <MobileTurnSheet
+                                open={mobileTurnSheetOpen}
+                                onOpenChange={setMobileTurnSheetOpen}
+                                turns={userTurns}
+                                activeTurnId={activeMobileTurnId}
+                                onSelect={handleSelectTurn}
+                            />
+                        </>
                     )}
                     {/* Main content area：min-h-0 防止嵌套 flex（如总管家）把滚动区撑破导致占位过高 */}
                     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-aipp-slot="chat-conversation-main">
@@ -2701,10 +2844,64 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 floating={!isMobile} />}
                         {isDragging ? <FileDropArea onDragChange={setIsDragging} onFilesSelect={handleDropFiles} /> : null}
 
-                        {isMobile && showBackToBottom && <Button variant="secondary" className="self-center min-h-11 shrink-0"
-                            onClick={() => { smartScroll(true, "auto"); setShowBackToBottom(false); }}>
-                            <ChevronDown className="h-4 w-4" />回到底部
-                        </Button>}
+                        {isMobile && (showBackToBottom || (turnJumpReturnOrigin?.conversationId === conversationId) || (conversationId && userTurns.length >= 2)) ? (
+                            <div
+                                className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-3 py-1"
+                                data-aipp-slot="chat-mobile-scroll-controls"
+                            >
+                                {turnJumpReturnOrigin?.conversationId === conversationId ? (
+                                    <div className="inline-flex items-center overflow-hidden rounded-full border border-border bg-secondary text-secondary-foreground shadow-sm">
+                                        <button
+                                            type="button"
+                                            className="inline-flex min-h-11 items-center gap-1.5 pl-3 pr-2 text-xs font-medium active:bg-muted"
+                                            data-aipp-slot="chat-mobile-turn-return-origin"
+                                            onClick={handleReturnToTurnOrigin}
+                                        >
+                                            <Undo2 className="h-3.5 w-3.5" />
+                                            返回原位置
+                                        </button>
+                                        <button
+                                            type="button"
+                                            aria-label="关闭返回原位置提示"
+                                            className="inline-flex min-h-11 min-w-9 items-center justify-center pr-1 text-muted-foreground active:bg-muted"
+                                            onClick={() => setTurnJumpReturnOrigin(null)}
+                                        >
+                                            <X className="h-3.5 w-3.5" />
+                                        </button>
+                                    </div>
+                                ) : null}
+                                {conversationId && userTurns.length >= 2 ? (
+                                    <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        className="min-h-11 rounded-full px-3 text-xs"
+                                        data-aipp-slot="chat-mobile-turn-sheet-trigger"
+                                        onClick={() => setMobileTurnSheetOpen(true)}
+                                    >
+                                        <ListOrdered className="mr-1 h-4 w-4" />
+                                        轮次（{userTurns.length}）
+                                    </Button>
+                                ) : null}
+                                {showBackToBottom ? (
+                                    <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        className="min-h-11 rounded-full px-3 text-xs"
+                                        data-aipp-slot="chat-mobile-back-to-bottom"
+                                        onClick={() => {
+                                            setTurnJumpReturnOrigin(null);
+                                            smartScroll(true, "auto");
+                                            setShowBackToBottom(false);
+                                        }}
+                                    >
+                                        <ChevronDown className="mr-1 h-4 w-4" />
+                                        回到底部
+                                    </Button>
+                                ) : null}
+                            </div>
+                        ) : null}
                         {typeArchived && <div className="flex items-center justify-center gap-3 p-3 text-sm text-muted-foreground">
                             助手切换类型后，这段聊天已归档。
                             <Button variant="outline" onClick={() => {
@@ -2719,6 +2916,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             setInputText={setInputText}
                             fileInfoList={composerAttachments}
                             handleChooseFile={handleChooseFile}
+                            handleCapturePhoto={isMobilePlatform ? handleCapturePhoto : undefined}
                             handleDeleteFile={handleDeleteFile}
                             handlePaste={handlePaste}
                             handleSend={(emptyPrompt, ...args) => {

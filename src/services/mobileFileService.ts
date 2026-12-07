@@ -8,14 +8,19 @@ export interface ImportedMobileFile {
     thumbnail?: string;
 }
 export interface MobileFileResult {
-    status: "cancelled" | "selected" | "saved" | "share_launched" | "opened" | "print_launched" | "copied";
+    status: "cancelled" | "selected" | "saved" | "share_launched" | "opened" | "print_launched" | "copied" | "error";
+    batchId?: string;
     files?: ImportedMobileFile[];
     errors?: string[];
     uri?: string;
+    code?: string;
+    message?: string;
 }
 export const isAndroid = async (): Promise<boolean> => (await invoke<string>("get_platform")) === "android";
 export const mobileFileAction = (action: string, payload: Record<string, unknown> = {}): Promise<MobileFileResult> =>
     invoke("mobile_file_action", { action, payload });
+export const captureMobilePhoto = (): Promise<MobileFileResult> =>
+    mobileFileAction("capturePhoto");
 
 export function fileErrorMessage(error: unknown): string {
     if (error instanceof Error) return error.message;

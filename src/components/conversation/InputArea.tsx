@@ -53,7 +53,14 @@ import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, forwa
 import "../../styles/InputArea.css";
 import { ComposerPermissionSlot } from "./ComposerPermissionSlot";
 import CircleButton from "../CircleButton";
-import { Plus, Square, ArrowUp, Loader2, ListChecks } from "lucide-react";
+import { Plus, Square, ArrowUp, Loader2, ListChecks, Camera, Paperclip } from "lucide-react";
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from "../ui/dropdown-menu";
+import { triggerHaptic } from "@/utils/haptics";
 import { AcpAvailableCommand, AttachmentType, type ComposerAttachment } from "../../data/Conversation";
 import {
     detectOfficeExtension,
@@ -105,6 +112,8 @@ interface InputAreaProps {
      */
     fileInfoList?: ComposerAttachment[] | null;
     handleChooseFile?: () => void;
+    /** Android 移动端拍照入口：传入时 `+` 按钮展示「选择文件」与「拍照」选项。 */
+    handleCapturePhoto?: () => void;
     handlePaste?: (e: React.ClipboardEvent<HTMLTextAreaElement>) => void;
     handleDeleteFile?: (fileId: number) => void;
     /** 允许当前场景以纯附件发起一轮，包括回复中的插话。 */
@@ -167,6 +176,7 @@ const InputArea = React.memo(
                 setInputText,
                 fileInfoList = null,
                 handleChooseFile,
+                handleCapturePhoto,
                 handlePaste,
                 handleDeleteFile = NO_FILE_DELETE,
                 handleSend,
@@ -519,6 +529,9 @@ const InputArea = React.memo(
                 if (commandMode && (text === "/compact" || (commandMode === "butler" && text === "/reload"))) {
                     void executeCommand(text === "/reload" ? "reload" : "compact");
                 } else {
+                    if (!isStopAction) {
+                        triggerHaptic("send");
+                    }
                     if (alternate && aiIsResponsing && text && busySendBehavior) {
                         handleSend(undefined, busySendBehavior === "queue" ? "interrupt" : "queue");
                     } else {
@@ -1628,19 +1641,61 @@ const InputArea = React.memo(
                     ) : null}
 
                     {handleChooseFile ? (
-                        <CircleButton
-                            onClick={handleChooseFile}
-                            icon={<Plus size={16} className="text-icon" />}
-                            className={`input-area-add-button ${placement}`}
-                            dataThemeSlot="input-area-add-button"
-                            dataAippSlot="chat-input-add-button"
-                            aria-label="添加附件"
-                            style={
-                                placement === "bottom" && !isMobile
-                                    ? { right: addButtonRight }
-                                    : undefined
-                            }
-                        />
+                        isMobilePlatform && handleCapturePhoto ? (
+                            <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                    <CircleButton
+                                        icon={<Plus size={16} className="text-icon" />}
+                                        className={`input-area-add-button ${placement}`}
+                                        dataThemeSlot="input-area-add-button"
+                                        dataAippSlot="chat-input-add-button"
+                                        aria-label="添加附件"
+                                        style={
+                                            placement === "bottom" && !isMobile
+                                                ? { right: addButtonRight }
+                                                : undefined
+                                        }
+                                    />
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent
+                                    side="top"
+                                    align="end"
+                                    sideOffset={8}
+                                    data-aipp-slot="chat-input-attachment-menu"
+                                >
+                                    <DropdownMenuItem
+                                        className="min-h-11 gap-2 px-3 text-sm"
+                                        data-aipp-slot="chat-input-choose-file"
+                                        onSelect={() => handleChooseFile()}
+                                    >
+                                        <Paperclip className="h-4 w-4 text-muted-foreground" />
+                                        从文件选择
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                        className="min-h-11 gap-2 px-3 text-sm"
+                                        data-aipp-slot="chat-input-capture-photo"
+                                        onSelect={() => handleCapturePhoto()}
+                                    >
+                                        <Camera className="h-4 w-4 text-muted-foreground" />
+                                        拍照
+                                    </DropdownMenuItem>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
+                        ) : (
+                            <CircleButton
+                                onClick={handleChooseFile}
+                                icon={<Plus size={16} className="text-icon" />}
+                                className={`input-area-add-button ${placement}`}
+                                dataThemeSlot="input-area-add-button"
+                                dataAippSlot="chat-input-add-button"
+                                aria-label="添加附件"
+                                style={
+                                    placement === "bottom" && !isMobile
+                                        ? { right: addButtonRight }
+                                        : undefined
+                                }
+                            />
+                        )
                     ) : null}
                     {!sendButtonPending && <CircleButton
                         size={isMobile ? "medium" : placement === "bottom" ? "large" : "medium"}

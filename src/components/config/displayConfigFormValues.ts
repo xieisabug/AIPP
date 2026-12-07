@@ -6,6 +6,7 @@ export interface DisplayFormValues {
     notification_on_butler_reply: boolean;
     notification_on_completion: boolean;
     notification_on_permission: boolean;
+    mobile_haptics_enabled: boolean;
     code_theme_light: string;
     code_theme_dark: string;
     merge_assistant_messages: boolean;
@@ -37,6 +38,8 @@ export function buildDisplayFormValues(
         // 等待审批的提醒默认开启，只有显式关闭才不发。
         notification_on_permission:
             displayConfig?.get("notification_on_permission") !== "false",
+        mobile_haptics_enabled:
+            displayConfig?.get("mobile_haptics_enabled") !== "false",
         code_theme_light: displayConfig?.get("code_theme_light") || "github",
         code_theme_dark: displayConfig?.get("code_theme_dark") || "github-dark",
         merge_assistant_messages:
@@ -57,6 +60,7 @@ export function serializeDisplayFormValues(values: DisplayFormValues) {
         notification_on_butler_reply: values.notification_on_butler_reply.toString(),
         notification_on_completion: values.notification_on_completion.toString(),
         notification_on_permission: values.notification_on_permission.toString(),
+        mobile_haptics_enabled: values.mobile_haptics_enabled.toString(),
         code_theme_light: values.code_theme_light,
         code_theme_dark: values.code_theme_dark,
         merge_assistant_messages: values.merge_assistant_messages

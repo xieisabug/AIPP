@@ -1,19 +1,20 @@
 package com.xieisabug.aipp
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
-import android.net.Uri
-import android.provider.OpenableColumns
+import android.provider.MediaStore
 import android.print.PrintManager
 import android.util.Base64
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.result.ActivityResult
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -23,7 +24,6 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -34,23 +34,16 @@ class MobileFileArgs {
     var payload: JSObject = JSObject()
 }
 
-/** All external reads originate in a system picker, never a caller-supplied URI. */
+/** All external reads originate in a system picker or camera capture, never a caller-supplied URI. */
 @TauriPlugin
 class MobileFilesPlugin(private val activity: Activity) : Plugin(activity) {
     private val worker = Executors.newSingleThreadExecutor()
-    private val singleLimit = 20L * 1024 * 1024
-    private val batchLimit = 50L * 1024 * 1024
     private val exportLimit = 32L * 1024 * 1024
     private var pickerBusy = false
+    private var pendingCameraFile: File? = null
     private var printView: WebView? = null
     private var pendingPrint: Invoke? = null
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val types = mapOf("png" to "image/png", "jpg" to "image/jpeg", "jpeg" to "image/jpeg",
-        "gif" to "image/gif", "webp" to "image/webp", "txt" to "text/plain", "md" to "text/markdown",
-        "csv" to "text/csv", "json" to "application/json", "zip" to "application/zip",
-        "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation")
 
     private fun fail(invoke: Invoke, stage: String, ex: Exception) {
         invoke.reject("MOBILE_FILE $stage: ${ex.javaClass.simpleName}: ${ex.message ?: "native layer supplied no detail"}")
@@ -83,8 +76,14 @@ class MobileFilesPlugin(private val activity: Activity) : Plugin(activity) {
                 addCategory(Intent.CATEGORY_OPENABLE)
                 type = "*/*"
                 putExtra(Intent.EXTRA_ALLOW_MULTIPLE, !args.payload.optBoolean("skill", false))
-                putExtra(Intent.EXTRA_MIME_TYPES, if (args.payload.optBoolean("skill", false))
-                    arrayOf("application/zip", "application/x-zip-compressed") else types.filterKeys { it != "zip" }.values.distinct().toTypedArray())
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    if (args.payload.optBoolean("skill", false)) {
+                        arrayOf("application/zip", "application/x-zip-compressed")
+                    } else {
+                        MobileFileImporter.SUPPORTED_EXT_TO_MIME.filterKeys { it != "zip" }.values.distinct().toTypedArray()
+                    },
+                )
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             pickerBusy = true
@@ -99,74 +98,186 @@ class MobileFilesPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(JSObject().put("status", "cancelled").put("files", JSArray()))
             return
         }
+        val batchId = UUID.randomUUID().toString()
+        val data = result.data
+        val uris = if (result.resultCode == Activity.RESULT_OK && data != null) {
+            data.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } }
+                ?: data.data?.let { listOf(it) }
+                ?: emptyList()
+        } else {
+            emptyList()
+        }
+        val skillOnly = try {
+            args(invoke).payload.optBoolean("skill", false)
+        } catch (_: Exception) {
+            false
+        }
+        if (uris.isNotEmpty() && !skillOnly) {
+            val previewItems = MobileFileImporter.describeContentUris(activity, uris)
+            val detail = JSObject()
+                .put("batchId", batchId)
+                .put("source", "pick")
+                .put("items", previewItems)
+            (activity as? MainActivity)?.dispatchWebViewEvent("aipp:mobile-import-start", detail.toString())
+        }
         worker.execute {
             try {
                 check(result.resultCode == Activity.RESULT_OK) { "picker result=${result.resultCode}" }
                 val args = args(invoke)
-                val dir = File(root(args), "imports").apply { mkdirs() }
-                val data = requireNotNull(result.data) { "picker omitted result intent" }
-                val uris = data.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } }
-                    ?: listOf(requireNotNull(data.data) { "picker omitted document URI" })
-                require(uris.size <= 10) { "batch exceeds 10 documents" }
-                val files = JSArray()
-                val errors = JSArray()
-                var total = 0L
-                for (uri in uris) {
-                    var target: File? = null
-                    try {
-                        require(uri.scheme == "content") { "picker did not provide content URI" }
-                        val resolver = activity.contentResolver
-                        var name = "document"
-                        var declaredSize = -1L
-                        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-                            if (cursor.moveToFirst()) {
-                                name = cursor.getString(0) ?: name
-                                if (!cursor.isNull(1)) declaredSize = cursor.getLong(1)
-                            }
-                        }
-                        name = name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\x00-\\x1f]"), "_").take(160)
-                        val ext = name.substringAfterLast('.', "").lowercase()
-                        val mime = types[ext] ?: error("unsupported format: $name; supported: PNG/JPEG/GIF/WebP, UTF-8 TXT/MD/CSV/JSON, DOCX/XLSX/PPTX")
-                        require((ext == "zip") == args.payload.optBoolean("skill", false)) { "ZIP is only accepted by Skills import" }
-                        require(declaredSize <= singleLimit) { "$name exceeds 20 MiB" }
-                        require(declaredSize < 0 || total + declaredSize <= batchLimit) { "batch exceeds 50 MiB" }
-                        require(name.isNotBlank() && name != "." && name != "..") { "invalid document name" }
-                        val documentDir = File(dir, UUID.randomUUID().toString())
-                        check(documentDir.mkdir()) { "cannot create private document directory" }
-                        target = File(documentDir, name)
-                        var count = 0L
-                        resolver.openInputStream(uri)?.use { input ->
-                            target.outputStream().use { output ->
-                                count = copyMobileFile(input, output, singleLimit, batchLimit, total) { dir.usableSpace }
-                            }
-                        } ?: error("ContentResolver returned no readable stream (grant/provider failure)")
-                        var thumbnail: String? = null
-                        if (mime.startsWith("image/")) {
-                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                            BitmapFactory.decodeFile(target.path, bounds)
-                            require(bounds.outWidth > 0 && bounds.outHeight > 0) { "invalid image encoding" }
-                            require(bounds.outMimeType == mime) { "image MIME does not match filename: expected $mime, decoded ${bounds.outMimeType}" }
-                            val opts = BitmapFactory.Options().apply { inSampleSize = maxOf(1, maxOf(bounds.outWidth, bounds.outHeight) / 192) }
-                            BitmapFactory.decodeFile(target.path, opts)?.let { bitmap ->
-                                val out = ByteArrayOutputStream()
-                                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-                                bitmap.recycle()
-                                thumbnail = "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                            }
-                        }
-                        val metadata = JSObject().put("name", name).put("mime", mime).put("size", count).put("thumbnail", thumbnail)
-                        File("${target.path}.metadata.json").writeText(metadata.toString(), Charsets.UTF_8)
-                        total += count
-                        files.put(JSObject().put("path", target.path).put("name", name).put("mime", mime).put("size", count).put("thumbnail", thumbnail))
-                    } catch (ex: Exception) {
-                        target?.let { File("${it.path}.metadata.json").delete() }
-                        target?.delete()
-                        target?.parentFile?.delete()
-                        errors.put("${ex.javaClass.simpleName}: ${ex.message}")
+                val managedRoot = root(args)
+                require(uris.isNotEmpty()) { "picker omitted document URI" }
+                val batch = MobileFileImporter.importContentUris(
+                    context = activity,
+                    managedRoot = managedRoot,
+                    uris = uris,
+                    skillOnly = args.payload.optBoolean("skill", false),
+                )
+                invoke.resolve(
+                    JSObject()
+                        .put("batchId", batchId)
+                        .put("status", "selected")
+                        .put("files", batch.files)
+                        .put("errors", batch.errors),
+                )
+            } catch (ex: Exception) {
+                (activity as? MainActivity)?.dispatchWebViewEvent(
+                    "aipp:mobile-import-cancel",
+                    JSObject().put("batchId", batchId).toString(),
+                )
+                fail(invoke, "import", ex)
+            }
+        }
+    }
+
+    @Command
+    fun capturePhoto(invoke: Invoke) {
+        if (pickerBusy) {
+            invoke.reject("MOBILE_FILE camera: another document or camera operation is pending")
+            return
+        }
+        try {
+            val args = args(invoke)
+            val managedRoot = root(args)
+            val probeIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+            if (probeIntent.resolveActivity(activity.packageManager) == null) {
+                invoke.resolve(
+                    JSObject()
+                        .put("status", "error")
+                        .put("code", "no_camera_app")
+                        .put("message", "未检测到可用的相机应用，请改用「从文件选择」添加图片"),
+                )
+                return
+            }
+
+            val launchCapture: () -> Unit = {
+                try {
+                    val cameraDir = File(managedRoot, "camera").apply { mkdirs() }
+                    // Sweep stale temporary captures older than 1 hour.
+                    cameraDir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 3600_000L }?.forEach { it.delete() }
+                    val outputFile = File(cameraDir, "capture-${UUID.randomUUID()}.jpg")
+                    val outputUri = FileProvider.getUriForFile(activity, "${activity.packageName}.fileprovider", outputFile)
+                    val captureIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                        putExtra(MediaStore.EXTRA_OUTPUT, outputUri)
+                        clipData = ClipData.newRawUri("camera_capture", outputUri)
+                        addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    pendingCameraFile = outputFile
+                    pickerBusy = true
+                    startActivityForResult(invoke, captureIntent, "capturedPhoto")
+                } catch (ex: Exception) {
+                    pendingCameraFile?.delete()
+                    pendingCameraFile = null
+                    pickerBusy = false
+                    fail(invoke, "camera-launch", ex)
+                }
+            }
+
+            val hasCameraPermission = ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.CAMERA,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasCameraPermission) {
+                launchCapture()
+            } else {
+                val mainActivity = activity as? MainActivity
+                if (mainActivity == null) {
+                    invoke.resolve(
+                        JSObject()
+                            .put("status", "error")
+                            .put("code", "camera_permission_denied")
+                            .put("message", "无法请求相机权限，请改用「从文件选择」添加图片"),
+                    )
+                    return
+                }
+                pickerBusy = true
+                mainActivity.requestRuntimePermission(Manifest.permission.CAMERA) { granted ->
+                    pickerBusy = false
+                    if (!granted) {
+                        invoke.resolve(
+                            JSObject()
+                                .put("status", "error")
+                                .put("code", "camera_permission_denied")
+                                .put("message", "相机权限未授予，可在系统设置中开启，或改用「从文件选择」添加图片"),
+                        )
+                    } else {
+                        launchCapture()
                     }
                 }
-                invoke.resolve(JSObject().put("status", "selected").put("files", files).put("errors", errors))
-            } catch (ex: Exception) { fail(invoke, "import", ex) }
+            }
+        } catch (ex: Exception) {
+            pendingCameraFile?.delete()
+            pendingCameraFile = null
+            pickerBusy = false
+            fail(invoke, "camera", ex)
+        }
+    }
+
+    @ActivityCallback
+    fun capturedPhoto(invoke: Invoke, result: ActivityResult) {
+        pickerBusy = false
+        val tempFile = pendingCameraFile
+        pendingCameraFile = null
+        if (result.resultCode == Activity.RESULT_CANCELED) {
+            tempFile?.delete()
+            invoke.resolve(JSObject().put("status", "cancelled").put("files", JSArray()))
+            return
+        }
+        val batchId = UUID.randomUUID().toString()
+        if (result.resultCode == Activity.RESULT_OK) {
+            val previewItems = JSArray().put(
+                JSObject()
+                    .put("name", "照片.jpg")
+                    .put("mime", "image/jpeg"),
+            )
+            val detail = JSObject()
+                .put("batchId", batchId)
+                .put("source", "camera")
+                .put("items", previewItems)
+            (activity as? MainActivity)?.dispatchWebViewEvent("aipp:mobile-import-start", detail.toString())
+        }
+        worker.execute {
+            try {
+                check(result.resultCode == Activity.RESULT_OK) { "camera result=${result.resultCode}" }
+                val photoFile = requireNotNull(tempFile) { "camera output file missing" }
+                val args = args(invoke)
+                val managedRoot = root(args)
+                val imported = MobileFileImporter.importLocalPhotoFile(managedRoot, photoFile)
+                invoke.resolve(
+                    JSObject()
+                        .put("batchId", batchId)
+                        .put("status", "selected")
+                        .put("files", JSArray().put(imported))
+                        .put("errors", JSArray()),
+                )
+            } catch (ex: Exception) {
+                (activity as? MainActivity)?.dispatchWebViewEvent(
+                    "aipp:mobile-import-cancel",
+                    JSObject().put("batchId", batchId).toString(),
+                )
+                fail(invoke, "camera-import", ex)
+            } finally {
+                tempFile?.delete()
+            }
         }
     }
 
@@ -200,7 +311,7 @@ class MobileFilesPlugin(private val activity: Activity) : Plugin(activity) {
             "jpeg" to "image/jpeg",
             "gif" to "image/gif",
             "webp" to "image/webp",
-            "pdf" to "application/pdf"
+            "pdf" to "application/pdf",
         )
         val name = payload.getString("name")
         val expected = mime[name.substringAfterLast('.', "").lowercase()]
@@ -216,12 +327,16 @@ class MobileFilesPlugin(private val activity: Activity) : Plugin(activity) {
             validateExportType(args.payload)
             require(args.payload.getString("data").length <= exportLimit * 4 / 3 + 8) { "export exceeds 32 MiB" }
             pickerBusy = true
-            startActivityForResult(invoke, Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = args.payload.getString("mime")
-                putExtra(Intent.EXTRA_TITLE, args.payload.getString("name"))
-                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }, "saved")
+            startActivityForResult(
+                invoke,
+                Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = args.payload.getString("mime")
+                    putExtra(Intent.EXTRA_TITLE, args.payload.getString("name"))
+                    addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                },
+                "saved",
+            )
         } catch (ex: Exception) { pickerBusy = false; fail(invoke, "save-picker", ex) }
     }
 
@@ -354,6 +469,8 @@ class MobileFilesPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) {
+        pendingCameraFile?.delete()
+        pendingCameraFile = null
         mainHandler.post {
             pendingPrint?.reject("MOBILE_FILE print: activity destroyed before print dialog opened")
             pendingPrint = null

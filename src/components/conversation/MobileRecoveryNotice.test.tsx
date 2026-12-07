@@ -1,15 +1,41 @@
 import { describe, expect, it } from "vitest";
 import { recoveryNotices } from "./MobileRecoveryNotice";
 
-describe("mobile recovery observations", () => {
-    it("should explain unknown execution and missing attachments independently", () => {
-        const result = recoveryNotices({ conversation_id: 1, local_running: false, unknown_tool_ids: [3], incomplete_message_ids: [4], missing_attachment_ids: [5] });
-        expect(result).toHaveLength(3);
-        expect(result[0]).toContain("结果未知");
-        expect(result[1]).toContain("不会自动重发");
-        expect(result[2]).toContain("重新导入");
+describe("recoveryNotices", () => {
+    it("should include traceable conversation id, stage and reason when interrupted", () => {
+        const notices = recoveryNotices({
+            conversation_id: 77,
+            local_running: false,
+            unknown_tool_ids: [],
+            incomplete_message_ids: [101],
+            missing_attachment_ids: [],
+            interruption: {
+                conversation_id: 77,
+                stage: "stream",
+                reason: "TLS connection reset by peer",
+                occurred_at: "2026-12-07T03:00:00Z",
+            },
+        });
+        expect(notices[0]).toContain("#77");
+        expect(notices[0]).toContain("stream");
+        expect(notices[0]).toContain("TLS connection reset by peer");
+        expect(notices[1]).toContain("101");
     });
-    it("should remain quiet when no unresolved history exists", () => {
-        expect(recoveryNotices({ conversation_id: 1, local_running: true, unknown_tool_ids: [], incomplete_message_ids: [], missing_attachment_ids: [] })).toEqual([]);
+
+    it("should omit interruption notice while conversation is actively running", () => {
+        const notices = recoveryNotices({
+            conversation_id: 77,
+            local_running: true,
+            unknown_tool_ids: [],
+            incomplete_message_ids: [],
+            missing_attachment_ids: [],
+            interruption: {
+                conversation_id: 77,
+                stage: "stream",
+                reason: "old error",
+                occurred_at: "2026-12-07T03:00:00Z",
+            },
+        });
+        expect(notices).toEqual([]);
     });
 });

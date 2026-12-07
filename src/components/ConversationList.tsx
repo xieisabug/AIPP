@@ -1,9 +1,19 @@
-import { useCallback, useEffect, useRef, useState, memo, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import {
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    memo,
+    type MouseEvent as ReactMouseEvent,
+    type PointerEvent as ReactPointerEvent,
+    type TouchEvent as ReactTouchEvent,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { listen } from "@tauri-apps/api/event";
-import { CircleCheckBig, EllipsisVertical, Loader2 } from "lucide-react";
+import { CircleCheckBig, EllipsisVertical, Loader2, Trash2 } from "lucide-react";
 import ConversationTitleEditDialog from "./ConversationTitleEditDialog";
 import useConversationManager from "../hooks/useConversationManager";
 import { useConversationListStatus } from "../hooks/useConversationListStatus";
@@ -22,6 +32,8 @@ import ButlerAvatar from "./butler/ButlerAvatar";
 import { appearanceKey, defaultAppearance, parseAppearance, type ButlerAppearance } from "./butler/butlerAppearance";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useIsMobilePlatform } from "../hooks/use-platform";
+import { useIsMobile } from "../hooks/use-mobile";
+import { triggerHaptic } from "@/utils/haptics";
 import {
     invalidateConversationSnapshot,
     prefetchConversation,
@@ -29,6 +41,13 @@ import {
 
 const LONG_PRESS_DELAY_MS = 500;
 const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
+const SWIPE_DELETE_WIDTH_PX = 80;
+const SWIPE_EDGE_GUARD_PX = 24;
+const UNDO_DELETE_DELAY_MS = 5000;
+
+export function isConversationRunningStatus(status: ConversationListItemStatus): boolean {
+    return status === "responding" || status === "pending_approval";
+}
 
 /**
  * 触屏长按（≈500ms）打开会话菜单；手指移动超过 10px、抬起或系统接管滚动（pointercancel）即取消。
@@ -58,6 +77,7 @@ function useLongPress(enabled: boolean, onLongPress: () => void) {
             timerRef.current = null;
             startRef.current = null;
             firedRef.current = true;
+            triggerHaptic("long_press");
             onLongPress();
         }, LONG_PRESS_DELAY_MS);
     }, [cancel, enabled, onLongPress]);
@@ -78,6 +98,7 @@ function useLongPress(enabled: boolean, onLongPress: () => void) {
     }, []);
 
     return {
+        cancel,
         handlers: enabled
             ? {
                 onPointerDown,
@@ -97,9 +118,13 @@ interface ConversationItemProps {
     conversation: Conversation;
     isSelected: boolean;
     status: ConversationListItemStatus;
+    swipeEnabled: boolean;
+    isSwipeOpen: boolean;
+    onSwipeOpenChange: (id: number | null) => void;
     onSelect: (id: string) => void;
     onOpenTitleEdit: (id: number, title: string) => void;
-    onOpenDelete: (id: string, name: string) => void;
+    onOpenDelete: (id: string, name: string, status: ConversationListItemStatus) => void;
+    onSwipeDelete: (id: string, name: string, status: ConversationListItemStatus) => void;
 }
 
 const ConversationItem = memo(function ConversationItem({
@@ -107,15 +132,99 @@ const ConversationItem = memo(function ConversationItem({
     appearance,
     isSelected,
     status,
+    swipeEnabled,
+    isSwipeOpen,
+    onSwipeOpenChange,
     onSelect,
     onOpenTitleEdit,
     onOpenDelete,
+    onSwipeDelete,
 }: ConversationItemProps) {
     const { enabled: antiLeakageEnabled, isRevealed } = useAntiLeakage();
     const isMobilePlatform = useIsMobilePlatform();
+    const touchMenuEnabled = isMobilePlatform || swipeEnabled;
     const [menuOpen, setMenuOpen] = useState(false);
-    const openMenu = useCallback(() => setMenuOpen(true), []);
-    const longPress = useLongPress(isMobilePlatform, openMenu);
+    const [dragOffset, setDragOffset] = useState<number | null>(null);
+    const swipeStartRef = useRef<{
+        x: number;
+        y: number;
+        baseOffset: number;
+        locked: "horizontal" | "vertical" | null;
+    } | null>(null);
+    const suppressNextClickRef = useRef(false);
+
+    const openMenu = useCallback(() => {
+        onSwipeOpenChange(null);
+        setMenuOpen(true);
+    }, [onSwipeOpenChange]);
+    const longPress = useLongPress(touchMenuEnabled, openMenu);
+
+    const activeOffset = dragOffset ?? (isSwipeOpen ? -SWIPE_DELETE_WIDTH_PX : 0);
+
+    const handleTouchStart = useCallback(
+        (event: ReactTouchEvent<HTMLLIElement>) => {
+            if (!swipeEnabled || event.touches.length !== 1) return;
+            const touch = event.touches[0];
+            // Avoid Android 10+ edge back gesture zone (~20dp).
+            if (touch.clientX < SWIPE_EDGE_GUARD_PX) {
+                swipeStartRef.current = null;
+                return;
+            }
+            swipeStartRef.current = {
+                x: touch.clientX,
+                y: touch.clientY,
+                baseOffset: isSwipeOpen ? -SWIPE_DELETE_WIDTH_PX : 0,
+                locked: null,
+            };
+        },
+        [isSwipeOpen, swipeEnabled],
+    );
+
+    const handleTouchMove = useCallback(
+        (event: ReactTouchEvent<HTMLLIElement>) => {
+            const state = swipeStartRef.current;
+            if (!swipeEnabled || !state || event.touches.length !== 1) return;
+            const touch = event.touches[0];
+            const dx = touch.clientX - state.x;
+            const dy = touch.clientY - state.y;
+
+            if (state.locked === null) {
+                if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) {
+                    state.locked = "vertical";
+                    return;
+                }
+                if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+                    state.locked = "horizontal";
+                    longPress.cancel();
+                } else {
+                    return;
+                }
+            }
+
+            if (state.locked !== "horizontal") return;
+            const raw = state.baseOffset + dx;
+            const clamped = Math.max(-SWIPE_DELETE_WIDTH_PX, Math.min(0, raw));
+            setDragOffset(clamped);
+            suppressNextClickRef.current = true;
+        },
+        [longPress, swipeEnabled],
+    );
+
+    const handleTouchEnd = useCallback(() => {
+        const state = swipeStartRef.current;
+        swipeStartRef.current = null;
+        if (!state || state.locked !== "horizontal") {
+            setDragOffset(null);
+            return;
+        }
+        const finalOffset = dragOffset ?? state.baseOffset;
+        setDragOffset(null);
+        if (finalOffset <= -SWIPE_DELETE_WIDTH_PX / 2) {
+            onSwipeOpenChange(conversation.id);
+        } else {
+            onSwipeOpenChange(null);
+        }
+    }, [conversation.id, dragOffset, onSwipeOpenChange]);
 
     // 判断是否需要脱敏
     const shouldMask = antiLeakageEnabled && !isRevealed;
@@ -124,113 +233,166 @@ const ConversationItem = memo(function ConversationItem({
 
     return (
         <li
-            className={`group h-16 w-full mx-0 mb-2 text-sm border-0 rounded-xl cursor-pointer select-none flex flex-col justify-center p-3 box-border relative transition-all duration-200 ${isSelected ? "font-bold text-primary bg-primary-foreground" : "bg-transparent hover:bg-muted hover:translate-x-0.5"}`}
+            className="relative mb-2 overflow-hidden rounded-xl"
             data-aipp-slot="chat-conversation-list-item"
             data-status={status}
-            {...longPress.handlers}
-            onPointerDown={(event) => {
-                if (!isSelected) prefetchConversation(conversation.id);
-                longPress.handlers.onPointerDown?.(event);
-            }}
-            onContextMenu={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                openMenu();
-            }}
-            onPointerEnter={() => {
-                if (!isSelected) prefetchConversation(conversation.id);
-            }}
-            onClick={() => {
-                if (longPress.consumeClick()) return;
-                onSelect(conversation.id.toString());
-            }}
+            data-swipe-open={isSwipeOpen ? "true" : "false"}
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchEnd}
         >
-            <div className="overflow-hidden text-ellipsis whitespace-nowrap font-medium" data-aipp-slot="chat-conversation-item-title">
-                {displayName}
-            </div>
-            <div className="flex min-w-0 items-center gap-1.5 pr-8 text-xs text-muted-foreground" data-aipp-slot="chat-conversation-item-subtitle">
-                <ButlerAvatar id={conversation.assistant_id ?? 0} size={18} appearance={appearance ?? defaultAppearance}
-                    animated={status === "pending_approval"} state={status === "pending_approval" ? "alerting" : undefined} />
-                <span className="truncate">{displayAssistantName}</span>
-            </div>
-
-            <div className="absolute right-2 top-1/2 size-9 -translate-y-1/2">
-                {status === "pending_approval" && (
-                    <div
-                        className="pointer-events-none absolute inset-0 flex items-center justify-center group-hover:hidden"
-                        data-aipp-slot="chat-conversation-item-status-pending-approval"
-                        title="等待审批"
-                    >
-                        <span aria-label="待审批" className="size-2 rounded-full bg-amber-500" />
-                    </div>
-                )}
-                {status === "responding" && (
-                    <div
-                        className="pointer-events-none absolute inset-0 flex items-center justify-center group-hover:hidden"
-                        data-aipp-slot="chat-conversation-item-status-responding"
-                    >
-                        <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                    </div>
-                )}
-                {status === "completed_unread" && (
-                    <div
-                        className="pointer-events-none absolute inset-0 flex items-center justify-center group-hover:hidden"
-                        data-aipp-slot="chat-conversation-item-status-completed-unread"
-                    >
-                        <CircleCheckBig className="h-4 w-4 text-muted-foreground" />
-                    </div>
-                )}
-
-                <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-                    <DropdownMenuTrigger asChild>
-                        <Button
-                            variant="link"
-                            size="icon"
-                            className="invisible absolute inset-0 h-9 w-9 p-0 group-hover:visible focus-visible:visible data-[state=open]:visible transition-opacity duration-200"
-                            aria-label="会话操作"
-                            data-aipp-slot="chat-conversation-item-menu-trigger"
-                            onClick={(e) => {
-                                // 避免点击菜单按钮时触发列表项选择
-                                e.stopPropagation();
-                            }}
-                        >
-                            <EllipsisVertical className="h-4 w-4 text-icon" />
-                        </Button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent
-                        data-aipp-slot="chat-conversation-item-menu"
+            {swipeEnabled ? (
+                <div
+                    className="absolute inset-y-0 right-0 flex items-stretch"
+                    style={{ width: SWIPE_DELETE_WIDTH_PX }}
+                    aria-hidden={!isSwipeOpen && activeOffset === 0}
+                >
+                    <button
+                        type="button"
+                        tabIndex={isSwipeOpen ? 0 : -1}
+                        aria-label={`删除对话 ${displayName}`}
+                        data-aipp-slot="chat-conversation-item-swipe-delete"
+                        className="flex h-full w-full flex-col items-center justify-center gap-0.5 bg-destructive text-xs font-medium text-destructive-foreground active:opacity-90"
                         onClick={(e) => {
-                            // 阻止菜单内部点击冒泡到列表项
                             e.stopPropagation();
+                            onSwipeOpenChange(null);
+                            onSwipeDelete(conversation.id.toString(), conversation.name, status);
                         }}
                     >
-                        <DropdownMenuItem
-                            data-aipp-slot="chat-conversation-item-menu-edit"
+                        <Trash2 className="h-4 w-4" />
+                        <span>删除</span>
+                    </button>
+                </div>
+            ) : null}
+
+            <div
+                className={`group h-16 w-full mx-0 text-sm border-0 rounded-xl cursor-pointer select-none flex flex-col justify-center p-3 box-border relative ${dragOffset === null ? "transition-transform duration-200" : ""} ${isSelected ? "font-bold text-primary bg-primary-foreground" : "bg-background hover:bg-muted hover:translate-x-0.5"}`}
+                style={swipeEnabled ? { transform: `translateX(${activeOffset}px)` } : undefined}
+                {...longPress.handlers}
+                onPointerDown={(event) => {
+                    if (!isSelected) prefetchConversation(conversation.id);
+                    longPress.handlers.onPointerDown?.(event);
+                }}
+                onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openMenu();
+                }}
+                onPointerEnter={() => {
+                    if (!isSelected) prefetchConversation(conversation.id);
+                }}
+                onClick={() => {
+                    if (suppressNextClickRef.current) {
+                        suppressNextClickRef.current = false;
+                        return;
+                    }
+                    if (longPress.consumeClick()) return;
+                    if (isSwipeOpen) {
+                        onSwipeOpenChange(null);
+                        return;
+                    }
+                    onSelect(conversation.id.toString());
+                }}
+            >
+                <div className="overflow-hidden text-ellipsis whitespace-nowrap font-medium" data-aipp-slot="chat-conversation-item-title">
+                    {displayName}
+                </div>
+                <div className="flex min-w-0 items-center gap-1.5 pr-8 text-xs text-muted-foreground" data-aipp-slot="chat-conversation-item-subtitle">
+                    <ButlerAvatar id={conversation.assistant_id ?? 0} size={18} appearance={appearance ?? defaultAppearance}
+                        animated={status === "pending_approval"} state={status === "pending_approval" ? "alerting" : undefined} />
+                    <span className="truncate">{displayAssistantName}</span>
+                </div>
+
+                <div className="absolute right-2 top-1/2 size-9 -translate-y-1/2">
+                    {status === "pending_approval" && (
+                        <div
+                            className="pointer-events-none absolute inset-0 flex items-center justify-center group-hover:hidden"
+                            data-aipp-slot="chat-conversation-item-status-pending-approval"
+                            title="等待审批"
+                        >
+                            <span aria-label="待审批" className="size-2 rounded-full bg-amber-500" />
+                        </div>
+                    )}
+                    {status === "responding" && (
+                        <div
+                            className="pointer-events-none absolute inset-0 flex items-center justify-center group-hover:hidden"
+                            data-aipp-slot="chat-conversation-item-status-responding"
+                        >
+                            <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                        </div>
+                    )}
+                    {status === "completed_unread" && (
+                        <div
+                            className="pointer-events-none absolute inset-0 flex items-center justify-center group-hover:hidden"
+                            data-aipp-slot="chat-conversation-item-status-completed-unread"
+                        >
+                            <CircleCheckBig className="h-4 w-4 text-muted-foreground" />
+                        </div>
+                    )}
+
+                    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+                        <DropdownMenuTrigger asChild>
+                            <Button
+                                variant="link"
+                                size="icon"
+                                className="invisible absolute inset-0 h-9 w-9 p-0 group-hover:visible focus-visible:visible data-[state=open]:visible transition-opacity duration-200"
+                                aria-label="会话操作"
+                                data-aipp-slot="chat-conversation-item-menu-trigger"
+                                onClick={(e) => {
+                                    // 避免点击菜单按钮时触发列表项选择
+                                    e.stopPropagation();
+                                }}
+                            >
+                                <EllipsisVertical className="h-4 w-4 text-icon" />
+                            </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent
+                            data-aipp-slot="chat-conversation-item-menu"
                             onClick={(e) => {
+                                // 阻止菜单内部点击冒泡到列表项
                                 e.stopPropagation();
-                                onOpenTitleEdit(conversation.id, conversation.name);
                             }}
                         >
-                            修改标题
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                            data-aipp-slot="chat-conversation-item-menu-delete"
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenDelete(
-                                    conversation.id.toString(),
-                                    conversation.name,
-                                );
-                            }}
-                        >
-                            删除
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
+                            <DropdownMenuItem
+                                className={touchMenuEnabled ? "min-h-11 px-3 text-sm" : undefined}
+                                data-aipp-slot="chat-conversation-item-menu-edit"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenTitleEdit(conversation.id, conversation.name);
+                                }}
+                            >
+                                修改标题
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                                className={touchMenuEnabled ? "min-h-11 px-3 text-sm text-destructive focus:text-destructive" : undefined}
+                                data-aipp-slot="chat-conversation-item-menu-delete"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    onOpenDelete(
+                                        conversation.id.toString(),
+                                        conversation.name,
+                                        status,
+                                    );
+                                }}
+                            >
+                                删除
+                            </DropdownMenuItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                </div>
             </div>
         </li>
     );
 });
+
+interface PendingUndoDelete {
+    id: string;
+    name: string;
+    wasSelected: boolean;
+    timerId: number;
+    toastId: string | number;
+}
 
 interface ConversationListProps {
     onSelectConversation: (conversation: string) => void;
@@ -243,7 +405,13 @@ const ConversationList = memo(function ConversationList({
 }: ConversationListProps) {
     const { getItemStatus } = useConversationListStatus(conversationId);
     const { featureConfig } = useFeatureConfig();
+    const isMobilePlatform = useIsMobilePlatform();
+    const isNarrow = useIsMobile();
+    const swipeEnabled = isMobilePlatform || isNarrow;
     const [conversations, setConversations] = useState<Array<Conversation>>([]);
+    const [swipedConversationId, setSwipedConversationId] = useState<number | null>(null);
+    const [pendingDeleteIds, setPendingDeleteIds] = useState<Set<string>>(() => new Set());
+    const pendingUndoRef = useRef<Map<string, PendingUndoDelete>>(new Map());
 
     const [isLoading, setIsLoading] = useState(false);
     const [hasMoreData, setHasMoreData] = useState(true);
@@ -286,6 +454,82 @@ const ConversationList = memo(function ConversationList({
         },
     });
 
+    const visibleConversations = useMemo(
+        () =>
+            pendingDeleteIds.size === 0
+                ? conversations
+                : conversations.filter((item) => !pendingDeleteIds.has(String(item.id))),
+        [conversations, pendingDeleteIds],
+    );
+
+    const commitPendingDelete = useCallback(
+        (id: string) => {
+            const entry = pendingUndoRef.current.get(id);
+            if (!entry) return;
+            window.clearTimeout(entry.timerId);
+            pendingUndoRef.current.delete(id);
+            toast.dismiss(entry.toastId);
+            void deleteConversation(id, {
+                onSuccess: () => {
+                    setPendingDeleteIds((prev) => {
+                        if (!prev.has(id)) return prev;
+                        const next = new Set(prev);
+                        next.delete(id);
+                        return next;
+                    });
+                    refreshList();
+                },
+                onError: (error) => {
+                    setPendingDeleteIds((prev) => {
+                        const next = new Set(prev);
+                        next.delete(id);
+                        return next;
+                    });
+                    if (entry.wasSelected) {
+                        onSelectConversation(id);
+                    }
+                    toast.error(`删除对话 "${entry.name}" 失败，已恢复：${String(error)}`);
+                },
+            });
+        },
+        [deleteConversation, onSelectConversation, refreshList],
+    );
+
+    const undoPendingDelete = useCallback(
+        (id: string) => {
+            const entry = pendingUndoRef.current.get(id);
+            if (!entry) return;
+            window.clearTimeout(entry.timerId);
+            pendingUndoRef.current.delete(id);
+            toast.dismiss(entry.toastId);
+            setPendingDeleteIds((prev) => {
+                if (!prev.has(id)) return prev;
+                const next = new Set(prev);
+                next.delete(id);
+                return next;
+            });
+            if (entry.wasSelected) {
+                onSelectConversation(id);
+            }
+            toast.success(`已撤销删除 "${entry.name}"`);
+        },
+        [onSelectConversation],
+    );
+
+    // Flush any uncommitted undo-deletes on unmount so user intent is not silently dropped.
+    useEffect(() => {
+        return () => {
+            const ids = Array.from(pendingUndoRef.current.keys());
+            for (const id of ids) {
+                const entry = pendingUndoRef.current.get(id);
+                if (!entry) continue;
+                window.clearTimeout(entry.timerId);
+                pendingUndoRef.current.delete(id);
+                void deleteConversation(id);
+            }
+        };
+    }, [deleteConversation]);
+
     // Reload the loaded prefix instead of appending pages fetched against an old ordering.
     const loadNextPage = useCallback(() => {
         if (isLoadingMore || isLoading || !hasMoreData) return;
@@ -294,12 +538,13 @@ const ConversationList = memo(function ConversationList({
         refreshList();
     }, [hasMoreData, isLoading, isLoadingMore, refreshList]);
 
-    // 滚动监听，检测是否滚动到最后10%
+    // 滚动监听，检测是否滚动到最后10%并收起已展开的左滑项
     useEffect(() => {
         const container = scrollContainerRef.current;
         if (!container) return;
 
         const handleScroll = () => {
+            setSwipedConversationId((current) => (current === null ? null : null));
             const { scrollTop, scrollHeight, clientHeight } = container;
             const scrollPercentage = (scrollTop + clientHeight) / scrollHeight;
 
@@ -367,6 +612,7 @@ const ConversationList = memo(function ConversationList({
     }, [editingConversationId, titleEditDialogIsOpen]);
 
     const openTitleEditDialog = useCallback((id: number, title: string) => {
+        setSwipedConversationId(null);
         setEditingConversationId(id);
         setEditingConversationTitle(title || "");
         setTitleEditDialogIsOpen(true);
@@ -427,40 +673,124 @@ const ConversationList = memo(function ConversationList({
         useState<string>("");
     const [deleteConversationName, setDeleteConversationName] =
         useState<string>("");
-    const openDeleteDialog = useCallback((id: string, name: string) => {
-        setDeleteConversationId(id);
-        setDeleteConversationName(name);
-        setDeleteDialogIsOpen(true);
-    }, []);
+    const [deleteConversationRunning, setDeleteConversationRunning] =
+        useState<boolean>(false);
+
+    const openDeleteDialog = useCallback(
+        (id: string, name: string, status: ConversationListItemStatus) => {
+            setSwipedConversationId(null);
+            setDeleteConversationId(id);
+            setDeleteConversationName(name);
+            setDeleteConversationRunning(isConversationRunningStatus(status));
+            setDeleteDialogIsOpen(true);
+        },
+        [],
+    );
     const closeDeleteDialog = useCallback(() => {
         setDeleteDialogIsOpen(false);
         setDeleteConversationId("");
         setDeleteConversationName("");
+        setDeleteConversationRunning(false);
     }, []);
+
+    const handleSwipeDelete = useCallback(
+        (id: string, name: string, status: ConversationListItemStatus) => {
+            // 运行中或等待审批的会话禁止静默删除，必须显式二次确认（#258）
+            if (isConversationRunningStatus(status)) {
+                triggerHaptic("reject");
+                openDeleteDialog(id, name, status);
+                return;
+            }
+            triggerHaptic("delete");
+
+            // 若已有待提交的删除，先结算它
+            for (const existingId of Array.from(pendingUndoRef.current.keys())) {
+                if (existingId !== id) {
+                    commitPendingDelete(existingId);
+                }
+            }
+            if (pendingUndoRef.current.has(id)) return;
+
+            const wasSelected = conversationId === id;
+            setPendingDeleteIds((prev) => {
+                const next = new Set(prev);
+                next.add(id);
+                return next;
+            });
+            if (wasSelected) {
+                const fallback = conversations.find(
+                    (item) => String(item.id) !== id && !pendingDeleteIds.has(String(item.id)),
+                );
+                onSelectConversation(fallback ? String(fallback.id) : "");
+            }
+
+            const toastId = toast(`已删除对话 "${name}"`, {
+                duration: UNDO_DELETE_DELAY_MS,
+                action: {
+                    label: "撤销",
+                    onClick: () => undoPendingDelete(id),
+                },
+            });
+            const timerId = window.setTimeout(() => {
+                commitPendingDelete(id);
+            }, UNDO_DELETE_DELAY_MS);
+            pendingUndoRef.current.set(id, {
+                id,
+                name,
+                wasSelected,
+                timerId,
+                toastId,
+            });
+        },
+        [
+            commitPendingDelete,
+            conversationId,
+            conversations,
+            onSelectConversation,
+            openDeleteDialog,
+            pendingDeleteIds,
+            undoPendingDelete,
+        ],
+    );
+
+    const handleSelectItem = useCallback(
+        (id: string) => {
+            setSwipedConversationId(null);
+            onSelectConversation(id);
+        },
+        [onSelectConversation],
+    );
 
     return (
         <div
             className="flex-1 overflow-y-auto overflow-x-hidden px-3 bg-background"
             ref={scrollContainerRef}
             data-aipp-slot="chat-conversation-list"
+            onClick={() => {
+                if (swipedConversationId !== null) setSwipedConversationId(null);
+            }}
         >
             <ul className="list-none p-0 m-0" data-aipp-slot="chat-conversation-list-items">
-                {conversations.map((conversation) => (
+                {visibleConversations.map((conversation) => (
                     <ConversationItem
                         key={conversation.id}
                         conversation={conversation}
                         appearance={parseAppearance(featureConfig.get("butler_appearance")?.get(appearanceKey(conversation.assistant_id ?? 0)))}
                         isSelected={conversationId === conversation.id.toString()}
                         status={getItemStatus(conversation.id)}
-                        onSelect={onSelectConversation}
+                        swipeEnabled={swipeEnabled}
+                        isSwipeOpen={swipedConversationId === conversation.id}
+                        onSwipeOpenChange={setSwipedConversationId}
+                        onSelect={handleSelectItem}
                         onOpenTitleEdit={openTitleEditDialog}
                         onOpenDelete={openDeleteDialog}
+                        onSwipeDelete={handleSwipeDelete}
                     />
                 ))}
             </ul>
 
             {/* 加载指示器 */}
-            {isLoading && conversations.length === 0 && (
+            {isLoading && visibleConversations.length === 0 && (
                 <div className="flex justify-center items-center py-8" data-aipp-slot="chat-conversation-list-loading">
                     <div className="text-sm text-muted-foreground">加载中...</div>
                 </div>
@@ -472,7 +802,7 @@ const ConversationList = memo(function ConversationList({
                 </div>
             )}
 
-            {!hasMoreData && conversations.length > 0 && (
+            {!hasMoreData && visibleConversations.length > 0 && (
                 <div className="flex justify-center items-center py-4" data-aipp-slot="chat-conversation-list-end">
                     <div className="text-xs text-muted-foreground">已加载全部对话</div>
                 </div>
@@ -486,12 +816,21 @@ const ConversationList = memo(function ConversationList({
             />
 
             <ConfirmDialog
-                title={"确认删除对话"}
-                confirmText={`确定要删除对话 "${deleteConversationName}" 吗？此操作无法撤销。`}
+                title={deleteConversationRunning ? "会话正在运行中" : "确认删除对话"}
+                confirmText={
+                    deleteConversationRunning
+                        ? `对话 "${deleteConversationName}" 当前正在回复或等待审批，删除将中断当前状态且无法撤销。确定仍要删除吗？`
+                        : `确定要删除对话 "${deleteConversationName}" 吗？此操作无法撤销。`
+                }
                 onConfirm={() => {
-                    deleteConversation(deleteConversationId, {
+                    triggerHaptic("delete");
+                    void deleteConversation(deleteConversationId, {
                         onSuccess: () => {
                             refreshList();
+                            closeDeleteDialog();
+                        },
+                        onError: (error) => {
+                            toast.error(`删除对话失败：${String(error)}`);
                             closeDeleteDialog();
                         },
                     });

@@ -15,6 +15,7 @@ mod scheduler;
 mod proactive;
 mod skills;
 mod mobile_files;
+mod mobile_native;
 mod mobile_system_ui;
 mod slash;
 mod state;
@@ -736,6 +737,7 @@ pub fn run() {
         .register_uri_scheme_protocol(OFFICE_PREVIEW_SCHEME, handle_office_preview_protocol_request)
         .plugin(tauri_plugin_notification::init())
         .plugin(mobile_files::init())
+        .plugin(mobile_native::init())
         .plugin(host_bridge::peer::init())
         .plugin(mobile_system_ui::init())
         .plugin(webview_autofill::init())
@@ -1242,6 +1244,14 @@ pub fn run() {
             #[cfg(target_os = "android")]
             host_bridge::peer::bridge_connect,
             mobile_system_ui::set_android_status_bar_appearance,
+            mobile_native::mobile_get_notification_permission_status,
+            mobile_native::mobile_request_notification_permission,
+            mobile_native::mobile_open_notification_settings,
+            mobile_native::mobile_take_pending_intents,
+            mobile_native::mobile_cleanup_imported_file,
+            mobile_native::mobile_set_back_gesture_intercept_enabled,
+            mobile_native::mobile_mark_webview_ready,
+            mobile_native::mobile_trigger_haptic,
             api::skill_api::install_mobile_skill_archive,
             api::skill_api::get_mobile_skill_compatibility,
             open_attachment_with_default_app,
@@ -1650,6 +1660,7 @@ pub fn run() {
             get_platform,
             crate::api::mobile_capability::get_assistant_execution_capability,
             crate::api::mobile_recovery::get_mobile_recovery_snapshot,
+            crate::api::mobile_recovery::dismiss_mobile_interruption,
             crate::api::mobile_recovery::get_mobile_draft,
             crate::api::mobile_tasks::get_mobile_butler_overview,
             crate::api::mobile_tasks::stop_mobile_feishu_runtime,

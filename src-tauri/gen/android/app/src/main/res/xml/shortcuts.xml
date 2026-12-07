@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new_chat"
+        android:shortcutShortLabel="@string/shortcut_new_chat_short"
+        android:shortcutLongLabel="@string/shortcut_new_chat_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.xieisabug.aipp"
+            android:targetClass="com.xieisabug.aipp.MainActivity">
+            <extra android:name="aipp_action" android:value="shortcut" />
+            <extra android:name="aipp_shortcut_target" android:value="new_chat" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="collections"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_collections"
+        android:shortcutShortLabel="@string/shortcut_collections_short"
+        android:shortcutLongLabel="@string/shortcut_collections_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.xieisabug.aipp"
+            android:targetClass="com.xieisabug.aipp.MainActivity">
+            <extra android:name="aipp_action" android:value="shortcut" />
+            <extra android:name="aipp_shortcut_target" android:value="collections" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="tasks"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_tasks"
+        android:shortcutShortLabel="@string/shortcut_tasks_short"
+        android:shortcutLongLabel="@string/shortcut_tasks_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.xieisabug.aipp"
+            android:targetClass="com.xieisabug.aipp.MainActivity">
+            <extra android:name="aipp_action" android:value="shortcut" />
+            <extra android:name="aipp_shortcut_target" android:value="tasks" />
+        </intent>
+    </shortcut>
+</shortcuts>

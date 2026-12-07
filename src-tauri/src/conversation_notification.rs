@@ -91,6 +91,40 @@ pub(crate) fn show(app: &AppHandle, conversation: Option<i64>, title: String, bo
     show_buttons(app, conversation, title, body, reply_sound, Vec::new());
 }
 
+pub(crate) fn show_with_kind(
+    app: &AppHandle,
+    conversation: Option<i64>,
+    title: String,
+    body: String,
+    reply_sound: bool,
+    kind: &'static str,
+) {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "android")]
+        {
+            let _ = reply_sound;
+            if let Err(error) = crate::mobile_native::show_android_conversation_notification(
+                &app,
+                conversation,
+                &title,
+                &body,
+                kind,
+            ) {
+                tracing::warn!(?conversation, kind, %error, "cannot show android conversation notification");
+            }
+            return;
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = kind;
+            if let Err(error) = show_native(&app, conversation, &title, &body, reply_sound, &[]) {
+                tracing::warn!(?conversation, %error, "cannot show conversation notification");
+            }
+        }
+    });
+}
+
 fn show_buttons(app: &AppHandle, conversation: Option<i64>, title: String, body: String, reply_sound: bool, buttons: Vec<NativeButton>) {
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -142,10 +176,26 @@ use macos::show_native;
 pub(crate) use macos::initialize_macos;
 
 #[cfg(mobile)]
-fn show_native(app: &AppHandle, _conversation: Option<i64>, title: &str, body: &str, _reply_sound: bool, _buttons: &[NativeButton]) -> anyhow::Result<()> {
-    use tauri_plugin_notification::NotificationExt;
-    app.notification().builder().title(title).body(body).show()?;
-    Ok(())
+fn show_native(app: &AppHandle, conversation: Option<i64>, title: &str, body: &str, _reply_sound: bool, _buttons: &[NativeButton]) -> anyhow::Result<()> {
+    #[cfg(target_os = "android")]
+    {
+        crate::mobile_native::show_android_conversation_notification(
+            app,
+            conversation,
+            title,
+            body,
+            "completion",
+        )
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = conversation;
+        use tauri_plugin_notification::NotificationExt;
+        app.notification().builder().title(title).body(body).show()?;
+        Ok(())
+    }
 }
 
 #[cfg(all(test, desktop))]

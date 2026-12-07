@@ -111,3 +111,32 @@ fn test_mobile_draft_missing_attachments_defaults_for_old_payloads() {
     let draft: MobileDraft = serde_json::from_str(r#"{"content":"hi","attachments":[]}"#).unwrap();
     assert!(draft.missing_attachments.is_empty());
 }
+
+#[test]
+fn test_mobile_interruption_persists_marks_notified_and_clears() {
+    let conn = Connection::open_in_memory().unwrap();
+    initialize_drafts(&conn).unwrap();
+
+    write_interruption_row(
+        &conn,
+        42,
+        "stream",
+        "connection reset by peer while reading SSE",
+        "2026-12-07T03:00:00Z",
+        false,
+    )
+    .unwrap();
+
+    let (info, notified) = read_interruption_row(&conn, 42).unwrap().unwrap();
+    assert_eq!(info.conversation_id, 42);
+    assert_eq!(info.stage, "stream");
+    assert_eq!(info.reason, "connection reset by peer while reading SSE");
+    assert!(!notified);
+
+    mark_interruption_notified(&conn, 42).unwrap();
+    let (_, notified_after) = read_interruption_row(&conn, 42).unwrap().unwrap();
+    assert!(notified_after);
+
+    delete_interruption_row(&conn, 42).unwrap();
+    assert!(read_interruption_row(&conn, 42).unwrap().is_none());
+}

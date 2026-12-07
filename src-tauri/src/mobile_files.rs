@@ -31,7 +31,7 @@ pub fn require_attachment_path(app: &tauri::AppHandle, path: &std::path::Path) -
 
 #[tauri::command]
 pub async fn mobile_file_action(app: tauri::AppHandle, action: String, payload: Value) -> Result<Value, String> {
-    if !matches!(action.as_str(), "pick" | "save" | "share" | "open" | "print" | "copyImage") {
+    if !matches!(action.as_str(), "pick" | "capturePhoto" | "save" | "share" | "open" | "print" | "copyImage") {
         return Err(format!("MOBILE_FILE dispatch: unknown action {action}"));
     }
     #[cfg(target_os = "android")]

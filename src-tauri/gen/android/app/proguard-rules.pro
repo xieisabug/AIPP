@@ -21,5 +21,10 @@
 #-renamesourcefileattribute SourceFile
 -keep,includedescriptorclasses class org.rustls.platformverifier.** { *; }
 -keep class com.xieisabug.aipp.MobileFilesPlugin { *; }
+-keep class com.xieisabug.aipp.MobileNativePlugin { *; }
+-keep class com.xieisabug.aipp.MobileIntentRouter { *; }
+-keep class com.xieisabug.aipp.MobileFileImporter { *; }
+-keep class com.xieisabug.aipp.SystemUiPlugin { *; }
+-keep class com.xieisabug.aipp.SystemUiAppearanceArgs { *; }
 -keep class com.xieisabug.aipp.HostBridgePlugin { *; }
 -keep class com.xieisabug.aipp.MobileFileArgs { *; }

@@ -1,10 +1,10 @@
-import { ReactNode, CSSProperties } from 'react';
+import { forwardRef, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
 
-interface CircleButtonProps {
+interface CircleButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {
     primary?: boolean;
     size?: 'mini' | 'small' | 'medium' | 'large';
     icon: ReactNode;
-    onClick: React.MouseEventHandler<HTMLButtonElement>;
+    onClick?: React.MouseEventHandler<HTMLButtonElement>;
     className?: string;
     type?: 'submit' | 'button';
     style?: CSSProperties;
@@ -18,23 +18,20 @@ interface CircleButtonProps {
     customVisual?: boolean;
 }
 
-const CircleButton: React.FC<CircleButtonProps> = ({
+const CircleButton = forwardRef<HTMLButtonElement, CircleButtonProps>(({
     primary,
     icon,
     type,
-    onClick,
     className,
     size,
-    style,
-    disabled,
     title,
     'aria-label': ariaLabel,
-    'aria-pressed': ariaPressed,
     dataThemeSlot,
     dataAippSlot,
     dataState,
     customVisual,
-}) => {
+    ...rest
+}, ref) => {
     const sizeClasses = {
         mini: 'h-6 w-6 rounded-[12px]',
         small: 'h-8 w-8 rounded-2xl',
@@ -42,22 +39,22 @@ const CircleButton: React.FC<CircleButtonProps> = ({
         large: 'h-14 w-14 rounded-[28px]'
     };
 
-    return <button 
-        onClick={onClick} 
+    return <button
+        {...rest}
+        ref={ref}
         className={`fixed border border-primary flex items-center justify-center cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 ${primary && !customVisual ? 'border-0 bg-action' : ''} ${customVisual ? 'border-0 bg-transparent overflow-visible' : 'aipp-icon-button'} ${sizeClasses[size || 'medium']} ${className || ''}`}
         type={type || 'button'}
-        style={style}
-        disabled={disabled}
         title={title ?? ariaLabel}
         data-theme-slot={dataThemeSlot}
         data-aipp-slot={dataAippSlot}
-        data-state={dataState}
+        {...(dataState !== undefined ? { "data-state": dataState } : {})}
         data-custom-visual={customVisual ? "true" : undefined}
         aria-label={ariaLabel}
-        aria-pressed={ariaPressed}
     >
         {icon}
-    </button>
-}
+    </button>;
+});
+
+CircleButton.displayName = 'CircleButton';
 
 export default CircleButton;

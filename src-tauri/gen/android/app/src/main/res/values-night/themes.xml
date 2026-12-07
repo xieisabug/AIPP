@@ -1,6 +1,13 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <!-- Base application theme. -->
+    <!-- Base application theme (Night). -->
     <style name="Theme.aipp" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <!-- Customize your theme here. -->
+        <item name="android:windowBackground">#09090B</item>
+    </style>
+
+    <!-- Android 12+ SplashScreen theme (Night, avoids white flash) (#257) -->
+    <style name="Theme.aipp.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#09090B</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="postSplashScreenTheme">@style/Theme.aipp</item>
     </style>
 </resources>

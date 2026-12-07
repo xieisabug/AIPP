@@ -58,6 +58,16 @@ import { AntiLeakageProvider } from "../contexts/AntiLeakageContext";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "../components/ui/sheet";
 import { Button } from "../components/ui/button";
 import { Menu, PanelRight, Plus } from "lucide-react";
+import { toast } from "sonner";
+import { invoke } from "@tauri-apps/api/core";
+import {
+    MOBILE_NEW_CHAT_EVENT,
+    MOBILE_OPEN_CONVERSATION_EVENT,
+} from "@/services/mobileNativeService";
+import {
+    consumePendingMobileNewChat,
+    drainMobileConversationTargets,
+} from "@/mobile/mobileIntentQueue";
 import {
     runScrollPerformanceProbe,
     waitForAnimationFrames,
@@ -437,6 +447,89 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
             setSidebarOpen(false);
         }
     }, [isMobile]);
+
+    // 移动端统一入口事件：通知点击定位会话（#251）与桌面图标快捷方式新建对话（#257）
+    useEffect(() => {
+        if (!isMobilePlatform) return;
+        const processConversationTargets = async () => {
+            const targets = drainMobileConversationTargets();
+            if (!targets.length) return;
+            const latest = targets[targets.length - 1];
+            setSearchOpen(false);
+            setSidebarOpen(false);
+            setPendingScrollMessageId(null);
+            try {
+                const exists = await invoke<boolean>("conversation_exists", {
+                    conversationId: latest.conversationId,
+                });
+                if (!exists) {
+                    toast.error(`目标会话 #${latest.conversationId} 已不存在或已被删除`);
+                    return;
+                }
+                handleSelectConversation(String(latest.conversationId));
+            } catch (error) {
+                toast.error(`打开目标会话失败: ${String(error)}`);
+            }
+        };
+        const processNewChat = () => {
+            if (!consumePendingMobileNewChat()) return;
+            setSearchOpen(false);
+            handleNewConversation();
+        };
+
+        void processConversationTargets();
+        processNewChat();
+
+        const onOpenConversation = () => {
+            void processConversationTargets();
+        };
+        const onNewChat = () => {
+            processNewChat();
+        };
+        window.addEventListener(MOBILE_OPEN_CONVERSATION_EVENT, onOpenConversation);
+        window.addEventListener(MOBILE_NEW_CHAT_EVENT, onNewChat);
+        return () => {
+            window.removeEventListener(MOBILE_OPEN_CONVERSATION_EVENT, onOpenConversation);
+            window.removeEventListener(MOBILE_NEW_CHAT_EVENT, onNewChat);
+        };
+    }, [isMobilePlatform, handleSelectConversation, handleNewConversation]);
+
+    // 移动端会话抽屉内左滑关闭手势（#258）：避开屏幕边缘系统返回手势，不与列表项左滑删除冲突。
+    const drawerSwipeStartRef = useRef<{ x: number; y: number; active: boolean } | null>(null);
+    const handleDrawerTouchStart = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+        if (event.touches.length !== 1) return;
+        const touch = event.touches[0];
+        // Avoid left/right 24px edge zones owned by Android gesture navigation.
+        if (touch.clientX < 24) {
+            drawerSwipeStartRef.current = null;
+            return;
+        }
+        // If touch originates inside a conversation row with swipe-to-delete enabled, let the row own horizontal left swipes.
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('[data-aipp-slot="chat-conversation-list-item"]')) {
+            drawerSwipeStartRef.current = null;
+            return;
+        }
+        drawerSwipeStartRef.current = { x: touch.clientX, y: touch.clientY, active: true };
+    }, []);
+    const handleDrawerTouchMove = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+        const start = drawerSwipeStartRef.current;
+        if (!start?.active || event.touches.length !== 1) return;
+        const touch = event.touches[0];
+        const dx = touch.clientX - start.x;
+        const dy = touch.clientY - start.y;
+        if (Math.abs(dy) > 36 && Math.abs(dy) > Math.abs(dx)) {
+            start.active = false;
+            return;
+        }
+        if (dx < -64 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+            start.active = false;
+            setSidebarOpen(false);
+        }
+    }, []);
+    const handleDrawerTouchEnd = useCallback(() => {
+        drawerSwipeStartRef.current = null;
+    }, []);
 
     const handleConversationChange = useCallback((conv?: Conversation) => {
         setConversationKind(conv?.conversation_kind ?? "");
@@ -959,6 +1052,10 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                                 hideCloseButton
                                 // 关闭时不把焦点还给菜单按钮：否则从抽屉打开搜索后，约 300ms 的关闭动画结束会抢走搜索框焦点、收起键盘。
                                 onCloseAutoFocus={event => event.preventDefault()}
+                                onTouchStart={handleDrawerTouchStart}
+                                onTouchMove={handleDrawerTouchMove}
+                                onTouchEnd={handleDrawerTouchEnd}
+                                onTouchCancel={handleDrawerTouchEnd}
                                 data-aipp-slot="chat-mobile-sidebar"
                             >
                                 <SheetTitle className="sr-only">导航菜单</SheetTitle>

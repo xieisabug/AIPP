@@ -7,6 +7,14 @@ use crate::db::conversation_db::{AttachmentType, ConversationDatabase, MessageAt
 use crate::db::mcp_db::MCPDatabase;
 use crate::state::activity_state::ConversationActivityManager;
 
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct MobileInterruptionInfo {
+    pub conversation_id: i64,
+    pub stage: String,
+    pub reason: String,
+    pub occurred_at: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct MobileRecoverySnapshot {
     pub conversation_id: i64,
@@ -14,6 +22,7 @@ pub struct MobileRecoverySnapshot {
     pub unknown_tool_ids: Vec<i64>,
     pub incomplete_message_ids: Vec<i64>,
     pub missing_attachment_ids: Vec<i64>,
+    pub interruption: Option<MobileInterruptionInfo>,
     pub source: &'static str,
 }
 
@@ -65,9 +74,89 @@ pub async fn get_mobile_recovery_snapshot(
                 if attachment_missing(&attachment) { missing.insert(attachment.id); }
             }
         }
-        (unknown, incomplete.into_iter().collect(), missing.into_iter().collect())
+        (
+            unknown,
+            incomplete.into_iter().collect::<Vec<i64>>(),
+            missing.into_iter().collect::<Vec<i64>>(),
+        )
     };
-    Ok(MobileRecoverySnapshot { conversation_id, local_running, unknown_tool_ids, incomplete_message_ids, missing_attachment_ids, source: "local_runtime_and_persisted_history" })
+    let mut interruption = with_draft_db(app_handle.clone(), move |conn| {
+        read_interruption_row(conn, conversation_id).map_err(|e| e.to_string())
+    })
+    .await
+    .ok()
+    .flatten();
+
+    // If process kill or background freeze left incomplete assistant messages with no explicit
+    // interruption record yet, synthesize a traceable record so RecoveryNotice and notification match.
+    if !local_running && !incomplete_message_ids.is_empty() && interruption.is_none() {
+        let ids_text = incomplete_message_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let synthetic_reason = format!(
+            "应用在后台被系统冻结或进程被回收，未完成消息 #{}（会话 #{}）",
+            ids_text, conversation_id
+        );
+        let occurred_at = chrono::Utc::now().to_rfc3339();
+        let _ = with_draft_db(app_handle.clone(), {
+            let reason = synthetic_reason.clone();
+            let occurred_at = occurred_at.clone();
+            move |conn| {
+                write_interruption_row(conn, conversation_id, "process_freeze", &reason, &occurred_at, false)
+                    .map_err(|e| e.to_string())
+            }
+        })
+        .await;
+        interruption = Some((
+            MobileInterruptionInfo {
+                conversation_id,
+                stage: "process_freeze".to_string(),
+                reason: synthetic_reason,
+                occurred_at,
+            },
+            false,
+        ));
+    }
+
+    // On mobile, emit a one-shot "reply interrupted" notification when returning to foreground
+    // if an unnotified interruption exists and the user enabled `notification_on_completion`.
+    #[cfg(mobile)]
+    if let Some((ref info, notified)) = interruption {
+        if !notified && !local_running {
+            let config_feature_map = app_handle
+                .state::<crate::FeatureConfigState>()
+                .config_feature_map
+                .lock()
+                .await
+                .clone();
+            let sent = crate::api::ai::agent_completion::notify_interruption(
+                &app_handle,
+                conversation_id,
+                &info.stage,
+                &info.reason,
+                &config_feature_map,
+                true,
+            );
+            if sent {
+                let _ = with_draft_db(app_handle.clone(), move |conn| {
+                    mark_interruption_notified(conn, conversation_id).map_err(|e| e.to_string())
+                })
+                .await;
+            }
+        }
+    }
+
+    Ok(MobileRecoverySnapshot {
+        conversation_id,
+        local_running,
+        unknown_tool_ids,
+        incomplete_message_ids,
+        missing_attachment_ids,
+        interruption: interruption.map(|(info, _)| info),
+        source: "local_runtime_and_persisted_history",
+    })
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -101,6 +190,13 @@ fn initialize_drafts(conn: &Connection) -> rusqlite::Result<()> {
             conversation_key TEXT PRIMARY KEY,
             content TEXT NOT NULL,
             attachments_json TEXT NOT NULL DEFAULT '[]'
+        );
+        CREATE TABLE IF NOT EXISTS mobile_interruption (
+            conversation_id INTEGER PRIMARY KEY,
+            stage TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            occurred_at TEXT NOT NULL,
+            notified INTEGER NOT NULL DEFAULT 0
         );",
     )?;
     // Older installs only had content; ignore duplicate-column errors.
@@ -109,6 +205,111 @@ fn initialize_drafts(conn: &Connection) -> rusqlite::Result<()> {
         [],
     );
     Ok(())
+}
+
+fn write_interruption_row(
+    conn: &Connection,
+    conversation_id: i64,
+    stage: &str,
+    reason: &str,
+    occurred_at: &str,
+    notified: bool,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO mobile_interruption(conversation_id, stage, reason, occurred_at, notified)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(conversation_id) DO UPDATE SET
+            stage=excluded.stage,
+            reason=excluded.reason,
+            occurred_at=excluded.occurred_at,
+            notified=excluded.notified",
+        params![conversation_id, stage, reason, occurred_at, if notified { 1 } else { 0 }],
+    )?;
+    Ok(())
+}
+
+fn read_interruption_row(
+    conn: &Connection,
+    conversation_id: i64,
+) -> rusqlite::Result<Option<(MobileInterruptionInfo, bool)>> {
+    conn.query_row(
+        "SELECT conversation_id, stage, reason, occurred_at, notified
+         FROM mobile_interruption
+         WHERE conversation_id=?1",
+        [conversation_id],
+        |row| {
+            Ok((
+                MobileInterruptionInfo {
+                    conversation_id: row.get(0)?,
+                    stage: row.get(1)?,
+                    reason: row.get(2)?,
+                    occurred_at: row.get(3)?,
+                },
+                row.get::<_, i64>(4)? != 0,
+            ))
+        },
+    )
+    .optional()
+}
+
+#[allow(dead_code)]
+fn mark_interruption_notified(conn: &Connection, conversation_id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE mobile_interruption SET notified=1 WHERE conversation_id=?1",
+        [conversation_id],
+    )?;
+    Ok(())
+}
+
+fn delete_interruption_row(conn: &Connection, conversation_id: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM mobile_interruption WHERE conversation_id=?1",
+        [conversation_id],
+    )?;
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub(crate) async fn record_mobile_interruption(
+    app_handle: &tauri::AppHandle,
+    conversation_id: i64,
+    stage: &str,
+    reason: &str,
+    notified: bool,
+) {
+    let stage = stage.to_string();
+    let reason = reason.to_string();
+    let occurred_at = chrono::Utc::now().to_rfc3339();
+    if let Err(error) = with_draft_db(app_handle.clone(), move |conn| {
+        write_interruption_row(conn, conversation_id, &stage, &reason, &occurred_at, notified)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    {
+        tracing::warn!(conversation_id, %error, "failed to persist mobile interruption record");
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) async fn clear_mobile_interruption(app_handle: &tauri::AppHandle, conversation_id: i64) {
+    if let Err(error) = with_draft_db(app_handle.clone(), move |conn| {
+        delete_interruption_row(conn, conversation_id).map_err(|e| e.to_string())
+    })
+    .await
+    {
+        tracing::warn!(conversation_id, %error, "failed to clear mobile interruption record");
+    }
+}
+
+#[tauri::command]
+pub async fn dismiss_mobile_interruption(
+    app_handle: tauri::AppHandle,
+    conversation_id: i64,
+) -> Result<(), String> {
+    with_draft_db(app_handle, move |conn| {
+        delete_interruption_row(conn, conversation_id).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 fn write_draft(conn: &Connection, key: &str, content: &str, attachment_ids: &[i64]) -> rusqlite::Result<()> {
