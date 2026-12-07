@@ -61,9 +61,10 @@ fn test_driver_multi_workspace_capability_matrix() {
     assert!(driver_supports_multi_workspace("claude_sdk"));
     assert!(driver_supports_multi_workspace("codex_app_server"));
     assert!(!driver_supports_multi_workspace("acp"));
-    assert!(!driver_supports_multi_workspace("kiro"));
-    assert!(!driver_supports_multi_workspace("cursor"));
-    assert!(!driver_supports_multi_workspace("opencode"));
+    assert!(!driver_supports_multi_workspace("pi"));
+    for driver in ["kiro", "cursor", "opencode", "antigravity"] {
+        assert!(driver_supports_multi_workspace(driver), "{driver}");
+    }
 }
 
 #[test]
@@ -142,4 +143,6 @@ fn test_apply_conversation_overrides_preserves_primary_and_handles_removed_tombs
     assert_eq!(resolved.slots[0].worktree_id, Some(99));
     assert!(resolved.slots[0].is_primary);
     assert!(!resolved.slots[1].is_primary);
+    assert!(resolved.replacement_is_primary(&normalize_slot_key("E:/repos/app")));
+    assert!(!resolved.replacement_is_primary(&normalize_slot_key("E:/repos/shared")));
 }

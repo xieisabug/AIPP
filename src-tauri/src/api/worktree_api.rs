@@ -17,7 +17,7 @@ use crate::api::agent_workspace_api::{
     exec_git, find_repo_root, git_status_for_dir, run_git, validate_branch_name, GitKind,
 };
 use crate::api::ai::working_directory::{
-    driver_supports_multi_workspace, provider_api_supports_multi_workspace,
+    apply_conversation_overrides, driver_supports_multi_workspace, provider_api_supports_multi_workspace,
     resolve_assistant_workspaces, resolve_conversation_workspaces,
 };
 use crate::api::ai::claude_sdk::{is_claude_code_provider, CLAUDE_SDK_API_TYPE};
@@ -896,7 +896,19 @@ pub async fn create_git_worktree(
         for assign in &request.group_assignments {
             let member = butler_group::member(&tx, assign.member_id)
                 .map_err(|err| format!("读取群成员 #{} 失败：{err}", assign.member_id))?;
-            let is_add = assign.mode == "add_additional";
+            let assistant_db = AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+            let llm_db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+            let is_add = match assign.mode.as_str() {
+                "replace_slot" => false,
+                "add_additional" => {
+                    let (_, _, multi) = inspect_assistant_driver(&assistant_db, &llm_db, member.assistant_id)?;
+                    if !multi {
+                        return Err(format!("{} 仅支持单个工作目录，无法追加附加工作区", member.name));
+                    }
+                    true
+                }
+                mode => return Err(format!("未知的工作区分配方式：{mode}")),
+            };
             let slot_key = if is_add {
                 normalize_slot_key(&target_str)
             } else {
@@ -907,14 +919,20 @@ pub async fn create_git_worktree(
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| normalize_slot_key(&main_root_str))
             };
+            let base = resolve_assistant_workspaces(&assistant_db, &llm_db, member.assistant_id, true)
+                .map_err(|e| e.to_string())?;
+            let overrides = workspace_db::list_conversation_workspaces(&tx, member.conversation_id)
+                .map_err(|e| e.to_string())?;
+            let resolved = apply_conversation_overrides(base, &overrides, true).map_err(|e| e.to_string())?;
+            let is_primary = !is_add && resolved.replacement_is_primary(&slot_key);
             workspace_db::upsert_conversation_workspace(
                 &tx,
                 member.conversation_id,
                 &slot_key,
                 &target_str,
                 Some(worktree.id),
-                !is_add,
-                if is_add { 10 } else { 0 },
+                is_primary,
+                if is_primary { 0 } else { 10 },
                 if is_add { "added" } else { "override" },
                 assign.trust_for_conversation,
             )
@@ -1560,12 +1578,7 @@ pub async fn assign_group_member_workspace(
                     .filter(|s| !s.is_empty())
                     .or_else(|| resolved.slots.first().map(|s| s.slot_key.clone()))
                     .unwrap_or_else(|| normalize_slot_key(trimmed));
-                let is_primary = resolved
-                    .slots
-                    .iter()
-                    .find(|s| s.slot_key == slot_key)
-                    .map(|s| s.is_primary)
-                    .unwrap_or(true);
+                let is_primary = resolved.replacement_is_primary(&slot_key);
                 let sort_order = if is_primary { 0 } else { 10 };
                 let resolved_wt_id = worktree_id.or_else(|| {
                     workspace_db::find_worktree_by_path(&conn, trimmed)

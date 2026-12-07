@@ -31,6 +31,21 @@ test('should pass the scoped MCP configuration to Cursor without enabling agent 
   await runtime.close();
 });
 
+test('Cursor supplies the requested workspace roots on create and again on resume', async () => {
+  const calls = [];
+  const agent = { agentId: 's1', async close() {} };
+  const sdk = { Agent: {
+    async create(options) { calls.push(options.local); return agent; },
+    async resume(_id, options) { calls.push(options.local); return agent; },
+  } };
+  for (const [session, additionalDirectories] of [[undefined, ['/lib', '/shared']], ['s1', ['/shared']], ['s1', []]]) {
+    await (await openCursor({ cwd: '/app', session, additionalDirectories }, () => {}, { sdk })).close();
+  }
+  assert.deepEqual(calls.map(({ cwd, dirs }) => [cwd, dirs]), [
+    ['/app', ['/lib', '/shared']], ['/app', ['/shared']], ['/app', []],
+  ]);
+});
+
 test('should select the SDK HTTP/1.1 stream when the provider enables its proxy', async () => {
   const sdk = cursorFixture().sdk;
   if (!process.allowedNodeEnvironmentFlags.has('--use-env-proxy')) {

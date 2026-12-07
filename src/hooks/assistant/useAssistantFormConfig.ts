@@ -213,6 +213,15 @@ export const useAssistantFormConfig = ({
             const isNativeAgentProvider = ["pi", "cursor", "opencode", "kiro", "antigravity"].includes(agentApiType);
             // Legacy ACP providers can launch the official CLI directly. The claude-code-acp adapter uses ACP permissions.
             const usesClaudeCli = usesClaudePermissionMode(agentApiType, providerConfigMap);
+            const workspaceHints: Record<string, string> = {
+                claude_sdk: "Claude Code 启动时通过 --add-dir 载入这些目录",
+                codex_app_server: "Codex 在 workspace-write 模式下将这些目录加入可写范围",
+                cursor: "Cursor 从这些目录加载项目上下文、规则和 Skills",
+                kiro: "Kiro 在新建或恢复会话时载入这些目录，需要 CLI 支持多工作区",
+                antigravity: "Antigravity 在新建或恢复会话时载入这些目录，需要 ACP 程序支持多工作区",
+                opencode: "OpenCode 可按绝对路径访问这些目录，读写仍受工具权限控制",
+            };
+            const workspaceHint = workspaceHints[usesClaudeCli ? "claude_sdk" : agentApiType];
             const selectedAgentModel = agentModelOptions.find(option =>
                 option.code === `${currentAssistant.model[0]?.model_code}%%${currentProviderId}`
             ) ?? agentModelOptions.find(option => option.is_default);
@@ -342,32 +351,28 @@ export const useAssistantFormConfig = ({
                     key: "acp_working_directory",
                     config: {
                         type: "folder-picker" as const,
-                        label: (isCodexProvider || agentApiType === "claude_sdk" || usesClaudeCli) ? "主工作区" : "工作目录",
+                        label: workspaceHint ? "主工作区" : "工作目录",
                         value: getAcpConfigValue("acp_working_directory", ""),
                         placeholder: "选择工作目录",
-                        tooltip: (isCodexProvider || agentApiType === "claude_sdk" || usesClaudeCli)
+                        tooltip: workspaceHint
                             ? "智能体进程的主工作目录（cwd），可在下方继续添加附加工作区"
                             : "智能体在此目录中运行（当前驱动仅支持单个工作目录）",
                         onChange: (value: string | boolean) =>
                             handleConfigChange("acp_working_directory", value, "string"),
                     },
                 },
-                ...((isCodexProvider || agentApiType === "claude_sdk" || usesClaudeCli)
+                ...(workspaceHint
                     ? [{
                         key: "additional_workspaces",
                         config: {
                             type: "custom" as const,
                             label: "附加工作区",
-                            tooltip: isCodexProvider
-                                ? "Codex 在 workspace-write 沙箱下会将这些目录并入 writableRoots"
-                                : "Claude Code 启动时会通过 --add-dir 传入这些附加目录",
+                            tooltip: workspaceHint,
                             customRender: () => React.createElement(AssistantWorkspaceFieldDisplay, {
                                 assistantId: currentAssistant.assistant.id,
                                 mode: "agent_additional" as const,
                                 primaryPath: getAcpConfigValue("acp_working_directory", ""),
-                                driverHint: isCodexProvider
-                                    ? "Codex 会在 workspace-write 模式下将这些附加目录并入 writableRoots"
-                                    : "Claude Code 启动时会通过 --add-dir 传入这些附加目录",
+                                driverHint: workspaceHint,
                             }),
                         },
                     }]

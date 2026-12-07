@@ -28,6 +28,10 @@ pub struct ConversationWorkspaces {
 }
 
 impl ConversationWorkspaces {
+    pub(crate) fn replacement_is_primary(&self, slot_key: &str) -> bool {
+        self.slots.iter().find(|slot| slot.slot_key == slot_key).is_none_or(|slot| slot.is_primary)
+    }
+
     pub fn all_paths(&self) -> Vec<PathBuf> {
         let mut out = Vec::new();
         if let Some(primary) = &self.primary {
@@ -44,7 +48,7 @@ impl ConversationWorkspaces {
 
 /// Drivers that natively accept multiple workspace roots alongside the primary cwd.
 pub(crate) fn driver_supports_multi_workspace(driver_id: &str) -> bool {
-    matches!(driver_id, "claude_sdk" | "codex_app_server")
+    matches!(driver_id, "claude_sdk" | "codex_app_server" | "cursor" | "kiro" | "antigravity" | "opencode")
 }
 
 /// Whether a provider `api_type` supports multiple workspaces on an Agent assistant.
@@ -139,8 +143,8 @@ pub(crate) fn resolve_assistant_workspaces(
                 path: text,
                 is_primary: true,
                 worktree_id: None,
+                trusted: source != "home_fallback",
                 source,
-                trusted: true,
             });
         }
 
@@ -353,6 +357,7 @@ pub(crate) fn verify_and_record_agent_workspaces(
         )));
     }
     let effective_additional = if driver_supports_multi_workspace(driver_id) {
+        let mut directories = Vec::with_capacity(additional.len());
         for dir in additional {
             if !dir.is_dir() {
                 return Err(AppError::ProviderError(format!(
@@ -360,8 +365,11 @@ pub(crate) fn verify_and_record_agent_workspaces(
                     dir.display()
                 )));
             }
+            directories.push(std::path::absolute(dir).map_err(|e| AppError::ProviderError(format!(
+                "无法解析附加工作区目录 {}：{e}", dir.display()
+            )))?);
         }
-        additional.to_vec()
+        directories
     } else {
         Vec::new()
     };

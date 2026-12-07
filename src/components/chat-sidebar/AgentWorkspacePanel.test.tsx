@@ -87,9 +87,31 @@ function renderPanel(props: Partial<React.ComponentProps<typeof AgentWorkspacePa
 describe("AgentWorkspacePanel", () => {
     beforeEach(() => {
         clearAllMockHandlers();
+        mockInvokeHandler("get_conversation_workspaces_info", () => ({ is_agent: true, multi_workspace: false, workspaces: [] }));
         invoke.mockClear();
         toastMock.success.mockReset();
         toastMock.error.mockReset();
+    });
+
+    it("keeps a removed assistant workspace out of subsequent turns", async () => {
+        const workspaces = ["app", "lib"].map((name, index) => ({
+            slot_key: name, path: `E:/${name}`, repo_name: name, is_primary: index === 0,
+            is_repo: false, exists: true, trusted: true, source: "assistant_workspace",
+        }));
+        const info = { multi_workspace: true, workspaces };
+        mockInvokeHandler("get_conversation_workspaces_info", () => info);
+        mockInvokeHandler("get_agent_git_status", () => repoStatus({ is_repo: false }));
+        mockInvokeHandler("update_conversation_workspaces", () => ({ ...info, workspaces: workspaces.slice(0, 1) }));
+        const user = userEvent.setup();
+        renderPanel();
+        await user.click(await screen.findByTitle("E:/app"));
+        await user.click(await screen.findByTitle("移除附加工作区"));
+        expect(invoke).toHaveBeenCalledWith("update_conversation_workspaces", {
+            conversationId: 42, entries: [
+                expect.objectContaining({ slot_key: "app", is_primary: true }),
+                expect.objectContaining({ slot_key: "lib", origin: "removed", trusted: false }),
+            ],
+        });
     });
 
     it("should show branch, commit, diff stats and compact rows for a git repo", async () => {

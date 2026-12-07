@@ -280,7 +280,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                 worktree_id: w.worktree_id ?? null,
                 is_primary: w.is_primary,
                 sort_order: idx,
-                origin: w.source === "added" ? "added" : "override",
+                origin: w.source === "conversation_added" ? "added" : "override",
                 trusted: w.trusted,
             })),
         [],
@@ -336,7 +336,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                 remaining[0].is_primary = true;
             }
             // Keep a removed tombstone when removing an assistant-default slot
-            if (target && target.source === "assistant_default") {
+            if (target && target.source !== "conversation_added") {
                 remaining.push({
                     slot_key: target.slot_key,
                     path: target.path,

@@ -7,6 +7,35 @@ import { tick } from './test-helpers.mjs';
 
 import { acpFixture as fixture, select } from './acp-native-test-helpers.mjs';
 
+test('Kiro and Antigravity send workspace roots on negotiated session lifecycle requests', async () => {
+  const dirs = [resolve('shared folder'), resolve('lib')];
+  for (const driver of ['kiro', 'antigravity']) {
+    const methods = driver === 'kiro' ? ['session/new', 'session/resume', 'session/load'] : ['session/new', 'session/resume'];
+    for (const method of methods) {
+      const f = fixture({ capabilities: { loadSession: method !== 'session/resume', sessionCapabilities: {
+        ...(driver === 'antigravity' ? { additionalDirectories: {} } : {}), resume: {},
+      } } });
+      const runtime = await f.open(driver, { session: method === 'session/new' ? undefined : 's1', additionalDirectories: dirs });
+      try {
+        const params = f.commands.find(c => c.method === method).params;
+        assert.equal(params.cwd, process.cwd());
+        assert.deepEqual(params.additionalDirectories, dirs);
+      } finally { await runtime.close(); }
+    }
+  }
+  const unsupported = fixture();
+  await assert.rejects(unsupported.open('antigravity', { additionalDirectories: dirs }), /附加工作区/);
+  assert.ok(!unsupported.commands.some(c => c.method === 'session/new'));
+  for (const driver of ['kiro', 'antigravity']) {
+    const f = fixture({ capabilities: { loadSession: true, sessionCapabilities: { additionalDirectories: {} } } });
+    const runtime = await f.open(driver, { session: 's1', additionalDirectories: [] });
+    try {
+      const restore = f.commands.find(c => ['session/load', 'session/resume'].includes(c.method));
+      assert.deepEqual(restore.params.additionalDirectories, []);
+    } finally { await runtime.close(); }
+  }
+});
+
 test('Antigravity uses the selected model’s advertised effort option and preserves resumed sessions', async () => {
   const modes = select('mode', ['default']);
   const model = select('model', ['a', 'b']);

@@ -2,6 +2,42 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openOpenCode } from './opencode.mjs';
 import { tick, openCodeFixture } from './test-helpers.mjs';
+import workspacePermissions from './opencode-workspaces.mjs';
+
+test('OpenCode exposes only this turn configuration’s workspace paths and retains native tool policies', async () => {
+  const dirs = ['/lib space', '/shared'];
+  const f = openCodeFixture();
+  const runtime = await openOpenCode({ cwd: '/app', session: 's1', additionalDirectories: dirs, butlerInstructions: 'role' }, () => {}, f);
+  try {
+    const { env, cwd } = f.launches[0][2];
+    assert.equal(cwd, '/app');
+    assert.deepEqual(JSON.parse(env.AIPP_OPENCODE_WORKSPACES), dirs);
+    assert.ok(JSON.parse(env.OPENCODE_CONFIG_CONTENT).plugin.some(p => p.endsWith('/opencode-workspaces.mjs')));
+    await runtime.prompt('task', 'turn');
+    assert.ok(f.requests.find(r => r.path.endsWith('/prompt_async')).body.system.includes(JSON.stringify(dirs)));
+  } finally { await runtime.close(); }
+
+  const previous = process.env.AIPP_OPENCODE_WORKSPACES;
+  process.env.AIPP_OPENCODE_WORKSPACES = JSON.stringify([...dirs, '/skip*']);
+  try {
+    const hook = await workspacePermissions();
+    const explicit = { '/lib space/private/*': 'deny', '/shared/*': 'ask' };
+    const config = { permission: { read: { '*.env': 'deny' }, external_directory: explicit } };
+    hook.config(config);
+    assert.deepEqual(Object.entries(config.permission.external_directory), [
+      ['/lib space/*', 'allow'], ...Object.entries(explicit),
+    ]);
+    assert.deepEqual(config.permission.read, { '*.env': 'deny' });
+    for (const permission of ['deny', { '*': 'ask' }, { external_directory: 'deny' }]) {
+      const inherited = { permission };
+      hook.config(inherited);
+      assert.equal(inherited.permission, permission);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.AIPP_OPENCODE_WORKSPACES;
+    else process.env.AIPP_OPENCODE_WORKSPACES = previous;
+  }
+});
 
 test('OpenCode posts steering into the busy session and preserves its original turn', async () => {
   const f = openCodeFixture();

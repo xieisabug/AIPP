@@ -26,6 +26,12 @@ export async function openOpenCode(config, emit, dependencies = {}) {
   const rule = config.opencode_permission ?? 'default';
   if (!['default', 'ask', 'allow', 'deny'].includes(rule)) throw new Error(`Unsupported OpenCode permission: ${rule}`);
   const env = { ...process.env, OPENCODE_SERVER_PASSWORD: password };
+  const directories = config.additionalDirectories ?? [];
+  const workspacePlugin = new URL('./opencode-workspaces.mjs', import.meta.url).href;
+  if (directories.length) {
+    nativeConfig.plugin = [...(nativeConfig.plugin ?? []), workspacePlugin];
+    env.AIPP_OPENCODE_WORKSPACES = JSON.stringify(directories);
+  }
   if (rule !== 'default') {
     const inherited = config.textOnly ? {} : JSON.parse(env.OPENCODE_PERMISSION || '{}');
     env.OPENCODE_PERMISSION = JSON.stringify({ '*': rule, ...(inherited && typeof inherited === 'object'
@@ -114,7 +120,7 @@ export async function openOpenCode(config, emit, dependencies = {}) {
           if (owners.length === 1 && owners[0] === 'aipp' && servers.aipp.status === 'connected'
             && source?.type === 'local' && isDeepStrictEqual(source.command, nativeConfig.mcp.aipp.command)
             && isDeepStrictEqual(source.environment ?? {}, config.mcp.env ?? {})
-            && !settings.plugin?.length) {
+            && (settings.plugin ?? []).every(plugin => directories.length && plugin === workspacePlugin)) {
             // A before-tool plugin may rewrite the model's arguments. Only use an unmodified running call.
             for (const wait of [0, 75, 250]) {
               if (wait) await delay(wait);
@@ -257,8 +263,11 @@ export async function openOpenCode(config, emit, dependencies = {}) {
       if (!closing) throw new Error('OpenCode event stream ended unexpectedly');
     };
     void consume().catch(error => { if (!closing) emit({ type: 'fatal', error: error.message }); });
+    const system = [config.butlerInstructions, directories.length
+      ? `Additional workspace directories (use absolute paths): ${JSON.stringify(directories)}` : null]
+      .filter(Boolean).join('\n\n');
     const submitPrompt = (text, images, documents) => api(`/session/${session}/prompt_async`, 'POST', {
-      ...(config.butlerInstructions ? { system: config.butlerInstructions } : {}),
+      ...(system ? { system } : {}),
       ...(model ? { model: splitModel(model) } : {}),
       ...(config.textOnly ? { tools: { '*': false } } : {}),
       parts: [{ type: 'text', text },

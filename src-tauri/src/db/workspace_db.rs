@@ -292,17 +292,19 @@ pub fn clear_conversation_workspaces(conn: &Connection, conversation_id: i64) ->
     Ok(())
 }
 
-/// Replace all explicit workspace bindings for a conversation atomically.
+/// Replace the visible selection. Keep hidden inherited slots until the user adds them back.
 pub fn replace_conversation_workspaces(
     conn: &Connection,
     conversation_id: i64,
     entries: &[ConversationWorkspaceInput],
 ) -> Result<()> {
     conn.execute(
-        "DELETE FROM conversation_workspace WHERE conversation_id = ?1",
+        "DELETE FROM conversation_workspace WHERE conversation_id = ?1 AND origin != 'removed'",
         params![conversation_id],
     )?;
-    let has_primary = entries.iter().any(|e| e.is_primary);
+    let is_visible = |e: &ConversationWorkspaceInput| !e.path.trim().is_empty() && e.origin.as_deref() != Some("removed");
+    let primary_index = entries.iter().position(|e| is_visible(e) && e.is_primary)
+        .or_else(|| entries.iter().position(is_visible));
     for (idx, item) in entries.iter().enumerate() {
         let trimmed = item.path.trim();
         if trimmed.is_empty() {
@@ -314,7 +316,7 @@ pub fn replace_conversation_workspaces(
             .map(normalize_slot_key)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| normalize_slot_key(trimmed));
-        let is_primary = if has_primary { item.is_primary } else { idx == 0 };
+        let is_primary = primary_index == Some(idx);
         let origin = item.origin.as_deref().unwrap_or("override");
         let sort_order = if item.sort_order > 0 { item.sort_order } else { idx as i64 };
         conn.execute(
@@ -443,6 +445,29 @@ mod tests {
         .unwrap();
         schema(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn hidden_workspace_stays_removed_until_readded() {
+        let conn = test_conn();
+        conn.execute("INSERT INTO conversation (id) VALUES (1)", []).unwrap();
+        let mut workspace: ConversationWorkspaceInput = serde_json::from_value(serde_json::json!({
+            "path": "/repo/lib", "origin": "removed"
+        })).unwrap();
+        replace_conversation_workspaces(&conn, 1, std::slice::from_ref(&workspace)).unwrap();
+        replace_conversation_workspaces(&conn, 1, &[]).unwrap();
+        let rows = list_conversation_workspaces(&conn, 1).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].origin, "removed");
+        assert!(!rows[0].is_primary);
+
+        workspace.origin = Some("added".into());
+        workspace.trusted = true;
+        replace_conversation_workspaces(&conn, 1, &[workspace]).unwrap();
+        let rows = list_conversation_workspaces(&conn, 1).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].origin, "added");
+        assert!(rows[0].trusted);
     }
 
     #[test]

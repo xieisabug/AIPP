@@ -424,12 +424,21 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
     let instructionsPending = !sessionAppend && Boolean(config.butlerInstructions);
     const params = { cwd: config.cwd, mcpServers: config.mcp ? [{ name: 'aipp', command: config.mcp.command, args: config.mcp.args,
       env: Object.entries(config.mcp.env || {}).map(([name, value]) => ({ name, value: String(value) })) }] : [] };
+    const supportsDirectories = driver === 'kiro' || Boolean(init.agentCapabilities?.sessionCapabilities?.additionalDirectories);
+    if (config.additionalDirectories?.length || (config.session && supportsDirectories)) {
+      // Kiro's V3 session/new and session/load contract accepts this field directly.
+      if (!supportsDirectories) {
+        throw new Error(`${driver} 当前版本未声明支持附加工作区，请更新智能体或移除附加目录`);
+      }
+      params.additionalDirectories = config.additionalDirectories ?? [];
+    }
     const canResume = driver === 'antigravity' || Boolean(init.agentCapabilities?.sessionCapabilities?.resume);
     const canLoad = driver === 'kiro' && Boolean(init.agentCapabilities?.loadSession);
     if (sessionAppend) params._meta = { antigravity: { systemPrompt: { append: config.butlerInstructions } } };
     let result;
     if (config.session) {
-      const method = canResume ? 'session/resume' : 'session/load';
+      const useKiroWorkspaceLoad = driver === 'kiro' && canLoad && config.additionalDirectories?.length;
+      const method = canResume && !useKiroWorkspaceLoad ? 'session/resume' : 'session/load';
       if (method === 'session/load' && !canLoad) throw new Error(`${driver} does not support restoring this session`);
       session = config.session;
       result = await request(method, { ...params, sessionId: session });

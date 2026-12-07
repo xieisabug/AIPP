@@ -28,6 +28,27 @@ describe("NewChatComponent Agent Plan mode", () => {
         layout.isMobilePlatform = false;
     });
 
+    it("retains an explicit removal from the assistant's default workspace list", async () => {
+        const workspaces = ["app", "lib"].map((name, index) => ({
+            slot_key: name, path: `E:/${name}`, repo_name: name, is_primary: index === 0,
+            source: "assistant_workspace", exists: true, trusted: true,
+        }));
+        invokeMock.mockImplementation(async (command: string) => {
+            if (command === "get_assistant_workspaces_preview") return { is_agent: true, multi_workspace: true, workspaces };
+            if (command === "get_assistant") return { assistant: { assistant_type: 4 }, model: [], model_configs: [] };
+            return [];
+        });
+        const onChange = vi.fn();
+        render(<NewChatComponent selectedText="" selectedAssistant={1} setSelectedAssistant={vi.fn()}
+            assistants={[{ id: 1, name: "Agent", assistant_type: 4 }]} selectedModel="" selectedEffort=""
+            onAgentConfigChange={vi.fn()} onInitialWorkspacesChange={onChange} />);
+        fireEvent.click(await screen.findByTitle("移除工作区"));
+        expect(onChange).toHaveBeenLastCalledWith([
+            expect.objectContaining({ slot_key: "app", is_primary: true }),
+            expect.objectContaining({ slot_key: "lib", origin: "removed", trusted: false }),
+        ]);
+    });
+
     it.each([
         ["codex_app_server", "Codex"],
         ["claude_sdk", "Claude Code"],

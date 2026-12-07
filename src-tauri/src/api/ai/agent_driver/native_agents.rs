@@ -42,6 +42,7 @@ impl NativeDriver {
 
     fn declaration(self) -> AgentCapabilityDeclaration {
         AgentCapabilityDeclaration { respond_permission: Some(self.0 != "cursor"),
+            multi_workspace: crate::api::ai::working_directory::driver_supports_multi_workspace(self.0),
             image_input: Some(true), audio_input: Some(false), embedded_context_input: Some(matches!(self.0, "kiro" | "antigravity")),
             resume_session: (self.0 != "kiro").then_some(true), load_session: (self.0 != "kiro").then_some(false),
             ..AgentCapabilityDeclaration::unknown(true, true, self.attachment_input()) }
@@ -186,6 +187,13 @@ pub(crate) fn configure_instance(app: &tauri::AppHandle, provider_id: i64, drive
         let managed = env::managed_sdk_directory(app).map_err(error)?;
         let (directory, _) = env::cursor_sdk_directory(&config.cwd, config.wire["sdk_directory"].as_str(), Some(&managed));
         if !directory.is_dir() { return Err(error(format!("Cursor SDK 目录不存在：{}", directory.display()))); }
+        if config.wire["additionalDirectories"].as_array().is_some_and(|dirs| !dirs.is_empty()) {
+            let version = env::find_cursor_sdk(&directory).and_then(|(_, v)| v)
+                .and_then(|v| semver::Version::parse(&v).ok());
+            if !version.is_some_and(|v| v >= semver::Version::new(1, 0, 27)) {
+                return Err(error("Cursor 多工作区需要 @cursor/sdk 1.0.27 或更高版本，请在提供商设置中检查 SDK"));
+            }
+        }
         config.wire["sdk_directory"] = json!(directory);
     }
     Ok(())
@@ -264,14 +272,20 @@ struct Prepared {
 impl PreparedAgentSession for Prepared {
     fn metadata(&self) -> AgentDriverMetadata { self.driver.metadata() }
     async fn finalize(&mut self, app: &tauri::AppHandle, cid: i64, payload: String) -> Result<(), AppError> {
-        if let Ok(resolved) = crate::api::ai::working_directory::resolve_conversation_workspaces(app, cid, true) {
-            if let Some(primary) = resolved.primary {
-                let _ = crate::api::ai::working_directory::verify_and_record_agent_workspaces(
-                    app, cid, self.driver.0, &primary, &[],
-                )?;
-                self.config.cwd = primary.clone();
-                self.config.wire["cwd"] = json!(primary);
+        let resolved = match crate::api::ai::working_directory::resolve_conversation_workspaces(app, cid, true) {
+            Ok(resolved) => resolved,
+            Err(_) if self.driver.0 == "pi" => Default::default(),
+            Err(err) => return Err(err),
+        };
+        if let Some(primary) = resolved.primary {
+            let additional = crate::api::ai::working_directory::verify_and_record_agent_workspaces(
+                app, cid, self.driver.0, &primary, &resolved.additional,
+            )?;
+            if !additional.is_empty() {
+                self.config.wire["additionalDirectories"] = json!(additional);
             }
+            self.config.wire["cwd"] = json!(primary);
+            self.config.cwd = primary;
         }
         configure_instance(app, self.instance.provider_id, self.driver.0, &mut self.config)?;
         let conversation = ConversationDatabase::new(app)?.conversation_repo()?.read(cid)?
@@ -419,6 +433,7 @@ async fn bridge_files() -> Result<BridgeFiles, String> {
         ("pi-extension.mjs", include_str!("native_agents/pi-extension.mjs")),
         ("cursor.mjs", include_str!("native_agents/cursor.mjs")),
         ("opencode.mjs", include_str!("native_agents/opencode.mjs")),
+        ("opencode-workspaces.mjs", include_str!("native_agents/opencode-workspaces.mjs")),
         ("acp-native.mjs", include_str!("native_agents/acp-native.mjs")),
         ("auth-browser.mjs", include_str!("native_agents/auth-browser.mjs")),
         ("tools.mjs", include_str!("native_agents/tools.mjs")),

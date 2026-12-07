@@ -99,6 +99,7 @@ export async function openCursor(config, emit, dependencies = {}) {
     model: { id: config.model || 'default' },
     mode: config.textOnly ? 'ask' : 'agent',
     local: { cwd: config.cwd, autoReview: review === 'on',
+      ...(config.session || config.additionalDirectories?.length ? { dirs: config.additionalDirectories ?? [] } : {}),
       settingSources: config.textOnly ? [] : ['project', 'user', 'team', 'mdm', 'plugins'], enableAgentRetries: false },
     ...(config.mcp ? { mcpServers: { aipp: config.mcp } } : {}),
     ...(apiKey ? { apiKey } : {}),

@@ -175,17 +175,21 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
 
     const emitDraftWorkspaces = (list: WorkspaceEntryInfo[]) => {
         setDraftWorkspaces(list);
-        onInitialWorkspacesChange?.(
-            list.map((w, idx) => ({
-                slot_key: w.slot_key,
-                path: w.path,
-                worktree_id: w.worktree_id,
-                is_primary: idx === 0,
-                sort_order: idx,
-                origin: idx === 0 ? "override" : "added",
-                trusted: true,
-            }))
-        );
+        const entries: ConversationWorkspaceInput[] = list.map((w, idx) => ({
+            slot_key: w.slot_key,
+            path: w.path,
+            worktree_id: w.worktree_id,
+            is_primary: idx === 0,
+            sort_order: idx,
+            origin: w.source === "conversation_added" ? "added" : "override",
+            trusted: w.trusted,
+        }));
+        for (const inherited of wsPreview?.workspaces ?? []) {
+            if (!list.some(w => w.slot_key === inherited.slot_key)) {
+                entries.push({ slot_key: inherited.slot_key, path: inherited.path, origin: "removed", trusted: false });
+            }
+        }
+        onInitialWorkspacesChange?.(entries);
     };
 
     useEffect(() => {
