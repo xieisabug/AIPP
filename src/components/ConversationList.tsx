@@ -40,6 +40,8 @@ import {
 } from "@/services/conversationSnapshotCache";
 
 const LONG_PRESS_DELAY_MS = 500;
+/** 触屏点按菜单外部后，等待这一下合成 click 的最长时间。 */
+const TAP_OUTSIDE_CLICK_WINDOW_MS = 800;
 const LONG_PRESS_MOVE_TOLERANCE_PX = 10;
 const SWIPE_DELETE_WIDTH_PX = 80;
 const SWIPE_EDGE_GUARD_PX = 24;
@@ -113,6 +115,28 @@ function useLongPress(enabled: boolean, onLongPress: () => void) {
             : { onPointerDown },
         consumeClick,
     };
+}
+
+/**
+ * 触屏点按菜单外部时只关闭菜单。
+ * Radix 在 pointerdown 就关闭菜单并恢复页面点击，而触屏的 click 在抬手后才按落点合成，
+ * 会落到手指下的会话上直接打开它。这里在捕获阶段吞掉这一次 click；
+ * 如果这一下其实是滚动（不产生 click），下一次按下或超时即撤销，不影响后续点按。
+ */
+function swallowNextTapClick() {
+    const cleanup = () => {
+        document.removeEventListener("click", swallow, true);
+        document.removeEventListener("pointerdown", cleanup, true);
+        window.clearTimeout(timer);
+    };
+    const swallow = (event: MouseEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+        cleanup();
+    };
+    document.addEventListener("click", swallow, true);
+    document.addEventListener("pointerdown", cleanup, true);
+    const timer = window.setTimeout(cleanup, TAP_OUTSIDE_CLICK_WINDOW_MS);
 }
 
 interface ConversationItemProps {
@@ -384,6 +408,9 @@ const ConversationItem = memo(function ConversationItem({
                         </DropdownMenuTrigger>
                         <DropdownMenuContent
                             data-aipp-slot="chat-conversation-item-menu"
+                            onPointerDownOutside={(event) => {
+                                if (event.detail.originalEvent.pointerType !== "mouse") swallowNextTapClick();
+                            }}
                             onClick={(e) => {
                                 // 阻止菜单内部点击冒泡到列表项
                                 e.stopPropagation();

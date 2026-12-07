@@ -135,6 +135,29 @@ describe("ConversationList touch menu trigger", () => {
         expect(onSelectConversation).not.toHaveBeenCalled();
     });
 
+    it("should only close the menu when tapping another conversation while it is open", async () => {
+        mockInvokeHandler("list_conversations", () => [row(1), row(2)]);
+        const { onSelectConversation } = show();
+        const first = (await screen.findByText("Chat 1")).closest("li")!;
+        const button = first.querySelector<HTMLButtonElement>('[data-aipp-slot="chat-conversation-item-menu-trigger"]')!;
+        fireEvent.pointerDown(button, { pointerType: "touch", button: 0 });
+        fireEvent.click(button);
+        expect(await screen.findByRole("menuitem", { name: "删除" })).toBeInTheDocument();
+        // Radix 在下一拍才开始监听外部按下
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+        const other = screen.getByText("Chat 2");
+        fireEvent.pointerDown(other, { pointerType: "touch", button: 0 });
+        fireEvent.click(other);
+        await waitFor(() => expect(screen.queryByRole("menuitem", { name: "删除" })).toBeNull());
+        expect(onSelectConversation).not.toHaveBeenCalled();
+
+        // 菜单关闭后的下一次点按正常打开会话
+        fireEvent.pointerDown(other, { pointerType: "touch", button: 0 });
+        fireEvent.click(other);
+        expect(onSelectConversation).toHaveBeenCalledWith("2");
+    });
+
     it("should not open the menu when a swipe starts on the menu button", async () => {
         vi.stubGlobal("innerWidth", 400);
         try {
