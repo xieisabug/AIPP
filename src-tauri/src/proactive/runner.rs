@@ -336,6 +336,12 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
         }
         return Ok(String::new());
     };
+    if let Err(reason) = crate::api::butler_api::ensure_butler_enabled(app).await {
+        if manual {
+            anyhow::bail!(reason);
+        }
+        return Ok(String::new());
+    }
     let stored = config(app)?;
     if !stored.enabled {
         proposal::recover(app).await?;

@@ -544,7 +544,7 @@ fn create_butler_experiment_window_with_visibility(app: &AppHandle, visible: boo
             "butler_experiment",
             WebviewUrl::App("index.html".into()),
         )
-        .title("总管家（实验） - Aipp")
+        .title("总管家 - Aipp")
         .inner_size(window_size.width, window_size.height)
         .fullscreen(false)
         .resizable(true)
@@ -568,7 +568,7 @@ fn create_butler_experiment_window_with_visibility(app: &AppHandle, visible: boo
 
         match window_builder.build() {
             Ok(window) => {
-                info!(visible=%visible, "Butler experiment window built");
+                info!(visible=%visible, "Butler window built");
                 let window_clone = window.clone();
                 let app_handle = app.clone();
                 window.on_window_event(move |event| {
@@ -582,7 +582,7 @@ fn create_butler_experiment_window_with_visibility(app: &AppHandle, visible: boo
                     let _ = window.maximize();
                 }
             }
-            Err(e) => error!(error=%e, "Failed to build butler experiment window"),
+            Err(e) => error!(error=%e, "Failed to build Butler window"),
         }
     }
     #[cfg(mobile)]
@@ -593,7 +593,7 @@ fn create_butler_experiment_window_with_visibility(app: &AppHandle, visible: boo
             WebviewUrl::App("index.html".into()),
         );
         if let Err(e) = window_builder.build() {
-            error!(error=%e, "Failed to build butler experiment window");
+            error!(error=%e, "Failed to build Butler window");
         }
     }
 }

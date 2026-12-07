@@ -747,7 +747,7 @@ fn build_proactive_review_intent(
         )
         .unwrap_or_else(|_| "proactive".into());
     let mut lines = vec![format!(
-        "触发方式：{trigger}。用户已启用 AIPP 后台主动整理与持续巡检，授权管家以只读方式翻看历史、检查已授权工作区仓库状态、拉取 MR/PR/Issue/CI/外部应用只读状态并分析潜在问题。"
+        "触发方式：{trigger}。AIPP 后台主动整理与持续巡检已启用。管家可在配置的整理范围内以只读方式查看历史、检查已授权工作区仓库状态、读取 MR/PR/Issue/CI/外部应用状态并分析潜在问题。"
     )];
     if let Ok(sys_db) = crate::db::system_db::SystemDatabase::new(app_handle) {
         if let Ok(Some(cfg_row)) = sys_db.get_feature_config("butler_proactive", "settings") {

@@ -628,7 +628,7 @@ pub(crate) fn checkpoint_block<'a>(conn: &Connection, conversation: i64, tail: &
     turn_block(conn, conversation, text, &seen, now_ms)
 }
 
-/// 界面命令统一入口：和模型工具一样，要求已启用管家实验模式。
+/// 界面命令与模型工具都要求已启用管家模式。
 async fn database<T, F>(app: &AppHandle, operation: &'static str, work: F) -> Result<T, String>
 where
     T: Send + 'static,

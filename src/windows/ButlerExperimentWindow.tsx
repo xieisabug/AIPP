@@ -1342,7 +1342,7 @@ function ButlerExperimentWindow() {
                             <div className="max-w-md space-y-4 rounded-xl border border-dashed border-border p-6 text-sm text-muted-foreground">
                                 <div className="space-y-1">
                                     <div className="text-base font-semibold text-foreground">
-                                        无法打开总管家实验窗口
+                                        无法打开总管家工作台
                                     </div>
                                     <p>{loadError}</p>
                                 </div>

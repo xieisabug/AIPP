@@ -141,7 +141,7 @@ export const DisplayConfigForm: React.FC<DisplayConfigFormProps> = ({
             { value: "chat_ui", label: "Chat 主窗口" },
         ];
         if (showButlerHomeWindow) {
-            options.push({ value: "butler_experiment", label: "总管家实验窗口" });
+            options.push({ value: "butler_experiment", label: "总管家工作台" });
         }
         return options;
     }, [showButlerHomeWindow]);

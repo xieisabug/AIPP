@@ -627,7 +627,7 @@ pub(super) async fn get_experimental_config_value(
         .map(|config| config.value.clone())
 }
 
-pub(super) async fn ensure_butler_enabled(app_handle: &AppHandle) -> Result<(), String> {
+pub(crate) async fn ensure_butler_enabled(app_handle: &AppHandle) -> Result<(), String> {
     let enabled = get_experimental_config_value(app_handle, "butler_experiment_enabled")
         .await
         .map(|value| parse_bool_flag(&value))

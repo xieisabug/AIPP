@@ -44,7 +44,9 @@ fn test_proactive_config_migrates_legacy_fields_and_ignores_removed_keys() {
 fn test_proactive_disabled_config_reports_unreleased_owner_after_reload() {
     let db = SystemDatabase { conn: Connection::open_in_memory().unwrap() };
     db.create_tables().unwrap();
-    assert!(!config_view(&db).unwrap().release_pending);
+    let initial = config_view(&db).unwrap();
+    assert!(initial.settings.enabled);
+    assert!(!initial.release_pending);
     db.conn.execute("INSERT INTO feature_config(feature_code,key,value,data_type)
         VALUES('butler_proactive','settings','{\"enabled\":false}','string')", []).unwrap();
     for owner in ["previous-grant", "releasing", ""] {

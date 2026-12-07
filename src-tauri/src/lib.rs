@@ -803,7 +803,7 @@ pub fn run() {
                 let ask_item = MenuItemBuilder::with_id("ask", "Ask").build(app)?;
                 let chat_item = MenuItemBuilder::with_id("chat", "Chat").build(app)?;
                 let butler_item =
-                    MenuItemBuilder::with_id("butler", "总管家（实验）").build(app)?;
+                    MenuItemBuilder::with_id("butler", "总管家").build(app)?;
                 let config_item = MenuItemBuilder::with_id("config", "配置").build(app)?;
                 let separator = PredefinedMenuItem::separator(app)?;
                 let quit_item = MenuItemBuilder::with_id("quit", "退出").build(app)?;

@@ -131,7 +131,7 @@ export default function ButlerProactiveSettings({ value, error, onChange, onOpen
         >
             <Row label="启用主动整理" description={value.release_pending
                 ? "本机已停止整理，跨设备执行权仍待释放。同步完成后点击「保存配置」重试。"
-                : "默认关闭。使用同步服务时，一个账户只由一台设备负责整理；换设备前先在原设备关闭。"}>
+                : "启用总管家后默认开启。使用同步服务时，每个账户由一台设备负责整理，换设备前请先在原设备关闭主动整理。"}>
                 <Switch aria-label="启用主动整理" checked={enabled} onCheckedChange={v => set("enabled", v)} />
             </Row>
             {enabled && <>
