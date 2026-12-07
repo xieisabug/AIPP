@@ -13,7 +13,7 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
-use super::agent_workspace_api::resolve_chat_file_link;
+use super::agent_workspace_api::{chat_file_link_path, resolve_chat_file_link};
 
 struct OpenFile {
     owner: String,
@@ -102,6 +102,20 @@ pub fn close_chat_preview_file(
             entries.remove(&token);
         }
     }
+}
+
+#[tauri::command]
+pub async fn resolve_chat_file_path(
+    app: AppHandle,
+    path: String,
+    conversation_id: Option<i64>,
+) -> Result<std::path::PathBuf, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let candidate = chat_file_link_path(&app, &path, conversation_id)?;
+        std::path::absolute(candidate).map_err(|e| format!("无法解析文件地址 {path}：{e}"))
+    })
+    .await
+    .map_err(|e| format!("解析文件地址失败：{e}"))?
 }
 
 #[tauri::command]

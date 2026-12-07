@@ -1,7 +1,8 @@
 import { lazy, Suspense, useState, type ComponentProps } from "react";
 import type { ExtraProps } from "react-markdown";
 import { invoke } from "@tauri-apps/api/core";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
     Braces,
     CodeXml,
@@ -86,25 +87,34 @@ export function MarkdownLink({
     ...props
 }: MarkdownLinkProps) {
     const localFile = enableLocalFileLinks ? parseLocalFileLink(href) : null;
-    const office = localFile?.kind === "office" ? localFile : null;
     const [previewOpen, setPreviewOpen] = useState(false);
     const Icon = localFile ? iconForFile(localFile) : href ? iconForLink(href) : null;
-    const handleOfficeAction = async (action: "preview" | "open_externally" | "reveal") => {
-        if (!office) return;
+    const handleFileAction = async (action: "open" | "open_externally" | "reveal" | "copy_path") => {
+        if (!localFile) return;
+        const args = { path: localFile.path, conversationId };
         try {
-            const relayToken = await invoke<string | null>("handle_office_file_link", {
-                path: office.path,
-                conversationId,
-                action,
-            });
-            if (action === "preview") {
-                if (!relayToken) throw new Error("未取得文件预览凭据");
-                openOfficePreviewModal({
-                    title: office.title,
-                    extension: office.extension,
-                    source: { relayToken },
-                    conversationId,
+            if (action === "copy_path") {
+                await writeText(await invoke<string>("resolve_chat_file_path", args));
+                toast.success("已复制文件地址");
+            } else if (localFile.kind === "office") {
+                const relayToken = await invoke<string | null>("handle_office_file_link", {
+                    ...args, action: action === "open" ? "preview" : action,
                 });
+                if (action === "open") {
+                    if (!relayToken) throw new Error("未取得文件预览凭据");
+                    openOfficePreviewModal({
+                        title: localFile.title,
+                        extension: localFile.extension,
+                        source: { relayToken },
+                        conversationId,
+                    });
+                }
+            } else if (action === "open_externally") {
+                await openPath(await invoke<string>("resolve_chat_file_path", args));
+            } else if (action === "reveal" || localFile.kind === "reveal") {
+                await invoke("reveal_chat_file", args);
+            } else {
+                setPreviewOpen(true);
             }
         } catch (error) {
             toast.error(String(error));
@@ -117,23 +127,37 @@ export function MarkdownLink({
             className={appearance === "attachment" ? className : `aipp-markdown-link ${className ?? ""}`}
             onClick={(event) => {
                 event.preventDefault();
-                if (office) void handleOfficeAction(event.ctrlKey || event.metaKey ? "open_externally" : "preview");
-                else if (localFile?.kind === "reveal")
-                    void invoke("reveal_chat_file", { path: localFile.path, conversationId }).catch((e) =>
-                        toast.error(String(e))
-                    );
-                else if (localFile) setPreviewOpen(true);
-                else if (href) openUrl(href).catch(console.error);
+                if (localFile) {
+                    const external = localFile.kind === "office" && (event.ctrlKey || event.metaKey);
+                    void handleFileAction(external ? "open_externally" : "open");
+                } else if (href) {
+                    void openUrl(href).catch(console.error);
+                }
             }}
         >
             {appearance === "inline" && Icon && <Icon aria-hidden="true" className="me-[0.25em] inline-block size-[0.9em] align-[-0.1em]" />}
             {children}
         </a>
     );
-    if (localFile && localFile.kind !== "office" && localFile.kind !== "reveal") {
+    if (!localFile) return link;
+    const hasPreviewDialog = localFile.kind !== "office" && localFile.kind !== "reveal";
+    const fileMenu = (
+        <ContextMenu>
+            <ContextMenuTrigger asChild>
+                {hasPreviewDialog ? <DialogTrigger asChild>{link}</DialogTrigger> : link}
+            </ContextMenuTrigger>
+            <ContextMenuContent>
+                <ContextMenuItem onSelect={() => void handleFileAction("open")}>打开</ContextMenuItem>
+                <ContextMenuItem onSelect={() => void handleFileAction("open_externally")}>使用外部程序打开</ContextMenuItem>
+                <ContextMenuItem onSelect={() => void handleFileAction("reveal")}>打开所在文件夹</ContextMenuItem>
+                <ContextMenuItem onSelect={() => void handleFileAction("copy_path")}>复制文件地址</ContextMenuItem>
+            </ContextMenuContent>
+        </ContextMenu>
+    );
+    if (hasPreviewDialog) {
         return (
             <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
-                <DialogTrigger asChild>{link}</DialogTrigger>
+                {fileMenu}
                 {previewOpen && (
                     <DialogContent
                         aria-describedby={undefined}
@@ -162,17 +186,5 @@ export function MarkdownLink({
             </Dialog>
         );
     }
-    if (!office) return link;
-    return (
-        <ContextMenu>
-            <ContextMenuTrigger asChild>{link}</ContextMenuTrigger>
-            <ContextMenuContent>
-                <ContextMenuItem onSelect={() => void handleOfficeAction("preview")}>打开预览</ContextMenuItem>
-                <ContextMenuItem onSelect={() => void handleOfficeAction("open_externally")}>
-                    外部程序打开文件
-                </ContextMenuItem>
-                <ContextMenuItem onSelect={() => void handleOfficeAction("reveal")}>打开文件所在文件夹</ContextMenuItem>
-            </ContextMenuContent>
-        </ContextMenu>
-    );
+    return fileMenu;
 }

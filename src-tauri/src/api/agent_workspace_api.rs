@@ -257,7 +257,7 @@ pub(super) fn resolve_conversation_working_directory(
 }
 
 #[cfg(desktop)]
-pub(crate) fn resolve_chat_file_link(
+pub(super) fn chat_file_link_path(
     app: &tauri::AppHandle,
     path: &str,
     conversation_id: Option<i64>,
@@ -267,6 +267,16 @@ pub(crate) fn resolve_chat_file_link(
         let id = conversation_id.ok_or_else(|| format!("缺少会话工作目录，无法定位相对路径：{path}"))?;
         candidate = resolve_conversation_working_directory(app, id, None)?.join(candidate);
     }
+    Ok(candidate)
+}
+
+#[cfg(desktop)]
+pub(crate) fn resolve_chat_file_link(
+    app: &tauri::AppHandle,
+    path: &str,
+    conversation_id: Option<i64>,
+) -> Result<PathBuf, String> {
+    let candidate = chat_file_link_path(app, path, conversation_id)?;
     dunce::canonicalize(&candidate)
         .map_err(|e| format!("无法定位文件 {}：{e}", candidate.display()))
 }

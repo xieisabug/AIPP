@@ -1,13 +1,18 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { invoke } from "@tauri-apps/api/core";
 import { OPEN_OFFICE_PREVIEW_EVENT } from "@/utils/officeFile";
 import UnifiedMarkdown from "@/components/UnifiedMarkdown";
 import { useMarkdownConfig } from "@/hooks/useMarkdownConfig";
 import { MarkdownLink } from "./MarkdownLink";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn().mockResolvedValue(undefined) }));
+vi.mock("@tauri-apps/plugin-opener", () => ({
+    openUrl: vi.fn().mockResolvedValue(undefined),
+    openPath: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("@/hooks/use-platform", () => ({ useIsMobilePlatform: () => false }));
 vi.mock("@/components/RustCodeBlock", () => ({ default: ({ children }: { children: string }) => <pre>{children}</pre> }));
 vi.mock("@/components/common/LazyImage", () => ({ default: () => null }));
@@ -112,15 +117,53 @@ it.each([
 });
 
 it.each([
-    ["打开预览", "preview"],
-    ["外部程序打开文件", "open_externally"],
-    ["打开文件所在文件夹", "reveal"],
+    ["打开", "preview"],
+    ["使用外部程序打开", "open_externally"],
+    ["打开所在文件夹", "reveal"],
 ])("should perform the selected action when choosing %s from the file menu", async (name, action) => {
     render(<ChatMarkdown text="[幻灯片](./deck.pptx)" />);
     fireEvent.contextMenu(screen.getByRole("link"));
     expect(invoke).not.toHaveBeenCalledWith("handle_office_file_link", expect.anything());
     fireEvent.click(await screen.findByRole("menuitem", { name }));
     expect(invoke).toHaveBeenCalledWith("handle_office_file_link", { path: "./deck.pptx", conversationId: 12, action });
+});
+
+it.each(["attach-selfmedia.cmd", "metrics.md"])("opens the preview of %s from the chat file menu", async (file) => {
+    vi.mocked(invoke).mockResolvedValue({
+        request_id: "linked-file", files: [{ title: file, type: "text", content: "文件内容", language: "text" }],
+    });
+    render(<ChatMarkdown text={`[查看](./${file})`} />);
+    fireEvent.contextMenu(screen.getByRole("link"));
+    expect(screen.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
+        "打开", "使用外部程序打开", "打开所在文件夹", "复制文件地址",
+    ]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "打开" }));
+    expect(await screen.findByRole("dialog", { name: file })).toBeVisible();
+    expect(await screen.findByText("文件内容")).toBeVisible();
+    expect(openPath).not.toHaveBeenCalled();
+});
+
+it.each([
+    ["使用外部程序打开", "open"],
+    ["复制文件地址", "copy"],
+])("uses the resolved local path for %s", async (name, action) => {
+    const resolved = "C:\\工作目录\\每周记录.md";
+    vi.mocked(invoke).mockResolvedValue(resolved);
+    render(<ChatMarkdown text="[笔记](./每周记录.md#L2)" />);
+    fireEvent.contextMenu(screen.getByRole("link"));
+    fireEvent.click(await screen.findByRole("menuitem", { name }));
+    expect(invoke).toHaveBeenCalledWith("resolve_chat_file_path", { path: "./每周记录.md", conversationId: 12 });
+    await waitFor(() => expect(action === "open" ? openPath : writeText).toHaveBeenCalledWith(resolved));
+    expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("reveals a previewable file from its menu", async () => {
+    render(<ChatMarkdown text="[代码](./attach-selfmedia.cmd)" />);
+    fireEvent.contextMenu(screen.getByRole("link"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "打开所在文件夹" }));
+    expect(invoke).toHaveBeenCalledWith("reveal_chat_file", { path: "./attach-selfmedia.cmd", conversationId: 12 });
+    expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("reveals an unsupported local file and preserves sanitization of other schemes", () => {
