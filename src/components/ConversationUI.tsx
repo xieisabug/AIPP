@@ -109,7 +109,6 @@ import ConversationContent from "./conversation/ConversationContent";
 import ConversationTurnRail, { makeTurnPreview } from "./conversation/ConversationTurnRail";
 import { visibleText } from "../utils/turnContext";
 import MobileTurnScrubber from "./conversation/MobileTurnScrubber";
-import MobileTurnSheet from "./conversation/MobileTurnSheet";
 import type { MessageScrollAlign } from "./conversation/scrollHighlight";
 import { ToolErrorContinueProvider } from "./McpToolCall";
 import IconButton from "./IconButton";
@@ -119,7 +118,7 @@ import { Badge } from "@/components/ui/badge";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Input } from "@/components/ui/input";
 import { Separator } from "@/components/ui/separator";
-import { Bot, Check, ChevronDown, ChevronLeft, ListOrdered, LoaderCircle, Undo2, X } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronLeft, LoaderCircle, Undo2, X } from "lucide-react";
 import {
     MOBILE_INCOMING_SHARE_EVENT,
     getMobileNotificationPermissionStatus,
@@ -553,8 +552,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         }, [conversationId]);
 
         const [showBackToBottom, setShowBackToBottom] = useState(false);
-        const [mobileTurnSheetOpen, setMobileTurnSheetOpen] = useState(false);
-        const [activeMobileTurnId, setActiveMobileTurnId] = useState<number | null>(null);
         const [turnJumpReturnOrigin, setTurnJumpReturnOrigin] = useState<{
             conversationId: string;
             scrollTop: number;
@@ -689,10 +686,9 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             };
         }, [mobileSharePlatform, readOnly, beginMobilePendingBatch, registerImportedMobileFiles, setInputText]);
 
-        // 移动端切换会话时清除旧的轮次返回点与面板状态（#256）
+        // 移动端切换会话时清除旧的轮次返回点（#256）
         useEffect(() => {
             setTurnJumpReturnOrigin(null);
-            setMobileTurnSheetOpen(false);
         }, [conversationId]);
 
         // 文件拖拽
@@ -2724,21 +2720,11 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                         />
                     )}
                     {isMobile && conversationId && (
-                        <>
-                            <MobileTurnScrubber
-                                turns={userTurns}
-                                scrollContainerRef={scrollContainerRef}
-                                onSelect={handleSelectTurn}
-                                onActiveTurnChange={setActiveMobileTurnId}
-                            />
-                            <MobileTurnSheet
-                                open={mobileTurnSheetOpen}
-                                onOpenChange={setMobileTurnSheetOpen}
-                                turns={userTurns}
-                                activeTurnId={activeMobileTurnId}
-                                onSelect={handleSelectTurn}
-                            />
-                        </>
+                        <MobileTurnScrubber
+                            turns={userTurns}
+                            scrollContainerRef={scrollContainerRef}
+                            onSelect={handleSelectTurn}
+                        />
                     )}
                     {/* Main content area：min-h-0 防止嵌套 flex（如总管家）把滚动区撑破导致占位过高 */}
                     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-aipp-slot="chat-conversation-main">
@@ -2846,7 +2832,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 floating={!isMobile} />}
                         {isDragging ? <FileDropArea onDragChange={setIsDragging} onFilesSelect={handleDropFiles} /> : null}
 
-                        {isMobile && (showBackToBottom || (turnJumpReturnOrigin?.conversationId === conversationId) || (conversationId && userTurns.length >= 2)) ? (
+                        {isMobile && (showBackToBottom || (turnJumpReturnOrigin?.conversationId === conversationId)) ? (
                             <div
                                 className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-3 py-1"
                                 data-aipp-slot="chat-mobile-scroll-controls"
@@ -2871,19 +2857,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                             <X className="h-3.5 w-3.5" />
                                         </button>
                                     </div>
-                                ) : null}
-                                {conversationId && userTurns.length >= 2 ? (
-                                    <Button
-                                        type="button"
-                                        variant="secondary"
-                                        size="sm"
-                                        className="min-h-11 rounded-full px-3 text-xs"
-                                        data-aipp-slot="chat-mobile-turn-sheet-trigger"
-                                        onClick={() => setMobileTurnSheetOpen(true)}
-                                    >
-                                        <ListOrdered className="mr-1 h-4 w-4" />
-                                        轮次（{userTurns.length}）
-                                    </Button>
                                 ) : null}
                                 {showBackToBottom ? (
                                     <Button

@@ -87,6 +87,88 @@ describe("MobileTurnScrubber", () => {
         expect(container.querySelectorAll("[data-turn-tick]")).toHaveLength(40);
     });
 
+    it("should keep the highlight on the jump target while the jump scroll is in flight", () => {
+        const ref = makeRef(800);
+        const container = ref.current!;
+        let scrollTop = 0;
+        Object.defineProperty(container, "scrollTop", { get: () => scrollTop, configurable: true });
+        vi.spyOn(container, "getBoundingClientRect").mockReturnValue({ top: 0 } as DOMRect);
+        // 三轮提问分别位于内容 0 / 1000 / 2000px 处
+        TURNS.forEach((turn, index) => {
+            const node = document.createElement("div");
+            node.dataset.messageId = String(turn.id);
+            vi.spyOn(node, "getBoundingClientRect").mockImplementation(
+                () => ({ top: index * 1000 - scrollTop }) as DOMRect,
+            );
+            container.appendChild(node);
+        });
+        const scrollTo = (top: number) => act(() => {
+            scrollTop = top;
+            container.dispatchEvent(new Event("scroll"));
+            vi.advanceTimersByTime(20);
+        });
+
+        render(<MobileTurnScrubber turns={TURNS} scrollContainerRef={ref} onSelect={vi.fn()} />);
+        act(() => {
+            vi.advanceTimersByTime(20);
+        });
+        const track = screen.getByRole("slider", { hidden: true });
+        expect(track.getAttribute("aria-valuenow")).toBe("1");
+
+        const inner = track.firstElementChild as HTMLElement;
+        vi.spyOn(inner, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+        fireEvent.pointerDown(track, { clientY: 154, pointerId: 1 });
+        fireEvent.pointerUp(track, { clientY: 154, pointerId: 1 });
+        expect(track.getAttribute("aria-valuenow")).toBe("3");
+
+        // 平滑滚动途经第一、二轮：高亮不能被抢回去
+        scrollTo(400);
+        expect(track.getAttribute("aria-valuenow")).toBe("3");
+        scrollTo(1200);
+        expect(track.getAttribute("aria-valuenow")).toBe("3");
+        scrollTo(1990);
+        act(() => {
+            vi.advanceTimersByTime(300);
+        });
+        expect(track.getAttribute("aria-valuenow")).toBe("3");
+
+        // 解锁后恢复按滚动位置跟踪
+        scrollTo(500);
+        expect(track.getAttribute("aria-valuenow")).toBe("1");
+    });
+
+    it("should hand the highlight back to scroll tracking when the user scrolls mid-jump", () => {
+        const ref = makeRef(800);
+        const container = ref.current!;
+        let scrollTop = 0;
+        Object.defineProperty(container, "scrollTop", { get: () => scrollTop, configurable: true });
+        vi.spyOn(container, "getBoundingClientRect").mockReturnValue({ top: 0 } as DOMRect);
+        TURNS.forEach((turn, index) => {
+            const node = document.createElement("div");
+            node.dataset.messageId = String(turn.id);
+            vi.spyOn(node, "getBoundingClientRect").mockImplementation(
+                () => ({ top: index * 1000 - scrollTop }) as DOMRect,
+            );
+            container.appendChild(node);
+        });
+
+        render(<MobileTurnScrubber turns={TURNS} scrollContainerRef={ref} onSelect={vi.fn()} />);
+        const track = screen.getByRole("slider", { hidden: true });
+        const inner = track.firstElementChild as HTMLElement;
+        vi.spyOn(inner, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+        fireEvent.pointerDown(track, { clientY: 154, pointerId: 1 });
+        fireEvent.pointerUp(track, { clientY: 154, pointerId: 1 });
+        expect(track.getAttribute("aria-valuenow")).toBe("3");
+
+        act(() => {
+            scrollTop = 1200;
+            container.dispatchEvent(new Event("touchstart"));
+            container.dispatchEvent(new Event("scroll"));
+            vi.advanceTimersByTime(20);
+        });
+        expect(track.getAttribute("aria-valuenow")).toBe("2");
+    });
+
     it("should not jump when the drag is cancelled", () => {
         const onSelect = vi.fn();
         render(<MobileTurnScrubber turns={TURNS} scrollContainerRef={makeRef(800)} onSelect={onSelect} />);

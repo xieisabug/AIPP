@@ -1,4 +1,5 @@
 import {
+    useCallback,
     useEffect,
     useMemo,
     useState,
@@ -42,6 +43,12 @@ const PAGE_STEP = 10;
 const ACTIVE_LINE_OFFSET_PX = 56;
 const NODE_REFRESH_INTERVAL_MS = 200;
 const CONTENT_RESIZE_SYNC_DELAY_MS = 150;
+/** 跳转后多久没有滚动事件就认为滚动结束、解除高亮锁定。 */
+const JUMP_SCROLL_IDLE_MS = 150;
+/** 跳转后滚动可能晚几帧才开始（虚拟列表先挂载目标行），给首个滚动事件留的等待时间。 */
+const JUMP_SCROLL_START_MS = 400;
+/** 兜底：无论如何在这段时间后解除锁定。 */
+const JUMP_LOCK_MAX_MS = 3000;
 
 export function findActiveTurnId(
     turns: Pick<TurnRailItem, "id">[],
@@ -77,6 +84,53 @@ export function useTurnRailTracking(
     const [containerTop, setContainerTop] = useState(0);
     const [activeTurnId, setActiveTurnId] = useState<number | null>(null);
     const syncFrameRef = useRef<number | null>(null);
+    // 跳转锁：选中轮次后平滑滚动途中，高亮不再按滚动位置逐帧重算（否则会先被抢回起点再滑过去），
+    // 滚动停下后再解锁并按最终位置校正一次。
+    const jumpLockRef = useRef<{ turnId: number; idleTimer: number | null; maxTimer: number } | null>(null);
+    /** 解锁并按最终位置重算；由下面的滚动跟踪 effect 提供，容器未就绪时只清锁。 */
+    const releaseJumpLockRef = useRef<() => void>(() => {
+        jumpLockRef.current = null;
+    });
+
+    const clearJumpLock = useCallback(() => {
+        const lock = jumpLockRef.current;
+        if (!lock) {
+            return null;
+        }
+        if (lock.idleTimer !== null) {
+            window.clearTimeout(lock.idleTimer);
+        }
+        window.clearTimeout(lock.maxTimer);
+        jumpLockRef.current = null;
+        return lock.turnId;
+    }, []);
+
+    const armJumpLockIdle = useCallback((delayMs: number) => {
+        const lock = jumpLockRef.current;
+        if (!lock) {
+            return;
+        }
+        if (lock.idleTimer !== null) {
+            window.clearTimeout(lock.idleTimer);
+        }
+        lock.idleTimer = window.setTimeout(() => releaseJumpLockRef.current(), delayMs);
+    }, []);
+
+    /** 选中某轮并发起跳转：高亮直接停在目标上，直到跳转滚动结束。 */
+    const lockActiveTurn = useCallback((turnId: number) => {
+        clearJumpLock();
+        setActiveTurnId(turnId);
+        jumpLockRef.current = {
+            turnId,
+            idleTimer: null,
+            maxTimer: window.setTimeout(() => releaseJumpLockRef.current(), JUMP_LOCK_MAX_MS),
+        };
+        armJumpLockIdle(JUMP_SCROLL_START_MS);
+    }, [armJumpLockIdle, clearJumpLock]);
+
+    useEffect(() => () => {
+        clearJumpLock();
+    }, [clearJumpLock]);
     /** 供后续重新尝试挂载测量（ref 晚就绪时兜底）。 */
     const attachRef = useRef<() => void>(() => {});
 
@@ -175,17 +229,38 @@ export function useTurnRailTracking(
             }
         };
 
+        // 刚解锁的跳转目标：最终校正时只要它还在视口内就保留（例如末尾几轮滚不到顶部时）。
+        let settledTurnId: number | null = null;
+
         const publishActiveTurn = () => {
             syncFrameRef.current = null;
             measureTurnPositions();
+            if (jumpLockRef.current) {
+                return;
+            }
+            const scrollTop = container.scrollTop;
+            const settled = settledTurnId;
+            settledTurnId = null;
+            if (settled !== null) {
+                const top = positions.get(settled);
+                if (
+                    typeof top === "number"
+                    && top >= scrollTop - ACTIVE_LINE_OFFSET_PX
+                    && top < scrollTop + container.clientHeight
+                    && turnsRef.current.some((turn) => turn.id === settled)
+                ) {
+                    setActiveTurnId(settled);
+                    return;
+                }
+            }
             const nextActiveTurnId = findActiveTurnId(
                 turnsRef.current,
                 positions,
-                container.scrollTop,
+                scrollTop,
             );
             const distanceToBottom = Math.max(
                 0,
-                container.scrollHeight - container.scrollTop - container.clientHeight,
+                container.scrollHeight - scrollTop - container.clientHeight,
             );
 
             setActiveTurnId((current) => {
@@ -225,9 +300,35 @@ export function useTurnRailTracking(
             }, CONTENT_RESIZE_SYNC_DELAY_MS);
         };
 
-        container.addEventListener("scroll", scheduleSyncActiveTurn, {
+        const handleScroll = () => {
+            // 跳转滚动进行中：只续期锁，滚动停下后再统一校正。
+            if (jumpLockRef.current) {
+                armJumpLockIdle(JUMP_SCROLL_IDLE_MS);
+                return;
+            }
+            scheduleSyncActiveTurn();
+        };
+
+        const releaseJumpLock = () => {
+            settledTurnId = clearJumpLock();
+            scheduleSyncActiveTurn();
+        };
+        releaseJumpLockRef.current = releaseJumpLock;
+
+        // 用户在跳转途中自己动手滚动时立即交还给滚动跟踪。
+        const handleUserScrollGesture = () => {
+            if (jumpLockRef.current) {
+                clearJumpLock();
+                scheduleSyncActiveTurn();
+            }
+        };
+
+        container.addEventListener("scroll", handleScroll, {
             passive: true,
         });
+        container.addEventListener("wheel", handleUserScrollGesture, { passive: true });
+        container.addEventListener("touchstart", handleUserScrollGesture, { passive: true });
+        container.addEventListener("pointerdown", handleUserScrollGesture, { passive: true });
         const resizeObserver = new ResizeObserver(scheduleSyncActiveTurn);
         resizeObserver.observe(container);
         const contentResizeObserver = new ResizeObserver(handleContentResize);
@@ -235,6 +336,7 @@ export function useTurnRailTracking(
         scheduleSyncActiveTurn();
 
         return () => {
+            releaseJumpLockRef.current = clearJumpLock;
             if (syncFrameRef.current !== null) {
                 cancelAnimationFrame(syncFrameRef.current);
                 syncFrameRef.current = null;
@@ -242,13 +344,16 @@ export function useTurnRailTracking(
             if (contentResizeTimer !== null) {
                 window.clearTimeout(contentResizeTimer);
             }
-            container.removeEventListener("scroll", scheduleSyncActiveTurn);
+            container.removeEventListener("scroll", handleScroll);
+            container.removeEventListener("wheel", handleUserScrollGesture);
+            container.removeEventListener("touchstart", handleUserScrollGesture);
+            container.removeEventListener("pointerdown", handleUserScrollGesture);
             resizeObserver.disconnect();
             contentResizeObserver.disconnect();
         };
-    }, [scrollContainerRef, turnsKey]);
+    }, [armJumpLockIdle, clearJumpLock, scrollContainerRef, turnsKey]);
 
-    return { containerHeight, containerTop, activeTurnId, setActiveTurnId };
+    return { containerHeight, containerTop, activeTurnId, lockActiveTurn };
 }
 
 /** 桌面导航条轨道高度：轮次少时每轮 SLOT_PX，多了就封顶在滚动区高度的 TRACK_HEIGHT_RATIO。 */
@@ -273,7 +378,7 @@ export default function ConversationTurnRail({
     scrollContainerRef,
     onSelect,
 }: ConversationTurnRailProps) {
-    const { containerHeight, containerTop, activeTurnId, setActiveTurnId } = useTurnRailTracking(turns, scrollContainerRef);
+    const { containerHeight, containerTop, activeTurnId, lockActiveTurn } = useTurnRailTracking(turns, scrollContainerRef);
     const [previewIndex, setPreviewIndex] = useState<number | null>(null);
     const trackRef = useRef<HTMLDivElement>(null);
 
@@ -316,7 +421,7 @@ export default function ConversationTurnRail({
         if (!turn) {
             return;
         }
-        setActiveTurnId(turn.id);
+        lockActiveTurn(turn.id);
         onSelect(turn.id);
     };
 
