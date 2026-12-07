@@ -49,26 +49,6 @@ function dedupe(tags: string[]): string[] {
     return Array.from(new Set(tags.map((tag) => tag.trim()).filter(Boolean)));
 }
 
-/** 出现过的标签，按使用的收藏数从多到少排列。 */
-export function collectTags(items: CollectionFilterItem[]): string[] {
-    const counts = new Map<string, number>();
-    for (const item of items) {
-        for (const tag of parseTags(item.tags)) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-    }
-    return Array.from(counts.entries())
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
-        .map(([tag]) => tag);
-}
-
-/** 出现过的类型，按收藏数从多到少排列。 */
-export function collectTypes(items: CollectionFilterItem[]): string[] {
-    const counts = new Map<string, number>();
-    for (const item of items) counts.set(item.artifact_type, (counts.get(item.artifact_type) ?? 0) + 1);
-    return Array.from(counts.entries())
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .map(([type]) => type);
-}
-
 /** SQLite `CURRENT_TIMESTAMP` 是不带时区的 UTC 文本，按 UTC 解析后比较。 */
 function timeValue(raw?: string | null): number {
     if (!raw) return 0;

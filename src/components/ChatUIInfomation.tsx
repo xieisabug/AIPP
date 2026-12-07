@@ -11,6 +11,7 @@ import { useIsMobilePlatform } from "../hooks/use-platform";
 import { useFeatureAvailableOnPlatform } from "../lib/mobileUnsupported";
 import { WindowTitleBar, useWindowTitleBarLayout } from "./window/WindowTitleBar";
 import { cn } from "../utils/utils";
+import ArtifactQuickPanel from "./artifact/ArtifactQuickPanel";
 
 interface ChatUIInfomationProps {
     onNavigate?: () => void;
@@ -77,14 +78,10 @@ const ChatUIInfomation = memo(function ChatUIInfomation({
         }
     };
 
-    const openArtifactsCollections = async () => {
-        if (isMobilePlatform) { onNavigate?.(); navigateMobile("collections"); return; }
-        try {
-            await invoke("open_artifact_collections_window");
-            showHappy();
-        } catch (error) {
-            showError();
-        }
+    // 移动平台没有独立窗口：直接进入收藏页；桌面端弹出 Artifact 浮层
+    const openMobileCollections = () => {
+        onNavigate?.();
+        navigateMobile("collections");
     };
 
     const openScheduleWindow = async () => {
@@ -122,11 +119,17 @@ const ChatUIInfomation = memo(function ChatUIInfomation({
                 <Settings />
             </Button>
             <AppUpdateNotice />
-            {canShowArtifacts && (
-                <Button iconLabel="打开 Artifact 合集" onClick={openArtifactsCollections} variant={"ghost"} {...actionButtonProps} data-aipp-slot="chat-info-open-artifacts">
+            {canShowArtifacts && (isMobilePlatform ? (
+                <Button iconLabel="Artifact" onClick={openMobileCollections} variant={"ghost"} {...actionButtonProps} data-aipp-slot="chat-info-open-artifacts">
                     <PackageOpen />
                 </Button>
-            )}
+            ) : (
+                <ArtifactQuickPanel align="end">
+                    <Button iconLabel="Artifact" variant={"ghost"} {...actionButtonProps} data-aipp-slot="chat-info-open-artifacts">
+                        <PackageOpen />
+                    </Button>
+                </ArtifactQuickPanel>
+            ))}
             {canShowSchedule && (
                 <Button iconLabel="打开定时任务" onClick={openScheduleWindow} variant={"ghost"} {...actionButtonProps} data-aipp-slot="chat-info-open-schedule">
                     <CalendarClock />

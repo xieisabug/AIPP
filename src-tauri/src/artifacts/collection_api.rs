@@ -305,11 +305,14 @@ pub async fn open_artifact_window(
     db.increment_use_count(artifact_id)
         .map_err(|e| format!("Failed to increment use count: {}", e))?;
 
+    // 窗口关闭后只是隐藏、可能已预热：先登记 ready 监听，再让复用的窗口 reset（清掉上一项并立刻回 ready），
+    // 然后显示窗口。不 reset 的话，已收到过数据的窗口不再发 ready，要等满超时才推送新内容。
+    let waiter = crate::artifacts::preview_router::ArtifactReadyWaiter::listen(&app_handle);
+    if let Some(window) = app_handle.get_webview_window("artifact") {
+        let _ = window.emit_to(window.label(), "artifact-preview-reset", serde_json::json!({ "request_id": null }));
+    }
     crate::window::open_artifact_window(app_handle.clone(), artifact.clone()).await?;
-
-    // Wait for the artifact window to be ready using the improved handshake mechanism
-    // This replaces the old hardcoded 1000ms sleep with a proper event-based wait
-    let _ = crate::artifacts::preview_router::wait_for_artifact_ready(&app_handle).await;
+    let _ = waiter.wait().await;
 
     let Some(window) = app_handle.get_webview_window("artifact") else {
         return Ok(());

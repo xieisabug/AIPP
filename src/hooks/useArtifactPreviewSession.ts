@@ -309,6 +309,11 @@ export function useArtifactPreviewSession(options: UseArtifactPreviewSessionOpti
         logs: events.logs,
         addLog,
         hasReceivedData: events.hasReceivedData,
+        /** 清空当前内容并结束预览服务（窗口隐藏后复用时用），不重新发 ready。 */
+        clear: useCallback(() => {
+            handleReset();
+            events.reset();
+        }, [handleReset, events.reset]),
         /** 本地编辑（Draw.io）后更新内容但不重建预览。 */
         updateCode: useCallback((code: string) => {
             setContent((prev) => (prev ? { ...prev, code } : prev));

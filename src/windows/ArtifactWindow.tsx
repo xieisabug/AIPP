@@ -1,5 +1,6 @@
 import { CollectedChoicePreview, archivePrefix } from "@/components/choices/ChoicePreview";
-import { useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import "../styles/ArtifactPreviewWIndow.css";
 import EnvironmentInstallDialog from "../components/EnvironmentInstallDialog";
@@ -16,7 +17,10 @@ function stopCollectionRuntime(kind: "react" | "vue", artifactId: number | undef
     return invoke(kind === "vue" ? "close_vue_artifact" : "close_react_artifact", { artifactId });
 }
 
-/** 「artifact」窗口：打开收藏的 Artifact。同一窗口复用，打开另一项时结束上一项的预览服务。 */
+/**
+ * 「artifact」窗口：打开收藏的 Artifact。窗口关闭时只隐藏（打开 Artifact 浮层时还会预热），
+ * 再次打开直接推送内容；隐藏时结束预览服务并清空，打开另一项时结束上一项的预览服务。
+ */
 export default function ArtifactWindow() {
     useTheme("artifact");
 
@@ -43,8 +47,20 @@ export default function ArtifactWindow() {
                 ? invoke("open_artifact_window", { artifactId: lastIdRef.current })
                 : Promise.resolve(),
         onData: handleData,
+        // onCloseRequested 处理完会销毁窗口，与「关闭即隐藏」冲突；改为监听后端的隐藏事件
+        stopOnWindowClose: false,
     });
-    const { content } = session;
+    const { content, clear } = session;
+
+    useEffect(() => {
+        const subscription = listen("artifact-window-hidden", () => {
+            clear();
+            runningRef.current = null;
+        }, { target: "artifact" });
+        return () => {
+            void subscription.then((unlisten) => unlisten()).catch(() => {});
+        };
+    }, [clear]);
     const info = content?.data;
 
     const iconDisplay = info?.icon ? formatIconDisplay(info.icon) : null;

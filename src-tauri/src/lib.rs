@@ -252,7 +252,7 @@ use crate::window::{
     create_butler_experiment_window, create_butler_experiment_window_hidden,
     create_chat_ui_window_hidden, create_config_window_hidden, create_schedule_window_hidden,
     handle_open_ask_window, is_butler_experiment_enabled,
-    open_artifact_collections_window, open_artifact_preview_window, open_butler_experiment_window,
+    open_artifact_collections_window, open_artifact_preview_window, prewarm_artifact_windows, open_butler_experiment_window,
     open_butler_experiment_window_inner, open_chat_ui_window, open_chat_ui_window_inner,
     open_config_window, open_config_window_inner, open_default_home_window, open_plugin_window,
     open_schedule_window, open_sidebar_window, preferred_home_window_label,
@@ -1416,6 +1416,7 @@ pub fn run() {
             delete_artifact_collection,
             open_artifact_window,
             open_artifact_collections_window,
+            prewarm_artifact_windows,
             get_artifacts_statistics,
             get_artifacts_for_completion,
             // Artifact bridge API

@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-    collectTags,
-    collectTypes,
     filterAndSortCollections,
     parseTags,
     type CollectionFilter,
@@ -36,18 +34,6 @@ describe("parseTags", () => {
     it("should return nothing for empty values", () => {
         expect(parseTags(null)).toEqual([]);
         expect(parseTags("  ")).toEqual([]);
-    });
-});
-
-describe("collectTags and collectTypes", () => {
-    it("should order by how many items use them", () => {
-        const items = [
-            item(1, { tags: "数据,图表", artifact_type: "html" }),
-            item(2, { tags: "图表" }),
-            item(3, { tags: "图表,工具" }),
-        ];
-        expect(collectTags(items)).toEqual(["图表", "工具", "数据"]);
-        expect(collectTypes(items)).toEqual(["react", "html"]);
     });
 });
 

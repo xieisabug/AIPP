@@ -27,13 +27,25 @@ describe("ChatUIInfomation platform gating", () => {
 
     it("desktop: shows artifacts/schedule and opens a separate config window", async () => {
         render(<ChatUIInfomation />);
-        for (const label of ["打开设置", "打开 Artifact 合集", "打开定时任务"]) {
+        for (const label of ["打开设置", "Artifact", "打开定时任务"]) {
             expect(screen.getByRole("button", { name: label })).toHaveAttribute("title", label);
         }
         await act(async () => {
             fireEvent.click(slot("chat-info-open-config")!);
         });
         expect(vi.mocked(invoke)).toHaveBeenCalledWith("open_config_window");
+    });
+
+    it("desktop: artifact button opens the quick panel instead of a window", async () => {
+        mockInvokeHandler("get_artifacts_collection", () => [
+            { id: 1, name: "番茄钟", icon: "⏱", description: "", artifact_type: "html", created_time: "2026-11-01 00:00:00", use_count: 1 },
+        ]);
+        render(<ChatUIInfomation />);
+        await act(async () => {
+            fireEvent.click(slot("chat-info-open-artifacts")!);
+        });
+        expect(await screen.findByRole("button", { name: /番茄钟/ })).toBeTruthy();
+        expect(vi.mocked(invoke)).not.toHaveBeenCalledWith("open_artifact_collections_window");
     });
 
     it("should put tools beside the logo below the macOS traffic-light row", () => {

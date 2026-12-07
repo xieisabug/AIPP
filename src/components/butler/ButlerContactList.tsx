@@ -1,5 +1,5 @@
 import AssistantItemContextMenu, { type AssistantItemAction } from "@/components/config/assistant/AssistantItemContextMenu";
-import { CalendarClock, CalendarHeart, Search, Settings, UsersRound } from "lucide-react";
+import { CalendarClock, CalendarHeart, PackageOpen, Search, Settings, UsersRound } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { ReactNode } from "react";
 import type { AssistantListItem } from "@/data/Assistant";
@@ -17,6 +17,8 @@ import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupAvatar from "./ButlerGroupAvatar";
 import { groupPreview } from "./butlerGroupModel";
 import { AppUpdateNotice } from "@/components/AppUpdateNotice";
+import ArtifactQuickPanel from "@/components/artifact/ArtifactQuickPanel";
+import { useFeatureAvailableOnPlatform } from "@/lib/mobileUnsupported";
 import { WindowTitleBar, dragRegionProps, useFramelessTitleBar, useWindowTitleBarLayout } from "@/components/window/WindowTitleBar";
 
 /** 待审批、未读和工作中标记分别展示。 */
@@ -83,6 +85,7 @@ function railIconButtonProps(titleBarLayout: boolean) {
 /**
  * 总管家设置、更新提示、主动整理与定时任务入口：桌面统一布局下由窗口放在侧栏底部，移动端在联系人列表左上角。
  * 定时任务与聊天窗口一样是打开定时任务窗口的按钮；有任务需要处理时按钮上带红点。
+ * Artifact 与聊天窗口共用同一个浮层（ArtifactQuickPanel）：列出收藏直接打开，「管理」才打开独立窗口。
  */
 export function ButlerAppActions({ ready, onOpenSettings, onOpenProactive, onOpenSchedule, scheduleAttention = false }: {
     ready: boolean;
@@ -93,12 +96,16 @@ export function ButlerAppActions({ ready, onOpenSettings, onOpenProactive, onOpe
 }) {
     const titleBarLayout = useWindowTitleBarLayout();
     const iconButton = railIconButtonProps(titleBarLayout);
+    const multiWindowAvailable = useFeatureAvailableOnPlatform("desktop_multi_window");
     return <>
         <Button size="icon" {...iconButton} aria-label="总管家设置" title="总管家设置"
             onClick={onOpenSettings} data-aipp-slot="butler-main-open-settings"><Settings/></Button>
         <AppUpdateNotice rounded={!titleBarLayout} />
         {onOpenProactive && <Button size="icon" {...iconButton} aria-label="主动整理" title="主动整理：跟进事项与整理手记"
             disabled={!ready} onClick={onOpenProactive} data-aipp-slot="butler-proactive-open"><CalendarHeart/></Button>}
+        {multiWindowAvailable && <ArtifactQuickPanel side={titleBarLayout ? "top" : "bottom"} align="start">
+            <Button size="icon" {...iconButton} aria-label="Artifact" title="Artifact" data-aipp-slot="butler-open-artifacts"><PackageOpen/></Button>
+        </ArtifactQuickPanel>}
         {onOpenSchedule && <Button size="icon" {...iconButton} className={cn(iconButton.className, "relative")}
             aria-label={scheduleAttention ? "定时任务（有任务需要处理）" : "定时任务"} title={scheduleAttention ? "定时任务：有任务需要处理" : "定时任务"}
             onClick={onOpenSchedule} data-aipp-slot="butler-open-schedule">

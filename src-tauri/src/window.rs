@@ -1075,7 +1075,23 @@ pub fn open_butler_experiment_window_inner(app: &AppHandle, window: &tauri::Webv
 }
 
 // Create artifact collections window to manage saved artifacts
-fn create_artifact_collections_window(app_handle: &AppHandle) {
+/// Artifact 管理窗口与单个 Artifact 窗口：关闭时隐藏而不是销毁，再次打开直接复用（与设置、定时任务窗口一致）。
+/// 窗口隐藏时通知前端，单个 Artifact 窗口据此结束预览服务并清空内容。
+#[cfg(desktop)]
+fn hide_on_close(window: &tauri::WebviewWindow, hidden_event: &'static str) {
+    let window_clone = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            if let Err(e) = window_clone.hide() {
+                warn!(label = %window_clone.label(), error = %e, "Failed to hide window on close");
+            }
+            let _ = window_clone.emit_to(window_clone.label(), hidden_event, ());
+        }
+    });
+}
+
+fn create_artifact_collections_window(app_handle: &AppHandle, visible: bool) {
     #[cfg(desktop)]
     {
         let (window_size, window_position) =
@@ -1091,7 +1107,7 @@ fn create_artifact_collections_window(app_handle: &AppHandle) {
         .resizable(true)
         .minimizable(true)
         .maximizable(true)
-        .center();
+        .visible(visible);
 
         let builder = if let Some(position) = window_position {
             builder.position(position.x, position.y)
@@ -1106,8 +1122,9 @@ fn create_artifact_collections_window(app_handle: &AppHandle) {
         let builder = with_windows_custom_titlebar(builder);
 
         match builder.build() {
-            Ok(_window) => {
-                info!("Artifact collections window created successfully");
+            Ok(window) => {
+                info!(visible = %visible, "Artifact collections window created successfully");
+                hide_on_close(&window, "artifact-collections-window-hidden");
             }
             Err(e) => {
                 error!(error=%e, "Failed to create artifact collections window");
@@ -1116,6 +1133,7 @@ fn create_artifact_collections_window(app_handle: &AppHandle) {
     }
     #[cfg(mobile)]
     {
+        let _ = visible;
         let builder = WebviewWindowBuilder::new(
             app_handle,
             "artifact_collections",
@@ -1128,7 +1146,7 @@ fn create_artifact_collections_window(app_handle: &AppHandle) {
 }
 
 // Create artifact window to display a single artifact
-fn create_artifact_window(app_handle: &AppHandle, artifact: &ArtifactCollection) {
+fn create_artifact_window(app_handle: &AppHandle, title: &str, visible: bool) {
     let window_label = "artifact";
 
     #[cfg(desktop)]
@@ -1145,12 +1163,12 @@ fn create_artifact_window(app_handle: &AppHandle, artifact: &ArtifactCollection)
             window_label,
             WebviewUrl::App("index.html".into()),
         )
-        .title(artifact.name.clone())
+        .title(title)
         .inner_size(window_size.width, window_size.height)
         .resizable(true)
         .minimizable(true)
         .maximizable(true)
-        .center();
+        .visible(visible);
 
         let builder = if let Some(position) = window_position {
             builder.position(position.x, position.y)
@@ -1165,9 +1183,9 @@ fn create_artifact_window(app_handle: &AppHandle, artifact: &ArtifactCollection)
         let builder = with_windows_custom_titlebar(builder);
 
         match builder.build() {
-            Ok(_window) => {
-                info!(label=%window_label, "Artifact window created successfully");
-                // 窗口会根据自己的 label 自动加载对应的 artifact 数据
+            Ok(window) => {
+                info!(label=%window_label, visible = %visible, "Artifact window created successfully");
+                hide_on_close(&window, "artifact-window-hidden");
             }
             Err(e) => {
                 error!(error=%e, "Failed to create artifact window");
@@ -1176,6 +1194,7 @@ fn create_artifact_window(app_handle: &AppHandle, artifact: &ArtifactCollection)
     }
     #[cfg(mobile)]
     {
+        let _ = (title, visible);
         let builder = WebviewWindowBuilder::new(
             app_handle,
             window_label,
@@ -1185,6 +1204,25 @@ fn create_artifact_window(app_handle: &AppHandle, artifact: &ArtifactCollection)
             error!(error=%e, "Failed to create artifact window");
         }
     }
+}
+
+/// 预热 Artifact 窗口：打开 Artifact 浮层时调用，在后台创建隐藏的单个 Artifact 窗口与管理窗口。
+/// 用户点开时页面已加载完毕，只需显示并推送内容；已存在的窗口不受影响。
+/// 必须是 async 命令：同步命令跑在主线程上，Windows 上在主线程里创建窗口会死锁，整个应用的 IPC 随之卡住。
+#[tauri::command]
+pub async fn prewarm_artifact_windows(app_handle: AppHandle) -> Result<(), String> {
+    if cfg!(mobile) {
+        return Ok(());
+    }
+    if app_handle.get_webview_window("artifact").is_none() {
+        debug!("Prewarming artifact window");
+        create_artifact_window(&app_handle, "Artifact", false);
+    }
+    if app_handle.get_webview_window("artifact_collections").is_none() {
+        debug!("Prewarming artifact collections window");
+        create_artifact_collections_window(&app_handle, false);
+    }
+    Ok(())
 }
 
 /// Open artifact collections management window
@@ -1200,7 +1238,7 @@ pub async fn open_artifact_collections_window(
     }
     if app_handle.get_webview_window("artifact_collections").is_none() {
         debug!("Creating artifact collections window");
-        create_artifact_collections_window(&app_handle);
+        create_artifact_collections_window(&app_handle, true);
     } else if let Some(window) = app_handle.get_webview_window("artifact_collections") {
         debug!("Showing artifact collections window");
         #[cfg(desktop)]
@@ -1229,7 +1267,7 @@ pub async fn open_artifact_window(
     let window_label = "artifact";
     if app_handle.get_webview_window(&window_label).is_none() {
         debug!(label=%window_label, "Creating artifact window");
-        create_artifact_window(&app_handle, &artifact);
+        create_artifact_window(&app_handle, &artifact.name, true);
     } else if let Some(window) = app_handle.get_webview_window(&window_label) {
         debug!(label=%window_label, "Showing artifact window");
         #[cfg(desktop)]

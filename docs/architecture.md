@@ -26,8 +26,8 @@ The application uses multiple Tauri windows for different features:
 -   **ButlerExperiment Window**: Butler main conversation, contacts and group chats, task board, approvals, Feishu status
 -   **Sidebar Window**: Conversation side panel for todo/context/artifact preview
 -   **ArtifactPreview Window**: Content preview (HTML, SVG, components)
--   **Artifact Window**: Standalone artifact rendering window
--   **ArtifactCollections Window**: Manage artifact collections
+-   **Artifact Window**: Standalone artifact rendering window（关闭即隐藏、复用；打开 Artifact 浮层时 `prewarm_artifact_windows` 后台预热）
+-   **ArtifactCollections Window**: Manage artifact collections（同上，关闭即隐藏、随浮层预热）
 -   **Plugin Window**: Plugin UI host window
 -   **Native Chrome verification** (desktop only): Normal searches remain headless. Only a detected challenge starts a separate headed Chrome instance using the persistent manual profile and original request URL. HTML is read from the verified headed target; cancellation/success/error shuts that instance down. A profile lease serializes manual sessions and is held until process shutdown. Human wait pauses the active-search budget; no screenshot relay or remote-site Tauri IPC is used.
 

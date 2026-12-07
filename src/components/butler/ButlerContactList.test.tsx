@@ -57,6 +57,15 @@ describe("ButlerContactList", () => {
         expect(document.querySelector('[data-aipp-slot="butler-open-schedule-attention"]')).toBeTruthy();
     });
 
+    it("should offer the shared artifact quick panel in the footer actions", async () => {
+        mockInvokeHandler("get_platform", () => "windows");
+        mockInvokeHandler("get_artifacts_collection", () => []);
+        render(<ButlerAppActions ready onOpenSettings={() => {}} />);
+        fireEvent.click(await screen.findByRole("button", { name: "Artifact" }));
+        expect(await screen.findByText("还没有保存的 Artifact")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /管理/ })).toBeInTheDocument();
+    });
+
     it("should open settings and show a downloading update beside it in the contact list", async () => {
         const onOpenSettings = vi.fn();
         mockInvokeHandler("get_app_update_status", () => ({ revision: 1, version: "2.0", phase: "downloading" }));

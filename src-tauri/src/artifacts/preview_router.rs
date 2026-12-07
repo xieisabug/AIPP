@@ -231,36 +231,39 @@ async fn wait_for_artifact_preview_ready(
     ready
 }
 
-/// Wait for the Artifact window (not preview) to register its event listeners.
-/// Uses the same mechanism as wait_for_artifact_preview_ready but listens for "artifact-ready".
-pub async fn wait_for_artifact_ready(app_handle: &tauri::AppHandle) -> bool {
-    use tokio::sync::oneshot;
+/// 等待「artifact」窗口（打开收藏用）注册好事件监听。
+///
+/// 先 `listen` 再让调用方发 reset、显示窗口，最后 `wait`：复用中的窗口收到 reset 会立刻回 ready，
+/// 先注册监听才不会错过这次回应；新建或刚预热的窗口加载完成后自己会持续发 ready。
+pub struct ArtifactReadyWaiter {
+    app_handle: tauri::AppHandle,
+    listener_id: EventId,
+    rx: tokio::sync::oneshot::Receiver<()>,
+}
 
-    let (tx, rx) = oneshot::channel::<()>();
-    let sender = Arc::new(Mutex::new(Some(tx)));
-    let app_handle_clone = app_handle.clone();
-
-    let listener_id: EventId = app_handle.listen("artifact-ready", move |_event| {
-        let sender_clone = sender.clone();
-        tokio::spawn(async move {
-            if let Some(tx) = sender_clone.lock().await.take() {
+impl ArtifactReadyWaiter {
+    pub fn listen(app_handle: &tauri::AppHandle) -> Self {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let sender = Arc::new(std::sync::Mutex::new(Some(tx)));
+        let listener_id = app_handle.listen("artifact-ready", move |_event| {
+            if let Some(tx) = sender.lock().ok().and_then(|mut guard| guard.take()) {
                 let _ = tx.send(());
             }
         });
-    });
-
-    // Extended timeout to 10 seconds for reliability
-    let ready = tokio::time::timeout(Duration::from_secs(10), rx).await.is_ok();
-
-    app_handle_clone.unlisten(listener_id);
-
-    if ready {
-        tracing::debug!("artifact-ready signal received");
-    } else {
-        tracing::warn!("Timeout waiting for artifact-ready signal (10s)");
+        Self { app_handle: app_handle.clone(), listener_id, rx }
     }
 
-    ready
+    /// 最多等 10 秒；超时返回 false（数据仍会发送，窗口若已在监听照样能收到）。
+    pub async fn wait(self) -> bool {
+        let ready = tokio::time::timeout(Duration::from_secs(10), self.rx).await.is_ok();
+        self.app_handle.unlisten(self.listener_id);
+        if ready {
+            tracing::debug!("artifact-ready signal received");
+        } else {
+            tracing::warn!("Timeout waiting for artifact-ready signal (10s)");
+        }
+        ready
+    }
 }
 
 #[tauri::command]
