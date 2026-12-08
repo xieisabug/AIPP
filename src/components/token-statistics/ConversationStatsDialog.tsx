@@ -34,6 +34,7 @@ type CacheActivityRow = { id: number; checkpoint: boolean; input: number; cached
 const AUXILIARY_LABELS: Record<string, string> = {
     context_compaction: "上下文压缩",
     group_dispatch: "群聊调度",
+    commit_message: "提交信息生成",
 };
 
 const formatNumber = (num: number) => new Intl.NumberFormat("en-US").format(num);

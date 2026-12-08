@@ -1273,6 +1273,7 @@ pub fn run() {
             api::ai::agent_driver::native_agents::env::run_native_agent_update,
             get_agent_runtime_info,
             api::agent_workspace_api::get_agent_git_status,
+            api::agent_workspace_api::commit_message::generate_workspace_commit_message,
             api::agent_workspace_api::list_agent_git_changes,
             api::agent_workspace_api::list_agent_git_branches,
             api::agent_workspace_api::switch_agent_git_branch,

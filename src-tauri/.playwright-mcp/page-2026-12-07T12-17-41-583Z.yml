@@ -1,0 +1,60 @@
+- generic [ref=e3]:
+  - button "打开创作助手" [ref=e5] [cursor=pointer]
+  - generic [ref=e11]:
+    - generic [ref=e13]:
+      - generic [ref=e14]: 创作服务平台
+      - generic [ref=e20]: 恩？
+    - main [ref=e26]:
+      - generic [ref=e28]:
+        - generic [ref=e29]: 发布笔记
+        - generic [ref=e38] [cursor=pointer]:
+          - generic [ref=e39]:
+            - generic [ref=e40]: 首页
+            - generic [ref=e47]: 笔记管理
+            - generic [ref=e54]:
+              - generic [ref=e55]: Builder hub
+              - generic [ref=e65]:
+                - generic [ref=e66]: 小工具
+                - generic [ref=e68]: Red Skill
+            - generic [ref=e70]: 数据看板
+            - generic [ref=e81]: 活动中心
+            - generic [ref=e88]: 笔记灵感
+            - generic [ref=e95]: 创作学院
+            - generic [ref=e102]: 创作百科
+          - generic [ref=e109]: 收起侧边栏
+      - generic [ref=e116]:
+        - generic [ref=e119]:
+          - generic [ref=e120] [cursor=pointer]: 笔记数据
+          - generic [ref=e124] [cursor=pointer]: 直播数据
+        - generic [ref=e130]:
+          - paragraph [ref=e131]: 仅支持查看近半年发布的笔记数据 (不含未发布的定时笔记)
+          - generic [ref=e132]:
+            - generic [ref=e133]:
+              - generic [ref=e136]:
+                - generic [ref=e137]: 笔记类型
+                - generic [ref=e139]: 全部
+              - generic [ref=e146]:
+                - generic [ref=e147]: 笔记首发时间
+                - generic [ref=e149]:
+                  - textbox [ref=e151]: 2026-11-07
+                  - generic [ref=e152]: 至
+                  - textbox [ref=e155]: 2026-12-07
+            - button "导出数据" [ref=e161] [cursor=pointer]
+          - generic [ref=e167]:
+            - table [ref=e169]:
+              - rowgroup [ref=e183]:
+                - row [ref=e184]:
+                  - columnheader "笔记基础信息" [ref=e185]
+                  - columnheader "曝光" [ref=e187]
+                  - columnheader "观看" [ref=e199]
+                  - columnheader "封面点击率" [ref=e211]
+                  - columnheader "点赞" [ref=e223]
+                  - columnheader "评论" [ref=e235]
+                  - columnheader "收藏" [ref=e247]
+                  - columnheader "涨粉" [ref=e259]
+                  - columnheader "分享" [ref=e271]
+                  - columnheader "人均观看时长" [ref=e283]
+                  - columnheader "弹幕" [ref=e290]
+                  - columnheader "操作" [ref=e297]
+              - rowgroup
+            - generic [ref=e299]: 加载中

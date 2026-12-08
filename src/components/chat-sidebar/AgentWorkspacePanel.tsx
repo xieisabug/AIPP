@@ -6,6 +6,7 @@ import {
     AlertTriangle,
     Check,
     ChevronDown,
+    FoldVertical,
     FolderGit2,
     FolderOpen,
     GitBranch,
@@ -14,9 +15,7 @@ import {
     Loader2,
     Lock,
     Plus,
-    RefreshCw,
     RotateCcw,
-    Shrink,
     Sparkles,
     Upload,
     X,
@@ -46,7 +45,7 @@ import type {
     RepoWorktreeItem,
     RepoWorktreeList,
 } from "@/data/AgentWorkspace";
-import { filterBranches, formatLineCount } from "@/utils/agentWorkspace";
+import { extractCommitMessage, filterBranches, formatLineCount } from "@/utils/agentWorkspace";
 
 export interface AgentWorkspacePanelProps {
     conversationId: string;
@@ -56,8 +55,6 @@ export interface AgentWorkspacePanelProps {
     busy: boolean;
     /** 发送压缩指令（开始一轮压缩）；失败时抛出带原因的错误 */
     onCompact: () => Promise<void>;
-    /** 让当前 Agent 起草提交信息，返回提交信息文本；失败时抛出带原因的错误 */
-    onGenerateCommitMessage: () => Promise<string>;
     /** 在工作树中开启新对话（Fork）后的跳转回调 */
     onForkConversation?: (newConversationId: number) => void;
     mobile?: boolean;
@@ -75,6 +72,7 @@ const STATUS_LETTER: Record<string, string> = {
 };
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const VISIBLE_STATUS_INTERVAL_MS = 8000;
 
 function splitPath(path: string): { name: string; dir: string } {
     const index = path.lastIndexOf("/");
@@ -96,7 +94,7 @@ const LineCounts: React.FC<{ insertions: number; deletions: number; showZero?: b
 
 /**
  * 详情侧栏顶部的 Agent 工作区面板，三层：
- * 1. 标题行「工作区」+ 图标操作（压缩上下文、刷新），与下方各分区标题同一样式；
+ * 1. 标题行「工作区」+ 压缩上下文，与下方各分区标题同一样式；
  * 2. 位置面包屑「仓库 / 分支」，两段各自打开工作区（工作树）与分支选择浮层；
  * 3. 改动汇总行 + 提交 / 推送，没有改动也没有待推送提交时整行不出现。
  * Git 相关内容只在工作目录是 Git 仓库时显示。
@@ -106,7 +104,6 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     compactSupported,
     busy,
     onCompact,
-    onGenerateCommitMessage,
     onForkConversation,
     mobile = false,
 }) => {
@@ -136,8 +133,9 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
 
     const [status, setStatus] = useState<AgentGitStatus | null>(null);
     const [statusError, setStatusError] = useState<string | null>(null);
-    const [refreshing, setRefreshing] = useState(false);
     const requestIdRef = useRef(0);
+    const pendingStatusRead = useRef(false);
+    const workspaceRequestId = useRef(0);
 
     const activeWorkspace = useMemo(() => {
         if (!wsInfo || wsInfo.workspaces.length === 0) return null;
@@ -172,21 +170,21 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
 
     const loadWorkspacesInfo = useCallback(async () => {
         if (!conversationIdNum) return;
+        const requestId = ++workspaceRequestId.current;
         try {
             const info = await invoke<ConversationWorkspacesInfo>("get_conversation_workspaces_info", {
                 conversationId: conversationIdNum,
             });
-            setWsInfo(info);
+            if (requestId === workspaceRequestId.current) setWsInfo(info);
         } catch {
-            // Backward-compatible fallback when command is unavailable or unmocked
-            setWsInfo(null);
+            // 初次读取失败沿用默认目录，后续读取失败保留已选工作区和正在编辑的提交说明。
         }
     }, [conversationIdNum]);
 
     const refreshStatus = useCallback(async () => {
         if (!conversationIdNum) return;
         const requestId = ++requestIdRef.current;
-        setRefreshing(true);
+        pendingStatusRead.current = true;
         try {
             const next = await invoke<AgentGitStatus>("get_agent_git_status", buildGitArgs());
             if (requestId !== requestIdRef.current) return;
@@ -197,9 +195,17 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
             setStatus(null);
             setStatusError(errorText(error));
         } finally {
-            if (requestId === requestIdRef.current) setRefreshing(false);
+            if (requestId === requestIdRef.current) pendingStatusRead.current = false;
         }
     }, [conversationIdNum, buildGitArgs]);
+
+    // Git 写操作已返回最新状态，丢弃此前启动的后台读取结果。
+    const applyMutationStatus = useCallback((next: AgentGitStatus) => {
+        requestIdRef.current += 1;
+        pendingStatusRead.current = false;
+        setStatus(next);
+        setStatusError(null);
+    }, []);
 
     // 切换会话：清空旧状态再拉取
     useEffect(() => {
@@ -227,10 +233,13 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         wasBusyRef.current = busy;
     }, [busy, loadWorkspacesInfo, refreshStatus]);
     useEffect(() => {
-        const onFocus = () => void refreshStatus();
+        const onFocus = () => {
+            void loadWorkspacesInfo();
+            void refreshStatus();
+        };
         window.addEventListener("focus", onFocus);
         return () => window.removeEventListener("focus", onFocus);
-    }, [refreshStatus]);
+    }, [loadWorkspacesInfo, refreshStatus]);
 
     // ---------------- 工作区 / 工作树操作 ----------------
     const loadSlotWorktrees = useCallback(async (repoRoot: string) => {
@@ -262,6 +271,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                     conversationId: conversationIdNum,
                     entries: nextInputs,
                 });
+                workspaceRequestId.current += 1;
                 setWsInfo(updated);
                 if (successMsg) toast.success(successMsg);
                 await refreshStatus();
@@ -452,7 +462,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                 branch: branch.name,
                 isRemote: branch.is_remote,
             }));
-            setStatus(next);
+            applyMutationStatus(next);
             setBranchOpen(false);
             toast.success(`已切换到 ${next.branch ?? branch.name}`);
             void loadWorkspacesInfo();
@@ -468,7 +478,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         } finally {
             setSwitchingBranch(null);
         }
-    }, [buildGitArgs, loadWorkspacesInfo]);
+    }, [applyMutationStatus, buildGitArgs, loadWorkspacesInfo]);
 
     const visibleBranches = useMemo(() => filterBranches(branches ?? [], branchQuery), [branches, branchQuery]);
     const localBranches = visibleBranches.filter((branch) => !branch.is_remote);
@@ -482,37 +492,40 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     const [generating, setGenerating] = useState(false);
     const [committing, setCommitting] = useState<"commit" | "push" | null>(null);
     const generationIdRef = useRef(0);
-
-    const loadChanges = useCallback(() => {
-        setChangesError(null);
-        invoke<AgentGitChangedFile[]>("list_agent_git_changes", buildGitArgs())
-            .then(setChanges)
-            .catch((error) => setChangesError(errorText(error)));
-    }, [buildGitArgs]);
+    const pendingChangesRead = useRef(false);
 
     useEffect(() => {
         setCommitOpen(false);
         setChanges(null);
         setMessage("");
         setGenerating(false);
-        generationIdRef.current += 1;
-    }, [conversationIdNum]);
+        return () => { generationIdRef.current += 1; };
+    }, [conversationIdNum, activeWorkspace?.path, status?.branch]);
 
     // 展开时以及状态刷新后（Agent 又改了文件）同步文件列表
     useEffect(() => {
-        if (commitOpen && status?.has_uncommitted_changes) loadChanges();
-    }, [commitOpen, status, loadChanges]);
+        if (!commitOpen || !status?.has_uncommitted_changes) return;
+        let current = true;
+        pendingChangesRead.current = true;
+        setChangesError(null);
+        invoke<AgentGitChangedFile[]>("list_agent_git_changes", buildGitArgs())
+            .then((files) => { if (current) setChanges(files); })
+            .catch((error) => { if (current) setChangesError(errorText(error)); })
+            .finally(() => { if (current) pendingChangesRead.current = false; });
+        return () => {
+            current = false;
+            pendingChangesRead.current = false;
+        };
+    }, [commitOpen, status, buildGitArgs]);
 
     const handleGenerateMessage = useCallback(async () => {
         const generationId = ++generationIdRef.current;
         setGenerating(true);
         try {
-            const text = await onGenerateCommitMessage();
+            const reply = await invoke<string>("generate_workspace_commit_message", buildGitArgs());
             if (generationId !== generationIdRef.current) return;
-            if (!text.trim()) {
-                toast.error("Agent 没有返回提交信息", { description: "回复为空，请重试或手动填写" });
-                return;
-            }
+            const text = extractCommitMessage(reply);
+            if (!text) throw new Error("辅助模型返回的提交信息为空，请重试或手动填写");
             setMessage(text);
         } catch (error) {
             if (generationId !== generationIdRef.current) return;
@@ -520,7 +533,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         } finally {
             if (generationId === generationIdRef.current) setGenerating(false);
         }
-    }, [onGenerateCommitMessage]);
+    }, [buildGitArgs]);
 
     const handleCancelGenerate = useCallback(() => {
         generationIdRef.current += 1;
@@ -534,7 +547,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                 message,
                 push,
             }));
-            setStatus(result.status);
+            applyMutationStatus(result.status);
             setMessage("");
             setCommitOpen(false);
             if (push && !result.pushed) {
@@ -547,21 +560,29 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         } finally {
             setCommitting(null);
         }
-    }, [buildGitArgs, message]);
+    }, [applyMutationStatus, buildGitArgs, message]);
 
     const [pushing, setPushing] = useState(false);
+    // 合并外部编辑器和终端的连续改动。面板收起时卸载，窗口隐藏或读写未结束时跳过。
+    useEffect(() => {
+        if (!status?.is_repo || switchingBranch || committing || pushing || savingWorkspace) return;
+        const timer = window.setInterval(() => {
+            if (!document.hidden && !pendingStatusRead.current && !pendingChangesRead.current) void refreshStatus();
+        }, VISIBLE_STATUS_INTERVAL_MS);
+        return () => window.clearInterval(timer);
+    }, [status?.is_repo, switchingBranch, committing, pushing, savingWorkspace, refreshStatus]);
     const handlePush = useCallback(async () => {
         setPushing(true);
         try {
             const next = await invoke<AgentGitStatus>("push_agent_git_branch", buildGitArgs());
-            setStatus(next);
+            applyMutationStatus(next);
             toast.success(`已推送到 ${next.upstream ?? "远程仓库"}`);
         } catch (error) {
             toast.error("推送失败", { description: errorText(error) });
         } finally {
             setPushing(false);
         }
-    }, [buildGitArgs]);
+    }, [applyMutationStatus, buildGitArgs]);
 
     // ---------------- 压缩 ----------------
     const [compactPending, setCompactPending] = useState(false);
@@ -600,7 +621,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     const branchLabel = status?.detached ? "分离 HEAD" : status?.branch ?? "（无分支）";
     const canPush = !hasChanges && ahead > 0 && Boolean(status?.has_remote);
     // 没有任何改动、也没有待推送的提交时整行不出现，面板只剩标题和位置两行
-    const showChangesRow = isRepo && Boolean(diff) && (hasChanges || canPush || (diff?.files_changed ?? 0) > 0);
+    const showChangesRow = isRepo && (hasChanges || canPush);
 
     const renderBranchItem = (branch: AgentGitBranch) => (
         <CommandItem
@@ -626,14 +647,9 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     const hasWorkspaceSegment = Boolean(wsInfo && activeWorkspace);
     const hasBranchSegment = isRepo && Boolean(status);
 
-    const handleRefreshAll = () => {
-        void loadWorkspacesInfo();
-        void refreshStatus();
-    };
-
     return (
         <section
-            className={cn("shrink-0", mobile ? "px-3 pb-3" : "px-1 pb-2")}
+            className={cn("shrink-0 cursor-default select-none", mobile ? "px-3 pb-3" : "px-1 pb-2")}
             data-aipp-slot="chat-sidebar-agent-workspace"
             aria-label="Agent 工作区"
         >
@@ -662,19 +678,9 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                             }
                             data-aipp-slot="chat-sidebar-agent-compact"
                         >
-                            {compactPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Shrink className="h-4 w-4" />}
+                            {compactPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <FoldVertical className="h-4 w-4" />}
                         </button>
                     ) : null}
-                    <button
-                        type="button"
-                        className={headerIconButtonClass}
-                        onClick={handleRefreshAll}
-                        aria-label="刷新工作区状态"
-                        title="刷新工作区状态"
-                        data-aipp-slot="chat-sidebar-agent-refresh"
-                    >
-                        <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} />
-                    </button>
                 </div>
             </div>
 
@@ -704,7 +710,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                                     {hasBranchSegment ? null : <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
                                 </button>
                             </PopoverTrigger>
-                            <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-80 p-2 space-y-2">
+                            <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-80 cursor-default select-none p-2 space-y-2">
                                 <div className="space-y-1">
                                     <div className="flex items-center justify-between px-1">
                                         <span className="text-[11px] font-medium text-muted-foreground">
@@ -904,16 +910,18 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                                     {hasWorkspaceSegment ? null : <GitBranch className={iconClass} />}
                                     <span className="min-w-0 truncate">{branchLabel}</span>
                                     {ahead > 0 || behind > 0 ? (
-                                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground"
+                                            title={`相对 ${status.upstream}：领先 ${ahead} 个提交，落后 ${behind} 个提交`}>
                                             {ahead > 0 ? `↑${ahead}` : ""}{ahead > 0 && behind > 0 ? " " : ""}{behind > 0 ? `↓${behind}` : ""}
                                         </span>
                                     ) : null}
                                     <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                 </button>
                             </PopoverTrigger>
-                            <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-72 p-0">
+                            <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-72 cursor-default select-none p-0">
                                 <Command shouldFilter={false}>
                                     <CommandInput
+                                        className="cursor-text select-text"
                                         placeholder="筛选分支…"
                                         value={branchQuery}
                                         onValueChange={setBranchQuery}
@@ -963,17 +971,19 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                 </div>
             ) : null}
 
-            {/* 改动：一行汇总（对比上游的文件数与行数）+ 提交 / 推送动作 */}
+            {/* 待提交文件按 HEAD 统计；仅剩待推送提交时只显示推送操作。 */}
             {status && diff && showChangesRow ? (
                 <div
                     className={cn("flex min-w-0 items-center gap-2 pl-1.5 pr-0.5", mobile ? "min-h-11" : "h-8")}
-                    title={`${diff.base ? `对比 ${diff.base}` : "全部文件（还没有提交）"}：${diff.files_changed} 个文件，+${diff.insertions} −${diff.deletions}${diff.untracked_files > 0 ? `（含 ${diff.untracked_files} 个未跟踪文件）` : ""}`}
+                    title={hasChanges ? `${diff.base ? `对比 ${diff.base}` : "全部文件（还没有提交）"}：${diff.files_changed} 个文件，+${diff.insertions} −${diff.deletions}${diff.untracked_files > 0 ? `（含 ${diff.untracked_files} 个未跟踪文件）` : ""}` : undefined}
                     data-aipp-slot="chat-sidebar-agent-changes"
                 >
-                    <span className="min-w-0 truncate text-xs text-muted-foreground">
-                        {diff.files_changed} 个文件改动
-                    </span>
-                    <LineCounts insertions={diff.insertions} deletions={diff.deletions} />
+                    {hasChanges && <>
+                        <span className="min-w-0 truncate text-xs text-muted-foreground">
+                            {diff.files_changed} 个文件待提交
+                        </span>
+                        <LineCounts insertions={diff.insertions} deletions={diff.deletions} />
+                    </>}
                     <span className="flex-1" />
                     {hasChanges ? (
                         commitOpen ? null : (
@@ -1010,14 +1020,11 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
 
             {hasChanges && commitOpen ? (
                 <div className="mt-1 space-y-2 rounded-md border bg-muted/30 p-2" data-aipp-slot="chat-sidebar-agent-commit-form">
-                    <div className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-                        <span className="min-w-0 truncate">
-                            {changes ? `${changes.length} 个文件待提交` : "待提交的改动"}
-                        </span>
+                    <div className="flex min-w-0 items-center justify-end gap-2 text-xs text-muted-foreground">
                         {generating ? (
                             <span className="flex shrink-0 items-center gap-1.5">
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                Agent 正在起草…
+                                正在生成提交信息…
                                 <button type="button" className="underline-offset-2 hover:underline" onClick={handleCancelGenerate}>
                                     不等了
                                 </button>
@@ -1029,10 +1036,10 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                                 size="sm"
                                 className="-mr-1 h-6 shrink-0 px-2 text-xs"
                                 onClick={() => void handleGenerateMessage()}
-                                disabled={busy || Boolean(committing)}
-                                title={busy ? busyTitle : "在对话里让 Agent 根据改动起草提交信息"}
+                                disabled={Boolean(committing)}
+                                title="使用小型辅助模型，根据当前工作区的待提交改动生成提交信息"
                             >
-                                <Sparkles className="h-3.5 w-3.5" />让 Agent 生成
+                                <Sparkles className="h-3.5 w-3.5" />生成提交信息
                             </Button>
                         )}
                     </div>
@@ -1067,7 +1074,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                         placeholder="提交信息"
                         aria-label="提交信息"
                         rows={3}
-                        className="min-h-16 resize-none bg-background text-sm"
+                        className="min-h-16 cursor-text select-text resize-none bg-background text-sm"
                         disabled={generating}
                     />
                     <div className="flex items-center justify-end gap-1.5">
@@ -1076,7 +1083,10 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                             variant="ghost"
                             size="sm"
                             className="mr-auto h-7 px-2 text-xs text-muted-foreground"
-                            onClick={() => setCommitOpen(false)}
+                            onClick={() => {
+                                handleCancelGenerate();
+                                setCommitOpen(false);
+                            }}
                             disabled={Boolean(committing)}
                         >
                             取消

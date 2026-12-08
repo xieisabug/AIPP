@@ -1,6 +1,6 @@
 /** Agent 会话工作目录的 Git 状态（后端 `src-tauri/src/api/agent_workspace_api.rs`）。 */
 export interface AgentGitDiffStat {
-    /** 对比基准：上游分支名（如 origin/main）或 HEAD；还没有任何提交时为 null */
+    /** 待提交改动的基准。通常为 HEAD，首次提交前为 null。 */
     base: string | null;
     files_changed: number;
     insertions: number;

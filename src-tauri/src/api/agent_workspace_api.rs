@@ -21,6 +21,8 @@ use crate::api::assistant_api::get_acp_working_directory;
 use crate::db::assistant_db::AssistantDatabase;
 use crate::db::conversation_db::{ConversationDatabase, Repository};
 
+pub mod commit_message;
+
 /// 本地只读查询（status/diff/ls-files/for-each-ref 等）的超时。
 const LOCAL_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// 会改动仓库的本地命令（add/commit/switch）的超时：可能触发 pre-commit / post-checkout 钩子。
@@ -43,7 +45,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct AgentGitDiffStat {
-    /// 统计基准：上游分支名（如 `origin/main`）或 `HEAD`；还没有任何提交时为空（与空树比较）。
+    /// 待提交的改动相对 HEAD 统计；首次提交前与空树比较。
     pub base: Option<String>,
     pub files_changed: u32,
     pub insertions: u64,
@@ -301,9 +303,12 @@ pub(crate) async fn list_changes_for_dir(
 ) -> Result<Vec<AgentGitChangedFile>, String> {
     let root = require_repo_root(directory).await?;
     let porcelain = read_porcelain_status(&root).await?;
-    let base = if porcelain.unborn { EMPTY_TREE_SHA } else { "HEAD" };
+    pending_files(&root, porcelain.pending_diff_base()).await
+}
+
+async fn pending_files(root: &Path, base: &str) -> Result<Vec<AgentGitChangedFile>, String> {
     let (name_status, numstat, untracked) =
-        tokio::join!(read_name_status(&root, base), read_numstat(&root, base), read_untracked(&root));
+        tokio::join!(read_name_status(root, base), read_numstat(root, base), read_untracked(root));
     Ok(merge_changed_files(&name_status?, &numstat?, &untracked?))
 }
 
@@ -389,16 +394,16 @@ async fn push_current_branch(root: &Path) -> Result<(), String> {
 
 async fn collect_status(root: &Path, working_directory: String) -> Result<AgentGitStatus, String> {
     let porcelain = read_porcelain_status(root).await?;
-    let base = diff_base_for(&porcelain);
+    let base = porcelain.pending_diff_base();
     let (numstat, untracked, remotes) =
-        tokio::join!(read_numstat(root, base.arg), read_untracked(root), list_remotes(root));
+        tokio::join!(read_numstat(root, base), read_untracked(root), list_remotes(root));
     let (numstat, untracked, remotes) = (numstat?, untracked?, remotes?);
     let (ahead, behind) = porcelain.ahead_behind.unwrap_or((0, 0));
     Ok(AgentGitStatus {
         working_directory,
         is_repo: true,
         has_uncommitted_changes: !porcelain.entries.is_empty() || !untracked.is_empty(),
-        diff: summarize_diff(base.label, &numstat, &untracked),
+        diff: summarize_diff((!porcelain.unborn).then(|| base.to_string()), &numstat, &untracked),
         branch: porcelain.branch,
         detached: porcelain.detached,
         upstream: porcelain.upstream,
@@ -567,13 +572,12 @@ pub(crate) async fn run_git(directory: &Path, args: &[&str], kind: GitKind) -> R
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// 启动 git 并等待结束。只有启动失败、写入 stdin 失败或超时才返回 Err；退出码由调用方判断。
-pub(crate) async fn exec_git(
+fn spawn_git(
     directory: &Path,
     args: &[&str],
     kind: GitKind,
-    stdin: Option<&[u8]>,
-) -> Result<Output, String> {
+    pipe_input: bool,
+) -> Result<tokio::process::Child, String> {
     let label = describe_git(args);
     let mut command = tokio::process::Command::new("git");
     command
@@ -581,7 +585,7 @@ pub(crate) async fn exec_git(
         .arg(directory)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(if pipe_input { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -596,7 +600,7 @@ pub(crate) async fn exec_git(
         command.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = command.spawn().map_err(|error| {
+    command.spawn().map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             format!(
                 "未找到 git 可执行文件，无法执行 {label}（目录 {}）。请先安装 Git，并确保 git 在 PATH 中",
@@ -605,8 +609,18 @@ pub(crate) async fn exec_git(
         } else {
             format!("启动 {label} 失败（目录 {}）：{error}", directory.display())
         }
-    })?;
+    })
+}
 
+/// 启动 git 并等待结束。只有启动失败、写入 stdin 失败或超时才返回 Err；退出码由调用方判断。
+pub(crate) async fn exec_git(
+    directory: &Path,
+    args: &[&str],
+    kind: GitKind,
+    stdin: Option<&[u8]>,
+) -> Result<Output, String> {
+    let label = describe_git(args);
+    let mut child = spawn_git(directory, args, kind, stdin.is_some())?;
     let run = async {
         let write_result = match (stdin, child.stdin.take()) {
             (Some(input), Some(mut pipe)) => {
@@ -920,21 +934,9 @@ fn saturating_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
-pub(crate) struct DiffBase {
-    /// 传给 `git diff` 的基准。
-    pub arg: &'static str,
-    /// 展示给前端的基准名。
-    pub label: Option<String>,
-}
-
-/// 有可用上游 → 与上游比较（含未推送的提交）；否则与 HEAD 比较；还没有提交 → 与空树比较。
-pub(crate) fn diff_base_for(status: &PorcelainStatus) -> DiffBase {
-    if status.unborn {
-        return DiffBase { arg: EMPTY_TREE_SHA, label: None };
-    }
-    match (&status.upstream, status.ahead_behind) {
-        (Some(upstream), Some(_)) => DiffBase { arg: "@{upstream}", label: Some(upstream.clone()) },
-        _ => DiffBase { arg: "HEAD", label: Some("HEAD".to_string()) },
+impl PorcelainStatus {
+    fn pending_diff_base(&self) -> &'static str {
+        if self.unborn { EMPTY_TREE_SHA } else { "HEAD" }
     }
 }
 

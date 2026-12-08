@@ -62,10 +62,8 @@ import { AssistantListItem } from "@/data/Assistant";
 import { claimAgentConnectionEvent } from "./conversation/agentSessionNotice";
 import { shouldShowPlanToggle } from "@/utils/agentPlanMode";
 import {
-    COMMIT_MESSAGE_PROMPT,
     MANUAL_COMPACT_PROMPT,
     agentSupportsManualCompact,
-    extractCommitMessage,
 } from "@/utils/agentWorkspace";
 import AgentWorkspacePanel from "./chat-sidebar/AgentWorkspacePanel";
 import type { ConversationWorkspaceInput, ConversationWorkspacesInfo } from "@/data/AgentWorkspace";
@@ -2239,59 +2237,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             [sendAgentCommand]
         );
 
-        // 让 Agent 起草提交信息：作为一轮普通对话发送，等这一轮结束后取它的回复
-        const commitMessageWaiterRef = useRef<{
-            baselineId: number;
-            sawBusy: boolean;
-            settleTimer: ReturnType<typeof setTimeout> | null;
-            resolve: (text: string) => void;
-            reject: (error: Error) => void;
-        } | null>(null);
-        const settleCommitMessageWaiter = useCallback((outcome: { text: string } | { error: Error }) => {
-            const waiter = commitMessageWaiterRef.current;
-            if (!waiter) return;
-            commitMessageWaiterRef.current = null;
-            if (waiter.settleTimer) clearTimeout(waiter.settleTimer);
-            if ("text" in outcome) waiter.resolve(outcome.text);
-            else waiter.reject(outcome.error);
-        }, []);
-        const handleGenerateCommitMessage = useCallback(() => new Promise<string>((resolve, reject) => {
-            settleCommitMessageWaiter({ error: new Error("已发起新的生成请求") });
-            const baselineId = allDisplayMessages.reduce((max, message) => Math.max(max, message.id), 0);
-            const waiter = { baselineId, sawBusy: false, settleTimer: null, resolve, reject };
-            commitMessageWaiterRef.current = waiter;
-            sendAgentCommand(COMMIT_MESSAGE_PROMPT).catch((error) => {
-                if (commitMessageWaiterRef.current !== waiter) return;
-                settleCommitMessageWaiter({ error: error instanceof Error ? error : new Error(String(error)) });
-            });
-        }), [allDisplayMessages, sendAgentCommand, settleCommitMessageWaiter]);
-        useEffect(() => {
-            const waiter = commitMessageWaiterRef.current;
-            if (!waiter) return;
-            if (effectiveAiIsResponsing) {
-                waiter.sawBusy = true;
-                return;
-            }
-            if (!waiter.sawBusy) return;
-            const replies = allDisplayMessages.filter((message) =>
-                message.id > waiter.baselineId
-                && ["response", "agent_plan", "error"].includes(message.message_type)
-            );
-            const last = replies[replies.length - 1];
-            if (last?.message_type === "error") {
-                settleCommitMessageWaiter({ error: new Error(last.content || `Agent 返回错误（消息 ${last.id}）`) });
-            } else if (last && last.content.trim()) {
-                settleCommitMessageWaiter({ text: extractCommitMessage(last.content) });
-            } else if (!waiter.settleTimer) {
-                // 回复结束与最终消息落地可能有先后；稍等一会儿仍没有回复再报错
-                waiter.settleTimer = setTimeout(() => {
-                    settleCommitMessageWaiter({
-                        error: new Error(`会话 ${conversationId} 本轮结束，但没有找到 Agent 的回复（起点消息 ${waiter.baselineId}）`),
-                    });
-                }, 5000);
-            }
-        }, [allDisplayMessages, conversationId, effectiveAiIsResponsing, settleCommitMessageWaiter]);
-        useEffect(() => () => settleCommitMessageWaiter({ error: new Error("会话已切换") }), [conversationId, settleCommitMessageWaiter]);
 
         const renderAgentWorkspacePanel = (mobile: boolean) => showAgentWorkspacePanel ? (
             <AgentWorkspacePanel
@@ -2299,7 +2244,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 compactSupported={manualCompactSupported}
                 busy={effectiveAiIsResponsing}
                 onCompact={handleCompactAgentContext}
-                onGenerateCommitMessage={handleGenerateCommitMessage}
                 onForkConversation={(newId) => onChangeConversationId(String(newId))}
                 mobile={mobile}
             />

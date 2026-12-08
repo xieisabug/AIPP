@@ -15,6 +15,7 @@ use crate::utils::db_utils::get_datetime_from_row;
 
 pub const PURPOSE_CONTEXT_COMPACTION: &str = "context_compaction";
 pub const PURPOSE_GROUP_DISPATCH: &str = "group_dispatch";
+pub const PURPOSE_COMMIT_MESSAGE: &str = "commit_message";
 pub const PURPOSE_TOOL_REVIEW: &str = "tool_review";
 
 /// Agent 通道（Claude Code / Codex / ACP）回复行的模型 id 占位。

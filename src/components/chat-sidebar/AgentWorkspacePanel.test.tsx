@@ -55,7 +55,7 @@ const repoStatus = (overrides: Partial<AgentGitStatus> = {}): AgentGitStatus => 
     behind: 0,
     has_remote: true,
     has_uncommitted_changes: true,
-    diff: { base: "origin/main", files_changed: 3, insertions: 1331, deletions: 37, untracked_files: 1 },
+    diff: { base: "HEAD", files_changed: 3, insertions: 1331, deletions: 37, untracked_files: 1 },
     ...overrides,
 });
 
@@ -70,18 +70,16 @@ const branch = (name: string, isRemote = false, isCurrent = false): AgentGitBran
 
 function renderPanel(props: Partial<React.ComponentProps<typeof AgentWorkspacePanel>> = {}) {
     const onCompact = vi.fn(async () => {});
-    const onGenerateCommitMessage = vi.fn(async () => "feat: generated");
     const utils = render(
         <AgentWorkspacePanel
             conversationId="42"
             compactSupported
             busy={false}
             onCompact={onCompact}
-            onGenerateCommitMessage={onGenerateCommitMessage}
             {...props}
         />,
     );
-    return { ...utils, onCompact, onGenerateCommitMessage };
+    return { ...utils, onCompact };
 }
 
 describe("AgentWorkspacePanel", () => {
@@ -115,12 +113,14 @@ describe("AgentWorkspacePanel", () => {
     });
 
     it("should show branch, change summary, commit and compact actions for a git repo", async () => {
-        mockInvokeHandler("get_agent_git_status", () => repoStatus());
+        mockInvokeHandler("get_agent_git_status", () => repoStatus({ ahead: 2 }));
         renderPanel();
 
         expect(await screen.findByText("main")).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "提交" })).toBeInTheDocument();
-        expect(screen.getByText("3 个文件改动").closest("[title]")).toHaveAttribute("title", expect.stringContaining("对比 origin/main"));
+        expect(screen.getByText("3 个文件待提交").closest("[title]")).toHaveAttribute("title", expect.stringContaining("对比 HEAD"));
+        expect(screen.getByText("↑2")).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "刷新工作区状态" })).not.toBeInTheDocument();
         expect(screen.getByText("+1,331")).toBeInTheDocument();
         expect(screen.getByText("−37")).toBeInTheDocument();
         expect(screen.getByRole("button", { name: /压缩/ })).toBeEnabled();
@@ -167,7 +167,6 @@ describe("AgentWorkspacePanel", () => {
                 compactSupported={false}
                 busy={false}
                 onCompact={onCompact}
-                onGenerateCommitMessage={async () => ""}
             />,
         );
         const compact = screen.getByRole("button", { name: /压缩/ });
@@ -186,7 +185,7 @@ describe("AgentWorkspacePanel", () => {
 
     it("should refresh git status when the agent finishes a turn", async () => {
         mockInvokeHandler("get_agent_git_status", () => repoStatus());
-        const props = { conversationId: "42", compactSupported: true, onCompact: async () => {}, onGenerateCommitMessage: async () => "" };
+        const props = { conversationId: "42", compactSupported: true, onCompact: async () => {} };
         const { rerender } = render(<AgentWorkspacePanel {...props} busy />);
         await screen.findByText("main");
         const before = invoke.mock.calls.filter(([cmd]) => cmd === "get_agent_git_status").length;
@@ -195,6 +194,30 @@ describe("AgentWorkspacePanel", () => {
         await waitFor(() =>
             expect(invoke.mock.calls.filter(([cmd]) => cmd === "get_agent_git_status").length).toBe(before + 1),
         );
+    });
+
+    it("should refresh external changes only while the workspace is visible", async () => {
+        vi.useFakeTimers();
+        const read = vi.fn(() => repoStatus({ has_uncommitted_changes: false }));
+        mockInvokeHandler("get_agent_git_status", read);
+        try {
+            const { unmount } = renderPanel();
+            await act(async () => {});
+            expect(read).toHaveBeenCalledTimes(1);
+            const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+            await act(() => vi.advanceTimersByTimeAsync(8000));
+            expect(read).toHaveBeenCalledTimes(1);
+            hidden.mockReturnValue(false);
+            read.mockReturnValue(repoStatus());
+            await act(() => vi.advanceTimersByTimeAsync(8000));
+            expect(screen.getByText("3 个文件待提交")).toBeInTheDocument();
+            unmount();
+            await vi.advanceTimersByTimeAsync(8000);
+            expect(read).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        }
     });
 
     it("should filter branches and switch to a remote branch", async () => {
@@ -243,8 +266,9 @@ describe("AgentWorkspacePanel", () => {
         );
     });
 
-    it("should let the agent draft the message and commit with push", async () => {
+    it("should fill the editable draft from the helper and commit only on click", async () => {
         mockInvokeHandler("get_agent_git_status", () => repoStatus());
+        mockInvokeHandler("generate_workspace_commit_message", () => "提交信息：feat: generated");
         mockInvokeHandler("list_agent_git_changes", () => [
             { path: "src/app.ts", original_path: null, status: "modified", insertions: 3, deletions: 1, binary: false },
         ]);
@@ -256,26 +280,54 @@ describe("AgentWorkspacePanel", () => {
             status: repoStatus({ has_uncommitted_changes: false }),
         }));
         const user = userEvent.setup();
-        const { onGenerateCommitMessage } = renderPanel();
+        renderPanel();
 
         await user.click(await screen.findByRole("button", { name: "提交" }));
         expect(await screen.findByText("app.ts")).toBeInTheDocument();
         const commitButton = screen.getByRole("button", { name: "提交" });
         expect(commitButton).toBeDisabled();
 
-        await user.click(screen.getByRole("button", { name: /让 Agent 生成/ }));
-        expect(onGenerateCommitMessage).toHaveBeenCalledOnce();
+        await user.click(screen.getByRole("button", { name: "生成提交信息" }));
+        expect(invoke).toHaveBeenCalledWith("generate_workspace_commit_message", { conversationId: 42 });
         await waitFor(() => expect(screen.getByLabelText("提交信息")).toHaveValue("feat: generated"));
+        expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain("commit_agent_git_changes");
+        await user.type(screen.getByLabelText("提交信息"), " draft");
 
         await user.click(screen.getByRole("button", { name: "提交并推送" }));
         expect(invoke).toHaveBeenCalledWith("commit_agent_git_changes", {
             conversationId: 42,
-            message: "feat: generated",
+            message: "feat: generated draft",
             push: true,
         });
         await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith("已提交并推送 abc1234", { description: "feat: generated" }));
         await waitFor(() => expect(screen.queryByRole("button", { name: "提交" })).not.toBeInTheDocument());
         expect(screen.queryByLabelText("提交信息")).not.toBeInTheDocument();
+    });
+
+    it("should draft for the selected workspace and discard its reply after switching", async () => {
+        const workspaces = ["app", "lib"].map((name, index) => ({
+            slot_key: name, path: `E:/${name}`, repo_name: name, is_primary: index === 0,
+            is_repo: true, exists: true, trusted: true, source: "assistant_workspace",
+        }));
+        mockInvokeHandler("get_conversation_workspaces_info", () => ({ workspaces, multi_workspace: true }));
+        mockInvokeHandler("get_agent_git_status", () => repoStatus());
+        mockInvokeHandler("list_agent_git_changes", () => []);
+        let finish!: (draft: string) => void;
+        mockInvokeHandler("generate_workspace_commit_message", () => new Promise<string>(resolve => { finish = resolve; }));
+        const user = userEvent.setup();
+        renderPanel();
+        await user.click(await screen.findByTitle("E:/app"));
+        await user.click(screen.getByRole("button", { name: /lib 附加/ }));
+        await user.click(screen.getByTitle("E:/lib"));
+        await user.click(await screen.findByRole("button", { name: "提交" }));
+        await user.click(screen.getByRole("button", { name: "生成提交信息" }));
+        expect(invoke).toHaveBeenCalledWith("generate_workspace_commit_message", { conversationId: 42, workspacePath: "E:/lib" });
+        await user.click(screen.getByTitle("E:/lib"));
+        await user.click(screen.getByRole("button", { name: /app 主/ }));
+        await user.click(await screen.findByRole("button", { name: "提交" }));
+        await user.type(screen.getByLabelText("提交信息"), "app draft");
+        await act(async () => finish("lib draft"));
+        expect(screen.getByLabelText("提交信息")).toHaveValue("app draft");
     });
 
     it("should report a push failure after a successful commit", async () => {
@@ -309,19 +361,21 @@ describe("AgentWorkspacePanel", () => {
         await user.click(await screen.findByText("推送 2 个提交"));
         expect(invoke).toHaveBeenCalledWith("push_agent_git_branch", { conversationId: 42 });
         await waitFor(() => expect(screen.queryByText("推送 2 个提交")).not.toBeInTheDocument());
-        expect(screen.queryByText(/个文件改动/)).toBeInTheDocument();
+        expect(screen.queryByText(/个文件待提交/)).not.toBeInTheDocument();
+        expect(screen.queryByText("+1,331")).not.toBeInTheDocument();
     });
 
     it("should show the generation failure reason", async () => {
         mockInvokeHandler("get_agent_git_status", () => repoStatus());
         mockInvokeHandler("list_agent_git_changes", () => []);
         const user = userEvent.setup();
-        renderPanel({ onGenerateCommitMessage: async () => { throw new Error("会话 42 正在回复，请结束后再试"); } });
+        mockInvokeHandler("generate_workspace_commit_message", () => { throw new Error("请配置小型辅助模型"); });
+        renderPanel({ busy: true });
 
         await user.click(await screen.findByRole("button", { name: "提交" }));
         await act(async () => {
-            await user.click(screen.getByRole("button", { name: /让 Agent 生成/ }));
+            await user.click(screen.getByRole("button", { name: "生成提交信息" }));
         });
-        expect(toastMock.error).toHaveBeenCalledWith("生成提交信息失败", { description: "会话 42 正在回复，请结束后再试" });
+        expect(toastMock.error).toHaveBeenCalledWith("生成提交信息失败", { description: "请配置小型辅助模型" });
     });
 });

@@ -97,22 +97,6 @@ fn test_count_text_lines_matches_git_rules() {
 }
 
 #[test]
-fn test_diff_base_prefers_live_upstream() {
-    let mut status = PorcelainStatus { upstream: Some("origin/main".into()), ahead_behind: Some((1, 0)), ..Default::default() };
-    let base = diff_base_for(&status);
-    assert_eq!((base.arg, base.label.as_deref()), ("@{upstream}", Some("origin/main")));
-
-    // 上游已删除（git 不输出 branch.ab）→ 与 HEAD 比较
-    status.ahead_behind = None;
-    let base = diff_base_for(&status);
-    assert_eq!((base.arg, base.label.as_deref()), ("HEAD", Some("HEAD")));
-
-    let unborn = PorcelainStatus { unborn: true, ..Default::default() };
-    let base = diff_base_for(&unborn);
-    assert_eq!((base.arg, base.label), (EMPTY_TREE_SHA, None));
-}
-
-#[test]
 fn test_summarize_diff_includes_untracked_lines() {
     let numstat = vec![
         NumstatEntry { path: "a.rs".into(), original_path: None, insertions: Some(10), deletions: Some(2) },
@@ -282,6 +266,28 @@ async fn test_git_status_for_dir_missing_directory_errors() {
 }
 
 #[tokio::test]
+async fn test_commit_message_context_uses_only_pending_changes_in_selected_repo() {
+    if !git_available() { return; }
+    let repo = init_repo();
+    write(repo.path(), "old.txt", "already committed\n");
+    git(repo.path(), &["add", "-A"]);
+    git(repo.path(), &["commit", "-q", "-m", "init"]);
+    assert!(commit_message::pending_change_context(repo.path()).await.is_err());
+    write(repo.path(), "old.txt", "staged update\n");
+    git(repo.path(), &["add", "-A"]);
+    write(repo.path(), "old.txt", "final working copy\n");
+    write(repo.path(), "new.txt", "untracked content\n");
+    write(repo.path(), ".gitignore", "ignored.txt\n");
+    write(repo.path(), "ignored.txt", "ignored content\n");
+    write(repo.path(), "huge.txt", &"a".repeat(180_000));
+    let context = commit_message::pending_change_context(repo.path()).await.unwrap();
+    assert!(context.contains("+final working copy") && context.contains("+untracked content"), "{context}");
+    assert!(!context.contains("staged update") && !context.contains("ignored content"));
+    assert!(context.len() < 16_000);
+    assert_eq!(run_git(repo.path(), &["show", ":old.txt"], GitKind::Read).await.unwrap(), "staged update\n");
+}
+
+#[tokio::test]
 async fn test_git_status_for_dir_unborn_repo_counts_untracked_lines() {
     if !git_available() {
         return;
@@ -379,5 +385,18 @@ async fn test_commit_and_push_to_local_bare_remote() {
     assert!(result.pushed, "push error: {:?}", result.push_error);
     assert_eq!(result.status.upstream.as_deref(), Some("origin/main"));
     assert_eq!((result.status.ahead, result.status.behind), (0, 0));
-    assert_eq!(result.status.diff.base.as_deref(), Some("origin/main"));
+    assert_eq!(result.status.diff.base.as_deref(), Some("HEAD"));
+
+    write(repo.path(), "committed.txt", "only in the local commit\n");
+    let local = commit_for_dir(repo.path(), "local", false).await.unwrap();
+    assert_eq!(local.status.ahead, 1);
+    assert_eq!(local.status.diff.files_changed, 0);
+
+    write(repo.path(), "a.txt", "updated\n");
+    git(repo.path(), &["add", "a.txt"]);
+    write(repo.path(), "new.txt", "untracked\n");
+    let mixed = git_status_for_dir(repo.path()).await.unwrap();
+    assert_eq!(mixed.ahead, 1);
+    assert_eq!(mixed.diff.files_changed, 2);
+    assert_eq!((mixed.diff.insertions, mixed.diff.deletions), (2, 1));
 }
