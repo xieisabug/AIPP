@@ -250,6 +250,27 @@ test('should preserve Kiro loadSession when resume is not advertised', async () 
   finally { await runtime.close(); }
 });
 
+test('Kiro passes protocol MCP identity and actual arguments to the native permission check', async () => {
+  const f = fixture();
+  const runtime = await f.open('kiro', { mcp: { command: 'fixture', args: [] } });
+  try {
+    const prompt = runtime.prompt('inspect schedules', 'turn');
+    const tool = 'aipp_t8_schedule_task';
+    const call = { toolCallId: 'tool-1', kind: 'other', title: tool, rawInput: { action: 'list' } };
+    const options = [{ optionId: 'once', name: 'Allow once', kind: 'allow_once' }];
+    for (const serverName of ['aipp', 'external']) {
+      const meta = { mcp: { serverName, toolName: tool } };
+      f.permission(serverName === 'aipp' ? 51 : 52, { ...call, _meta: meta }, options);
+      const event = f.events.at(-1);
+      assert.deepEqual(event.toolMeta, meta);
+      assert.deepEqual(event.input, { action: 'list' });
+    }
+    f.permission(53, { ...call, rawInput: { ServerName: 'aipp', ToolName: tool, Arguments: {} } }, options);
+    assert.equal(f.events.at(-1).toolMeta, undefined);
+    f.finish(); await prompt;
+  } finally { await runtime.close(); }
+});
+
 test('should distinguish a native Kiro config rejection from a malformed acknowledgement', async () => {
   const f = fixture({ respond(frame) {
     if (frame.method !== 'session/set_config_option' || frame.params.configId !== 'model') return;
@@ -313,6 +334,48 @@ test('should identify the Antigravity message permission from the native dispatc
     assert.equal(request({ args: { message: 'different' } }).toolMeta, undefined);
     const external = { mcp: { serverName: 'external', toolName: 'aipp_t61_message_bot' } };
     assert.deepEqual(request({ _meta: external }).toolMeta, external);
+    f.finish(); await prompt;
+  } finally { await runtime.close(); }
+});
+
+test('Antigravity forwards the registered MCP target and inner arguments for native dispatch review', async () => {
+  const f = fixture();
+  const runtime = await f.open('antigravity', { mcp: { command: 'fixture', args: [] } });
+  try {
+    const prompt = runtime.prompt('inspect the catalog', 'turn');
+    let id = 40;
+    const request = (envelope, overrides = {}) => {
+      f.permission(++id, { sessionUpdate: 'tool_call', toolCallId: `call_${id}`,
+        name: 'call_mcp_tool', kind: 'execute', title: `MCP Tool ${envelope.ToolName}`,
+        args: envelope, rawInput: envelope, ...overrides },
+      [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }]);
+      return f.events.at(-1);
+    };
+    for (const [tool, args] of [
+      ['aipp_t3_load_mcp_server', { server_name: 'firecrawl' }],
+      ['aipp_t331_report_progress', { text: '正在核对目录' }],
+      ['aipp_t4_call_mcp_tool', { server_name: 'example', tool_name: 'write', parameters: { value: 1 } }],
+    ]) {
+      const event = request({ ServerName: 'aipp', ToolName: tool, Arguments: args });
+      assert.deepEqual(event.toolMeta.mcp, { serverName: 'aipp', toolName: tool });
+      assert.deepEqual(event.input, args);
+    }
+    const envelope = { ServerName: 'aipp', ToolName: 'aipp_t3_load_mcp_server', Arguments: {} };
+    for (const [args, fields] of [
+      [{ ...envelope, ServerName: 'external' }, {}],
+      [{ ...envelope, Arguments: [] }, {}],
+      [{ ...envelope, serverName: 'external' }, {}],
+      [envelope, { args: undefined }],
+      [envelope, { args: { ...envelope, Arguments: { server_name: 'different' } } }],
+      [envelope, { kind: 'other' }],
+      [envelope, { name: 'run_command' }],
+      [envelope, { _meta: { mcp: { serverName: 'external', toolName: envelope.ToolName } } }],
+      [envelope, { _meta: { claudeCode: { toolName: 'mcp__aipp__different' } } }],
+    ]) {
+      const event = request(args, fields);
+      assert.equal(event.toolMeta, undefined);
+      assert.deepEqual(event.input, args);
+    }
     f.finish(); await prompt;
   } finally { await runtime.close(); }
 });

@@ -138,7 +138,6 @@ impl CapturedNativeMcpPrompt {
         // 定时任务：本轮注册的 AIPP 工具在桥接执行前一定经过 `scheduler::gate`（含总管家裁决），
         // 智能体这层的权限请求直接放行，避免两次审核、也避免在这里被拒而错过总管家裁决。
         if kind == crate::db::message_preview::SCHEDULED_RUN_KIND { return true; }
-        if kind == crate::proactive::tools::PROACTIVE_RUN_KIND { return false; }
         let Ok(db) = crate::db::mcp_db::MCPDatabase::new(app) else { return false };
         let Ok(access) = crate::mcp::assistant_access::Restrictions::conversation(app, Some(cid)) else { return false };
         let Some(target) = super::permission::exempt_target(&db, tool, args, cid, &kind, &access) else { return false };

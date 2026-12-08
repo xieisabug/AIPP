@@ -67,16 +67,32 @@ export async function antigravityLaunch(config, environment = process.env, fs = 
 
 const choices = option => (option?.options ?? []).flatMap(entry => 'value' in entry ? [entry] : entry.options ?? []);
 
-function permissionToolMeta(driver, mcp, toolCall) {
+function permissionTool(driver, mcp, toolCall) {
   const meta = toolCall?._meta;
-  if (driver !== 'antigravity' || !mcp || meta?.mcp !== undefined || meta?.claudeCode !== undefined) return meta;
+  const input = toolCall?.rawInput;
+  const original = { toolMeta: meta, input };
+  if (driver !== 'antigravity' || !mcp) return original;
+  // agy 1.5.26 routes MCP through its native call_mcp_tool dispatcher.
+  // Only unwrap that dispatcher's actual arguments, never an arbitrary tool's rawInput.
+  if (toolCall?.kind === 'execute' && toolCall.name === 'call_mcp_tool') {
+    const args = toolCall.args;
+    if (args?.ServerName !== 'aipp' || typeof args.ToolName !== 'string' || !args.ToolName
+      || !args.Arguments || typeof args.Arguments !== 'object' || Array.isArray(args.Arguments)
+      || Object.keys(args).length !== 3 || !isDeepStrictEqual(args, input)
+      || (meta?.mcp !== undefined && (meta.mcp?.serverName !== 'aipp' || meta.mcp?.toolName !== args.ToolName))
+      || (meta?.claudeCode !== undefined && meta.claudeCode?.toolName !== `mcp__aipp__${args.ToolName}`)) {
+      return { input };
+    }
+    return { toolMeta: { ...meta, mcp: { serverName: 'aipp', toolName: args.ToolName } }, input: args.Arguments };
+  }
+  if (meta?.mcp !== undefined || meta?.claudeCode !== undefined) return original;
   // agy ACP supplies the dispatch name and arguments on toolCall itself.
   // The Rust bridge checks the extracted registration against the active prompt's catalog.
   const prefix = 'mcp_aipp_';
   if (toolCall?.kind !== 'other' || typeof toolCall.name !== 'string' || !toolCall.name.startsWith(prefix)
     || !toolCall.args || typeof toolCall.args !== 'object' || Array.isArray(toolCall.args)
-    || !isDeepStrictEqual(toolCall.args, toolCall.rawInput)) return meta;
-  return { ...meta, mcp: { serverName: 'aipp', toolName: toolCall.name.slice(prefix.length) } };
+    || !isDeepStrictEqual(toolCall.args, input)) return original;
+  return { toolMeta: { ...meta, mcp: { serverName: 'aipp', toolName: toolCall.name.slice(prefix.length) } }, input };
 }
 
 // Antigravity permission modes the assistant may choose, with the native IDs each may be advertised as.
@@ -303,11 +319,11 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
         }
         approvals.set(id, { id: frame.id, options: offered });
         const toolCall = frame.params.toolCall;
-        const toolMeta = permissionToolMeta(driver, config.mcp, toolCall);
+        const { toolMeta, input } = permissionTool(driver, config.mcp, toolCall);
         // Prefer the dispatch name over a generated title when identifying the tool to the user.
         const title = driver === 'antigravity' && toolMeta?.mcp?.serverName === 'aipp'
           && typeof toolMeta.mcp.toolName === 'string' ? `mcp_aipp_${toolMeta.mcp.toolName}` : toolCall?.title;
-        emit({ type: 'permission', turn, id, title, input: toolCall?.rawInput, toolMeta,
+        emit({ type: 'permission', turn, id, title, input, toolMeta,
           options: [...offered.map(option => ({ id: option.optionId,
             name: `${option.name || option.optionId}${option.kind === 'allow_always' ? '（会保存到智能体权限规则）' : ''}${option._meta?.['agy.security.warning']?.message ? `：${String(option._meta['agy.security.warning'].message).slice(0, 512)}` : ''}`,
             kind: option.kind })),

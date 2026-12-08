@@ -38,6 +38,10 @@ pub(super) fn exempt_target(db: &MCPDatabase, tool: &Registration, args: &Value,
     if !(server.is_enabled && current.is_enabled)
         && !crate::mcp::butler_tools::is_direct_tool(kind, server.command.as_deref(), &tool.name) { return None; }
     let target = dynamic::resolve_target(db, server, &tool.name, &args.to_string(), cid, access).ok()?;
+    // The proxy also checks current patrol settings and restrictions immediately before dispatch.
+    if kind == crate::proactive::tools::PROACTIVE_RUN_KIND && crate::proactive::gate::proactive_tool_restriction(
+        target.server.is_builtin, target.server.command.as_deref(), &target.tool_name, &target.parameters,
+    ).is_some() { return None; }
     exempt(&target).then_some(target)
 }
 

@@ -490,13 +490,18 @@ fn test_review_exempt_tools_require_builtin_identity() {
         ("aipp:agent", "spawn_task_conversation"), ("aipp:agent", "preview_message"),
         ("aipp:agent", "search_own_history"), ("aipp:agent", "search_bot_history"),
         ("aipp:agent", "read_bot_message_context"), ("aipp:agent", "read_group_history"),
-        ("aipp:agent", "react_to_group_message"),
+        ("aipp:agent", "react_to_group_message"), ("aipp:agent", "list_group_emojis"),
+        ("aipp:agent", "report_progress"), ("aipp:agent", "group_example"),
         ("aipp:agent", "read_work_context"), ("aipp:agent", "list_assistants"),
         ("aipp:agent", "get_assistant_details"), ("aipp:agent", "get_assistant_exchange"),
         ("aipp:ui_interaction", "preview_code"), ("aipp:ui_interaction", "preview_file"),
-        ("aipp:ui_interaction", "ask_user_question"),
+        ("aipp:ui_interaction", "ask_user_question"), ("aipp:ui_interaction", "present_choices"),
         ("aipp:operation", "get_bash_output"), ("aipp:artifact", "show_artifact"),
-        ("aipp:artifact", "get_artifact_workspace"),
+        ("aipp:artifact", "get_artifact_workspace"), ("aipp:artifact", "list_artifacts"),
+        ("aipp:artifact", "get_artifact"), ("aipp:artifact", "unpublish_artifact"),
+        ("aipp:superadmin", "superadmin_catalog"), ("aipp:superadmin", "superadmin_inspect"),
+        ("aipp:superadmin", "superadmin_audit_query"), ("aipp:office", "office_edit"),
+        ("aipp:vault", "vault_list"), ("aipp:vault", "vault_request_input"), ("aipp:vault", "vault_http_request"),
     ] {
         assert!(is_review_exempt_tool(true, Some(command), tool, "{}"), "{tool}");
         assert!(!is_review_exempt_tool(false, Some(command), tool, "{}"), "{tool}");
@@ -553,9 +558,15 @@ fn test_review_exempt_suboperations_fail_closed() {
     assert!(!agent("load_skill", "invalid"));
     assert!(!agent("load_skill", "null"));
     let admin = |tool: &str, args: &str| is_review_exempt_tool(true, Some("aipp:superadmin"), tool, args);
-    for id in ["assistant.get_channel_config", "assistant.get_mcp_config", "assistant.get_skill_config",
-        "conversation.group_list", "conversation.group_get"] {
-        assert!(admin("superadmin_execute", &serde_json::json!({"action_id":id,"args":{}}).to_string()), "{id}");
+    for id in ["assistant.list", "assistant.get", "assistant.create", "assistant.reset_conversation",
+        "assistant.get_channel_config", "assistant.get_mcp_config", "assistant.get_skill_config",
+        "conversation.group_list", "conversation.group_get", "conversation.list", "conversation.get",
+        "conversation.create", "conversation.group_reset_member", "task.list", "task.get", "task.cancel",
+        "schedule.list", "schedule.get", "mcp.list", "mcp.get", "llm.list_providers", "llm.get_provider",
+        "llm.list_models", "llm.get_model", "llm.add_model"] {
+        let action = serde_json::json!({"action_id":id,"args":{}});
+        assert!(admin("superadmin_execute", &action.to_string()), "{id}");
+        assert!(admin("superadmin_batch", &serde_json::json!({"actions":[action]}).to_string()), "{id}");
     }
     for action in ["list", "add", "remove", "set_directory", "unknown"] {
         let item = serde_json::json!({"action_id": "assistant.workspace", "args": {"action": action}});

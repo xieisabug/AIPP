@@ -2,6 +2,33 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn test_proactive_registered_tools_use_patrol_restrictions_before_native_exemption() {
+    let db = MCPDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    let server = db.upsert_mcp_server_with_builtin("Agent", None, "stdio", Some("aipp:agent"),
+        None, None, None, None, false, true, true, true, false).unwrap();
+    let register = |name: &str, enabled| {
+        let id = db.upsert_mcp_server_tool(server, name, None, Some("{}")).unwrap();
+        db.update_mcp_server_tool(id, enabled, false).unwrap();
+        Registration { server, id, name: name.into() }
+    };
+    let access = Restrictions::default();
+    let patrol = crate::proactive::tools::PROACTIVE_RUN_KIND;
+    for definition in crate::proactive::tools::definitions() {
+        let tool = register(&definition.name, true);
+        assert!(exempt_target(&db, &tool, &json!({}), 1, patrol, &access).is_some(), "{}", tool.name);
+        db.update_mcp_server_tool(tool.id, false, false).unwrap();
+        assert!(exempt_target(&db, &tool, &json!({}), 1, patrol, &access).is_none());
+    }
+    let schedule = register("schedule_task", true);
+    for (action, expected) in [("list", true), ("get", true), ("runs", true), ("pause", false), ("decide", false)] {
+        assert_eq!(exempt_target(&db, &schedule, &json!({"action": action}), 1, patrol, &access).is_some(), expected);
+    }
+    let load = register("load_mcp_server", true);
+    assert!(exempt_target(&db, &load, &json!({"server_name": "example"}), 1, patrol, &access).is_some());
+}
+
+#[test]
 fn test_native_review_exemption_uses_registered_source_arguments_and_target() {
     let db = MCPDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
     db.create_tables().unwrap();
