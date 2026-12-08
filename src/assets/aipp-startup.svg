@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-105 -105 720 720">
+  <style>
+    .smile { opacity: 0; }
+    @media (prefers-reduced-motion: no-preference) {
+      .round-eyes, .left-eye { transform-box: fill-box; transform-origin: center; }
+      .round-eyes { animation: round-eyes 8s linear infinite; }
+      .smile { animation: smile 8s linear infinite; }
+      .left-eye { animation: left-eye 8s linear infinite; }
+    }
+    @keyframes round-eyes {
+      0% { transform: scaleY(1); }
+      12% { transform: scaleY(1); }
+      14% { transform: scaleY(0); }
+      26% { transform: scaleY(0); }
+      28% { transform: scaleY(1); }
+      82% { transform: scaleY(1); }
+      83.5% { transform: scaleY(0.1); }
+      85% { transform: scaleY(1); }
+      100% { transform: scaleY(1); }
+    }
+    @keyframes smile {
+      0% { opacity: 0; }
+      13% { opacity: 0; }
+      15% { opacity: 1; }
+      25% { opacity: 1; }
+      27% { opacity: 0; }
+      100% { opacity: 0; }
+    }
+    @keyframes left-eye {
+      0% { transform: scaleY(1); }
+      55% { transform: scaleY(1); }
+      57% { transform: scaleY(0.1); }
+      61% { transform: scaleY(0.1); }
+      63% { transform: scaleY(1); }
+      100% { transform: scaleY(1); }
+    }
+  </style>
+  <defs>
+    <linearGradient id="right" x1="265" y1="17" x2="446" y2="386.5" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#333"/>
+      <stop offset=".76" stop-color="#000"/>
+    </linearGradient>
+    <linearGradient id="left" x1="22.5" y1="34.5" x2="112.859" y2="415.751" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff"/>
+      <stop offset=".404" stop-color="#fdfdfd"/>
+      <stop offset=".76" stop-color="#d1d3d7"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#right)" d="M385 17C452.931 17 508 72.069 508 140V295C508 353.542 460.542 401 402 401H265V251.5C275.627 259.355 288.771 264 303 264C338.346 264 367 235.346 367 200C367 164.654 338.346 136 303 136C288.771 136 275.627 140.645 265 148.499V17H385Z"/>
+  <path fill="url(#left)" d="M244 143.332C244.948 160.105 262.969 169.76 271.5 165.5C279.435 161.537 291.823 156 302 156C326.3 156 346 175.7 346 200C346 224.3 326.3 244 302 244C285.413 244 276.5 236.5 273 233.5C263.195 231.539 244.331 239.672 244 259.785V401H174.07L91.5 484C91.4905 484.013 83.3811 494.652 78 492.5C72.5621 490.325 74.4993 473.006 74.5 473V395.923C31.8569 382.201 1 342.205 1 295V140C1 72.069 56.069 17 124 17H244V143.332Z"/>
+  <g class="round-eyes" fill="#111a2d" stroke="#fff">
+    <circle class="left-eye" cx="108" cy="199" r="26.5"/>
+    <circle cx="196" cy="199" r="26.5"/>
+  </g>
+  <path class="smile" d="M82 199.5C82 199.5 104 167 134 199.5 M170 199.444C170 199.444 192 166.944 222 199.444" fill="none" stroke="#111a2d" stroke-width="10" stroke-linecap="round"/>
+</svg>

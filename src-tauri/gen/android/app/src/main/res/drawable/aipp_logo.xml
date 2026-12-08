@@ -1,0 +1,27 @@
+<!-- Native counterpart of src/assets/aipp-normal.svg. At 288dp the padded artwork is 128dp wide. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp" android:height="288dp"
+    android:viewportWidth="1152" android:viewportHeight="1152">
+    <group android:translateX="321" android:translateY="321">
+        <path android:pathData="M385,17C452.931,17 508,72.069 508,140V295C508,353.542 460.542,401 402,401H265V251.5C275.627,259.355 288.771,264 303,264C338.346,264 367,235.346 367,200C367,164.654 338.346,136 303,136C288.771,136 275.627,140.645 265,148.499V17Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:startX="265" android:startY="17" android:endX="446" android:endY="386.5">
+                    <item android:offset="0" android:color="#333333" />
+                    <item android:offset="0.76" android:color="#000000" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M244,143.332C244.948,160.105 262.969,169.76 271.5,165.5C279.435,161.537 291.823,156 302,156C326.3,156 346,175.7 346,200C346,224.3 326.3,244 302,244C285.413,244 276.5,236.5 273,233.5C263.195,231.539 244.331,239.672 244,259.785V401H174.07L91.5,484C91.4905,484.013 83.3811,494.652 78,492.5C72.5621,490.325 74.4993,473.006 74.5,473V395.923C31.8569,382.201 1,342.205 1,295V140C1,72.069 56.069,17 124,17H244Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:startX="22.5" android:startY="34.5" android:endX="112.859" android:endY="415.751">
+                    <item android:offset="0" android:color="#FFFFFF" />
+                    <item android:offset="0.404" android:color="#FDFDFD" />
+                    <item android:offset="0.76" android:color="#D1D3D7" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:fillColor="#111A2D" android:strokeColor="#FFFFFF" android:strokeWidth="1"
+            android:pathData="M81.5,199a26.5,26.5 0,1 0,53 0a26.5,26.5 0,1 0,-53 0z M169.5,199a26.5,26.5 0,1 0,53 0a26.5,26.5 0,1 0,-53 0z" />
+    </group>
+</vector>

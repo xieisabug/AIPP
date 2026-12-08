@@ -9,6 +9,16 @@
     <script id="aipp-bootstrap" nonce="__TAURI_SCRIPT_NONCE__">
         // 主题检测脚本 - 读取用户设置并应用主题，避免闪烁
         (function () {
+            // The Android launch artwork must be selected before React or theme storage loads.
+            if (/Android/i.test(navigator.userAgent)) {
+                document.documentElement.classList.add('aipp-android');
+                // Hand off as soon as the SVG can paint, even while React is still loading.
+                document.addEventListener('readystatechange', () => {
+                    const logo = document.querySelector('#loading img');
+                    logo?.decode?.().then(() => window.__TAURI_INTERNALS__?.invoke('mobile_mark_webview_ready'))
+                        .catch(() => { /* MobileShell also reports its first frame. */ });
+                }, { once: true });
+            }
             try {
                 // 从localStorage读取用户的主题设置（由React应用同步）
                 const savedThemeMode = localStorage.getItem('theme-mode');
@@ -182,6 +192,26 @@
             align-items: center;
         }
 
+        .aipp-startup-logo { display: none; }
+        .aipp-android .aipp-startup-screen {
+            padding: 0;
+            background: #f1f3f6;
+        }
+        @media (prefers-color-scheme: dark) {
+            .aipp-android .aipp-startup-screen { background: #282d37; }
+        }
+        .aipp-android .aipp-startup-logo {
+            display: block;
+            width: 180px;
+            height: 180px;
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .aipp-android .aipp-startup-logo { width: 128px; height: 128px; }
+        }
+        .aipp-android .aipp-startup-screen :is(.aipp-loading-spinner, .aipp-loading-title, .aipp-loading-description) {
+            display: none;
+        }
+
         .aipp-loading-spinner {
             width: 42px;
             height: 42px;
@@ -238,8 +268,12 @@
 
 <body spellcheck="false" autocorrect="off" autocapitalize="none">
     <div id="root"></div>
-    <div id="loading" class="aipp-loading-screen" role="status" aria-live="polite">
+    <div id="loading" class="aipp-loading-screen aipp-startup-screen" role="status" aria-live="polite">
         <div class="aipp-loading-content">
+            <picture>
+                <source media="(prefers-reduced-motion: reduce)" srcset="/src/assets/aipp-normal.svg" />
+                <img class="aipp-startup-logo" src="/src/assets/aipp-startup.svg" alt="正在启动 AIPP" />
+            </picture>
             <div class="aipp-loading-spinner" aria-hidden="true"></div>
             <p class="aipp-loading-title">正在准备你的 AI 助手</p>
             <p class="aipp-loading-description">请稍等，马上就能开始对话</p>

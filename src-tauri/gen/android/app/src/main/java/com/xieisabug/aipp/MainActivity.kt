@@ -6,7 +6,9 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.ImageView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
@@ -30,9 +32,11 @@ class MainActivity : TauriActivity() {
   private var backPending = false
   private var backCallback: OnBackPressedCallback? = null
 
-  @Volatile
-  private var webViewFirstFrameReady = false
-  private var splashStartUptimeMs = 0L
+  private var launchLogo: ImageView? = null
+  private val dismissLaunchScreen = Runnable {
+    launchLogo?.let { (it.parent as? ViewGroup)?.removeView(it) }
+    launchLogo = null
+  }
 
   private val permissionSeq = AtomicInteger(2100)
   private val permissionCallbacks = ConcurrentHashMap<Int, (Boolean) -> Unit>()
@@ -43,7 +47,16 @@ class MainActivity : TauriActivity() {
   private external fun initCertificateVerifier()
 
   fun markWebViewReady() {
-    webViewFirstFrameReady = true
+    runOnUiThread {
+      if (launchLogo == null) return@runOnUiThread
+      val view = appWebView ?: return@runOnUiThread
+      view.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+        override fun onComplete(requestId: Long) {
+          window.decorView.removeCallbacks(dismissLaunchScreen)
+          dismissLaunchScreen.run()
+        }
+      })
+    }
   }
 
   fun setBackGestureInterceptEnabled(enabled: Boolean) {
@@ -91,6 +104,7 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewCreate(webView: WebView) {
     appWebView = webView
+    webView.setBackgroundColor(getColor(R.color.splash_background))
     initCertificateVerifier()
     super.onWebViewCreate(webView)
     MobileIntentRouter.setOnPendingAdded { notifyWebViewIncomingIntent() }
@@ -147,6 +161,8 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
+    window.decorView.removeCallbacks(dismissLaunchScreen)
+    dismissLaunchScreen.run()
     MobileNativePlugin.onActivityDestroyed(this)
     MobileIntentRouter.setOnPendingAdded(null)
     permissionCallbacks.clear()
@@ -157,13 +173,27 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     val splashScreen = installSplashScreen()
-    splashStartUptimeMs = SystemClock.uptimeMillis()
-    splashScreen.setKeepOnScreenCondition {
-      !webViewFirstFrameReady && (SystemClock.uptimeMillis() - splashStartUptimeMs) < 2000L
-    }
-
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    // Wry replaces the activity's content with its WebView during startup.
+    // Keep the still logo above that content until Chromium can draw the SVG.
+    val decor = window.decorView as ViewGroup
+    launchLogo = ImageView(this).apply {
+      scaleType = ImageView.ScaleType.CENTER
+      setImageResource(R.drawable.aipp_logo)
+      setBackgroundColor(getColor(R.color.splash_background))
+      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+      decor.addView(this, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    }
+    val splashDeadline = SystemClock.uptimeMillis() + 2000L
+    splashScreen.setKeepOnScreenCondition {
+      launchLogo != null && SystemClock.uptimeMillis() < splashDeadline
+    }
+    // The Activity already shows the same logo underneath. A system exit
+    // animation can shrink the icon to an empty frame before revealing it.
+    splashScreen.setOnExitAnimationListener { it.remove() }
+    // A failed navigation must eventually reveal its own error page.
+    decor.postDelayed(dismissLaunchScreen, 15_000L)
 
     MobileIntentRouter.handleIntent(this, intent)
 
