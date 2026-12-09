@@ -1290,7 +1290,10 @@ fn expand_tool_call_round(db: &MCPDatabase, calls: &mut Vec<MCPToolCall>) -> Res
 
 fn tool_round_ready(calls: &[MCPToolCall], continue_on_error: bool) -> bool {
     !calls.is_empty() && calls.iter().all(|call| {
-        call.status == "success" || (continue_on_error && call.status == "failed")
+        call.status == "success"
+            || (call.status == "failed"
+                && (continue_on_error
+                    || crate::db::mcp_db::is_malformed_tool_call_error(call.error.as_deref())))
     })
 }
 
@@ -2659,6 +2662,74 @@ pub async fn reject_mcp_tool_call(
     }
 
     info!(call_id, "rejected MCP tool call after review");
+    Ok(())
+}
+
+/// 连续多少次格式错误后不再自动让模型重试，避免模型反复写错时无限续写。
+const MAX_CONSECUTIVE_MALFORMED_TOOL_CALLS: usize = 3;
+
+/// 提示词模式下模型写出的工具调用无法解析：直接以失败结束（不审核、不执行），
+/// 并把格式错误作为工具结果交回模型重新调用。连续写错超过上限时只记录结果、不再续写。
+pub(crate) async fn fail_malformed_tool_call_and_continue(
+    app_handle: &tauri::AppHandle,
+    window: &tauri::Window,
+    call_id: i64,
+    reason: &str,
+) -> Result<()> {
+    let db = MCPDatabase::new(app_handle).context("初始化 MCP 数据库失败")?;
+    let error_message = format!(
+        "{}：{}。该调用没有执行。请严格按以下格式重新调用：\
+         <mcp_tool_call><server_name>服务名</server_name><tool_name>工具名</tool_name>\
+         <parameters>{{JSON 对象}}</parameters></mcp_tool_call>",
+        crate::db::mcp_db::MALFORMED_TOOL_CALL_REASON_PREFIX,
+        reason
+    );
+    if !db.fail_pending_mcp_tool_call(call_id, &error_message)? {
+        return Ok(());
+    }
+    let updated = db.get_mcp_tool_call(call_id)?;
+    broadcast_mcp_tool_call_update(app_handle, &updated);
+    if let Some(activity_manager) = app_handle.try_state::<ConversationActivityManager>() {
+        activity_manager.finish_mcp_call(app_handle, updated.conversation_id, call_id).await;
+    }
+
+    let mut calls = db.get_mcp_tool_calls_by_conversation(updated.conversation_id)?;
+    calls.sort_by_key(|call| std::cmp::Reverse(call.id));
+    let streak = calls
+        .iter()
+        .take_while(|call| crate::db::mcp_db::is_malformed_tool_call_error(call.error.as_deref()))
+        .count();
+    if streak > MAX_CONSECUTIVE_MALFORMED_TOOL_CALLS {
+        warn!(
+            call_id,
+            conversation_id = updated.conversation_id,
+            streak,
+            "too many consecutive malformed tool calls, stop auto continuation"
+        );
+        persist_terminal_tool_result_message(app_handle, &updated).await?;
+        clear_conversation_focus(app_handle, updated.conversation_id).await;
+        return Ok(());
+    }
+
+    let state = app_handle.state::<crate::AppState>();
+    let feature_config_state = app_handle.state::<crate::FeatureConfigState>();
+    if let Err(error) = trigger_conversation_continuation_with_error(
+        app_handle,
+        &state,
+        &feature_config_state,
+        window,
+        &updated,
+        &error_message,
+    )
+    .await
+    {
+        if let Err(persist_error) = persist_terminal_tool_result_message(app_handle, &updated).await {
+            warn!(call_id, error = %persist_error, "failed to persist malformed tool call result");
+        }
+        clear_conversation_focus(app_handle, updated.conversation_id).await;
+        return Err(error);
+    }
+    info!(call_id, conversation_id = updated.conversation_id, "returned malformed tool call error to model");
     Ok(())
 }
 

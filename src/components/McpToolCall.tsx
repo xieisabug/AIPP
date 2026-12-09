@@ -271,7 +271,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
     const pendingApproval = executionState === "pending";
     const canShowExecutionActions = !pendingApproval && canExecute && !shouldHideFailedActions && !isProtocolFailureWithoutCall;
     const canReject = pendingApproval && Boolean(effectiveCallId);
-    const canContinueWithError = isFailed && !shouldHideFailedActions;
+    const canContinueWithError = isFailed && !shouldHideFailedActions && Boolean(effectiveCallId);
     // 移动端：执行/继续不挤在头部图标里，而是在头部下方常驻一行带文字的 44px 按钮（展开/收起都可用）
     const isMobilePlatform = useIsMobilePlatform();
     const showMobileActionRow = isMobilePlatform && !isExecuting && (canShowExecutionActions || canContinueWithError);

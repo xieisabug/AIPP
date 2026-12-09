@@ -11,6 +11,13 @@ use tracing::{instrument, warn};
 use crate::db::get_db_path;
 
 pub const UNSTARTED_TOOL_CALL_SKIP_REASON: &str = "未执行：用户发送了后续消息，已跳过工具调用";
+/// 提示词模式下模型写出的工具调用格式错误、无法解析时，失败原因以此开头。
+/// 这类调用从未执行，所在轮次视为已结束，错误交回模型重新调用。
+pub const MALFORMED_TOOL_CALL_REASON_PREFIX: &str = "工具调用格式错误";
+
+pub fn is_malformed_tool_call_error(error: Option<&str>) -> bool {
+    error.is_some_and(|error| error.starts_with(MALFORMED_TOOL_CALL_REASON_PREFIX))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolReviewLog {

@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { extractPromptToolParameters } from '@/utils/promptToolCall';
 
 interface CustomTagHandlers {
     [key: string]: (match: RegExpExecArray) => string;
@@ -19,13 +20,26 @@ const MCP_TOOL_CALL_HANDLER = (match: RegExpExecArray) => {
     const content = match[2] || '';
     const serverMatch = content.match(/<server_name>([^<]*)<\/server_name>/);
     const toolMatch = content.match(/<tool_name>([^<]*)<\/tool_name>/);
-    const paramsMatch = content.match(/<parameters>([\s\S]*?)<\/parameters>/);
-
     const serverName = serverMatch ? serverMatch[1].trim() : '';
     const toolName = toolMatch ? toolMatch[1].trim() : '';
-    const parameters = paramsMatch ? paramsMatch[1].trim() : '{}';
+    const parsed = extractPromptToolParameters(content);
+    const formatError = !serverName
+        ? '缺少 <server_name>…</server_name>'
+        : !toolName
+            ? '缺少 <tool_name>…</tool_name>'
+            : parsed.ok ? null : parsed.error;
 
-    return `\n<!-- MCP_TOOL_CALL:${JSON.stringify({ server_name: serverName, tool_name: toolName, parameters })} -->\n`;
+    // 格式错误时标记为失败，界面不会再给出用空参数执行的按钮。
+    const payload = formatError
+        ? {
+            server_name: serverName,
+            tool_name: toolName,
+            parameters: parsed.ok ? parsed.parameters : parsed.raw,
+            setup_error: `工具调用格式错误：${formatError}`,
+        }
+        : { server_name: serverName, tool_name: toolName, parameters: parsed.ok ? parsed.parameters : '' };
+
+    return `\n<!-- MCP_TOOL_CALL:${JSON.stringify(payload)} -->\n`;
 };
 
 const ALL_CUSTOM_TAGS: CustomTagHandlers = {

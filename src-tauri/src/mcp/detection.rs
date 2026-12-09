@@ -102,6 +102,105 @@ mod auto_run_tests {
     }
 }
 
+/// 提示词模式工具调用块（`<mcp_tool_call>` 内部）的解析结果。
+#[derive(Debug, PartialEq)]
+struct PromptToolBlock {
+    server_name: String,
+    tool_name: String,
+    /// 解析出的参数；Err 为格式错误原因。
+    parameters: Result<String, String>,
+    /// 原始参数文本（格式错误时用于记录与回显）。
+    raw_parameters: String,
+}
+
+const MAX_RAW_PARAMETERS_CHARS: usize = 4000;
+
+fn parse_prompt_tool_block(inner: &str) -> PromptToolBlock {
+    let tag = |name: &str| -> Option<String> {
+        let open = format!("<{name}>");
+        let close = format!("</{name}>");
+        let start = inner.find(&open)? + open.len();
+        let end = inner[start..].find(&close)? + start;
+        Some(inner[start..end].trim().to_string())
+    };
+    let server_name = tag("server_name");
+    let tool_name = tag("tool_name");
+    let raw_parameters = match inner.find("<parameters>") {
+        Some(start) => inner[start + "<parameters>".len()..].trim(),
+        None => inner.trim(),
+    };
+    let raw_parameters: String = raw_parameters.chars().take(MAX_RAW_PARAMETERS_CHARS).collect();
+
+    let missing = |value: &Option<String>| value.as_deref().map_or(true, str::is_empty);
+    let parameters = if missing(&server_name) {
+        Err("缺少 <server_name>…</server_name>".to_string())
+    } else if missing(&tool_name) {
+        Err("缺少 <tool_name>…</tool_name>".to_string())
+    } else {
+        extract_prompt_tool_parameters(inner)
+    };
+    PromptToolBlock {
+        server_name: server_name.unwrap_or_default(),
+        tool_name: tool_name.unwrap_or_default(),
+        parameters,
+        raw_parameters,
+    }
+}
+
+/// 取 `<parameters>` 的内容。标准写法直接取到 `</parameters>`；
+/// 结束标签写错时（如 `</atem:parameter>`），若紧跟着一个完整的 JSON 对象就采用它。
+fn extract_prompt_tool_parameters(inner: &str) -> Result<String, String> {
+    const OPEN: &str = "<parameters>";
+    let Some(start) = inner.find(OPEN) else {
+        return Err("缺少 <parameters> 标签".to_string());
+    };
+    let after = &inner[start + OPEN.len()..];
+    if let Some(end) = after.find("</parameters>") {
+        return Ok(after[..end].trim().to_string());
+    }
+    let candidate = after.trim_start();
+    if let Some(end) = find_json_object_end(candidate) {
+        let json = &candidate[..end];
+        if serde_json::from_str::<serde_json::Value>(json).is_ok_and(|value| value.is_object()) {
+            return Ok(json.to_string());
+        }
+    }
+    Err("<parameters> 缺少 </parameters> 结束标签，且其中不是完整的 JSON 对象".to_string())
+}
+
+/// 以 `{` 开头时返回与之配对的 `}` 之后的字节位置（考虑字符串与转义）。
+fn find_json_object_end(text: &str) -> Option<usize> {
+    if !text.starts_with('{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, ch) in text.char_indices() {
+        if in_string {
+            match ch {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 #[instrument(level = "debug", skip(app_handle, window, content), fields(conversation_id, message_id, content_len = content.len()))]
 pub async fn detect_and_process_mcp_calls(
     app_handle: &tauri::AppHandle,
@@ -126,16 +225,21 @@ pub async fn detect_and_process_mcp_calls(
     drop(depth_map); // 释放锁
 
     let result = async {
-        let mcp_regex = regex::Regex::new(r"<mcp_tool_call>\s*<server_name>([^<]*)</server_name>\s*<tool_name>([^<]*)</tool_name>\s*<parameters>([\s\S]*?)</parameters>\s*</mcp_tool_call>").unwrap();
+        let mcp_regex = regex::Regex::new(r"<mcp_tool_call>([\s\S]*?)</mcp_tool_call>").unwrap();
         let mut updated_content: Option<String> = None;
         let mut temp_content = content.to_string();
         let mut auto_run_ids = Vec::new();
+        let mut malformed_calls: Vec<(i64, String)> = Vec::new();
 
         // 处理所有匹配的 MCP 调用，支持多工具并发执行
         for cap in mcp_regex.captures_iter(content) {
-            let server_name = cap[1].trim().to_string();
-            let tool_name = cap[2].trim().to_string();
-            let parameters = cap[3].trim().to_string();
+            let block = parse_prompt_tool_block(&cap[1]);
+            let server_name = block.server_name;
+            let tool_name = block.tool_name;
+            let (parameters, malformed_reason) = match block.parameters {
+                Ok(parameters) => (parameters, None),
+                Err(reason) => (block.raw_parameters, Some(reason)),
+            };
             let projected =
                 crate::mcp::execution_api::project_call_mcp_tool(&tool_name, &parameters);
             let (record_server, record_tool, record_params) = projected.clone().unwrap_or_else(|| {
@@ -195,6 +299,13 @@ pub async fn detect_and_process_mcp_calls(
                     // 替换当前内容中的第一个匹配（使用 temp_content 累积更新）
                     temp_content = mcp_regex.replacen(&temp_content, 1, &ui_hint).to_string();
                     updated_content = Some(temp_content.clone());
+
+                    // 格式错误的调用不审核、不执行，稍后以失败结束并把错误交回模型。
+                    if let Some(reason) = malformed_reason {
+                        warn!(call_id = tool_call.id, server = %server_name, tool = %tool_name, reason = %reason, "malformed prompt tool call");
+                        malformed_calls.push((tool_call.id, reason));
+                        continue;
+                    }
 
                     // 尝试根据助手配置自动执行（is_auto_run）
                     if let Ok(conversation_db) = crate::db::conversation_db::ConversationDatabase::new(app_handle) {
@@ -275,7 +386,33 @@ pub async fn detect_and_process_mcp_calls(
                 }
                 Err(e) => {
                     error!(error = %e, "Failed to create MCP tool call");
+                    // 记录建不起来时也替换掉原始标签，避免界面把它当成可执行的待办调用。
+                    let setup_error = match &malformed_reason {
+                        Some(reason) => format!("{}：{}；{}", crate::db::mcp_db::MALFORMED_TOOL_CALL_REASON_PREFIX, reason, e),
+                        None => e,
+                    };
+                    let ui_hint = format!(
+                        "<!-- MCP_TOOL_CALL:{} -->",
+                        json!({
+                            "server_name": server_name,
+                            "tool_name": tool_name,
+                            "parameters": parameters,
+                            "setup_error": setup_error,
+                        })
+                    );
+                    temp_content = mcp_regex.replacen(&temp_content, 1, ui_hint.as_str()).to_string();
+                    updated_content = Some(temp_content.clone());
                 }
+            }
+        }
+
+        for (call_id, reason) in malformed_calls {
+            if let Err(error) = crate::mcp::execution_api::fail_malformed_tool_call_and_continue(
+                app_handle, window, call_id, &reason,
+            )
+            .await
+            {
+                error!(call_id, conversation_id, error = %error, "Failed to return malformed tool call error to model");
             }
         }
 
@@ -320,4 +457,62 @@ pub async fn detect_and_process_mcp_calls(
     }
 
     result
+}
+
+#[cfg(test)]
+mod prompt_tool_block_tests {
+    use super::*;
+
+    fn inner(parameters_part: &str) -> String {
+        format!(
+            "\n  <server_name>操作工具</server_name>\n  <tool_name>execute_bash</tool_name>\n  {parameters_part}\n"
+        )
+    }
+
+    #[test]
+    fn standard_block_keeps_parameters_verbatim() {
+        let block = parse_prompt_tool_block(&inner(r#"<parameters>{"command": "ls"}</parameters>"#));
+        assert_eq!(block.server_name, "操作工具");
+        assert_eq!(block.tool_name, "execute_bash");
+        assert_eq!(block.parameters, Ok(r#"{"command": "ls"}"#.to_string()));
+    }
+
+    #[test]
+    fn wrong_closing_tag_recovers_complete_json_object() {
+        // 实际遇到的输出：</parameters> 被写成 </atem:parameter>
+        let block = parse_prompt_tool_block(&inner(
+            r#"<parameters>{"command": "mkdir -p \"/tmp/a b\" && echo '}'", "description": "创建目录"}</atem:parameter>"#,
+        ));
+        assert_eq!(
+            block.parameters,
+            Ok(r#"{"command": "mkdir -p \"/tmp/a b\" && echo '}'", "description": "创建目录"}"#.to_string())
+        );
+    }
+
+    #[test]
+    fn unclosed_or_broken_json_is_malformed() {
+        let block = parse_prompt_tool_block(&inner(r#"<parameters>{"command": "ls"</atem:parameter>"#));
+        assert!(block.parameters.is_err());
+        assert!(block.raw_parameters.starts_with(r#"{"command": "ls""#));
+
+        let block = parse_prompt_tool_block(&inner(r#"<parameters>["ls"]"#));
+        assert!(block.parameters.is_err());
+    }
+
+    #[test]
+    fn missing_tags_are_malformed() {
+        assert!(parse_prompt_tool_block(&inner(r#"{"command": "ls"}"#)).parameters.is_err());
+        let block = parse_prompt_tool_block(r#"<tool_name>execute_bash</tool_name><parameters>{}</parameters>"#);
+        assert_eq!(block.parameters, Err("缺少 <server_name>…</server_name>".to_string()));
+        let block = parse_prompt_tool_block(r#"<server_name>操作工具</server_name><parameters>{}</parameters>"#);
+        assert_eq!(block.parameters, Err("缺少 <tool_name>…</tool_name>".to_string()));
+    }
+
+    #[test]
+    fn find_json_object_end_handles_strings_and_nesting() {
+        assert_eq!(find_json_object_end(r#"{"a":{"b":"}"}} tail"#), Some(15));
+        assert_eq!(find_json_object_end(r#"{"a":"\"}"} x"#), Some(11));
+        assert_eq!(find_json_object_end(r#"{"a":1"#), None);
+        assert_eq!(find_json_object_end("x{}"), None);
+    }
 }
