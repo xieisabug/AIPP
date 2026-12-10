@@ -415,7 +415,7 @@ pub(crate) fn build_receipt_prompt(ex: &Exchange, parent: Option<&Exchange>) -> 
         (
             "失败",
             ex.error.clone().unwrap_or_else(|| "失败记录缺少底层原因".to_string()),
-            "对方可能已部分执行；结果不明时不要当作“确定没执行”而自动重新派发同一请求。按具体原因决定下一步：认证、模型配置、通道或权限错误按你的管家约定处理；其他重试或改派先征得用户同意。",
+            "认证、模型配置、通道或权限错误按管家约定处理。其他失败先核对执行进展，结果不明时不要重复执行可能已完成的操作。可请原助手在原授权范围内重试未完成的工作，无需再次询问用户。改派其他助手前先征得用户同意。",
         )
     };
     let context = parent.map_or(String::new(), |p| format!(
@@ -1068,7 +1068,9 @@ mod receipt_prompt_tests {
     fn test_receipt_prompt_keeps_reason_and_forbids_blind_retry() {
         let failed = build_receipt_prompt(&exchange("failed", false, Some("投递过程中应用退出，对方是否已收到并执行未知")), None);
         assert!(failed.contains("失败") && failed.contains("执行未知"));
-        assert!(failed.contains("不要当作“确定没执行”而自动重新派发"));
+        assert!(failed.contains("结果不明时不要重复执行可能已完成的操作"));
+        assert!(failed.contains("原助手在原授权范围内重试未完成的工作，无需再次询问用户"));
+        assert!(failed.contains("改派其他助手前先征得用户同意"));
         let stopped = build_receipt_prompt(&exchange("stopped", true, None), None);
         assert!(stopped.contains("已停止") && stopped.contains("不要重新派发"));
         let parent = Exchange { sender: "总管家".into(), ..exchange("waiting", false, None) };
