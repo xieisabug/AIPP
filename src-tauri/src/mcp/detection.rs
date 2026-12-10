@@ -3,7 +3,7 @@ use crate::api::ai_api::sanitize_tool_name;
 use crate::db::conversation_db::Repository;
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use tokio::sync::Mutex; // for repository.read
 use tracing::{debug, error, instrument, warn};
 
@@ -115,6 +115,38 @@ struct PromptToolBlock {
 
 const MAX_RAW_PARAMETERS_CHARS: usize = 4000;
 
+static PROMPT_TOOL_CALL: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"<mcp_tool_call>([\s\S]*?)</mcp_tool_call>").unwrap()
+});
+
+fn parameter_error(block: &PromptToolBlock) -> Option<String> {
+    let parameters = match &block.parameters {
+        Err(reason) => return Some(reason.clone()),
+        Ok(parameters) => parameters,
+    };
+    match serde_json::from_str::<serde_json::Value>(parameters) {
+        Ok(value) if value.is_object() => None,
+        Ok(_) => Some("工具参数需要 JSON 对象".into()),
+        Err(error) => Some(format!("工具参数 JSON 无效：{error}")),
+    }
+}
+
+fn prompt_failure_metadata(content: &str, blocks: &[PromptToolBlock]) -> Option<String> {
+    let errors: Vec<_> = blocks.iter().enumerate().filter_map(|(index, block)| {
+        parameter_error(block).map(|reason| json!({"call_index": index + 1, "reason": reason}))
+    }).collect();
+    if errors.is_empty() { return None; }
+    Some(json!({"prompt_tool_error_response": content, "prompt_tool_errors": errors}).to_string())
+}
+
+fn prompt_blocks(content: &str) -> Vec<PromptToolBlock> {
+    PROMPT_TOOL_CALL.captures_iter(content).map(|cap| parse_prompt_tool_block(&cap[1])).collect()
+}
+
+pub(crate) fn unattended_prompt_failure_metadata(content: &str) -> Option<String> {
+    prompt_failure_metadata(content, &prompt_blocks(content))
+}
+
 fn parse_prompt_tool_block(inner: &str) -> PromptToolBlock {
     let tag = |name: &str| -> Option<String> {
         let open = format!("<{name}>");
@@ -225,15 +257,19 @@ pub async fn detect_and_process_mcp_calls(
     drop(depth_map); // 释放锁
 
     let result = async {
-        let mcp_regex = regex::Regex::new(r"<mcp_tool_call>([\s\S]*?)</mcp_tool_call>").unwrap();
+        let mcp_regex = &*PROMPT_TOOL_CALL;
+        let blocks = prompt_blocks(content);
+        if let Some(metadata) = prompt_failure_metadata(content, &blocks) {
+            crate::db::conversation_db::ConversationDatabase::new(app_handle)?
+                .message_repo()?.merge_metadata(message_id, &metadata)?;
+        }
         let mut updated_content: Option<String> = None;
         let mut temp_content = content.to_string();
         let mut auto_run_ids = Vec::new();
         let mut malformed_calls: Vec<(i64, String)> = Vec::new();
 
         // 处理所有匹配的 MCP 调用，支持多工具并发执行
-        for cap in mcp_regex.captures_iter(content) {
-            let block = parse_prompt_tool_block(&cap[1]);
+        for block in blocks {
             let server_name = block.server_name;
             let tool_name = block.tool_name;
             let (parameters, malformed_reason) = match block.parameters {
@@ -475,6 +511,29 @@ mod prompt_tool_block_tests {
         assert_eq!(block.server_name, "操作工具");
         assert_eq!(block.tool_name, "execute_bash");
         assert_eq!(block.parameters, Ok(r#"{"command": "ls"}"#.to_string()));
+    }
+
+    #[test]
+    fn failure_metadata_keeps_full_response_and_indexes_bad_calls() {
+        let good = inner("<parameters>{}</parameters>");
+        let long = "原".repeat(MAX_RAW_PARAMETERS_CHARS + 1);
+        let bad = inner(&format!("<parameters>{{\"value\":\"{long}\",}}</parameters>"));
+        let original = format!("准备查询\r\n<mcp_tool_call>{good}</mcp_tool_call>\r\n<mcp_tool_call>{bad}</mcp_tool_call>  ");
+        let patch = unattended_prompt_failure_metadata(&original).unwrap();
+        let (db, conn) = crate::db::conversation_db::ConversationDatabase::shared_in_memory();
+        db.create_tables().unwrap();
+        conn.execute("INSERT INTO conversation(name) VALUES ('test')", []).unwrap();
+        conn.execute("INSERT INTO message(conversation_id, message_type, content, token_count, metadata_json)
+                      VALUES (?1, 'response', '显示错误', 0, '{\"existing\":true}')", [conn.last_insert_rowid()]).unwrap();
+        let id = conn.last_insert_rowid();
+        let repo = db.message_repo().unwrap();
+        repo.merge_metadata(id, &patch).unwrap();
+        let saved = repo.read(id).unwrap().unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(&saved.metadata_json.unwrap()).unwrap();
+        assert_eq!(metadata["prompt_tool_error_response"], original);
+        assert_eq!(metadata["prompt_tool_errors"][0]["call_index"], 2);
+        assert!(metadata["prompt_tool_errors"][0]["reason"].as_str().unwrap().contains("JSON"));
+        assert_eq!(metadata["existing"], true);
     }
 
     #[test]

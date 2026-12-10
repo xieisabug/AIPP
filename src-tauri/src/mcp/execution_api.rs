@@ -3241,6 +3241,7 @@ async fn run_batch_continuation_once(
         conversation_id,
         assistant_id,
         anchor_message_id,
+        None,
     )
     .await
     {

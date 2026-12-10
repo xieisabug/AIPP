@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn dsml_failure_preserves_original_text_in_message_metadata() {
+    use genai::chat::{ChatResponse, ContentPart, MessageContent};
+
+    let (db, keeper) = ConversationDatabase::shared_in_memory();
+    db.create_tables().unwrap();
+    keeper.execute("INSERT INTO conversation(name,conversation_kind) VALUES('test','scheduled_run')", []).unwrap();
+    let conversation_id = keeper.last_insert_rowid();
+    let intro = "查询前的说明。\r\n";
+    let block = "<｜DSML｜ calls>\r\n<｜DSML｜ invoke name='query'><｜DSML｜ parameter name='ids' string='false'>[\"a\\\\b\",]</｜DSML｜ parameter></｜DSML｜ invoke>\r\n</｜DSML｜ calls>  ";
+    let model = genai::ModelIden::new(genai::adapter::AdapterKind::OpenAI, "model");
+    let response = ChatResponse {
+        content: MessageContent::from_parts(vec![ContentPart::Text(intro.into()), ContentPart::Text(block.into())]),
+        reasoning_content: None, usage: Default::default(), model_iden: model.clone(),
+        provider_model_iden: model, stop_reason: None, captured_raw_body: None, response_id: None,
+    };
+    let mapping = [("test__query".into(), ("test".into(), "query".into()))].into();
+    let error = save_round_response(&db, conversation_id, &response, 9, "model", "group", &mapping)
+        .err().expect("DSML 中不合法的 JSON 应导致本轮失败");
+    let (content, original, reason, calls): (String, String, String, Option<String>) = keeper.query_row(
+        "SELECT content, json_extract(metadata_json,'$.dsml_error_response'),
+                json_extract(metadata_json,'$.dsml_error_reason'), tool_calls_json
+         FROM message WHERE conversation_id=?1", [conversation_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).unwrap();
+    assert_eq!(content, format!("工具调用未执行：{error}"));
+    assert_eq!(original, format!("{intro}{block}"));
+    assert_eq!(reason, error);
+    assert!(calls.is_none());
+}
+
+#[test]
 fn test_scheduled_client_failure_preserves_registered_run_conversation() {
     use crate::db::scheduled_task_db::{ScheduledTaskRun, RUN_RUNNING};
 
@@ -68,11 +99,23 @@ fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
         stop_reason: Some(genai::chat::StopReason::Completed("stop".into())), captured_raw_body: None, response_id: None,
     };
     let call = response("<mcp_tool_call><server_name>test</server_name><tool_name>query</tool_name><parameters>{}</parameters></mcp_tool_call>");
-    let intermediate = save_round_response(&chat_db, run_chat, &call, 9, "model", "group").unwrap();
+    let intermediate = save_round_response(&chat_db, run_chat, &call, 9, "model", "group", &Default::default()).unwrap();
     assert!(intermediate.next_step(&cancel, 1, 0, 0, 0).is_continue());
 
+    // Some gateways split the progress text and the DSML invocation into separate text parts.
+    let mut dsml = response("");
+    dsml.content = genai::chat::MessageContent::from_parts(vec![
+        genai::chat::ContentPart::Text("正在查询。\n".into()),
+        genai::chat::ContentPart::Text("<｜DSML｜calls><｜DSML｜invoke name='query'></｜DSML｜invoke></｜DSML｜calls>".into()),
+    ]);
+    let mapping = [("test__query".into(), ("test".into(), "query".into()))].into();
+    let progress = save_round_response(&chat_db, run_chat, &dsml, 9, "model", "group", &mapping).unwrap();
+    assert_eq!(progress.message.content, "正在查询。\n");
+    assert_eq!(progress.tool_calls[0].fn_name, "test__query");
+    assert!(progress.next_step(&cancel, 2, 1, 1, 0).is_continue());
+
     let text = "报告中提到 mcp_tool_call 和 MCP_TOOL_CALL，均为正文。";
-    let saved = save_round_response(&chat_db, run_chat, &response(text), 9, "model", "group").unwrap();
+    let saved = save_round_response(&chat_db, run_chat, &response(text), 9, "model", "group", &Default::default()).unwrap();
     let source = saved.message.id;
     let completed = saved.next_step(&cancel, 2, 1, 1, 0).break_value().expect("纯正文应结束执行");
     let outcome = completed.into_outcome(run_chat, 9, "model".into(), &task.deliver_policy);

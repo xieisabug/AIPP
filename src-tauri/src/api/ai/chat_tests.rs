@@ -1,5 +1,19 @@
 use super::{prepare_empty_model_reply, EMPTY_MODEL_REPLY_NOTICE, REASONING_ONLY_MODEL_REPLY_NOTICE};
 
+#[tokio::test]
+async fn dsml_correction_is_bounded_in_prompt_mode() {
+    use super::{can_correct_dsml, ChatRequest, ToolNameMapping, CORRECTING_DSML};
+    let request = ChatRequest::new(Vec::new());
+    let mapping: ToolNameMapping = [("admin__catalog".into(), ("SuperAdmin".into(), "superadmin_catalog".into()))].into();
+    assert!(!can_correct_dsml(&request, &ToolNameMapping::new()));
+    assert!(can_correct_dsml(&request, &mapping));
+    CORRECTING_DSML.scope((), async {
+        assert!(!can_correct_dsml(&request, &mapping));
+    }).await;
+    assert!(can_correct_dsml(&request, &mapping));
+    assert!(!can_correct_dsml(&request.with_tools(vec![genai::chat::Tool::new("query")]), &mapping));
+}
+
 #[test]
 fn test_tool_response_finishes_even_when_last_text_was_reasoning() {
     use super::{pending_stream_ends, OutputType};

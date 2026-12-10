@@ -11,7 +11,7 @@ use tracing::{debug, error, info};
 use uuid::Uuid;
 
 use crate::api::ai::conversation::{build_chat_request_from_messages, ToolCallStrategy, ToolConfig};
-use crate::api::ai_api::{build_tools_with_mapping, resolve_tool_name, ToolNameMapping};
+use crate::api::ai_api::{scoped_tool_config, resolve_tool_name, ToolNameMapping};
 use crate::db::conversation_db::{ConversationDatabase, MessageAttachment, Repository as ConversationRepository};
 use crate::db::mcp_db::MCPDatabase;
 use crate::mcp::MCPInfoForAssistant;
@@ -162,7 +162,7 @@ pub(crate) fn build_mcp_tool_call_ui_hint(
 
 pub(crate) fn build_tool_config_for_mcp(mcp_info: &MCPInfoForAssistant, enable_tools: bool) -> Option<ToolConfig> {
     use crate::mcp::builtin_mcp::templates::is_dynamic_loading_fixed_tool;
-    if !enable_tools {
+    if mcp_info.enabled_servers.is_empty() {
         return None;
     }
     let servers_for_injection = if mcp_info.dynamic_loading_enabled {
@@ -186,8 +186,7 @@ pub(crate) fn build_tool_config_for_mcp(mcp_info: &MCPInfoForAssistant, enable_t
     } else {
         mcp_info.enabled_servers.clone()
     };
-    let (tools, tool_name_mapping) = build_tools_with_mapping(&servers_for_injection);
-    Some(ToolConfig { tools, tool_name_mapping })
+    Some(scoped_tool_config(&servers_for_injection, enable_tools))
 }
 
 #[derive(Debug, Clone)]
@@ -464,10 +463,17 @@ pub(crate) fn save_round_response(
     model_id: i64,
     model_name: &str,
     generation_group: &str,
+    mapping: &ToolNameMapping,
 ) -> Result<SavedRoundResponse, String> {
-    let mut response_text = chat_response.first_text().unwrap_or("").to_string();
+    let mut response_text = chat_response.texts().join("");
     let mut captured_tool_calls: Vec<ToolCall> = chat_response.tool_calls().into_iter().cloned().collect();
-    if captured_tool_calls.is_empty() {
+    let failure = crate::mcp::dsml::recover(&mut response_text, &mut captured_tool_calls, mapping).err();
+    let mut metadata = None;
+    if let Some(reason) = &failure {
+        metadata = Some(serde_json::Value::Object(crate::mcp::dsml::failure_metadata(&response_text, reason)).to_string());
+        response_text = format!("工具调用未执行：{reason}");
+    } else if captured_tool_calls.is_empty() {
+        metadata = crate::mcp::detection::unattended_prompt_failure_metadata(&response_text);
         let (prompt_tool_calls, sanitized_text) = extract_prompt_tool_calls(&response_text);
         if !prompt_tool_calls.is_empty() {
             captured_tool_calls = prompt_tool_calls;
@@ -488,9 +494,10 @@ pub(crate) fn save_round_response(
         0,
         Some(generation_group.into()),
         None,
-        None,
+        metadata,
     )
     .map_err(|e| e.to_string())?;
+    if let Some(reason) = failure { return Err(reason); }
     Ok(SavedRoundResponse { message, tool_calls: captured_tool_calls })
 }
 
@@ -615,9 +622,10 @@ async fn run_soft_wrap_up(
         ctx.llm_model_id,
         &ctx.llm_model_code,
         generation_group_id,
+        &ToolNameMapping::new(),
     ) {
         Ok(saved) => saved.message.content.trim().to_string(),
-        Err(_) => response.first_text().unwrap_or("").trim().to_string(),
+        Err(reason) => format!("收尾回复处理失败：{reason}"),
     }
 }
 
@@ -720,6 +728,7 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
             ctx.llm_model_id,
             &ctx.llm_model_code,
             &generation_group_id,
+            ctx.tool_name_mapping,
         ) {
             Ok(saved) => saved,
             Err(e) => {
@@ -729,7 +738,7 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
                     tool_calls_total,
                     tool_calls_success,
                     tool_calls_failed,
-                    AgenticLoopStatus::Error(format!("运行 {} 会话 {} 第 {round} 轮回复写入失败：{e}", ctx.run_label, ctx.conversation_id)),
+                    AgenticLoopStatus::Error(format!("运行 {} 会话 {} 第 {round} 轮回复处理失败：{e}", ctx.run_label, ctx.conversation_id)),
                 );
             }
         };

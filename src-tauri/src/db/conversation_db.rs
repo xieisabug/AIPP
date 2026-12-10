@@ -1406,6 +1406,19 @@ impl MessageRepository {
         rows.collect()
     }
 
+    pub(crate) fn merge_metadata(&self, id: i64, patch: &str) -> Result<()> {
+        self.with_serialized_write(|conn| {
+            let updated = conn.execute(
+                "UPDATE message SET metadata_json = json_patch(
+                    CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END, ?2)
+                 WHERE id = ?1",
+                rusqlite::params![id, patch],
+            )?;
+            if updated == 0 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+            Ok(())
+        })
+    }
+
     #[instrument(level = "debug", skip(self, metadata_json), fields(id = id))]
     pub fn update_metadata(&self, id: i64, metadata_json: Option<&str>) -> Result<()> {
         self.with_serialized_write(|conn| {

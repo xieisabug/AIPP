@@ -1781,6 +1781,7 @@ async fn trigger_continuation_for_setup_error_results(
     conversation_db: &ConversationDatabase,
     window: &tauri::Window,
     conversation_id: i64,
+    correction: Option<(i64, &str)>,
 ) -> anyhow::Result<()> {
     let conversation = conversation_db
         .conversation_repo()
@@ -1798,10 +1799,26 @@ async fn trigger_continuation_for_setup_error_results(
         conversation_id,
         assistant_id,
         crate::db::butler_goal::OUTPUT_SOURCE.try_with(|id|*id).ok().flatten(),
+        correction,
     )
     .await
     .map_err(|error| anyhow::anyhow!("工具创建失败结果续写失败: {}", error))?;
     Ok(())
+}
+
+tokio::task_local! { static CORRECTING_DSML: (); }
+
+fn can_correct_dsml(request: &ChatRequest, mapping: &ToolNameMapping) -> bool {
+    request.tools.is_none() && !mapping.is_empty() && CORRECTING_DSML.try_with(|_| ()).is_err()
+}
+
+async fn continue_after_dsml_error(
+    app: &tauri::AppHandle, db: &ConversationDatabase, window: &tauri::Window,
+    conversation: i64, message: i64, reason: &str,
+) -> anyhow::Result<()> {
+    CORRECTING_DSML.scope((), trigger_continuation_for_setup_error_results(
+        app, db, window, conversation, Some((message, reason)),
+    )).await
 }
 
 /// 并发处理捕获到的工具调用
@@ -3293,6 +3310,8 @@ async fn attempt_stream_chat(
                         }
                     }
                     ChatStreamEvent::End(mut end_event) => {
+                        let mut dsml_error = None;
+                        let mut dsml_metadata = None;
                         let filtered = chat_options.deepseek_web == Some(true)
                             && matches!(end_event.captured_stop_reason, Some(genai::chat::StopReason::ContentFilter(_)));
                         let web = end_event.captured_content.as_ref().and_then(deepseek_web_data).cloned();
@@ -3318,6 +3337,15 @@ async fn attempt_stream_chat(
                             }
                         }
 
+                        if streaming_tool_calls.is_empty() {
+                            if let Err(reason) = crate::mcp::dsml::recover(
+                                &mut response_content, &mut captured_tool_calls, &tool_name_mapping,
+                            ) {
+                                dsml_metadata = Some(crate::mcp::dsml::failure_metadata(&response_content, &reason));
+                                response_content = format!("工具调用未执行：{reason}");
+                                dsml_error = Some(reason);
+                            }
+                        }
                         if response_message_id.is_none()
                             && (!captured_tool_calls.is_empty() || !captured_binaries.is_empty() || web.is_some() || filtered)
                         {
@@ -3561,6 +3589,7 @@ async fn attempt_stream_chat(
                                                 &conversation_db,
                                                 &window,
                                                 conversation_id,
+                                                None,
                                             )
                                             .await
                                         {
@@ -3652,6 +3681,9 @@ async fn attempt_stream_chat(
                             let tps = output.zip(generation_ms).map(|(n, ms)| f64::from(n) * 1000.0 / ms as f64);
                             let metadata = merge_chat_response_metadata(None, usage, captured_response_id.as_deref(), Some(&billing));
                             let mut patch = metadata_object_from_raw(metadata.as_deref());
+                            if let Some(diagnostic) = dsml_metadata {
+                                patch.extend(diagnostic);
+                            }
                             if let Some(ms) = generation_ms {
                                 patch.insert("generation_duration_ms".into(), ms.into());
                             }
@@ -3713,6 +3745,14 @@ async fn attempt_stream_chat(
                             }
                         }
 
+                        if let (Some(reason), Some(message)) = (dsml_error.as_deref(), response_message_id) {
+                            if can_correct_dsml(chat_request, &tool_name_mapping) {
+                                match continue_after_dsml_error(app_handle, conversation_db, window, conversation_id, message, reason).await {
+                                    Ok(()) => return Ok(()),
+                                    Err(error) => warn!(%error, conversation_id, "DSML correction could not continue"),
+                                }
+                            }
+                        }
                         if need_generate_title && !response_content.is_empty() {
                             spawn_title_generation(
                                 app_handle.clone(),
@@ -4119,13 +4159,21 @@ pub async fn handle_non_stream_chat(
             let filtered = chat_options.deepseek_web == Some(true) && matches!(chat_response.stop_reason,
                 Some(genai::chat::StopReason::ContentFilter(_)));
             if filtered { content = FILTERED_WEB_REPLY.into(); }
+            let mut tool_calls: Vec<_> = chat_response.tool_calls().into_iter().cloned().collect();
+            let dsml_error = crate::mcp::dsml::recover(&mut content, &mut tool_calls, &tool_name_mapping).err();
+            let dsml_metadata = dsml_error.as_ref().map(|reason| {
+                serde_json::Value::Object(crate::mcp::dsml::failure_metadata(&content, reason)).to_string()
+            });
+            if let Some(reason) = &dsml_error {
+                content = format!("工具调用未执行：{reason}");
+            }
             let response_metadata = prepare_empty_model_reply(
                 &mut content,
                 chat_response.reasoning_content.as_deref().unwrap_or(""),
-                chat_response.tool_calls().len() + usize::from(deepseek_web_data(&chat_response.content).is_some()),
+                tool_calls.len() + usize::from(deepseek_web_data(&chat_response.content).is_some()),
                 response_binaries.len(),
                 merge_chat_response_metadata(
-                    None,
+                    dsml_metadata.as_deref(),
                     Some(usage),
                     chat_response.response_id.as_deref(),
                     Some(&billing),
@@ -4270,9 +4318,6 @@ pub async fn handle_non_stream_chat(
             );
 
             // 非流式：捕获原生 ToolCall 并处理（创建DB、UI注释、自动执行）
-            let tool_calls: Vec<ToolCall> =
-                chat_response.tool_calls().into_iter().map(|tc| tc.clone()).collect();
-
             if !tool_calls.is_empty() {
                 debug!(tool_calls_count = tool_calls.len(), "non stream captured tool calls count");
 
@@ -4322,6 +4367,7 @@ pub async fn handle_non_stream_chat(
                             conversation_db,
                             window,
                             conversation_id,
+                            None,
                         )
                         .await
                         {
@@ -4331,26 +4377,15 @@ pub async fn handle_non_stream_chat(
                         debug!("no exec_ids in non-stream, skipping batch continuation");
                     }
                 }
-            }
-
-            // 非流式场景下补充基于提示词的 MCP 检测，确保 prompt 模式生效
-            match crate::mcp::detect_and_process_mcp_calls(
-                app_handle,
-                window,
-                conversation_id,
-                response_message_id,
-                &content,
-                mcp_override_config.as_ref(),
-            )
-            .await
-            {
-                Ok(updated) => {
-                    if let Some(new_content) = updated {
-                        content = new_content;
-                    }
-                }
-                Err(e) => {
-                    warn!(error = %e, "failed to detect MCP calls in non-stream response");
+            } else {
+                // Text inside a captured call's arguments must not start another call.
+                match crate::mcp::detect_and_process_mcp_calls(
+                    app_handle, window, conversation_id, response_message_id,
+                    &content, mcp_override_config.as_ref(),
+                ).await {
+                    Ok(Some(updated)) => content = updated,
+                    Ok(None) => {}
+                    Err(e) => warn!(error = %e, "failed to detect MCP calls in non-stream response"),
                 }
             }
 
@@ -4391,6 +4426,14 @@ pub async fn handle_non_stream_chat(
                 update_event,
             );
 
+            if let Some(reason) = dsml_error.as_deref() {
+                if can_correct_dsml(chat_request, &tool_name_mapping) {
+                    match continue_after_dsml_error(app_handle, conversation_db, window, conversation_id, response_message_id, reason).await {
+                        Ok(()) => return Ok(()),
+                        Err(error) => warn!(%error, conversation_id, "DSML correction could not continue"),
+                    }
+                }
+            }
             if need_generate_title && !content.is_empty() {
                 spawn_title_generation(
                     app_handle.clone(),

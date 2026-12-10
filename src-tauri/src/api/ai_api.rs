@@ -1415,6 +1415,24 @@ pub fn build_tools_with_mapping(
     (tools, mapping)
 }
 
+/// Keep the same scoped names locally in prompt mode without sending tool schemas.
+pub(crate) fn scoped_tool_config(
+    servers: &[crate::api::assistant_api::MCPServerWithTools],
+    native: bool,
+) -> ToolConfig {
+    if native {
+        let (tools, tool_name_mapping) = build_tools_with_mapping(servers);
+        return ToolConfig { tools, tool_name_mapping };
+    }
+    let mut mapping = ToolNameMapping::new();
+    for server in servers.iter().filter(|s| s.is_enabled) {
+        for tool in server.tools.iter().filter(|t| t.is_enabled) {
+            mapping.insert(build_tool_name(&server.name, &tool.name), (server.name.clone(), tool.name.clone()));
+        }
+    }
+    ToolConfig { tools: Vec::new(), tool_name_mapping: mapping }
+}
+
 fn build_tool_config(
     app_handle: &tauri::AppHandle,
     mcp_info: &crate::mcp::MCPInfoForAssistant,
@@ -1426,7 +1444,7 @@ fn build_tool_config(
         is_dynamic_loading_fixed_tool,
     };
 
-    if !enable_tools {
+    if mcp_info.enabled_servers.is_empty() {
         return None;
     }
 
@@ -1506,9 +1524,7 @@ fn build_tool_config(
             }
         }
     }
-    let (tools, tool_name_mapping) = build_tools_with_mapping(&servers_for_injection);
-    debug!(tools = ?tools, "injected MCP tools");
-    Some(ToolConfig { tools, tool_name_mapping })
+    Some(scoped_tool_config(&servers_for_injection, enable_tools))
 }
 
 pub mod context_commands;
@@ -3059,6 +3075,7 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
     conversation_id: i64,
     assistant_id: i64,
     source_message_id: Option<i64>,
+    dsml_correction: Option<(i64, &str)>,
 ) -> Result<AiResponse, AppError> {
     info!("Batch tool result continuation start");
     let execution_cancel_token = app_handle.state::<MessageTokenManager>().get_cancel_token(conversation_id).await;
@@ -3111,6 +3128,11 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
 
     // 使用 get_latest_branch_messages 获取最新分支的消息（正确过滤掉废弃分支）
     let latest_branch = crate::api::ai::summary::get_latest_branch_messages(&all_messages);
+    if let Some((failed_message, _)) = dsml_correction {
+        if latest_branch.last().map(|m| m.id) != Some(failed_message) {
+            return Err(AppError::UnknownError("会话已有更新，已跳过旧回复的格式修正".into()));
+        }
+    }
     debug!(
         total_messages = all_messages.len(),
         branch_messages = latest_branch.len(),
@@ -3158,6 +3180,11 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         .get_model_for_request(provider_id, model_code)
         .map_err(|e| AppError::ProviderError(e.to_string()))?;
 
+    if dsml_correction.is_some()
+        && (is_native_toolcall || latest_branch.last().and_then(|m| m.llm_model_id) != Some(model_detail.model.id))
+    {
+        return Err(AppError::UnknownError("模型或工具调用模式已变化，已跳过旧回复的格式修正".into()));
+    }
     let web_enabled = deepseek_web::enabled(&model_detail);
     let mut mcp_info = mcp_info;
     let search_servers = deepseek_web::filter_search(&mut mcp_info, web_enabled);
@@ -3386,6 +3413,9 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
     validate_request_documents(&request_message_list, &model_code, &provider_api_type, &model_request_mode)?;
     let ChatRequestBuildResult { mut chat_request, tool_name_mapping } =
         build_chat_request_from_messages(&request_message_list, tool_call_strategy, tool_config);
+    if let Some((_, reason)) = dsml_correction {
+        chat_request.messages.push(genai::chat::ChatMessage::user(crate::mcp::dsml::correction(reason)));
+    }
     deepseek_web::configure(web_enabled, &search_servers, provider_api_type == "deepseek" && model_code == "deepseek-flash", &mut chat_request, &mut chat_config.chat_options);
     apply_anthropic_prompt_cache_breakpoints(
         &mut chat_request,
@@ -3898,12 +3928,7 @@ pub async fn regenerate_ai(
         );
 
         let tool_call_strategy = select_tool_call_strategy(has_available_tools);
-        let tool_config = if has_available_tools {
-            // Reuse the validated snapshot; a second failed lookup must not silently remove tools.
-            build_tool_config(&app_handle_clone, &mcp_info, true, Some(conversation_id))
-        } else {
-            None
-        };
+        let tool_config = build_tool_config(&app_handle_clone, &mcp_info, has_available_tools, Some(conversation_id));
 
         // Context budget management with compaction for regenerate
         let budget = ContextBudget::from_config(&_config_feature_map);
