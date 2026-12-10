@@ -261,6 +261,9 @@ describe("InlineCodePreviewCard", () => {
     });
 
     it("uses proxy when authorizing client-detected preview_code resources with proxy button", async () => {
+        mockInvokeHandler("get_all_feature_config", () => [
+            { feature_code: "network_config", key: "network_proxy", value: "http://localhost:8080" },
+        ]);
         mockInvokeHandler("list_preview_code_requests_for_conversation", () => []);
         mockInvokeHandler("prepare_preview_code_request_for_ui", () => ({
             request_id: "prepared-raw-external-image",

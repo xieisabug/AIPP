@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import tauriConfig from "../../src-tauri/tauri.conf.json";
 import { createPreviewCodeRuntime, type PreviewCodeBridge } from "@/utils/previewCodeRuntime";
 import { PREVIEW_CODE_STREAMING_UPDATE_INTERVAL_MS } from "@/utils/previewCode";
 
@@ -23,6 +25,41 @@ describe("previewCodeRuntime", () => {
         vi.restoreAllMocks();
         vi.useRealTimers();
         document.body.replaceChildren();
+    });
+
+    it("loads authorized media in an existing player and preserves playback on later patches", () => {
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        const runtime = createPreviewCodeRuntime(host);
+        const render = (src: string, caption = "") => {
+            runtime.update({
+                code: `<audio controls><source src="${src}"></audio><video controls src="${src}"></video><p>${caption}</p>`,
+                isFinal: true, bridgeId: "media", bridge,
+            });
+            vi.advanceTimersByTime(16);
+        };
+        render("");
+        const player = host.shadowRoot!.querySelector("audio")!;
+        const reload = vi.spyOn(player, "load").mockImplementation(() => {});
+        const token = "a".repeat(64);
+        const webviewUrl = `http://aipp-preview.localhost/${token}`;
+        vi.mocked(convertFileSrc).mockReturnValue(webviewUrl);
+        render(`aipp-preview://localhost/${token}`);
+        expect(convertFileSrc).toHaveBeenCalledWith(token, "aipp-preview");
+        expect(player.querySelector("source")).toHaveAttribute("src", webviewUrl);
+        expect(host.shadowRoot!.querySelector("video")).toHaveAttribute("src", webviewUrl);
+        expect(reload).toHaveBeenCalledTimes(1);
+        render(`aipp-preview://localhost/${token}`, "新说明");
+        expect(host.shadowRoot!.querySelector("audio")).toBe(player);
+        expect(reload).toHaveBeenCalledTimes(1);
+        runtime.destroy();
+    });
+
+    it("allows the platform preview relay origins in the desktop media policy", () => {
+        const mediaSources = tauriConfig.app.security.csp["media-src"].split(/\s+/);
+        expect(mediaSources).toEqual(expect.arrayContaining([
+            "aipp-preview:", "http://aipp-preview.localhost", "https://aipp-preview.localhost",
+        ]));
     });
 
     it("renders the first streaming chunk immediately and then throttles follow-up patches to 1s", () => {

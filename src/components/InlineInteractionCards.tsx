@@ -14,6 +14,7 @@ import {
     hasActionablePreviewResources,
     PreviewExternalResourcesPayload,
     PreviewResourceAuthorizationResult,
+    resolvePreviewResourceUrls,
 } from "@/utils/previewExternalResources";
 import {
     detectOfficeExtension,
@@ -572,7 +573,7 @@ export const PreviewFileContent: React.FC<{ file: PreviewFileItem; expanded?: bo
 
     if (file.type === "html") {
         if (file.content?.trim()) {
-            return <iframe srcDoc={file.content} title={file.title} className={frameClass} />;
+            return <iframe srcDoc={resolvePreviewResourceUrls(file.content)} title={file.title} className={frameClass} />;
         }
         const url = file.url?.trim();
         if (url && url !== "about:blank") {

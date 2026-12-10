@@ -83,6 +83,9 @@ describe("PreviewExternalResourcesDialog", () => {
     });
 
     it("sends explicit proxy authorization through the fallback command path", async () => {
+        mockInvokeHandler("get_all_feature_config", () => [
+            { feature_code: "network_config", key: "network_proxy", value: "http://localhost:8080" },
+        ]);
         mockInvokeHandler("authorize_preview_external_resources", () => ({
             previewCode: {
                 externalResources: {

@@ -60,6 +60,15 @@ it("should show prepared HTML when the request also contains its source URL", ()
     expect(screen.getByTitle("报告")).not.toHaveAttribute("src");
 });
 
+it("should use the WebView relay address for authorized audio inside an HTML file", () => {
+    const token = "b".repeat(64);
+    const url = `http://aipp-preview.localhost/${token}`;
+    vi.mocked(convertFileSrc).mockReturnValueOnce(url);
+    const file = { type: "html", title: "音色试听", content: `<audio controls src="aipp-preview://localhost/${token}"></audio>` };
+    render(<PreviewFileCard request={{ request_id: "html-audio", files: [file] }} isOpen />);
+    expect(screen.getByTitle(file.title)).toHaveAttribute("srcdoc", `<audio controls src="${url}"></audio>`);
+});
+
 it("should explain the placeholder when an HTML resource has not loaded", () => {
     const file = { type: "html", title: "报告", url: "about:blank" };
     render(<PreviewFileCard request={{ request_id: "pending-html", files: [file] }} isOpen />);

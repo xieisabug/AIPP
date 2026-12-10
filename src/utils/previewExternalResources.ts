@@ -1,3 +1,12 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
+
+/** 将后端为已加载资源生成的地址转换为当前 WebView 注册的协议地址。 */
+export function resolvePreviewResourceUrls(content: string) {
+    return content.replace(/aipp-preview:\/\/localhost\/([0-9a-f]{64})\b/g, (_, id: string) =>
+        convertFileSrc(id, "aipp-preview")
+    );
+}
+
 export type PreviewExternalResourceType =
     | "image"
     | "css"

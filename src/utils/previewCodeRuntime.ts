@@ -1,4 +1,5 @@
 import morphdom from "morphdom";
+import { resolvePreviewResourceUrls } from "@/utils/previewExternalResources";
 import { PREVIEW_CODE_STREAMING_UPDATE_INTERVAL_MS } from "@/utils/previewCode";
 
 export interface PreviewCodeBridge {
@@ -180,6 +181,10 @@ function buildTargetMountPoint(code: string): {
     const template = document.createElement("template");
     template.innerHTML = code;
     normalizeStyleNodes(template.content);
+    for (const media of template.content.querySelectorAll("audio[src], video[src], audio > source[src], video > source[src]")) {
+        const src = media.getAttribute("src")!;
+        media.setAttribute("src", resolvePreviewResourceUrls(src));
+    }
     const scripts = collectScriptNodes(template.content);
     const mountPoint = document.createElement("div");
     mountPoint.className = "aipp-preview-code-root";
@@ -205,6 +210,7 @@ function markNodeForEntranceAnimation(node: Node) {
 }
 
 function patchMountPoint(mountPoint: HTMLDivElement, nextMountPoint: HTMLDivElement) {
+    const changedMedia = new Set<HTMLMediaElement>();
     morphdom(mountPoint, nextMountPoint, {
         childrenOnly: true,
         getNodeKey: getMorphNodeKey,
@@ -212,12 +218,18 @@ function patchMountPoint(mountPoint: HTMLDivElement, nextMountPoint: HTMLDivElem
             if (fromEl.isEqualNode(toEl)) {
                 return false;
             }
+            // 更新已有 <source> 的 src 后，浏览器需要重新选择媒体源。
+            if (fromEl.localName === "source" && fromEl.getAttribute("src") !== toEl.getAttribute("src")
+                && fromEl.parentElement instanceof HTMLMediaElement && !fromEl.parentElement.hasAttribute("src")) {
+                changedMedia.add(fromEl.parentElement);
+            }
             return true;
         },
         onNodeAdded(node) {
             markNodeForEntranceAnimation(node);
         },
     });
+    for (const media of changedMedia) media.load();
 }
 
 function normalizeExternalScriptUrl(src: string): string {

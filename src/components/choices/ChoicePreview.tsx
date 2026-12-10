@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import PreviewExternalResourcesDialog from "@/components/PreviewExternalResourcesDialog";
 import type { PreviewCodeRequestEvent } from "@/utils/previewCode";
-import { hasActionablePreviewResources } from "@/utils/previewExternalResources";
+import { hasActionablePreviewResources, resolvePreviewResourceUrls } from "@/utils/previewExternalResources";
 import type { Candidate, ChoiceCard } from "@/utils/presentChoices";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import runtimeUrl from "./projectRuntime.ts?worker&url";
@@ -195,9 +195,7 @@ export function PreparedFrame({ ready, scripts, title, fill = false, unbounded =
             token: string | undefined;
         const close = (id: string) => void invoke("close_choice_document", { token: id }).catch(console.error);
         const allowed = ready.externalResources?.resources.filter((r) => r.status === "allowed") ?? [];
-        const code = ready.code.replace(/aipp-preview:\/\/localhost\/([0-9a-f]{64})/g, (_, id: string) =>
-            convertFileSrc(id, "aipp-preview")
-        );
+        const code = resolvePreviewResourceUrls(ready.code);
         setSrc("");
         setFrameReady(false);
         setError("");
