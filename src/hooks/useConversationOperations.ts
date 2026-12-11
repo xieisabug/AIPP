@@ -200,6 +200,7 @@ export function useConversationOperations({
     // 消息重新生成处理
     const handleMessageRegenerate = useCallback(
         (regenerateMessageId: number) => {
+            if (isMobilePlatform && navigator.onLine === false) return;
             // 设置AI响应状态
             setAiIsResponsing(true);
 
@@ -220,7 +221,7 @@ export function useConversationOperations({
                     clearShiningMessages();
                 });
         },
-        [setAiIsResponsing, setManualShineMessage, clearShiningMessages],
+        [isMobilePlatform, setAiIsResponsing, setManualShineMessage, clearShiningMessages],
     );
 
     // 消息分支处理函数
@@ -369,6 +370,8 @@ export function useConversationOperations({
     ) => {
         if (viewConversationId && conversation?.id !== Number(viewConversationId)) return;
         const composerText = direct ? direct.prompt : composed ? composed.prompt : inputText;
+        const isStopAction = aiIsResponsing && !composerText.trim();
+        if (!isStopAction && isMobilePlatform && navigator.onLine === false) return;
         const composerFiles = direct ? undefined : fileInfoList;
         const composerQuote = direct ? null : quote;
         if (aiIsResponsing) {

@@ -120,7 +120,7 @@ npm run android
 
 | 条目 | leaderai | 落地时的主要触点 |
 |---|---|---|
-| MOB-14 离线与网络失败可解释 | #250 | `useMobileResume.ts`、`ChatUIWindow.tsx`、输入区 |
+| MOB-14 手机聊天无网络提示与发送阻断 | #250 | `MobileOfflineBanner.tsx` 读取 WebView 网络状态，Android 清单声明普通权限 `ACCESS_NETWORK_STATE`。本机和已配对电脑的聊天共用提示，发送时按手机当前状态判断。 |
 | MOB-15 回复期保活与通知闭环 | #251 | `agent_completion.rs`、`MainActivity.onNewIntent`、通知权限请求 |
 | MOB-16 会话详情面板 | #252 | `ConversationUI.tsx:2126`、`ChatSidebarContent.tsx`、移动路由 |
 | MOB-17.1 接收系统分享 | #253 | Manifest ACTION_SEND、`MobileFileCopy`、草稿态 |

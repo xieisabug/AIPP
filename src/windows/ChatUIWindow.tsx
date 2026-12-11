@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import ChatUIToolbar from "../components/ChatUIToolbar";
 import MobileButlerContacts from "../mobile/MobileButlerContacts";
+import MobileOfflineBanner from "../mobile/MobileOfflineBanner";
 import ConversationList from "../components/ConversationList";
 import ChatUIInfomation from "../components/ChatUIInfomation";
 import {
@@ -1146,6 +1147,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                     </div>
                     {/* 桌面窗口拉窄后同样是无边框窗口，窗口控制按钮与顶部栏同排（顶部栏中线 34） */}
                     <FloatingWindowControls centerY={34} right={8} />
+                    {isMobilePlatform && <MobileOfflineBanner />}
 
                     {/* 主内容区域 */}
                     <div className="flex-1 min-h-0 overflow-hidden" data-aipp-slot="chat-main-content">

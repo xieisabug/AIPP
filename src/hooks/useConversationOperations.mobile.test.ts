@@ -1,5 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { useConversationOperations } from "./useConversationOperations";
 
@@ -11,7 +11,7 @@ vi.mock("./useConversationManager", () => ({
     default: () => ({ deleteConversation: vi.fn(), updateConversationName: vi.fn() }),
 }));
 
-function setup(assistantType: number) {
+function setup(assistantType: number, overrides = {}) {
     const setAiIsResponsing = vi.fn();
     const props: any = {
         conversation: null,
@@ -31,12 +31,14 @@ function setup(assistantType: number) {
         clearShiningMessages: vi.fn(),
         assistantTypePluginMap: new Map(),
         assistantRunApi: {},
+        ...overrides,
     };
     const { result } = renderHook(() => useConversationOperations(props));
     return { result, setAiIsResponsing, props };
 }
 
 describe("useConversationOperations mobile capability gate", () => {
+    afterEach(() => vi.restoreAllMocks());
     beforeEach(() => {
         clearAllMockHandlers();
         vi.mocked(invoke).mockClear();
@@ -92,6 +94,38 @@ describe("useConversationOperations mobile capability gate", () => {
         await act(async () => { await result.current.handleSend(); });
         expect(props.setInputText).not.toHaveBeenCalled();
         expect(props.clearFileInfoList).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("retains an offline draft without submitting it (reply active: %s)", async busy => {
+        platformState.mobile = true;
+        vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+        const onComposerMessage = vi.fn();
+        const { result, props } = setup(0, {
+            aiIsResponsing: busy, conversation: { id: 1, assistant_id: 2 },
+            fileInfoList: [{ id: 8, name: "附件.txt" }], onComposerMessage,
+        });
+        await act(async () => { await result.current.handleSend(); });
+        expect(invoke).not.toHaveBeenCalled();
+        expect(onComposerMessage).not.toHaveBeenCalled();
+        expect(props.setInputText).not.toHaveBeenCalled();
+        expect(props.clearFileInfoList).not.toHaveBeenCalled();
+        expect(props.setAiIsResponsing).not.toHaveBeenCalled();
+    });
+
+    it("allows stopping a reply while offline", async () => {
+        platformState.mobile = true;
+        vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+        const { result } = setup(0, { aiIsResponsing: true, inputText: "", conversation: { id: 1 } });
+        await act(async () => { await result.current.handleSend(); });
+        expect(invoke).toHaveBeenCalledWith("cancel_ai", { conversationId: 1 });
+    });
+
+    it("does not apply the offline gate to desktop sends", async () => {
+        platformState.mobile = false;
+        vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+        const { result } = setup(0);
+        await act(async () => { await result.current.handleSend(); });
+        expect(invoke).toHaveBeenCalledWith("ask_ai", expect.anything());
     });
 
     it("should clear only the submitted snapshot when mobile sending succeeds", async () => {

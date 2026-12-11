@@ -9,6 +9,7 @@ import type { Message } from "@/data/Conversation";
 import type { PairedHost } from "./MobileEnvironmentChat";
 import { registerMobileBackHandler } from "./navigation";
 import RemoteComposer, { chatAction } from "./RemoteComposer";
+import MobileOfflineBanner from "./MobileOfflineBanner";
 import { useColdStartHold } from "@/hooks/useColdStartReveal";
 
 interface Conversation { id: number; name: string; kind: "normal" | "butler_main" | "butler_contact"; assistantId: number | null }
@@ -148,6 +149,7 @@ export default function RemoteConversations({ host, switcher }: { host: PairedHo
             {conversation && <Button variant="ghost" size="icon" className="min-h-11 min-w-11" aria-label="返回会话列表" onClick={() => select(null)}><ChevronLeft /></Button>}
             <h1 className="min-w-0 flex-1 truncate px-2 text-base font-semibold text-foreground">{conversation?.name ?? "会话"}</h1>{switcher}
         </header>
+        <MobileOfflineBanner />
         {error && <p role="alert" className="p-3 text-sm text-destructive">{error}</p>}
         {conversation ? <Transcript key={conversation.id} host={host} conversation={conversation} writable={writable} onAccepted={openConversation} /> :
             <div className="min-h-0 flex-1 overflow-auto p-3">

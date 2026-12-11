@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import RemoteComposer from "./RemoteComposer";
 
@@ -11,11 +11,30 @@ function composer(id=7, running=false) {
     return <RemoteComposer hostId="office" target={{id,assistantId:7}} running={running} onAccepted={accepted}/>;
 }
 describe("paired desktop composer",() => {
+    afterEach(() => vi.restoreAllMocks());
     beforeEach(() => {
         const data = new Map<string,string>();
         vi.stubGlobal("localStorage",{getItem:(k:string)=>data.get(k)??null,setItem:(k:string,v:string)=>data.set(k,v),removeItem:(k:string)=>data.delete(k)});
         vi.mocked(invoke).mockReset(); accepted.mockReset();
     });
+    it("keeps an offline draft and sends only after an explicit online submission", () => {
+        const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+        vi.mocked(invoke).mockResolvedValue({});
+        render(composer());
+        fireEvent.change(screen.getByRole("textbox"), { target: { value: "待发送" } });
+        fireEvent.click(screen.getByText("发送或停止"));
+        expect(screen.getByRole("textbox")).toHaveValue("待发送");
+        expect(localStorage.getItem("aipp.mobile.host.office.chat.7.pending")).toBeNull();
+        online.mockReturnValue(true);
+        fireEvent(window, new Event("online"));
+        expect(invoke).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByText("发送或停止"));
+        expect(invoke).toHaveBeenCalledTimes(1);
+        expect(invoke).toHaveBeenCalledWith("bridge_connect", expect.objectContaining({
+            action: expect.objectContaining({ action: "send", text: "待发送" }),
+        }));
+    });
+
     it("should reuse the request ID after a lost reply and recover the desktop conversation",async () => {
         let key = "";
         let delivered = false;

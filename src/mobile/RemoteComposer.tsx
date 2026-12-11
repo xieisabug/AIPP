@@ -84,6 +84,7 @@ export default function RemoteComposer({ hostId, target, running, onAccepted }: 
             finally { submitting.current=false; if (live.current) setSending(false); }
             return;
         }
+        if (navigator.onLine === false) return;
         if (running && !pending) { setError("电脑正在回复，草稿已保留"); return; }
         if (!pending && !text) return;
         if (pending && text !== pending.text && !emptyPrompt) {

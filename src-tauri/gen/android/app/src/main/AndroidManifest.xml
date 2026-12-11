@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- #251: Short foreground-scoped WakeLock during active AI reply -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- #251: Android 13+ runtime notification permission for completion/interruption alerts -->
