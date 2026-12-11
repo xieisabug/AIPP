@@ -15,6 +15,7 @@ import { usePendingApprovalConversations } from "@/hooks/useApprovalAttention";
 import ButlerSortableList from "./ButlerSortableList";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupAvatar from "./ButlerGroupAvatar";
+import { ConversationDraftPreview } from "@/components/conversation/ConversationDraftPreview";
 import { groupPreview } from "./butlerGroupModel";
 import { AppUpdateNotice } from "@/components/AppUpdateNotice";
 import ArtifactQuickPanel from "@/components/artifact/ArtifactQuickPanel";
@@ -42,6 +43,7 @@ export interface ContactPreview { assistantId: number; conversationId: number; m
 interface Props {
     focused?: boolean;
     chief: string;
+    mainConversationId?: string;
     contacts: AssistantListItem[];
     selected?: number;
     ready: boolean;
@@ -115,7 +117,7 @@ export function ButlerAppActions({ ready, onOpenSettings, onOpenProactive, onOpe
     </>;
 }
 
-export default function ButlerContactList({chief, contacts, selected, focused, ready, previews, plugins, error, onRefresh, onSelect, onPrefetch, onSearch, onOpenSettings, onOpenProactive, onAssistantAction,
+export default function ButlerContactList({chief, mainConversationId, contacts, selected, focused, ready, previews, plugins, error, onRefresh, onSelect, onPrefetch, onSearch, onOpenSettings, onOpenProactive, onAssistantAction,
     groups, selectedGroup, onSelectGroup, onCreateGroup, onDeleteGroup, activity}: Props) {
     const titleBarLayout = useWindowTitleBarLayout();
     const framelessTitleBar = useFramelessTitleBar();
@@ -155,13 +157,15 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
                     <ButlerGroupAvatar members={group.members} size={AVATAR_SIZE} unreadMember={unread ? speaker : null} typingMembers={group.typing} />
                     <span className="min-w-0 flex-1">
                         <span className="block truncate text-sm font-medium">{group.name}</span>
-                        <span className={cn("flex items-center gap-1 truncate text-xs",
-                            hasApproval ? "font-medium text-amber-600 dark:text-amber-400"
-                                : isWorking ? "font-medium text-primary"
-                                    : "text-muted-foreground")}>
-                            {isWorking && !hasApproval && <span aria-hidden="true" className="butler-typing-dots shrink-0"><i/><i/><i/></span>}
-                            <span className="truncate">{typing.length ? `${typing.join("、")} 正在输入…` : groupPreview(group.last_message) || "尚无消息"}</span>
-                        </span>
+                        <ConversationDraftPreview draftKey={`butler-group-${group.id}`}>
+                            <span className={cn("flex items-center gap-1 truncate text-xs",
+                                hasApproval ? "font-medium text-amber-600 dark:text-amber-400"
+                                    : isWorking ? "font-medium text-primary"
+                                        : "text-muted-foreground")}>
+                                {isWorking && !hasApproval && <span aria-hidden="true" className="butler-typing-dots shrink-0"><i/><i/><i/></span>}
+                                <span className="truncate">{typing.length ? `${typing.join("、")} 正在输入…` : groupPreview(group.last_message) || "尚无消息"}</span>
+                            </span>
+                        </ConversationDraftPreview>
                     </span>
                     {hasApproval ? <ApprovalDot/>
                         : unread ? <UnreadDot/>
@@ -198,13 +202,15 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
             <ButlerAvatar id={assistant.id} size={AVATAR_SIZE} compact figure animated={currentState !== "idle"} state={currentState} />
             <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm font-medium">{assistant.name}</span>
-                <span className={cn("flex items-center gap-1 truncate text-xs",
-                    hasApproval ? "font-medium text-amber-600 dark:text-amber-400"
-                        : isWorking ? "font-medium text-primary"
-                            : "text-muted-foreground")}>
-                    {isWorking && !hasApproval && <span aria-hidden="true" className="butler-typing-dots shrink-0"><i/><i/><i/></span>}
-                    <span className="truncate">{visuals.get(assistant.id)?.label || preview?.preview || "尚未对话"}</span>
-                </span>
+                <ConversationDraftPreview draftKey={preview?.conversationId.toString()}>
+                    <span className={cn("flex items-center gap-1 truncate text-xs",
+                        hasApproval ? "font-medium text-amber-600 dark:text-amber-400"
+                            : isWorking ? "font-medium text-primary"
+                                : "text-muted-foreground")}>
+                        {isWorking && !hasApproval && <span aria-hidden="true" className="butler-typing-dots shrink-0"><i/><i/><i/></span>}
+                        <span className="truncate">{visuals.get(assistant.id)?.label || preview?.preview || "尚未对话"}</span>
+                    </span>
+                </ConversationDraftPreview>
             </span>
             {hasApproval ? <ApprovalDot/>
                 : hasUnread ? <UnreadDot/>
@@ -263,10 +269,12 @@ export default function ButlerContactList({chief, contacts, selected, focused, r
                 className="flex max-w-full flex-col items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-medium hover:bg-muted aria-pressed:bg-muted">
                 <ButlerAvatar id={0} chief size={50} compact figure animated={chiefState !== "idle"} state={chiefState}/>
                 <span className="inline-flex max-w-full items-center gap-1.5">{chief}{chiefApproval ? <ApprovalDot/> : null}</span>
-                {visuals.get(0)?.label && <span className={cn("max-w-full truncate text-xs",
-                    chiefApproval ? "font-medium text-amber-600 dark:text-amber-400"
-                        : chiefWorking ? "font-medium text-primary"
-                            : "text-muted-foreground")}>{visuals.get(0)?.label}</span>}
+                <ConversationDraftPreview draftKey={mainConversationId}>
+                    {visuals.get(0)?.label && <span className={cn("max-w-full truncate text-xs",
+                        chiefApproval ? "font-medium text-amber-600 dark:text-amber-400"
+                            : chiefWorking ? "font-medium text-primary"
+                                : "text-muted-foreground")}>{visuals.get(0)?.label}</span>}
+                </ConversationDraftPreview>
             </button>
         </div>
         <AnimatePresence initial={false}>

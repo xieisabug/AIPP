@@ -3,6 +3,7 @@ import { emit } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ConversationList from "./ConversationList";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
+import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 
 const listStatus = vi.hoisted(() => ({ of: (_id: number): string => "idle" }));
@@ -28,6 +29,25 @@ beforeEach(() => {
 });
 
 describe("ConversationList status markers", () => {
+    it("should preview only the matching draft and conceal it when privacy mode is enabled", async () => {
+        const drafts = createConversationDraftStore();
+        mockInvokeHandler("list_conversations", () => [row(1), row(2)]);
+        const list = (masked: boolean) => <AntiLeakageProvider enabled={masked}>
+            <ConversationDraftContext.Provider value={drafts}>
+                <ConversationList conversationId="1" onSelectConversation={vi.fn()} />
+            </ConversationDraftContext.Provider>
+        </AntiLeakageProvider>;
+        const { rerender } = render(list(false));
+        const target = (await screen.findByText("Chat 2")).closest("li")!;
+        act(() => drafts.set("2", "还没写完"));
+        expect(target).toHaveTextContent("未发送草稿：还没写完");
+        expect(screen.getByText("Chat 1").closest("li")).toHaveTextContent("Assistant");
+        rerender(list(true));
+        expect(target).toHaveTextContent("未发送草稿：*****");
+        expect(target).not.toHaveTextContent("还没写完");
+        act(() => drafts.set("2", "  \n "));
+        expect(target).not.toHaveTextContent("未发送草稿");
+    });
     it("should show the approval dot instead of the unread marker when the conversation awaits approval", async () => {
         listStatus.of = (id) => (id === 2 ? "pending_approval" : "completed_unread");
         mockInvokeHandler("list_conversations", () => [row(1), row(2)]);

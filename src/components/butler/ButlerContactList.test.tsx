@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ButlerContactList, { ButlerAppActions } from "./ButlerContactList";
 import { __resetPlatformCacheForTests } from "@/hooks/use-platform";
+import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
 
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 
@@ -161,6 +162,38 @@ describe("ButlerContactList", () => {
         rerender(list(false));
         await waitFor(() => expect(container.querySelector('[data-aipp-slot="butler-active-section"]')).toBeNull());
         expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toHaveTextContent("写作助手");
+    });
+
+    it("should preview independent drafts for the chief, contact and group and restore their subtitles on clear", () => {
+        const drafts = createConversationDraftStore();
+        render(<ConversationDraftContext.Provider value={drafts}>
+            <ButlerContactList chief="总管家" mainConversationId="1" ready
+                contacts={[{ id: 8, name: "写作助手", assistant_type: 0 }]}
+                previews={[{ assistantId: 8, conversationId: 3, messageId: 4, preview: "上一条消息" }]}
+                groups={[{ id: 3, name: "协作群", members: [], typing: [], last_message: null, updated_at: "" }]}
+                plugins={[]} error="" activity={{ visuals: new Map(), approvals: new Set(), error: "", acknowledge: undefined }}
+                onRefresh={vi.fn()} onSelect={vi.fn()} onSearch={vi.fn()} onOpenSettings={vi.fn()}
+                onAssistantAction={vi.fn()} onSelectGroup={vi.fn()} onCreateGroup={vi.fn()} onDeleteGroup={vi.fn()} />
+        </ConversationDraftContext.Provider>);
+        const chief = screen.getByText("总管家").closest("button")!;
+        const contact = screen.getByText("写作助手").closest("button")!;
+        const group = screen.getByText("协作群").closest("button")!;
+        act(() => {
+            drafts.set("1", "给总管家");
+            drafts.set("3", "给联系人");
+            drafts.set("butler-group-3", "发到群里");
+        });
+        expect(chief).toHaveTextContent("未发送草稿：给总管家");
+        expect(contact).toHaveTextContent("未发送草稿：给联系人");
+        expect(group).toHaveTextContent("未发送草稿：发到群里");
+        act(() => {
+            drafts.set("1", "");
+            drafts.set("3", "");
+            drafts.set("butler-group-3", "");
+        });
+        expect(chief).not.toHaveTextContent("未发送草稿");
+        expect(contact).toHaveTextContent("上一条消息");
+        expect(group).toHaveTextContent("尚无消息");
     });
 
     it("should pin active assistants and typing groups into the top summary and active section with quick jump", () => {

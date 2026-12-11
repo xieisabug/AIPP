@@ -29,6 +29,7 @@ import {
 import { Button } from "./ui/button";
 import ConfirmDialog from "./ConfirmDialog";
 import ButlerAvatar from "./butler/ButlerAvatar";
+import { ConversationDraftPreview } from "./conversation/ConversationDraftPreview";
 import { appearanceKey, defaultAppearance, parseAppearance, type ButlerAppearance } from "./butler/butlerAppearance";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useIsMobilePlatform } from "../hooks/use-platform";
@@ -340,10 +341,12 @@ const ConversationItem = memo(function ConversationItem({
                 <div className="overflow-hidden text-ellipsis whitespace-nowrap font-medium" data-aipp-slot="chat-conversation-item-title">
                     {displayName}
                 </div>
-                <div className="flex min-w-0 items-center gap-1.5 pr-8 text-xs text-muted-foreground" data-aipp-slot="chat-conversation-item-subtitle">
-                    <ButlerAvatar id={conversation.assistant_id ?? 0} size={18} appearance={appearance ?? defaultAppearance}
-                        animated={status === "pending_approval"} state={status === "pending_approval" ? "alerting" : undefined} />
-                    <span className="truncate">{displayAssistantName}</span>
+                <div className="flex min-h-[18px] min-w-0 items-center gap-1.5 pr-8 text-xs text-muted-foreground" data-aipp-slot="chat-conversation-item-subtitle">
+                    <ConversationDraftPreview draftKey={String(conversation.id)}>
+                        <ButlerAvatar id={conversation.assistant_id ?? 0} size={18} appearance={appearance ?? defaultAppearance}
+                            animated={status === "pending_approval"} state={status === "pending_approval" ? "alerting" : undefined} />
+                        <span className="truncate">{displayAssistantName}</span>
+                    </ConversationDraftPreview>
                 </div>
 
                 <div className="absolute right-2 top-1/2 size-9 -translate-y-1/2">

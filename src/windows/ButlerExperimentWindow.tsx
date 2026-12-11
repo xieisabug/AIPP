@@ -1292,7 +1292,7 @@ function ButlerExperimentWindow() {
                     style={{ width: contactRail.width }}
                     data-aipp-slot="butler-task-rail"
                 >
-                    <ButlerContactList chief={butlerDisplayName} contacts={assistants} selected={contact?.assistantId}
+                    <ButlerContactList chief={butlerDisplayName} mainConversationId={mainConversationId} contacts={assistants} selected={contact?.assistantId}
                         focused={focused} ready={!!mainConversationId} previews={previews} plugins={pluginList ?? []} activity={contactActivity}
                         error={rosterError} onRefresh={loadAssistants} onSelect={selectContact} onPrefetch={prefetchContact}
                         onSearch={() => setSearchOpen(true)} onOpenSettings={handleOpenSettings}
