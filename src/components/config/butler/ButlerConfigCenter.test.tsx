@@ -16,7 +16,7 @@ it.each([false, true])("opens Feishu onboarding from Butler settings with Butler
     mockInvokeHandler("get_all_feature_config", () => [
         { feature_code: "experimental", key: "butler_experiment_enabled", value: String(enabled) },
     ]);
-    render(<ButlerConfigCenter embedded />);
+    render(<ButlerConfigCenter />);
     if (enabled) {
         fireEvent.mouseDown(await screen.findByRole("tab", { name: "飞书接入" }), { button: 0 });
     } else {
@@ -27,11 +27,11 @@ it.each([false, true])("opens Feishu onboarding from Butler settings with Butler
     expect(screen.getByLabelText("App ID")).toBeVisible();
 });
 
-it.each([false, true])("connects the active settings tab to its panel with embedded=%s", async embedded => {
+it("connects the active settings tab to its panel", async () => {
     mockInvokeHandler("get_all_feature_config", () => [
         { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
     ]);
-    render(<ButlerConfigCenter embedded={embedded} />);
+    render(<ButlerConfigCenter />);
 
     const workspaces = await screen.findByRole("tab", { name: "工作区与权限" });
     fireEvent.mouseDown(workspaces, { button: 0 });

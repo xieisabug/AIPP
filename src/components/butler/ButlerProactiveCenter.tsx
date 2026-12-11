@@ -79,7 +79,7 @@ function ItemEditor({ item, busy, onSave, onCancel }: {
     </div>;
 }
 
-/** 主动整理的运行内容：正在跟进的事项、整理手记与投递记录。设置在总管家设置弹窗里。 */
+/** 显示正在跟进的事项、整理手记与投递记录。配置入口为「设置 → 总管家」。 */
 export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
     open: boolean;
     onOpenChange: (open: boolean) => void;

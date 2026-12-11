@@ -66,29 +66,20 @@ const HELPER_MODEL_NONE = "__none__";
 type ButlerTabId = "basic" | "workspaces" | "proactive" | "feishu" | "advanced" | "memory";
 
 interface ButlerConfigCenterProps {
-    /** Embedded inside ButlerExperimentWindow settings dialog (omits outer page title & leave guard). */
-    embedded?: boolean;
     /** Register configLeaveGuard when running as a top-level settings page. */
     enableLeaveGuard?: boolean;
     subNav?: string;
     onSubNavConsumed?: () => void;
     navigateTo?: (menuKey: string, subNav?: string) => void;
-    /** Optional callback when embedded inside Butler window to open its existing proactive center dialog. */
-    onOpenProactiveCenter?: () => void;
-    /** Optional callback after saving config or completing onboarding. */
-    onSaved?: () => void;
 }
 
 const isEnabledValue = (value: unknown) => value === true || value === "true";
 
 export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
-    embedded = false,
     enableLeaveGuard = false,
     subNav,
     onSubNavConsumed,
     navigateTo,
-    onOpenProactiveCenter,
-    onSaved,
 }) => {
     const { featureConfig, saveFeatureConfig, loadFeatureConfig, loading } = useFeatureConfig();
     const proactive = useButlerProactiveConfig();
@@ -269,7 +260,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
             const cleaned = { ...form.getValues(), butler_feishu_app_secret: "" };
             baselineFormRef.current = JSON.stringify(cleaned);
             toast.success("总管家配置已保存");
-            onSaved?.();
         } catch (error) {
             toast.error("保存总管家配置失败：" + getErrorMessage(error));
             throw error;
@@ -285,7 +275,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         saveFeatureConfig,
         featureConfig,
         proactive,
-        onSaved,
     ]);
 
     const handleDiscard = useCallback(() => {
@@ -396,30 +385,19 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
 
     const headerBar = (
         <div className="flex flex-wrap items-start justify-between gap-4">
-            {!embedded ? (
-                <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                        <h2 className="text-xl font-semibold tracking-tight">总管家</h2>
-                        {isDirty ? (
-                            <span className="rounded-full border border-foreground/30 bg-muted px-2 py-0.5 text-xs font-medium">
-                                未保存
-                            </span>
-                        ) : null}
-                    </div>
-                    <p className="mt-1 text-sm text-muted-foreground">
-                        管理桌面管家工作台、模型、可信工作区、主动整理与关怀、飞书接入及长期记忆。
-                    </p>
-                </div>
-            ) : (
+            <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium">总管家模式</span>
+                    <h2 className="text-xl font-semibold tracking-tight">总管家</h2>
                     {isDirty ? (
                         <span className="rounded-full border border-foreground/30 bg-muted px-2 py-0.5 text-xs font-medium">
                             未保存
                         </span>
                     ) : null}
                 </div>
-            )}
+                <p className="mt-1 text-sm text-muted-foreground">
+                    管理桌面管家工作台、模型、可信工作区、主动整理与关怀、飞书接入及长期记忆。
+                </p>
+            </div>
             <div className="flex shrink-0 items-center gap-3">
                 {butlerEnabled ? (
                     <Button
@@ -485,21 +463,12 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
             <Tabs
                 value={tab}
                 onValueChange={(next) => setTab(next as ButlerTabId)}
-                className={embedded
-                    ? "@container h-full min-h-0 gap-0"
-                    : "@container config-page-top block w-full space-y-6 px-4 py-6 sm:px-6"}
+                className="@container config-page-top block w-full space-y-6 px-4 py-6 sm:px-6"
             >
-                {embedded ? (
-                    <div className="shrink-0 space-y-3 border-b border-border/60 px-5 pt-4 pb-3">
-                        {headerBar}
-                        {butlerEnabled ? tabsNav : null}
-                    </div>
-                ) : (
-                    headerBar
-                )}
+                {headerBar}
 
                 {!butlerEnabled ? (
-                    <div className={embedded ? "flex-1 space-y-5 overflow-y-auto px-5 py-6" : "space-y-5"}>
+                    <div className="space-y-5">
                         <div className="rounded-xl border border-dashed border-border bg-muted/20 p-6 text-center space-y-3">
                             <p className="text-sm font-medium">总管家模式尚未启用</p>
                             <p className="mx-auto max-w-md text-xs text-muted-foreground">
@@ -520,8 +489,8 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                         </SettingsGroup>
                     </div>
                 ) : (
-                    <div className={embedded ? "min-h-0 flex-1 overflow-y-auto px-5 py-4" : "flex flex-col gap-7"}>
-                        {!embedded ? tabsNav : null}
+                    <div className="flex flex-col gap-7">
+                        {tabsNav}
 
                         {/* Tab 1: 基础与模型 */}
                         <TabsContent value="basic" className="mt-0 space-y-5">
@@ -556,7 +525,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                         menu="ai-automation-config"
                                         subNav="#default-models"
                                         navigateTo={navigateTo}
-                                        openWindow={embedded}
                                         variant="link"
                                     >
                                         配置默认模型
@@ -723,10 +691,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                     value={proactive.config}
                                     error={proactive.error}
                                     onChange={proactive.setConfig}
-                                    onOpenCenter={() => {
-                                        if (onOpenProactiveCenter) onOpenProactiveCenter();
-                                        else setLocalProactiveCenterOpen(true);
-                                    }}
+                                    onOpenCenter={() => setLocalProactiveCenterOpen(true)}
                                 />
                             </div>
                         </TabsContent>
@@ -830,15 +795,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                     </div>
                 )}
 
-                {tab !== "memory" ? (
-                    embedded ? (
-                        <div className="shrink-0 border-t border-border bg-card px-5 py-3">
-                            {footerActions}
-                        </div>
-                    ) : (
-                        <ConfigSaveFooter>{footerActions}</ConfigSaveFooter>
-                    )
-                ) : null}
+                {tab !== "memory" ? <ConfigSaveFooter>{footerActions}</ConfigSaveFooter> : null}
             </Tabs>
 
             <ButlerOnboardingWizard
@@ -850,10 +807,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                 existingMainWorkspace={workspaceConfig.mainWorkspace}
                 existingTrustedWorkspaces={trustedWorkspaces}
                 saveFeatureConfig={saveFeatureConfig}
-                onComplete={() => {
-                    void loadFeatureConfig();
-                    onSaved?.();
-                }}
+                onComplete={() => { void loadFeatureConfig(); }}
             />
 
             {isAvatarDialogOpen ? (
@@ -865,24 +819,13 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                 />
             ) : null}
 
-            {!onOpenProactiveCenter ? (
-                <ButlerProactiveCenter
-                    open={localProactiveCenterOpen}
-                    onOpenChange={setLocalProactiveCenterOpen}
-                    enabled={proactive.saved?.enabled === true}
-                />
-            ) : null}
+            <ButlerProactiveCenter
+                open={localProactiveCenterOpen}
+                onOpenChange={setLocalProactiveCenterOpen}
+                enabled={proactive.saved?.enabled === true}
+            />
         </Form>
     );
-
-    if (embedded) {
-        return (
-            <>
-                {bodyContent}
-                {leaveDialog}
-            </>
-        );
-    }
 
     return (
         <>

@@ -26,6 +26,30 @@ vi.mock("@/components/config/AssistantConfig", () => ({
 
 afterEach(clearAllMockHandlers);
 
+it.each([true, false])("selects the Butler menu when settings navigation arrives before mount: %s", async beforeMount => {
+    const destination = { menu: "butler-config" };
+    let pending: typeof destination | null = beforeMount ? destination : null;
+    mockInvokeHandler("take_config_navigation", () => {
+        const target = pending;
+        pending = null;
+        return target;
+    });
+    mockInvokeHandler("get_butler_proactive_config", () => ({ enabled: false }));
+    mockInvokeHandler("get_butler_feishu_runtime_status", () => ({ configured: false }));
+    mockInvokeHandler("get_filtered_models_for_select", () => []);
+    mockInvokeHandler("get_models_for_select", () => []);
+    render(<ConfigWindow />);
+
+    if (!beforeMount) {
+        expect(screen.getByRole("button", { name: "模型与提供商" })).toHaveAttribute("aria-current", "page");
+        pending = destination;
+        await act(() => emit("config-navigation-pending"));
+    }
+
+    expect(await screen.findByRole("heading", { name: "总管家" }, { timeout: 5000 })).toBeVisible();
+    expect(screen.getByRole("button", { name: "总管家" })).toHaveAttribute("aria-current", "page");
+});
+
 it("keeps the desktop settings window open until the leave guard allows closing", async () => {
     mockInvokeHandler("take_config_navigation", () => null);
     const hide = vi.fn();

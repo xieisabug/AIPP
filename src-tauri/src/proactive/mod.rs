@@ -199,11 +199,15 @@ pub async fn save_butler_proactive_config(app: AppHandle, settings: Config) -> R
         SystemDatabase::new(&app)?.conn.execute("INSERT INTO feature_config(feature_code,key,value,data_type)
             VALUES('butler_proactive','settings',?1,'string') ON CONFLICT(feature_code,key) DO UPDATE SET value=excluded.value",
             [serde_json::to_string(&settings)?])?; Ok(()) })().map_err(error)?;
-    if !settings.enabled {
+    let release = if !settings.enabled {
         crate::sync::proactive_owner(&app, false).await
-            .map_err(|e| format!("本机已停止主动整理，执行权交接未完成。{e}"))?;
-    }
-    Ok(())
+            .map_err(|e| format!("本机已停止主动整理，执行权交接未完成。{e}"))
+    } else {
+        Ok(())
+    };
+    // 本机设置已写入，执行权交接失败时也需要刷新工作台。
+    let _ = app.emit("butler_proactive_config_changed", ());
+    release
 }
 #[tauri::command]
 pub async fn run_butler_proactive_now(app: AppHandle) -> Result<String, String> {

@@ -4,7 +4,7 @@ import { getErrorMessage } from "@/utils/error";
 import type { ProactiveConfig } from "./proactiveApi";
 
 /**
- * 主动整理设置的读取与保存。设置弹窗共用一个「保存配置」按钮，
+ * 主动整理设置的读取与保存。总管家设置页共用一个「保存配置」按钮，
  * 这里只在内容相对上次读取/保存有变化时才写入：开启状态下保存会做设备登记，
  * 不应因为用户只改了别的总管家设置就触发（登记失败还会拦住整次保存）。
  */

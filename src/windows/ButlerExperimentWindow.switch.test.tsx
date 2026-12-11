@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
+import { emit } from "@tauri-apps/api/event";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ButlerExperimentWindow from "./ButlerExperimentWindow";
 
@@ -35,6 +36,31 @@ beforeEach(() => {
     mockInvokeHandler("open_butler_contact", () => 20);
     mockInvokeHandler("take_notification_destination", () => null);
     mockInvokeHandler("get_platform", () => "windows");
+    mockInvokeHandler("get_butler_proactive_config", () => ({ enabled: false }));
+});
+
+it("点击总管家设置时直接请求打开全局设置的总管家页", async () => {
+    const user = userEvent.setup();
+    const openSettings = vi.fn();
+    mockInvokeHandler("open_config_window", openSettings);
+    render(<ButlerExperimentWindow />);
+
+    await screen.findByText("10", { selector: "output" });
+    await user.click(screen.getByRole("button", { name: "总管家设置" }));
+
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith({ navigation: { menu: "butler-config" } });
+    expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("主动整理配置在设置窗口保存后更新工作台入口", async () => {
+    let enabled = true;
+    mockInvokeHandler("get_butler_proactive_config", () => ({ enabled }));
+    render(<ButlerExperimentWindow />);
+
+    await screen.findByRole("button", { name: "主动整理" });
+    enabled = false;
+    await act(() => emit("butler_proactive_config_changed"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "主动整理" })).toBeNull());
 });
 
 it("在联系人列表中切换和返回时保留同一个聊天视图", async () => {

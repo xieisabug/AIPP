@@ -2,7 +2,7 @@ import { useAssistantItemActions } from "@/hooks/assistant/useAssistantItemActio
 import { resetButlerContactConversation, type ButlerContactResetResult } from "@/services/butlerContactService";
 import ButlerGroupChat from "@/components/butler/ButlerGroupChat";
 import ButlerProactiveCenter from "@/components/butler/ButlerProactiveCenter";
-import { useButlerProactiveConfig } from "@/components/butler/useButlerProactiveConfig";
+import { useDataRefresh } from "@/hooks/useDataRefresh";
 import ButlerGroupMemberPicker from "@/components/butler/ButlerGroupMemberPicker";
 import type { ButlerGroupSummary } from "@/data/ButlerGroup";
 import * as butlerGroups from "@/services/butlerGroupService";
@@ -34,7 +34,6 @@ import { openScheduleTask } from "@/lib/scheduleTaskFocus";
 import type { ScheduledTask } from "@/components/schedule/scheduleTypes";
 import {
     ChevronLeft,
-    ExternalLink,
     History,
     Loader2,
     MessageSquareText,
@@ -60,12 +59,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-    Dialog,
-    CompactDialogContent,
-    CompactDialogHeader,
-    CompactDialogBody,
-} from "@/components/ui/dialog";
-import {
     AlertDialog,
     AlertDialogAction,
     AlertDialogCancel,
@@ -75,7 +68,6 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import ButlerConfigCenter from "@/components/config/butler/ButlerConfigCenter";
 import { ConversationStatsDialog } from "@/components/token-statistics";
 import DeepSeekBalanceBadge from "@/components/conversation/DeepSeekBalanceBadge";
 import ProviderQuotaBadge from "@/components/conversation/ProviderQuotaBadge";
@@ -475,7 +467,6 @@ function ButlerExperimentWindow() {
         const open = (event: Event) => {
             const { conversation, position } = (event as CustomEvent<{ conversation: number; position?: number }>).detail;
             if (!Number.isSafeInteger(conversation) || conversation <= 0) return;
-            setIsSettingsDialogOpen(false);
             setProactiveCenterOpen(false);
             const group = groups.find(g => g.id === conversation);
             if (group) {
@@ -550,9 +541,17 @@ function ButlerExperimentWindow() {
     const [loadingMain, setLoadingMain] = useState(true);
     const [resettingMainConversation, setResettingMainConversation] = useState(false);
     const [isStatsDialogOpen, setIsStatsDialogOpen] = useState(false);
-    const [isSettingsDialogOpen, setIsSettingsDialogOpen] = useState(false);
     const [proactiveCenterOpen, setProactiveCenterOpen] = useState(false);
-    const proactive = useButlerProactiveConfig();
+    const [proactiveEnabled, setProactiveEnabled] = useState(false);
+    useDataRefresh({
+        events: ["butler_proactive_config_changed"],
+        initial: true,
+        refresh: async (isCurrent) => {
+            const config = await invoke<{ enabled: boolean }>("get_butler_proactive_config");
+            if (isCurrent()) setProactiveEnabled(config.enabled);
+        },
+        onError: (error) => console.warn("[ButlerExperimentWindow] Failed to read proactive config:", error),
+    });
     const [loadError, setLoadError] = useState<string | null>(null);
     const [isMainConversationFeishuBound, setIsMainConversationFeishuBound] =
         useState(false);
@@ -567,7 +566,6 @@ function ButlerExperimentWindow() {
         setSearchOpen(false);
         setProfileTarget(null);
         setIsStatsDialogOpen(false);
-        setIsSettingsDialogOpen(false);
         setProactiveCenterOpen(false);
         setPendingScroll(null);
         setDetailsConversation(null);
@@ -1083,14 +1081,7 @@ function ButlerExperimentWindow() {
     }, [applyMainConversationResult]);
 
     const handleOpenSettings = useCallback(() => {
-        void proactive.reload();
-        void loadFeatureConfig();
-        setIsSettingsDialogOpen(true);
-    }, [loadFeatureConfig, proactive.reload]);
-
-    // 总管家设置只覆盖 Butler 相关项；模型、助手等通用配置在 AIPP 主设置窗口里
-    const handleOpenAppSettings = useCallback(() => {
-        invoke("open_config_window").catch((error) => {
+        invoke("open_config_window", { navigation: { menu: "butler-config" } }).catch((error) => {
             console.error("[ButlerExperimentWindow] Failed to open AIPP settings window:", error);
             toast.error(`打开 AIPP 设置窗口失败：${error instanceof Error ? error.message : String(error)}`);
         });
@@ -1296,7 +1287,7 @@ function ButlerExperimentWindow() {
                         focused={focused} ready={!!mainConversationId} previews={previews} plugins={pluginList ?? []} activity={contactActivity}
                         error={rosterError} onRefresh={loadAssistants} onSelect={selectContact} onPrefetch={prefetchContact}
                         onSearch={() => setSearchOpen(true)} onOpenSettings={handleOpenSettings}
-                        onOpenProactive={proactive.saved?.enabled ? () => setProactiveCenterOpen(true) : undefined}
+                        onOpenProactive={proactiveEnabled ? () => setProactiveCenterOpen(true) : undefined}
                         onAssistantAction={(assistant, action) => { void assistantItemActions.run(assistant, action); }}
                         groups={groups} selectedGroup={groupId ?? undefined} onSelectGroup={selectGroup}
                         onCreateGroup={() => setCreateGroupOpen(true)} onDeleteGroup={setDeleteGroupTarget}/>
@@ -1304,7 +1295,7 @@ function ButlerExperimentWindow() {
                         // 桌面统一布局：侧栏标题栏行放列表操作，设置、更新与主动整理入口收在侧栏底部
                         <div className="flex shrink-0 items-center gap-0.5 border-t border-border px-2 py-1.5" data-aipp-slot="butler-rail-footer">
                             <ButlerAppActions ready={!!mainConversationId} onOpenSettings={handleOpenSettings}
-                                onOpenProactive={proactive.saved?.enabled ? () => setProactiveCenterOpen(true) : undefined}
+                                onOpenProactive={proactiveEnabled ? () => setProactiveCenterOpen(true) : undefined}
                                 onOpenSchedule={openButlerSchedule} scheduleAttention={scheduleAttentionTask !== undefined}/>
                         </div>
                     )}
@@ -1422,44 +1413,10 @@ function ButlerExperimentWindow() {
                     errorMessage={acpDecisionError}
                     onDecision={handleAcpDecision}
                 />
-                <Dialog
-                    open={isSettingsDialogOpen}
-                    onOpenChange={setIsSettingsDialogOpen}
-                >
-                    <CompactDialogContent className="h-[min(760px,86dvh,var(--aipp-vv-height,86dvh))] sm:max-w-4xl">
-                        <CompactDialogHeader
-                            title="总管家设置"
-                            description="管理总管家模型、可信工作区、主动整理、飞书接入、协作开关与长期记忆。"
-                            actions={
-                                <button
-                                    type="button"
-                                    onClick={handleOpenAppSettings}
-                                    className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                                    data-aipp-slot="butler-settings-open-app-settings"
-                                >
-                                    全部 AIPP 设置
-                                    <ExternalLink className="h-3 w-3" />
-                                </button>
-                            }
-                        />
-                        <CompactDialogBody className="flex min-h-0 flex-1 flex-col overflow-hidden p-0">
-                            {isSettingsDialogOpen ? (
-                                <ButlerConfigCenter
-                                    embedded
-                                    onOpenProactiveCenter={() => setProactiveCenterOpen(true)}
-                                    onSaved={() => {
-                                        void proactive.reload();
-                                        handleOnboardingComplete();
-                                    }}
-                                />
-                            ) : null}
-                        </CompactDialogBody>
-                    </CompactDialogContent>
-                </Dialog>
                 <ButlerProactiveCenter
                     open={proactiveCenterOpen}
                     onOpenChange={setProactiveCenterOpen}
-                    enabled={proactive.saved?.enabled === true}
+                    enabled={proactiveEnabled}
                 />
                 <ButlerOnboardingWizard
                     open={isOnboardingOpen}

@@ -63,7 +63,7 @@ const Row = ({ label, description, children }: { label: ReactNode; description?:
     </div>;
 
 /**
- * 总管家设置弹窗里的「主动整理与关怀」分组。只放配置项，由弹窗底部统一的「保存配置」保存；
+ * 「设置 → 总管家」中的「主动整理与关怀」分组，由设置页底部的「保存配置」统一保存。
  * 跟进事项、整理手记和「立即整理一次」属于运行内容，在 ButlerProactiveCenter 里。
  */
 export default function ButlerProactiveSettings({ value, error, onChange, onOpenCenter }: {
