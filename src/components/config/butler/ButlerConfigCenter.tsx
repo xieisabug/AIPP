@@ -450,30 +450,31 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         </div>
     );
 
+    const tabTriggerClassName = "h-auto min-h-11 min-w-0 gap-1 px-1 text-sm whitespace-normal @min-[46rem]:min-h-9";
     const tabsNav = (
-        <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 bg-muted/60 p-1">
-            <TabsTrigger value="basic" className="gap-1.5 text-xs sm:text-sm">
-                <UserCog className="h-3.5 w-3.5" />
+        <TabsList className="grid h-auto w-full shrink-0 grid-cols-2 gap-1 bg-muted/60 p-1 @min-[23rem]:grid-cols-3 @min-[46rem]:grid-cols-6">
+            <TabsTrigger value="basic" className={tabTriggerClassName}>
+                <UserCog className="size-3.5" />
                 基础与模型
             </TabsTrigger>
-            <TabsTrigger value="workspaces" className="gap-1.5 text-xs sm:text-sm">
-                <FolderLock className="h-3.5 w-3.5" />
+            <TabsTrigger value="workspaces" className={tabTriggerClassName}>
+                <FolderLock className="size-3.5" />
                 工作区与权限
             </TabsTrigger>
-            <TabsTrigger value="proactive" className="gap-1.5 text-xs sm:text-sm">
-                <CalendarHeart className="h-3.5 w-3.5" />
+            <TabsTrigger value="proactive" className={tabTriggerClassName}>
+                <CalendarHeart className="size-3.5" />
                 主动整理
             </TabsTrigger>
-            <TabsTrigger value="feishu" className="gap-1.5 text-xs sm:text-sm">
-                <MessageSquareCode className="h-3.5 w-3.5" />
+            <TabsTrigger value="feishu" className={tabTriggerClassName}>
+                <MessageSquareCode className="size-3.5" />
                 飞书接入
             </TabsTrigger>
-            <TabsTrigger value="advanced" className="gap-1.5 text-xs sm:text-sm">
-                <Sliders className="h-3.5 w-3.5" />
+            <TabsTrigger value="advanced" className={tabTriggerClassName}>
+                <Sliders className="size-3.5" />
                 高级控制
             </TabsTrigger>
-            <TabsTrigger value="memory" className="gap-1.5 text-xs sm:text-sm">
-                <Brain className="h-3.5 w-3.5" />
+            <TabsTrigger value="memory" className={tabTriggerClassName}>
+                <Brain className="size-3.5" />
                 记忆
             </TabsTrigger>
         </TabsList>
@@ -481,15 +482,17 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
 
     const bodyContent = (
         <Form {...form}>
-            <div className={embedded ? "flex h-full min-h-0 flex-col" : "config-page-top w-full space-y-6 px-4 py-6 sm:px-6"}>
+            <Tabs
+                value={tab}
+                onValueChange={(next) => setTab(next as ButlerTabId)}
+                className={embedded
+                    ? "@container h-full min-h-0 gap-0"
+                    : "@container config-page-top block w-full space-y-6 px-4 py-6 sm:px-6"}
+            >
                 {embedded ? (
                     <div className="shrink-0 space-y-3 border-b border-border/60 px-5 pt-4 pb-3">
                         {headerBar}
-                        {butlerEnabled ? (
-                            <Tabs value={tab} onValueChange={(next) => setTab(next as ButlerTabId)}>
-                                {tabsNav}
-                            </Tabs>
-                        ) : null}
+                        {butlerEnabled ? tabsNav : null}
                     </div>
                 ) : (
                     headerBar
@@ -517,11 +520,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                         </SettingsGroup>
                     </div>
                 ) : (
-                    <Tabs
-                        value={tab}
-                        onValueChange={(next) => setTab(next as ButlerTabId)}
-                        className={embedded ? "min-h-0 flex-1 overflow-y-auto px-5 py-4" : "space-y-5"}
-                    >
+                    <div className={embedded ? "min-h-0 flex-1 overflow-y-auto px-5 py-4" : "flex flex-col gap-7"}>
                         {!embedded ? tabsNav : null}
 
                         {/* Tab 1: 基础与模型 */}
@@ -828,7 +827,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                 <ButlerMemoryPanel assistantId={null} scope="chief" />
                             </div>
                         </TabsContent>
-                    </Tabs>
+                    </div>
                 )}
 
                 {tab !== "memory" ? (
@@ -840,7 +839,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                         <ConfigSaveFooter>{footerActions}</ConfigSaveFooter>
                     )
                 ) : null}
-            </div>
+            </Tabs>
 
             <ButlerOnboardingWizard
                 open={isOnboardingOpen}

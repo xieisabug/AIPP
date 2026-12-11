@@ -27,6 +27,20 @@ it.each([false, true])("opens Feishu onboarding from Butler settings with Butler
     expect(screen.getByLabelText("App ID")).toBeVisible();
 });
 
+it.each([false, true])("connects the active settings tab to its panel with embedded=%s", async embedded => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
+    ]);
+    render(<ButlerConfigCenter embedded={embedded} />);
+
+    const workspaces = await screen.findByRole("tab", { name: "工作区与权限" });
+    fireEvent.mouseDown(workspaces, { button: 0 });
+
+    const panel = await screen.findByRole("tabpanel", { name: "工作区与权限" });
+    expect(workspaces).toHaveAttribute("aria-selected", "true");
+    expect(workspaces).toHaveAttribute("aria-controls", panel.id);
+});
+
 it("keeps manual Open ID entry in advanced settings even when an app needs account confirmation", async () => {
     const feishu = (ownerRequired: boolean) => [
         { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
