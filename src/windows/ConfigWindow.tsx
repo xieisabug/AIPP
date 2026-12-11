@@ -534,7 +534,7 @@ function ConfigWindow() {
                 </div>
                 <FloatingWindowControls centerY={30} right={16} />
 
-                <div className="flex-1 min-h-0 overflow-hidden flex flex-col bg-card" data-aipp-slot="config-content">
+                <div className={`flex-1 min-h-0 overflow-hidden flex flex-col bg-card${isMobilePlatform ? "" : " pb-6"}`} data-aipp-slot="config-content">
                     {isMobilePlatform && mobileMenuOpen && (
                         <div className="h-full min-h-0 overflow-y-auto bg-background px-4 pb-6 pt-3 safe-bottom" data-aipp-slot="config-mobile-menu">
                             <SettingsSearch
@@ -623,7 +623,7 @@ function ConfigWindow() {
                     })}
                 </div>
 
-                <div className="bg-card min-h-0 overflow-hidden flex flex-col" data-aipp-slot="config-content">
+                <div className="bg-card min-h-0 overflow-hidden flex flex-col pb-6" data-aipp-slot="config-content">
                     {customWindowControls && (
                         <div
                             className="shrink-0"
