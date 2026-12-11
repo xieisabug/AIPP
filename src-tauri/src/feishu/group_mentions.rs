@@ -71,7 +71,7 @@ fn card(group_id: i64, members: &[group::Member], selected: &[String]) -> Value 
     system_card("点名群成员", "blue", elements)
 }
 
-async fn request(app: &AppHandle, config: &FeishuRuntimeConfig, path: &str, payload: Value) -> Result<Value, String> {
+pub(super) async fn request(app: &AppHandle, config: &FeishuRuntimeConfig, path: &str, payload: Value) -> Result<Value, String> {
     let token = fetch_tenant_access_token(app, config).await?;
     let url = format!("{}/open-apis/{path}", config.base_url.trim_end_matches('/'));
     let body: Value = feishu_http_client(app).post(url).bearer_auth(token).json(&payload)
@@ -88,7 +88,7 @@ async fn delete(app: &AppHandle, config: &FeishuRuntimeConfig, id: &str) -> Resu
     request(app, config, "ephemeral/v1/delete", json!({"message_id":id})).await.map(|_| ())
 }
 
-async fn cleanup(app: &AppHandle, config: &FeishuRuntimeConfig, message_id: &str) {
+pub(super) async fn cleanup(app: &AppHandle, config: &FeishuRuntimeConfig, message_id: &str) {
     if let Err(error) = delete(app, config, message_id).await {
         warn!(%error, "failed to delete closed Feishu mention panel; retrying");
         let (app, config, id) = (app.clone(), config.clone(), message_id.to_owned());

@@ -21,6 +21,12 @@ pub(crate) fn schema(conn: &Connection) -> rusqlite::Result<()> {
             bound_by TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS feishu_group_menu (
+            chat_id TEXT PRIMARY KEY REFERENCES feishu_group_binding(chat_id) ON DELETE CASCADE,
+            app_id TEXT NOT NULL,
+            generation TEXT NOT NULL UNIQUE,
+            state TEXT NOT NULL DEFAULT '{}'
+        );
         CREATE TABLE IF NOT EXISTS feishu_group_message (
             external_message_id TEXT PRIMARY KEY,
             group_id INTEGER NOT NULL REFERENCES butler_chat_group(id) ON DELETE CASCADE,

@@ -298,6 +298,7 @@ async fn run_runtime_loop(app_handle: AppHandle, config: FeishuRuntimeConfig) {
         };
         let result = tokio::select! {
             result = super::websocket::listen(&client, &ws_config, sender, connected) => result,
+            _ = super::group::maintain_menus(&app_handle, &config), if cfg!(desktop) && !config.pairing_only => unreachable!(),
             _ = process_payload_loop(app_handle.clone(), &config.app_id, &mut pending.receiver) => {
                 Err("飞书事件处理通道已结束".into())
             }

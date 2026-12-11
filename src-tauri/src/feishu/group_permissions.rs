@@ -21,6 +21,7 @@ pub(super) enum GroupAccess {
     Bind,
     CreateChat,
     Attachments,
+    Menu,
 }
 
 fn missing_scopes(scopes: &[Value], access: GroupAccess) -> Vec<&'static str> {
@@ -30,6 +31,15 @@ fn missing_scopes(scopes: &[Value], access: GroupAccess) -> Vec<&'static str> {
             && s["scope_name"].as_str().is_some_and(|name| names.contains(&name))
     });
     let mut missing = Vec::new();
+    if matches!(access, GroupAccess::Menu) {
+        if !granted(&["im:chat", "im:chat:readonly", "im:chat.menu_tree:read"]) {
+            missing.push("im:chat.menu_tree:read");
+        }
+        if !granted(&["im:chat", "im:chat.menu_tree:write_only"]) {
+            missing.push("im:chat.menu_tree:write_only");
+        }
+        return missing;
+    }
     if matches!(access, GroupAccess::Attachments) {
         if !granted(&["im:message.history:readonly", "im:message:readonly", "im:message"]) {
             missing.push("im:message.history:readonly");
@@ -51,9 +61,9 @@ fn missing_scopes(scopes: &[Value], access: GroupAccess) -> Vec<&'static str> {
 }
 
 // Check actual tenant grants on every binding attempt, including retries after QR confirmation.
-pub(super) async fn permission_ticket(
+pub(super) async fn missing_permissions(
     app: &AppHandle, config: &FeishuRuntimeConfig, access: GroupAccess,
-) -> Result<Option<PermissionTicket>, String> {
+) -> Result<Vec<&'static str>, String> {
     let token = fetch_tenant_access_token(app, config).await?;
     let platform = config.base_url.trim_end_matches('/');
     let url = format!("{platform}/open-apis/application/v6/scopes");
@@ -68,11 +78,22 @@ pub(super) async fn permission_ticket(
         return Err(format!("查询飞书授权失败（{}）：{}", response["code"], response["msg"]));
     }
     let scopes = response.pointer("/data/scopes").and_then(Value::as_array).ok_or("飞书未返回权限清单，请重新检查。")?;
-    let missing = missing_scopes(scopes, access);
+    let mut missing = missing_scopes(scopes, access);
+    // Include the optional menu in an already necessary binding grant. Menu permissions alone never block binding.
+    if !missing.is_empty() && matches!(access, GroupAccess::Bind | GroupAccess::CreateChat) {
+        missing.extend(missing_scopes(scopes, GroupAccess::Menu));
+    }
+    Ok(missing)
+}
+
+pub(super) async fn permission_ticket(
+    app: &AppHandle, config: &FeishuRuntimeConfig, access: GroupAccess,
+) -> Result<Option<PermissionTicket>, String> {
+    let missing = missing_permissions(app, config, access).await?;
     if missing.is_empty() {
         return Ok(None);
     }
-    let data = begin_device_flow(platform).await?;
+    let data = begin_device_flow(config.base_url.trim_end_matches('/')).await?;
     let ticket = make_ticket(&data, Some((&config.app_id, &missing)))?;
     Ok(Some(PermissionTicket { app_id: config.app_id.clone(), url: ticket.url, svg: ticket.svg, missing }))
 }

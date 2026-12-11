@@ -33,6 +33,8 @@ use crate::external_channels::presentation::split_group_text_for_feishu;
 mod mentions;
 #[path = "group_media.rs"]
 mod media;
+#[path = "group_menu.rs"]
+mod menu;
 
 pub(super) const CARD_ACTION_KEY: &str = "aipp_group";
 /// 从飞书写进管家群的用户发言使用这个请求标识前缀：既用于去重，也让同步任务不再把它发回飞书。
@@ -83,6 +85,8 @@ fn untrusted_reply(config: &FeishuRuntimeConfig) -> &'static str {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
     Members,
+    Actions,
+    Reset,
     Bind,
     Unbind,
     Stop,
@@ -92,6 +96,8 @@ pub(super) fn parse_command(text: &str) -> Option<Command> {
     let normalized = text.trim().trim_end_matches(['。', '！', '!']).trim().to_lowercase();
     match normalized.as_str() {
         "@" | "/@" | "/members" | "/at" => Some(Command::Members),
+        "/actions" => Some(Command::Actions),
+        "/reset" => Some(Command::Reset),
         "/bind" | "绑定群聊" | "绑定管家群" | "对接管家群" => Some(Command::Bind),
         "/unbind" | "解绑群聊" | "解绑管家群" | "解除绑定" | "取消对接" => Some(Command::Unbind),
         "/stop" | "停止" | "停止讨论" | "停止回复" => Some(Command::Stop),
@@ -374,7 +380,7 @@ pub(super) fn ended_card(title: &str, detail: &str) -> Value {
     system_card(title, "grey", vec![markdown(format!("<font color='grey'>{detail}</font>"))])
 }
 
-const BOUND_USAGE: &str = "直接在群里说话就会交给群里的助手；`@成员名` 点名，回复某张卡片就是对他说。发送 /stop 停止进行中的回复，/unbind 解除对接。";
+const BOUND_USAGE: &str = "直接发言或 @成员名，回复成员卡片即可向其提问。打开「AIPP 群操作」可查看成员或重置上下文。发送 /actions 可设置群菜单，/stop 停止回复，/unbind 解除对接。";
 
 pub(super) fn bound_card(group_id: i64, name: &str, members: &[String]) -> Value {
     system_card(&format!("已对接管家群「{name}」"), "green", vec![
@@ -475,6 +481,14 @@ pub(super) async fn handle_incoming(
     }
 
     match command {
+        Some(Command::Actions) => {
+            menu::setup_requested(app, config, &chat_id, &event.sender_open_id, binding.group_id).await?;
+            return Ok(Inbound::Handled);
+        }
+        Some(Command::Reset) => {
+            menu::confirm_reset(app, config, &chat_id, &event.sender_open_id, binding.group_id, None).await?;
+            return Ok(Inbound::Handled);
+        }
         Some(Command::Members) => {
             mentions::open(app, config, &chat_id, &event.sender_open_id, binding.group_id).await?;
             return Ok(Inbound::Handled);
@@ -585,6 +599,12 @@ pub(super) async fn handle_card_action(app: &AppHandle, config: &FeishuRuntimeCo
     let event = callback.event();
     let value = event.action.value.clone().unwrap_or_default();
     let operator = event.operator.open_id.clone();
+    if value[CARD_ACTION_KEY].as_str() == Some("menu_reset") {
+        if let Err(error) = menu::handle_reset(app, config, event, &value).await {
+            super::api::send_text_message_to_open_id(app, config, &operator, &error).await?;
+        }
+        return Ok(());
+    }
     if value[CARD_ACTION_KEY].as_str() == Some("mention") {
         let result = mentions::handle_action(app, config, event, &value).await;
         if let Err(error) = &result {
@@ -610,7 +630,7 @@ pub(super) async fn handle_card_action(app: &AppHandle, config: &FeishuRuntimeCo
         let chat = chat_id.as_deref().ok_or("对接卡片缺少飞书群标识")?;
         match permission_ticket(app, config, GroupAccess::Bind).await {
             Ok(Some(ticket)) => {
-                let instructions = format!("绑定管家群需要读取群内用户消息。请打开飞书授权链接，确认后回到群内再次点击原卡片继续绑定。\n{}", ticket.url);
+                let instructions = format!("请打开飞书授权链接，为群消息同步及群操作菜单补充所需权限。确认后回到原群，再次点击对接卡片。\n{}", ticket.url);
                 super::api::send_text_message_to_open_id(app, config, &operator, &instructions).await?;
                 say(app, config, chat, None, "已私聊发送授权链接。完成授权后，请再次点击这张对接卡片。").await?;
                 return Ok(());
@@ -683,6 +703,7 @@ async fn bind_chat(app: &AppHandle, config: &FeishuRuntimeConfig, chat_id: &str,
         }
     };
     crate::api::butler_group::changed(app, group_id);
+    menu::schedule_setup(app, config, group_id);
     let card = bound_card(group_id, &name, &members);
     match card_message {
         Some(message) => patch_card(app, config, message, &card).await,
@@ -692,6 +713,9 @@ async fn bind_chat(app: &AppHandle, config: &FeishuRuntimeConfig, chat_id: &str,
 
 /// 解除对接：返回给飞书群的说明。
 async fn unbind(app: &AppHandle, config: &FeishuRuntimeConfig, group_id: i64) -> Result<String, String> {
+    let menu_lock = menu::group_lock(group_id);
+    let _guard = menu_lock.lock().await;
+    let menu = db(app, move |conn| menu::for_group(conn, group_id)).await?;
     let removed = db(app, move |conn| {
         let removed = store::unbind_group(conn, group_id)?;
         if removed.is_some() {
@@ -710,6 +734,11 @@ async fn unbind(app: &AppHandle, config: &FeishuRuntimeConfig, group_id: i64) ->
         }
     }
     mentions::clear_group(app, config, &binding.chat_id, group_id).await;
+    if let Some(menu) = menu {
+        if let Err(error) = menu::remove(app, config, &binding.chat_id, &menu).await {
+            return Ok(format!("已解除与管家群「{name}」的对接。飞书群菜单未能移除，请在群设置中移除「AIPP 群操作」：{error}"));
+        }
+    }
     Ok(format!("已解除与管家群「{name}」的对接。需要重新对接时，在群里 @ 机器人并发送 /bind。"))
 }
 
@@ -831,10 +860,29 @@ pub(crate) fn flush_all(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         match db(&app, |conn| store::bound_groups(conn)).await {
-            Ok(groups) => groups.into_iter().for_each(|id| group_changed(&app, id)),
+            Ok(groups) => {
+                let config = load_runtime_config(&app).await;
+                for id in groups {
+                    group_changed(&app, id);
+                    if let Ok(config) = &config { menu::schedule_setup(&app, config, id); }
+                }
+            }
             Err(error) => warn!(%error, "failed to list Feishu-bound groups"),
         }
     });
+}
+
+/// Cancelled with the connection. Quiet groups also need fresh action cards before Feishu's 14-day expiry.
+pub(super) async fn maintain_menus(app: &AppHandle, config: &FeishuRuntimeConfig) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
+        match db(app, |conn| store::bound_groups(conn)).await {
+            Ok(groups) => {
+                for group in groups { menu::schedule_setup(app, config, group); }
+            }
+            Err(error) => warn!(%error, "failed to check bound Feishu group menus"),
+        }
+    }
 }
 
 async fn flush(app: &AppHandle, group_id: i64) -> Result<(), String> {
@@ -889,7 +937,11 @@ async fn flush(app: &AppHandle, group_id: i64) -> Result<(), String> {
             db(app, move |conn| store::advance(conn, group_id, row)).await?;
         }
     }
-    refresh_status(app, &config, group_id).await
+    refresh_status(app, &config, group_id).await?;
+    if let Err(error) = menu::refresh_members(app, &config, group_id).await {
+        warn!(group_id, %error, "failed to update the Feishu group menu roster");
+    }
+    Ok(())
 }
 
 async fn deliver(app: &AppHandle, config: &FeishuRuntimeConfig, chat_id: &str, message: &Message) -> Result<(), String> {

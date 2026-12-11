@@ -416,6 +416,18 @@ pub(super) async fn send_message_request(
     receive_id: &str,
     payload: Value,
 ) -> Result<String, String> {
+    send_message_receipt(client, config, token, receive_id_type, receive_id, payload)
+        .await.map(|data| data.message_id)
+}
+
+pub(super) async fn send_message_receipt(
+    client: &reqwest::Client,
+    config: &FeishuRuntimeConfig,
+    token: &str,
+    receive_id_type: &str,
+    receive_id: &str,
+    payload: Value,
+) -> Result<SendMessageData, String> {
     let url = format!(
         "{}/open-apis/im/v1/messages?receive_id_type={}",
         config.base_url.trim_end_matches('/'),
@@ -437,7 +449,6 @@ pub(super) async fn send_message_request(
         return Err(format!("发送飞书消息失败(code={}): {}", body.code, body.msg));
     }
     body.data
-        .map(|data| data.message_id)
         .ok_or_else(|| "飞书发送成功但未返回 message_id".to_string())
 }
 

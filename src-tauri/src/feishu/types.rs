@@ -148,6 +148,8 @@ pub(super) struct SendMessageResponse {
 #[derive(Debug, Deserialize)]
 pub(super) struct SendMessageData {
     pub(super) message_id: String,
+    pub(super) message_app_link: Option<String>,
+    pub(super) message_position: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -16,6 +16,8 @@ fn test_unbound_mentions_only_match_current_bot_open_id() {
 #[test]
 fn test_parse_command_recognizes_group_commands() {
     assert_eq!(parse_command(" /bind "), Some(Command::Bind));
+    assert_eq!(parse_command("/actions"), Some(Command::Actions));
+    assert_eq!(parse_command("/reset"), Some(Command::Reset));
     assert_eq!(parse_command("绑定群聊。"), Some(Command::Bind));
     assert_eq!(parse_command("/UNBIND"), Some(Command::Unbind));
     assert_eq!(parse_command("停止！"), Some(Command::Stop));
