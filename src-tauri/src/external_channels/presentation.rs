@@ -330,9 +330,13 @@ pub(crate) fn sanitize_plain_text(content: &str) -> Option<String> {
     let generic_attachment_regex =
         Regex::new(r#"(?s)<attachment\b([^>]*)>.*?</attachment>|<attachment\b([^>]*)\s*/?>"#)
             .unwrap();
-    // Office 选区块里的原文只给模型看，转发到外部渠道时只保留文件与位置
+    // Office / 聊天选区块里的原文只给模型看，转发到外部渠道时只保留简洁摘要
     let office_selection_regex = Regex::new(
         r#"(?s)<officeselection\b([^>]*)>.*?</officeselection>|<officeselection\b([^>]*)\s*/?>"#,
+    )
+    .unwrap();
+    let message_selection_regex = Regex::new(
+        r#"(?s)<messageselection\b([^>]*)>.*?</messageselection>|<messageselection\b([^>]*)\s*/?>"#,
     )
     .unwrap();
 
@@ -373,8 +377,20 @@ pub(crate) fn sanitize_plain_text(content: &str) -> Option<String> {
             )
         },
     );
-    let without_attachments = generic_attachment_regex.replace_all(
+    let with_message_selection_summaries = message_selection_regex.replace_all(
         &with_office_summaries,
+        |captures: &regex::Captures<'_>| {
+            summarize_message_selection(
+                captures
+                    .get(1)
+                    .or_else(|| captures.get(2))
+                    .map(|value| value.as_str())
+                    .unwrap_or_default(),
+            )
+        },
+    );
+    let without_attachments = generic_attachment_regex.replace_all(
+        &with_message_selection_summaries,
         |captures: &regex::Captures<'_>| {
             summarize_generic_attachment(
                 captures
@@ -1017,6 +1033,15 @@ fn summarize_office_selection(attributes: &str) -> String {
     match tag_attribute(&attributes, &["location"]) {
         Some(location) => format!("[Office 选区] {} · {}", file, location),
         None => format!("[Office 选区] {}", file),
+    }
+}
+
+fn summarize_message_selection(attributes: &str) -> String {
+    let attributes = parse_tag_attributes(attributes);
+    let speaker = tag_attribute(&attributes, &["speaker"]).unwrap_or("引用选区");
+    match tag_attribute(&attributes, &["excerpt"]) {
+        Some(excerpt) => format!("[引用选区] {}：「{}」", speaker, excerpt),
+        None => format!("[引用选区] {}", speaker),
     }
 }
 
@@ -2873,5 +2898,21 @@ mod tests {
 
         assert!(rendered.contains("🔐 已审批子任务 #42 的操作权限：允许"));
         assert!(!rendered.contains("permission_confirmed"));
+    }
+
+    #[test]
+    fn message_selection_tag_is_summarized_for_external_channel() {
+        let message = build_message(
+            "user",
+            "建议 1：精简表述\n\n<messageselection role=\"assistant\" speaker=\"代码助手\" messageid=\"12\" excerpt=\"核心结论片段\">\n来源：代码助手\n选中的文字：\n核心结论片段\n\n选区前文：只给模型看的详细上下文\n</messageselection>",
+        );
+        let rendered =
+            render_joined(&message, &RenderContext { channel: "feishu", relay_origin: "aipp" })
+                .unwrap();
+
+        assert!(rendered.contains("建议 1：精简表述"));
+        assert!(rendered.contains("[引用选区] 代码助手：「核心结论片段」"));
+        assert!(!rendered.contains("<messageselection"));
+        assert!(!rendered.contains("只给模型看的详细上下文"));
     }
 }

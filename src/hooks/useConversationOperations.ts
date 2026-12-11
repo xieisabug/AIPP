@@ -63,7 +63,12 @@ export interface UseConversationOperationsReturn {
     handleMessageFork: (messageId: number) => void;
     handleEditSave: (content: string) => void;
     handleEditSaveAndRegenerate: (content: string) => void;
-    handleSend: (emptyPrompt?: string, busyOverride?: "queue" | "interrupt", direct?: { prompt: string }) => void;
+    handleSend: (
+        emptyPrompt?: string,
+        busyOverride?: "queue" | "interrupt",
+        direct?: { prompt: string },
+        composed?: { prompt: string; onClear?: () => void; onRestore?: () => void },
+    ) => void;
     sendAgentCommand: (prompt: string) => Promise<void>;
     handleArtifact: (lang: string, inputStr: string, binding?: ArtifactRunBinding) => void;
 
@@ -125,7 +130,11 @@ export function useConversationOperations({
         if (latestComposer.current.viewId === viewId && latestComposer.current.fileInfoList === fileInfoList) clearFileInfoList();
     };
 
-    const beginSend = (text: string, direct: { prompt: string } | undefined) => {
+    const beginSend = (
+        text: string,
+        direct: { prompt: string } | undefined,
+        composed?: { onClear?: () => void },
+    ) => {
         if (direct || !onComposerMessage) return;
         const row = newComposerMessage(conversation?.id ?? 0, text, fileInfoList, quote);
         onComposerMessage(row);
@@ -134,17 +143,23 @@ export function useConversationOperations({
         // 桌面端文字与附件一起随气泡离开输入框（附件已画在气泡里）；回执要等后端处理完附件，不能等它再清。
         if (!isMobilePlatform) {
             setInputText("");
+            composed?.onClear?.();
             if (fileInfoList?.length) clearFileInfoList();
         }
         return row.clientRequestId;
     };
-    const finishSend = (key: string | undefined, receipt: ComposerReceipt) => {
+    const finishSend = (
+        key: string | undefined,
+        receipt: ComposerReceipt,
+        composed?: { onClear?: () => void; onRestore?: () => void },
+    ) => {
         if (!key) return;
         const accepted = onComposerResult?.(key, receipt);
         if (receipt.error && !accepted) {
             if (draftSubmission && draftSubmission.current !== key) return accepted;
             // setInputText is bound to the draft in which this submission was made.
             setInputText(text => text || inputText);
+            composed?.onRestore?.();
             if (quote && lastQuoteSubmission.current === key) setQuote?.(current => current ?? quote);
             if (!isMobilePlatform && fileInfoList?.length && (draftSubmission || latestComposer.current.viewId === viewId)) {
                 returnFileInfoList?.(fileInfoList);
@@ -153,7 +168,10 @@ export function useConversationOperations({
         }
         // 桌面管家已在发送时清空。成功回执到达时用户可能正在选下一份附件。
         if (draftSubmission && !isMobilePlatform) return accepted;
-        if (isMobilePlatform) setInputText(text => text === inputText ? "" : text);
+        if (isMobilePlatform) {
+            setInputText(text => text === inputText ? "" : text);
+            composed?.onClear?.();
+        }
         const current = latestComposer.current;
         if (current.viewId === viewId) {
             if (current.fileInfoList === fileInfoList) clearFileInfoList();
@@ -342,9 +360,15 @@ export function useConversationOperations({
 
     // 发送消息的主要处理函数，使用节流防止频繁点击。
     // `direct`：由界面其他入口（如 Office 预览的“让 AI 修改”）直接发送一段内容，不读取也不清空输入框、附件和引用。
-    const handleSend = throttle(async (emptyPrompt?: string, busyOverride?: "queue" | "interrupt", direct?: { prompt: string }) => {
+    // `composed`：由输入框连同选区建议/引用组装出的最终正文，保留附件/引用/乐观上屏/失败恢复逻辑。
+    const handleSend = throttle(async (
+        emptyPrompt?: string,
+        busyOverride?: "queue" | "interrupt",
+        direct?: { prompt: string },
+        composed?: { prompt: string; onClear?: () => void; onRestore?: () => void },
+    ) => {
         if (viewConversationId && conversation?.id !== Number(viewConversationId)) return;
-        const composerText = direct ? direct.prompt : inputText;
+        const composerText = direct ? direct.prompt : composed ? composed.prompt : inputText;
         const composerFiles = direct ? undefined : fileInfoList;
         const composerQuote = direct ? null : quote;
         if (aiIsResponsing) {
@@ -368,7 +392,7 @@ export function useConversationOperations({
                 }
 
                 const overrides = buildAgentOverrides(parsedAssistantId);
-                const key = beginSend(finalPrompt, direct);
+                const key = beginSend(finalPrompt, direct, composed);
                 invoke<QueuedConversationMessage>("enqueue_conversation_message", {
                     overrideModelConfig: overrides.overrideModelConfig,
                     request: {
@@ -384,16 +408,22 @@ export function useConversationOperations({
                 })
                     .then((queued) => {
                         if (key) {
-                            if (!finishSend(key, { conversationId: conversation.id })) onQueuedAccepted?.(queued);
+                            if (!finishSend(key, { conversationId: conversation.id }, composed)) onQueuedAccepted?.(queued);
                             return;
                         }
                         if (direct) return;
                         clearSubmittedQuote();
-                        if (isMobilePlatform) clearAcceptedMobileInput();
-                        else { setInputText(""); clearFileInfoList(); }
+                        if (isMobilePlatform) {
+                            clearAcceptedMobileInput();
+                            composed?.onClear?.();
+                        } else {
+                            setInputText("");
+                            composed?.onClear?.();
+                            clearFileInfoList();
+                        }
                     })
                     .catch((error) => {
-                        finishSend(key, { conversationId: conversation.id, error: describeAskAiError(error) });
+                        finishSend(key, { conversationId: conversation.id, error: describeAskAiError(error) }, composed);
                         console.error("Queue message error:", error);
                         toast.error("消息排队失败: " + describeAskAiError(error));
                     });
@@ -556,7 +586,7 @@ export function useConversationOperations({
                     assistant_type: assistantData?.assistant_type,
                 });
                 const agentOverrides = buildAgentOverrides(parsedAssistantId);
-                const key = beginSend(finalPrompt, direct);
+                const key = beginSend(finalPrompt, direct, composed);
                 await invoke<AskAiResponse>("ask_ai", {
                     request: {
                         client_request_id: key,
@@ -573,7 +603,7 @@ export function useConversationOperations({
                     .then((res) => {
                         console.log("ask ai response", res);
                         // 先切到对话（新对话也能立即出现在列表和消息区），再处理请求前失败
-                        finishSend(key, { conversationId: res.conversation_id, messageId: res.user_message_id });
+                        finishSend(key, { conversationId: res.conversation_id, messageId: res.user_message_id }, composed);
                         if (conversationId != String(res.conversation_id) && latestComposer.current.viewId === viewId) {
                             onChangeConversationId(String(res.conversation_id));
                         }
@@ -588,10 +618,11 @@ export function useConversationOperations({
                             });
                         } else if (isMobilePlatform && !direct && !key) {
                             clearAcceptedMobileInput();
+                            composed?.onClear?.();
                         }
                     })
                     .catch((error) => {
-                        finishSend(key, { conversationId: Number(conversationId), error: describeAskAiError(error) });
+                        finishSend(key, { conversationId: Number(conversationId), error: describeAskAiError(error) }, composed);
                         console.error("Send message error:", error);
                         if (latestComposer.current.viewId === viewId) {
                             setAiIsResponsing(false);
@@ -609,6 +640,7 @@ export function useConversationOperations({
                 clearSubmittedQuote();
                 if (!isMobilePlatform) {
                     setInputText("");
+                    composed?.onClear?.();
                     clearFileInfoList();
                 }
             }

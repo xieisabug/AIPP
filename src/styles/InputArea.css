@@ -582,7 +582,8 @@ button.input-area-attachment-name {
     opacity: 1;
 }
 
-.input-area-textarea-container:hover {
+.input-area-textarea-container:hover,
+.input-area.has-selections .input-area-textarea-container {
     opacity: 1;
 }
 

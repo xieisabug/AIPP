@@ -33,6 +33,19 @@ import ButlerGroupTranscript from "./ButlerGroupTranscript";
 import { createGroupReactionStore, GroupReactionContext } from "./groupReactionStore";
 import { GroupEmojiProvider } from "./GroupEmojiCatalog";
 import { ButlerQuoteChip, ButlerQuoteContext, useButlerQuoteDraft } from "./ButlerQuote";
+import { buildComposerSelectionPrompt } from "@/utils/chatSelection";
+import { parseOfficePreviewError } from "@/utils/officeFile";
+import { startDiscussionInChat } from "@/utils/openConversationInChat";
+import {
+    useChatSelectionReview,
+    type ActiveTextSelection,
+    type ResolvedMessageSelectionMeta,
+} from "@/components/conversation/ChatSelectionReview";
+import {
+    ChatSelectionComposerContext,
+    resolveComposerOfficeRefs,
+} from "@/components/conversation/chatSelectionContext";
+import { isUserGroupMessage } from "@/data/ButlerGroup";
 import { FloatingWindowControls, WINDOW_HEADER_HEIGHT, WindowControls, dragRegionProps, useFramelessTitleBar } from "@/components/window/WindowTitleBar";
 import { OnboardingSetupChip } from "@/components/onboarding/OnboardingSetup";
 import { groupReadKey, mentionTargets, mergeMessages } from "./butlerGroupModel";
@@ -68,6 +81,7 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
     const { isDragging, setIsDragging, dropRef } = useFileDropHandler(handleDropFiles, addLocalPaths, !!detail);
     const [draft, setDraft] = useConversationDraft(draftKey);
     const inputRef = useRef<InputAreaRef>(null);
+    const transcriptAreaRef = useRef<HTMLDivElement>(null);
     const openedGroupId = detail?.id;
     useLayoutEffect(() => {
         if (openedGroupId === groupId) inputRef.current?.focus();
@@ -261,12 +275,83 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
             : <Users className="size-4 text-muted-foreground" />,
     })), [members]);
 
+    const groupMessagesRef = useRef<ButlerGroupMessage[]>([]);
+    groupMessagesRef.current = displayMessages;
+    const membersRef = useRef<ButlerGroupMember[]>([]);
+    membersRef.current = members;
+
+    const resolveGroupSelectionMeta = useCallback((messageEl: HTMLElement): ResolvedMessageSelectionMeta | null => {
+        const seqHost = messageEl.closest<HTMLElement>("[data-group-message-seq]");
+        if (!seqHost) return null;
+        const seq = Number(seqHost.dataset.groupMessageSeq ?? "");
+        if (!Number.isFinite(seq) || seq <= 0) return null;
+        const currentMessages = groupMessagesRef.current;
+        const groupMessage = currentMessages.find((item) => item.seq === seq);
+        if (!groupMessage || groupMessage.kind !== "message") return null;
+        const fromUser = isUserGroupMessage(groupMessage);
+        const currentMembers = membersRef.current;
+        let assistantId: number | null = null;
+        if (!fromUser) {
+            assistantId = groupMessage.sender_assistant
+                ?? currentMembers.find((member) => member.id === groupMessage.sender_member)?.assistant_id
+                ?? null;
+        } else {
+            const replied = groupMessage.reply_to != null
+                ? currentMessages.find((item) => item.seq === groupMessage.reply_to)
+                : undefined;
+            assistantId = replied?.sender_assistant
+                ?? currentMembers.find((member) => member.is_chief)?.assistant_id
+                ?? currentMembers[0]?.assistant_id
+                ?? null;
+        }
+        return {
+            groupSeq: seq,
+            role: fromUser ? "user" : "assistant",
+            speaker: fromUser ? "我的消息" : (groupMessage.sender_name || "群成员"),
+            assistantId,
+        };
+    }, []);
+
+    const handleDiscussGroupSelectionInChat = useCallback((active: ActiveTextSelection) => {
+        const fallbackAssistantId = membersRef.current.find((member) => member.is_chief)?.assistant_id
+            ?? membersRef.current[0]?.assistant_id
+            ?? null;
+        void startDiscussionInChat({
+            assistantId: active.assistantId ?? fallbackAssistantId,
+            selection: active.selection,
+        }).catch((error) => {
+            toast.error(`打开 Chat 界面失败：${String(error)}`);
+        });
+    }, []);
+
+    const selectionReview = useChatSelectionReview({
+        enabled: Boolean(detail),
+        conversationKey: draftKey,
+        composerLabel: "群聊",
+        containerRef: transcriptAreaRef,
+        resolveMeta: resolveGroupSelectionMeta,
+        onDiscussInChat: handleDiscussGroupSelectionInChat,
+        disabled: sending || resetting,
+    });
+
     const send = async (body: string) => {
         const files = fileInfoList ?? [];
-        if ((!body && !files.length) || sending || resetting) return;
+        const selections = selectionReview.items;
+        if ((!body && !files.length && !selections.length) || sending || resetting) return;
+        let finalBody = body;
+        if (selections.length > 0) {
+            try {
+                const officeRefs = await resolveComposerOfficeRefs(selections, null);
+                finalBody = buildComposerSelectionPrompt(body, selections, officeRefs);
+            } catch (error) {
+                const parsed = parseOfficePreviewError(error);
+                toast.error(`${parsed.title}：${parsed.message}`);
+                return;
+            }
+        }
         const ids = files.map(file => file.id);
         const replyTo = quote?.id ?? null;
-        const signature = JSON.stringify([body, replyTo, ids]);
+        const signature = JSON.stringify([finalBody, replyTo, ids]);
         if (composer.groupPost?.signature !== signature) {
             composer.groupPost = { signature, key: crypto.randomUUID() };
         }
@@ -274,16 +359,17 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
         composer.lastSubmission.current = requestKey;
         setLocalPost({
             group_id: groupId, seq: Number.MAX_SAFE_INTEGER, request_key: requestKey, sendStatus: "sending",
-            sender_member: null, sender_assistant: null, sender_name: "", kind: "message", body,
+            sender_member: null, sender_assistant: null, sender_name: "", kind: "message", body: finalBody,
             attachment_list: files.map(file => ({ id: file.id, attachment_url: file.path, attachment_type: AttachmentType[file.type], attachment_content: file.thumbnail })),
             reply_to: replyTo, created_at: new Date().toISOString(), source_conversation_id: null, source_message_id: null,
         });
         setSending(true);
         setDraft("");
         setQuote(null);
+        if (selections.length > 0) selectionReview.clearSelections();
         clearFileInfoList();
         try {
-            const message = await groups.postButlerGroupMessage(groupId, requestKey, body, replyTo, ids);
+            const message = await groups.postButlerGroupMessage(groupId, requestKey, finalBody, replyTo, ids);
             if (composer.groupPost?.key === requestKey) composer.groupPost = null;
             // 用同一 request_key 将正式序号交给已经上屏的气泡；等发送动画结束再换，避免整表重渲染掉帧。
             afterSendMotion(() => {
@@ -295,6 +381,9 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
             if (composer.lastSubmission.current !== requestKey) return;
             setLocalPost(current => current && { ...current, sendStatus: "failed", sendError: String(error) });
             setDraft(current => current || body);
+            if (selections.length > 0) {
+                selectionReview.setSelections((current) => current.length ? current : selections);
+            }
             if (quote) setQuote(current => current ?? quote);
             returnFiles(files);
             // 草稿保留，重试时沿用同一个 request key，后端不会重复入群
@@ -320,7 +409,7 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
     // 与私聊同一套发送键语义：有内容就发送（成员回复中也可以插话）；输入为空且有人在回复时，按钮/回车是停止。
     const handleSend = (emptyPrompt?: string) => {
         const body = draft.trim();
-        if (body || fileInfoList?.length) void send(body);
+        if (body || fileInfoList?.length || selectionReview.hasSelectionItems) void send(body);
         else if (!replying && emptyPrompt) void send(emptyPrompt);
         else if (replying && !stopping) void stop();
     };
@@ -419,13 +508,16 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
             </div>
 
             <ButlerQuoteContext.Provider value={quoteState}>
+            <ChatSelectionComposerContext.Provider value={selectionReview.composerApi}>
             {/* 消息列表与私聊同一套（见 ButlerGroupTranscript）：输入框悬浮在列表底部之上，尾部空间由列表留出。 */}
+            <div ref={transcriptAreaRef} className="relative flex min-h-0 flex-1 flex-col">
             <GroupEmojiProvider><GroupReactionContext.Provider value={reactionStore}>
             <GroupReceiptCounts messages={displayMessages}><ButlerGroupTranscript openingSeq={opening?.seq} pagedAtOpen={opening?.paged} gapBefore={backfill ? opening?.gap : undefined} results={results} speakers={speakers} permissions={permissions} historyLoaded={detail.id === groupId && historyLoaded.current} groupId={groupId}
                 pluginList={pluginList ?? undefined} syncedHistory={detail.synced && displayMessages === messages}
                 sourceSeq={sidebarSeq ?? sourceSeq} onSourceLocated={sidebarSeq === undefined ? onSourceLocated : () => setSidebarSeq(undefined)}
                 messages={displayMessages} members={members} running={running} turns={detail.interaction_turns} /></GroupReceiptCounts>
             </GroupReactionContext.Provider></GroupEmojiProvider>
+            </div>
 
             <InputArea
                 ref={inputRef}
@@ -463,7 +555,11 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
                 placeholder="发消息，输入 @ 可以点名"
                 ariaLabel="群聊消息"
                 topChip={quote ? <ButlerQuoteChip quote={quote} onClear={() => setQuote(null)} /> : undefined}
+                selectionBar={selectionReview.selectionBar}
+                hasSelectionItems={selectionReview.hasSelectionItems}
             />
+            {selectionReview.overlays}
+            </ChatSelectionComposerContext.Provider>
             </ButlerQuoteContext.Provider>
         </div>
         <ButlerGroupSidebar toggleRequestVersion={sidebarToggle} onExpandChange={setSidebarExpanded} detail={detail}

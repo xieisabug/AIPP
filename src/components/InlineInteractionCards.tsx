@@ -21,7 +21,8 @@ import {
     extractPreviewRelayToken,
     openOfficePreviewModal,
 } from "@/utils/officeFile";
-import OfficePreviewPane, { OfficeFormatIcon } from "@/components/office/OfficePreviewPane";
+import { OfficeFormatIcon } from "@/components/office/OfficePreviewPane";
+import OfficeInlineReviewPane from "@/components/office/OfficeInlineReviewPane";
 import { useIsLatestMessageTurn } from "@/components/conversation/messageTurnContext";
 import RevealFileButton from "@/components/file-preview/RevealFileButton";
 
@@ -587,11 +588,11 @@ export const PreviewFileContent: React.FC<{ file: PreviewFileItem; expanded?: bo
     const extension = previewOfficeExtension(file);
     if (extension) {
         return (
-            <OfficePreviewPane
+            <OfficeInlineReviewPane
                 title={file.title}
                 extension={extension}
                 source={getOfficeSourceFromPreviewFile(file)}
-                heightClassName="h-[60vh]"
+                heightClassName={expanded ? "h-full" : "h-[60vh]"}
             />
         );
     }

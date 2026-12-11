@@ -140,6 +140,22 @@ import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import { useMobileConversationDetails } from "@/hooks/useMobileConversationDetails";
 import { registerOfficeSelectionReceiver } from "@/services/officeSelectionReceiver";
+import { buildComposerSelectionPrompt } from "@/utils/chatSelection";
+import { parseOfficePreviewError } from "@/utils/officeFile";
+import { startDiscussionInChat } from "@/utils/openConversationInChat";
+import {
+    useChatSelectionReview,
+    type ActiveTextSelection,
+    type ResolvedMessageSelectionMeta,
+} from "./conversation/ChatSelectionReview";
+import {
+    ChatSelectionComposerContext,
+    resolveComposerOfficeRefs,
+} from "./conversation/chatSelectionContext";
+import {
+    ChatSelectionJumpContext,
+    type ChatSelectionJumpTarget,
+} from "./conversation/MessageTextSelection";
 
 // 暴露给外部的方法接口
 export interface ConversationUIRef {
@@ -157,6 +173,8 @@ export interface ConversationUIRef {
     openTitleEdit: () => void;
     /** 移动端：打开会话详情面板（待办/上下文/制品/插件面板） */
     openDetails: () => void;
+    /** 预选新会话的助手（例如从其他窗口「在 Chat 界面讨论」跳转过来时自动选中同一助手） */
+    selectNewChatAssistant: (assistantId: number | null) => void;
 }
 
 export interface InlineInteractionItem {
@@ -1665,8 +1683,16 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     if (conversationId && allowRename) openTitleEditDialog();
                 },
                 openDetails,
+                selectNewChatAssistant: (assistantId: number | null) => {
+                    newChatAssistant.current = assistantId;
+                    if (!conversationId && assistantId != null) {
+                        setSelectedAssistant((current) =>
+                            assistants.some((assistant) => assistant.id === assistantId) ? assistantId : current,
+                        );
+                    }
+                },
             }),
-            [conversationId, handleOpenSidebarWindow, allowRename, openTitleEditDialog, openDetails]
+            [conversationId, handleOpenSidebarWindow, allowRename, openTitleEditDialog, openDetails, assistants]
         );
 
         // 左侧对话轮次导航条：从当前展示的消息中抽取用户提问轮次
@@ -2144,6 +2170,95 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 },
             });
         }, [readOnly, officeReceiverConversationId, officeReceiverLabel]);
+
+        const resolveSelectionMeta = useCallback(
+            (messageEl: HTMLElement): ResolvedMessageSelectionMeta | null => {
+                const rawType = messageEl.dataset.messageType ?? "";
+                if (!rawType || rawType === "error" || rawType === "reasoning" || rawType === "system") {
+                    return null;
+                }
+                const rawId = Number(messageEl.dataset.messageId ?? "");
+                const messageId = Number.isFinite(rawId) && rawId > 0 ? rawId : undefined;
+                const role = rawType === "user" ? "user" : "assistant";
+                const speaker = role === "user"
+                    ? "我的消息"
+                    : (conversation?.assistant_name || "AI 的回复");
+                return {
+                    messageId,
+                    role,
+                    speaker,
+                    assistantId: conversation?.assistant_id ?? (selectedAssistant || null),
+                };
+            },
+            [conversation?.assistant_id, conversation?.assistant_name, selectedAssistant],
+        );
+
+        const handleDiscussSelectionInChat = useCallback(
+            (active: ActiveTextSelection) => {
+                const targetAssistantId = active.assistantId ?? conversation?.assistant_id ?? (selectedAssistant || null);
+                void startDiscussionInChat({
+                    assistantId: targetAssistantId,
+                    selection: active.selection,
+                }).catch((error) => {
+                    toast.error(`打开 Chat 界面失败：${String(error)}`);
+                });
+            },
+            [conversation?.assistant_id, selectedAssistant],
+        );
+
+        const selectionReview = useChatSelectionReview({
+            enabled: !readOnly && !isMobilePlatform,
+            conversationKey: conversationId || "",
+            composerLabel: conversation ? "当前对话" : "新对话",
+            containerRef: scrollContainerRef,
+            resolveMeta: resolveSelectionMeta,
+            onDiscussInChat: handleDiscussSelectionInChat,
+        });
+
+        const handleJumpToSelection = useCallback(
+            (target: ChatSelectionJumpTarget) => {
+                if (target.messageId != null) {
+                    jumpToQuotedMessage(target.messageId);
+                }
+            },
+            [jumpToQuotedMessage],
+        );
+
+        const handleSendWithSelections = useCallback(
+            async (emptyPrompt?: string, busyOverride?: "queue" | "interrupt") => {
+                if (!selectionReview.hasSelectionItems) {
+                    const original = emptyPrompt === "继续你的工作" && !inputText.trim() && !effectiveAiIsResponsing
+                        ? webQuestionToResend(allDisplayMessages, Number(conversationId))
+                        : undefined;
+                    if (original) handleMessageRegenerate(original);
+                    else handleSend(emptyPrompt, busyOverride);
+                    return;
+                }
+                const submittedItems = selectionReview.items;
+                try {
+                    const officeRefs = await resolveComposerOfficeRefs(submittedItems, conversation?.id ?? null);
+                    const prompt = buildComposerSelectionPrompt(inputText, submittedItems, officeRefs);
+                    handleSend(undefined, busyOverride, undefined, {
+                        prompt,
+                        onClear: () => selectionReview.clearSelections(),
+                        onRestore: () => selectionReview.setSelections((current) => current.length ? current : submittedItems),
+                    });
+                } catch (err) {
+                    const parsed = parseOfficePreviewError(err);
+                    toast.error(`${parsed.title}：${parsed.message}`);
+                }
+            },
+            [
+                allDisplayMessages,
+                conversation?.id,
+                conversationId,
+                effectiveAiIsResponsing,
+                handleMessageRegenerate,
+                handleSend,
+                inputText,
+                selectionReview,
+            ],
+        );
 
         const pendingPlanExecutionRef = useRef<string | null>(null);
         const planExecutionPrompt = "通过";
@@ -2718,6 +2833,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                         >
                             <ButlerResultsOnlyContext.Provider value={resultOnly}>
                             <ButlerQuoteJumpContext.Provider value={jumpToQuotedMessage}>
+                            <ChatSelectionJumpContext.Provider value={handleJumpToSelection}>
+                            <ChatSelectionComposerContext.Provider value={selectionReview.composerApi}>
                             <ConversationContent
                                 butlerBubbleMotion={windowLabel === "butler_experiment"}
                                 historyLoaded={!isLoadingShow && String(conversation?.id) === conversationId}
@@ -2766,6 +2883,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 onAgentConfigChange={handleAgentConfigChange}
                                 onInitialWorkspacesChange={setInitialWorkspaces}
                             />
+                            </ChatSelectionComposerContext.Provider>
+                            </ChatSelectionJumpContext.Provider>
                             </ButlerQuoteJumpContext.Provider>
                             </ButlerResultsOnlyContext.Provider>
                             <div ref={messagesEndRef} data-aipp-slot="chat-messages-end-anchor" />
@@ -2838,11 +2957,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             handleCapturePhoto={isMobilePlatform ? handleCapturePhoto : undefined}
                             handleDeleteFile={handleDeleteFile}
                             handlePaste={handlePaste}
-                            handleSend={(emptyPrompt, ...args) => {
-                                const original = emptyPrompt === "继续你的工作" && !inputText.trim() && !effectiveAiIsResponsing
-                                    ? webQuestionToResend(allDisplayMessages, Number(conversationId)) : undefined;
-                                if (original) handleMessageRegenerate(original);
-                                else handleSend(emptyPrompt, ...args);
+                            handleSend={(emptyPrompt, busyOverride) => {
+                                void handleSendWithSelections(emptyPrompt, busyOverride);
                             }}
                             busySendBehavior={busySendBehavior}
                             aiIsResponsing={effectiveAiIsResponsing}
@@ -2880,7 +2996,10 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             topChip={butlerQuote?.quote
                                 ? <ButlerQuoteChip quote={butlerQuote.quote} onClear={clearButlerQuote} />
                                 : undefined}
+                            selectionBar={selectionReview.selectionBar}
+                            hasSelectionItems={selectionReview.hasSelectionItems}
                         />}
+                        {selectionReview.overlays}
                     </div>
 
                     {/* Right sidebar - only show on desktop when sidebar window is not open */}

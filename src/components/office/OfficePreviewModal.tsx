@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
-import { ExternalLink, Loader2, PenLine, Save, Sparkles, X } from "lucide-react";
+import { ExternalLink, Loader2, MessageSquarePlus, PenLine, Save, Sparkles, X } from "lucide-react";
 import {
     Dialog,
     DialogContent,
@@ -48,6 +48,8 @@ import OfficePreviewPane, {
 } from "./OfficePreviewPane";
 import { useOfficeSaveFlow } from "./useOfficeSaveFlow";
 import RevealFileButton from "@/components/file-preview/RevealFileButton";
+import { useAnimatedOverlay } from "@/components/conversation/ChatSelectionReview";
+import "@/styles/ChatSelectionReview.css";
 
 const VIEWER_EDIT_PROTOCOL = 2;
 
@@ -86,6 +88,7 @@ export const OfficePreviewModal: React.FC = () => {
     const [mode, setMode] = useState<OfficePaneMode>("view");
     const [dirty, setDirty] = useState(false);
     const [selection, setSelection] = useState<OfficeSelection | null>(null);
+    const [selectionPoint, setSelectionPoint] = useState<Point | null>(null);
     const [loadedFile, setLoadedFile] = useState<OfficeLoadedFile | null>(null);
     const [protocol, setProtocol] = useState(0);
     const [suggestions, setSuggestions] = useState<OfficeSuggestion[]>([]);
@@ -108,6 +111,7 @@ export const OfficePreviewModal: React.FC = () => {
         setMode("view");
         setDirty(false);
         setSelection(null);
+        setSelectionPoint(null);
         setLoadedFile(null);
         setProtocol(0);
         session.current++;
@@ -175,6 +179,7 @@ export const OfficePreviewModal: React.FC = () => {
             setMode(next);
             setDirty(false);
             setSelection(null);
+            setSelectionPoint(null);
             setDraft(null);
         });
     };
@@ -237,6 +242,7 @@ export const OfficePreviewModal: React.FC = () => {
     const reloadAfterExternalChange = () => {
         setAiError(null);
         setSelection(null);
+        setSelectionPoint(null);
         setDraft(null);
         setSuggestions([]);
         setLoadedFile(null);
@@ -258,6 +264,7 @@ export const OfficePreviewModal: React.FC = () => {
             return;
         }
         selectionFingerprint.current = loadedFile.sha256;
+        setSelectionPoint(null);
         editSuggestion({ id: nextSuggestion.current, selection: value, comment: "" }, point);
     }
 
@@ -274,6 +281,11 @@ export const OfficePreviewModal: React.FC = () => {
     }
 
     const header = useMemo(() => (mode === "edit" ? "编辑中 · 保存为副本" : "只读预览"), [mode]);
+    const activeSelectionTrigger =
+        canAskAi && supportsEdit && !draft && !sending && !aiError?.stale && hasSelectionContent(selection) && selectionPoint
+            ? { selection, point: selectionPoint }
+            : null;
+    const selectionTriggerOverlay = useAnimatedOverlay(activeSelectionTrigger);
 
     return (
         <>
@@ -347,7 +359,12 @@ export const OfficePreviewModal: React.FC = () => {
                                 requireEdit={Boolean(receiver) || mode === "edit"}
                                 onSelectionChange={(value, point) => {
                                     setSelection(value);
-                                    if (point && canAskAi && hasSelectionContent(value)) startSuggestion(value, point);
+                                    if (point && canAskAi && hasSelectionContent(value)) {
+                                        const rect = reviewArea.current?.getBoundingClientRect();
+                                        setSelectionPoint(rect ? { x: point.x - rect.left, y: point.y - rect.top } : null);
+                                    } else {
+                                        setSelectionPoint(null);
+                                    }
                                 }}
                                 onDirtyChange={setDirty}
                                 onFileLoaded={setLoadedFile}
@@ -409,6 +426,42 @@ export const OfficePreviewModal: React.FC = () => {
                                         </Button>}
                                     </div>
                                 )}
+                            </div>
+                        )}
+                        {selectionTriggerOverlay.rendered && (
+                            <div
+                                role="toolbar"
+                                aria-label="Office 选区操作"
+                                data-testid="office-selection-toolbar"
+                                data-state={selectionTriggerOverlay.state}
+                                className="aipp-selection-float absolute z-20 flex items-center rounded-full border border-border bg-popover/95 px-1.5 py-1 text-popover-foreground shadow-lg backdrop-blur-sm"
+                                style={{
+                                    left: `clamp(8px, ${selectionTriggerOverlay.rendered.point.x - 42}px, calc(100% - 104px))`,
+                                    top: selectionTriggerOverlay.rendered.point.y > 48
+                                        ? selectionTriggerOverlay.rendered.point.y - 40
+                                        : selectionTriggerOverlay.rendered.point.y + 12,
+                                }}
+                                onMouseDown={(event) => event.preventDefault()}
+                            >
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-7 gap-1 rounded-full px-2.5 text-xs font-medium"
+                                    data-testid="office-selection-suggest-btn"
+                                    onClick={() => {
+                                        const rect = reviewArea.current?.getBoundingClientRect();
+                                        const trigger = selectionTriggerOverlay.rendered;
+                                        if (!rect || !trigger) return;
+                                        startSuggestion(trigger.selection, {
+                                            x: rect.left + trigger.point.x,
+                                            y: rect.top + trigger.point.y,
+                                        });
+                                    }}
+                                >
+                                    <MessageSquarePlus className="size-3.5" />
+                                    提意见
+                                </Button>
                             </div>
                         )}
                         {draft && canAskAi && (

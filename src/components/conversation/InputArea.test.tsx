@@ -31,9 +31,13 @@ function InputAreaHarness({
     busySendBehavior,
     permissionControl,
     topChip,
+    selectionBar,
+    hasSelectionItems,
 }: {
     permissionControl?: import("react").ReactNode;
     topChip?: import("react").ReactNode;
+    selectionBar?: import("react").ReactNode;
+    hasSelectionItems?: boolean;
     busySendBehavior?: "queue" | "interrupt";
     commandMode?: "chat" | "butler";
     onContextCommand?: (command: "compact" | "reload") => Promise<void>;
@@ -72,6 +76,8 @@ function InputAreaHarness({
             onPlanModeToggle={onPlanModeToggle}
             permissionControl={permissionControl}
             topChip={topChip}
+            selectionBar={selectionBar}
+            hasSelectionItems={hasSelectionItems}
         />
     );
 }
@@ -627,5 +633,20 @@ describe("InputArea desktop capsule height", () => {
 
         rerender(<InputAreaHarness fileInfoList={null} />);
         expect(capsule.style.height).toBe(`${LINE_HEIGHT}px`);
+    });
+
+    it("submits directly without continuation prompt when text is empty but selection items exist", async () => {
+        const onSend = vi.fn();
+        render(
+            <InputAreaHarness
+                initialText="   "
+                onSend={onSend}
+                selectionBar={<div data-testid="fake-selection-bar">建议 1</div>}
+                hasSelectionItems
+            />,
+        );
+        expect(screen.getByTestId("fake-selection-bar")).toBeInTheDocument();
+        await userEvent.click(screen.getByRole("button", { name: "发送" }));
+        expect(onSend).toHaveBeenCalledWith(undefined);
     });
 });

@@ -51,7 +51,7 @@ import { formatShortcutDisplay, useAppShortcuts } from "../hooks/useAppShortcuts
 import { APP_SHORTCUT_KEY_PREFIX, SHORTCUT_ACTIONS } from "../data/Shortcuts";
 import useConversationManager from "../hooks/useConversationManager";
 import { ConversationDraftContext, createConversationDraftStore } from "../hooks/useConversationDraft";
-import { START_CONVERSATION_WITH_DRAFT_EVENT } from "../utils/openConversationInChat";
+import { START_CONVERSATION_WITH_DRAFT_EVENT, type StartConversationDraftPayload } from "../utils/openConversationInChat";
 import ChatArtifactPane from "../components/artifact/ChatArtifactPane";
 import { enableArtifactPane, useArtifactPaneOpen } from "../components/artifact/artifactPane";
 import { AntiLeakageProvider } from "../contexts/AntiLeakageContext";
@@ -842,10 +842,26 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                 setSelectedConversation(convId as string);
             }
         });
-        // 切到新会话，并把一段话放进输入框（不自动发送）
-        const unlistenDraft = getCurrentWebviewWindow().listen<{ text?: string }>(START_CONVERSATION_WITH_DRAFT_EVENT, (event) => {
-            const text = event.payload?.text ?? "";
-            conversationDrafts.set("", text);
+        // 切到新会话，并把一段话 / 自动选中的助手 / 选区引用文本放进输入框（不自动发送）
+        const unlistenDraft = getCurrentWebviewWindow().listen<StartConversationDraftPayload>(START_CONVERSATION_WITH_DRAFT_EVENT, (event) => {
+            const payload = event.payload ?? {};
+            if (typeof payload.text === "string") {
+                conversationDrafts.set("", payload.text);
+            } else if (payload.quoteSelection && selectedConversationRef.current !== "") {
+                conversationDrafts.set("", "");
+            }
+            if (payload.quoteSelection) {
+                if (selectedConversationRef.current !== "") {
+                    conversationDrafts.clearSelections("");
+                }
+                conversationDrafts.addSelection("", {
+                    kind: "chat_quote",
+                    selection: payload.quoteSelection,
+                });
+            }
+            if (payload.assistantId != null) {
+                conversationUIRef.current?.selectNewChatAssistant(payload.assistantId);
+            }
             setSelectedConversation("");
             requestAnimationFrame(() => conversationUIRef.current?.focus());
         });
@@ -1030,6 +1046,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
         const drag = dragRegionProps(framelessTitleBar);
 
         return (
+            <ConversationDraftContext.Provider value={conversationDrafts}>
             <AntiLeakageProvider enabled={antiLeakageEnabled}>
                 <div className="flex flex-col h-screen bg-background" data-aipp-window="chat_ui" data-aipp-slot="window-root">
                     {/* 移动端顶部栏 */}
@@ -1172,6 +1189,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                     />
                 </div>
             </AntiLeakageProvider>
+            </ConversationDraftContext.Provider>
         );
     }
 

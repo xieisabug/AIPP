@@ -22,6 +22,7 @@ import type { LoadedPlugin } from "@/services/PluginRuntime";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupMessageRow, { ButlerGroupSpeaker, toChatMessage } from "./ButlerGroupMessageRow";
 import { ButlerQuoteButton, ButlerQuoteJumpContext, quoteExcerpt } from "./ButlerQuote";
+import { ChatSelectionJumpContext, type ChatSelectionJumpTarget } from "@/components/conversation/MessageTextSelection";
 import { HelperSummaryRow, LiveReportBubbles } from "./ButlerProgressRow";
 import { useButlerProgress } from "./butlerProgress";
 import { formatDivider, ownerMentionKey, showTimeDivider } from "./butlerGroupModel";
@@ -341,6 +342,11 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
         setPendingScrollAlign("center");
         setPendingScrollMessageId(messageId);
     }, [chatIdBySeq]);
+    const handleJumpToSelection = useCallback((target: ChatSelectionJumpTarget) => {
+        if (target.groupSeq !== undefined) {
+            jumpToGroupMessage(target.groupSeq);
+        }
+    }, [jumpToGroupMessage]);
 
     useEffect(() => {
         if (historyLoaded && sourceSeq && chatIdBySeq.has(sourceSeq)) {
@@ -391,6 +397,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
             className="conversation-scroll-transparent-track box-border flex h-full min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-6"
             style={{ overflowAnchor: "none" }} aria-label="群聊记录" data-aipp-slot="butler-group-messages">
             <ButlerQuoteJumpContext.Provider value={jumpToGroupMessage}>
+            <ChatSelectionJumpContext.Provider value={handleJumpToSelection}>
                 <VirtuosoMessageList
                     conversationId={transcriptKey}
                     historyLoaded={historyLoaded}
@@ -428,6 +435,7 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
                     onScrollStateChange={syncScrollState}
                     smartScroll={smartScroll}
                 />
+            </ChatSelectionJumpContext.Provider>
             </ButlerQuoteJumpContext.Provider>
             <div ref={messagesEndRef} className="shrink-0" data-aipp-slot="chat-messages-end-anchor" />
         </div>

@@ -62,6 +62,9 @@ describe("OfficePreviewModal", () => {
 
     function beginSuggestion(text: string) {
         act(() => paneControl.props!.onSelectionChange({ ...selection, selectedText: text }, { x: 130, y: 110 }));
+        // 选中文本后先显示“提意见”按钮，不直接弹出输入框（避免干扰复制）
+        expect(screen.queryByLabelText("调整意见")).toBeNull();
+        fireEvent.click(screen.getByTestId("office-selection-suggest-btn"));
     }
 
     function confirmNote(note: string) {

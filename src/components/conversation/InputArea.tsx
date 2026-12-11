@@ -143,6 +143,10 @@ interface InputAreaProps {
     onPlanModeToggle?: () => void;
     /** 输入框顶部的附加条（如管家引用回复的引用对象），仅桌面端展示 */
     topChip?: ReactNode;
+    /** 输入框顶部的选区建议 / 引用文本徽章栏 */
+    selectionBar?: ReactNode;
+    /** 存在待发送的选区建议或引用文本，即使正文为空也可直接发送 */
+    hasSelectionItems?: boolean;
     /**
      * @ 补全的候选。不传时列出全部助手（普通聊天里 @助手 指定回答者）；
      * 群聊传入本群成员与“所有人”。需由调用方 memo，避免每次渲染重建监听。
@@ -198,6 +202,8 @@ const InputArea = React.memo(
                 planModeSwitching = false,
                 onPlanModeToggle,
                 topChip,
+                selectionBar,
+                hasSelectionItems = false,
                 permissionConversationIds,
                 mentionCandidates,
                 placeholder,
@@ -209,11 +215,29 @@ const InputArea = React.memo(
             const textareaRef = useRef<HTMLTextAreaElement>(null);
             const rootRef = useRef<HTMLDivElement>(null);
             const capsuleRef = useRef<HTMLDivElement>(null);
+            const selectionBarRef = useRef<HTMLDivElement>(null);
+            const [selectionBarHeight, setSelectionBarHeight] = useState(0);
             const showPlanModeToggle = Boolean(onPlanModeToggle) && placement === "bottom";
             const showFooter = placement === "bottom" && (showPlanModeToggle || Boolean(permissionControl) || Boolean(composerActions));
             // 桌面端嵌在上边框；窄窗/移动端保留输入框下方一行
             const showModeLegend = showFooter && !isMobile;
             const topChipHeight = showModeLegend ? TOP_CHIP_HEIGHT_WITH_LEGEND : TOP_CHIP_HEIGHT;
+
+            const hasSelectionBar = Boolean(selectionBar);
+            useLayoutEffect(() => {
+                const bar = selectionBarRef.current;
+                if (!bar || isMobile) {
+                    setSelectionBarHeight(0);
+                    return;
+                }
+                const measure = () => {
+                    setSelectionBarHeight(Math.ceil(bar.getBoundingClientRect().height));
+                };
+                measure();
+                const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+                observer?.observe(bar);
+                return () => observer?.disconnect();
+            }, [hasSelectionBar, isMobile, showModeLegend, topChip]);
 
             useLayoutEffect(() => {
                 const root = rootRef.current;
@@ -520,19 +544,19 @@ const InputArea = React.memo(
                 }
             }, [onContextCommand, aiIsResponsing, fileInfoList, hideSlashCompletion, setInputText]);
 
-            const hasInput = Boolean(inputText.trim() || (allowAttachmentOnlySend && fileInfoList?.length));
+            const hasInput = Boolean(inputText.trim() || hasSelectionItems || (allowAttachmentOnlySend && fileInfoList?.length));
             const isStopAction = aiIsResponsing && !hasInput;
             const waitingForAttachments = !isStopAction && fileInfoList?.some(file => "pending" in file);
             const submit = (emptyPrompt?: string, alternate = false) => {
                 if (waitingForAttachments) return;
                 const text = inputText.trim();
-                if (commandMode && (text === "/compact" || (commandMode === "butler" && text === "/reload"))) {
+                if (commandMode && !hasSelectionItems && (text === "/compact" || (commandMode === "butler" && text === "/reload"))) {
                     void executeCommand(text === "/reload" ? "reload" : "compact");
                 } else {
                     if (!isStopAction) {
                         triggerHaptic("send");
                     }
-                    if (alternate && aiIsResponsing && text && busySendBehavior) {
+                    if (alternate && aiIsResponsing && (text || hasSelectionItems) && busySendBehavior) {
                         handleSend(undefined, busySendBehavior === "queue" ? "interrupt" : "queue");
                     } else {
                         handleSend(emptyPrompt);
@@ -645,7 +669,7 @@ const InputArea = React.memo(
                     restoreInitialHeight();
                 }
                 // eslint-disable-next-line react-hooks/exhaustive-deps
-            }, [inputText, initialHeight, fileInfoList, hasTopChip, topChipHeight, isFocused, isMobile]);
+            }, [inputText, initialHeight, fileInfoList, hasTopChip, topChipHeight, hasSelectionBar, selectionBarHeight, isFocused, isMobile]);
 
             useEffect(() => {
                 if (!isMobile || !window.visualViewport) return;
@@ -1000,8 +1024,11 @@ const InputArea = React.memo(
                     const maxHeight = document.documentElement.clientHeight * 0.35;
                     const newHeight = Math.min(Math.max(textarea.scrollHeight, initialHeight), maxHeight);
                     textarea.style.height = `${newHeight}px`;
-                    const filePad = (fileInfoList?.length ? IMAGE_AREA_HEIGHT : 0) + (topChip ? topChipHeight : 0);
-                    textarea.parentElement!.style.height = `${newHeight + filePad}px`;
+                    const extraPad =
+                        (fileInfoList?.length ? IMAGE_AREA_HEIGHT : 0)
+                        + (topChip ? topChipHeight : 0)
+                        + (selectionBar ? selectionBarHeight : 0);
+                    textarea.parentElement!.style.height = `${newHeight + extraPad}px`;
                 }
             };
 
@@ -1014,8 +1041,11 @@ const InputArea = React.memo(
                 const textarea = textareaRef.current;
                 if (textarea && initialHeight) {
                     textarea.style.height = `${initialHeight}px`;
-                    const filePad = (fileInfoList?.length ? IMAGE_AREA_HEIGHT : 0) + (topChip ? topChipHeight : 0);
-                    textarea.parentElement!.style.height = `${initialHeight + filePad}px`;
+                    const extraPad =
+                        (fileInfoList?.length ? IMAGE_AREA_HEIGHT : 0)
+                        + (topChip ? topChipHeight : 0)
+                        + (selectionBar ? selectionBarHeight : 0);
+                    textarea.parentElement!.style.height = `${initialHeight + extraPad}px`;
                 }
             };
 
@@ -1524,7 +1554,7 @@ const InputArea = React.memo(
             return (
                 <div
                     ref={rootRef}
-                    className={`input-area ${placement} ${isMobile ? 'mobile' : ''} ${showFooter ? 'has-footer' : ''} ${showModeLegend ? 'has-mode-legend' : ''} ${isMobile && hasAttachments ? 'has-attachments' : ''}`}
+                    className={`input-area ${placement} ${isMobile ? 'mobile' : ''} ${showFooter ? 'has-footer' : ''} ${showModeLegend ? 'has-mode-legend' : ''} ${isMobile && hasAttachments ? 'has-attachments' : ''} ${hasSelectionItems ? 'has-selections' : ''}`}
                     data-theme-slot="input-area"
                     data-aipp-slot="chat-input-area"
                     data-attachment-count={attachmentCount}
@@ -1560,6 +1590,15 @@ const InputArea = React.memo(
                                 data-aipp-slot="chat-input-top-chip"
                             >
                                 {topChip}
+                            </div>
+                        ) : null}
+                        {!isMobile && selectionBar ? (
+                            <div
+                                ref={selectionBarRef}
+                                className={`min-w-0 ${!topChip && showModeLegend ? "pt-3" : "pt-1.5"} pb-0.5`}
+                                data-aipp-slot="chat-input-selection-bar"
+                            >
+                                {selectionBar}
                             </div>
                         ) : null}
                         {!isMobile && hasAttachments ? (
@@ -1701,7 +1740,7 @@ const InputArea = React.memo(
                         size={isMobile ? "medium" : placement === "bottom" ? "large" : "medium"}
                         disabled={waitingForAttachments}
                         onClick={event => submit(!aiIsResponsing && !hasInput ? "继续你的工作" : undefined, event.ctrlKey || event.metaKey)}
-                        title={waitingForAttachments ? "正在准备附件" : busySendBehavior && aiIsResponsing && inputText.trim() ? (
+                        title={waitingForAttachments ? "正在准备附件" : busySendBehavior && aiIsResponsing && (inputText.trim() || hasSelectionItems) ? (
                             busySendBehavior === "queue" ? "排队发送（Ctrl/⌘ + Enter 插队）" : "插队发送（Ctrl/⌘ + Enter 排队）"
                         ) : undefined}
                         icon={sendButtonVisual ?? sendButtonIcon ?? defaultSendButtonIcon}
