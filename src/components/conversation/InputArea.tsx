@@ -67,8 +67,9 @@ import {
     isOfficeFileName,
     openOfficePreviewModal,
 } from "@/utils/officeFile";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { toast } from "sonner";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import { previewMobile } from "@/mobile/navigation";
@@ -317,6 +318,50 @@ const InputArea = React.memo(
             );
 
             const isMobilePlatform = useIsMobilePlatform();
+
+            useEffect(() => {
+                if (isMobilePlatform) return;
+
+                let focusFrame: number | undefined;
+                let disposed = false;
+                const scheduleFocus = () => {
+                    if (disposed || focusFrame !== undefined) return;
+                    focusFrame = requestAnimationFrame(() => {
+                        focusFrame = undefined;
+                        const textarea = textareaRef.current;
+                        const active = document.activeElement;
+                        if (!textarea || document.hidden || active === textarea) return;
+                        if (active instanceof HTMLElement &&
+                            (active.matches("input, textarea, select, iframe") || active.isContentEditable)) return;
+                        if (document.querySelector(
+                            'dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
+                        )) return;
+                        textarea.focus({ preventScroll: true });
+                    });
+                };
+                const cancelFocus = () => {
+                    if (focusFrame === undefined) return;
+                    cancelAnimationFrame(focusFrame);
+                    focusFrame = undefined;
+                };
+
+                window.addEventListener("focus", scheduleFocus);
+                window.addEventListener("blur", cancelFocus);
+                const unlisten = isTauri() ? getCurrentWebviewWindow().onFocusChanged(({ payload: focused }) => {
+                    if (focused) scheduleFocus();
+                    else cancelFocus();
+                }).catch(error => {
+                    console.warn("[InputArea] Failed to listen for window focus", error);
+                }) : undefined;
+
+                return () => {
+                    disposed = true;
+                    window.removeEventListener("focus", scheduleFocus);
+                    window.removeEventListener("blur", cancelFocus);
+                    cancelFocus();
+                    void unlisten?.then(stop => stop?.());
+                };
+            }, [isMobilePlatform]);
 
             // 移动端没有独立 artifact 窗口：读取收藏内容后走单 WebView 受限预览
             const openArtifact = useCallback(

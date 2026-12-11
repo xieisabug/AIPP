@@ -2,10 +2,20 @@ import { useState } from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isTauri } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import InputArea from "./InputArea";
 import useFileManagement from "@/hooks/useFileManagement";
 import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
+
+const onFocusChanged = vi.hoisted(() => vi.fn<(handler: (event: { payload: boolean }) => void) => Promise<() => void>>());
+vi.mock("@tauri-apps/api/core", async () => ({
+    ...await import("@/__tests__/mocks/tauri"),
+    isTauri: vi.fn(() => false),
+}));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+    getCurrentWebviewWindow: () => ({ onFocusChanged }),
+}));
 
 vi.mock("../../utils/caretCoordinates", () => ({
     getCaretCoordinates: () => ({
@@ -81,6 +91,69 @@ function InputAreaHarness({
         />
     );
 }
+
+describe("InputArea window focus", () => {
+    beforeEach(() => {
+        clearAllMockHandlers();
+        mockInvokeHandler("get_bang_list", () => []);
+        mockInvokeHandler("get_assistants", () => []);
+        mockInvokeHandler("get_artifacts_for_completion", () => []);
+    });
+
+    it("should focus the composer and keep its draft when the webview regains focus", async () => {
+        render(<><button>聊天记录</button><InputAreaHarness initialText="草稿" /></>);
+        const history = screen.getByRole("button", { name: "聊天记录" });
+        const textarea = screen.getByRole("textbox");
+        history.focus();
+
+        await act(async () => {
+            window.dispatchEvent(new Event("focus"));
+            window.dispatchEvent(new Event("blur"));
+            await new Promise<number>(requestAnimationFrame);
+        });
+        expect(history).toHaveFocus();
+
+        await act(async () => {
+            window.dispatchEvent(new Event("focus"));
+            await new Promise<number>(requestAnimationFrame);
+        });
+        expect(textarea).toHaveFocus();
+        expect(textarea).toHaveValue("草稿");
+    });
+
+    it("should focus the composer in a narrow desktop window when native focus returns", async () => {
+        const stopListening = vi.fn();
+        onFocusChanged.mockResolvedValueOnce(stopListening);
+        vi.mocked(isTauri).mockReturnValueOnce(true);
+        const { unmount } = render(<InputAreaHarness isMobile />);
+        const handleFocusChange = onFocusChanged.mock.lastCall![0];
+
+        await act(async () => {
+            handleFocusChange({ payload: true });
+            await new Promise<number>(requestAnimationFrame);
+        });
+        expect(screen.getByRole("textbox")).toHaveFocus();
+        unmount();
+        await vi.waitFor(() => expect(stopListening).toHaveBeenCalledOnce());
+    });
+
+    it.each(["editor", "dialog"] as const)("should preserve focus in an active %s", async target => {
+        render(<>
+            {target === "editor" ? <input aria-label="会话名称" /> : (
+                <div role="dialog" data-state="open"><button>确认</button></div>
+            )}
+            <InputAreaHarness />
+        </>);
+        const active = target === "editor" ? screen.getByLabelText("会话名称") : screen.getByRole("button", { name: "确认" });
+        active.focus();
+
+        await act(async () => {
+            window.dispatchEvent(new Event("focus"));
+            await new Promise<number>(requestAnimationFrame);
+        });
+        expect(active).toHaveFocus();
+    });
+});
 
 describe("InputArea slash completion", () => {
     let bangList: [string, string, string, unknown?][];

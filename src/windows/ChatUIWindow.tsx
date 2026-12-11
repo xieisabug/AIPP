@@ -867,16 +867,6 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
             requestAnimationFrame(() => conversationUIRef.current?.focus());
         });
 
-        // 监听窗口焦点变化
-        const windowFocusUnlisten = getCurrentWebviewWindow().onFocusChanged(({ payload: focused }) => {
-            if (focused) {
-                // 窗口获得焦点时，使用 requestAnimationFrame 聚焦到输入框
-                requestAnimationFrame(() => {
-                    conversationUIRef.current?.focus();
-                });
-            }
-        });
-
         // 监听窗口隐藏事件，重置状态准备下次打开
         const unlistenHidden = listen("chat-ui-window-hidden", () => {
             console.log("ChatUIWindow hidden, resetting state");
@@ -888,7 +878,6 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
 
         return () => {
             unlisten.then((unlisten) => unlisten());
-            windowFocusUnlisten.then((unlistenFn) => unlistenFn());
             unlistenHidden.then((unlistenFn) => unlistenFn());
             unlistenDraft.then((unlistenFn) => unlistenFn());
         };

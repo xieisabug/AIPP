@@ -45,7 +45,6 @@ function AskWindow() {
     const [query, setQuery] = useState<string>("");
     const [response, setResponse] = useState<string>("");
     const [messageId, setMessageId] = useState<number>(-1);
-    const inputRef = useRef<HTMLTextAreaElement>(null);
     const inputAreaRef = useRef<InputAreaRef>(null);
     const [aiIsResponsing, setAiIsResponsing] = useState<boolean>(false);
     const [copySuccess, setCopySuccess] = useState<boolean>(false);
@@ -253,21 +252,7 @@ function AskWindow() {
         };
 
         // 初始聚焦
-        if (inputRef.current) {
-            inputRef.current.focus();
-        }
-        // 使用新的 InputAreaRef 进行聚焦
         inputAreaRef.current?.focus();
-
-        // 监听窗口焦点变化
-        const unlisten = appWindow.onFocusChanged(({ payload: focused }) => {
-            if (focused) {
-                // 窗口获得焦点时，使用 requestAnimationFrame 聚焦到输入框
-                requestAnimationFrame(() => {
-                    inputAreaRef.current?.focus();
-                });
-            }
-        });
 
         // 监听窗口隐藏事件，重置状态准备下次打开
         const unlistenHidden = listen("ask-window-hidden", () => {
@@ -288,8 +273,6 @@ function AskWindow() {
 
         return () => {
             window.removeEventListener("keydown", handleEscape);
-            // 清理窗口焦点监听
-            unlisten.then((unlistenFn) => unlistenFn());
             // 清理窗口隐藏事件监听
             unlistenHidden.then((unlistenFn) => unlistenFn());
             // 清理逻辑现在由 useConversationEvents hook 处理
