@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
     Bot,
-    Database,
     ExternalLink,
     MessageSquarePlus,
     MessageSquareShare,
@@ -27,7 +26,7 @@ import EmojiPicker from "@/components/ui/emoji-picker";
 import { CatalogTag } from "@/components/config/catalog/CatalogCard";
 import { Notice } from "@/components/config/catalog/DetailParts";
 import { ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
-import { generateRandomDbId, normalizeDbId } from "@/utils/artifactConfig";
+import { ArtifactStorageSetting } from "./ArtifactStorageSetting";
 import { cn } from "@/utils/utils";
 import type { AssistantBasicInfo } from "@/data/ArtifactCollection";
 import {
@@ -58,7 +57,6 @@ interface FormValues {
     icon: string;
     description: string;
     tags: string;
-    dbId: string;
     assistantId: string;
 }
 
@@ -68,7 +66,6 @@ function valuesOf(artifact: ArtifactCollectionRecord): FormValues {
         icon: artifact.icon || "",
         description: artifact.description || "",
         tags: artifact.tags || "",
-        dbId: artifact.db_id || "",
         assistantId: typeof artifact.assistant_id === "number" ? String(artifact.assistant_id) : "none",
     };
 }
@@ -129,7 +126,6 @@ export default function ArtifactCollectionDetail({
         }
         setSaving(true);
         try {
-            const dbChanged = values.dbId !== baseline.dbId;
             const assistantChanged = values.assistantId !== baseline.assistantId;
             await invoke("update_artifact_collection", {
                 request: {
@@ -138,7 +134,7 @@ export default function ArtifactCollectionDetail({
                     icon: values.icon || null,
                     description: values.description.trim(),
                     tags: values.tags.trim(),
-                    db_id: dbChanged ? values.dbId.trim() : null,
+                    db_id: null,
                     assistant_id: assistantChanged && values.assistantId !== "none" ? parseInt(values.assistantId, 10) : null,
                 },
             });
@@ -274,19 +270,8 @@ export default function ArtifactCollectionDetail({
 
             <Section title="运行时绑定" slot="artifact-collection-runtime">
                 <div className="grid gap-4 md:grid-cols-2">
-                    <Field label="数据库标识" htmlFor="artifact-detail-db" icon={<Database />}>
-                        <div className="flex gap-2">
-                            <Input
-                                id="artifact-detail-db"
-                                value={values.dbId}
-                                onChange={(event) => set("dbId", normalizeDbId(event.target.value))}
-                                placeholder="未绑定（如 artifact-xxxx）"
-                            />
-                            <Button type="button" variant="outline" className="shrink-0" onClick={() => set("dbId", generateRandomDbId())}>
-                                随机
-                            </Button>
-                        </div>
-                    </Field>
+                    {["react", "vue", "jsx"].includes(artifact.artifact_type) &&
+                        <ArtifactStorageSetting key={artifact.id} target={{ kind: "collection", id: artifact.id }} />}
                     <Field label="关联助手" icon={<Bot />}>
                         <Select value={values.assistantId} onValueChange={(value) => set("assistantId", value)}>
                             <SelectTrigger className="w-full" aria-label="关联助手">

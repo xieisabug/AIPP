@@ -1,3 +1,4 @@
+use super::storage::{database, StorageTarget};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use tauri::State;
@@ -37,21 +38,6 @@ pub struct DbBatchExecuteRequest {
     pub sql: String,
 }
 
-fn database_for_read(
-    app: &tauri::AppHandle, db_id: &str, version: Option<&ArtifactVersionRef>,
-) -> Result<ArtifactDataDatabase, String> {
-    if let Some(version) = version {
-        let (read_only, bound_db) = version.access(app)?;
-        if read_only {
-            if bound_db.as_deref() != Some(db_id) {
-                return Err("只能读取该版本发布时绑定的数据库".into());
-            }
-            return ArtifactDataDatabase::open_read_only(app, db_id);
-        }
-    }
-    ArtifactDataDatabase::new(app, db_id)
-}
-
 fn require_writable_version(app: &tauri::AppHandle, version: Option<&ArtifactVersionRef>) -> Result<(), String> {
     if let Some(version) = version {
         if version.access(app)?.0 {
@@ -66,9 +52,9 @@ fn require_writable_version(app: &tauri::AppHandle, version: Option<&ArtifactVer
 pub fn artifact_db_query(
     app_handle: tauri::AppHandle,
     request: DbQueryRequest,
-    preview_version: Option<ArtifactVersionRef>,
+    target: StorageTarget,
 ) -> Result<QueryResult, String> {
-    let db = database_for_read(&app_handle, &request.db_id, preview_version.as_ref())?;
+    let db = database(&app_handle, &target, &request.db_id, false)?;
     db.query(&request.sql, request.params)
 }
 
@@ -77,10 +63,9 @@ pub fn artifact_db_query(
 pub fn artifact_db_execute(
     app_handle: tauri::AppHandle,
     request: DbExecuteRequest,
-    preview_version: Option<ArtifactVersionRef>,
+    target: StorageTarget,
 ) -> Result<ExecuteResult, String> {
-    require_writable_version(&app_handle, preview_version.as_ref())?;
-    let db = ArtifactDataDatabase::new(&app_handle, &request.db_id)?;
+    let db = database(&app_handle, &target, &request.db_id, true)?;
     db.execute(&request.sql, request.params)
 }
 
@@ -89,10 +74,9 @@ pub fn artifact_db_execute(
 pub fn artifact_db_batch_execute(
     app_handle: tauri::AppHandle,
     request: DbBatchExecuteRequest,
-    preview_version: Option<ArtifactVersionRef>,
+    target: StorageTarget,
 ) -> Result<(), String> {
-    require_writable_version(&app_handle, preview_version.as_ref())?;
-    let db = ArtifactDataDatabase::new(&app_handle, &request.db_id)?;
+    let db = database(&app_handle, &target, &request.db_id, true)?;
     db.execute_batch(&request.sql)
 }
 
@@ -101,9 +85,9 @@ pub fn artifact_db_batch_execute(
 pub fn artifact_db_get_tables(
     app_handle: tauri::AppHandle,
     db_id: String,
-    preview_version: Option<ArtifactVersionRef>,
+    target: StorageTarget,
 ) -> Result<Vec<TableInfo>, String> {
-    let db = database_for_read(&app_handle, &db_id, preview_version.as_ref())?;
+    let db = database(&app_handle, &target, &db_id, false)?;
     db.get_tables()
 }
 
@@ -113,10 +97,16 @@ pub fn artifact_db_get_columns(
     app_handle: tauri::AppHandle,
     db_id: String,
     table_name: String,
-    preview_version: Option<ArtifactVersionRef>,
+    target: StorageTarget,
 ) -> Result<Vec<String>, String> {
-    let db = database_for_read(&app_handle, &db_id, preview_version.as_ref())?;
+    let db = database(&app_handle, &target, &db_id, false)?;
     db.get_table_columns(&table_name)
+}
+
+#[tauri::command]
+pub fn artifact_db_transaction(app_handle: tauri::AppHandle, target: StorageTarget, db_id: String,
+    statements: Vec<super::artifact_data_db::Statement>) -> Result<Vec<ExecuteResult>, String> {
+    database(&app_handle, &target, &db_id, true)?.transaction(&statements)
 }
 
 /// 检查数据库是否存在

@@ -16,6 +16,7 @@ pub mod references;
 #[cfg(test)]
 mod references_tests;
 pub mod shared_components;
+pub mod storage;
 pub mod vue_preview;
 pub mod versions;
 pub mod vue_runner;

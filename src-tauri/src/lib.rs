@@ -904,6 +904,8 @@ pub fn run() {
             scheduled_task_db.create_tables()?;
             api::assistant_api::type_switch::recover_revisions(&app_handle)?;
             artifacts_db.create_tables()?;
+            crate::artifacts::storage::migrate_legacy_bindings(&artifacts_db.conn,
+                &app_handle.path().app_data_dir()?.join("artifact_workspaces")).map_err(std::io::Error::other)?;
             skill_db.create_tables()?;
 
             // Migration: Remove old Claude Code agents/rules skill configs
@@ -1431,6 +1433,10 @@ pub fn run() {
             get_artifacts_statistics,
             get_artifacts_for_completion,
             // Artifact bridge API
+            crate::artifacts::storage::artifact_storage_binding,
+            crate::artifacts::storage::artifact_storage_choices,
+            crate::artifacts::storage::set_artifact_storage,
+            crate::artifacts::artifact_bridge_api::artifact_db_transaction,
             artifact_db_query,
             artifact_db_execute,
             artifact_db_batch_execute,

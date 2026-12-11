@@ -10,9 +10,11 @@ import type {
     AiAskResponse,
 } from '@/data/ArtifactCollection';
 
+import type { StorageTarget } from "./useArtifactStorage";
+
 export interface BridgeMessage {
     id: string;
-    type: 'db_query' | 'db_execute' | 'db_batch_execute' | 'db_get_tables' | 'db_get_columns' | 'ai_ask' | 'get_config' | 'get_assistants';
+    type: 'db_query' | 'db_transaction' | 'db_execute' | 'db_batch_execute' | 'db_get_tables' | 'db_get_columns' | 'ai_ask' | 'get_config' | 'get_assistants';
     payload: unknown;
 }
 
@@ -30,6 +32,7 @@ export interface UseArtifactBridgeOptions {
     config: ArtifactBridgeConfig;
     /** 宿主选择的会话版本，仅由宿主传给后端。 */
     previewVersion?: ArtifactVersionRef;
+    storageTarget?: StorageTarget;
     /** 允许的 origin（默认 localhost） */
     allowedOrigins?: string[];
 }
@@ -60,7 +63,7 @@ export function resolveBoundTarget<T extends string | number>(
                 : '此 Artifact 未绑定 AI 助手，不能调用其他助手');
         }
         throw new Error(kind === 'db'
-            ? 'No database ID configured'
+            ? '此 Artifact 未绑定数据库'
             : '未配置 AI 助手，请在 Artifact 设置中选择一个助手');
     }
     if (hasRequest && String(requested) !== String(bound)) {
@@ -76,8 +79,11 @@ export function iframeTargetOrigin(iframe: HTMLIFrameElement | null, allowedOrig
     const src = iframe?.src;
     if (!src) return null;
     try {
-        const origin = new URL(src).origin;
-        return allowedOrigins.some((allowed) => origin.startsWith(allowed)) ? origin : null;
+        const url = new URL(src);
+        return allowedOrigins.some((allowed) => {
+            const rule = new URL(allowed);
+            return rule.protocol === url.protocol && rule.hostname === url.hostname && (!rule.port || rule.port === url.port);
+        }) ? url.origin : null;
     } catch {
         return null;
     }
@@ -90,26 +96,27 @@ export function iframeTargetOrigin(iframe: HTMLIFrameElement | null, allowedOrig
  * 通过 postMessage 接收请求，调用 Tauri 命令，返回结果
  */
 export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifactBridgeReturn {
-    const { iframeRef, config, previewVersion, allowedOrigins = ['http://localhost', 'https://localhost'] } = options;
+    const { iframeRef, config, previewVersion, storageTarget, allowedOrigins = ['http://localhost', 'https://localhost'] } = options;
     const [isConnected, setIsConnected] = useState(false);
     const configRef = useRef(config);
     const versionRef = useRef(previewVersion);
+    const targetRef = useRef(storageTarget);
 
     // 保持 config 最新
     useLayoutEffect(() => {
         configRef.current = config;
         versionRef.current = previewVersion;
-    }, [config, previewVersion]);
+        targetRef.current = storageTarget;
+    }, [config, previewVersion, storageTarget]);
 
     const invokeForPreview = useCallback(<T>(command: string, args: Record<string, unknown>) => {
+        if (command.startsWith('artifact_db_')) {
+            if (!targetRef.current) throw new Error('无法识别此 Artifact 的数据库绑定');
+            return invoke<T>(command, { ...args, target: targetRef.current });
+        }
         const version = versionRef.current;
         return invoke<T>(command, version ? { ...args, previewVersion: version } : args);
     }, []);
-
-    // 验证消息来源
-    const isValidOrigin = useCallback((origin: string): boolean => {
-        return allowedOrigins.some(allowed => origin.startsWith(allowed));
-    }, [allowedOrigins]);
 
     // 处理数据库查询
     const handleDbQuery = useCallback(async (dbId: string, sql: string, params: unknown[]): Promise<DbQueryResult> => {
@@ -171,7 +178,7 @@ export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifac
         if (!iframeWindow || event.source !== iframeWindow) {
             return;
         }
-        if (!isValidOrigin(event.origin)) {
+        if (event.origin !== iframeTargetOrigin(iframeRef.current, allowedOrigins)) {
             return;
         }
 
@@ -186,7 +193,7 @@ export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifac
             const currentConfig = configRef.current;
             const dbId = currentConfig.db_id;
             const assistantId = currentConfig.assistant_id;
-            if (currentConfig.read_only && ['db_execute', 'db_batch_execute', 'ai_ask'].includes(message.type)) {
+            if (currentConfig.read_only && ['db_execute', 'db_batch_execute', 'db_transaction', 'ai_ask'].includes(message.type)) {
                 throw new Error('旧版仅供查看，请切换到最新版后再操作');
             }
 
@@ -204,6 +211,14 @@ export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifac
                     const targetDbId = resolveBoundTarget(dbId, payload.db_id, 'db');
                     const result = await handleDbExecute(targetDbId, payload.sql, payload.params || []);
                     response = { id: message.id, success: true, data: result };
+                    break;
+                }
+
+                case 'db_transaction': {
+                    const payload = message.payload as { statements: unknown[]; db_id?: string };
+                    const targetDbId = resolveBoundTarget(dbId, payload.db_id, 'db');
+                    const data = await invokeForPreview('artifact_db_transaction', { dbId: targetDbId, statements: payload.statements });
+                    response = { id: message.id, success: true, data };
                     break;
                 }
 
@@ -276,7 +291,7 @@ export function useArtifactBridge(options: UseArtifactBridgeOptions): UseArtifac
         if (iframeRef.current?.contentWindow === iframeWindow) {
             iframeWindow.postMessage(response, event.origin);
         }
-    }, [isValidOrigin, handleDbQuery, handleDbExecute, handleDbBatchExecute, handleDbGetTables, handleDbGetColumns, handleAiAsk, handleGetAssistants, iframeRef]);
+    }, [invokeForPreview, allowedOrigins, handleDbQuery, handleDbExecute, handleDbBatchExecute, handleDbGetTables, handleDbGetColumns, handleAiAsk, handleGetAssistants, iframeRef]);
 
     // 发送配置到 iframe：只发给 iframe 当前地址的 origin，页面跳到外站后不会再收到绑定信息
     const sendConfig = useCallback(() => {

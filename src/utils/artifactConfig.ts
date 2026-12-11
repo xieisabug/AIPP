@@ -7,16 +7,6 @@ const ARTIFACT_RUNTIME_CONFIG_PREFIX = 'artifact_config_';
 // Legacy key for migration
 const LEGACY_ARTIFACT_RUNTIME_CONFIG_KEY = 'artifact_preview_config';
 
-export function generateRandomDbId(): string {
-    const timestamp = Date.now().toString(36);
-    const randomPart = Math.random().toString(36).slice(2, 8);
-    return `artifact-${timestamp}-${randomPart}`;
-}
-
-export function normalizeDbId(value: string): string {
-    return value.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-}
-
 /**
  * Get the storage key for a specific conversation
  */
@@ -42,25 +32,16 @@ export function loadArtifactRuntimeConfig(conversationId?: string | number): Art
         const stored = window.localStorage.getItem(key);
         if (stored) {
             const parsed = JSON.parse(stored) as ArtifactRuntimeConfig;
-            const dbId = parsed.db_id ? normalizeDbId(parsed.db_id) : '';
-            const assistantId = typeof parsed.assistant_id === 'number' ? parsed.assistant_id : undefined;
-            const normalized = {
-                db_id: dbId || generateRandomDbId(),
-                assistant_id: assistantId,
+            return {
+                db_id: typeof parsed.db_id === 'string' ? parsed.db_id : undefined,
+                assistant_id: typeof parsed.assistant_id === 'number' ? parsed.assistant_id : undefined,
             };
-            if (dbId !== parsed.db_id) {
-                persistArtifactRuntimeConfig(normalized, conversationId);
-            }
-            return normalized;
         }
     } catch {
         // ignore invalid storage entries
     }
 
-    // Generate new config for this conversation
-    const fallback = { db_id: generateRandomDbId() };
-    persistArtifactRuntimeConfig(fallback, conversationId);
-    return fallback;
+    return {};
 }
 
 /**
@@ -74,11 +55,8 @@ export function persistArtifactRuntimeConfig(config: ArtifactRuntimeConfig, conv
     const key = getConfigKey(conversationId);
 
     try {
-        const payload: ArtifactRuntimeConfig = {};
-        const dbId = config.db_id ? normalizeDbId(config.db_id) : '';
-        if (dbId) {
-            payload.db_id = dbId;
-        }
+        // Keep the old DB name only as a hint for manually reconnecting legacy data.
+        const payload: ArtifactRuntimeConfig = { db_id: loadArtifactRuntimeConfig(conversationId).db_id };
         if (typeof config.assistant_id === 'number') {
             payload.assistant_id = config.assistant_id;
         }

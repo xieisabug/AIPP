@@ -59,6 +59,8 @@ pub struct ShowArtifactRequest {
     pub title: Option<String>,
     pub language: Option<String>,
     pub preview_type: Option<String>,
+    #[serde(default)]
+    pub uses_database: bool,
     pub db_id: Option<String>,
     pub assistant_id: Option<i64>,
 }
@@ -341,6 +343,21 @@ pub fn show_artifact(
     let title = request.title.clone().unwrap_or_else(|| artifact_key.clone());
     let files = collect_artifact_files(&artifact_dir_absolute)?;
 
+    if request.uses_database {
+        let entry_code = fs::read_to_string(&entry_absolute).map_err(|error| error.to_string())?;
+        let project = files.iter().cloned().map(|name| (name, String::new())).collect();
+        if !matches!(language.as_str(), "react" | "jsx" | "tsx" | "vue" | "ts" | "js")
+            || super::versions::references_sibling_files(&project, &entry_file, &entry_code)
+        {
+            return Err("数据库绑定需要单文件 React 或 Vue 组件".into());
+        }
+    }
+
+    let db_id = super::storage::published_binding(
+        app_handle, request.conversation_id, &artifact_key, &title, request.uses_database,
+        request.db_id.as_deref(),
+    )?;
+
     let mut entry_to_persist = ArtifactManifestEntry {
         artifact_key: artifact_key.clone(),
         title,
@@ -352,7 +369,7 @@ pub fn show_artifact(
         files,
         created_at: now.clone(),
         updated_at: now.clone(),
-        db_id: request.db_id.clone(),
+        db_id,
         assistant_id: request.assistant_id,
     };
 
@@ -362,9 +379,6 @@ pub fn show_artifact(
         entry_to_persist.created_at = existing.created_at.clone();
         if request.title.is_none() && !existing.title.trim().is_empty() {
             entry_to_persist.title = existing.title.clone();
-        }
-        if request.db_id.is_none() {
-            entry_to_persist.db_id = existing.db_id.clone();
         }
         if request.assistant_id.is_none() {
             entry_to_persist.assistant_id = existing.assistant_id;
@@ -1424,6 +1438,30 @@ pub fn remove_conversation_workspace(app_handle: &AppHandle, conversation_id: i6
             tracing::warn!(conversation_id, error = %e, "Failed to remove artifact workspace of deleted conversation");
         }
     }
+}
+
+/// Import the explicit database names from pre-upgrade publications once. Later workspace edits
+/// cannot grant a binding; subsequent publications use the host metadata database.
+pub(super) fn legacy_storage_entries(root: &Path) -> Result<Vec<(i64, String, String, String)>, String> {
+    let mut entries = Vec::new();
+    if !root.exists() { return Ok(entries); }
+    for dir in fs::read_dir(root).map_err(|e| e.to_string())? {
+        let dir = dir.map_err(|e| e.to_string())?;
+        let Some(cid) = dir.file_name().to_str().and_then(|n| n.strip_prefix("conversation_"))
+            .and_then(|value| value.parse::<i64>().ok()) else { continue };
+        let manifest_path = dir.path().join(".aipp/artifacts.json");
+        if !manifest_path.is_file() { continue; }
+        let context = WorkspaceContext { workspace_path: dir.path(), manifest_path };
+        match read_manifest(&context, cid) {
+            Ok(manifest) => for item in manifest.artifacts {
+                if let Some(id) = item.db_id.filter(|id| super::artifact_data_db::ArtifactDataDatabase::validate_db_id(id).is_ok()) {
+                    entries.push((cid, item.artifact_key, item.title, id));
+                }
+            },
+            Err(error) => tracing::warn!(cid, error, "Cannot import legacy Artifact bindings"),
+        }
+    }
+    Ok(entries)
 }
 
 fn ensure_workspace_context(

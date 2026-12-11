@@ -100,6 +100,20 @@ impl ArtifactsDatabase {
             [],
         )?;
 
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS artifact_storage (
+                owner TEXT PRIMARY KEY, private_id TEXT NOT NULL UNIQUE, selected_id TEXT, title TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS artifact_storage_collection (
+                collection_id INTEGER PRIMARY KEY REFERENCES artifacts_collection(id) ON DELETE CASCADE,
+                owner TEXT NOT NULL
+             );
+             CREATE TRIGGER IF NOT EXISTS artifact_storage_unlink AFTER DELETE ON artifacts_collection BEGIN
+                DELETE FROM artifact_storage_collection WHERE collection_id=OLD.id;
+                DELETE FROM artifact_storage WHERE owner='collection:' || OLD.id;
+             END;"
+        )?;
+
         // Create index for faster searching
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_artifacts_collection_type ON artifacts_collection(artifact_type);",
@@ -116,6 +130,18 @@ impl ArtifactsDatabase {
         let _ = self
             .conn
             .execute("ALTER TABLE artifacts_collection ADD COLUMN assistant_id INTEGER", []);
+        // A synced or legacy update may explicitly select another database for just this collection.
+        // Keep links for local shared changes (the owner row is updated first).
+        self.conn.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS artifact_storage_external_binding AFTER UPDATE OF db_id ON artifacts_collection
+             WHEN OLD.db_id IS NOT NEW.db_id AND EXISTS (
+                 SELECT 1 FROM artifact_storage_collection m JOIN artifact_storage s ON s.owner=m.owner
+                 WHERE m.collection_id=NEW.id AND s.selected_id IS NOT NEW.db_id)
+             BEGIN
+                DELETE FROM artifact_storage_collection WHERE collection_id=NEW.id;
+                DELETE FROM artifact_storage WHERE owner='collection:' || NEW.id;
+             END;"
+        )?;
         // 来源会话里的 Artifact 版本（本机 ID，不同步）
         let _ = self.conn.execute("ALTER TABLE artifacts_collection ADD COLUMN source TEXT", []);
 

@@ -297,6 +297,16 @@ pub async fn run_artifacts(
         Some(detail) => (detail.db_id.clone(), detail.assistant_id),
         None => (db_id, assistant_id),
     };
+    let mut storage_target = None;
+    if pinned.is_none() && (matches!(lang, "react" | "vue" | "jsx" | "tsx") || is_react_component(input_str) || is_vue_component(input_str)) {
+        let key = match (conversation_id, artifact_key.as_deref()) {
+            (Some(cid), Some(key)) => format!("source:{cid}:{key}"),
+            _ => format!("preview:{}:{}", conversation_id.unwrap_or_default(),
+                Uuid::new_v5(&Uuid::NAMESPACE_OID, input_str.as_bytes())),
+        };
+        storage_target = Some(super::storage::register_preview(&app_handle, key,
+            artifact_key.as_deref().unwrap_or("临时预览")).map_err(AppError::RunCodeError)?);
+    }
     let version = pinned.as_ref().map(|detail| detail.summary.version);
     let is_project = pinned.as_ref().is_some_and(|detail| detail.summary.multi_file);
     let input_str: &str = pinned_code.as_deref().unwrap_or(input_str);
@@ -372,7 +382,7 @@ pub async fn run_artifacts(
         "entry_file": detail.summary.entry_file,
         "multi_file": detail.summary.multi_file,
         "read_only": read_only,
-    }));
+    })).or_else(|| storage_target.map(|target| serde_json::json!({ "storage_target": target })));
     if let Some(viewer_type) = viewer_only_type(lang, is_project, read_only) {
         if let Some(window) = app_handle.get_webview_window(target_window) {
             let _ = window.emit_to(window.label(), 

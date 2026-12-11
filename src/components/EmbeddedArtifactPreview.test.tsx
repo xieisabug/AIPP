@@ -13,7 +13,7 @@ import EmbeddedArtifactPreview from "./EmbeddedArtifactPreview";
 
 vi.mock("@/hooks/useTheme", () => ({ useTheme: () => ({ resolvedTheme: "light" }) }));
 vi.mock("@/components/artifact/MarkdownPreview", () => ({ default: ({ code }: { code: string }) => <p>{code}</p> }));
-vi.mock("@/components/window/WindowTitleBar", () => ({ WindowControls: () => null }));
+vi.mock("@/components/window/WindowTitleBar", () => ({ WindowControls: () => null, useMacOverlayTitleBar: () => false, useCustomWindowControls: () => false, useFramelessTitleBar: () => false, dragRegionProps: () => ({}) }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
     getCurrentWebviewWindow: () => ({ label: "artifact_preview", onCloseRequested: async () => () => {} }),
 }));

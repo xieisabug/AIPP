@@ -1695,6 +1695,7 @@ pub async fn execute_aipp_builtin_tool(
                             .get("preview_type")
                             .and_then(|v| v.as_str())
                             .map(|v| v.to_string()),
+                        uses_database: args.get("uses_database").and_then(|v| v.as_bool()).unwrap_or(false),
                         db_id: args.get("db_id").and_then(|v| v.as_str()).map(|v| v.to_string()),
                         assistant_id: argument_i64(&args, "assistant_id"),
                     };

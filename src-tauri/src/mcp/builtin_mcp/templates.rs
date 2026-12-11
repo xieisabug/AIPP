@@ -1364,9 +1364,10 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                             "type": "string",
                             "description": "可选。预览类型，不传则自动推断"
                         },
+                        "uses_database": { "type": "boolean", "description": "单文件 React/Vue 需要保存数据时设为 true，宿主分配并沿用专用库。" },
                         "db_id": {
                             "type": "string",
-                            "description": "可选。绑定一个持久数据库：自定义名称（字母、数字、_、-，最长 64），首次使用自动创建，同名即共享数据。绑定后 Artifact 可通过 AIPP SDK 读写该数据库"
+                            "description": "兼容旧版发布参数。新工具使用 uses_database；连接已有数据库由用户在绑定设置中选择。"
                         },
                         "assistant_id": {
                             "type": "number",

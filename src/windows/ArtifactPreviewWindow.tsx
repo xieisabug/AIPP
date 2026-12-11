@@ -2,7 +2,7 @@ import { SavedChoicePreview, readPreviewReference } from "@/components/choices/C
 import { useArtifactVersionBuild } from "@/hooks/useArtifactVersionBuild";
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { BookmarkPlus, Bot, Database, Settings2 } from "lucide-react";
+import { BookmarkPlus, Bot, Settings2 } from "lucide-react";
 import "../styles/ArtifactPreviewWIndow.css";
 import EnvironmentInstallDialog from "../components/EnvironmentInstallDialog";
 import SaveArtifactDialog from "../components/SaveArtifactDialog";
@@ -14,15 +14,14 @@ import type { ArtifactData } from "../hooks/useArtifactEvents";
 import { elementCapture } from "@/components/artifact/elementCapture";
 import { requestArtifactFix } from "@/utils/artifactFixRequest";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { useArtifactStorage } from "@/hooks/useArtifactStorage";
+import { ArtifactStorageSetting } from "@/components/artifact/ArtifactStorageSetting";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { AssistantBasicInfo } from "@/data/ArtifactCollection";
 import {
-    generateRandomDbId,
     loadArtifactRuntimeConfig,
-    normalizeDbId,
     persistArtifactRuntimeConfig,
 } from "@/utils/artifactConfig";
 
@@ -53,17 +52,10 @@ export default function ArtifactPreviewWindow() {
             setRuntimeConfig({ db_id: data.db_id ?? undefined, assistant_id: data.assistant_id ?? undefined });
             return;
         }
-        // 数据里带绑定时优先，否则沿用本会话的临时配置
         const sessionConfig = loadArtifactRuntimeConfig(convId);
-        const hasOverride = Boolean(data.db_id) || typeof data.assistant_id === "number";
-        const next: RuntimeConfig = hasOverride
-            ? {
-                  db_id: data.db_id || sessionConfig.db_id,
-                  assistant_id: typeof data.assistant_id === "number" ? data.assistant_id : sessionConfig.assistant_id,
-              }
-            : sessionConfig;
+        const next = { db_id: data.db_id, assistant_id: data.assistant_id ?? sessionConfig.assistant_id };
         setRuntimeConfig(next);
-        if (hasOverride) persistArtifactRuntimeConfig(next, convId);
+        if (data.assistant_id != null) persistArtifactRuntimeConfig(next, convId);
     }, []);
 
     const session = useArtifactPreviewSession({
@@ -127,7 +119,11 @@ export default function ArtifactPreviewWindow() {
         content !== null && ["vue", "react", "html", "svg", "markdown", "md", "mermaid", "project"].includes(content.type);
     const conversationId = session.conversationId;
 
-    const hasRuntimeBinding = Boolean(runtimeConfig.db_id || runtimeConfig.assistant_id);
+    const storageTarget = content?.type === "react" || content?.type === "vue"
+        ? session.previewVersion ? { kind: "version" as const, ...session.previewVersion } : content.data.storage_target
+        : undefined;
+    const storage = useArtifactStorage(storageTarget);
+    const hasRuntimeBinding = Boolean(storage.binding?.db_id || runtimeConfig.assistant_id);
 
     const actions = content && (
         <>
@@ -150,35 +146,9 @@ export default function ArtifactPreviewWindow() {
                 </PopoverTrigger>
                 <PopoverContent align="end" className="w-80 rounded-xl p-4">
                     <div className="space-y-4">
-                        <div>
-                            <div className="text-sm font-medium text-foreground">运行时绑定</div>
-                            <p className="mt-0.5 text-xs text-muted-foreground">未保存时也可连接本地数据库或助手</p>
-                        </div>
-                        <div className="space-y-1.5">
-                            <Label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                <Database className="size-3.5" />
-                                数据库标识
-                            </Label>
-                            <div className="flex gap-2">
-                                <Input
-                                    value={runtimeConfig.db_id || ""}
-                                    onChange={(event) =>
-                                        updateRuntimeConfig({ db_id: normalizeDbId(event.target.value) || undefined })
-                                    }
-                                    placeholder="artifact-xxxx"
-                                    className="h-8 text-xs"
-                                />
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    className="h-8 px-2.5 text-xs"
-                                    onClick={() => updateRuntimeConfig({ db_id: generateRandomDbId() })}
-                                >
-                                    随机
-                                </Button>
-                            </div>
-                            <p className="text-[11px] text-muted-foreground">仅支持字母、数字、下划线和连字符</p>
-                        </div>
+                        <div className="text-sm font-medium text-foreground">运行时绑定</div>
+                        {storageTarget && <ArtifactStorageSetting key={JSON.stringify(storageTarget)}
+                            target={storageTarget} legacyId={loadArtifactRuntimeConfig(conversationId).db_id} />}
                         <div className="space-y-1.5">
                             <Label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                                 <Bot className="size-3.5" />
@@ -220,9 +190,10 @@ export default function ArtifactPreviewWindow() {
                         artifactType: content.type === "md" ? "markdown" : content.type === "project" ? "html" : content.type,
                         code: content.code,
                         choiceReference,
-                        initialDbId: runtimeConfig.db_id,
+                        initialDbId: storageTarget ? storage.binding?.db_id ?? undefined : runtimeConfig.db_id,
                         initialAssistantId: runtimeConfig.assistant_id,
                         source: session.previewVersion,
+                        storageTarget,
                     })}
                 >
                     <BookmarkPlus className="size-3.5" />
@@ -255,6 +226,7 @@ export default function ArtifactPreviewWindow() {
                     title={content?.data.name}
                     buildLogs={session.logs}
                     bridgeConfig={runtimeConfig}
+                    storageTarget={storageTarget}
                     previewVersion={session.previewVersion}
                     readOnly={session.readOnly}
                     actions={actions}

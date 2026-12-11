@@ -34,6 +34,7 @@ export interface ArtifactData {
     last_used_time?: string;
     use_count?: number;
     db_id?: string;
+    storage_target?: import("./useArtifactStorage").StorageTarget;
     assistant_id?: number;
     conversation_id?: number;
     request_id?: string;

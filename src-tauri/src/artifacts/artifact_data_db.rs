@@ -24,6 +24,13 @@ pub struct ExecuteResult {
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Statement {
+    pub sql: String,
+    #[serde(default)]
+    pub params: Vec<JsonValue>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct TableInfo {
     pub name: String,
     pub sql: String,
@@ -39,7 +46,7 @@ impl ArtifactDataDatabase {
     }
 
     /// 验证 db_id 是否合法（防止路径注入）
-    fn validate_db_id(db_id: &str) -> Result<(), String> {
+    pub(super) fn validate_db_id(db_id: &str) -> Result<(), String> {
         if db_id.is_empty() {
             return Err("db_id cannot be empty".to_string());
         }
@@ -68,6 +75,7 @@ impl ArtifactDataDatabase {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
             .map_err(|e| format!("Failed to set pragmas: {}", e))?;
 
+        Self::authorize_writes(&conn, false);
         Ok(ArtifactDataDatabase { conn })
     }
 
@@ -91,11 +99,43 @@ impl ArtifactDataDatabase {
         Self { conn }
     }
 
+    fn authorize_writes(conn: &Connection, managed_transaction: bool) {
+        use rusqlite::hooks::{AuthAction::*, AuthContext, Authorization};
+        conn.authorizer(Some(move |context: AuthContext<'_>| {
+            let allowed = match context.action {
+                Attach { .. } | Detach { .. } | Unknown { .. } => false,
+                CreateVtable { module_name, .. } | DropVtable { module_name, .. } =>
+                    matches!(module_name.to_ascii_lowercase().as_str(), "fts3" | "fts4" | "fts5" | "rtree" | "rtree_i32"),
+                Transaction { .. } | Savepoint { .. } => !managed_transaction,
+                Function { function_name } => !matches!(function_name.to_ascii_lowercase().as_str(), "load_extension" | "readfile" | "writefile"),
+                Pragma { pragma_name, .. } => matches!(pragma_name.to_ascii_lowercase().as_str(),
+                    "table_info" | "table_xinfo" | "table_list" | "index_list" | "index_info" |
+                    "index_xinfo" | "foreign_key_list" | "foreign_keys" | "foreign_key_check" | "user_version"),
+                _ => true,
+            };
+            if allowed { Authorization::Allow } else { Authorization::Deny }
+        }));
+    }
+
+    /// 所有参数化操作共用一个事务。调用方不能提前提交或回滚。
+    pub fn transaction(&mut self, statements: &[Statement]) -> Result<Vec<ExecuteResult>, String> {
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        Self::authorize_writes(&tx, true);
+        let result: Result<Vec<_>, String> = statements.iter()
+            .map(|s| Self::execute_on(&tx, &s.sql, &s.params))
+            .collect();
+        Self::authorize_writes(&tx, false);
+        let results = result?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(results)
+    }
+
     /// 执行查询语句 (SELECT)
     pub fn query(&self, sql: &str, params: Vec<JsonValue>) -> Result<QueryResult, String> {
         let mut stmt =
             self.conn.prepare(sql).map_err(|e| format!("Failed to prepare statement: {}", e))?;
 
+        if !stmt.readonly() { return Err("查询只能读取数据".into()); }
         // 获取列名
         let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
 
@@ -126,18 +166,22 @@ impl ArtifactDataDatabase {
 
     /// 执行修改语句 (INSERT/UPDATE/DELETE/CREATE/DROP)
     pub fn execute(&self, sql: &str, params: Vec<JsonValue>) -> Result<ExecuteResult, String> {
-        // 转换参数
-        let params_vec: Vec<Box<dyn rusqlite::ToSql>> =
-            params.iter().map(|v| json_to_sql_param(v)).collect();
+        Self::execute_on(&self.conn, sql, &params)
+    }
 
+    fn execute_on(conn: &Connection, sql: &str, params: &[JsonValue]) -> Result<ExecuteResult, String> {
+        let params_vec: Vec<_> = params.iter().map(json_to_sql_param).collect();
         let param_refs: Vec<&dyn rusqlite::ToSql> = params_vec.iter().map(|b| b.as_ref()).collect();
-
-        let rows_affected = self
-            .conn
-            .execute(sql, param_refs.as_slice())
+        let mut batch = rusqlite::Batch::new(conn, sql);
+        let mut statement = batch.next().map_err(|e| e.to_string())?.ok_or("缺少 SQL 语句")?;
+        if batch.next().map_err(|e| e.to_string())?.is_some() {
+            return Err("每项写操作只接受一条 SQL 语句".into());
+        }
+        let rows_affected = statement
+            .execute(param_refs.as_slice())
             .map_err(|e| format!("Failed to execute statement: {}", e))?;
 
-        let last_insert_rowid = self.conn.last_insert_rowid();
+        let last_insert_rowid = conn.last_insert_rowid();
 
         Ok(ExecuteResult { rows_affected, last_insert_rowid })
     }
@@ -170,7 +214,7 @@ impl ArtifactDataDatabase {
 
     /// 获取指定表的列信息
     pub fn get_table_columns(&self, table_name: &str) -> Result<Vec<String>, String> {
-        let sql = format!("PRAGMA table_info({})", table_name);
+        let sql = format!("PRAGMA table_info(\"{}\")", table_name.replace('"', "\"\""));
         let mut stmt =
             self.conn.prepare(&sql).map_err(|e| format!("Failed to prepare statement: {}", e))?;
 

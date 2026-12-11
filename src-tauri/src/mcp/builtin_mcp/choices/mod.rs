@@ -499,6 +499,7 @@ fn publish(app: &AppHandle, cid: i64, id: &str, candidate: &str) -> Result<Strin
             title: Some(c.title),
             language: Some("html".into()),
             preview_type: None,
+            uses_database: false,
             db_id: None,
             assistant_id: None,
         },

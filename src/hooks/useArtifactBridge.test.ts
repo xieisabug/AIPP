@@ -36,7 +36,7 @@ describe("resolveBoundTarget", () => {
     it("should reject page-supplied targets when nothing is bound", () => {
         expect(() => resolveBoundTarget(undefined, "other", "db")).toThrow("未绑定数据库");
         expect(() => resolveBoundTarget(undefined, 8, "assistant")).toThrow("未绑定 AI 助手");
-        expect(() => resolveBoundTarget(undefined, undefined, "db")).toThrow("No database ID configured");
+        expect(() => resolveBoundTarget(undefined, undefined, "db")).toThrow("未绑定数据库");
     });
 });
 
@@ -58,7 +58,7 @@ describe("useArtifactBridge", () => {
     it("should send config only to the iframe origin", () => {
         const { iframe, contentWindow } = fakeIframe("http://localhost:4100/");
         const { result } = renderHook(() =>
-            useArtifactBridge({ iframeRef: { current: iframe }, config: { db_id: "notes" }, allowedOrigins: ORIGINS }),
+            useArtifactBridge({ iframeRef: { current: iframe }, config: { db_id: "notes" }, storageTarget: { kind: "collection", id: 7 }, allowedOrigins: ORIGINS }),
         );
         result.current.sendConfig();
         expect(contentWindow.postMessage).toHaveBeenCalledTimes(1);
@@ -71,7 +71,7 @@ describe("useArtifactBridge", () => {
     it("should not broadcast config after the iframe points to an external site", () => {
         const { iframe, contentWindow } = fakeIframe("https://example.com/");
         const { result } = renderHook(() =>
-            useArtifactBridge({ iframeRef: { current: iframe }, config: { db_id: "notes" }, allowedOrigins: ORIGINS }),
+            useArtifactBridge({ iframeRef: { current: iframe }, config: { db_id: "notes" }, storageTarget: { kind: "collection", id: 7 }, allowedOrigins: ORIGINS }),
         );
         result.current.sendConfig();
         expect(contentWindow.postMessage).not.toHaveBeenCalled();
@@ -85,19 +85,31 @@ describe("useArtifactBridge", () => {
         });
         const { iframe, contentWindow } = fakeIframe("http://localhost:4100/");
         renderHook(() =>
-            useArtifactBridge({ iframeRef: { current: iframe }, config: { db_id: "notes" }, allowedOrigins: ORIGINS }),
+            useArtifactBridge({ iframeRef: { current: iframe }, config: { db_id: "notes" }, storageTarget: { kind: "collection", id: 7 }, allowedOrigins: ORIGINS }),
         );
 
         dispatchFromFrame(contentWindow, { id: "a", type: "db_query", payload: { sql: "select 1" } });
         dispatchFromFrame(contentWindow, { id: "b", type: "db_query", payload: { sql: "select 1", db_id: "other" } });
 
         await waitFor(() => expect(contentWindow.postMessage).toHaveBeenCalledTimes(2));
-        expect(calls).toEqual([{ request: { db_id: "notes", sql: "select 1", params: [] } }]);
+        expect(calls).toEqual([{ target: { kind: "collection", id: 7 }, request: { db_id: "notes", sql: "select 1", params: [] } }]);
         const responses = contentWindow.postMessage.mock.calls.map(([response]) => response);
         expect(responses).toContainEqual(expect.objectContaining({ id: "a", success: true }));
         expect(responses).toContainEqual(
             expect.objectContaining({ id: "b", success: false, error: expect.stringContaining("只能访问绑定的数据库") }),
         );
+    });
+
+    it("sends all parameterized writes to the host-selected collection", async () => {
+        const transaction = vi.fn().mockResolvedValue([{ rows_affected: 1, last_insert_rowid: 1 }]);
+        mockInvokeHandler("artifact_db_transaction", transaction);
+        const { iframe, contentWindow } = fakeIframe("http://localhost:4100/");
+        renderHook(() => useArtifactBridge({ iframeRef: { current: iframe }, config: { db_id: "own" },
+            storageTarget: { kind: "collection", id: 8 }, allowedOrigins: ORIGINS }));
+        const statements = [{ sql: "INSERT INTO items(label) VALUES(?)", params: ["清单"] }];
+        dispatchFromFrame(contentWindow, { id: "tx", type: "db_transaction", payload: { statements, target: { id: 99 } } });
+        await waitFor(() => expect(transaction).toHaveBeenCalledWith({ target: { kind: "collection", id: 8 }, dbId: "own", statements }));
+        expect(contentWindow.postMessage).toHaveBeenCalledWith(expect.objectContaining({ id: "tx", success: true }), "http://localhost:4100");
     });
 
     it("should refuse to call an assistant other than the bound one", async () => {
@@ -126,15 +138,15 @@ describe("useArtifactBridge", () => {
         const previewVersion = { conversation_id: 7, artifact_key: "ledger", version: 1 };
         renderHook(() => useArtifactBridge({
             iframeRef: { current: iframe }, config: { db_id: "old-db", assistant_id: 11, read_only: true },
-            previewVersion, allowedOrigins: ORIGINS,
+            previewVersion, storageTarget: { kind: "version", ...previewVersion }, allowedOrigins: ORIGINS,
         }));
-        for (const type of ["db_query", "db_execute", "db_batch_execute", "ai_ask"]) {
+        for (const type of ["db_query", "db_execute", "db_batch_execute", "db_transaction", "ai_ask"]) {
             dispatchFromFrame(contentWindow, { id: type, type, payload: { sql: "SELECT 42", previewVersion: { version: 2 } } });
         }
         await waitFor(() => expect(contentWindow.postMessage).toHaveBeenCalledTimes(4));
-        expect(query).toHaveBeenCalledWith({ request: { db_id: "old-db", sql: "SELECT 42", params: [] }, previewVersion });
+        expect(query).toHaveBeenCalledWith({ request: { db_id: "old-db", sql: "SELECT 42", params: [] }, target: { kind: "version", ...previewVersion } });
         expect(change).not.toHaveBeenCalled();
-        for (const id of ["db_execute", "db_batch_execute", "ai_ask"]) {
+        for (const id of ["db_execute", "db_batch_execute", "db_transaction", "ai_ask"]) {
             expect(contentWindow.postMessage).toHaveBeenCalledWith(
                 expect.objectContaining({ id, success: false, error: expect.stringContaining("旧版") }), "http://localhost:4100",
             );
@@ -146,7 +158,7 @@ describe("useArtifactBridge", () => {
         mockInvokeHandler("artifact_db_query", query);
         const { iframe, contentWindow } = fakeIframe("http://localhost:4100/");
         renderHook(() =>
-            useArtifactBridge({ iframeRef: { current: iframe }, config: { db_id: "notes" }, allowedOrigins: ORIGINS }),
+            useArtifactBridge({ iframeRef: { current: iframe }, config: { db_id: "notes" }, storageTarget: { kind: "collection", id: 7 }, allowedOrigins: ORIGINS }),
         );
 
         dispatchFromFrame({ postMessage: vi.fn() }, { id: "d", type: "db_query", payload: { sql: "select 1" } });

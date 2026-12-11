@@ -84,6 +84,7 @@ export default function EmbeddedArtifactPreview({
                 title={content?.data.name}
                 buildLogs={session.logs}
                 bridgeConfig={bridgeConfig}
+                storageTarget={content?.data.storage_target}
                 previewVersion={session.previewVersion}
                 readOnly={session.readOnly}
                 previewOverride={choiceReference ? <SavedChoicePreview reference={choiceReference} readOnly={session.readOnly} /> : undefined}

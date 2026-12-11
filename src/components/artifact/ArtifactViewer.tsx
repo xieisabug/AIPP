@@ -42,6 +42,7 @@ import {
     useFramelessTitleBar,
     useMacOverlayTitleBar,
 } from "@/components/window/WindowTitleBar";
+import { useArtifactStorage, type StorageTarget } from "@/hooks/useArtifactStorage";
 import { useArtifactBridge } from "@/hooks/useArtifactBridge";
 import type { LogLine } from "@/hooks/useArtifactEvents";
 import type { ArtifactBridgeConfig, ArtifactVersionRef } from "@/data/ArtifactCollection";
@@ -93,6 +94,7 @@ export interface ArtifactViewerProps {
     /** 后端构建/启动日志。 */
     buildLogs: LogLine[];
     bridgeConfig?: ArtifactBridgeConfig;
+    storageTarget?: StorageTarget;
     previewVersion?: ArtifactVersionRef;
     readOnly?: boolean;
     /** 侧栏等窄空间：工具栏只留图标。 */
@@ -157,6 +159,7 @@ export default function ArtifactViewer({
     windowHeader = false,
     buildLogs,
     bridgeConfig,
+    storageTarget,
     previewVersion,
     readOnly: readOnlyAtOpen,
     compact = false,
@@ -212,16 +215,23 @@ export default function ArtifactViewer({
 
     const readOnly = readOnlyAtOpen ?? (currentVersion !== undefined && versions.length > 0 && currentVersion < versions[0].version);
     const onFixWithAI = readOnly ? undefined : requestFix;
+    const dbTarget: StorageTarget | undefined = type === "react" || type === "vue"
+        ? storageTarget ?? (previewVersion ? { kind: "version", ...previewVersion } : undefined)
+        : undefined;
+    const storage = useArtifactStorage(dbTarget);
+    const effectiveConfig = { ...bridgeConfig, db_id: storage?.binding?.db_id ?? undefined,
+        read_only: readOnly || storage?.binding?.read_only };
     const { sendConfig } = useArtifactBridge({
         iframeRef: urlIframeRef,
-        config: readOnly ? { ...bridgeConfig, read_only: true } : bridgeConfig ?? {},
+        config: effectiveConfig,
+        storageTarget: dbTarget,
         previewVersion,
         allowedOrigins: ["http://localhost", "http://127.0.0.1"],
     });
 
     useEffect(() => {
         sendConfig();
-    }, [sendConfig, bridgeConfig?.db_id, bridgeConfig?.assistant_id, readOnly]);
+    }, [sendConfig, effectiveConfig.db_id, bridgeConfig?.assistant_id, readOnly]);
 
     // 新内容：回到预览、清空运行时输出
     useEffect(() => {
@@ -610,9 +620,12 @@ export default function ArtifactViewer({
                 );
             case "react":
             case "vue":
+                if (dbTarget && !storage?.binding) {
+                    return storage?.error ? <div className="space-y-2 p-4"><p role="alert">{storage.error}</p><Button size="sm" variant="outline" onClick={storage.retry}>重试</Button></div> : renderLoading();
+                }
                 return (
                     <iframe
-                        key={`${contentKey}-${reloadNonce}`}
+                        key={`${contentKey}-${reloadNonce}-${effectiveConfig.db_id ?? ""}`}
                         ref={urlIframeRef}
                         src={previewUrl ?? undefined}
                         className="flex-1 w-full min-h-0 border-0 bg-white"

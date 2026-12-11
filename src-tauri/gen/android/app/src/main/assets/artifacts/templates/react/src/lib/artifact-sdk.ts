@@ -195,6 +195,11 @@ export const db = {
         return sendMessage<void>('db_batch_execute', { sql, db_id: dbId });
     },
 
+    /** 在同一事务内执行带参数的写操作，返回各条语句的结果。 */
+    async transaction(statements: { sql: string; params?: unknown[] }[]): Promise<ExecuteResult[]> {
+        return sendMessage<ExecuteResult[]>('db_transaction', { statements });
+    },
+
     /**
      * 获取数据库中所有表的信息
      * @param dbId 兼容旧代码，可省略；只能填绑定的 db_id

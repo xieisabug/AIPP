@@ -20,7 +20,7 @@ import { toast } from "sonner";
 import EmojiPicker from "@/components/ui/emoji-picker";
 import { getDefaultIcon, getEmojisByCategory } from "@/utils/emojiUtils";
 import { ArtifactMetadata, AssistantBasicInfo } from "@/data/ArtifactCollection";
-import { Sparkles, Database, Bot } from "lucide-react";
+import { Sparkles, Bot } from "lucide-react";
 
 interface SaveArtifactDialogProps {
     isOpen: boolean;
@@ -29,6 +29,7 @@ interface SaveArtifactDialogProps {
     code: string;
     choiceReference?: ChoiceRef | null;
     initialDbId?: string;
+    storageTarget?: import("@/hooks/useArtifactStorage").StorageTarget;
     initialAssistantId?: number;
     /** 收藏的是会话 Artifact 的某个版本：后端按该版本保存（多文件保存完整工程）并记下来源。 */
     source?: { conversation_id: number; artifact_key: string; version: number } | null;
@@ -41,6 +42,7 @@ export default function SaveArtifactDialog({
     code,
     choiceReference,
     initialDbId,
+    storageTarget,
     initialAssistantId,
     source,
 }: SaveArtifactDialogProps) {
@@ -85,6 +87,7 @@ export default function SaveArtifactDialog({
                 code,
                 ...(choiceReference ? { save_choice_snapshot: true } : {}),
                 ...(source ? { source } : {}),
+                ...(storageTarget ? { storage_target: storageTarget } : {}),
                 tags: data.tags.trim() || null,
                 db_id: data.db_id.trim() || null,
                 assistant_id: data.assistant_id && data.assistant_id !== "none" ? parseInt(data.assistant_id, 10) : null,
@@ -273,30 +276,6 @@ export default function SaveArtifactDialog({
                                                 {...field}
                                             />
                                         </FormControl>
-                                        <FormMessage />
-                                    </FormItem>
-                                )}
-                            />
-
-                            <FormField
-                                control={form.control}
-                                name="db_id"
-                                render={({ field }) => (
-                                    <FormItem className="space-y-1.5">
-                                        <FormLabel className="flex items-center gap-1.5">
-                                            <Database className="h-3.5 w-3.5 text-muted-foreground" />
-                                            数据库标识
-                                        </FormLabel>
-                                        <FormControl>
-                                            <Input
-                                                className="focus:ring-ring/20 focus:border-ring"
-                                                placeholder="例如: my-todo-app（留空则不启用数据库）"
-                                                {...field}
-                                            />
-                                        </FormControl>
-                                        <p className="text-xs text-muted-foreground">
-                                            为 artifact 分配独立的数据库，只能包含字母、数字、下划线和连字符
-                                        </p>
                                         <FormMessage />
                                     </FormItem>
                                 )}

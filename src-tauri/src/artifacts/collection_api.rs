@@ -34,6 +34,7 @@ pub struct SaveArtifactRequest {
     /// 从会话 Artifact 的某个版本收藏：按该版本保存（多文件版本保存完整工程），并记下来源。
     #[serde(default)]
     pub source: Option<CollectionSource>,
+    pub storage_target: Option<super::storage::StorageTarget>,
 }
 
 /// 收藏某个版本时实际写入的类型与内容：单文件存入口代码，多文件存比选同款工程归档。
@@ -123,6 +124,12 @@ pub fn save_artifact_to_collection(
     } else {
         (request.artifact_type, request.code)
     };
+    let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let target = request.source.clone().map(super::storage::StorageTarget::Version).or(request.storage_target);
+    let (db_id, owner) = match target {
+        Some(target) => super::storage::collection_binding(&app_handle, &tx, &target)?,
+        None => (request.db_id, None),
+    };
     let new_artifact = NewArtifactCollection {
         name: request.name,
         icon: request.icon,
@@ -130,7 +137,7 @@ pub fn save_artifact_to_collection(
         artifact_type,
         code,
         tags: request.tags,
-        db_id: request.db_id,
+        db_id,
         assistant_id: request.assistant_id,
     };
 
@@ -138,11 +145,14 @@ pub fn save_artifact_to_collection(
         db.save_artifact(new_artifact).map_err(|e| format!("Failed to save artifact: {}", e))?;
     if let Some(source) = &request.source {
         let encoded = serde_json::to_string(source).map_err(|e| e.to_string())?;
-        if let Err(e) = db.set_source(artifact_id, &encoded) {
-            tracing::warn!(artifact_id, error = %e, "Failed to record collection source");
-        }
+        db.set_source(artifact_id, &encoded).map_err(|e| e.to_string())?;
     }
 
+    if let Some(owner) = owner {
+        tx.execute("INSERT INTO artifact_storage_collection(collection_id,owner) VALUES(?1,?2)",
+            rusqlite::params![artifact_id, owner]).map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
     notify_collection_changed(&app_handle, artifact_id);
 
     Ok(artifact_id)
@@ -259,6 +269,12 @@ pub fn update_artifact_collection(
     let db = ArtifactsDatabase::new(&app_handle)
         .map_err(|e| format!("Database connection failed: {}", e))?;
 
+    let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    if let Some(id) = request.db_id.as_deref() {
+        if !id.is_empty() { super::artifact_data_db::ArtifactDataDatabase::validate_db_id(id)?; }
+        tx.execute("DELETE FROM artifact_storage_collection WHERE collection_id=?1", [request.id]).map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM artifact_storage WHERE owner=?1", [format!("collection:{}", request.id)]).map_err(|e| e.to_string())?;
+    }
     let update = UpdateArtifactCollection {
         id: request.id,
         name: request.name,
@@ -269,7 +285,10 @@ pub fn update_artifact_collection(
         assistant_id: request.assistant_id,
     };
 
+    let changed_binding = update.db_id.is_some();
     db.update_artifact(update).map_err(|e| format!("Failed to update artifact: {}", e))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    if changed_binding { let _ = app_handle.emit("artifact-storage-changed", ()); }
 
     notify_collection_changed(&app_handle, request.id);
 

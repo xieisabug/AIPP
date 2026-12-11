@@ -108,6 +108,7 @@ export default function ArtifactWindow() {
                     contentKey={content?.key ?? 0}
                     title={info?.name}
                     buildLogs={session.logs}
+                    storageTarget={info?.id !== undefined ? { kind: "collection", id: info.id } : undefined}
                     bridgeConfig={info ? { db_id: info.db_id, assistant_id: info.assistant_id } : undefined}
                     loadingHeader={loadingHeader}
                     previewOverride={
