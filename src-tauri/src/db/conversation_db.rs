@@ -1814,7 +1814,8 @@ impl QueuedConversationMessageRepository {
         let mut stmt = self.conn.prepare(
             "SELECT id, conversation_id, queue_kind, status, request_json, prompt, assistant_id, created_time, updated_time
              FROM queued_conversation_message
-             WHERE conversation_id = ?1 AND status IN ('queued', 'paused')
+             WHERE conversation_id = ?1 AND (status IN ('queued', 'paused')
+                OR (queue_kind = 'interrupt' AND status = 'dispatching'))
              ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![conversation_id], Self::queued_message_from_row)?;
@@ -1943,6 +1944,36 @@ impl QueuedConversationMessageRepository {
             conn.execute("DELETE FROM queued_conversation_message WHERE id = ?1", params![id])?;
             Ok(())
         })
+    }
+
+    pub fn interrupt_claim_exists(&self, id: i64) -> Result<bool> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM queued_conversation_message
+            WHERE id=?1 AND queue_kind='interrupt' AND status='dispatching')", [id], |row| row.get(0))
+    }
+
+    pub fn recover_interrupted_dispatches(&self) -> Result<()> {
+        self.with_serialized_write(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            // An input already admitted to the conversation must not be offered for replay.
+            tx.execute("DELETE FROM queued_conversation_message AS q
+                WHERE queue_kind='interrupt' AND status='dispatching' AND EXISTS (
+                    SELECT 1 FROM message m WHERE m.conversation_id=q.conversation_id
+                    AND m.message_type='user' AND json_valid(m.metadata_json) AND json_valid(q.request_json)
+                    AND (json_extract(m.metadata_json,'$.client_request_id')=json_extract(q.request_json,'$.client_request_id')
+                      OR json_extract(m.metadata_json,'$.recovered_question_id')=json_extract(q.request_json,'$.recovered_question_id'))
+                )", [])?;
+            tx.execute("UPDATE queued_conversation_message SET status='paused', updated_time=CURRENT_TIMESTAMP
+                WHERE queue_kind='interrupt' AND status='dispatching'", [])?;
+            tx.commit()
+        })
+    }
+
+    pub fn cancel_interrupt(&self, conversation: i64, id: i64) -> Result<bool> {
+        self.with_serialized_write(|conn| Ok(conn.execute(
+            "DELETE FROM queued_conversation_message WHERE conversation_id=?1 AND id=?2
+             AND queue_kind='interrupt' AND status IN ('queued','paused','dispatching')",
+            params![conversation, id],
+        )? == 1))
     }
 
     #[instrument(level = "debug", skip(self), fields(id))]

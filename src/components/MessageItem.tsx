@@ -55,6 +55,7 @@ interface MessageItemProps {
     onMessageFork?: () => void;
     onQueuedMessagePromote?: (queueId: number) => void;
     onQueuedMessageSendNow?: (queueId: number) => void;
+    onQueuedMessageCancel?: (queueId: number) => void;
     isReasoningExpanded?: boolean;
     onToggleReasoningExpand?: () => void;
     shouldShowShineBorder?: boolean;
@@ -78,6 +79,7 @@ interface MessageItemProps {
 interface QueueMessageMeta {
     queueId: number;
     queueKind: "normal" | "interrupt";
+    paused: boolean;
 }
 
 const USER_MESSAGE_COLLAPSE_THRESHOLD = 300;
@@ -259,11 +261,13 @@ function QueuedMessageIndicator({
             <DropdownMenuTrigger asChild>
                 <button
                     type="button"
-                    className={`mt-3 flex ${sizeClass} shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground`}
+                    className={isInterrupt
+                        ? "inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground pointer-coarse:min-h-11"
+                        : `mt-3 flex ${sizeClass} shrink-0 items-center justify-center rounded-md border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground`}
                     title={label}
                     aria-label={label}
                 >
-                    {isInterrupt ? <Zap className="h-3.5 w-3.5" /> : <ListEnd className="h-3.5 w-3.5" />}
+                    {isInterrupt ? <><Zap className="h-3.5 w-3.5" />{meta.paused ? "插队已暂停" : "插队中"}</> : <ListEnd className="h-3.5 w-3.5" />}
                 </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -319,6 +323,7 @@ const MessageItem = React.memo<MessageItemProps>(
         onMessageFork,
         onQueuedMessagePromote,
         onQueuedMessageSendNow,
+        onQueuedMessageCancel,
         isReasoningExpanded = false,
         onToggleReasoningExpand,
         shouldShowShineBorder = false,
@@ -420,13 +425,14 @@ const MessageItem = React.memo<MessageItemProps>(
             allowFeishuDebugResend
             && (message.message_type === "response" || message.message_type === "tool_result");
 
-        const queuedMessageMeta = useMemo<QueueMessageMeta | null>(() => {
+        const queueDisplay = useMemo(() => {
             if (!message.metadata_json) {
                 return null;
             }
             try {
                 const parsed = JSON.parse(message.metadata_json) as Record<string, unknown>;
-                if (parsed.queue_status !== "queued") {
+                if (parsed.delivered_interrupt === true) return "delivered";
+                if (!["queued", "paused", "dispatching"].includes(String(parsed.queue_status))) {
                     return null;
                 }
                 const queueId = Number(parsed.queue_id);
@@ -436,11 +442,15 @@ const MessageItem = React.memo<MessageItemProps>(
                 return {
                     queueId,
                     queueKind: parsed.queue_kind === "interrupt" ? "interrupt" : "normal",
-                };
+                    paused: parsed.queue_status === "paused",
+                } satisfies QueueMessageMeta;
             } catch {
                 return null;
             }
         }, [message.metadata_json]);
+        const queuedMessageMeta = queueDisplay === "delivered" ? null : queueDisplay;
+        const interrupt = isUserMessage && queuedMessageMeta?.queueKind === "interrupt" ? queuedMessageMeta : null;
+        const [withdrawing, setWithdrawing] = useState(false);
 
         const handleFeishuDebugResend = useCallback(async () => {
             if (isFeishuDebugSending || !canResendToFeishuDebug) {
@@ -640,7 +650,7 @@ const MessageItem = React.memo<MessageItemProps>(
                 data-bubble-entry-id={message.id}
                 className={`group relative inline-block ${isMobilePlatform ? "aipp-mobile-message-bubble max-w-[92%] min-w-0 px-3 py-2" : "max-w-[65%] px-5 py-4"} rounded-2xl border border-border bg-background text-foreground transition-all duration-200`}
             >
-                {shouldShowShineBorder && (
+                {(interrupt ? !interrupt.paused : shouldShowShineBorder && queueDisplay !== "delivered") && (
                     <ShineBorder
                         shineColor={DEFAULT_SHINE_BORDER_CONFIG.shineColor}
                         borderWidth={DEFAULT_SHINE_BORDER_CONFIG.borderWidth}
@@ -711,7 +721,7 @@ const MessageItem = React.memo<MessageItemProps>(
 
         return (
             <div
-                className={`flex items-start gap-2 ${isUserMessage ? "justify-end" : "justify-start"}`}
+                className={interrupt ? "flex flex-col items-end gap-1" : `flex items-start gap-2 ${isUserMessage ? "justify-end" : "justify-start"}`}
                 data-message-item
                 data-message-id={message.id}
                 data-message-type={message.message_type}
@@ -722,7 +732,7 @@ const MessageItem = React.memo<MessageItemProps>(
                     <summary>发送失败</summary>
                     <p className="whitespace-pre-wrap break-words">{message.sendError}</p>
                 </details>}
-                {isUserMessage && queuedMessageMeta ? (
+                {isUserMessage && queuedMessageMeta && !interrupt ? (
                     <QueuedMessageIndicator
                         meta={queuedMessageMeta}
                         onPromote={onQueuedMessagePromote}
@@ -730,6 +740,18 @@ const MessageItem = React.memo<MessageItemProps>(
                     />
                 ) : null}
                 {bubbleElement}
+                {interrupt && (
+                    <div className="flex items-center gap-3 pr-1 text-xs">
+                        <QueuedMessageIndicator meta={interrupt} onSendNow={onQueuedMessageSendNow} />
+                        {onQueuedMessageCancel && <button type="button" disabled={withdrawing}
+                            className="py-1 text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50 pointer-coarse:min-h-11"
+                            onClick={async () => {
+                                setWithdrawing(true);
+                                try { await onQueuedMessageCancel(interrupt.queueId); }
+                                finally { setWithdrawing(false); }
+                            }}>取消插队</button>}
+                    </div>
+                )}
             </div>
         );
     }
@@ -782,6 +804,7 @@ const areEqual = (prevProps: MessageItemProps, nextProps: MessageItemProps) => {
     if (prevProps.inlineInteractionItems !== nextProps.inlineInteractionItems) return false;
     if (prevProps.onQueuedMessagePromote !== nextProps.onQueuedMessagePromote) return false;
     if (prevProps.onQueuedMessageSendNow !== nextProps.onQueuedMessageSendNow) return false;
+    if (prevProps.onQueuedMessageCancel !== nextProps.onQueuedMessageCancel) return false;
 
     // 防泄露模式：isLastMessage 变化时需要重新渲染
     if (prevProps.isLastMessage !== nextProps.isLastMessage) return false;

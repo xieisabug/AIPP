@@ -2,7 +2,7 @@
 //! remain authoritative. Do not fall back between providers on an error.
 pub(crate) mod session;
 mod turn;
-pub(crate) use turn::{send_turn, prompt_with_file_paths, AgentTurnRequest};
+pub(crate) use turn::{prepare_interrupt, send_turn, prompt_with_file_paths, AgentTurnRequest};
 pub(crate) mod failure;
 pub(super) mod background;
 mod dispatch;

@@ -30,6 +30,7 @@ export interface ConversationContentProps {
     onMessageFork: (messageId: number) => void;
     onQueuedMessagePromote?: (queueId: number) => void;
     onQueuedMessageSendNow?: (queueId: number) => void;
+    onQueuedMessageCancel?: (queueId: number) => void;
     onToggleReasoningExpand: (messageId: number) => void;
     inlineInteractionItems?: InlineInteractionItem[];
     allowFeishuDebugResend?: boolean;
@@ -79,6 +80,7 @@ const ConversationContent: React.FC<ConversationContentProps> = memo(({
     onMessageFork,
     onQueuedMessagePromote,
     onQueuedMessageSendNow,
+    onQueuedMessageCancel,
     onToggleReasoningExpand,
     inlineInteractionItems,
     allowFeishuDebugResend = false,
@@ -123,6 +125,7 @@ const ConversationContent: React.FC<ConversationContentProps> = memo(({
         onMessageFork,
         onQueuedMessagePromote,
         onQueuedMessageSendNow,
+        onQueuedMessageCancel,
         onToggleReasoningExpand,
         inlineInteractionItems,
         allowFeishuDebugResend,

@@ -47,6 +47,7 @@ export interface UseMessageListElementsProps {
     onMessageFork: (messageId: number) => void;
     onQueuedMessagePromote?: (queueId: number) => void;
     onQueuedMessageSendNow?: (queueId: number) => void;
+    onQueuedMessageCancel?: (queueId: number) => void;
     onToggleReasoningExpand: (messageId: number) => void;
     inlineInteractionItems?: InlineInteractionItem[];
     allowFeishuDebugResend?: boolean;
@@ -316,6 +317,7 @@ export function useMessageListElements({
     onMessageFork,
     onQueuedMessagePromote,
     onQueuedMessageSendNow,
+    onQueuedMessageCancel,
     onToggleReasoningExpand,
     inlineInteractionItems,
     allowFeishuDebugResend = false,
@@ -568,6 +570,7 @@ export function useMessageListElements({
                             onMessageFork={() => onMessageFork(message.id)}
                             onQueuedMessagePromote={onQueuedMessagePromote}
                             onQueuedMessageSendNow={onQueuedMessageSendNow}
+                            onQueuedMessageCancel={onQueuedMessageCancel}
                             isReasoningExpanded={
                                 reasoningExpandStates.get(message.id) || false
                             }
@@ -637,6 +640,7 @@ export function useMessageListElements({
                 onMessageFork,
                 onQueuedMessagePromote,
                 onQueuedMessageSendNow,
+                onQueuedMessageCancel,
                 onToggleReasoningExpand,
                 renderMessageActions,
                 resendMessageToFeishuDebug,
@@ -736,6 +740,7 @@ export function useMessageListElements({
                             onMessageFork={() => onMessageFork(message.id)}
                             onQueuedMessagePromote={onQueuedMessagePromote}
                             onQueuedMessageSendNow={onQueuedMessageSendNow}
+                            onQueuedMessageCancel={onQueuedMessageCancel}
                             isReasoningExpanded={
                                 reasoningExpandStates.get(message.id) || false
                             }
@@ -780,6 +785,7 @@ export function useMessageListElements({
         onMessageFork,
         onQueuedMessagePromote,
         onQueuedMessageSendNow,
+        onQueuedMessageCancel,
         reasoningExpandStates,
         onToggleReasoningExpand,
         mcpSliceByMessageId,

@@ -59,7 +59,7 @@ vi.mock('./RawTextRenderer', () => ({
 }));
 
 vi.mock('./magicui/shine-border', () => ({
-    ShineBorder: () => null,
+    ShineBorder: () => <span data-testid="shine-border" />,
 }));
 
 vi.mock('@/hooks/useCopyHandler', () => ({
@@ -516,6 +516,30 @@ describe('MessageItem queued message actions', () => {
         await user.click(screen.getByRole('menuitem', { name: '立即发送' }));
 
         expect(sendNow).toHaveBeenCalledWith(5);
+    });
+
+    it('keeps a claimed interrupt shining and cancellable until delivery', async () => {
+        const user = userEvent.setup();
+        const cancel = vi.fn();
+        const message = queued('interrupt');
+        const {rerender} = render(<MessageItem message={message} onQueuedMessageCancel={cancel} />);
+        expect(screen.getByTestId('shine-border')).toBeInTheDocument();
+        const claimed = { ...message, metadata_json: JSON.stringify({queue_kind:'interrupt',queue_id:5,queue_status:'dispatching'}) };
+        rerender(<MessageItem message={claimed} onQueuedMessageCancel={cancel} />);
+        expect(screen.getByTestId('shine-border')).toBeInTheDocument();
+        await user.click(screen.getByRole('button', {name:'取消插队'}));
+        expect(cancel).toHaveBeenCalledWith(5);
+        rerender(<MessageItem message={{...message,id:8,metadata_json:'{"delivered_interrupt":true}'}} shouldShowShineBorder />);
+        expect(screen.queryByTestId('shine-border')).toBeNull();
+        expect(screen.queryByRole('button', {name:'取消插队'})).toBeNull();
+    });
+
+    it('keeps a paused interrupt available for cancellation without a running indicator', () => {
+        const message = { ...queued('interrupt'), metadata_json:'{"queue_kind":"interrupt","queue_id":5,"queue_status":"paused"}' };
+        render(<MessageItem message={message} onQueuedMessageCancel={vi.fn()} />);
+        expect(screen.getByText('插队已暂停')).toBeVisible();
+        expect(screen.queryByTestId('shine-border')).toBeNull();
+        expect(screen.getByRole('button', {name:'取消插队'})).toBeEnabled();
     });
 
     it('should offer both send now and promote for a normal queued message', async () => {

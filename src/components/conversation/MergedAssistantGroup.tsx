@@ -36,6 +36,7 @@ export interface MergedAssistantGroupProps {
     onMessageFork: (messageId: number) => void;
     onQueuedMessagePromote?: (queueId: number) => void;
     onQueuedMessageSendNow?: (queueId: number) => void;
+    onQueuedMessageCancel?: (queueId: number) => void;
     onToggleReasoningExpand: (messageId: number) => void;
     renderMessageActions?: (message: Message) => React.ReactNode;
     resendMessageToFeishuDebug: (messageId: number) => Promise<void> | void;
@@ -97,6 +98,7 @@ function sharedPropsEqual(
     if (previous.onMessageFork !== next.onMessageFork) return false;
     if (previous.onQueuedMessagePromote !== next.onQueuedMessagePromote) return false;
     if (previous.onQueuedMessageSendNow !== next.onQueuedMessageSendNow) return false;
+    if (previous.onQueuedMessageCancel !== next.onQueuedMessageCancel) return false;
     if (previous.onToggleReasoningExpand !== next.onToggleReasoningExpand) return false;
     if (previous.renderMessageActions !== next.renderMessageActions) return false;
     if (previous.resendMessageToFeishuDebug !== next.resendMessageToFeishuDebug) return false;
@@ -158,6 +160,7 @@ function MergedGroupParts({
         onMessageFork,
         onQueuedMessagePromote,
         onQueuedMessageSendNow,
+        onQueuedMessageCancel,
         onToggleReasoningExpand,
         renderMessageActions,
         onContinueAgentPlan,
@@ -180,6 +183,7 @@ function MergedGroupParts({
                         onMessageFork={() => onMessageFork(message.id)}
                         onQueuedMessagePromote={onQueuedMessagePromote}
                         onQueuedMessageSendNow={onQueuedMessageSendNow}
+                        onQueuedMessageCancel={onQueuedMessageCancel}
                         isReasoningExpanded={reasoningExpandStates.get(message.id) || false}
                         onToggleReasoningExpand={() => onToggleReasoningExpand(message.id)}
                         shouldShowShineBorder={false}

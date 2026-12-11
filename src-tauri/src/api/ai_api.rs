@@ -864,6 +864,16 @@ pub async fn list_queued_conversation_messages(
 }
 
 #[tauri::command]
+pub async fn cancel_queued_interrupt(app_handle: tauri::AppHandle, conversation_id: i64, queue_id: i64) -> Result<(), AppError> {
+    let db = ConversationDatabase::new(&app_handle)?;
+    if !native_queue::withdraw(&db, conversation_id, queue_id).await? {
+        return Err(AppError::UnknownError("这条消息已投递或已移出队列".into()));
+    }
+    emit_queued_message_remove(&app_handle, conversation_id, queue_id);
+    Ok(())
+}
+
+#[tauri::command]
 #[instrument(skip(app_handle, request, window, override_model_config), fields(conversation_id = %request.conversation_id, assistant_id = request.assistant_id, queue_kind = %queue_kind))]
 pub async fn enqueue_conversation_message(
     app_handle: tauri::AppHandle,
@@ -1032,7 +1042,8 @@ fn dispatch_queued_target(
         .map_err(|error| AppError::UnknownError(format!("解析排队消息失败: {error}")))?;
 
     // A keyed queue row becomes the saved user row in place; keep it visible until then.
-    let keyed = request.client_request_id.is_some();
+    let interrupt = queued.queue_kind == QUEUE_KIND_INTERRUPT;
+    let keyed = request.client_request_id.is_some() || interrupt;
     if !keyed { emit_queued_message_remove(&app_handle, queued.conversation_id, queued.id); }
     if let Some(revision)=request.butler_goal_revision {
         let db=ConversationDatabase::new(&app_handle)?;
@@ -1046,7 +1057,8 @@ fn dispatch_queued_target(
         let queued_id = queued.id;
         let steering = target.is_some();
         let defer_for_permission = target.as_ref().map(|t| t.defer_for_permission.clone());
-        let response = native_queue::STEER_TARGET.scope(target, RECOVERED_QUESTION_ID.scope(recovered_question_id, ask_ai(
+        let delivery = interrupt.then(|| (queued_id, std::sync::Arc::new(native_queue::InterruptDelivery::default())));
+        let response = native_queue::DELIVERY.scope(delivery.clone(), native_queue::STEER_TARGET.scope(target, RECOVERED_QUESTION_ID.scope(recovered_question_id, ask_ai(
             app_handle.clone(),
             app_handle.state::<AppState>(),
             app_handle.state::<AcpSessionState>(),
@@ -1060,7 +1072,7 @@ fn dispatch_queued_target(
             None,
             None,
             None,
-        )))
+        ))))
         .await;
 
         let db = match ConversationDatabase::new(&app_handle).map_err(AppError::from) {
@@ -1071,6 +1083,9 @@ fn dispatch_queued_target(
             }
         };
 
+        if interrupt && matches!(db.queued_message_repo().and_then(|repo| Ok(repo.interrupt_claim_exists(queued_id)?)), Ok(false)) {
+            return;
+        }
         match response {
             Ok(_) => {
                 if keyed { emit_queued_message_remove(&app_handle, queued.conversation_id, queued.id); }
@@ -1097,7 +1112,7 @@ fn dispatch_queued_target(
                     Err(error) => record_request_error(&app_handle, queued.conversation_id, &format!("Pi 权限变更后恢复队列消息 {queued_id} 失败：{error}")),
                 }
             }
-            Err(error) if cfg!(mobile) || steering => {
+            Err(error) if cfg!(mobile) || interrupt => {
                 let paused = db.queued_message_repo().and_then(|repo| Ok(repo.pause_dispatch(queued_id)?));
                 let detail = match paused {
                     Ok(Some(row)) => {
@@ -2012,6 +2027,10 @@ pub async fn ask_ai(
         Some(guard)
     } else { None };
     let mut user_metadata = work_context.metadata.clone();
+    let interrupt = native_queue::DELIVERY.try_with(Option::is_some).unwrap_or(false);
+    if interrupt {
+        user_metadata.get_or_insert_with(|| serde_json::json!({}))["delivered_interrupt"] = true.into();
+    }
     #[cfg(desktop)]
     if remote_chat {
         crate::host_bridge::chat::check_before_execution(&app_handle,processed_request.assistant_id).await
@@ -2020,6 +2039,20 @@ pub async fn ask_ai(
     if let Some(key) = processed_request.client_request_id {
         user_metadata.get_or_insert_with(|| serde_json::json!({}))["client_request_id"] = serde_json::json!(key);
     }
+    let steering = native_queue::STEER_TARGET.try_with(|target| target.is_some()).unwrap_or(false);
+    let _config_feature_map = feature_config_state.config_feature_map.lock().await.clone();
+    let ready_interrupt = if interrupt && !steering && assistant_detail.assistant.assistant_type == Some(4) {
+        let conversation_id = processed_request.conversation_id.parse::<i64>()
+            .map_err(|_| AppError::UnknownError("插队消息缺少目标会话".into()))?;
+        Some(crate::api::ai::agent_driver::prepare_interrupt(app_handle.clone(), window.clone(),
+            crate::api::ai::agent_driver::AgentTurnRequest {
+                assistant: &assistant_detail, conversation_id, native_butler_role: native_butler_role.clone(),
+                source_message_id: None, prompt: runtime_prompt_result.clone(), display_prompt: processed_request.prompt.clone(),
+                override_model_id: processed_request.override_model_id.clone(), overrides: &override_model_config,
+                feature_configs: &_config_feature_map, messages: &[],
+            },
+        ).await?)
+    } else { None };
     let (
         conversation_id,
         _new_message_id,
@@ -2061,7 +2094,6 @@ pub async fn ask_ai(
         crate::db::butler_goal::assert_current(&conn,conversation_id,revision).map_err(|e|AppError::UnknownError(e.to_string()))?;
         crate::db::butler_goal::bind_turn(&conn,conversation_id,user_message_id,revision).map_err(|e|AppError::UnknownError(e.to_string()))?;
     }
-    let steering = native_queue::STEER_TARGET.try_with(|target| target.is_some()).unwrap_or(false);
     if admission.is_some() && !steering {
         activity_manager.set_user_pending(&app_handle, conversation_id, user_message_id).await;
     }
@@ -2111,7 +2143,6 @@ pub async fn ask_ai(
     let execution_cancel_token = Some(message_token_manager.reset_cancel_token(conversation_id).await);
 
     // 总是启动流式处理，即使没有预先创建消息
-    let _config_feature_map = feature_config_state.config_feature_map.lock().await.clone();
     let _request_prompt_result_with_context_clone = request_prompt_result_with_context.clone();
 
     let app_handle_clone = app_handle.clone();
@@ -2119,10 +2150,7 @@ pub async fn ask_ai(
     // 检查是否是 ACP 助手类型（assistant_type === 4）
     // 这个检查必须在获取 model_detail 之前，因为 ACP 助手可能没有有效的模型配置
     if assistant_detail.assistant.assistant_type == Some(4) {
-        return crate::api::ai::agent_driver::send_turn(
-            app_handle.clone(),
-            window.clone(),
-            crate::api::ai::agent_driver::AgentTurnRequest { source_message_id: Some(user_message_id), native_butler_role,
+        let turn = crate::api::ai::agent_driver::AgentTurnRequest { source_message_id: Some(user_message_id), native_butler_role,
                 assistant: &assistant_detail,
                 conversation_id,
                 // 与存进会话的用户消息一致：原话后接本轮附加上下文（附件由驱动另行处理）。
@@ -2132,8 +2160,12 @@ pub async fn ask_ai(
                 overrides: &override_model_config,
                 feature_configs: &_config_feature_map,
                 messages: &init_message_list,
-            },
-        ).await.map(|mut response| {
+            };
+        let response = match ready_interrupt {
+            Some(ready) => ready.send(turn).await,
+            None => crate::api::ai::agent_driver::send_turn(app_handle.clone(), window.clone(), turn).await,
+        };
+        return response.map(|mut response| {
             response.user_message_id = Some(user_message_id);
             response
         });
@@ -4483,7 +4515,10 @@ async fn initialize_conversation(
             let prompt = crate::api::ai::agent_driver::prompt_with_file_paths(handle.metadata(), conversation_id,
                 &runtime_user_prompt_with_context, &message_attachment_list)?;
             let images = message_attachment_list.iter().filter(|a| a.attachment_type == AttachmentType::Image).cloned().collect();
+            native_queue::begin_delivery(&db).await?;
             handle.steer(turn, prompt, images).await?;
+        } else {
+            native_queue::begin_delivery(&db).await?;
         }
         // 添加用户消息
         let user_message = if let Ok(key) = crate::proactive::proposal::ACCEPTANCE.try_with(Clone::clone) {

@@ -46,7 +46,15 @@ pub(super) async fn dispatch_prepared<E: TurnEffects>(
     metadata: impl Into<AgentDriverMetadata>,
     input: TurnInput<'_>,
 ) -> Result<AiResponse, AppError> {
-    let metadata = metadata.into();
+    dispatch_with_handle(effects, effects.acquire(prepared, input.conversation_id), metadata.into(), input).await
+}
+
+pub(super) async fn dispatch_with_handle<E: TurnEffects>(
+    effects: &E,
+    acquisition: impl std::future::Future<Output = Result<E::Handle, AppError>>,
+    metadata: AgentDriverMetadata,
+    input: TurnInput<'_>,
+) -> Result<AiResponse, AppError> {
     let conversation_id = input.conversation_id;
     // A failed write must not start or replace a session, or emit a phantom row.
     let message = match effects.create_response(conversation_id, metadata) {
@@ -59,7 +67,7 @@ pub(super) async fn dispatch_prepared<E: TurnEffects>(
             message_id: message.id, message_type: "response".into(),
         }).unwrap(),
     });
-    let handle = match effects.acquire(prepared, conversation_id).await {
+    let handle = match acquisition.await {
         Ok(handle) => handle,
         Err(error) => {
             let detail = format!("{} session acquisition failed [conversation_id={}, message_id={}]: {}; no fallback was attempted", metadata.id, conversation_id, message.id, error);

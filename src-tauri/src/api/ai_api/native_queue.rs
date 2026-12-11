@@ -2,6 +2,46 @@ use super::*;
 use crate::api::ai::agent_driver::{lifecycle, registry::AgentSessionLookup};
 use std::sync::{LazyLock, Mutex};
 use tokio_util::sync::CancellationToken;
+use std::sync::{Arc, Weak, OnceLock};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+
+// A cancel and the irreversible handoff of this one message must have one winner.
+// Preparation and waiting for the old turn do not hold this lock.
+static DELIVERY_GATES: LazyLock<Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>> = LazyLock::new(Default::default);
+
+fn delivery_gate(id: i64) -> Arc<AsyncMutex<()>> {
+    let mut gates = DELIVERY_GATES.lock().unwrap();
+    if let Some(gate) = gates.get(&id).and_then(Weak::upgrade) { return gate; }
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let gate = Arc::new(AsyncMutex::new(()));
+    gates.insert(id, Arc::downgrade(&gate));
+    gate
+}
+
+#[derive(Default)]
+pub(super) struct InterruptDelivery(OnceLock<OwnedMutexGuard<()>>);
+tokio::task_local! { pub(super) static DELIVERY: Option<(i64, Arc<InterruptDelivery>)>; }
+
+pub(super) async fn begin_delivery(db: &ConversationDatabase) -> Result<(), AppError> {
+    let Some((id, delivery)) = DELIVERY.try_with(Clone::clone).unwrap_or(None) else { return Ok(()) };
+    let guard = delivery_gate(id).lock_owned().await;
+    if !db.queued_message_repo()?.interrupt_claim_exists(id)? {
+        return Err(AppError::UnknownError("插队消息已撤回".into()));
+    }
+    // The dispatch task retains this through acknowledgement and queue cleanup.
+    delivery.0.set(guard).map_err(|_| AppError::UnknownError("重复投递插队消息".into()))
+}
+
+pub(super) async fn withdraw(db: &ConversationDatabase, conversation: i64, id: i64) -> Result<bool, AppError> {
+    let _guard = delivery_gate(id).lock_owned().await;
+    let removed = db.queued_message_repo()?.cancel_interrupt(conversation, id)?;
+    if removed {
+        if let Some(entry) = HANDOFFS.lock().unwrap().get(&conversation).filter(|entry| entry.queue_id == Some(id)) {
+            entry.stop.cancel();
+        }
+    }
+    Ok(removed)
+}
 
 pub(super) struct SteerTarget {
     pub session: AgentSessionLookup,
@@ -15,7 +55,7 @@ struct Handoff {
     queue_id: Option<i64>,
     stop: CancellationToken,
     run: String,
-    terminal: Option<tokio::sync::oneshot::Sender<()>>,
+    terminal: Option<tokio::sync::oneshot::Sender<Result<(), AppError>>>,
 }
 static HANDOFFS: LazyLock<Mutex<HashMap<i64, Handoff>>> = LazyLock::new(Default::default);
 
@@ -26,14 +66,20 @@ pub(crate) fn stop(conversation: i64) {
 }
 
 /// An explicit handoff consumes only the terminal event from the original actor.
-pub(crate) async fn finish_turn(app: &tauri::AppHandle, window: &tauri::Window, conversation: i64, run: &str, success: bool) {
+pub(crate) fn resolve_handoff(conversation: i64, run: &str, outcome: Result<(), AppError>) -> bool {
     let handoff = {
         let mut pending = HANDOFFS.lock().unwrap();
         pending.get_mut(&conversation).filter(|entry| entry.run == run).and_then(|entry| entry.terminal.take())
     };
     if let Some(terminal) = handoff {
-        let _ = terminal.send(());
-    } else if success {
+        let _ = terminal.send(outcome);
+        return true;
+    }
+    false
+}
+
+pub(crate) async fn finish_turn(app: &tauri::AppHandle, window: &tauri::Window, conversation: i64, run: &str, success: bool) {
+    if !resolve_handoff(conversation, run, Ok(())) && success {
         try_dispatch_queued_message_after_completion(app, window, conversation).await;
     }
 }
@@ -68,7 +114,7 @@ pub(crate) fn pi_permission_changed(app: &tauri::AppHandle, session: &AgentSessi
 
 async fn wait_for_interrupted_turn(
     cancel: impl std::future::Future<Output = Result<(), AppError>>,
-    mut settled: tokio::sync::oneshot::Receiver<()>,
+    mut settled: tokio::sync::oneshot::Receiver<Result<(), AppError>>,
     stop: &CancellationToken,
     driver: &str,
     run: &str,
@@ -77,10 +123,10 @@ async fn wait_for_interrupted_turn(
     let wait = async {
         tokio::select! {
             biased;
-            terminal = &mut settled => terminal.map_err(receipt_lost),
+            terminal = &mut settled => terminal.map_err(receipt_lost)?,
             result = cancel => {
                 result?;
-                settled.await.map_err(receipt_lost)
+                settled.await.map_err(receipt_lost)?
             }
         }
     };
@@ -170,7 +216,7 @@ pub(super) async fn interrupt(app: &tauri::AppHandle, window: &tauri::Window, ro
         if let Err(error) = result {
             match db.queued_message_repo().and_then(|repo| Ok(repo.pause_dispatch(row.id)?)) {
                 Ok(Some(paused)) => emit_queued_message_payload(&app, "queued_message_update", &paused),
-                Ok(None) => {}
+                Ok(None) => return, // Withdrawn while waiting for the displaced turn.
                 Err(persist) => tracing::error!(queue_id=row.id, %persist, "Failed to pause interrupted queue entry"),
             }
             record_request_error(&app, conversation, &format!("插队失败 [queue={}]: {error}；原输入已保留。", row.id));

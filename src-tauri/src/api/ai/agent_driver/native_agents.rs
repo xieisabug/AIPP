@@ -850,6 +850,7 @@ async fn run_actor(app: tauri::AppHandle, cid: i64, run: String, mut prepared: P
             }
             if let Some(manager) = app.try_state::<crate::state::activity_state::ConversationActivityManager>() { manager.clear_agent_focus(&app, &identity, false).await; }
         }
+        crate::api::ai_api::native_queue::resolve_handoff(cid, &run, Err(error(format!("{} 执行异常结束：{detail}", driver.0))));
     }
     super::approval::cancel_app_requests_for_scope(&app, &super::approval::AgentRequestScope::native(driver.0, Some(prepared.instance.provider_id), cid, &run)).await;
     busy.store(false, Ordering::SeqCst);

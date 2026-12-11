@@ -45,7 +45,7 @@ use crate::api::ai_api::{
     get_conversation_runtime_state, get_shine_state, list_queued_conversation_messages,
     list_running_conversation_ids,
     promote_queued_conversation_message, regenerate_ai, regenerate_conversation_title,
-    send_queued_conversation_message_now, tool_result_continue_ask_ai,
+    cancel_queued_interrupt, send_queued_conversation_message_now, tool_result_continue_ask_ai,
 };
 use crate::api::assistant_api::{
     add_assistant, add_assistant_workspace, bulk_update_assistant_mcp_tools, copy_assistant,
@@ -897,6 +897,7 @@ pub fn run() {
             llm_db.create_tables()?;
             assistant_db.create_tables()?;
             conversation_db.create_tables()?;
+            conversation_db.queued_message_repo()?.recover_interrupted_dispatches()?;
             plugin_db.create_tables()?;
             api::plugin_api::file_changes::recover(&plugin_db, &app_handle.path().app_data_dir()?)
                 .map_err(std::io::Error::other)?;
@@ -1142,6 +1143,7 @@ pub fn run() {
             list_queued_conversation_messages,
             promote_queued_conversation_message,
             send_queued_conversation_message_now,
+            cancel_queued_interrupt,
             tool_result_continue_ask_ai,
             regenerate_ai,
             get_activity_focus,

@@ -118,7 +118,7 @@ struct RegisteredPreparedSession {
     prepared: Box<dyn PreparedAgentSession>,
 }
 
-pub(crate) async fn send_turn(app_handle: tauri::AppHandle, window: tauri::Window, mut request: AgentTurnRequest<'_>) -> Result<AiResponse, AppError> {
+async fn prepare_turn(app_handle: tauri::AppHandle, window: tauri::Window, request: &mut AgentTurnRequest<'_>) -> (DesktopTurnEffects, Result<(RegisteredPreparedSession, String), AppError>) {
     let mut metadata = AgentDriverMetadata {
         id: "unresolved", display_name: "Agent", message_model_name: "agent",
         operations: super::session::AgentSessionCapabilities { attachment_input: AttachmentInput::PromptText, cancel_prompt: false, set_config_option: false },
@@ -148,17 +148,8 @@ pub(crate) async fn send_turn(app_handle: tauri::AppHandle, window: tauri::Windo
                     .map_err(AppError::UnknownError)?;
         }
         preparation_stage = super::failure::AgentFailureStage::Configuration;
-        let mut prepared = registry().prepare(&instance, &request, model_override.as_deref())?;
-        let prompt = prompt_for_driver(prepared.metadata(), &request)?;
-        // Native slash commands must arrive verbatim even when the stored message
-        // carries AIPP's hidden turn context. Preserve attached turns as ordinary input.
-        let prompt = if request.display_prompt.trim() == super::manual_compact::MANUAL_COMPACT_COMMAND
-            && super::manual_compact::is_manual_compact_prompt(&prompt)
-            && request.messages.iter().rev().find(|(role, _, _)| role == "user")
-                .is_some_and(|(_, _, attachments)| attachments.is_empty())
-        {
-            super::manual_compact::MANUAL_COMPACT_COMMAND.to_owned()
-        } else { prompt };
+        let mut prepared = registry().prepare(&instance, request, model_override.as_deref())?;
+        let prompt = turn_prompt(prepared.metadata(), request)?;
         preparation_stage = super::failure::AgentFailureStage::Mcp;
         prepared.finalize(&app_handle, request.conversation_id, payload).await?;
         Ok((RegisteredPreparedSession { instance, prepared }, prompt))
@@ -167,6 +158,50 @@ pub(crate) async fn send_turn(app_handle: tauri::AppHandle, window: tauri::Windo
         app_handle, window, provider_id, metadata, source_message_id: request.source_message_id,
         failure_stage: if preparation.is_ok() { super::failure::AgentFailureStage::SendPrompt } else { preparation_stage },
     };
+    (effects, preparation)
+}
+
+fn turn_prompt(metadata: AgentDriverMetadata, request: &AgentTurnRequest<'_>) -> Result<String, AppError> {
+    let prompt = prompt_for_driver(metadata, request)?;
+    // Native slash commands must arrive verbatim even when the stored message
+    // carries AIPP's hidden turn context. Preserve attached turns as ordinary input.
+    let prompt = if request.display_prompt.trim() == super::manual_compact::MANUAL_COMPACT_COMMAND
+        && super::manual_compact::is_manual_compact_prompt(&prompt)
+        && request.messages.iter().rev().find(|(role, _, _)| role == "user")
+            .is_some_and(|(_, _, attachments)| attachments.is_empty())
+    {
+        super::manual_compact::MANUAL_COMPACT_COMMAND.to_owned()
+    } else { prompt };
+    Ok(prompt)
+}
+
+pub(crate) struct ReadyInterrupt {
+    effects: DesktopTurnEffects,
+    handle: <DesktopTurnEffects as TurnEffects>::Handle,
+}
+
+// Starting or reconnecting the session leaves the queued input retractable.
+pub(crate) async fn prepare_interrupt(app: tauri::AppHandle, window: tauri::Window, mut request: AgentTurnRequest<'_>) -> Result<ReadyInterrupt, AppError> {
+    let (effects, preparation) = prepare_turn(app, window, &mut request).await;
+    let (prepared, _) = preparation?;
+    let handle = effects.acquire(prepared, request.conversation_id).await?;
+    Ok(ReadyInterrupt { effects, handle })
+}
+
+impl ReadyInterrupt {
+    pub(crate) async fn send(mut self, request: AgentTurnRequest<'_>) -> Result<AiResponse, AppError> {
+        self.effects.source_message_id = request.source_message_id;
+        let metadata = self.effects.metadata;
+        let prompt = turn_prompt(metadata, &request)?;
+        super::dispatch::dispatch_with_handle(&self.effects, std::future::ready(Ok(self.handle)), metadata, TurnInput {
+            conversation_id: request.conversation_id, prompt, display_prompt: request.display_prompt, messages: request.messages,
+        }).await
+    }
+}
+
+pub(crate) async fn send_turn(app_handle: tauri::AppHandle, window: tauri::Window, mut request: AgentTurnRequest<'_>) -> Result<AiResponse, AppError> {
+    let (effects, preparation) = prepare_turn(app_handle, window, &mut request).await;
+    let metadata = effects.metadata;
     match preparation {
         Ok((prepared, prompt)) => dispatch_prepared(&effects, prepared, metadata, TurnInput {
             conversation_id: request.conversation_id, prompt,

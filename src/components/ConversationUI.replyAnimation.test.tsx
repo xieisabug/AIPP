@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { emit } from "@tauri-apps/api/event";
 import { expect, it, vi } from "vitest";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
@@ -12,6 +12,43 @@ vi.mock("./conversation/butlerBubbleAnimation", async original => ({
     ...(await original<typeof import("./conversation/butlerBubbleAnimation")>()),
     playButlerBubbleAnimation: vi.fn(() => () => {}),
 }));
+
+it.each([["chat", 801], ["butler_experiment", 802]] as const)(
+    "%s 切回会话可取消正在投递的插队消息，迟到的队列快照不会恢复气泡", async (windowLabel, id) => {
+        const row = { id, conversation_id: id, assistant_id: 2, status: "dispatching", queue_kind: "interrupt",
+            prompt: "先核对附件", request_json: JSON.stringify({ client_request_id: `key-${id}` }), created_time: new Date().toISOString() };
+        let loads = 0;
+        let finishReload!: () => void;
+        mockInvokeHandler("list_queued_conversation_messages", args => {
+            if (args?.conversationId !== id) return [];
+            if (++loads === 1) return [row];
+            return new Promise(resolve => { finishReload = () => resolve([row]); });
+        });
+        for (const command of ["list_butler_interactions", "list_butler_peer_posts", "get_mcp_tool_calls_by_conversation",
+            "get_conversation_loaded_mcp_tools", "get_todos", "list_conversation_artifacts"]) mockInvokeHandler(command, () => []);
+        mockInvokeHandler("get_assistant", () => ({ assistant: { assistant_type: 0 }, model: [] }));
+        mockInvokeHandler("get_acp_session_state", () => null);
+        mockInvokeHandler("get_shine_state", () => ({ primary_target: { target_type: "none" } }));
+        mockInvokeHandler("get_conversation_runtime_state", args => ({ conversation_id: args?.conversationId, is_running: false }));
+        mockInvokeHandler("get_conversation_with_messages", args => ({
+            conversation: { id: args?.conversationId, assistant_id: 2, conversation_kind: windowLabel === "chat" ? "normal" : "butler_contact" },
+            messages: [],
+        }));
+        const withdraw = vi.fn(() => undefined);
+        mockInvokeHandler("cancel_queued_interrupt", withdraw);
+        const props = { windowLabel, pluginList: [], hideHeader: true, hideSidebar: true, onChangeConversationId: vi.fn() };
+        const view = render(<ConversationUI {...props} conversationId={String(id)} />);
+        await screen.findByText("先核对附件");
+        view.rerender(<ConversationUI {...props} conversationId="803" />);
+        expect(screen.queryByText("先核对附件")).toBeNull();
+        view.rerender(<ConversationUI {...props} conversationId={String(id)} />);
+        fireEvent.click(await screen.findByRole("button", { name: "取消插队" }));
+        await waitFor(() => expect(screen.queryByText("先核对附件")).toBeNull());
+        expect(withdraw).toHaveBeenCalledWith({ conversationId: id, queueId: id });
+        await act(async () => finishReload());
+        expect(screen.queryByText("先核对附件")).toBeNull();
+    },
+);
 
 it("should animate only the new reply when switching away from a streaming Butler contact", async () => {
     for (const command of ["list_butler_interactions", "list_butler_peer_posts", "list_queued_conversation_messages",

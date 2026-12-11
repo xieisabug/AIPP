@@ -479,6 +479,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // Sends the backend has confirmed. The open conversation drops them when the saved row
         // arrives; one left before that would reopen as a "sending" bubble and replay the send motion.
         const savedComposerKeys = useRef(new Set<string>());
+        const removedQueueIds = useRef(new Set<number>());
+        const queueLoadUpdates = useRef<Map<number, QueuedConversationMessage> | null>(null);
         const [queuedMessages, setQueuedMessages] = useState<QueuedConversationMessage[]>(() =>
             (conversationId ? getCachedQueuedMessages(Number(conversationId)) : undefined) ?? []
         );
@@ -496,7 +498,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 setConversation(undefined);
                 setMessages([]);
             }
-            setQueuedMessages((conversationId ? getCachedQueuedMessages(Number(conversationId)) : undefined) ?? []);
+            const cachedQueue = conversationId ? getCachedQueuedMessages(Number(conversationId)) : undefined;
+            setQueuedMessages((cachedQueue ?? []).filter(item => !removedQueueIds.current.has(item.id)));
             setIsLoadingShow(false);
             setRenderingConversationId(null);
         }
@@ -947,10 +950,13 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 if (request) request.accepted = true;
                 setComposerRows(rows => rows.filter(row => row.clientRequestId !== key));
             }
-            if (String(queued.conversation_id) !== currentView.current) return;
+            if (String(queued.conversation_id) !== currentView.current || removedQueueIds.current.has(queued.id)) return;
+            queueLoadUpdates.current?.set(queued.id, queued);
             setQueuedMessages((current) => {
                 const withoutCurrent = current.filter((item) => item.id !== queued.id);
-                return [...withoutCurrent, queued].sort((left, right) => left.id - right.id);
+                const next = [...withoutCurrent, queued].sort((left, right) => left.id - right.id);
+                setCachedQueuedMessages(queued.conversation_id, next);
+                return next;
             });
         }, []);
         // The enqueue receipt swaps the sending row for its queued row; keep that out of the send motion.
@@ -960,9 +966,17 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
 
         const handleQueuedMessageRemove = useCallback(
             (payload: { id: number; conversation_id: number }) => {
-                setQueuedMessages((current) =>
-                    current.filter((item) => item.id !== payload.id)
-                );
+                removedQueueIds.current.add(payload.id);
+                if (String(payload.conversation_id) !== currentView.current) {
+                    const cached = getCachedQueuedMessages(payload.conversation_id);
+                    if (cached) setCachedQueuedMessages(payload.conversation_id, cached.filter(item => item.id !== payload.id));
+                    return;
+                }
+                setQueuedMessages(current => {
+                    const next = current.filter(item => item.id !== payload.id);
+                    setCachedQueuedMessages(payload.conversation_id, next);
+                    return next;
+                });
             },
             []
         );
@@ -1096,6 +1110,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             }
 
             let cancelled = false;
+            const updates = new Map<number, QueuedConversationMessage>();
+            queueLoadUpdates.current = updates;
             invoke<QueuedConversationMessage[]>("list_queued_conversation_messages", {
                 conversationId: conversationIdNum,
             })
@@ -1103,7 +1119,10 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     if (cancelled) {
                         return;
                     }
-                    const sorted = items.sort((left, right) => left.id - right.id);
+                    const snapshot = new Map(items.map(item => [item.id, item]));
+                    updates.forEach((item, id) => snapshot.set(id, item));
+                    const sorted = [...snapshot.values()].filter(item => !removedQueueIds.current.has(item.id)).sort((a, b) => a.id - b.id);
+                    queueLoadUpdates.current = null;
                     setCachedQueuedMessages(conversationIdNum, sorted);
                     setQueuedMessages(sorted);
                 })
@@ -1112,11 +1131,12 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                         return;
                     }
                     console.warn("Failed to load queued conversation messages:", error);
-                    setQueuedMessages([]);
+                    queueLoadUpdates.current = null;
                 });
 
             return () => {
                 cancelled = true;
+                queueLoadUpdates.current = null;
             };
         }, [conversationId]);
 
@@ -1252,7 +1272,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     metadata_json: JSON.stringify({
                         quote: payload.quote ? { ...payload.quote, label: (localRow && readMessageQuote(localRow)?.label) || "引用回复" } : undefined,
                         ...(recoveryId ? { origin: "internal", recovered_question_id: recoveryId } : {}),
-                        queue_status: "queued",
+                        queue_status: queued.status,
                         queue_kind: queueKind,
                         queue_id: queued.id,
                     }),
@@ -1266,7 +1286,20 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const savedRows = resultOnly ? persistedMessages : messages;
         const acceptedComposerKeys = useMemo(() => new Set((savedRows ?? []).map(composerKey).filter(Boolean)), [savedRows]);
         const messagesWithQueued = useMemo(() => {
+            const pendingInterrupts = new Map<string, Message>();
+            queuedDisplayMessages.forEach((row, index) => {
+                if (row.clientRequestId && queuedMessages[index].queue_kind === "interrupt") {
+                    pendingInterrupts.set(row.clientRequestId, row);
+                }
+            });
             const rows = [...(savedRows ?? [])];
+            if (pendingInterrupts.size) {
+                rows.forEach((row, index) => {
+                    const key = composerKey(row);
+                    const pending = key && pendingInterrupts.get(key);
+                    if (pending) rows[index] = { ...row, clientRequestId: key, metadata_json: pending.metadata_json };
+                });
+            }
             const keys = new Set(acceptedComposerKeys);
             for (const queued of queuedDisplayMessages) {
                 if (queued.conversation_id !== Number(conversationId)) continue;
@@ -1279,7 +1312,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 if (row.conversation_id === Number(conversationId) && !keys.has(row.clientRequestId!)) rows.push(row);
             }
             return rows;
-        }, [savedRows, acceptedComposerKeys, queuedDisplayMessages, composerRows, conversationId]);
+        }, [savedRows, acceptedComposerKeys, queuedDisplayMessages, queuedMessages, composerRows, conversationId]);
         useEffect(() => {
             if (composerRows.some(row => acceptedComposerKeys.has(row.clientRequestId))) {
                 setComposerRows(rows => rows.filter(row => !acceptedComposerKeys.has(row.clientRequestId)));
@@ -1559,6 +1592,17 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 });
             });
         }, []);
+
+        const handleQueuedMessageCancel = useCallback(async (queueId: number) => {
+            const id = Number(currentView.current);
+            try {
+                await invoke("cancel_queued_interrupt", { conversationId: id, queueId });
+                handleQueuedMessageRemove({ id: queueId, conversation_id: id });
+                toast.success("已取消插队");
+            } catch (error) {
+                toast.error("未能取消插队", { description: describeAskAiError(error) });
+            }
+        }, [handleQueuedMessageRemove]);
 
         // 对话操作
         const {
@@ -2858,6 +2902,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 onMessageFork={typeArchived ? rejectReadOnlyAction : handleMessageFork}
                                 onQueuedMessagePromote={readOnly ? undefined : handleQueuedMessagePromote}
                                 onQueuedMessageSendNow={readOnly ? undefined : handleQueuedMessageSendNow}
+                                onQueuedMessageCancel={readOnly ? undefined : handleQueuedMessageCancel}
                                 onToggleReasoningExpand={toggleReasoningExpand}
                                 inlineInteractionItems={conversationId ? remainingInlineItems : undefined}
                                 allowFeishuDebugResend={allowFeishuDebugResend}
