@@ -16,12 +16,11 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import MCPServerDialog from './MCPServerDialog';
 import JSONImportDialog from './JSONImportDialog';
-import BuiltinToolDialog from './BuiltinToolDialog';
 import AgentPluginsConfig, { PluginSource, PluginCatalog } from './apps/AgentPluginsConfig';
 import AppDetailSheet, { Selection, sourceMatches } from './apps/AppDetailSheet';
 import AppIcon, { OfficialIcon } from './apps/AppIcon';
 import AppStatusBadge from './apps/AppStatusBadge';
-import CatalogCard, { CatalogGrid, CatalogTag } from './catalog/CatalogCard';
+import CatalogCard, { CatalogGrid } from './catalog/CatalogCard';
 import { MobileCatalogNav, MobileCatalogRow, CatalogRowAction, CatalogFilterToggle } from './catalog/MobileCatalog';
 import CatalogListRow from './catalog/CatalogListRow';
 import FilterChips from './catalog/FilterChips';
@@ -29,16 +28,14 @@ import { aggregateStatus, DisplayStatus, displayStatus, toolSummary } from './ap
 import { DirectoryCard, useAppDirectory } from './apps/useAppDirectory';
 import { importDisabled, type ConnectionCheck } from './apps/connectionManagement';
 import { getQuickStartTemplates } from '@/data/MCPTemplates';
-
-interface Builtin { id: string; name: string; description: string; command: string }
+import { appendOfficeEditTool, findOfficeToolGroup, OFFICE_EDIT_TOOL } from './officeToolGroup';
 
 const ALL = '全部';
 const BUILTIN = '内置工具';
-function AppCard({ name, meta, description, badge, status, idle, action, icon, onClick }: {
-    name: string; meta?: string; description: string; badge?: string; status?: DisplayStatus; idle?: string; action: string; icon: ReactNode; onClick: () => void;
+function AppCard({ name, meta, description, status, idle, action, icon, onClick }: {
+    name: string; meta?: string; description: string; status?: DisplayStatus; idle?: string; action: string; icon: ReactNode; onClick: () => void;
 }) {
     return <CatalogCard name={name} meta={meta} description={description} icon={icon} action={action} onClick={onClick}
-        badges={badge && <CatalogTag>{badge}</CatalogTag>}
         status={status ? <AppStatusBadge status={status} /> : <span className="text-muted-foreground">{idle}</span>} />;
 }
 
@@ -55,8 +52,6 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
     const [page, setPage] = useState('catalog');
     const [query, setQuery] = useState('');
     const [category, setCategory] = useState(ALL);
-    const [builtinLimit,setBuiltinLimit]=useState(18);
-    const builtinAnchor=useRef<HTMLDivElement>(null);
     const [apps, setApps] = useState<AppDefinition[]>([]);
     const detailRequest = useRef(0);
     const scroll = useRef<HTMLDivElement>(null);
@@ -64,7 +59,6 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
     const [checks,setChecks] = useState<ConnectionCheck[]>([]);
     const [servers, setServers] = useState<MCPServer[]>([]);
     const [connections, setConnections] = useState<AppConnection[]>([]);
-    const [builtins, setBuiltins] = useState<Builtin[]>([]);
     const [tools, setTools] = useState<Map<number, MCPServerTool[]>>(new Map());
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -72,24 +66,23 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
     const [configOpen, setConfigOpen] = useState(false);
     const [importOpen, setImportOpen] = useState(false);
     const [initialConfig, setInitialConfig] = useState<Partial<MCPServerRequest>>();
-    const [builtinId, setBuiltinId] = useState<string>();
     const [pluginsOpen, setPluginsOpen] = useState(false);
     const [pluginSource, setPluginSource] = useState<PluginSource>();
 
     const refresh = useCallback(async (isCurrent: () => boolean = () => true) => {
-        const [nextServers, nextConnections, nextBuiltins, nextChecks] = await Promise.all([
-            invoke<MCPServer[]>('get_mcp_servers'), invoke<AppConnection[]>('list_app_connections'), invoke<Builtin[]>('list_aipp_builtin_templates'), invoke<ConnectionCheck[]>('list_connection_checks'),
+        const [nextServers, nextConnections, nextChecks] = await Promise.all([
+            invoke<MCPServer[]>('get_mcp_servers'), invoke<AppConnection[]>('list_app_connections'), invoke<ConnectionCheck[]>('list_connection_checks'),
         ]);
         if (!isCurrent()) return;
-        setChecks(nextChecks); setServers(nextServers); setConnections(nextConnections); setBuiltins(nextBuiltins);
+        setChecks(nextChecks); setServers(nextServers); setConnections(nextConnections);
         setError(''); setLoading(false);
     }, []);
     useDataRefresh({ events: ['mcp_state_changed'], initial: true, refresh,
         onError: e => { setLoading(false); setError(String(e)); } });
     const reload = useCallback(() => refresh().catch(e => setError(String(e))), [refresh]);
 
-    const directory = useAppDirectory(mobile, category === ALL || category === BUILTIN ? '' : category, query,
-        page === 'catalog' && category !== BUILTIN, refreshCount);
+    const directory = useAppDirectory(mobile, category === ALL ? '' : category, query,
+        page === 'catalog', refreshCount);
     const groups = directory.home?.categories ?? [];
     const featured = groups.flatMap(g => g.items);
     const cards = [...featured,...directory.items];
@@ -153,25 +146,26 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
         .filter(c => c.app_id === app.id || sourceMatches(c.definition.plugin_source, app.source))
         .map(c => displayStatus(servers.find(s => s.id === c.server_id), c)));
 
-    const filteredBuiltins = builtins.filter(b => (category === ALL || category === BUILTIN) && matches(`${b.name} ${b.description}`));
-    useEffect(()=>{
-        setBuiltinLimit(18);
-    },[category,query]);
-    useEffect(()=>{
-        if(category!==BUILTIN || !builtinAnchor.current || !('IntersectionObserver' in window)) return;
-        const observer=new IntersectionObserver(entries=>{
-            if(entries.some(e=>e.isIntersecting)) setBuiltinLimit(n=>n+18);
-        },{rootMargin:'240px'});
-        observer.observe(builtinAnchor.current);
-        return ()=>observer.disconnect();
-    },[category,builtinLimit,filteredBuiltins.length]);
     const serverKind = (server: MCPServer) => server.is_builtin ? BUILTIN : connectionOf.has(server.id) ? '外部服务' : '自定义 MCP';
+    const officeGroup = findOfficeToolGroup(servers);
+    const listedServers = officeGroup ? servers.filter(server => server.id !== officeGroup.office.id) : servers;
+    const listedTools = new Map(tools);
+    if (officeGroup) {
+        const { operation, office } = officeGroup;
+        listedTools.set(operation.id, appendOfficeEditTool(tools.get(operation.id) ?? [], office, tools.get(office.id)));
+    }
     // Problems first, otherwise keep the backend order.
-    const filteredServers = servers
-        .filter(server => (category === ALL || category === serverKind(server)) && matches(`${server.name} ${server.description ?? ''} ${connectionOf.get(server.id)?.label ?? ''}`))
+    const filteredServers = listedServers
+        .filter(server => {
+            if (category !== ALL && category !== serverKind(server)) return false;
+            const label = connectionOf.get(server.id)?.label ?? '';
+            if (matches(`${server.name} ${server.description ?? ''} ${label}`)) return true;
+            return officeGroup?.operation.id === server.id
+                && matches(`${officeGroup.office.name} ${officeGroup.office.description ?? ''} ${OFFICE_EDIT_TOOL}`);
+        })
         .map((server, index) => ({ server, status: serverStatus(server), index }))
         .sort((a, b) => Number(b.status.attention) - Number(a.status.attention) || a.index - b.index);
-    const attentionCount = servers.filter(server => serverStatus(server).attention).length;
+    const attentionCount = listedServers.filter(server => serverStatus(server).attention).length;
     const categories = [ALL, BUILTIN, '外部服务', '自定义 MCP'];
     const importConfigs = async (configs: MCPServerRequest[]) => {
         await importDisabled(configs);
@@ -198,20 +192,7 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
     const catalogPage = <div className="space-y-8">
         {category!==ALL && <Button variant="ghost" onClick={()=>setCategory(ALL)}><ArrowLeft/>返回应用目录</Button>}
         {directory.homeError && <p role="status" className="flex gap-2 text-sm"><CloudOff/>{directory.home?'正在显示缓存。':''}{directory.homeError}</p>}
-        {filteredBuiltins.length > 0 && <Section title="AIPP 内置工具" count={filteredBuiltins.length} more={!listing && filteredBuiltins.length>6?()=>setCategory(BUILTIN):undefined}>
-            <CatalogGrid>{filteredBuiltins.slice(0,listing ? builtinLimit : 6).map(builtin => {
-                const server = servers.find(s => s.is_builtin && s.command === builtin.command);
-                const open = () => server ? setSelection({ kind: 'server', serverId: server.id }) : setBuiltinId(builtin.id);
-                if (mobile) return <MobileCatalogRow key={builtin.id} name={builtin.name} description={builtin.description}
-                    icon={<AppIcon size="sm" builtinCommand={builtin.command} />} onOpen={open}
-                    trailing={<CatalogRowAction icon={server ? Check : Plus} label={`${server ? '管理' : '添加'} ${builtin.name}`} onClick={open} />} />;
-                return <AppCard key={builtin.id} name={builtin.name} badge="内置" description={builtin.description} icon={<AppIcon builtinCommand={builtin.command} />}
-                    status={server ? serverStatus(server) : undefined} idle="未添加" action={server ? '管理' : '添加'}
-                    onClick={open} />;
-            })}</CatalogGrid>
-            {listing && filteredBuiltins.length>builtinLimit && <div ref={builtinAnchor}><Button variant="ghost" onClick={()=>setBuiltinLimit(n=>n+18)}>加载更多内置工具</Button></div>}
-        </Section>}
-        {category!==BUILTIN && (!listing ? groups.map(group=><Section key={group.id} title={group.name} count={group.total}
+        {!listing ? groups.map(group=><Section key={group.id} title={group.name} count={group.total}
             more={group.total>group.items.length?()=>setCategory(group.id):undefined}>{renderCards(group.items)}</Section>) :
             <Section title={groups.find(g=>g.id===category)?.name ?? '搜索结果'}>
                 {renderCards(directory.items)}
@@ -219,7 +200,7 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
                 {directory.next!==null && <div ref={directory.anchor}><Button variant="ghost" disabled={directory.pageBusy} onClick={directory.more}>加载更多</Button></div>}
                 {directory.pageBusy && <p role="status">正在加载…</p>}
                 {!directory.pageBusy && !directory.items.length && !directory.pageError && <p>没有匹配的应用。</p>}
-            </Section>)}
+            </Section>}
     </div>;
 
     const installedPage = <div className="space-y-3">
@@ -232,7 +213,7 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
                 : <CatalogGrid list={!mobile}>
                     {filteredServers.map(({ server, status }) => {
                         const connection = connectionOf.get(server.id);
-                        const summary = toolSummary(tools.get(server.id), server, connection);
+                        const summary = toolSummary(listedTools.get(server.id), server, connection);
                         const open = () => setSelection({ kind: 'server', serverId: server.id });
                         const icon = <AppIcon size="sm" builtinCommand={server.is_builtin ? server.command : undefined} icon={apps.find(app => app.id === connection?.app_id)?.icon ?? connection?.definition.icon} official={official(connection?.definition.plugin_source)} />;
                         const name = connection?.label ?? server.name;
@@ -285,14 +266,14 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
                     <TabsList>
                         <TabsTrigger value="catalog" className="px-4">应用目录</TabsTrigger>
                         <TabsTrigger value="installed" className="gap-1.5 px-4">
-                            我的应用{servers.length > 0 && <span className="text-xs text-muted-foreground">{servers.length}</span>}
+                            我的应用{listedServers.length > 0 && <span className="text-xs text-muted-foreground">{listedServers.length}</span>}
                             {attentionCount > 0 && <span aria-label={`${attentionCount} 个需要处理`} className="h-1.5 w-1.5 rounded-full bg-amber-500" />}
                         </TabsTrigger>
                     </TabsList>
                 </Tabs>
                 <div className="relative sm:w-72">
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                    <Input className="pl-9" aria-label="搜索应用与工具" placeholder="搜索应用、工具或用途…" value={query} onChange={e => setQuery(e.target.value)} />
+                    <Input className="pl-9" aria-label="搜索应用与工具" placeholder={page === 'catalog' ? '搜索应用或用途…' : '搜索应用、工具或用途…'} value={query} onChange={e => setQuery(e.target.value)} />
                 </div>
             </div>}
             {(!mobile || filtersOpen) && page === 'installed' && <FilterChips label="连接分类" items={categories.map(item => ({ value: item, label: item }))} value={category} onChange={setCategory} />}
@@ -300,7 +281,7 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
             {page === 'catalog' ? catalogPage : installedPage}
         </div>
 
-        <AppDetailSheet directoryCards={cards} checks={checks} selection={selection} onSelect={setSelection} apps={apps} servers={servers} connections={connections} tools={tools}
+        <AppDetailSheet directoryCards={cards} checks={checks} selection={selection} onSelect={setSelection} apps={apps} servers={servers} connections={connections} tools={listedTools}
             pluginCatalog={pluginCatalog} mobile={mobile} refresh={reload}
             onOpenPluginManager={source => { setPluginSource(source); setPluginsOpen(true); }} />
         <MCPServerDialog isOpen={configOpen} initialConfig={initialConfig} onClose={() => setConfigOpen(false)} onSubmit={() => { setConfigOpen(false); setPage('installed'); setCategory(ALL); void reload(); }} />
@@ -319,6 +300,5 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
                 </ConfigSheetBody>
             </SheetContent>
         </Sheet>
-        <BuiltinToolDialog isOpen={!!builtinId} initialTemplateId={builtinId} onClose={() => setBuiltinId(undefined)} onSubmit={() => { setBuiltinId(undefined); void reload(); }} />
     </div>;
 }

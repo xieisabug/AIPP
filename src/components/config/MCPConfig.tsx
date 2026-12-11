@@ -16,6 +16,7 @@ import MCPServerDialog from "./MCPServerDialog";
 import MCPActionDropdown from "./MCPActionDropdown";
 import JSONImportDialog from "./JSONImportDialog";
 import MCPToolItem from "./MCPToolItem";
+import { appendOfficeEditTool, findOfficeToolGroup, OFFICE_EDIT_TOOL } from "./officeToolGroup";
 import BuiltinToolDialog from "./BuiltinToolDialog";
 import MobileMCPServerDetail from "./mcp/MobileMCPServerDetail";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -59,7 +60,13 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
     // 所有服务器的工具缓存，用于搜索穿透
     const [rawAllServerTools, setAllServerTools] = useState<Map<number, MCPServerTool[]>>(new Map());
 
-    const serverTools = useMemo(() => visibleSearchTools(rawServerTools, selectedServer?.command, isMobilePlatform), [rawServerTools, selectedServer?.command, isMobilePlatform]);
+    const officeGroup = findOfficeToolGroup(mcpServers);
+    const groupedOffice = compact && selectedServer?.id === officeGroup?.operation.id ? officeGroup?.office : undefined;
+    const groupedOfficeTools = groupedOffice ? rawAllServerTools.get(groupedOffice.id) : undefined;
+    const serverTools = useMemo(() => {
+        const tools = visibleSearchTools(rawServerTools, selectedServer?.command, isMobilePlatform);
+        return groupedOffice ? appendOfficeEditTool(tools, groupedOffice, groupedOfficeTools) : tools;
+    }, [rawServerTools, selectedServer?.command, isMobilePlatform, groupedOffice, groupedOfficeTools]);
     const allServerTools = useMemo(() => new Map(Array.from(rawAllServerTools, ([id, tools]) =>
         [id, visibleSearchTools(tools, mcpServers.find(server => server.id === id)?.command, isMobilePlatform)])), [rawAllServerTools, mcpServers, isMobilePlatform]);
 
@@ -363,9 +370,14 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
 
     // 更新工具配置
     const handleUpdateTool = useCallback(async (toolId: number, isEnabled: boolean, isAutoRun: boolean) => {
+        const tool = serverTools.find(t => t.id === toolId);
+        if (groupedOffice && tool?.server_id === groupedOffice.id && tool.tool_name === OFFICE_EDIT_TOOL) {
+            await handleToggleServer(groupedOffice.id, isEnabled);
+            return;
+        }
+
         // 关闭 Agent 的 load_skill 时先确认
         if (!isEnabled && selectedServer?.command === AGENT_MCP_COMMAND) {
-            const tool = serverTools.find(t => t.id === toolId);
             if (tool && tool.tool_name === 'load_skill') {
                 try {
                     const checkResult = await checkDisableAgentMcp();
@@ -389,7 +401,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
         } catch (e) {
             toast.error('更新工具配置失败: ' + e);
         }
-    }, [selectedServer, serverTools, checkDisableAgentMcp]);
+    }, [selectedServer, serverTools, checkDisableAgentMcp, groupedOffice, handleToggleServer]);
 
     // 更新提示配置
     const handleUpdatePrompt = useCallback(async (promptId: number, isEnabled: boolean) => {
@@ -544,6 +556,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
             isRefreshing={isRefreshing}
             serverUnexecutable={isMobilePlatform && !isMobileExecutableMcpServer(selectedServer)}
             isToolUnexecutable={(toolName) => isMobilePlatform && isMobileUnexecutableBuiltinTool(selectedServer.command, toolName)}
+            fixedAutoRunServerId={groupedOffice?.id}
             expandedTools={expandedTools}
             onToggleToolExpansion={toggleToolExpansion}
             onToggleServer={handleToggleServer}
@@ -713,6 +726,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
                                                 onToggleExpansion={toggleToolExpansion}
                                                 onUpdateTool={handleUpdateTool}
                                                 truncateText={truncateText}
+                                                showAutoRun={tool.server_id !== groupedOffice?.id}
                                                 mobileUnexecutable={
                                                     isMobilePlatform
                                                     && isMobileUnexecutableBuiltinTool(selectedServer?.command, tool.tool_name)
@@ -785,7 +799,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
             title="选择一个MCP服务器"
             description="从左侧列表中选择一个服务器开始配置"
         />
-    ), [selectedServer, serverTools, serverPrompts, serverResources, expandedTools, isRefreshing, handleToggleServer, handleRefreshServerCapabilities, openEditServerDialog, handleDeleteServer, toggleToolExpansion, handleUpdateTool, handleUpdatePrompt, truncateText, isMobilePlatform, isMobileLayout, compact, onEditManaged]);
+    ), [selectedServer, serverTools, serverPrompts, serverResources, expandedTools, isRefreshing, handleToggleServer, handleRefreshServerCapabilities, openEditServerDialog, handleDeleteServer, toggleToolExpansion, handleUpdateTool, handleUpdatePrompt, truncateText, isMobilePlatform, isMobileLayout, compact, onEditManaged, groupedOffice?.id]);
 
     if (!serversLoaded) {
         return <ConfigPageLoading />;

@@ -13,7 +13,6 @@ vi.mock('@/hooks/use-platform', () => ({ useIsMobilePlatform: vi.fn(() => false)
 vi.mock('./MCPConfig', () => ({ default: ({ initialServerId }: { initialServerId: number }) => <div>管理实例 {initialServerId}</div> }));
 vi.mock('./MCPServerDialog', () => ({ default: ({ isOpen, initialConfig }: { isOpen: boolean; initialConfig?: { transport_type?: string } }) => isOpen ? <div>编辑 MCP {initialConfig?.transport_type}</div> : null }));
 vi.mock('./JSONImportDialog', () => ({ default: () => null }));
-vi.mock('./BuiltinToolDialog', () => ({ default: () => null }));
 
 const builtin = { id: 7, name: '搜索工具', description: '搜索网页', command: 'aipp:search', is_builtin: true, is_enabled: true, transport_type: 'stdio' };
 const legacy = { id: 8, name: '公司知识库', description: '已有配置', command: null, is_builtin: false, is_enabled: true, transport_type: 'http' };
@@ -34,7 +33,6 @@ describe('ConnectedAppsConfig', () => {
             if (command === 'get_mcp_servers') return [builtin, legacy];
             if (command === 'list_app_connections') return [];
             if (command === 'fetch_agent_plugin_catalog') return {revision:'test',entries:[]};
-            if (command === 'list_aipp_builtin_templates') return [{ id: 'search', name: '搜索工具', description: '搜索网页', command: 'aipp:search' }];
             if (command === 'get_mcp_server_tools') return [];
             if (command === 'fetch_app_directory') throw new Error('服务端目录暂不可用');
             throw new Error(`Unexpected command: ${command}`);
@@ -119,13 +117,40 @@ describe('ConnectedAppsConfig', () => {
     it('should retain builtins and existing MCP connections when the remote catalog is unavailable', async () => {
         const user = userEvent.setup();
         render(<ConnectedAppsConfig />);
-        expect(await screen.findByText('搜索工具')).toBeInTheDocument();
         expect(await screen.findByRole('status')).toHaveTextContent('服务端目录暂不可用');
         await user.click(screen.getByRole('tab', { name: /我的应用/ }));
+        expect(await screen.findByText('搜索工具')).toBeInTheDocument();
         expect(await screen.findByText('公司知识库')).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: /公司知识库/ }));
         await user.click(screen.getByRole('tab', { name: /^工具/ }));
         expect(await screen.findByText('管理实例 8')).toBeInTheDocument();
+    });
+    it.each([false, true])('should show builtins only in My Apps (mobile: %s)', async mobile => {
+        vi.mocked(useIsMobilePlatform).mockReturnValue(mobile);
+        const defaults = vi.mocked(invoke).getMockImplementation()!;
+        vi.mocked(invoke).mockImplementation(async (command, args) => {
+            if (command === 'fetch_app_directory') return (args as { paged: boolean }).paged
+                ? { data: { version: '1', items: [], next_cursor: null } }
+                : response();
+            if (command === 'list_aipp_builtin_templates') return [{ ...builtin, id: 'search' }];
+            return defaults(command, args);
+        });
+        const user = userEvent.setup();
+        render(<ConnectedAppsConfig />);
+        expect(await screen.findByText('笔记服务')).toBeVisible();
+        expect(screen.queryByText('搜索工具')).not.toBeInTheDocument();
+
+        if (mobile) await user.click(screen.getByRole('button', { name: '搜索与筛选' }));
+        await user.type(screen.getByRole('textbox', { name: '搜索应用与工具' }), '搜索工具');
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith('fetch_app_directory',
+            expect.objectContaining({ paged: true, query: '搜索工具' })));
+        expect(await screen.findByText('没有匹配的应用。')).toBeVisible();
+        expect(screen.queryByRole('button', { name: /^搜索工具/ })).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('tab', { name: /我的应用/ }));
+        await user.click(await screen.findByRole('button', { name: /^搜索工具/ }));
+        await user.click(screen.getByRole('tab', { name: /^工具/ }));
+        expect(await screen.findByText('管理实例 7')).toBeInTheDocument();
     });
     it('should open the same MCP instance when managing an application from the catalog', async () => {
         vi.mocked(invoke).mockImplementation(async command => {
@@ -150,7 +175,6 @@ describe('ConnectedAppsConfig', () => {
     it('should distinguish undiscovered tools from zero tools when showing existing connections', async () => {
         const user = userEvent.setup();
         render(<ConnectedAppsConfig />);
-        await screen.findByText('搜索工具');
         await user.click(screen.getByRole('tab', { name: /我的应用/ }));
         expect(await screen.findByRole('button', { name: /公司知识库/ })).toHaveTextContent('工具未检测');
         expect(screen.getByRole('button', { name: /搜索工具/ })).toHaveTextContent('0 / 0 个工具');

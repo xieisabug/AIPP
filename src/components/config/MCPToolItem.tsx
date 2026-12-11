@@ -22,6 +22,7 @@ interface MCPToolItemProps {
         isAutoRun: boolean,
     ) => void;
     truncateText: (text: string, maxLines?: number) => string;
+    showAutoRun?: boolean;
     /** 移动平台上该工具不可执行（仅追加标记，不隐藏配置） */
     mobileUnexecutable?: boolean;
 }
@@ -32,6 +33,7 @@ const MCPToolItem: React.FC<MCPToolItemProps> = ({
     onToggleExpansion,
     onUpdateTool,
     truncateText,
+    showAutoRun = true,
     mobileUnexecutable = false,
 }) => {
     const hasParameters =
@@ -104,6 +106,7 @@ const MCPToolItem: React.FC<MCPToolItemProps> = ({
                             启用
                         </span>
                         <Switch
+                            aria-label={`启用 ${tool.tool_name}`}
                             className="shrink-0"
                             checked={tool.is_enabled}
                             onCheckedChange={(checked) =>
@@ -111,7 +114,7 @@ const MCPToolItem: React.FC<MCPToolItemProps> = ({
                             }
                         />
                     </div>
-                    <div className="flex min-w-0 flex-1 items-center justify-between gap-2 sm:flex-initial">
+                    {showAutoRun && <div className="flex min-w-0 flex-1 items-center justify-between gap-2 sm:flex-initial">
                         <span className="text-sm text-foreground whitespace-nowrap">
                             自动运行
                         </span>
@@ -122,7 +125,7 @@ const MCPToolItem: React.FC<MCPToolItemProps> = ({
                                 onUpdateTool(tool.id, tool.is_enabled, checked)
                             }
                         />
-                    </div>
+                    </div>}
                 </div>
             </div>
 

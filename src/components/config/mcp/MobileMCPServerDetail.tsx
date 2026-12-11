@@ -23,6 +23,7 @@ interface MobileMCPServerDetailProps {
     /** 外部 stdio 等在本设备不可执行（仅提示，不隐藏配置）。 */
     serverUnexecutable: boolean;
     isToolUnexecutable: (toolName: string) => boolean;
+    fixedAutoRunServerId?: number;
     expandedTools: Set<number>;
     onToggleToolExpansion: (toolId: number) => void;
     onToggleServer: (serverId: number, isEnabled: boolean) => void;
@@ -60,6 +61,7 @@ const MobileMCPServerDetail: React.FC<MobileMCPServerDetailProps> = ({
     isRefreshing,
     serverUnexecutable,
     isToolUnexecutable,
+    fixedAutoRunServerId,
     expandedTools,
     onToggleToolExpansion,
     onToggleServer,
@@ -173,15 +175,15 @@ const MobileMCPServerDetail: React.FC<MobileMCPServerDetailProps> = ({
                                                     onCheckedChange={(checked) => onUpdateTool(tool.id, checked, tool.is_auto_run)}
                                                 />
                                             </div>
-                                            <div className="mt-1 flex items-center justify-between gap-3">
-                                                <div className="flex min-h-11 items-center gap-2">
+                                            {(tool.server_id !== fixedAutoRunServerId || canExpand) && <div className="mt-1 flex items-center justify-between gap-3">
+                                                {tool.server_id !== fixedAutoRunServerId && <div className="flex min-h-11 items-center gap-2">
                                                     <Switch
                                                         checked={tool.is_auto_run}
                                                         aria-label={`${tool.tool_name} 自动运行`}
                                                         onCheckedChange={(checked) => onUpdateTool(tool.id, tool.is_enabled, checked)}
                                                     />
                                                     <span className="text-xs text-muted-foreground">自动运行</span>
-                                                </div>
+                                                </div>}
                                                 {canExpand && (
                                                     <button
                                                         type="button"
@@ -192,7 +194,7 @@ const MobileMCPServerDetail: React.FC<MobileMCPServerDetailProps> = ({
                                                         {expanded ? "收起" : parameters ? "参数与说明" : "展开说明"}
                                                     </button>
                                                 )}
-                                            </div>
+                                            </div>}
                                             {parameters && expanded && (
                                                 <div className="mt-1 rounded-md bg-muted/50 pt-3">
                                                     <MCPToolParameters isExpanded parameters={parameters} truncateText={truncateText} />
