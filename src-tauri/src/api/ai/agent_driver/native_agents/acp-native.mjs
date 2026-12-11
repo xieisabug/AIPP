@@ -144,6 +144,7 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
     if (kiroInjection.id === id) settleKiroInjection(kiroInjection.outcomes.get(id));
   };
   const pending = new Map(), approvals = new Map(), optionWaiters = new Set();
+  const cancelledApprovalIds = new Set();
   const thinking = thinkingStream(emit);
   const send = frame => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`);
   const fail = error => {
@@ -220,7 +221,10 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
     send({ method: 'session/cancel', params: { sessionId: session } });
   };
   const cancelApprovals = () => {
-    for (const { id } of approvals.values()) send({ id, result: { outcome: { outcome: 'cancelled' } } });
+    for (const [key, { id }] of approvals) {
+      cancelledApprovalIds.add(key);
+      send({ id, result: { outcome: { outcome: 'cancelled' } } });
+    }
     approvals.clear();
   };
   const onAuth = raw => {
@@ -510,6 +514,7 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
       configure,
       async prompt(text, id, images = [], documents = [], hasImagePaths = false) {
         if (turn !== null) throw new Error(`${driver} already has an active prompt`);
+        cancelledApprovalIds.clear();
         turn = id; started = false; cancelling = false; cancelSent = false;
         try {
           const includeInstructions = instructionsPending && !/^\/[\w-]+(?:\s|$)/.test(text.trimStart());
@@ -579,6 +584,8 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
         else if (turn !== null) cancelTimer = setTimeout(sendCancel, 1000);
       },
       async reply(id, value) {
+        // The desktop waiter may resolve after cancel already answered the ACP request.
+        if (cancelledApprovalIds.has(id)) return;
         const approval = approvals.get(id);
         if (!approval) throw new Error(`${driver} permission is expired or unknown`);
         if (value !== '__aipp_cancel_permission__' && !approval.options.some(option => option.optionId === value)) throw new Error(`${driver} permission option was not offered`);
@@ -586,6 +593,7 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
         send({ id: approval.id, result: { outcome: value === '__aipp_cancel_permission__' ? { outcome: 'cancelled' } : { outcome: 'selected', optionId: value } } });
       },
       async answer(id, answers) {
+        if (cancelledApprovalIds.has(id)) return;
         const question = approvals.get(id);
         if (!question?.question) throw new Error(`${driver} question is expired or unknown`);
         const answer = answers?.[question.question];

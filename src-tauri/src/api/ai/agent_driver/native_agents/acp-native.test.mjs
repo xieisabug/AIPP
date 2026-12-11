@@ -380,6 +380,34 @@ test('Antigravity forwards the registered MCP target and inner arguments for nat
   } finally { await runtime.close(); }
 });
 
+test('cancel settles each native approval once even when desktop replies arrive late', async () => {
+  for (const driver of ['antigravity', 'kiro']) {
+    const f = fixture();
+    const runtime = await f.open(driver);
+    try {
+      const prompt = runtime.prompt('task', 'turn');
+      const options = [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }, { optionId: 'no', name: 'No', kind: 'reject_once' }];
+      f.permission(80, { toolCallId: 'tool' }, options);
+      if (driver === 'antigravity') f.permission(81, { toolCallId: 'interaction_1', title: 'Continue?' }, options);
+      await runtime.cancel();
+      await runtime.reply('80', 'yes');
+      if (driver === 'antigravity') await runtime.answer('81', null);
+      for (const id of driver === 'antigravity' ? [80, 81] : [80]) {
+        assert.deepEqual(f.commands.filter(c => c.id === id).map(c => c.result.outcome), [{ outcome: 'cancelled' }]);
+      }
+      await assert.rejects(runtime.reply('unknown', 'yes'), /expired or unknown/);
+      f.finish('cancelled');
+      await prompt;
+      const next = runtime.prompt('next', 'next-turn');
+      f.permission(80, { toolCallId: 'next-tool' }, options);
+      await runtime.reply('80', 'yes');
+      assert.deepEqual(f.commands.findLast(c => c.id === 80).result.outcome, { outcome: 'selected', optionId: 'yes' });
+      f.finish();
+      await next;
+    } finally { await runtime.close(); }
+  }
+});
+
 test('should send distinct outcomes for Antigravity rejection and cancellation', async () => {
   const f = fixture();
   const runtime = await f.open('antigravity');
