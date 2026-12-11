@@ -1,3 +1,5 @@
+import { workspacePathKey } from "@/utils/workspaceDirectories";
+
 export interface TrustedWorkspace {
     path: string;
     description: string;
@@ -21,10 +23,6 @@ function normalizeWorkspaceDescription(description: unknown, fallback = ""): str
     return normalized || fallback;
 }
 
-function workspaceKey(path: string): string {
-    return path.trim().toLowerCase();
-}
-
 function dedupeWorkspaces(workspaces: TrustedWorkspace[]): TrustedWorkspace[] {
     const seen = new Set<string>();
     const normalized: TrustedWorkspace[] = [];
@@ -34,7 +32,7 @@ function dedupeWorkspaces(workspaces: TrustedWorkspace[]): TrustedWorkspace[] {
         if (!path) {
             continue;
         }
-        const key = workspaceKey(path);
+        const key = workspacePathKey(path);
         if (seen.has(key)) {
             continue;
         }
@@ -110,7 +108,7 @@ export function buildButlerWorkspaceConfig(params: {
                 }
                 : null;
 
-    const mainWorkspaceKey = mainWorkspace ? workspaceKey(mainWorkspace.path) : null;
+    const mainWorkspaceKey = mainWorkspace ? workspacePathKey(mainWorkspace.path) : null;
     const trustedWorkspaceCandidates = explicitMainWorkspacePath
         ? parsedTrustedWorkspaces
         : parsedTrustedWorkspaces.slice(1);
@@ -118,7 +116,7 @@ export function buildButlerWorkspaceConfig(params: {
         if (!mainWorkspaceKey) {
             return true;
         }
-        return workspaceKey(workspace.path) !== mainWorkspaceKey;
+        return workspacePathKey(workspace.path) !== mainWorkspaceKey;
     });
 
     return {
@@ -137,7 +135,7 @@ export function serializeButlerWorkspaceConfig(config: {
 }) {
     const mainWorkspacePath = normalizeWorkspacePath(config.mainWorkspacePath);
     const trustedWorkspaces = dedupeWorkspaces(config.trustedWorkspaces || []).filter(
-        (workspace) => !mainWorkspacePath || workspaceKey(workspace.path) !== workspaceKey(mainWorkspacePath)
+        (workspace) => !mainWorkspacePath || workspacePathKey(workspace.path) !== workspacePathKey(mainWorkspacePath)
     );
     const mainWorkspaceDescription = mainWorkspacePath
         ? normalizeWorkspaceDescription(
@@ -158,7 +156,7 @@ export function serializeButlerWorkspaceConfig(config: {
                     description: mainWorkspaceDescription,
                 },
                 ...trustedWorkspaces.filter(
-                    (workspace) => workspaceKey(workspace.path) !== workspaceKey(mainWorkspacePath)
+                    (workspace) => workspacePathKey(workspace.path) !== workspacePathKey(mainWorkspacePath)
                 ),
             ]
             : trustedWorkspaces,

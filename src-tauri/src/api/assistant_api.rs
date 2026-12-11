@@ -793,6 +793,13 @@ pub async fn save_assistant(
 
     // Save or update the AssistantModelConfigs
     for mut config in assistant_detail.model_configs {
+        if selected_agent_provider_id.is_some() && config.name == "acp_working_directory" {
+            assistant_db.save_agent_working_directory(
+                assistant_id, first_model_id.unwrap_or(config.assistant_model_id),
+                config.value.as_deref().unwrap_or(""),
+            ).map_err(|error| error.to_string())?;
+            continue;
+        }
         if config.id == 0 {
             let result_id = assistant_db
                 .add_assistant_model_config(

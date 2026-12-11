@@ -12,7 +12,7 @@ import {
     serializeButlerWorkspaceConfig,
     type TrustedWorkspace,
 } from "@/components/butler/butlerWorkspaceConfig";
-import { FolderPicker } from "@/components/config/FolderPicker";
+import { TrustedWorkspaceEditor } from "@/components/butler/TrustedWorkspaceEditor";
 import type { ModelForSelect } from "@/hooks/useFilteredModels";
 import { modelRoles, type ModelRole } from "./roleRecommendations";
 import type { Config, Provider, Role } from "./onboardingService";
@@ -324,7 +324,6 @@ export function HomeFields({
     models: ModelForSelect[];
     providers: Provider[];
 }) {
-    const [trusted, setTrusted] = useState("");
     const workspaces = parseTrustedWorkspaces(config.trustedWorkspacesRaw);
     function updateTrusted(value: TrustedWorkspace[]) {
         setConfig({
@@ -371,35 +370,8 @@ export function HomeFields({
                             更多可信目录
                         </summary>
                         <div className="mt-2.5 space-y-2 pt-1">
-                            {workspaces.map((p) => (
-                                <div key={p.path} className="flex items-center justify-between gap-2 rounded-lg bg-muted/40 px-2.5 py-1.5 text-xs">
-                                    <span className="min-w-0 truncate font-mono">{p.path}</span>
-                                    <Button
-                                        size="sm"
-                                        variant="ghost"
-                                        className="h-6 px-2 text-xs"
-                                        onClick={() => updateTrusted(workspaces.filter((i) => i.path !== p.path))}
-                                    >
-                                        移除
-                                    </Button>
-                                </div>
-                            ))}
-                            <div className="flex items-center gap-2">
-                                <div className="flex-1">
-                                    <FolderPicker value={trusted} onChange={setTrusted} placeholder="选择额外可信目录" />
-                                </div>
-                                <Button
-                                    size="sm"
-                                    variant="secondary"
-                                    disabled={!trusted.trim()}
-                                    onClick={() => {
-                                        updateTrusted([...workspaces, { path: trusted.trim(), description: "" }]);
-                                        setTrusted("");
-                                    }}
-                                >
-                                    添加
-                                </Button>
-                            </div>
+                            <TrustedWorkspaceEditor mainPath={config.workspacePath ?? ""}
+                                workspaces={workspaces} onChange={updateTrusted} />
                         </div>
                     </details>
                     <label className="grid gap-1.5 text-[13px] font-medium text-foreground/85">

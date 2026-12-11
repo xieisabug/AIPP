@@ -13,7 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { navigateMobileConfig } from "@/mobile/navigation";
 import { Check, ChevronDown, Cpu, Brain, CircleAlert, FolderGit2, FolderPlus, GitBranch, Plus, X } from "lucide-react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { newWorkspaceDirectories, selectWorkspaceDirectories, workspaceAddMessage, workspacePathKey } from "@/utils/workspaceDirectories";
 import type {
     AssistantWorkspacesPreview,
     ConversationWorkspaceInput,
@@ -21,7 +21,7 @@ import type {
     WorkspaceEntryInfo,
 } from "@/data/AgentWorkspace";
 import WorktreeCreateDialog from "./workspace/WorktreeCreateDialog";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { getErrorMessage } from "@/utils/error";
 import { resolveAgentDefaultSelection } from "@/utils/agentDefaults";
@@ -168,12 +168,16 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     const [setupGuide, setSetupGuide] = useState<SetupGuide | null>(null);
     const [wsPreview, setWsPreview] = useState<AssistantWorkspacesPreview | null>(null);
     const [draftWorkspaces, setDraftWorkspaces] = useState<WorkspaceEntryInfo[]>([]);
+    const draftRef = useRef(draftWorkspaces);
+    const selectionVersion = useRef(0);
+    const [addingDirectories, setAddingDirectories] = useState(false);
     const [wtPopoverSlot, setWtPopoverSlot] = useState<number | null>(null);
     const [repoWorktrees, setRepoWorktrees] = useState<RepoWorktreeList | null>(null);
     const [createWtTarget, setCreateWtTarget] = useState<{ idx: number; repoPath: string; repoName: string } | null>(null);
     const selectedAssistantInfo = assistants.find((assistant) => assistant.id === selectedAssistant);
 
     const emitDraftWorkspaces = (list: WorkspaceEntryInfo[]) => {
+        draftRef.current = list;
         setDraftWorkspaces(list);
         const entries: ConversationWorkspaceInput[] = list.map((w, idx) => ({
             slot_key: w.slot_key,
@@ -194,6 +198,9 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
 
     useEffect(() => {
         let cancelled = false;
+        selectionVersion.current++;
+        setAddingDirectories(false);
+        draftRef.current = [];
         setWsPreview(null);
         setDraftWorkspaces([]);
         onInitialWorkspacesChange?.([]);
@@ -206,12 +213,13 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
             .then((preview) => {
                 if (cancelled || !preview) return;
                 setWsPreview(preview);
-                setDraftWorkspaces(preview.workspaces ?? []);
+                draftRef.current = preview.workspaces ?? [];
+                setDraftWorkspaces(draftRef.current);
             })
             .catch(() => {
                 if (!cancelled) setWsPreview(null);
             });
-        return () => { cancelled = true; };
+        return () => { cancelled = true; selectionVersion.current++; };
     }, [selectedAssistant, isMobilePlatform]);
 
     const handleOpenSlotWorktrees = (idx: number, entry: WorkspaceEntryInfo) => {
@@ -225,48 +233,41 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     };
 
     const handleAddExtraWorkspace = async () => {
+        const version = selectionVersion.current;
+        setAddingDirectories(true);
         try {
-            const picked = await openDialog({ directory: true, multiple: false, title: "添加工作区目录" });
-            if (typeof picked !== "string" || !picked.trim()) return;
-            const norm = (p: string) => p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-            if (draftWorkspaces.some((w) => norm(w.path) === norm(picked))) {
-                toast.info("该目录已在本次工作区列表中");
-                return;
+            const selected = await selectWorkspaceDirectories();
+            if (!selected.length || version !== selectionVersion.current) return;
+            const { paths, skipped } = newWorkspaceDirectories(selected, draftRef.current.map(w => w.path));
+            const additions: WorkspaceEntryInfo[] = [];
+            for (const path of paths) {
+                if (version !== selectionVersion.current) return;
+                const repo = await invoke<RepoWorktreeList>("list_repo_worktrees", { repoPath: path }).catch(() => null);
+                const key = workspacePathKey(path);
+                const matched = repo?.worktrees.find(wt => workspacePathKey(wt.path) === key);
+                additions.push({
+                    slot_key: key, path, is_primary: false, worktree_id: null,
+                    is_worktree: Boolean(repo && workspacePathKey(repo.repo_root) !== key),
+                    is_repo: Boolean(repo), repo_root: repo?.repo_root ?? null,
+                    repo_name: path.split(/[/\\]/).filter(Boolean).pop() || path,
+                    branch: matched?.branch ?? null, exists: true, trusted: true,
+                    source: "conversation_added", pending_next_turn: false,
+                });
             }
-            const name = picked.split(/[/\\]/).filter(Boolean).pop() || picked;
-            let repoRoot: string | null = null;
-            let branch: string | null = null;
-            let isRepo = false;
-            try {
-                const listed = await invoke<RepoWorktreeList>("list_repo_worktrees", { repoPath: picked });
-                repoRoot = listed.repo_root;
-                isRepo = true;
-                const matched = listed.worktrees.find((wt) => norm(wt.path) === norm(picked));
-                branch = matched?.branch ?? null;
-            } catch {
-                // Non-git folder is allowed.
+            if (version !== selectionVersion.current) return;
+            const current = draftRef.current;
+            const existing = new Set(current.map(w => workspacePathKey(w.path)));
+            const fresh = additions.filter(w => !existing.has(w.slot_key));
+            if (fresh.length) {
+                fresh[0].is_primary = current.length === 0;
+                emitDraftWorkspaces([...current, ...fresh]);
             }
-            const next: WorkspaceEntryInfo[] = [
-                ...draftWorkspaces,
-                {
-                    slot_key: norm(picked),
-                    path: picked,
-                    is_primary: draftWorkspaces.length === 0,
-                    worktree_id: null,
-                    is_worktree: Boolean(repoRoot && norm(repoRoot) !== norm(picked)),
-                    is_repo: isRepo,
-                    repo_root: repoRoot,
-                    repo_name: name,
-                    branch,
-                    exists: true,
-                    trusted: true,
-                    source: "conversation_added",
-                    pending_next_turn: false,
-                },
-            ];
-            emitDraftWorkspaces(next);
+            const duplicates = skipped + additions.length - fresh.length;
+            if (duplicates) toast.info(workspaceAddMessage(fresh.length, duplicates));
         } catch (err) {
-            toast.error("选择工作区失败", { description: getErrorMessage(err) });
+            if (version === selectionVersion.current) toast.error("选择工作区失败", { description: getErrorMessage(err) });
+        } finally {
+            if (version === selectionVersion.current) setAddingDirectories(false);
         }
     };
 
@@ -471,6 +472,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                             <button
                                 type="button"
                                 className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-foreground hover:bg-muted"
+                                disabled={addingDirectories}
                                 onClick={() => void handleAddExtraWorkspace()}
                             >
                                 <FolderPlus className="h-3 w-3" />

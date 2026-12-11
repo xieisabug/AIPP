@@ -347,36 +347,23 @@ export const useAssistantFormConfig = ({
                           }] : []),
                       ]
                     : []),
-                {
-                    key: "acp_working_directory",
+                ...(!isMobilePlatform ? [{
+                    key: "workspace_config",
                     config: {
-                        type: "folder-picker" as const,
-                        label: workspaceHint ? "主工作区" : "工作目录",
-                        value: getAcpConfigValue("acp_working_directory", ""),
-                        placeholder: "选择工作目录",
-                        tooltip: workspaceHint
-                            ? "智能体进程的主工作目录（cwd），可在下方继续添加附加工作区"
-                            : "智能体在此目录中运行（当前驱动仅支持单个工作目录）",
-                        onChange: (value: string | boolean) =>
-                            handleConfigChange("acp_working_directory", value, "string"),
-                    },
-                },
-                ...(workspaceHint
-                    ? [{
-                        key: "additional_workspaces",
-                        config: {
-                            type: "custom" as const,
-                            label: "附加工作区",
-                            tooltip: workspaceHint,
-                            customRender: () => React.createElement(AssistantWorkspaceFieldDisplay, {
-                                assistantId: currentAssistant.assistant.id,
-                                mode: "agent_additional" as const,
+                        type: "custom" as const,
+                        label: "工作区",
+                        customRender: () => React.createElement(AssistantWorkspaceFieldDisplay, {
+                            key: currentAssistant.assistant.id,
+                            assistantId: currentAssistant.assistant.id,
+                            agent: {
                                 primaryPath: getAcpConfigValue("acp_working_directory", ""),
-                                driverHint: workspaceHint,
-                            }),
-                        },
-                    }]
-                    : []),
+                                inheritedPath: providerConfigMap.acp_working_directory,
+                                onPrimaryChange: (path: string) => handleConfigChange("acp_working_directory", path, "string"),
+                                additionalHint: workspaceHint,
+                            },
+                        }),
+                    },
+                }] : []),
                 {
                     key: "acp_env_vars",
                     config: {
@@ -668,10 +655,8 @@ export const useAssistantFormConfig = ({
                     tooltip: "配置助手信任的文件路径，避免每次操作都需要确认",
                     customRender: () => {
                         return React.createElement(AssistantWorkspaceFieldDisplay, {
-                            assistantId: currentAssistant?.assistant.id ?? 0,
-                            onConfigChange: () => {
-                                console.log("Workspace configuration changed");
-                            },
+                            key: currentAssistant.assistant.id,
+                            assistantId: currentAssistant.assistant.id,
                         });
                     },
                 },

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { newWorkspaceDirectories, selectWorkspaceDirectories, workspaceAddMessage } from "@/utils/workspaceDirectories";
 import { toast } from "sonner";
 import {
     AlertTriangle,
@@ -314,28 +314,25 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
 
     const handleAddExtraDirectory = useCallback(async () => {
         if (!wsInfo) return;
-        const selected = await openFileDialog({
-            directory: true,
-            multiple: false,
-            title: "添加附加工作区目录",
-        });
-        if (!selected || typeof selected !== "string") return;
-        const normalized = selected.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-        if (wsInfo.workspaces.some((w) => w.path.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === normalized)) {
-            toast.info("该目录已在当前会话工作区中");
-            return;
+        try {
+            const selected = await selectWorkspaceDirectories("添加附加工作区目录");
+            if (!selected.length) return;
+            const inputs = toWorkspaceInputs(wsInfo);
+            const { paths, skipped } = newWorkspaceDirectories(selected, inputs.map(item => item.path));
+            if (!paths.length) {
+                toast.info(workspaceAddMessage(0, skipped));
+                return;
+            }
+            for (const path of paths) {
+                inputs.push({
+                    slot_key: path, path, worktree_id: null, is_primary: inputs.length === 0,
+                    sort_order: inputs.length, origin: "added", trusted: true,
+                });
+            }
+            await persistConversationWorkspaces(inputs, workspaceAddMessage(paths.length, skipped));
+        } catch (error) {
+            toast.error("选择工作区失败", { description: errorText(error) });
         }
-        const inputs = toWorkspaceInputs(wsInfo);
-        inputs.push({
-            slot_key: selected,
-            path: selected,
-            worktree_id: null,
-            is_primary: inputs.length === 0,
-            sort_order: inputs.length,
-            origin: "added",
-            trusted: true,
-        });
-        await persistConversationWorkspaces(inputs, "已添加附加工作区");
     }, [wsInfo, toWorkspaceInputs, persistConversationWorkspaces]);
 
     const handleRemoveExtraWorkspace = useCallback(

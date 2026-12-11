@@ -215,8 +215,7 @@ describe("AddAssistantDialog wizard", () => {
         expect(within(advanced).getByText("环境变量")).toBeInTheDocument();
         expect(within(advanced).getByText("附加启动参数")).toBeInTheDocument();
         expect(within(advanced).queryByText("温度")).not.toBeInTheDocument();
-        // 工作目录、提供商属于基本配置，不在这一步
-        expect(within(advanced).queryByText("工作目录")).not.toBeInTheDocument();
+        expect(within(advanced).getByText("工作区字段")).toBeInTheDocument();
         expect(screen.queryByRole("region", { name: "扩展配置" })).not.toBeInTheDocument();
         expect(add.mock.calls[0][0]).toMatchObject({ assistantType: 4, prompt: undefined });
     });

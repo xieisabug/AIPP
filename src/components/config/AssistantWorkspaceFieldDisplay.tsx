@@ -1,248 +1,141 @@
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { FolderOpen, Star } from "lucide-react";
 import { Button } from "../ui/button";
-import { FolderOpen, Plus, Star, Trash2 } from "lucide-react";
-import {
-    Dialog,
-    CompactDialogContent,
-    CompactDialogHeader,
-    CompactDialogBody,
-    DialogTrigger,
-} from "../ui/dialog";
-import { AssistantWorkspace } from "@/data/Assistant";
+import { Dialog, CompactDialogContent, CompactDialogHeader, CompactDialogBody, DialogTrigger } from "../ui/dialog";
+import type { AssistantWorkspace } from "@/data/Assistant";
 import { FolderPicker } from "./FolderPicker";
+import { WorkspaceDirectoryEditor, WorkspaceDirectoryRow, type WorkspaceAddFailure } from "./WorkspaceDirectoryEditor";
+import { getErrorMessage } from "@/utils/error";
+import { workspacePathKey } from "@/utils/workspaceDirectories";
 
 interface AssistantWorkspaceFieldDisplayProps {
     assistantId: number;
-    onConfigChange?: () => void;
-    /** `"normal"` for ordinary assistants; `"agent_additional"` for multi-workspace Agent drivers. */
-    mode?: "normal" | "agent_additional";
-    /** For Agent assistants, the primary working directory (excluded from duplicate display). */
-    primaryPath?: string;
-    /** Driver hint shown in agent_additional mode (e.g. Claude Code --add-dir / Codex writableRoots). */
-    driverHint?: string;
+    agent?: {
+        primaryPath: string;
+        inheritedPath?: string;
+        onPrimaryChange: (path: string) => void;
+        additionalHint?: string;
+    };
 }
 
-const AssistantWorkspaceFieldDisplay: React.FC<AssistantWorkspaceFieldDisplayProps> = ({
-    assistantId,
-    onConfigChange,
-    mode = "normal",
-    primaryPath,
-    driverHint,
-}) => {
+export default function AssistantWorkspaceFieldDisplay({ assistantId, agent }: AssistantWorkspaceFieldDisplayProps) {
     const [workspaces, setWorkspaces] = useState<AssistantWorkspace[]>([]);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
-    const [dialogOpen, setDialogOpen] = useState(false);
-    const [newPath, setNewPath] = useState("");
-
-    const fetchWorkspaces = useCallback(async () => {
-        try {
-            setLoading(true);
-            setError(null);
-            const result = await invoke<AssistantWorkspace[]>("get_assistant_workspaces", {
-                assistantId,
-            });
-            setWorkspaces(result);
-        } catch (err) {
-            console.error("Failed to fetch workspaces:", err);
-            setError(err as string);
-        } finally {
-            setLoading(false);
-        }
+    const [loadError, setLoadError] = useState("");
+    const [actionError, setActionError] = useState("");
+    const [open, setOpen] = useState(false);
+    const supportsAdditional = !agent || Boolean(agent.additionalHint);
+    const storedPrimary = workspaces.find(row => row.is_primary)?.path;
+    const fallbackPrimary = storedPrimary || agent?.inheritedPath?.trim() || workspaces[0]?.path;
+    const effectivePrimary = agent ? agent.primaryPath.trim() || fallbackPrimary || "" : "";
+    const read = useCallback(async () => {
+        return invoke<AssistantWorkspace[]>("get_assistant_workspaces", { assistantId });
     }, [assistantId]);
+    const refresh = useCallback(async () => {
+        try {
+            setWorkspaces(await read());
+            setLoadError("");
+        } catch (error) {
+            setLoadError(getErrorMessage(error));
+        }
+    }, [read]);
 
     useEffect(() => {
-        fetchWorkspaces();
-    }, [fetchWorkspaces]);
+        let active = true;
+        setLoading(true);
+        read().then(rows => {
+            if (active) { setWorkspaces(rows); setLoadError(""); }
+        }).catch(error => {
+            if (active) setLoadError(getErrorMessage(error));
+        }).finally(() => { if (active) setLoading(false); });
+        return () => { active = false; };
+    }, [read]);
 
-    const handleAddWorkspace = useCallback(async () => {
-        if (!newPath.trim()) return;
-
+    const add = async (paths: string[]) => {
+        setActionError("");
+        const failures: WorkspaceAddFailure[] = [];
+        for (const path of paths) {
+            try {
+                await invoke("add_assistant_workspace", { assistantId, path });
+            } catch (error) {
+                failures.push({ path, error: getErrorMessage(error) });
+            }
+        }
+        await refresh();
+        return failures;
+    };
+    const changeWorkspace = async (workspace: AssistantWorkspace, makePrimary: boolean) => {
+        setActionError("");
         try {
-            await invoke("add_assistant_workspace", {
-                assistantId,
-                path: newPath.trim(),
-            });
-            setNewPath("");
-            fetchWorkspaces();
-            onConfigChange?.();
-        } catch (err) {
-            console.error("Failed to add workspace:", err);
-            setError(String(err));
-        }
-    }, [assistantId, newPath, fetchWorkspaces, onConfigChange]);
-
-    const handleRemoveWorkspace = useCallback(
-        async (workspaceId: number) => {
-            try {
-                await invoke("remove_assistant_workspace", {
-                    id: workspaceId,
-                });
-                fetchWorkspaces();
-                onConfigChange?.();
-            } catch (err) {
-                console.error("Failed to remove workspace:", err);
-                setError(String(err));
+            if (makePrimary && agent) {
+                agent.onPrimaryChange(workspace.path);
+                return;
             }
-        },
-        [fetchWorkspaces, onConfigChange]
-    );
-
-    const handleSetPrimary = useCallback(
-        async (workspaceId: number) => {
-            try {
-                await invoke("set_primary_assistant_workspace", {
-                    assistantId,
-                    workspaceId,
-                });
-                fetchWorkspaces();
-                onConfigChange?.();
-            } catch (err) {
-                console.error("Failed to set primary workspace:", err);
-                setError(String(err));
+            if (makePrimary) {
+                await invoke("set_primary_assistant_workspace", { assistantId, workspaceId: workspace.id });
+            } else {
+                await invoke("remove_assistant_workspace", { id: workspace.id });
             }
-        },
-        [assistantId, fetchWorkspaces, onConfigChange]
-    );
-
-    const isAgentMode = mode === "agent_additional";
-    const norm = (p: string) => p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-    const visibleWorkspaces = isAgentMode && primaryPath?.trim()
-        ? workspaces.filter((w) => norm(w.path) !== norm(primaryPath))
-        : workspaces;
-
-    const getSummaryText = () => {
-        if (loading) return "加载中...";
-        if (error) return "加载失败";
-        if (visibleWorkspaces.length === 0) {
-            return isAgentMode ? "暂无附加工作区" : "暂无工作区目录";
+            await refresh();
+        } catch (error) {
+            setActionError(getErrorMessage(error));
         }
-        return isAgentMode
-            ? `已配置 ${visibleWorkspaces.length} 个附加工作区`
-            : `已配置 ${visibleWorkspaces.length} 个工作区目录`;
     };
 
+    const visible = workspaces.filter(row => !effectivePrimary || workspacePathKey(row.path) !== workspacePathKey(effectivePrimary));
+    const count = (supportsAdditional ? visible.length : 0) + (effectivePrimary ? 1 : 0);
+    const summary = loading ? "加载中…" : loadError ? "工作区读取失败" : count ? `已配置 ${count} 个工作区目录` : "暂无工作区目录";
     return (
-        <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-                <div className="text-sm text-muted-foreground">{getSummaryText()}</div>
-                <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-                    <DialogTrigger asChild>
-                        <Button variant="outline" size="sm" disabled={loading}>
-                            <FolderOpen className="h-4 w-4 mr-1" />
-                            管理
-                        </Button>
-                    </DialogTrigger>
-                    <CompactDialogContent className="sm:max-w-lg">
-                        <CompactDialogHeader
-                            icon={<FolderOpen className="h-4 w-4" />}
-                            title={isAgentMode ? "附加工作区目录" : "助手工作区配置"}
-                            subtitle={visibleWorkspaces.length > 0 ? `${visibleWorkspaces.length} 个目录` : undefined}
-                            description={
-                                isAgentMode
-                                    ? driverHint || "与主工作区一起传入智能体，并支持在对话与群聊中按仓库切换工作树"
-                                    : "配置助手的工作区目录：路径下文件操作自动放行，并支持在对话/群聊中查看 Git 状态与切换工作树"
-                            }
-                        />
-                        <CompactDialogBody className="space-y-4">
-                            {isAgentMode && primaryPath?.trim() ? (
-                                <div className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
-                                    <span className="font-medium text-foreground">主工作区（cwd）：</span>
-                                    <span className="break-all font-mono text-muted-foreground">{primaryPath}</span>
-                                </div>
-                            ) : (
-                                <p className="text-xs text-muted-foreground">
-                                    第 1 个目录默认作为主工作区；在此路径下的文件操作将自动放行，无需每次确认。
-                                </p>
-                            )}
-
-                            {/* 添加新路径 */}
-                            <div className="flex items-center gap-2">
-                                <FolderPicker
-                                    value={newPath}
-                                    onChange={setNewPath}
-                                    placeholder="选择或输入工作区目录"
-                                />
-                                <Button
-                                    size="sm"
-                                    onClick={handleAddWorkspace}
-                                    disabled={!newPath.trim()}
-                                >
-                                    <Plus className="mr-1 h-4 w-4" />
-                                    添加
-                                </Button>
+        <div className="flex items-center justify-between gap-2">
+            <span className="text-sm text-muted-foreground">{summary}</span>
+            <Dialog open={open} onOpenChange={setOpen}>
+                <DialogTrigger asChild>
+                    <Button type="button" variant="outline" size="sm" disabled={loading}>
+                        <FolderOpen className="h-4 w-4" />管理
+                    </Button>
+                </DialogTrigger>
+                <CompactDialogContent className="sm:max-w-xl">
+                    <CompactDialogHeader icon={<FolderOpen className="h-4 w-4" />} title="助手工作区配置"
+                        subtitle={count ? `${count} 个目录` : undefined} description="管理助手使用的工作区目录" />
+                    <CompactDialogBody className="space-y-4">
+                        {agent ? (
+                            <div className="space-y-1.5">
+                                <div className="text-sm font-medium">主工作区</div>
+                                <FolderPicker value={agent.primaryPath} onChange={agent.onPrimaryChange}
+                                    placeholder={fallbackPrimary ? `默认目录 · ${fallbackPrimary}` : "使用默认工作目录"} />
+                                <p className="text-xs text-muted-foreground">修改主目录后，在助手设置中保存配置。</p>
                             </div>
-
-                            {/* 现有路径列表 */}
-                            <div className="max-h-64 space-y-1.5 overflow-y-auto pr-0.5">
-                                {visibleWorkspaces.length === 0 ? (
-                                    <div className="rounded-lg border border-dashed border-border bg-muted/20 py-6 text-center text-sm text-muted-foreground">
-                                        {isAgentMode ? "暂无附加工作区" : "暂无工作区目录"}
-                                    </div>
-                                ) : (
-                                    visibleWorkspaces.map((workspace, idx) => {
-                                        const isPrimary = !isAgentMode && (workspace.is_primary || idx === 0);
-                                        return (
-                                            <div
-                                                key={workspace.id}
-                                                className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2"
-                                            >
-                                                <div className="min-w-0 flex-1 space-y-0.5">
-                                                    <div className="flex items-center gap-1.5">
-                                                        {isPrimary ? (
-                                                            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                                                                主工作区
-                                                            </span>
-                                                        ) : (
-                                                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                                                                {isAgentMode ? "附加" : "工作区"}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                    <div className="break-all font-mono text-xs">
-                                                        {workspace.path}
-                                                    </div>
-                                                </div>
-                                                <div className="flex shrink-0 items-center gap-1">
-                                                    {!isPrimary ? (
-                                                        <Button
-                                                            type="button"
-                                                            variant="ghost"
-                                                            size="sm"
-                                                            className="h-7 px-2 text-xs text-muted-foreground"
-                                                            onClick={() => handleSetPrimary(workspace.id)}
-                                                            title="设为主工作区"
-                                                        >
-                                                            <Star className="mr-1 h-3 w-3" />
-                                                            设为主
-                                                        </Button>
-                                                    ) : null}
-                                                    <Button
-                                                        iconLabel="移除工作区"
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        onClick={() => handleRemoveWorkspace(workspace.id)}
-                                                        className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
-                                                    >
-                                                        <Trash2 className="h-3.5 w-3.5" />
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                        );
-                                    })
-                                )}
-                            </div>
-
-                            {error && (
-                                <p className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">{error}</p>
-                            )}
-                        </CompactDialogBody>
-                    </CompactDialogContent>
-                </Dialog>
-            </div>
+                        ) : (
+                            <p className="text-xs text-muted-foreground">第 1 个目录默认作为主工作区，工作区内的文件操作将自动放行。</p>
+                        )}
+                        {agent?.additionalHint && <div className="space-y-1">
+                            <div className="text-sm font-medium">附加工作区</div>
+                            <p className="text-xs text-muted-foreground">{agent.additionalHint}</p>
+                        </div>}
+                        {loadError && <div role="alert" className="text-xs text-destructive">
+                            {loadError} <Button type="button" size="sm" variant="ghost" onClick={refresh}>重新读取</Button>
+                        </div>}
+                        {supportsAdditional && <WorkspaceDirectoryEditor disabled={Boolean(loadError)}
+                            existingPaths={[...workspaces.map(row => row.path), effectivePrimary]} onAdd={add}>
+                            {!loadError && !visible.length && <p className="rounded-lg border border-dashed py-5 text-center text-sm text-muted-foreground">
+                                {agent ? "暂无附加工作区" : "暂无工作区目录"}
+                            </p>}
+                            {visible.map((workspace, index) => {
+                                const primary = !agent && (workspace.is_primary || index === 0);
+                                return <WorkspaceDirectoryRow key={workspace.id} path={workspace.path} primary={primary}
+                                    label={primary ? "主工作区" : "附加工作区"}
+                                    onRemove={() => void changeWorkspace(workspace, false)}
+                                    action={!primary && <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
+                                        onClick={() => void changeWorkspace(workspace, true)}>
+                                        <Star className="h-3 w-3" />设为主
+                                    </Button>} />;
+                            })}
+                        </WorkspaceDirectoryEditor>}
+                        {actionError && <p role="alert" className="text-xs text-destructive">{actionError}</p>}
+                    </CompactDialogBody>
+                </CompactDialogContent>
+            </Dialog>
         </div>
     );
-};
-
-export default AssistantWorkspaceFieldDisplay;
+}

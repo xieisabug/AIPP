@@ -344,6 +344,29 @@ fn test_assistant_model_config_operations() {
     assert!(empty_configs.is_empty());
 }
 
+#[test]
+fn saving_agent_working_directory_releases_a_previous_primary_only_when_edited() {
+    let db = AssistantDatabase {
+        conn: Connection::open_in_memory().unwrap(),
+        mcp_conn: Connection::open_in_memory().unwrap(),
+    };
+    db.create_tables().unwrap();
+    let id = db.add_assistant("Agent", "", Some(4), false).unwrap();
+    let model = db.add_assistant_model(id, 1, "agent", "").unwrap();
+    let old = db.add_assistant_workspace(id, "/old").unwrap();
+    db.set_primary_assistant_workspace(id, old).unwrap();
+    let config = db.add_assistant_model_config(id, model, "acp_working_directory", "/old", "string").unwrap();
+    db.save_agent_working_directory(id, model, "/old").unwrap();
+    assert!(db.get_assistant_workspaces(id).unwrap()[0].is_primary);
+    db.save_agent_working_directory(id, model, "/new").unwrap();
+    let rows = db.get_assistant_workspaces(id).unwrap();
+    assert_eq!(rows[0].path, "/old");
+    assert!(!rows[0].is_primary);
+    let configs = db.get_assistant_model_configs(id).unwrap();
+    assert_eq!(configs[0].id, config);
+    assert_eq!(configs[0].value.as_deref(), Some("/new"));
+}
+
 /// 测试不同 assistant_type 的创建
 ///
 /// 验证内容：

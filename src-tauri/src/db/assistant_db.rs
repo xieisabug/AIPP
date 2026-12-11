@@ -964,6 +964,25 @@ impl AssistantDatabase {
         Ok(id)
     }
 
+    /// A previous "set primary" stores a workspace flag as well as the Agent cwd.
+    /// Release that flag when the user edits the cwd so it cannot shadow the new value.
+    pub fn save_agent_working_directory(&self, assistant_id: i64, model_id: i64, value: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "UPDATE assistant_workspace SET is_primary = 0 WHERE assistant_id = ?1 AND is_primary = 1
+             AND COALESCE((SELECT value FROM assistant_model_config
+                 WHERE assistant_id = ?1 AND name = 'acp_working_directory'), '') <> ?2",
+            params![assistant_id, value],
+        )?;
+        tx.execute(
+            "INSERT INTO assistant_model_config (assistant_id, assistant_model_id, name, value, value_type)
+             VALUES (?1, ?2, 'acp_working_directory', ?3, 'string')
+             ON CONFLICT(assistant_id, name) DO UPDATE SET value = excluded.value",
+            params![assistant_id, model_id, value],
+        )?;
+        tx.commit()
+    }
+
     /// Mark an existing workspace row as the assistant's primary workspace.
     #[instrument(level = "debug", skip(self), fields(assistant_id = assistant_id, workspace_id = workspace_id))]
     pub fn set_primary_assistant_workspace(&self, assistant_id: i64, workspace_id: i64) -> Result<()> {

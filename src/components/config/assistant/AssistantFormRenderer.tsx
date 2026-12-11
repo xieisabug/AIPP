@@ -50,8 +50,6 @@ const ROLE_KEYS = new Set([
     "reasoning_effort",
     "claude_effort",
     "antigravity_effort",
-    "acp_working_directory",
-    "additional_workspaces",
     "prompt",
 ]);
 

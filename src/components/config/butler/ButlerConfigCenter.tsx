@@ -1,5 +1,6 @@
+import { TrustedWorkspaceEditor } from "@/components/butler/TrustedWorkspaceEditor";
 import { FeishuPermissionCheck } from "@/components/butler/FeishuPermissionPrompt";
-import { Input } from "@/components/ui/input";
+import { MainWorkspaceFields } from "@/components/butler/steps/StepWorkspaceConfig";
 import { FeishuConnectionGuide, FeishuPermissionNotes, feishuAppConsoleUrl } from "@/components/butler/steps/StepFeishuGuide";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
@@ -14,9 +15,7 @@ import {
     FolderLock,
     MessageSquareCode,
     Pencil,
-    Plus,
     Sliders,
-    Trash2,
     UserCog,
     Wand2,
 } from "lucide-react";
@@ -31,7 +30,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ConfigPageLoading } from "@/components/common";
 import { ConfigFooterLayout, ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
-import { FolderPicker } from "@/components/config/FolderPicker";
 import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName } from "@/components/config/SettingsGroup";
 import SettingsLink from "@/components/config/SettingsLink";
 import {
@@ -104,8 +102,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     const [localProactiveCenterOpen, setLocalProactiveCenterOpen] = useState(false);
     const feishuConnection = useFeishuRuntimeStatus();
     const { status: feishuStatus, applyStatus: setFeishuStatus } = feishuConnection;
-    const [newTrustedPath, setNewTrustedPath] = useState("");
-    const [newTrustedDesc, setNewTrustedDesc] = useState("");
 
     const form = useForm<ExperimentalConfigFormState>({
         defaultValues: { ...EXPERIMENTAL_CONFIG_DEFAULT_VALUES },
@@ -238,22 +234,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         },
         [form, trustedWorkspaces]
     );
-
-    const handleAddTrustedPath = () => {
-        const trimmed = newTrustedPath.trim();
-        if (!trimmed) return;
-        if (trimmed === butlerMainWorkspacePath.trim()) {
-            toast.error("该路径已被设置为主工作区");
-            return;
-        }
-        if (trustedWorkspaces.some((w) => w.path === trimmed)) {
-            toast.error("该路径已存在");
-            return;
-        }
-        setTrustedWorkspaces([...trustedWorkspaces, { path: trimmed, description: newTrustedDesc.trim() }]);
-        setNewTrustedPath("");
-        setNewTrustedDesc("");
-    };
 
     const formDirty = initialLoaded && JSON.stringify(watched) !== baselineFormRef.current;
     const proactiveDirty =
@@ -704,23 +684,12 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                 description="这些路径下的文件操作自动放行，描述会注入总管家提示词以帮助理解目录用途。"
                             >
                                 <div className={stackedRowClassName}>
-                                    <SettingRowText
-                                        label="主工作区"
-                                        description="必填。总管家会优先在这里组织任务、文件与产物。"
+                                    <MainWorkspaceFields
+                                        mainWorkspacePath={butlerMainWorkspacePath}
+                                        mainWorkspaceDescription={butlerMainWorkspaceDescription}
+                                        onMainWorkspacePathChange={path => setMainWorkspace(path, butlerMainWorkspaceDescription)}
+                                        onMainWorkspaceDescriptionChange={description => setMainWorkspace(butlerMainWorkspacePath, description)}
                                     />
-                                    <FolderPicker
-                                        value={butlerMainWorkspacePath}
-                                        onChange={(value) => setMainWorkspace(value, butlerMainWorkspaceDescription)}
-                                        placeholder="选择或输入主工作区目录路径"
-                                    />
-                                    <Input
-                                        value={butlerMainWorkspaceDescription}
-                                        onChange={(e) => setMainWorkspace(butlerMainWorkspacePath, e.target.value)}
-                                        placeholder={BUTLER_MAIN_WORKSPACE_DEFAULT_DESCRIPTION}
-                                    />
-                                    {!butlerMainWorkspacePath.trim() ? (
-                                        <p className="text-xs text-destructive">请先配置主工作区</p>
-                                    ) : null}
                                 </div>
 
                                 {renderToggleRow(
@@ -741,67 +710,8 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                             label="额外可信工作区"
                                             description="主工作区之外也允许自动放行的目录。"
                                         />
-                                        <div className="flex items-center gap-2">
-                                            <div className="min-w-0 flex-1">
-                                                <FolderPicker
-                                                    value={newTrustedPath}
-                                                    onChange={setNewTrustedPath}
-                                                    placeholder="选择或输入额外可信目录路径"
-                                                />
-                                            </div>
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                variant="outline"
-                                                onClick={handleAddTrustedPath}
-                                                disabled={!newTrustedPath.trim()}
-                                            >
-                                                <Plus className="mr-1 h-4 w-4" />
-                                                添加
-                                            </Button>
-                                        </div>
-                                        <Input
-                                            value={newTrustedDesc}
-                                            onChange={(e) => setNewTrustedDesc(e.target.value)}
-                                            placeholder="工作区描述（可选），例如：前端项目、Rust 后端代码仓库"
-                                        />
-                                        {trustedWorkspaces.length === 0 ? (
-                                            <p className="text-xs text-muted-foreground">暂未配置额外可信工作区</p>
-                                        ) : (
-                                            <div className="max-h-64 divide-y overflow-y-auto rounded-md border">
-                                                {trustedWorkspaces.map((ws) => (
-                                                    <div key={ws.path} className="flex items-center gap-2 px-3 py-2">
-                                                        <span className="min-w-0 flex-1 truncate font-mono text-xs" title={ws.path}>
-                                                            {ws.path}
-                                                        </span>
-                                                        <Input
-                                                            value={ws.description}
-                                                            onChange={(e) =>
-                                                                setTrustedWorkspaces(
-                                                                    trustedWorkspaces.map((item) =>
-                                                                        item.path === ws.path ? { ...item, description: e.target.value } : item
-                                                                    )
-                                                                )
-                                                            }
-                                                            placeholder="添加描述…"
-                                                            className="h-8 w-52 shrink-0 text-xs"
-                                                        />
-                                                        <Button
-                                                            type="button"
-                                                            variant="ghost"
-                                                            size="icon"
-                                                            aria-label={`移除 ${ws.path}`}
-                                                            onClick={() =>
-                                                                setTrustedWorkspaces(trustedWorkspaces.filter((item) => item.path !== ws.path))
-                                                            }
-                                                            className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive"
-                                                        >
-                                                            <Trash2 className="h-4 w-4" />
-                                                        </Button>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )}
+                                        <TrustedWorkspaceEditor mainPath={butlerMainWorkspacePath}
+                                            workspaces={trustedWorkspaces} onChange={setTrustedWorkspaces} />
                                     </div>
                                 ) : null}
                             </SettingsGroup>

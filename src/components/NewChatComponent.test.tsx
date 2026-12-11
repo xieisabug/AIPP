@@ -3,9 +3,11 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import NewChatComponent from "./NewChatComponent";
+import { open } from "@tauri-apps/plugin-dialog";
 import { navigateMobile, subscribeMobileConfigNavigation } from "../mobile/navigation";
 
 const invokeMock = vi.fn();
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 const layout = vi.hoisted(() => ({ isNarrow: false, isMobilePlatform: false }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -47,6 +49,31 @@ describe("NewChatComponent Agent Plan mode", () => {
             expect.objectContaining({ slot_key: "app", is_primary: true }),
             expect.objectContaining({ slot_key: "lib", origin: "removed", trusted: false }),
         ]);
+    });
+
+    it("adds a mixed selection to the draft once and preserves its primary workspace", async () => {
+        vi.mocked(open).mockResolvedValueOnce(["D:/PRIMARY/", "D:/repo", "D:/notes"]);
+        invokeMock.mockImplementation(async (command, args) => {
+            if (command === "get_assistant_workspaces_preview") return { multi_workspace: true, workspaces: [
+                { path: "D:/primary", slot_key: "primary", is_primary: true, repo_name: "primary", trusted: true },
+            ] };
+            if (command === "list_repo_worktrees") {
+                if (args.repoPath === "D:/notes") throw new Error("not a Git repository");
+                return { repo_root: "D:/repo", worktrees: [{ path: "D:/repo", branch: "main" }] };
+            }
+            if (command === "get_assistant") return { assistant: { assistant_type: 0 }, model: [], model_configs: [] };
+            return [];
+        });
+        const onChange = vi.fn();
+        render(<NewChatComponent selectedText="" selectedAssistant={1} setSelectedAssistant={vi.fn()}
+            assistants={[{ id: 1, name: "助手", assistant_type: 0 }]} selectedModel="" selectedEffort=""
+            onAgentConfigChange={vi.fn()} onInitialWorkspacesChange={onChange} />);
+        await userEvent.setup().click(await screen.findByRole("button", { name: "添加目录" }));
+        await waitFor(() => expect(onChange).toHaveBeenLastCalledWith([
+            expect.objectContaining({ path: "D:/primary", is_primary: true }),
+            expect.objectContaining({ path: "D:/repo", origin: "added", sort_order: 1 }),
+            expect.objectContaining({ path: "D:/notes", origin: "added", sort_order: 2 }),
+        ]));
     });
 
     it.each([

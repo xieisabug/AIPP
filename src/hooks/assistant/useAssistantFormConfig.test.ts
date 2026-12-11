@@ -6,6 +6,7 @@ import { emit } from "@tauri-apps/api/event";
 
 import type { AssistantDetail } from "@/data/Assistant";
 import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
+import AssistantWorkspaceFieldDisplay from "@/components/config/AssistantWorkspaceFieldDisplay";
 import { useAssistantFormConfig } from "./useAssistantFormConfig";
 import { buildAssistantFormValues, buildAssistantSaveDetail } from "@/components/config/assistant/assistantEditorModel";
 
@@ -222,12 +223,12 @@ describe("useAssistantFormConfig ACP MCP option", () => {
         });
 
         const mcpField = result.current.formConfig.find((item) => item.key === "mcp_config");
-        const workingDirectoryField = result.current.formConfig.find(
-            (item) => item.key === "acp_working_directory"
-        );
         expect(Boolean(mcpField)).toBe(!dynamic);
-        expect(workingDirectoryField?.config.type).toBe("folder-picker");
-        expect(workingDirectoryField?.config.placeholder).toBe("选择工作目录");
+        const workspace = result.current.formConfig.find(item => item.key === "workspace_config");
+        const manager = workspace?.config.customRender?.() as React.ReactElement<React.ComponentProps<typeof AssistantWorkspaceFieldDisplay>>;
+        expect(manager.type).toBe(AssistantWorkspaceFieldDisplay);
+        manager.props.agent?.onPrimaryChange("D:/project");
+        expect(onConfigChange).toHaveBeenCalledWith("acp_working_directory", "D:/project", "string");
         const mode = result.current.formConfig.find((item) => item.key === "dynamic_mcp_loading_enabled");
         expect(mode?.config.value).toBe(dynamic);
         mode?.config.onChange?.(!dynamic);
@@ -338,7 +339,10 @@ describe("native agent model selection", () => {
         expect(result.current.formConfig.some(field => field.key === "codex_sandbox")).toBe(false);
         expect(result.current.formConfig.some(field => field.key === "reasoning_effort")).toBe(false);
         expect(result.current.formConfig.find(field => field.key === "acp_additional_args")?.config.disabled).toBe(apiType !== "claude_sdk");
-        expect(result.current.formConfig.some(field => field.key === "additional_workspaces")).toBe(apiType !== "pi");
+        const workspace = result.current.formConfig.find(field => field.key === "workspace_config");
+        const manager = workspace?.config.customRender?.() as React.ReactElement<React.ComponentProps<typeof AssistantWorkspaceFieldDisplay>>;
+        expect(manager.type).toBe(AssistantWorkspaceFieldDisplay);
+        expect(Boolean(manager.props.agent?.additionalHint)).toBe(apiType !== "pi");
         result.current.formConfig.find(field => field.key === "agent_model")?.config.onChange?.("provider/model%%7");
         expect(onAgentModelChange).toHaveBeenCalledWith("provider/model%%7", ["claude_sdk", "antigravity"].includes(apiType) ? undefined : "");
         expect(result.current.formConfig.some(field => field.key === "antigravity_effort")).toBe(apiType === "antigravity");

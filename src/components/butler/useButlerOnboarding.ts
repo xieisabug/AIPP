@@ -201,39 +201,8 @@ export function useButlerOnboarding(options: UseButlerOnboardingOptions = {}) {
         setState((prev) => ({ ...prev, mainWorkspaceDescription }));
     }, []);
 
-    const addTrustedWorkspace = useCallback((path: string, description: string) => {
-        setState((prev) => {
-            const normalizedPath = path.trim();
-            if (!normalizedPath || prev.mainWorkspacePath === normalizedPath) {
-                return prev;
-            }
-            if (prev.trustedWorkspaces.some((ws) => ws.path === normalizedPath)) {
-                return prev;
-            }
-            return {
-                ...prev,
-                trustedWorkspaces: [
-                    ...prev.trustedWorkspaces,
-                    { path: normalizedPath, description: description.trim() },
-                ],
-            };
-        });
-    }, []);
-
-    const removeTrustedWorkspace = useCallback((path: string) => {
-        setState((prev) => ({
-            ...prev,
-            trustedWorkspaces: prev.trustedWorkspaces.filter((ws) => ws.path !== path),
-        }));
-    }, []);
-
-    const updateWorkspaceDescription = useCallback((path: string, description: string) => {
-        setState((prev) => ({
-            ...prev,
-            trustedWorkspaces: prev.trustedWorkspaces.map((ws) =>
-                ws.path === path ? { ...ws, description } : ws
-            ),
-        }));
+    const setTrustedWorkspaces = useCallback((trustedWorkspaces: TrustedWorkspace[]) => {
+        setState(prev => ({ ...prev, trustedWorkspaces }));
     }, []);
 
     // Navigation
@@ -293,9 +262,7 @@ export function useButlerOnboarding(options: UseButlerOnboardingOptions = {}) {
         setMainWorkspacePath,
         setMainWorkspaceDescription,
         setTrustAllWorkspaces,
-        addTrustedWorkspace,
-        removeTrustedWorkspace,
-        updateWorkspaceDescription,
+        setTrustedWorkspaces,
         // Step 4
         // Navigation
         goNext,

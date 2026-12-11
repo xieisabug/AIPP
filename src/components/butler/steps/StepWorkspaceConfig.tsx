@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { TrustedWorkspaceEditor } from "../TrustedWorkspaceEditor";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { FolderPicker } from "@/components/config/FolderPicker";
@@ -13,7 +13,7 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { AlertTriangle, FolderOpen, Plus, Trash2, ShieldAlert } from "lucide-react";
+import { AlertTriangle, FolderOpen, ShieldAlert } from "lucide-react";
 import {
     BUTLER_MAIN_WORKSPACE_DEFAULT_DESCRIPTION,
     type TrustedWorkspace,
@@ -27,9 +27,7 @@ interface StepWorkspaceConfigProps {
     onMainWorkspacePathChange: (path: string) => void;
     onMainWorkspaceDescriptionChange: (description: string) => void;
     onTrustAllChange: (trustAll: boolean) => void;
-    onAddWorkspace: (path: string, description: string) => void;
-    onRemoveWorkspace: (path: string) => void;
-    onUpdateDescription: (path: string, description: string) => void;
+    onTrustedWorkspacesChange: (rows: TrustedWorkspace[]) => void;
 }
 
 export function MainWorkspaceFields({mainWorkspacePath, mainWorkspaceDescription, onMainWorkspacePathChange, onMainWorkspaceDescriptionChange, locked = false}:
@@ -67,21 +65,9 @@ const StepWorkspaceConfig: React.FC<StepWorkspaceConfigProps> = ({
     onMainWorkspacePathChange,
     onMainWorkspaceDescriptionChange,
     onTrustAllChange,
-    onAddWorkspace,
-    onRemoveWorkspace,
-    onUpdateDescription,
+    onTrustedWorkspacesChange,
 }) => {
-    const [newPath, setNewPath] = useState("");
-    const [newDesc, setNewDesc] = useState("");
     const [showTrustAllConfirm, setShowTrustAllConfirm] = useState(false);
-
-    const handleAddPath = useCallback(() => {
-        if (newPath.trim()) {
-            onAddWorkspace(newPath.trim(), newDesc.trim());
-            setNewPath("");
-            setNewDesc("");
-        }
-    }, [newPath, newDesc, onAddWorkspace]);
 
     const handleTrustAllToggle = useCallback(
         (checked: boolean) => {
@@ -138,69 +124,8 @@ const StepWorkspaceConfig: React.FC<StepWorkspaceConfigProps> = ({
                     <>
                         <p className="text-sm font-medium text-muted-foreground">额外可信工作区</p>
 
-                    <div className="space-y-2">
-                        <div className="flex items-center gap-2">
-                            <FolderPicker
-                                value={newPath}
-                                onChange={setNewPath}
-                                placeholder="选择或输入可信目录路径"
-                            />
-                            <Button
-                                type="button"
-                                size="sm"
-                                onClick={handleAddPath}
-                                disabled={!newPath.trim()}
-                            >
-                                <Plus className="h-4 w-4 mr-1" />
-                                添加
-                            </Button>
-                        </div>
-                        <Input
-                            value={newDesc}
-                            onChange={(e) => setNewDesc(e.target.value)}
-                            placeholder="工作区描述（可选），例如：前端项目、Rust 后端代码仓库"
-                            className="text-sm"
-                        />
-                    </div>
-
-                    <div className="space-y-2 max-h-48 overflow-y-auto">
-                        {trustedWorkspaces.length === 0 ? (
-                            <div className="text-sm text-muted-foreground text-center py-4">
-                                暂未配置额外可信工作区。主工作区以外的目录可按需补充。
-                            </div>
-                        ) : (
-                            trustedWorkspaces.map((ws) => (
-                                <div
-                                    key={ws.path}
-                                    className="p-2 bg-background rounded-md border space-y-1"
-                                >
-                                    <div className="flex items-center justify-between">
-                                        <span className="text-sm font-mono break-all flex-1 mr-2">
-                                            {ws.path}
-                                        </span>
-                                        <Button
-                                            iconLabel="移除工作区"
-                                            type="button"
-                                            variant="ghost"
-                                            size="sm"
-                                            onClick={() => onRemoveWorkspace(ws.path)}
-                                            className="text-destructive hover:text-destructive shrink-0"
-                                        >
-                                            <Trash2 className="h-4 w-4" />
-                                        </Button>
-                                    </div>
-                                    <Input
-                                        value={ws.description}
-                                        onChange={(e) =>
-                                            onUpdateDescription(ws.path, e.target.value)
-                                        }
-                                        placeholder="添加描述…"
-                                        className="text-xs h-7"
-                                    />
-                                </div>
-                            ))
-                        )}
-                    </div>
+                        <TrustedWorkspaceEditor mainPath={mainWorkspacePath} workspaces={trustedWorkspaces}
+                            onChange={onTrustedWorkspacesChange} />
                     </>
                 )}
             </div>

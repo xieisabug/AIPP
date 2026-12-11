@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import AgentWorkspacePanel from "./AgentWorkspacePanel";
+import { open } from "@tauri-apps/plugin-dialog";
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 import type { AgentGitBranch, AgentGitStatus } from "@/data/AgentWorkspace";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 
@@ -110,6 +112,28 @@ describe("AgentWorkspacePanel", () => {
                 expect.objectContaining({ slot_key: "lib", origin: "removed", trusted: false }),
             ],
         });
+    });
+
+    it("saves selected additional directories together without switching the active workspace", async () => {
+        const root = { slot_key: "app", path: "E:/app", repo_name: "app", is_primary: true,
+            is_repo: false, exists: true, trusted: true, source: "assistant_workspace" };
+        const info = { multi_workspace: true, workspaces: [root] };
+        mockInvokeHandler("get_conversation_workspaces_info", () => info);
+        mockInvokeHandler("get_agent_git_status", () => repoStatus({ is_repo: false }));
+        mockInvokeHandler("update_conversation_workspaces", () => info);
+        vi.mocked(open).mockResolvedValueOnce(["e:/APP", "E:/lib", "E:/docs"]);
+        const user = userEvent.setup();
+        renderPanel();
+        await user.click(await screen.findByTitle("E:/app"));
+        await user.click(screen.getByRole("button", { name: /添加附加工作区目录/ }));
+        expect(invoke.mock.calls.filter(([name]) => name === "update_conversation_workspaces")).toEqual([[
+            "update_conversation_workspaces", { conversationId: 42, entries: [
+                expect.objectContaining({ path: "E:/app", is_primary: true }),
+                expect.objectContaining({ path: "E:/lib", sort_order: 1, is_primary: false }),
+                expect.objectContaining({ path: "E:/docs", sort_order: 2, is_primary: false }),
+            ] },
+        ]]);
+        expect(screen.getByTitle("E:/app")).toBeVisible();
     });
 
     it("should show branch, change summary, commit and compact actions for a git repo", async () => {

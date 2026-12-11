@@ -61,9 +61,7 @@ export const ButlerOnboardingWizard: React.FC<ButlerOnboardingWizardProps> = ({
         setMainWorkspacePath,
         setMainWorkspaceDescription,
         setTrustAllWorkspaces,
-        addTrustedWorkspace,
-        removeTrustedWorkspace,
-        updateWorkspaceDescription,
+        setTrustedWorkspaces,
         goNext,
         goPrev,
         canGoNext,
@@ -237,9 +235,7 @@ export const ButlerOnboardingWizard: React.FC<ButlerOnboardingWizardProps> = ({
                             onMainWorkspacePathChange={setMainWorkspacePath}
                             onMainWorkspaceDescriptionChange={setMainWorkspaceDescription}
                             onTrustAllChange={setTrustAllWorkspaces}
-                            onAddWorkspace={addTrustedWorkspace}
-                            onRemoveWorkspace={removeTrustedWorkspace}
-                            onUpdateDescription={updateWorkspaceDescription}
+                            onTrustedWorkspacesChange={setTrustedWorkspaces}
                         />
                     )}
                     {state.currentStep === 4 && (
