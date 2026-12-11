@@ -79,6 +79,10 @@ pub struct CatalogEntry {
     #[serde(default)] pub icon: Option<String>,
     #[serde(default)] pub icon_dark: Option<String>,
     #[serde(default)] pub icon_small: Option<String>,
+    /// Latest published pack version, display only.
+    #[serde(default)] pub version: Option<String>,
+    /// Latest install digest; equals `Receipt.preview.digest` when the installed copy is current.
+    #[serde(default)] pub digest: Option<String>,
 }
 #[derive(Serialize, serde::Deserialize)]
 pub struct PluginCatalog { pub revision: String, pub entries: Vec<CatalogEntry> }

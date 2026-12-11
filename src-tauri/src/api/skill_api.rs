@@ -332,6 +332,14 @@ pub async fn scan_skills(app_handle: tauri::AppHandle) -> Result<Vec<ScannedSkil
     Ok(skills)
 }
 
+/// Read the current skill list without side effects (no migration, slash index or
+/// `skills-registry-changed` event), so pages that refresh on that event can call it
+/// without triggering themselves again.
+#[tauri::command]
+pub async fn list_skills(app_handle: tauri::AppHandle) -> Result<Vec<ScannedSkill>, String> {
+    Ok(create_scanner(&app_handle).scan_all())
+}
+
 #[tauri::command]
 pub async fn get_skills_for_slash_completion(
     app_handle: tauri::AppHandle,
