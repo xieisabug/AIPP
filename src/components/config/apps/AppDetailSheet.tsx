@@ -29,7 +29,7 @@ import AgentPluginsConfig, { PluginCatalog, PluginSource } from './AgentPluginsC
 import { authLabel, displayStatus, toolSummary } from './appStatus';
 import { InfoList, Notice } from '../catalog/DetailParts';
 
-export type Selection = { kind: 'app'; appId: string } | { kind: 'server'; serverId: number } | { kind: 'plugin'; source: PluginSource; name: string };
+export type Selection = { kind: 'app'; appId: string; connect?: boolean } | { kind: 'server'; serverId: number } | { kind: 'plugin'; source: PluginSource; name: string };
 
 const safeOrigin = (url: string) => { try { return new URL(url).origin; } catch { return '（地址格式无效）'; } };
 
@@ -64,7 +64,7 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
     const { refreshConnection, refreshDialog } = useConnectionRefresh();
     const [tab, setTab] = useState('overview');
     // Connect view replaces the tabs: `connection` set = re-login/reconfigure of that instance.
-    const [connectView, setConnectView] = useState<{ connection?: AppConnection; update?: AppDefinition; generation: number }>();
+    const [activeForm, setConnectView] = useState<{ connection?: AppConnection; update?: AppDefinition; generation: number }>();
     const [busy, setBusy] = useState('');
     const [removing, setRemoving] = useState<MCPServer>();
     const [justConnected, setJustConnected] = useState<number>();
@@ -76,7 +76,10 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
     const serverId = selection?.kind === 'server' ? selection.serverId : matching.length === 1 ? matching[0].server_id : undefined;
     const server = servers.find(s => s.id === serverId);
     const connection = connections.find(c => c.server_id === serverId);
-    const app = connection?.definition ?? catalogApp;
+    const appSupported = (definition: AppDefinition) => !mobile || definition.platforms.includes('android');
+    const quickConnect = selection?.kind === 'app' && selection.connect && catalogApp
+        && appSupported(catalogApp) && catalogApp.connection.transport !== 'stdio';
+    const app = quickConnect ? catalogApp : connection?.definition ?? catalogApp;
     const localCli = app?.connection.transport === 'managed_cli' && (connection
         ? connection.config.mode === 'local'
         : app.connection.managed_cli?.tools?.some(tool => tool.local));
@@ -84,7 +87,11 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
     const official = pluginCatalog?.entries.find(entry => sourceMatches(entry.source, pluginSource));
     const pluginOverview = !mobile && !!pluginSource;
     const deviceSupported = !server || !mobile || isMobileExecutableMcpServer(server);
-    const appSupported = (definition: AppDefinition) => !mobile || definition.platforms.includes('android');
+    const connectView = activeForm ?? (quickConnect ? { generation: 0, connection: undefined, update: undefined } : undefined);
+    const cancelConnect = () => {
+        setConnectView(undefined);
+        if (selection?.kind === 'app' && selection.connect) onSelect({ kind: 'app', appId: selection.appId });
+    };
     const check = checks?.find(c => c.server_id === serverId);
     const status = server ? displayStatus(server, connection, deviceSupported, check) : undefined;
     const serverTools = server ? tools.get(server.id) : undefined;
@@ -276,7 +283,7 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
     </div>;
 
     const connectViewContent = connectView && app && <div className="space-y-5">
-        <Button variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={() => setConnectView(undefined)}><ArrowLeft className="h-4 w-4" />返回</Button>
+        <Button variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={cancelConnect}><ArrowLeft className="h-4 w-4" />返回</Button>
         <div className="space-y-1">
             <h3 className="text-base font-semibold">{connectView.connection ? `重新配置「${connectView.connection.label}」` : `连接 ${app.name}`}</h3>
             {!connectView.connection && matching.length > 0 && <p className="text-sm text-muted-foreground">将新建一个独立连接，不影响已有的 {matching.length} 个连接。</p>}
@@ -285,16 +292,16 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
             ? app.connection.transport === 'managed_cli'
                 ? <ManagedCliConnect key={`${app.id}-${connectView.generation}`} app={app} serverId={connectView.connection?.server_id}
                     localConnection={connectView.connection ? connectView.connection.config.mode === 'local' : undefined} onConnected={onConnected} />
-                : <AppConnectForm key={`${app.id}-${connectView.connection?.server_id ?? 'new'}-${connectView.generation}`} app={connectView.update ?? connectView.connection?.definition ?? catalogApp ?? app} updateDefinition={!!connectView.update} connection={connectView.connection} onConnected={onConnected} onCancel={() => setConnectView(undefined)} />
+                : <AppConnectForm key={`${app.id}-${connectView.connection?.server_id ?? 'new'}-${connectView.generation}`} app={connectView.update ?? connectView.connection?.definition ?? catalogApp ?? app} updateDefinition={!!connectView.update} connection={connectView.connection} onConnected={onConnected} onCancel={cancelConnect} />
             : <p className="text-sm text-muted-foreground">当前平台不支持此应用的认证连接。</p>}
     </div>;
 
     return <>
         <Sheet open={!!selection} onOpenChange={open => { if (!open) close(); }}>
-            <SheetContent className="w-full gap-0 overflow-hidden p-0 sm:max-w-2xl">
+            <SheetContent className="w-full gap-0 overflow-hidden p-0 wrap-anywhere sm:max-w-2xl">
                 <ConfigSheetBody>
                     <SheetHeader className="space-y-4 border-b px-6 pb-0 pt-6">
-                        <div className="flex items-start gap-4 pr-6">
+                        <div className="aipp-catalog-detail-heading flex items-start gap-4 pr-6">
                             <AppIcon size="lg" builtinCommand={server?.is_builtin ? server.command : undefined} icon={apps.find(entry => entry.id === app?.id)?.icon ?? app?.icon} official={official} />
                             <div className="min-w-0 flex-1 space-y-1">
                                 <SheetTitle className="truncate text-lg">{title}</SheetTitle>

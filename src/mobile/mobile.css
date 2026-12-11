@@ -89,8 +89,24 @@
     bottom: auto !important;
 }
 /* Single-column forms, but keep segmented tab lists (grid-cols-2/3) horizontal. */
-.aipp-mobile-platform [data-aipp-window="config"] .grid:not([role="tablist"]):not([data-slot="tabs-list"]) {
+.aipp-mobile-platform [data-aipp-window="config"] .grid:not(.aipp-catalog-grid, [role="tablist"], [data-slot="tabs-list"]) {
     grid-template-columns: minmax(0, 1fr);
+}
+.aipp-mobile-platform .aipp-catalog-grid { display: flex; flex-direction: column; gap: 0; }
+.aipp-mobile-platform .aipp-catalog-page { padding-top: .5rem; }
+@media (max-width: 40rem) {
+    .aipp-mobile-platform .aipp-catalog-detail-heading {
+        display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem .75rem;
+    }
+    .aipp-mobile-platform .aipp-catalog-detail-heading > :nth-child(3) {
+        grid-column: 2;
+    }
+    .aipp-mobile-platform .aipp-catalog-detail-heading [data-slot="sheet-title"] {
+        flex-wrap: wrap; white-space: normal; overflow-wrap: anywhere;
+    }
+    .aipp-mobile-platform .aipp-catalog-detail-heading [data-slot="sheet-title"] > .truncate {
+        white-space: normal;
+    }
 }
 /* Switch / Checkbox / Radio are buttons too: stretching them to 44px distorts the control. */
 .aipp-mobile-platform [data-slot="dialog-content"] button:not([role="switch"]):not([role="checkbox"]):not([role="radio"]),

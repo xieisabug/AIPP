@@ -1,7 +1,8 @@
-import { ShieldCheck } from 'lucide-react';
+import { Check, ChevronRight, Loader2, Plus, ShieldCheck } from 'lucide-react';
 import type { LoadedPlugin } from '@/services/PluginRuntime';
 import AppStatusBadge from '../apps/AppStatusBadge';
 import CatalogCard, { CatalogTag } from '../catalog/CatalogCard';
+import { CatalogRowAction, MobileCatalogRow } from '../catalog/MobileCatalog';
 import PluginPreview, { pluginTypeIcon } from './PluginPreview';
 import { pluginCardAction, pluginDisplayStatus, pluginTypeLabel, type PluginEntry, type PluginInstallState } from './pluginCatalog';
 
@@ -19,10 +20,23 @@ export function PluginTypeIcon({ type, size = 'xs' }: { type: string; size?: 'xs
     return <span className={`grid shrink-0 place-items-center border bg-muted/40 text-muted-foreground ${box}`}><Icon className={glyph} /></span>;
 }
 
-export default function PluginCard({ entry, install, loaded, mobile, onOpen }: {
+export default function PluginCard({ entry, install, loaded, mobile, onOpen, onInstall, canQuickInstall }: {
     entry: PluginEntry; install?: PluginInstallState; loaded?: LoadedPlugin; mobile: boolean; onOpen: () => void;
+    onInstall: () => void; canQuickInstall: boolean;
 }) {
     const status = pluginDisplayStatus(entry, { install, loaded, mobile });
+    if (mobile) {
+        let action = <CatalogRowAction icon={ChevronRight} label={`查看 ${entry.name}`} onClick={onOpen} />;
+        if (install?.status === 'installing') {
+            action = <CatalogRowAction icon={Loader2} label={`正在安装 ${entry.name}`} busy onClick={onOpen} />;
+        } else if (!status.attention && entry.installed?.isInstalled) {
+            action = <CatalogRowAction icon={Check} label={`管理 ${entry.name}`} onClick={onOpen} />;
+        } else if (!status.attention && !entry.installed && entry.official?.source) {
+            action = <CatalogRowAction icon={Plus} label={`安装 ${entry.name}`} disabled={!canQuickInstall} onClick={onInstall} />;
+        }
+        return <MobileCatalogRow name={entry.name} icon={<PluginTypeIcon type={entry.primaryType} size="sm" />} onOpen={onOpen}
+            description={status.attention || install || entry.installed?.mobileUnavailableReason ? status.label : entry.description} trailing={action} />;
+    }
     return <CatalogCard compactHeader descriptionLines={1} onClick={onOpen}
         media={<PluginPreview entry={entry} />}
         icon={<PluginTypeIcon type={entry.primaryType} />}

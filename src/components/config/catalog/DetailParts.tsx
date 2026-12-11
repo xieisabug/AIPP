@@ -19,8 +19,8 @@ export function Notice({ tone = 'neutral', icon, title, children, actions }: { t
 export function InfoList({ title = '信息', rows }: { title?: string; rows: [string, ReactNode][] }) {
     return <section className="space-y-3">
         <h4 className="text-sm font-medium">{title}</h4>
-        <dl className="grid grid-cols-[6.5rem_1fr] gap-x-4 gap-y-3 rounded-lg border px-4 py-3 text-sm">
-            {rows.map(([term, value]) => <div key={term} className="contents"><dt className="text-muted-foreground">{term}</dt><dd className="min-w-0 break-words">{value}</dd></div>)}
+        <dl className="grid grid-cols-[min(6.5rem,30%)_minmax(0,1fr)] gap-x-4 gap-y-3 rounded-lg border px-4 py-3 text-sm">
+            {rows.map(([term, value]) => <div key={term} className="contents"><dt className="text-muted-foreground">{term}</dt><dd className="min-w-0 wrap-anywhere">{value}</dd></div>)}
         </dl>
     </section>;
 }

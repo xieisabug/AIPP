@@ -70,7 +70,7 @@ export default function PluginAdvancedPanel({ plugin }: { plugin: InstalledPlugi
     };
 
     const runtime = detail?.runtime ?? plugin.runtime;
-    return <div className="space-y-8">
+    return <div className="@container space-y-8">
         <InfoList title="运行时" rows={[
             ['运行时', runtime ? `${runtime.type.toUpperCase()}${runtime.protocol ? ` · ${runtime.protocol}` : ''}` : '—'],
             ['入口', <span className={mono}>{runtime?.entry ?? '—'}</span>],
@@ -81,7 +81,7 @@ export default function PluginAdvancedPanel({ plugin }: { plugin: InstalledPlugi
         <section className="space-y-3">
             <h4 className="text-sm font-medium">配置项 <span className="font-normal text-muted-foreground">{configs.length}</span></h4>
             <div className="divide-y rounded-lg border text-sm">
-                {configs.map(item => <div key={item.configId} className="flex items-start justify-between gap-4 px-4 py-2.5">
+                {configs.map(item => <div key={item.configId} className="grid grid-cols-2 items-start gap-4 px-4 py-2.5">
                     <span className={mono}>{item.configKey}</span>
                     <span className={`${mono} min-w-0 break-all text-right text-muted-foreground`}>{item.configValue ?? '(空)'}</span>
                 </div>)}
@@ -100,7 +100,7 @@ export default function PluginAdvancedPanel({ plugin }: { plugin: InstalledPlugi
                 <Button size="sm" variant="ghost" disabled={loading} onClick={() => void load()}><RefreshCcw className={loading ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />刷新</Button>
             </div>
             <div className="divide-y rounded-lg border text-sm">
-                {hooks.map(hook => <div key={hook.id} className="flex items-center justify-between gap-4 px-4 py-2.5">
+                {hooks.map(hook => <div key={hook.id} className="flex flex-col gap-1 px-4 py-2.5 @md:flex-row @md:items-center @md:justify-between @md:gap-4">
                     <span className={mono}>{hook.hookName}</span>
                     <span className="flex items-center gap-3 text-xs text-muted-foreground">
                         {hook.hookKind} · 优先级 {hook.priority} · 超时 {hook.timeoutMs}ms · {hook.failurePolicy === 'log' ? '失败时记录后继续' : `失败时 ${hook.failurePolicy}`}
@@ -110,10 +110,10 @@ export default function PluginAdvancedPanel({ plugin }: { plugin: InstalledPlugi
                 {!hooks.length && <p className="px-4 py-3 text-muted-foreground">这个插件没有注册 Hook。</p>}
             </div>
             {logs.length > 0 && <div className="divide-y rounded-lg border text-xs">
-                {logs.map(log => <div key={log.id} className="grid grid-cols-[9rem_4rem_1fr] gap-3 px-4 py-2 text-muted-foreground">
+                {logs.map(log => <div key={log.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-4 py-2 text-muted-foreground @md:grid-cols-[9rem_4rem_minmax(0,1fr)]">
                     <span>{log.createdAt}</span>
                     <span className={log.status === 'success' ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'}>{log.status === 'success' ? '成功' : log.status}</span>
-                    <span className="min-w-0 break-words">{log.hookName}{log.conversationId ? ` · 会话 #${log.conversationId}` : ''}{typeof log.durationMs === 'number' ? ` · ${log.durationMs}ms` : ''}{log.error ? ` · ${log.error}` : ''}</span>
+                    <span className="col-span-full min-w-0 wrap-anywhere @md:col-span-1">{log.hookName}{log.conversationId ? ` · 会话 #${log.conversationId}` : ''}{typeof log.durationMs === 'number' ? ` · ${log.durationMs}ms` : ''}{log.error ? ` · ${log.error}` : ''}</span>
                 </div>)}
             </div>}
         </section>

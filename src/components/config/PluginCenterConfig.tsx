@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { openPath } from '@tauri-apps/plugin-opener';
-import { CloudOff, Plus, RefreshCw, Search, XCircle } from 'lucide-react';
+import { CloudOff, MoreHorizontal, Plus, RefreshCw, Search, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { isMobileAppPlatform, usePlatform } from '@/hooks/use-platform';
 import { pluginRuntime, type LoadedPlugin } from '@/services/PluginRuntime';
@@ -13,6 +13,8 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import AppStatusBadge from './apps/AppStatusBadge';
+import { CatalogGrid } from './catalog/CatalogCard';
+import { MobileCatalogNav, MobileCatalogRow, CatalogFilterToggle } from './catalog/MobileCatalog';
 import CatalogListRow from './catalog/CatalogListRow';
 import FilterChips from './catalog/FilterChips';
 import { Notice } from './catalog/DetailParts';
@@ -42,6 +44,7 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
     const platform = usePlatform();
     const mobile = isMobileAppPlatform(platform);
     const [page, setPage] = useState<Page>('market');
+    const [filtersOpen, setFiltersOpen] = useState(false);
     const [query, setQuery] = useState('');
     const [type, setType] = useState<string>(ALL);
     const [installed, setInstalled] = useState<InstalledPlugin[]>([]);
@@ -145,9 +148,9 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
                     source: item.source, selections: item.dirs ?? [], expectedSha256: item.sha256 ?? null, useProxy, enableAfterInstall: true, officialId: item.id,
                     approvedPermissions: Object.fromEntries((item.dirs ?? []).map(dir => [dir.to, added])),
                 });
-                setInstalls(prev => { const next = { ...prev }; delete next[entry.code]; return next; });
                 toast.success(`${entry.installed ? '已更新' : '已安装'}：${entry.name}`);
                 await loadInstalled();
+                setInstalls(prev => { const next = { ...prev }; delete next[entry.code]; return next; });
             } catch (error) {
                 setInstalls(prev => ({ ...prev, [entry.code]: { status: 'failed', error: String(error) } }));
             }
@@ -192,12 +195,23 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
     const switchPage = (next: string) => { setPage(next as Page); setType(ALL); };
     const refreshing = officialState === 'loading';
 
+    const installFromList = async (entry: PluginEntry) => {
+        const permissions = entry.official?.permissions ?? [];
+        if (permissions.length && !await confirmDialog({
+            title: `安装「${entry.name}」`, description: `所需权限：${describePermissions(permissions).join('、')}`,
+            confirmText: '同意并安装', cancelText: '取消',
+        })) return;
+        await actions.install(entry);
+    };
+
     const marketBody = () => official === undefined && officialState === 'error' ? null
         : officialState === 'loading' && official === undefined
-            ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{[0, 1, 2, 3, 4, 5].map(i => <div key={i} className="h-[196px] animate-pulse rounded-xl bg-muted" />)}</div>
+            ? <CatalogGrid>{[0, 1, 2, 3, 4, 5].map(i => <div key={i} className={cn('animate-pulse rounded-lg bg-muted', mobile ? 'my-2 h-12' : 'h-[196px]')} />)}</CatalogGrid>
             : !visible.length ? <p className="rounded-xl border border-dashed py-12 text-center text-sm text-muted-foreground">没有匹配的插件。</p>
-                : <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{visible.map(entry =>
-                    <PluginCard key={entry.code} entry={entry} install={installs[entry.code]} loaded={loadedByCode.get(entry.code)} mobile={mobile} onOpen={() => setSelectedCode(entry.code)} />)}</div>;
+                : <CatalogGrid>{visible.map(entry => <PluginCard key={entry.code} entry={entry}
+                    install={installs[entry.code]} loaded={loadedByCode.get(entry.code)} mobile={mobile}
+                    canQuickInstall={installedLoaded && !scanError} onInstall={() => void installFromList(entry)}
+                    onOpen={() => setSelectedCode(entry.code)} />)}</CatalogGrid>;
 
     const mineBody = () => !installedLoaded
         ? <div className="space-y-2">{[0, 1, 2].map(i => <div key={i} className="h-16 animate-pulse rounded-lg bg-muted" />)}</div>
@@ -206,39 +220,49 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
                 <p>{installedCount ? '没有匹配的插件。' : '还没有安装插件。'}</p>
                 {!installedCount && <Button size="sm" variant="outline" onClick={() => switchPage('market')}>浏览插件市场</Button>}
             </div>
-            : <div className="divide-y overflow-hidden rounded-xl border">{visible.flatMap(entry => {
+            : <CatalogGrid list={!mobile}>{visible.flatMap(entry => {
                 const plugin = entry.installed;
                 if (!plugin) return [];
-                return <CatalogListRow key={entry.code} onClick={() => setSelectedCode(entry.code)}
-                    icon={<PluginTypeIcon type={entry.primaryType} size="sm" />}
-                    title={entry.name}
+                const status = statusOf(entry);
+                const open = () => setSelectedCode(entry.code);
+                const icon = <PluginTypeIcon type={entry.primaryType} size="sm" />;
+                const control = plugin.isInstalled && <Switch aria-label={`${plugin.isActive ? '停用' : '启用'} ${plugin.name}`}
+                    checked={plugin.isActive} disabled={busy || (mobile && !!plugin.mobileUnavailableReason && !plugin.isActive)}
+                    onCheckedChange={() => void actions.toggle(plugin)} />;
+                if (mobile) return <MobileCatalogRow key={entry.code} name={entry.name} icon={icon} onOpen={open}
+                    description={status.attention || plugin.mobileUnavailableReason ? status.label : entry.description} trailing={control} />;
+                return <CatalogListRow key={entry.code} onClick={open}
+                    icon={icon} title={entry.name}
                     titleExtra={<>{entry.verifiedOfficial && <OfficialBadge />}<span className="shrink-0 text-xs font-normal text-muted-foreground">{pluginTypeLabel(entry.primaryType)}</span></>}
                     subtitle={entry.verifiedOfficial ? `v${plugin.version}` : `${sourceLabel(entry)} · v${plugin.version}`}
-                    status={<AppStatusBadge status={statusOf(entry)} />}
-                    detail={contributionSummary(plugin)}
-                    control={plugin.isInstalled
-                        ? <Switch aria-label={`${plugin.isActive ? '停用' : '启用'} ${plugin.name}`} checked={plugin.isActive} disabled={busy || (mobile && !!plugin.mobileUnavailableReason && !plugin.isActive)}
-                            onCheckedChange={() => void actions.toggle(plugin)} />
-                        : <span className="w-8" />} />;
-            })}</div>;
+                    status={<AppStatusBadge status={status} />} detail={contributionSummary(plugin)}
+                    control={control || <span className="w-8" />} />;
+            })}</CatalogGrid>;
 
-    return <div className={cn('h-full overflow-y-auto bg-background', mobile && '[&_button]:min-h-11')}>
-        <div className="config-page-top space-y-6 px-4 py-6 sm:px-6">
-            <header className="flex flex-wrap items-start justify-between gap-4">
-                <div>
+    return <div className="h-full overflow-y-auto bg-background">
+        <div className="aipp-catalog-page config-page-top space-y-6 px-4 py-6 sm:px-6">
+            <header className={cn('flex items-center justify-between gap-2', mobile ? 'border-b' : 'flex-wrap items-start gap-4')}>
+                {mobile ? <MobileCatalogNav section="plugins-config" navigateTo={navigateTo} /> : <div>
                     <h2 className="text-xl font-semibold tracking-tight">插件</h2>
                     <p className="mt-1 text-sm text-muted-foreground">
                         改变 AIPP 本身：主题、形象、消息渲染、快捷命令和新的界面。
                         {navigateTo && <>想让助手连接外部服务？<button type="button" className="text-foreground underline decoration-border underline-offset-4 hover:decoration-foreground" onClick={() => navigateTo('mcp-config')}>前往应用与工具</button></>}
                     </p>
-                </div>
+                </div>}
                 <div className="flex items-center gap-1">
-                    <Button variant="ghost" size="icon" aria-label="刷新插件市场和已安装插件" disabled={refreshing} onClick={() => { void loadOfficial(); void loadInstalled(); }}>
+                    {mobile ? <CatalogFilterToggle open={filtersOpen} onClick={() => setFiltersOpen(open => !open)} /> : <Button variant="ghost" size="icon" aria-label="刷新插件市场和已安装插件" disabled={refreshing} onClick={() => { void loadOfficial(); void loadInstalled(); }}>
                         <RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin')} />
-                    </Button>
+                    </Button>}
                     <DropdownMenu>
-                        <DropdownMenuTrigger asChild><Button variant="outline"><Plus className="h-4 w-4" />安装</Button></DropdownMenuTrigger>
+                        <DropdownMenuTrigger asChild>{mobile
+                            ? <Button variant="ghost" size="icon" aria-label="更多目录操作"><MoreHorizontal /></Button>
+                            : <Button variant="outline"><Plus className="h-4 w-4" />安装</Button>}</DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-52">
+                            {mobile && <>
+                                <DropdownMenuItem onSelect={() => { setFiltersOpen(page !== 'mine'); switchPage(page === 'mine' ? 'market' : 'mine'); }}>{page === 'mine' ? '返回插件市场' : '我的插件'}</DropdownMenuItem>
+                                <DropdownMenuItem disabled={refreshing} onSelect={() => { void loadOfficial(); void loadInstalled(); }}>刷新目录</DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                            </>}
                             <DropdownMenuItem onSelect={() => setSourceOpen(true)}>从 GitHub / ZIP 安装…</DropdownMenuItem>
                             <DropdownMenuSeparator />
                             {!mobile && <DropdownMenuItem onSelect={openFolder}>打开插件文件夹</DropdownMenuItem>}
@@ -248,7 +272,7 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
                 </div>
             </header>
 
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            {(!mobile || filtersOpen) && <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <Tabs value={page} onValueChange={switchPage}>
                     <TabsList>
                         <TabsTrigger value="market" className="px-4">插件市场</TabsTrigger>
@@ -262,9 +286,9 @@ export default function PluginCenterConfig({ pluginList, navigateTo }: Props) {
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                     <Input className="pl-9" aria-label="搜索插件" placeholder="搜索插件或能力…" value={query} onChange={e => setQuery(e.target.value)} />
                 </div>
-            </div>
+            </div>}
 
-            {typeItems.length > 2 && <FilterChips label="插件分类" items={typeItems} value={type} onChange={setType} />}
+            {(!mobile || filtersOpen) && typeItems.length > 2 && <FilterChips label="插件分类" items={typeItems} value={type} onChange={setType} />}
             {scanError && <Notice tone="error" icon={<XCircle />} title={scanError.startsWith('PLUGIN_FILE_PERMISSION_DENIED:') ? '系统拒绝读取插件文件' : '读取已安装插件失败'}
                 actions={<Button size="sm" variant="outline" onClick={() => void loadInstalled()}>重新扫描插件</Button>}>
                 <p className="whitespace-pre-wrap break-all">{scanError}</p></Notice>}

@@ -5,6 +5,7 @@ import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { pluginRuntime, type LoadedPlugin } from "@/services/PluginRuntime";
 import PluginCenterConfig from "./PluginCenterConfig";
 import { ConfirmHost } from "@/components/common/ConfirmHost";
+import { __resetPlatformCacheForTests } from "@/hooks/use-platform";
 
 vi.mock("@/services/PluginRuntime", () => ({ pluginRuntime: { reloadPlugins: vi.fn(), listThemeVariablesOf: vi.fn(() => []) } }));
 
@@ -30,6 +31,7 @@ const openRow = async (name: string) => {
 
 describe("插件页", () => {
     beforeEach(() => {
+        __resetPlatformCacheForTests();
         const storage = new Map<string, string>();
         vi.stubGlobal("localStorage", {
             getItem: (key: string) => storage.get(key) ?? null,
@@ -224,5 +226,56 @@ describe("插件页", () => {
         fireEvent.click(row);
         const sheet = await screen.findByRole("dialog");
         expect(within(sheet).getByRole("note")).toHaveTextContent("非官方插件");
+    });
+
+    it("should show an installed action only after the mobile quick install succeeds", async () => {
+        mockInvokeHandler("get_platform", () => "android");
+        mockInvokeHandler("fetch_official_plugins", () => [{ ...catalogEntry, permissions: [] }]);
+        let finished = false;
+        let complete!: () => void;
+        mockInvokeHandler("list_plugins", () => finished ? [{ ...installed, name: catalogEntry.name, code: catalogEntry.code }] : []);
+        mockInvokeHandler("install_plugin_archive_source", () => new Promise(resolve => {
+            complete = () => { finished = true; resolve({ installedPlugins: [] }); };
+        }));
+        render(<PluginCenterConfig pluginList={[]} />);
+        fireEvent.click(await screen.findByRole("button", { name: "安装 目录速查" }));
+        expect(await screen.findByRole("button", { name: "正在安装 目录速查" })).toBeDisabled();
+        expect(screen.queryByRole("dialog")).toBeNull();
+        complete();
+        fireEvent.click(await screen.findByRole("button", { name: "管理 目录速查" }));
+        expect(await screen.findByRole("dialog")).toBeVisible();
+    });
+
+    it("should present the requested permissions before a mobile list install", async () => {
+        mockInvokeHandler("get_platform", () => "android");
+        mockInvokeHandler("fetch_official_plugins", () => [catalogEntry]);
+        mockInvokeHandler("install_plugin_archive_source", () => { throw new Error("下载失败"); });
+        render(<><PluginCenterConfig pluginList={[]} /><ConfirmHost /></>);
+        const add = await screen.findByRole("button", { name: "安装 目录速查" });
+        fireEvent.click(add);
+        let confirmation = await screen.findByRole("alertdialog");
+        expect(confirmation).toHaveTextContent("所需权限");
+        fireEvent.click(within(confirmation).getByText("取消"));
+        expect(invoke).not.toHaveBeenCalledWith("install_plugin_archive_source", expect.anything());
+        fireEvent.click(add);
+        confirmation = await screen.findByRole("alertdialog");
+        fireEvent.click(within(confirmation).getByText("同意并安装"));
+        expect(await screen.findByText("安装失败")).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: "查看 目录速查" }));
+        expect(within(await screen.findByRole("dialog")).getByRole("button", { name: "重试" })).toBeVisible();
+    });
+
+    it("should toggle an installed mobile plugin independently of opening its detail", async () => {
+        mockInvokeHandler("get_platform", () => "android");
+        mockInvokeHandler("disable_plugin", () => null);
+        render(<PluginCenterConfig pluginList={[]} />);
+        fireEvent.click(await screen.findByRole("button", { name: "搜索与筛选" }));
+        await openMine();
+        const toggle = await screen.findByRole("switch", { name: "停用 朱砂" });
+        fireEvent.click(toggle);
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("disable_plugin", { pluginId: 1, approvedPermissions: [] }));
+        expect(screen.queryByRole("dialog")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: /^朱砂/ }));
+        expect(within(await screen.findByRole("dialog")).getByRole("heading", { name: /朱砂/ })).toBeVisible();
     });
 });

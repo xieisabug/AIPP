@@ -1,7 +1,7 @@
 import { ConfigSheetBody } from "@/components/common/ConfigSaveFooter";
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ArrowLeft, ChevronRight, CloudOff, Plus, RefreshCw, Search } from 'lucide-react';
+import { ArrowLeft, Check, ChevronRight, CloudOff, MoreHorizontal, Plus, RefreshCw, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppConnection, AppDefinition } from '@/data/ConnectedApp';
 import { MCPServer, MCPServerRequest, MCPServerTool } from '@/data/MCP';
@@ -21,7 +21,8 @@ import AgentPluginsConfig, { PluginSource, PluginCatalog } from './apps/AgentPlu
 import AppDetailSheet, { Selection, sourceMatches } from './apps/AppDetailSheet';
 import AppIcon, { OfficialIcon } from './apps/AppIcon';
 import AppStatusBadge from './apps/AppStatusBadge';
-import CatalogCard, { CatalogTag } from './catalog/CatalogCard';
+import CatalogCard, { CatalogGrid, CatalogTag } from './catalog/CatalogCard';
+import { MobileCatalogNav, MobileCatalogRow, CatalogRowAction, CatalogFilterToggle } from './catalog/MobileCatalog';
 import CatalogListRow from './catalog/CatalogListRow';
 import FilterChips from './catalog/FilterChips';
 import { aggregateStatus, DisplayStatus, displayStatus, toolSummary } from './apps/appStatus';
@@ -48,7 +49,8 @@ function Section({ title, count, more, children }: { title: string; count?: numb
     </section>;
 }
 
-export default function ConnectedAppsConfig() {
+export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu: string) => void }) {
+    const [filtersOpen, setFiltersOpen] = useState(false);
     const mobile = useIsMobilePlatform();
     const [page, setPage] = useState('catalog');
     const [query, setQuery] = useState('');
@@ -134,13 +136,13 @@ export default function ConnectedAppsConfig() {
         return ()=>{active=false;};
     },[servers,connections,page,selection,mobile]);
     useEffect(()=>{if(scroll.current)scroll.current.scrollTop=0;},[category,page]);
-    const openCard = async (card:DirectoryCard) => {
+    const openCard = async (card:DirectoryCard, connect = false) => {
         const request=++detailRequest.current;
         if(card.kind==='plugin' && card.source) { setSelection({kind:'plugin',source:card.source,name:card.name});return; }
         try {
             const app=await invoke<AppDefinition>('get_app_directory_detail',{id:card.id,version:directory.home?.version??null});
             if(request!==detailRequest.current)return;
-            setApps(old=>[...old.filter(item=>item.id!==app.id),app]);setSelection({kind:'app',appId:app.id});
+            setApps(old=>[...old.filter(item=>item.id!==app.id),app]);setSelection({kind:'app',appId:app.id, connect});
         } catch(e) {if(request===detailRequest.current)toast.error(String(e));}
     };
     const connectionOf = useMemo(() => new Map(connections.map(c => [c.server_id, c])), [connections]);
@@ -178,22 +180,35 @@ export default function ConnectedAppsConfig() {
 
     };
     const listing = category !== ALL || !!query.trim();
-    const renderCards = (items: DirectoryCard[]) => <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{items.map(card => {
+    const renderCards = (items: DirectoryCard[]) => <CatalogGrid>{items.map(card => {
         const status = appStatus(card);
+        if (mobile) {
+            const open = () => void openCard(card);
+            const canConnect = !status && card.kind === 'app';
+            const actionIcon = canConnect ? Plus : status?.tone === 'ok' ? Check : ChevronRight;
+            return <MobileCatalogRow key={card.id} name={card.name} description={status && status.tone !== 'ok' ? status.label : card.description}
+                icon={<AppIcon size="sm" icon={card.icon ?? undefined} official={card} />} onOpen={open}
+                trailing={<CatalogRowAction icon={actionIcon} label={`${canConnect ? '连接' : status ? '管理' : '查看'} ${card.name}`}
+                    disabled={canConnect && loading} onClick={canConnect ? () => void openCard(card, true) : open} />} />;
+        }
         return <AppCard key={card.id} name={card.name} description={card.description} meta={card.publisher}
             icon={<AppIcon icon={card.icon ?? undefined} official={card}/>} status={status}
             idle={card.kind==='app'?'未连接':'能力包'} action={status?'管理':card.kind==='app'?'连接':'查看'} onClick={()=>void openCard(card)} />;
-    })}</div>;
+    })}</CatalogGrid>;
     const catalogPage = <div className="space-y-8">
         {category!==ALL && <Button variant="ghost" onClick={()=>setCategory(ALL)}><ArrowLeft/>返回应用目录</Button>}
         {directory.homeError && <p role="status" className="flex gap-2 text-sm"><CloudOff/>{directory.home?'正在显示缓存。':''}{directory.homeError}</p>}
         {filteredBuiltins.length > 0 && <Section title="AIPP 内置工具" count={filteredBuiltins.length} more={!listing && filteredBuiltins.length>6?()=>setCategory(BUILTIN):undefined}>
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{filteredBuiltins.slice(0,listing ? builtinLimit : 6).map(builtin => {
+            <CatalogGrid>{filteredBuiltins.slice(0,listing ? builtinLimit : 6).map(builtin => {
                 const server = servers.find(s => s.is_builtin && s.command === builtin.command);
+                const open = () => server ? setSelection({ kind: 'server', serverId: server.id }) : setBuiltinId(builtin.id);
+                if (mobile) return <MobileCatalogRow key={builtin.id} name={builtin.name} description={builtin.description}
+                    icon={<AppIcon size="sm" builtinCommand={builtin.command} />} onOpen={open}
+                    trailing={<CatalogRowAction icon={server ? Check : Plus} label={`${server ? '管理' : '添加'} ${builtin.name}`} onClick={open} />} />;
                 return <AppCard key={builtin.id} name={builtin.name} badge="内置" description={builtin.description} icon={<AppIcon builtinCommand={builtin.command} />}
                     status={server ? serverStatus(server) : undefined} idle="未添加" action={server ? '管理' : '添加'}
-                    onClick={() => server ? setSelection({ kind: 'server', serverId: server.id }) : setBuiltinId(builtin.id)} />;
-            })}</div>
+                    onClick={open} />;
+            })}</CatalogGrid>
             {listing && filteredBuiltins.length>builtinLimit && <div ref={builtinAnchor}><Button variant="ghost" onClick={()=>setBuiltinLimit(n=>n+18)}>加载更多内置工具</Button></div>}
         </Section>}
         {category!==BUILTIN && (!listing ? groups.map(group=><Section key={group.id} title={group.name} count={group.total}
@@ -214,34 +229,46 @@ export default function ConnectedAppsConfig() {
                 <p>{servers.length ? '没有匹配的连接。' : '还没有连接任何应用。'}</p>
                 {!servers.length && <Button size="sm" variant="outline" onClick={() => setPage('catalog')}>浏览应用目录</Button>}
             </div>
-                : <div className="divide-y overflow-hidden rounded-xl border">
+                : <CatalogGrid list={!mobile}>
                     {filteredServers.map(({ server, status }) => {
                         const connection = connectionOf.get(server.id);
                         const summary = toolSummary(tools.get(server.id), server, connection);
-                        return <CatalogListRow key={server.id} onClick={() => setSelection({ kind: 'server', serverId: server.id })}
-                            icon={<AppIcon size="sm" builtinCommand={server.is_builtin ? server.command : undefined} icon={apps.find(app => app.id === connection?.app_id)?.icon ?? connection?.definition.icon} official={official(connection?.definition.plugin_source)} />}
-                            title={connection?.label ?? server.name}
+                        const open = () => setSelection({ kind: 'server', serverId: server.id });
+                        const icon = <AppIcon size="sm" builtinCommand={server.is_builtin ? server.command : undefined} icon={apps.find(app => app.id === connection?.app_id)?.icon ?? connection?.definition.icon} official={official(connection?.definition.plugin_source)} />;
+                        const name = connection?.label ?? server.name;
+                        if (mobile) return <MobileCatalogRow key={server.id} name={name} icon={icon} onOpen={open}
+                            description={status.tone === 'ok' ? connection?.definition.description || server.description || status.label : status.label}
+                            trailing={<CatalogRowAction icon={ChevronRight} label={`管理 ${name}`} onClick={open} />} />;
+                        return <CatalogListRow key={server.id} onClick={open}
+                            icon={icon} title={name}
                             subtitle={server.is_builtin ? '内置工具' : connection ? connection.definition.name : `自定义 MCP · ${server.transport_type}`}
                             status={<AppStatusBadge status={status} />}
                             detail={<span className={cn(summary.known ? 'text-foreground/80' : 'text-muted-foreground')}>{summary.label}</span>} />;
                     })}
-                </div>}
+                </CatalogGrid>}
     </div>;
 
     return <div ref={scroll} className="h-full overflow-y-auto bg-background">
-        <div className="config-page-top space-y-6 px-4 py-6 sm:px-6">
-            <header className="flex flex-wrap items-start justify-between gap-4">
-                <div>
+        <div className="aipp-catalog-page config-page-top space-y-6 px-4 py-6 sm:px-6">
+            <header className={cn('flex items-center justify-between gap-2', mobile ? 'border-b' : 'flex-wrap items-start gap-4')}>
+                {mobile ? <MobileCatalogNav section="mcp-config" navigateTo={navigateTo} /> : <div>
                     <h2 className="text-xl font-semibold tracking-tight">应用与工具</h2>
                     <p className="mt-1 text-sm text-muted-foreground">连接外部服务，并决定哪些助手可以使用它们的工具。</p>
-                </div>
+                </div>}
                 <div className="flex items-center gap-1">
-                    <Button variant="ghost" size="icon" aria-label="刷新应用目录和连接" disabled={catalogBusy} onClick={() => { setRefreshCount(count => count + 1); void reload(); }}>
+                    {mobile ? <CatalogFilterToggle open={filtersOpen} onClick={() => setFiltersOpen(open => !open)} /> : <Button variant="ghost" size="icon" aria-label="刷新应用目录和连接" disabled={catalogBusy} onClick={() => { setRefreshCount(count => count + 1); void reload(); }}>
                         <RefreshCw className={cn('h-4 w-4', catalogBusy && 'animate-spin')} />
-                    </Button>
+                    </Button>}
                     <DropdownMenu>
-                        <DropdownMenuTrigger asChild><Button variant="outline"><Plus className="h-4 w-4" />添加</Button></DropdownMenuTrigger>
+                        <DropdownMenuTrigger asChild>{mobile
+                            ? <Button variant="ghost" size="icon" aria-label="更多目录操作"><MoreHorizontal /></Button>
+                            : <Button variant="outline"><Plus className="h-4 w-4" />添加</Button>}</DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-52">
+                            {mobile && <>
+                                <DropdownMenuItem onSelect={() => { setFiltersOpen(page !== 'installed'); setPage(page === 'installed' ? 'catalog' : 'installed'); setCategory(ALL); }}>{page === 'installed' ? '返回应用目录' : '我的应用'}</DropdownMenuItem>
+                                <DropdownMenuItem disabled={catalogBusy} onSelect={() => { setRefreshCount(count => count + 1); void reload(); }}>刷新目录</DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                            </>}
                             <DropdownMenuItem onSelect={() => { setInitialConfig(undefined); setConfigOpen(true); }}>自定义 MCP</DropdownMenuItem>
                             {getQuickStartTemplates().filter(template => !mobile || isMobileExecutableMcpServer(template.template)).map(template =>
                                 <DropdownMenuItem key={template.id} onSelect={() => { setInitialConfig(template.template); setConfigOpen(true); }}>{template.name} 模板</DropdownMenuItem>)}
@@ -253,7 +280,7 @@ export default function ConnectedAppsConfig() {
                 </div>
             </header>
 
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            {(!mobile || filtersOpen) && <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <Tabs value={page} onValueChange={value => { setPage(value); setCategory(ALL); }}>
                     <TabsList>
                         <TabsTrigger value="catalog" className="px-4">应用目录</TabsTrigger>
@@ -267,8 +294,8 @@ export default function ConnectedAppsConfig() {
                     <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                     <Input className="pl-9" aria-label="搜索应用与工具" placeholder="搜索应用、工具或用途…" value={query} onChange={e => setQuery(e.target.value)} />
                 </div>
-            </div>
-            {page === 'installed' && <FilterChips label="连接分类" items={categories.map(item => ({ value: item, label: item }))} value={category} onChange={setCategory} />}
+            </div>}
+            {(!mobile || filtersOpen) && page === 'installed' && <FilterChips label="连接分类" items={categories.map(item => ({ value: item, label: item }))} value={category} onChange={setCategory} />}
             {error && <p role="alert" className="rounded-lg border border-destructive/30 px-4 py-3 text-sm text-destructive">{error}</p>}
             {page === 'catalog' ? catalogPage : installedPage}
         </div>

@@ -221,21 +221,21 @@ export default function PluginDetailSheet({ entry, install, loaded, mobile, busy
             </section>;
         })()}
         <InfoList rows={[
-            ['提供方', <span className="inline-flex items-center gap-2">{entry.verifiedOfficial ? entry.author || 'AIPP' : sourceLabel(entry)}{entry.verifiedOfficial && <OfficialBadge />}</span>],
+            ['提供方', <span className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">{entry.verifiedOfficial ? entry.author || 'AIPP' : sourceLabel(entry)}{entry.verifiedOfficial && <OfficialBadge />}</span>],
             ['分类', <>{pluginTypeLabel(entry.primaryType)}{entry.types.length > 1 && <span className="ml-2 text-muted-foreground">同时包含：{entry.types.filter(type => type !== entry.primaryType).map(pluginTypeLabel).join('、')}</span>}</>],
             ['版本', plugin ? `已安装 ${plugin.version}${official?.version && official.version !== plugin.version ? ` · 最新 ${official.version}` : ''}` : official?.version ?? '—'],
             ...(official?.minAippVersion ? [['最低版本', `AIPP ${official.minAippVersion}`] as [string, ReactNode]] : []),
-            ...(repo ? [['来源', <button type="button" className="inline-flex items-center gap-1 underline-offset-4 hover:underline" onClick={openRepo}>{repo.replace(/^https:\/\/(github\.com\/)?/, '')}<ArrowUpRight className="h-3.5 w-3.5" /></button>] as [string, ReactNode]] : []),
+            ...(repo ? [['来源', <button type="button" className="inline-flex max-w-full items-center gap-1 text-left underline-offset-4 hover:underline" onClick={openRepo}><span className="min-w-0 wrap-anywhere">{repo.replace(/^https:\/\/(github\.com\/)?/, '')}</span><ArrowUpRight className="h-3.5 w-3.5 shrink-0" /></button>] as [string, ReactNode]] : []),
             ...(plugin?.installSource ? [['安装方式', `${plugin.installSource.kind === 'official' ? '从插件市场安装，安装包已校验' : '从来源链接安装'} · ${plugin.installSource.installedAt.slice(0, 10)}`] as [string, ReactNode]] : []),
         ]} />
     </div>;
 
     return <>
         <Sheet open={!!entry} onOpenChange={open => { if (!open) close(); }}>
-            <SheetContent className="w-full gap-0 overflow-hidden p-0 sm:max-w-2xl">
+            <SheetContent className="w-full gap-0 overflow-hidden p-0 wrap-anywhere sm:max-w-2xl">
                 {entry && status && <ConfigSheetBody>
                     <SheetHeader className="space-y-4 border-b px-6 pb-0 pt-6">
-                        <div className="flex items-start gap-4 pr-6">
+                        <div className="aipp-catalog-detail-heading flex items-start gap-4 pr-6">
                             <PluginTypeIcon type={entry.primaryType} size="lg" />
                             <div className="min-w-0 flex-1 space-y-1">
                                 <SheetTitle className="flex min-w-0 items-center gap-2 text-lg"><span className="truncate">{entry.name}</span>{entry.verifiedOfficial && <OfficialBadge large />}</SheetTitle>

@@ -2,6 +2,10 @@ import type { ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { cn } from '@/utils/utils';
 
+export function CatalogGrid({ children, list = false }: { children: ReactNode; list?: boolean }) {
+    return <div className={list ? 'divide-y overflow-hidden rounded-xl border' : 'aipp-catalog-grid grid gap-3 sm:grid-cols-2 xl:grid-cols-3'}>{children}</div>;
+}
+
 /**
  * 目录卡片外壳：应用与工具、插件市场共用。
  * `media` 放在卡片顶部（插件的效果预览）；不传时就是应用目录的纯图标卡。

@@ -4,11 +4,12 @@ import userEvent from '@testing-library/user-event';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import ConnectedAppsConfig from './ConnectedAppsConfig';
+import { useIsMobilePlatform } from '@/hooks/use-platform';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
-vi.mock('@/hooks/use-platform', () => ({ useIsMobilePlatform: () => false }));
+vi.mock('@/hooks/use-platform', () => ({ useIsMobilePlatform: vi.fn(() => false) }));
 vi.mock('./MCPConfig', () => ({ default: ({ initialServerId }: { initialServerId: number }) => <div>管理实例 {initialServerId}</div> }));
 vi.mock('./MCPServerDialog', () => ({ default: ({ isOpen, initialConfig }: { isOpen: boolean; initialConfig?: { transport_type?: string } }) => isOpen ? <div>编辑 MCP {initialConfig?.transport_type}</div> : null }));
 vi.mock('./JSONImportDialog', () => ({ default: () => null }));
@@ -25,6 +26,7 @@ function response(app=definition, icons={}) {
 describe('ConnectedAppsConfig', () => {
     beforeEach(() => {
         vi.clearAllMocks(); vi.unstubAllGlobals();
+        vi.mocked(useIsMobilePlatform).mockReturnValue(false);
         const storage=new Map<string,string>();
         vi.stubGlobal('localStorage',{getItem:(k:string)=>storage.get(k)??null,setItem:(k:string,v:string)=>storage.set(k,v)});
         vi.mocked(invoke).mockImplementation(async command => {
@@ -37,6 +39,26 @@ describe('ConnectedAppsConfig', () => {
             if (command === 'fetch_app_directory') throw new Error('服务端目录暂不可用');
             throw new Error(`Unexpected command: ${command}`);
         });
+    });
+    it('should open the connection form from the mobile plus and the overview from the row', async () => {
+        vi.mocked(useIsMobilePlatform).mockReturnValue(true);
+        const app = {...definition, platforms: ['android']};
+        const defaults = vi.mocked(invoke).getMockImplementation()!;
+        vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+            if (cmd === 'fetch_app_directory') return response(app);
+            if (cmd === 'get_app_directory_detail') return app;
+            return defaults(cmd, args);
+        });
+        render(<ConnectedAppsConfig />);
+        await userEvent.click(await screen.findByRole('button', {name: '连接 笔记服务'}));
+        expect(await screen.findByRole('textbox', {name: '连接名称'})).toBeVisible();
+        await userEvent.click(screen.getByRole('button', {name: '取消'}));
+        expect(screen.queryByRole('textbox', {name: '连接名称'})).toBeNull();
+        await userEvent.keyboard('{Escape}');
+        await userEvent.click(await screen.findByRole('button', {name: /^笔记服务/}));
+        expect(await screen.findByRole('heading', {name: '信息'})).toBeVisible();
+        expect(screen.queryByRole('textbox', {name: '连接名称'})).toBeNull();
+        expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'connect_catalog_app')).toBe(false);
     });
     it('should show fresh local catalogs without network requests until manually refreshed', async () => {
         localStorage.setItem('aipp.directory.v2.false', JSON.stringify({...response(),time:Date.now(),etag:'cached'}));
