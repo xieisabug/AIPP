@@ -1,9 +1,15 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { Brain, Loader2, Pencil, Quote, Trash2 } from "lucide-react";
-import { undoProactiveMemory } from "./proactiveApi";
+import { Brain, History, Loader2, Pencil, Quote, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import { listMemoryTidyLogs, runMemoryTidy, undoMemoryTidyLog, undoProactiveMemory } from "./proactiveApi";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { BUTLER_MEMORY_MAX_CHARS, butlerMemoryLength, type ButlerMemory, type ButlerMemorySource } from "@/data/ButlerMemory";
+import {
+    BUTLER_MEMORY_MAX_CHARS,
+    butlerMemoryLength,
+    type ButlerMemory,
+    type ButlerMemorySource,
+    type ButlerMemoryTidyLog,
+} from "@/data/ButlerMemory";
 import * as memoryApi from "@/services/butlerMemoryService";
 
 interface Props {
@@ -52,14 +58,39 @@ function ErrorBox({ children }: { children: ReactNode }) {
 
 function SourceBlock({ state }: { state: SourceState }) {
     let body: ReactNode;
-    if (state === "loading") body = <span className="inline-flex items-center gap-1.5 text-muted-foreground"><Loader2 className="size-3.5 animate-spin" />正在读取来源…</span>;
-    else if ("error" in state) body = <span role="alert" className="text-destructive">{state.error}</span>;
-    else if (state.status === "none") body = <span className="text-muted-foreground">没有记录来源</span>;
-    else if (state.status === "deleted") body = <span className="text-muted-foreground">原消息已删除，记忆仍然保留</span>;
-    else body = <>
-        <span className="block text-xs text-muted-foreground">来源：{state.label}</span>
-        <span className="mt-1 block whitespace-pre-wrap break-words leading-6 text-foreground/80">{state.text}{state.truncated ? "…" : ""}</span>
-    </>;
+    if (state === "loading") {
+        body = <span className="inline-flex items-center gap-1.5 text-muted-foreground"><Loader2 className="size-3.5 animate-spin" />正在读取来源…</span>;
+    } else if ("error" in state) {
+        body = <span role="alert" className="text-destructive">{state.error}</span>;
+    } else if (state.sources && state.sources.length > 1) {
+        body = (
+            <div className="space-y-2.5">
+                {state.sources.map((entry, index) => (
+                    <div key={index} className={index > 0 ? "border-t border-border/60 pt-2" : undefined}>
+                        {entry.status === "deleted" ? (
+                            <span className="text-xs text-muted-foreground">来源 {index + 1}：原消息已删除，记忆仍然保留</span>
+                        ) : (
+                            <>
+                                <span className="block text-xs text-muted-foreground">来源 {index + 1}：{entry.label}</span>
+                                <span className="mt-1 block whitespace-pre-wrap break-words leading-6 text-foreground/80">
+                                    {entry.text}{entry.truncated ? "…" : ""}
+                                </span>
+                            </>
+                        )}
+                    </div>
+                ))}
+            </div>
+        );
+    } else if (state.status === "none") {
+        body = <span className="text-muted-foreground">没有记录来源</span>;
+    } else if (state.status === "deleted") {
+        body = <span className="text-muted-foreground">原消息已删除，记忆仍然保留</span>;
+    } else {
+        body = <>
+            <span className="block text-xs text-muted-foreground">来源：{state.label}</span>
+            <span className="mt-1 block whitespace-pre-wrap break-words leading-6 text-foreground/80">{state.text}{state.truncated ? "…" : ""}</span>
+        </>;
+    }
     return <div className="mt-3 border-l-2 border-border pl-3 text-sm" data-aipp-slot="butler-memory-source">{body}</div>;
 }
 
@@ -73,6 +104,12 @@ export default function ButlerMemoryPanel({ conversationId, assistantId, scope }
     const [confirmingId, setConfirmingId] = useState<number | null>(null);
     const [busyId, setBusyId] = useState<number | null>(null);
     const [sources, setSources] = useState<Record<number, SourceState>>({});
+    const [tidying, setTidying] = useState(false);
+    const [tidyNotice, setTidyNotice] = useState("");
+    const [logsOpen, setLogsOpen] = useState(false);
+    const [tidyLogs, setTidyLogs] = useState<ButlerMemoryTidyLog[] | null>(null);
+    const [loadingLogs, setLoadingLogs] = useState(false);
+    const [undoingLogId, setUndoingLogId] = useState<number | null>(null);
     const request = useRef(0);
 
     const load = useCallback(async () => {
@@ -145,6 +182,68 @@ export default function ButlerMemoryPanel({ conversationId, assistantId, scope }
             setSources(previous => ({ ...previous, [id]: source }));
         } catch (error) {
             setSources(previous => ({ ...previous, [id]: { error: `读取来源失败：${errorText(error)}` } }));
+        }
+    };
+
+    const loadTidyLogs = useCallback(async () => {
+        setLoadingLogs(true);
+        try {
+            const logs = await listMemoryTidyLogs({ conversationId, assistantId, limit: 20 });
+            setTidyLogs(logs);
+        } catch (error) {
+            setActionError(`读取整理记录失败：${errorText(error)}`);
+        } finally {
+            setLoadingLogs(false);
+        }
+    }, [conversationId, assistantId]);
+
+    const handleToggleLogs = async () => {
+        const next = !logsOpen;
+        setLogsOpen(next);
+        if (next) await loadTidyLogs();
+    };
+
+    const handleRunTidy = async () => {
+        const ownMemories = (memories ?? []).filter((m) => m.scope_type !== "global");
+        const scopeType: "global" | "assistant" | "group" =
+            ownMemories.length === 0
+                ? "global"
+                : scope === "group"
+                    ? "group"
+                    : "assistant";
+        const scopeId =
+            scopeType === "global"
+                ? null
+                : scope === "group"
+                    ? (conversationId ?? ownMemories[0]?.scope_id ?? null)
+                    : scope === "chief"
+                        ? null
+                        : (assistantId ?? ownMemories[0]?.scope_id ?? null);
+        setTidying(true);
+        setActionError("");
+        setTidyNotice("");
+        try {
+            const summary = await runMemoryTidy(scopeType, scopeId);
+            setTidyNotice(summary || "已完成记忆整理");
+            await load();
+            if (logsOpen) await loadTidyLogs();
+        } catch (error) {
+            setActionError(`整理记忆失败：${errorText(error)}`);
+        } finally {
+            setTidying(false);
+        }
+    };
+
+    const handleUndoLog = async (logId: number) => {
+        setUndoingLogId(logId);
+        setActionError("");
+        try {
+            await undoMemoryTidyLog(logId);
+            await Promise.all([load(), loadTidyLogs()]);
+        } catch (error) {
+            setActionError(`撤销整理失败：${errorText(error)}`);
+        } finally {
+            setUndoingLogId(null);
         }
     };
 
@@ -234,7 +333,98 @@ export default function ButlerMemoryPanel({ conversationId, assistantId, scope }
     }
 
     return <div className="flex min-h-full flex-col gap-5" data-aipp-slot="butler-memory-panel">
-        <p className="text-sm leading-6 text-muted-foreground">{copy.intro}</p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+            <p className="min-w-0 flex-1 text-sm leading-6 text-muted-foreground">{copy.intro}</p>
+            <div className="flex shrink-0 items-center gap-1.5">
+                {Boolean(memories && memories.length > 0) && (
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={tidying}
+                        onClick={() => void handleRunTidy()}
+                        className="h-8 gap-1.5 text-xs"
+                    >
+                        {tidying ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+                        {tidying ? "整理中…" : "整理记忆"}
+                    </Button>
+                )}
+                <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-expanded={logsOpen}
+                    onClick={() => void handleToggleLogs()}
+                    className="h-8 gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+                >
+                    <History className="size-3.5" />
+                    整理记录
+                </Button>
+            </div>
+        </div>
+        {tidyNotice && (
+            <div role="status" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs leading-5 text-foreground/85">
+                {tidyNotice}
+            </div>
+        )}
+        {logsOpen && (
+            <section aria-label="记忆整理记录" className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span className="font-medium text-foreground">近期记忆整理记录</span>
+                    <span>每日复盘或手动整理产生的合并与移除均可一键撤销</span>
+                </div>
+                {loadingLogs ? (
+                    <div className="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
+                        <Loader2 className="size-3.5 animate-spin" />正在读取整理记录…
+                    </div>
+                ) : !tidyLogs || tidyLogs.length === 0 ? (
+                    <p className="py-1 text-xs text-muted-foreground">暂无存量记忆整理记录。</p>
+                ) : (
+                    <ul className="space-y-2">
+                        {tidyLogs.map((log) => {
+                            const actionLabel = log.action === "forget"
+                                ? "已移除"
+                                : log.before_contents.length > 1
+                                    ? `合并 ${log.before_contents.length} 条`
+                                    : "已精炼";
+                            return (
+                                <li key={log.id} className="rounded-md border border-border/80 bg-background px-3 py-2 text-xs">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                            <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground">{actionLabel}</span>
+                                            <span className="text-muted-foreground">{formatTime(log.created_at)}</span>
+                                            {log.undone_at && <span className="text-muted-foreground">· 已撤销</span>}
+                                        </div>
+                                        {log.can_undo && (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="ghost"
+                                                disabled={undoingLogId === log.id}
+                                                onClick={() => void handleUndoLog(log.id)}
+                                                className="h-6 gap-1 px-2 text-xs"
+                                            >
+                                                {undoingLogId === log.id ? <Loader2 className="size-3 animate-spin" /> : <RotateCcw className="size-3" />}
+                                                撤销
+                                            </Button>
+                                        )}
+                                    </div>
+                                    {log.reason && <p className="mt-1 text-muted-foreground">原因：{log.reason}</p>}
+                                    {log.after_content && (
+                                        <p className="mt-1 whitespace-pre-wrap break-words text-foreground">整理后：{log.after_content}</p>
+                                    )}
+                                    <ul className="mt-1 space-y-0.5 border-l-2 border-border pl-2 text-muted-foreground">
+                                        {log.before_contents.map((text, idx) => (
+                                            <li key={idx} className="whitespace-pre-wrap break-words">原：{text}</li>
+                                        ))}
+                                    </ul>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                )}
+            </section>
+        )}
         {loadError && <ErrorBox>{loadError}</ErrorBox>}
         {actionError && <ErrorBox>{actionError}</ErrorBox>}
         {content}

@@ -75,6 +75,29 @@ CREATE TABLE IF NOT EXISTS butler_proactive_memory_change (
     written_revision INTEGER NOT NULL,
     previous TEXT
 );
+CREATE TABLE IF NOT EXISTS butler_memory_hygiene_cursor (
+    scope_type TEXT NOT NULL CHECK(scope_type IN ('global','assistant','group')),
+    scope_id INTEGER NOT NULL DEFAULT 0,
+    last_digest TEXT NOT NULL DEFAULT '',
+    last_tidied_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(scope_type, scope_id)
+);
+CREATE TABLE IF NOT EXISTS butler_proactive_memory_tidy_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL DEFAULT '',
+    scope_type TEXT NOT NULL CHECK(scope_type IN ('global','assistant','group')),
+    scope_id INTEGER NOT NULL DEFAULT 0,
+    action TEXT NOT NULL CHECK(action IN ('update','forget')),
+    primary_memory_id INTEGER,
+    primary_written_revision INTEGER,
+    reason TEXT NOT NULL DEFAULT '',
+    before_json TEXT NOT NULL,
+    after_json TEXT,
+    created_at INTEGER NOT NULL,
+    undone_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_memory_tidy_scope
+    ON butler_proactive_memory_tidy_log(scope_type, scope_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS butler_proactive_acceptance (
     uuid TEXT PRIMARY KEY REFERENCES butler_proactive_item(uuid) ON DELETE CASCADE,
     conversation_id INTEGER NOT NULL, assistant_id INTEGER NOT NULL, prompt TEXT NOT NULL,

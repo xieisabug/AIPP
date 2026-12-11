@@ -4,7 +4,8 @@
 //! 3. 深度运行与持续关注巡检统一交给 `agent::execute`（支持普通模型无头循环与原生 Agent），
 //!    由 AI 自主翻看对话/任务、核查外部真实状态并维护关注清单（Watchlist）；
 //! 4. 推进双水位线与巡检周期、收尾唤醒事项、按节律投递桌面卡片与管家飞书提醒。
-use super::{agent, config, connection, delivery, delta, lunar, prompt, proposal, tools, topics, watch, Config, RunTier};
+use super::{agent, config, connection, delivery, delta, lunar, memory, prompt, proposal, tools, topics, watch, Config, RunTier};
+use crate::db::butler_memory::Scope;
 use anyhow::{ensure, Context, Result};
 use chrono::{Duration, Local, NaiveDate};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -322,14 +323,23 @@ fn enrich_run_trace(
 }
 
 pub async fn run(app: &AppHandle, manual: bool) -> Result<String> {
-    run_internal(app, manual, None).await
+    run_internal(app, manual, None, None).await
 }
 
 pub async fn run_for_watch(app: &AppHandle, watch_id: i64) -> Result<String> {
-    run_internal(app, true, Some(watch_id)).await
+    run_internal(app, true, Some(watch_id), None).await
 }
 
-async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64>) -> Result<String> {
+pub async fn run_for_memory_scope(app: &AppHandle, scope: Scope) -> Result<String> {
+    run_internal(app, true, None, Some(scope)).await
+}
+
+async fn run_internal(
+    app: &AppHandle,
+    manual: bool,
+    target_watch_id: Option<i64>,
+    target_memory_scope: Option<Scope>,
+) -> Result<String> {
     let Ok(_guard) = RUN.try_lock() else {
         if manual {
             anyhow::bail!("已有整理正在进行")
@@ -343,7 +353,7 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
         return Ok(String::new());
     }
     let stored = config(app)?;
-    if !stored.enabled {
+    if !stored.enabled && target_memory_scope.is_none() {
         proposal::recover(app).await?;
         if manual {
             anyhow::bail!("请先开启主动整理")
@@ -356,7 +366,16 @@ async fn run_internal(app: &AppHandle, manual: bool, target_watch_id: Option<i64
     }
     let mut conn = connection(app)?;
     let run_id = uuid::Uuid::new_v4().to_string();
-    let result = run_batch(app, &mut conn, stored, manual, target_watch_id, &run_id).await;
+    let result = run_batch(
+        app,
+        &mut conn,
+        stored,
+        manual,
+        target_watch_id,
+        target_memory_scope,
+        &run_id,
+    )
+    .await;
     if let Err(e) = &result {
         let changed = conn.execute(
             "UPDATE butler_proactive_run SET status='failed',summary=?2,finished_at=unixepoch()
@@ -377,6 +396,7 @@ async fn run_batch(
     stored: Config,
     manual: bool,
     target_watch_id: Option<i64>,
+    target_memory_scope: Option<Scope>,
     run_id: &str,
 ) -> Result<String> {
     let cfg = super::effective_config(conn, stored.clone())?;
@@ -408,9 +428,12 @@ async fn run_batch(
     let Some(base_kind) = trigger(conn, &cfg, manual)? else {
         return Ok(String::new());
     };
-    let waking = topics::pending(conn, &cfg)?;
-    let has_due_watches = target_watch_id.is_some() || watch::has_due(conn, now_ts)?;
-    let kind = if target_watch_id.is_some() {
+    let waking = target_memory_scope.is_none() && topics::pending(conn, &cfg)?;
+    let has_due_watches = target_memory_scope.is_none()
+        && (target_watch_id.is_some() || watch::has_due(conn, now_ts)?);
+    let kind = if target_memory_scope.is_some() {
+        "memory_tidy"
+    } else if target_watch_id.is_some() {
         "patrol"
     } else if waking && !matches!(base_kind, "digest" | "manual") {
         "milestone"
@@ -419,7 +442,7 @@ async fn run_batch(
     } else {
         base_kind
     };
-    // 聊后、定期巡检和自动 Watch 巡检优先交由轻量模型多轮全工具侦察；每日复盘、手动整理与事项唤醒直达主力深度执行。
+    // 聊后、定期巡检和自动 Watch 巡检优先交由轻量模型多轮全工具侦察；每日复盘、手动整理、专项记忆整理与事项唤醒直达主力深度执行。
     let prefer_light_scout = matches!(kind, "idle_after_chat" | "pulse") || (kind == "patrol" && target_watch_id.is_none());
     let light_selection = if prefer_light_scout {
         light_model(app, &cfg).await?
@@ -431,7 +454,7 @@ async fn run_batch(
         return Ok(String::new());
     }
     let deep_cursor = light_selection.is_none();
-    if let Some((min_messages, min_idle)) = chat_idle_requirements(kind, waking || has_due_watches) {
+    if let Some((min_messages, min_idle)) = chat_idle_requirements(kind, waking || has_due_watches || target_memory_scope.is_some()) {
         if !app
             .state::<crate::ConversationActivityManager>()
             .list_running_conversation_ids()
@@ -445,10 +468,20 @@ async fn run_batch(
             return Ok(String::new());
         }
     }
-    let rows = delta::read(conn, &cfg, deep_cursor)?;
+    let rows = if target_memory_scope.is_some() {
+        Vec::new()
+    } else {
+        delta::read(conn, &cfg, deep_cursor)?
+    };
     let assistant_names = tools::load_assistant_names(app);
-    let recent_conversations = delta::list_conversations(conn, &cfg, &assistant_names, None, 12)?;
-    let due_watches = if let Some(wid) = target_watch_id {
+    let recent_conversations = if target_memory_scope.is_some() {
+        Vec::new()
+    } else {
+        delta::list_conversations(conn, &cfg, &assistant_names, None, 12)?
+    };
+    let due_watches = if target_memory_scope.is_some() {
+        Vec::new()
+    } else if let Some(wid) = target_watch_id {
         match watch::get(conn, wid)? {
             Some(w) if w.status == "active" => vec![w],
             Some(_) => anyhow::bail!("关注对象 #{wid} 已暂停或闭环"),
@@ -461,26 +494,72 @@ async fn run_batch(
         }
         due
     };
-    let has_scheduled_activity = has_scheduled_task_activity(conn, &cfg, kind, manual)?;
+    let main_conv_id = crate::api::butler_api::active_butler_main_conversation_id(app)
+        .map_err(anyhow::Error::msg)?;
+    let chief_opt: Option<i64> = match main_conv_id {
+        Some(main) => conn
+            .query_row("SELECT assistant_id FROM conversation WHERE id=?1", [main], |r| r.get(0))
+            .ok(),
+        None => None,
+    };
+    let dirty_memory_scopes = if let Some(target_scope) = target_memory_scope {
+        let chief_id = chief_opt.context("请先配置总管家主会话")?;
+        let mems = crate::db::butler_memory::list_scope(conn, target_scope)?;
+        ensure!(!mems.is_empty(), "当前作用域暂无可整理的长期记忆");
+        let (st, sid) = memory::scope_key(target_scope);
+        let label = match target_scope {
+            Scope::Global => "全局记忆".into(),
+            Scope::Assistant(id) => {
+                let name = assistant_names.get(&id).cloned().unwrap_or_else(|| format!("助手 #{id}"));
+                if id == chief_id {
+                    format!("总管家「{name}」私有记忆")
+                } else {
+                    format!("助手「{name}」私有记忆")
+                }
+            }
+            Scope::Group(id) => conn
+                .query_row("SELECT name FROM butler_chat_group WHERE id=?1", [id], |r| r.get::<_, String>(0))
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(|name| format!("群聊「{name}」记忆"))
+                .unwrap_or_else(|| format!("群聊 #{id} 记忆")),
+        };
+        let total_chars: usize = mems.iter().map(|m| m.content.chars().count()).sum();
+        vec![memory::DirtyScope {
+            scope_type: st.into(),
+            scope_id: (sid > 0).then_some(sid),
+            label,
+            memory_count: mems.len(),
+            total_chars,
+            last_tidied_at: None,
+        }]
+    } else if matches!(kind, "digest" | "manual") {
+        match chief_opt {
+            Some(chief_id) => memory::dirty_scopes(conn, &cfg, chief_id, &assistant_names)?,
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    let has_scheduled_activity =
+        target_memory_scope.is_none() && has_scheduled_task_activity(conn, &cfg, kind, manual)?;
     let has_work = !rows.is_empty()
         || waking
         || !due_watches.is_empty()
+        || !dirty_memory_scopes.is_empty()
         || has_scheduled_activity
         || (manual && !recent_conversations.is_empty());
     if !has_work {
         if kind == "digest" {
             conn.execute(
                 "INSERT INTO butler_proactive_run(id,trigger_kind,status,started_at,finished_at,summary)
-                 VALUES(?1,'digest','quiet',unixepoch(),unixepoch(),'没有新增对话或待巡检关注对象')",
+                 VALUES(?1,'digest','quiet',unixepoch(),unixepoch(),'没有新增对话、记忆改动或待巡检关注对象')",
                 [uuid::Uuid::new_v4().to_string()],
             )?;
         }
-        return Ok("没有新增对话或待巡检关注对象，已跳过整理".into());
+        return Ok("没有新增对话、记忆改动或待巡检关注对象，已跳过整理".into());
     }
-    let main = crate::api::butler_api::active_butler_main_conversation_id(app)
-        .map_err(anyhow::Error::msg)?
-        .context("请先配置总管家主会话")?;
-    let chief: i64 = conn.query_row("SELECT assistant_id FROM conversation WHERE id=?1", [main], |r| r.get(0))?;
+    let chief = chief_opt.context("请先配置总管家主会话")?;
     let (session, due_watches) = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
@@ -526,6 +605,7 @@ async fn run_batch(
             &due_watches,
             &active_watches,
             &memories,
+            &dirty_memory_scopes,
             &tracked,
             &recent_notes,
             &waking_items,
@@ -564,7 +644,7 @@ async fn run_batch(
             let refreshed_watches = watch::list(conn, false)?;
             let remaining_checks = watch::pending_checks(conn, run_id)?;
             let (m2, t2, n2) = collect_context_snapshot(conn, &cfg, chief, &rows)?;
-            let deep_system = prompt::system_prompt(&cfg, kind);
+            let deep_system = prompt::system_prompt(&cfg, kind, !dirty_memory_scopes.is_empty());
             let deep_input = prompt::user_input(
                 today,
                 kind,
@@ -573,6 +653,7 @@ async fn run_batch(
                 &remaining_checks,
                 &refreshed_watches,
                 &m2,
+                &dirty_memory_scopes,
                 &t2,
                 &n2,
                 &waking_items,
@@ -592,7 +673,7 @@ async fn run_batch(
             (RunTier::LightOnly, scout_out)
         }
     } else {
-        let system_prompt = prompt::system_prompt(&cfg, kind);
+        let system_prompt = prompt::system_prompt(&cfg, kind, !dirty_memory_scopes.is_empty());
         let user_prompt = prompt::user_input(
             today,
             kind,
@@ -601,6 +682,7 @@ async fn run_batch(
             &due_watches,
             &active_watches,
             &memories,
+            &dirty_memory_scopes,
             &tracked,
             &recent_notes,
             &waking_items,
@@ -617,6 +699,13 @@ async fn run_batch(
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         delta::advance(&tx, &rows, tier)?;
         topics::finalize_woken(&tx, &waking_stages)?;
+        if !dirty_memory_scopes.is_empty() {
+            let tidied_scopes: Vec<Scope> = dirty_memory_scopes
+                .iter()
+                .filter_map(|s| memory::scope_from_parts(&s.scope_type, s.scope_id).ok())
+                .collect();
+            memory::mark_scopes_tidied(&tx, &tidied_scopes)?;
+        }
         let pending_count = watch::pending_checks(&tx, run_id)?.len();
         enrich_run_trace(&tx, run_id, &used_sessions, tier, output.tool_calls_total);
         let recorded_summary: String = tx

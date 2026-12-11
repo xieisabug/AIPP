@@ -118,6 +118,7 @@ impl Device {
                     | "conversation.butler_main"
                     | "conversation.butler_goal"
                     | "conversation.butler_memory"
+                    | "conversation.butler_memory_source"
                     | "conversation.proactive_item"
                     | "conversation.proactive_occurrence"
                     | "conversation.proactive_source"
@@ -788,4 +789,55 @@ fn test_butler_memory_same_page_delete_and_rename_and_merged_alias_delete() {
         .map(|(_, e)| e.object_id)
         .collect();
     assert_eq!(deleted_ids, HashSet::from([mem_a.uuid, mem_b.uuid]));
+}
+
+#[test]
+fn test_butler_memory_multi_source_sync_maps_local_ids_and_group_seq() {
+    use crate::db::butler_memory as memory;
+    let mut source = Device::new();
+    source.db.execute_batch(
+        "INSERT INTO assistant VALUES(17,'Author');
+         INSERT INTO conversation(id,name,assistant_id,conversation_kind) VALUES(41,'私聊',17,'butler_contact');
+         INSERT INTO message(id,conversation_id,message_type,content,finish_time) VALUES(83,41,'user','来源一','now');
+         INSERT INTO message(id,conversation_id,message_type,content,finish_time) VALUES(84,41,'user','来源二','now');",
+    ).unwrap();
+    let room = group::create(&mut source.db, "项目群", &[(17, "Author".into())]).unwrap();
+    let post = group::post_user(&mut source.db, room.id, "p1", "群来源三", None).unwrap();
+    let mem = memory::remember(
+        &source.db,
+        memory::Scope::Global,
+        "跨设备多来源记忆",
+        Some(memory::Source::Message(83)),
+        Some(17),
+    ).unwrap().0;
+    memory::add_source(&source.db, mem.id, memory::Source::Message(84)).unwrap();
+    memory::add_source(&source.db, mem.id, memory::Source::GroupMessage { group: room.id, seq: post.seq }).unwrap();
+
+    let changes = source.changes();
+    let source_changes: Vec<_> = changes.iter().filter(|c| c.object_type == "conversation.butler_memory_source").collect();
+    assert_eq!(source_changes.len(), 3);
+
+    let target = Device::new();
+    target.receive(&changes);
+    let synced_id = memory::id_by_uuid(&target.db, &mem.uuid).unwrap().unwrap();
+    let synced_sources = memory::list_sources(&target.db, synced_id).unwrap();
+    assert_eq!(synced_sources.len(), 3);
+    assert!(synced_sources.iter().any(|s| matches!(s, memory::Source::GroupMessage { .. })));
+    let msg_contents: HashSet<String> = synced_sources
+        .iter()
+        .map(|s| match s {
+            memory::Source::Message(id) => {
+                target.db.query_row("SELECT content FROM message WHERE id=?1", [id], |r| r.get(0)).unwrap()
+            }
+            memory::Source::GroupMessage { group, seq } => target
+                .db
+                .query_row(
+                    "SELECT body FROM butler_chat_group_message WHERE group_id=?1 AND seq=?2",
+                    params![group, seq],
+                    |r| r.get(0),
+                )
+                .unwrap(),
+        })
+        .collect();
+    assert_eq!(msg_contents, HashSet::from(["来源一".into(), "来源二".into(), "群来源三".into()]));
 }

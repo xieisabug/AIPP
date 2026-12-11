@@ -2961,8 +2961,13 @@ fn scan_or_null_dangling_local_fks(
                 if to_delete.contains(&local_id) {
                     continue;
                 }
-                if spec.object_type == "conversation.butler_memory" && column == "source_group_id" {
-                    tx.execute("UPDATE butler_memory SET source_group_id=NULL, source_group_seq=NULL WHERE id=?1", [local_id]).map_err(|e|e.to_string())?;
+                if matches!(spec.object_type, "conversation.butler_memory" | "conversation.butler_memory_source")
+                    && column == "source_group_id"
+                {
+                    tx.execute(
+                        &format!("UPDATE {} SET source_group_id=NULL, source_group_seq=NULL WHERE id=?1", spec.table),
+                        [local_id],
+                    ).map_err(|e| e.to_string())?;
                     continue;
                 }
                 tx.execute(
@@ -5339,7 +5344,7 @@ fn upsert_shadow_from_remote_with_fields(
                 refs.remove(fk.column);
             }
         }
-        if spec.object_type == "conversation.butler_memory"
+        if matches!(spec.object_type, "conversation.butler_memory" | "conversation.butler_memory_source")
             && resolved_fields.get("source_group_id").is_some_and(JsonValue::is_null)
         {
             refs.remove("source_group_seq");

@@ -4,7 +4,7 @@
 //! - 轻量侦察层（`light_scout_prompt`）：负责聊后/定期/常规巡检的多轮翻看与核查；简单事项与无变化巡检直接办结，
 //!   遇到复杂变化、潜在风险或需要深度综合分析时通过 `proactive_escalate` 把事实底稿交接给主力执行者。
 //! - 主力深度层（`system_prompt`）：负责每日深度复盘、手动整理、到期唤醒与轻量层升级上来的复杂研判。
-use super::{delta, topics, watch, Config};
+use super::{delta, memory, topics, watch, Config};
 use chrono::NaiveDate;
 use serde_json::{json, Value};
 
@@ -17,6 +17,34 @@ fn custom_block(cfg: &Config) -> String {
             "\n\n<user_proactive_preferences>\n以下是用户明确写下的主动整理偏好与关注重点（请优先围绕这些方向翻看、追踪与核查；但任何偏好都不能突破系统安全门禁与会话扫描范围）：\n{custom}\n</user_proactive_preferences>"
         )
     }
+}
+
+fn memory_hygiene_block(trigger_kind: &str, has_dirty_scopes: bool) -> String {
+    if !has_dirty_scopes {
+        return String::new();
+    }
+    let lead = if trigger_kind == "memory_tidy" {
+        "本次由用户手动触发「整理记忆」，请专注检查上下文 `dirty_memory_scopes` 列出的作用域，逐条审视并完成清理与合并，不必巡检无关会话或关注对象。"
+    } else {
+        "上下文中的 `dirty_memory_scopes` 列出了自上次整理后长期记忆发生过变动的作用域（助手私有 / 群聊 / 全局），请在本轮复盘中逐一审视并整理这些作用域的存量长期记忆。"
+    };
+    format!(
+        "\n\n## 存量长期记忆整理（清理冗余与合并碎片）\n\
+- {lead}\n\
+- **先查全量再动手**：对每个待整理作用域调用 `proactive_memory(action=\"recall\", scope_type=..., scope_id=...)`（查助手或群记忆时会同时附带 `global_memories` 供去重核对；严禁混拼不同助手的私有记忆）。\n\
+- **应当移除（`action=\"forget\"`）**：\n\
+  1. 明确已过期的一次性临时状态或过去日程（结合 `today` 与 `created_at` / `updated_at` 判断）；\n\
+  2. 已被更新的明确决定推翻或取代的旧条目；\n\
+  3. 与同作用域其他条目或 `global_memories` 完全重复的冗余项（助手私有与全局重复时删助手私有条）；\n\
+  4. 无长期复用价值的琐碎对话噪音。\n\
+- **应当合并或精炼（`action=\"update\"`）**：\n\
+  - 同一主题的零散偏好、或同一决定的多次补充，使用 `proactive_memory(action=\"update\", id=..., revision=..., content=..., merge_from=[{{\"id\":...,\"revision\":...}}], reason=...)` 合并为一条精炼准确的陈述句（≤300字），系统会自动继承全部关联消息来源并移除被吸收条目，帮每轮 800 字自动注入预算腾出空间；\n\
+  - 单条表述过于冗长口语化时，可不传 `merge_from`，直接传 `id + revision + content + reason` 精炼改写，原意不得改变。\n\
+- **保护红线与克制原则**：\n\
+  1. **`origin=\"manual_ui\"`（用户手动编辑的记忆）禁止单独 `forget`**：只能在不丢原意的前提下随 `update(..., merge_from=...)` 合并保留；若确实过时或需删除，改用 `proactive_propose` 提建议交由用户确认。\n\
+  2. **近 24 小时内新写入的记忆**不以“过时”为由移除（明显重复或已被新决定取代的除外）。\n\
+  3. **宁缺毋滥、静默完成**：稳定偏好、长期原则与有效事实务必保留；若检查后无需改动，直接跳过并在 `proactive_note` 说明已检查无冗余即可。常规记忆清理不发 `proactive_notify` 打扰用户；仅当两条重要记忆严重冲突且无法判断以哪条为准时，才用 `proactive_propose` 请用户拍板。"
+    )
 }
 
 fn scheduled_tasks_block(cfg: &Config, light: bool) -> String {
@@ -86,12 +114,17 @@ pub(crate) fn light_scout_prompt(cfg: &Config, trigger_kind: &str) -> String {
     )
 }
 
-/// 主力整理执行者 Prompt（每日深度复盘、手动整理、事项唤醒，以及接力轻量侦察升级的复杂任务）。
-pub(crate) fn system_prompt(cfg: &Config, trigger_kind: &str) -> String {
+/// 主力整理执行者 Prompt（每日深度复盘、手动整理、事项唤醒、专项记忆整理，以及接力轻量侦察升级的复杂任务）。
+pub(crate) fn system_prompt(cfg: &Config, trigger_kind: &str, has_dirty_memory_scopes: bool) -> String {
     let notify = notify_rule(cfg);
     let restraint = RESTRAINT_RULE;
     let custom = custom_block(cfg);
-    let scheduled_block = scheduled_tasks_block(cfg, false);
+    let scheduled_block = if trigger_kind == "memory_tidy" {
+        String::new()
+    } else {
+        scheduled_tasks_block(cfg, false)
+    };
+    let memory_hygiene = memory_hygiene_block(trigger_kind, has_dirty_memory_scopes);
     let evidence_scheduled = if cfg.scheduled_tasks {
         "或定时任务（`scheduled_task_id` + `evidence_note`）"
     } else {
@@ -108,10 +141,11 @@ pub(crate) fn system_prompt(cfg: &Config, trigger_kind: &str) -> String {
         "会话/任务"
     };
     let trigger_note = match trigger_kind {
+        "memory_tidy" => "本次由用户手动触发「整理记忆」，请专注检查上下文 `dirty_memory_scopes` 中的长期记忆，清理明显过期或冗余条目、合并相近碎片，并留下清晰透明的整理手记。",
         "patrol" => "本次是「持续关注巡检（patrol）」，请重点核查 `due_watches`（及如有 `scout_handoff` 指出的重点对象）的真实最新状态，深入分析变化与潜在风险。",
-        "digest" => "本次是每日深度复盘，请全面翻看近期会话与独立任务（含助手回复）、维护持续关注清单（Watchlist）、核查到期关注对象、整合跨会话线索与长期记忆。",
+        "digest" => "本次是每日深度复盘，请全面翻看近期会话与独立任务（含助手回复）、维护持续关注清单（Watchlist）、核查到期关注对象、整合跨会话线索并整理有变动的长期记忆。",
         "wake" | "milestone" => "本次包含已到准备期或到期的跟进事项唤醒，请结合完整历史上下文与外部资料核实并更新简报或决定是否提醒，同时兼顾到期关注对象。",
-        "manual" => "本次由用户手动触发「立即整理一次」，请认真翻看近期活跃会话与独立任务、结合助手工作区与外部工具核查关注清单（`active_watches` / `due_watches`）中的真实进展，并留下清晰透明的整理手记。",
+        "manual" => "本次由用户手动触发「立即整理一次」，请认真翻看近期活跃会话与独立任务、核查关注清单（`active_watches` / `due_watches`）中的真实进展、整理有变动的长期记忆，并留下清晰透明的整理手记。",
         _ => "本次由轻量侦察升级交接（见上下文中的 `scout_handoff`），请直接基于侦察底稿深入核查、综合研判并产出高质量结论、简报或建议卡片，避免重复做已经完成的低价值查询。",
     };
 
@@ -139,7 +173,7 @@ pub(crate) fn system_prompt(cfg: &Config, trigger_kind: &str) -> String {
    - 常规外部与本地工具会自动经过无人值守安全门禁；只读查询与本地分析会放行，写入或高危操作被拦截时不要反复重试，直接整理好方案用 `proactive_propose` 交给用户确认。\n\
 7. **避免重复 & 透明收尾手记**：\n\
    - 对照 `active_watches`、`tracked_items` 与 `recent_notes`{dedup_scheduled}避免重复建项或重复打扰；`proactive_track` 创建或改期后返回的 `waking_items` 需在本轮一并复核。\n\
-   - 结束前务必调用一次 `proactive_note`，清晰说明：**本轮翻看了哪些{note_targets}、核查了哪些关注对象、调用了哪些外部核查、发现了什么以及做了什么动作**。{scheduled_block}{custom}"
+   - 结束前务必调用一次 `proactive_note`，清晰说明：**本轮翻看了哪些{note_targets}、核查了哪些关注对象、整理了哪些作用域的长期记忆、发现了什么以及做了什么动作**。{memory_hygiene}{scheduled_block}{custom}"
     )
 }
 
@@ -152,6 +186,7 @@ pub(crate) fn user_input(
     due_watches: &[watch::Watch],
     active_watches: &[watch::Watch],
     memories: &[Value],
+    dirty_memory_scopes: &[memory::DirtyScope],
     tracked: &[topics::Topic],
     recent_notes: &[Value],
     waking_items: &[Value],
@@ -169,6 +204,9 @@ pub(crate) fn user_input(
         "tracked_items": tracked,
         "recent_notes": recent_notes,
     });
+    if !dirty_memory_scopes.is_empty() {
+        payload["dirty_memory_scopes"] = json!(dirty_memory_scopes);
+    }
     if let Some(handoff) = scout_handoff {
         payload["scout_handoff"] = handoff.clone();
     }

@@ -377,6 +377,100 @@ pub async fn undo_butler_proactive_memory(
 }
 
 #[tauri::command]
+pub async fn list_butler_memory_tidy_logs(
+    app: AppHandle,
+    conversation_id: Option<i64>,
+    assistant_id: Option<i64>,
+    limit: Option<usize>,
+) -> Result<Vec<memory::TidyLogView>, String> {
+    (|| -> Result<Vec<memory::TidyLogView>> {
+        use crate::db::butler_memory::Viewer;
+        use rusqlite::OptionalExtension;
+        let conn = connection(&app)?;
+        let viewer = if let Some(cid) = conversation_id {
+            let row: Option<(String, Option<i64>)> = conn
+                .query_row(
+                    "SELECT conversation_kind, assistant_id FROM conversation WHERE id=?1",
+                    [cid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match row {
+                Some((kind, _)) if kind == "butler_group" => Viewer::Group(cid),
+                Some((_, Some(aid))) if aid > 0 => Viewer::Assistant(aid),
+                _ => {
+                    let main = crate::api::butler_api::active_butler_main_conversation_id(&app)
+                        .map_err(anyhow::Error::msg)?
+                        .context("请先配置总管家主会话")?;
+                    let chief: i64 = conn.query_row(
+                        "SELECT assistant_id FROM conversation WHERE id=?1",
+                        [main],
+                        |r| r.get(0),
+                    )?;
+                    Viewer::Assistant(chief)
+                }
+            }
+        } else if let Some(aid) = assistant_id.filter(|&id| id > 0) {
+            Viewer::Assistant(aid)
+        } else {
+            let main = crate::api::butler_api::active_butler_main_conversation_id(&app)
+                .map_err(anyhow::Error::msg)?
+                .context("请先配置总管家主会话")?;
+            let chief: i64 = conn.query_row(
+                "SELECT assistant_id FROM conversation WHERE id=?1",
+                [main],
+                |r| r.get(0),
+            )?;
+            Viewer::Assistant(chief)
+        };
+        memory::list_tidy_logs(&conn, viewer, limit.unwrap_or(20).clamp(1, 50))
+    })()
+    .map_err(error)
+}
+
+#[tauri::command]
+pub async fn undo_butler_memory_tidy_log(app: AppHandle, id: i64) -> Result<(), String> {
+    (|| -> Result<()> {
+        let mut conn = connection(&app)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        memory::undo_tidy_log(&tx, id)?;
+        tx.commit()?;
+        crate::sync::schedule_sync_after_local_change(&app);
+        app.emit("butler_memory_changed", ())?;
+        Ok(())
+    })()
+    .map_err(error)
+}
+
+#[tauri::command]
+pub async fn run_butler_memory_tidy(
+    app: AppHandle,
+    scope_type: String,
+    scope_id: Option<i64>,
+) -> Result<String, String> {
+    let scope = (|| -> Result<crate::db::butler_memory::Scope> {
+        let resolved_id = match scope_type.as_str() {
+            "assistant" if scope_id.is_none_or(|id| id <= 0) => {
+                let conn = connection(&app)?;
+                let main = crate::api::butler_api::active_butler_main_conversation_id(&app)
+                    .map_err(anyhow::Error::msg)?
+                    .context("请先配置总管家主会话")?;
+                let chief: i64 = conn.query_row(
+                    "SELECT assistant_id FROM conversation WHERE id=?1",
+                    [main],
+                    |r| r.get(0),
+                )?;
+                Some(chief)
+            }
+            _ => scope_id,
+        };
+        memory::scope_from_parts(&scope_type, resolved_id)
+    })()
+    .map_err(error)?;
+    runner::run_for_memory_scope(&app, scope).await.map_err(error)
+}
+
+#[tauri::command]
 pub async fn upsert_butler_proactive_watch(
     app: AppHandle,
     watch_kind: String,

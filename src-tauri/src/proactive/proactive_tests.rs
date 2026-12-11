@@ -65,7 +65,7 @@ fn test_proactive_prompt_injects_custom_instructions_and_quiet_mode() {
         custom_instructions: "重点关注项目截止日和未完成承诺".into(),
         ..Config::default()
     };
-    let sys = prompt::system_prompt(&cfg, "digest");
+    let sys = prompt::system_prompt(&cfg, "digest", false);
     assert!(sys.contains("静默模式"));
     assert!(sys.contains("重点关注项目截止日和未完成承诺"));
     assert!(sys.contains("咨询做法（How-to）"));
@@ -601,8 +601,10 @@ fn test_proactive_scheduled_tasks_scope_and_pull_inspection() {
     assert!(delta::read_thread(&db, &cfg_off, &names, 30, None, None, None, 10).is_err());
     assert!(delta::quote_any(&db, &cfg_off, 30, 302, "仍有 3 个接口失败").unwrap().is_none());
     assert!(tools::inspect_scheduled_tasks_db(&db, &cfg_off, &names, &json!({"action":"list"})).is_err());
-    assert!(!prompt::system_prompt(&cfg_off, "digest").contains("proactive_scheduled_tasks"));
-    assert!(prompt::system_prompt(&cfg_on, "digest").contains("proactive_scheduled_tasks"));
+    assert!(!prompt::system_prompt(&cfg_off, "digest", false).contains("proactive_scheduled_tasks"));
+    assert!(prompt::system_prompt(&cfg_on, "digest", false).contains("proactive_scheduled_tasks"));
+    assert!(prompt::system_prompt(&cfg_on, "digest", true).contains("dirty_memory_scopes"));
+    assert!(!prompt::system_prompt(&cfg_on, "digest", false).contains("dirty_memory_scopes"));
 
     // user_input 不再推送 existing_schedules
     let input = prompt::user_input(
@@ -616,7 +618,119 @@ fn test_proactive_scheduled_tasks_scope_and_pull_inspection() {
         &[],
         &[],
         &[],
+        &[],
         None,
     );
     assert!(!input.contains("existing_schedules"));
+}
+
+#[test]
+fn test_memory_hygiene_dirty_scopes_merge_multi_source_guard_and_undo() {
+    use crate::db::butler_memory::{self as mem_db, Scope, Source as MemSource, Viewer};
+    let db = db();
+    // 创建两条消息作为多来源测试依据
+    db.execute(
+        "INSERT INTO conversation(id,name,assistant_id,conversation_kind) VALUES(20,'助手私聊',7,'butler_contact')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO message(id,conversation_id,message_type,content) VALUES(201,20,'user','Rust 代码尽量别用 unwrap')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO message(id,conversation_id,message_type,content) VALUES(202,20,'user','报错统一用 anyhow 包装')",
+        [],
+    )
+    .unwrap();
+
+    let (m1, _) = mem_db::remember(&db, Scope::Assistant(7), "Rust 代码尽量不用 unwrap", Some(MemSource::Message(201)), Some(7)).unwrap();
+    let (m2, _) = mem_db::remember(&db, Scope::Assistant(7), "Rust 报错统一使用 anyhow", Some(MemSource::Message(202)), Some(7)).unwrap();
+    let (m3, _) = mem_db::remember(&db, Scope::Assistant(7), "手动编辑的长期原则", Some(MemSource::Message(201)), Some(7)).unwrap();
+    db.execute("UPDATE butler_memory SET origin='manual_ui' WHERE id=?1", [m3.id]).unwrap();
+    let m3 = mem_db::get_any(&db, m3.id).unwrap().unwrap();
+
+    let cfg = Config::default();
+    let mut names = std::collections::HashMap::new();
+    names.insert(7, "代码助手".to_string());
+
+    // 1. 脏作用域检测 + 权限过滤
+    let dirty = memory::dirty_scopes(&db, &cfg, 1, &names).unwrap();
+    assert_eq!(dirty.len(), 1);
+    assert_eq!(dirty[0].scope_type, "assistant");
+    assert_eq!(dirty[0].scope_id, Some(7));
+    assert_eq!(dirty[0].memory_count, 3);
+
+    let cfg_no_private = Config { private_chats: false, ..Config::default() };
+    assert!(memory::dirty_scopes(&db, &cfg_no_private, 1, &names).unwrap().is_empty());
+
+    // 2. manual_ui 禁止单独 forget
+    let err = memory::tidy_forget(&db, &cfg, 1, "run-1", m3.id, m3.revision, "想删掉", None).unwrap_err();
+    assert!(err.to_string().contains("禁止直接删除"));
+
+    // 3. update + merge_from 合并 m1 与 m2，自动继承两条关联消息，且可完整撤销拆回
+    let (merged, merge_log_id, copied) = memory::tidy_update(
+        &db,
+        &cfg,
+        1,
+        "run-1",
+        m1.id,
+        m1.revision,
+        "Rust 编码偏好：避免 unwrap，报错统一用 anyhow 包装",
+        &[(m2.id, m2.revision)],
+        "合并同主题 Rust 偏好",
+    )
+    .unwrap();
+    assert_eq!(copied, 1);
+    assert!(mem_db::get_any(&db, m2.id).unwrap().is_none());
+    let sources = mem_db::list_sources(&db, merged.id).unwrap();
+    assert_eq!(sources.len(), 2);
+    assert!(sources.contains(&MemSource::Message(201)));
+    assert!(sources.contains(&MemSource::Message(202)));
+
+    // api::butler_memory::source_view 应同时返回 2 条来源
+    let view = crate::api::butler_memory::source_view(&db, merged.id).unwrap();
+    assert_eq!(view.status, "available");
+    assert_eq!(view.sources.len(), 2);
+
+    // 整理完成后刷新指纹，不应再标脏（防自激循环）
+    memory::mark_scopes_tidied(&db, &[Scope::Assistant(7)]).unwrap();
+    assert!(memory::dirty_scopes(&db, &cfg, 1, &names).unwrap().is_empty());
+
+    // 4. 撤销合并：主条恢复原文和原来源，被吸收的 m2 重新恢复
+    let logs = memory::list_tidy_logs(&db, Viewer::Assistant(7), 10).unwrap();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0].id, merge_log_id);
+    assert!(logs[0].can_undo);
+    memory::undo(&db, merged.id, merged.revision).unwrap();
+    let after_undo = mem_db::list_scope(&db, Scope::Assistant(7)).unwrap();
+    assert_eq!(after_undo.len(), 3);
+    assert!(after_undo.iter().any(|m| m.content == "Rust 代码尽量不用 unwrap"));
+    assert!(after_undo.iter().any(|m| m.content == "Rust 报错统一使用 anyhow"));
+
+    // 5. 非 manual_ui 记忆支持 forget 且可一键撤销恢复
+    let target = after_undo.iter().find(|m| m.content == "Rust 报错统一使用 anyhow").unwrap();
+    let forget_log_id = memory::tidy_forget(&db, &cfg, 1, "run-2", target.id, target.revision, "过期测试", None).unwrap();
+    assert_eq!(mem_db::list_scope(&db, Scope::Assistant(7)).unwrap().len(), 2);
+    memory::undo_tidy_log(&db, forget_log_id).unwrap();
+    assert_eq!(mem_db::list_scope(&db, Scope::Assistant(7)).unwrap().len(), 3);
+
+    // 6. manual_ui 允许通过 update(merge_from) 合并保留
+    let latest_list = mem_db::list_scope(&db, Scope::Assistant(7)).unwrap();
+    let keep = latest_list.iter().find(|m| m.content == "Rust 代码尽量不用 unwrap").unwrap();
+    let manual = latest_list.iter().find(|m| m.origin == "manual_ui").unwrap();
+    let (merged_manual, _, _) = memory::tidy_update(
+        &db,
+        &cfg,
+        1,
+        "run-3",
+        keep.id,
+        keep.revision,
+        "Rust 编码与长期原则合并",
+        &[(manual.id, manual.revision)],
+        "合并相近原则",
+    )
+    .unwrap();
+    assert_eq!(merged_manual.content, "Rust 编码与长期原则合并");
 }

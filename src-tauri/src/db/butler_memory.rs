@@ -71,7 +71,8 @@ impl Viewer {
 }
 
 /// 记忆来源：私聊/任务里的一条用户消息，或群里的一条用户发言。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum Source {
     Message(i64),
     GroupMessage { group: i64, seq: i64 },
@@ -229,7 +230,26 @@ pub fn schema_with_legacy(conn: &Connection, legacy_sync: Option<&Connection>) -
                 hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)),2) || '-' ||
                 substr('89ab',1+(random() & 3),1) || substr(hex(randomblob(2)),2) || '-' || hex(randomblob(6)))
             WHERE id = NEW.id;
-        END;",
+        END;
+        CREATE TABLE IF NOT EXISTS butler_memory_source (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            uuid TEXT NOT NULL UNIQUE,
+            memory_id INTEGER NOT NULL REFERENCES butler_memory(id) ON DELETE CASCADE ON UPDATE CASCADE,
+            source_message_id INTEGER,
+            source_group_id INTEGER,
+            source_group_seq INTEGER,
+            created_at INTEGER NOT NULL,
+            CHECK(source_message_id IS NULL OR source_group_id IS NULL),
+            CHECK((source_group_id IS NULL) = (source_group_seq IS NULL))
+        );
+        CREATE INDEX IF NOT EXISTS idx_butler_memory_source_memory
+            ON butler_memory_source(memory_id, id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_butler_memory_source_msg
+            ON butler_memory_source(memory_id, source_message_id)
+            WHERE source_message_id IS NOT NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_butler_memory_source_group
+            ON butler_memory_source(memory_id, source_group_id, source_group_seq)
+            WHERE source_group_id IS NOT NULL;",
     )?;
     Ok(())
 }
@@ -275,6 +295,88 @@ fn source_columns(source: Option<Source>) -> (Option<i64>, Option<i64>, Option<i
     }
 }
 
+fn has_source_table(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='butler_memory_source')",
+        [],
+        |r| r.get(0),
+    )
+}
+
+/// 为指定记忆追加一条来源消息（按消息或群消息序号自动去重）。
+pub fn add_source(conn: &Connection, memory_id: i64, source: Source) -> Result<bool> {
+    if !has_source_table(conn)? {
+        return Ok(false);
+    }
+    let (message, group, seq) = source_columns(Some(source));
+    let uid = uuid::Uuid::new_v4().to_string();
+    let changed = conn.execute(
+        "INSERT INTO butler_memory_source(uuid,memory_id,source_message_id,source_group_id,source_group_seq,created_at)
+         VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT DO NOTHING",
+        params![uid, memory_id, message, group, seq, now()],
+    )?;
+    Ok(changed == 1)
+}
+
+/// 读取一条记忆关联的全部来源（兼容旧数据：主列与子表并集去重，按关联先后排序）。
+pub fn list_sources(conn: &Connection, memory_id: i64) -> Result<Vec<Source>> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(entry) = get_any(conn, memory_id)? {
+        if let Some(primary) = entry.source() {
+            if seen.insert(primary) {
+                out.push(primary);
+            }
+        }
+    }
+    if has_source_table(conn)? {
+        let mut stmt = conn.prepare(
+            "SELECT source_message_id, source_group_id, source_group_seq
+             FROM butler_memory_source WHERE memory_id=?1 ORDER BY id ASC",
+        )?;
+        let rows = stmt
+            .query_map([memory_id], |r| {
+                Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, Option<i64>>(2)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (msg, group, seq) in rows {
+            let parsed = match (msg, group, seq) {
+                (Some(id), _, _) => Some(Source::Message(id)),
+                (None, Some(g), Some(s)) => Some(Source::GroupMessage { group: g, seq: s }),
+                _ => None,
+            };
+            if let Some(src) = parsed {
+                if seen.insert(src) {
+                    out.push(src);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 将 `from_memory_id` 的全部来源并入 `to_memory_id`（用于多条记忆合并时保留全部出处）。
+pub fn copy_sources(conn: &Connection, from_memory_id: i64, to_memory_id: i64) -> Result<usize> {
+    let mut added = 0;
+    for src in list_sources(conn, from_memory_id)? {
+        if add_source(conn, to_memory_id, src)? {
+            added += 1;
+        }
+    }
+    Ok(added)
+}
+
+/// 读取某个精确作用域下的全部记忆（不含全局混入，除非 scope 本身是 Global）。
+pub fn list_scope(conn: &Connection, scope: Scope) -> Result<Vec<Memory>> {
+    let (kind, scope_id) = scope.parts();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM butler_memory WHERE scope_type=?1 AND scope_id IS ?2
+         ORDER BY updated_at DESC, id DESC"
+    ))?;
+    let rows = stmt.query_map(params![kind, scope_id], row)?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 /// 保存记忆。同一范围已有完全相同的内容时返回已有记录（`false` 表示未新建）。
 /// 先插入、撞上唯一索引再读已有记录：并发保存同一句话时也返回 already_exists，而不是把唯一约束错误交给模型。
 pub fn remember(conn: &Connection, scope: Scope, content: &str, source: Option<Source>, author: Option<i64>) -> Result<(Memory, bool)> {
@@ -291,13 +393,20 @@ pub fn remember(conn: &Connection, scope: Scope, content: &str, source: Option<S
         params![uid, content, kind, scope_id, author, message, group, seq, stamp],
     )?;
     if inserted == 1 {
-        return Ok((get_any(conn, conn.last_insert_rowid())?.context("新记忆写入后读取失败")?, true));
+        let id = conn.last_insert_rowid();
+        if let Some(src) = source {
+            let _ = add_source(conn, id, src)?;
+        }
+        return Ok((get_any(conn, id)?.context("新记忆写入后读取失败")?, true));
     }
     let existing = conn.query_row(
         &format!("SELECT {COLUMNS} FROM butler_memory WHERE scope_type=?1 AND scope_id IS ?2 AND content=?3"),
         params![kind, scope_id, content], row,
     ).optional()?
         .with_context(|| format!("记忆写入被唯一约束拦下，但找不到同一范围（{kind} {scope_id:?}）里内容相同的记录"))?;
+    if let Some(src) = source {
+        let _ = add_source(conn, existing.id, src)?;
+    }
     Ok((existing, false))
 }
 
@@ -704,6 +813,13 @@ pub fn update(conn: &Connection, viewer: Option<Viewer>, id: i64, revision: Opti
         params![id, old.revision, content, message, group, seq, now()],
     )?;
     ensure!(changed == 1, "记忆 #{id} 已被修改或删除，请重新读取");
+    // 保留旧来源并追加新来源，避免更正后丢掉历史出处。
+    if let Some(old_src) = old.source() {
+        let _ = add_source(conn, id, old_src)?;
+    }
+    if let Some(new_src) = source {
+        let _ = add_source(conn, id, new_src)?;
+    }
     get_any(conn, id)?.context("修改后的记忆读取失败")
 }
 

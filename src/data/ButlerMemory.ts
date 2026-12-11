@@ -17,12 +17,36 @@ export interface ButlerMemory {
     updated_at: number;
 }
 
+/** 单条关联来源消息。 */
+export interface ButlerMemorySourceItem {
+    status: "available" | "deleted";
+    label: string | null;
+    text: string | null;
+    truncated: boolean;
+}
+
 /** 记忆来源原话。deleted：原消息或会话已删除；none：没有记录来源。 */
 export interface ButlerMemorySource {
     status: "available" | "deleted" | "none";
     label: string | null;
     text: string | null;
     truncated: boolean;
+    /** 一条记忆关联的多条来源消息（兼容旧接口：缺省时回退到顶层字段）。 */
+    sources?: ButlerMemorySourceItem[];
+}
+
+/** 主动整理产生的存量记忆整理记录（支持一键撤销删除与合并）。 */
+export interface ButlerMemoryTidyLog {
+    id: number;
+    scope_type: "assistant" | "group" | "global";
+    scope_id: number | null;
+    action: "update" | "forget";
+    reason: string;
+    before_contents: string[];
+    after_content: string | null;
+    created_at: number;
+    undone_at: number | null;
+    can_undo: boolean;
 }
 
 /** 单条记忆字数上限（与后端 `MAX_CONTENT_CHARS` 一致）。 */

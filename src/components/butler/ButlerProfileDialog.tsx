@@ -253,7 +253,7 @@ export default function ButlerProfileDialog({ name: initialName, appearance: ini
                 </form>
                 <TabsContent value="memory" className="mt-0 min-h-0 flex-1 overflow-y-auto px-4 py-4 sm:px-5">
                     {memoryConversationId !== undefined
-                        ? <ButlerMemoryPanel conversationId={memoryConversationId} scope="assistant" />
+                        ? <ButlerMemoryPanel conversationId={memoryConversationId} assistantId={assistantId} scope="assistant" />
                         : <p className="text-sm text-muted-foreground">还没有私聊。开始对话后，可以在这里查看和管理记忆。</p>}
                 </TabsContent>
             </Tabs>}

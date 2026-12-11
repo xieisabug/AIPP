@@ -274,40 +274,63 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
         },
         BuiltinToolInfo {
             name: TOOL_MEMORY.into(),
-            description: "主动整理专用的长期记忆工具：查询（recall）、保存（remember）或更正（update）用户的长期偏好、事实和决定。保存/更正必须提供真实的来源原话（source_conversation_id、source_position、quote），并遵循隐私隔离（私聊默认助手私有，群聊只属本群，仅用户明确要求跨助手共享时 global=true）。写入的记忆会带“管家整理”标记，用户可一键撤销。".into(),
+            description: "主动整理专用的长期记忆工具：查询（recall）、新增（remember）、更新/合并（update）或移除（forget）长期记忆。\n\
+- 从新对话沉淀新记忆（remember）或基于新原话更正（update）时，须提供真实的来源原话（source_conversation_id、source_position、quote），并遵循隐私隔离（私聊默认助手私有，群聊只属本群，仅用户明确要求跨助手共享时 global=true）。\n\
+- 在每日复盘或手动整理中整理存量记忆时：用 recall(scope_type, scope_id) 翻看有变动作用域的完整记忆；精炼存量或合并多条相近/重复记忆用 update（填 id、revision、content、reason，合并时附带可选数组 merge_from:[{id,revision}]，系统会在单事务内保留主条、继承所有关联消息来源并移除被吸收条目）；移除过期/冗余/无用记忆用 forget（填 id、revision、reason）。用户手动编辑的记忆（origin=manual_ui）禁止单独 forget，只允许通过 update(merge_from) 合并保留或用 proactive_propose 提建议。所有改动均支持一键撤销。".into(),
             input_schema: json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["recall", "remember", "update"],
-                        "description": "recall 查询记忆；remember 新增长期记忆；update 更正已有记忆"
+                        "enum": ["recall", "remember", "update", "forget"],
+                        "description": "recall 查询记忆；remember 新增长期记忆；update 更正、精炼或合并记忆；forget 移除过期/无用/重复记忆"
+                    },
+                    "scope_type": {
+                        "type": "string",
+                        "enum": ["global", "assistant", "group"],
+                        "description": "recall 时可选：按精确作用域查询（整理存量记忆时优先使用）"
+                    },
+                    "scope_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "recall 时当 scope_type 为 assistant 或 group 时必填：对应的助手 ID 或群聊 ID"
                     },
                     "conversation_id": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "recall 时可选：按指定会话的作用域查询；留空则查总管家与全局记忆"
+                        "description": "recall 时可选（未传 scope_type 时生效）：按指定会话的作用域查询；留空则查总管家与全局记忆"
                     },
                     "query": {
                         "type": "string",
                         "maxLength": 120,
                         "description": "recall 时可选的关键词过滤"
                     },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 100,
+                        "description": "recall 时可选：返回条数上限，默认 60"
+                    },
+                    "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "recall 时可选：分页偏移量，默认 0"
+                    },
                     "source_conversation_id": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "remember/update 必填：支持该记忆的来源会话编号"
+                        "description": "remember 必填（update 仅在基于新对话原话更正时填写）：来源会话编号"
                     },
                     "source_position": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "remember/update 必填：来源消息编号（群聊为 seq）"
+                        "description": "remember 必填（update 仅在基于新对话原话更正时填写）：来源消息编号（群聊为 seq）"
                     },
                     "quote": {
                         "type": "string",
                         "maxLength": 1000,
-                        "description": "remember/update 必填：来源消息中的逐字原话片段"
+                        "description": "remember 必填（update 仅在基于新对话原话更正时填写）：来源消息中的逐字原话片段"
                     },
                     "content": {
                         "type": "string",
@@ -321,12 +344,35 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                     "id": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "update 必填：待更正的已有记忆 ID"
+                        "description": "update/forget 必填：目标记忆 ID（合并时为保留的主记忆 ID）"
                     },
                     "revision": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "update 必填：待更正记忆的当前 revision"
+                        "description": "update/forget 必填：目标记忆的当前 revision"
+                    },
+                    "merge_from": {
+                        "type": "array",
+                        "maxItems": 10,
+                        "description": "update 时可选：要合并进当前主记忆的同作用域其他记忆列表，系统会自动继承它们关联的全部来源消息并移除这些旧条目",
+                        "items": {
+                            "type": "object",
+                            "required": ["id", "revision"],
+                            "properties": {
+                                "id": { "type": "integer", "minimum": 1 },
+                                "revision": { "type": "integer", "minimum": 1 }
+                            }
+                        }
+                    },
+                    "merged_into_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "forget 时可选：若该条已被合并进另一条同作用域记忆，填写目标记忆 ID 以迁移其来源消息"
+                    },
+                    "reason": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "description": "存量整理 update（无新原话或合并）与 forget 必填：简明说明移除、合并或精炼的原因"
                     }
                 }
             }),
@@ -824,7 +870,7 @@ pub async fn dispatch(app: &AppHandle, conversation_id: i64, tool_name: &str, ar
             }
             Ok(result)
         }
-        TOOL_MEMORY => handle_memory(app, &mut conn, &cfg, chief, args),
+        TOOL_MEMORY => handle_memory(app, &mut conn, &cfg, chief, conversation_id, args),
         TOOL_TRACK => handle_track(app, &mut conn, &cfg, conversation_id, args),
         TOOL_NOTIFY => handle_notify(app, &mut conn, &cfg, conversation_id, args),
         TOOL_PROPOSE => handle_propose(app, &mut conn, &cfg, chief, args),
@@ -1502,10 +1548,88 @@ fn handle_watch(conn: &mut Connection, session: i64, now_ts: i64, args: &Value) 
     Ok(receipt)
 }
 
-fn handle_memory(app: &AppHandle, conn: &mut Connection, cfg: &Config, chief: i64, args: &Value) -> Result<Value> {
+fn current_run_id(conn: &Connection, session: i64) -> String {
+    conn.query_row(
+        "SELECT id FROM butler_proactive_run WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
+        [session],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
+fn memory_to_json(conn: &Connection, m: &crate::db::butler_memory::Memory) -> Value {
+    let source_count = crate::db::butler_memory::list_sources(conn, m.id)
+        .map(|s| s.len())
+        .unwrap_or(0);
+    json!({
+        "id": m.id,
+        "revision": m.revision,
+        "scope_type": m.scope_type,
+        "scope_id": m.scope_id,
+        "content": m.content,
+        "origin": m.origin,
+        "created_at": m.created_at,
+        "updated_at": m.updated_at,
+        "source_count": source_count,
+    })
+}
+
+fn handle_memory(
+    app: &AppHandle,
+    conn: &mut Connection,
+    cfg: &Config,
+    chief: i64,
+    session: i64,
+    args: &Value,
+) -> Result<Value> {
     let action = args["action"].as_str().context("缺少 action")?;
     match action {
         "recall" => {
+            let query = args["query"].as_str().map(str::trim).unwrap_or("");
+            let limit = args["limit"].as_u64().unwrap_or(60).clamp(1, 100) as usize;
+            let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+
+            if let Some(scope_type) = args["scope_type"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                let scope_id = args["scope_id"].as_i64();
+                let scope = memory::scope_from_parts(scope_type, scope_id)?;
+                memory::ensure_scope_authorized(cfg, chief, scope)?;
+                let all_in_scope: Vec<crate::db::butler_memory::Memory> =
+                    crate::db::butler_memory::list_scope(conn, scope)?
+                        .into_iter()
+                        .filter(|m| !delta::sensitive(&m.content))
+                        .filter(|m| query.is_empty() || m.content.contains(query))
+                        .collect();
+                let total = all_in_scope.len();
+                let memories: Vec<Value> = all_in_scope
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(|m| memory_to_json(conn, &m))
+                    .collect();
+                let mut response = json!({
+                    "scope_type": scope_type,
+                    "scope_id": scope_id,
+                    "memories": memories,
+                    "count": memories.len(),
+                    "total": total,
+                });
+                // 查助手私有或群记忆时一并附带全局记忆列表，便于识别与全局重复的条目（但绝不泄露其他助手隐私）。
+                if scope != crate::db::butler_memory::Scope::Global {
+                    let global_memories: Vec<Value> =
+                        crate::db::butler_memory::list_scope(conn, crate::db::butler_memory::Scope::Global)?
+                            .into_iter()
+                            .filter(|m| !delta::sensitive(&m.content))
+                            .take(60)
+                            .map(|m| memory_to_json(conn, &m))
+                            .collect();
+                    response["global_memories"] = json!(global_memories);
+                }
+                return Ok(response);
+            }
+
             let viewer = if let Some(cid) = args["conversation_id"].as_i64() {
                 let row: Option<(String, Option<i64>)> = conn
                     .query_row("SELECT conversation_kind, assistant_id FROM conversation WHERE id=?1", [cid], |r| {
@@ -1526,61 +1650,132 @@ fn handle_memory(app: &AppHandle, conn: &mut Connection, cfg: &Config, chief: i6
             } else {
                 Viewer::Assistant(chief)
             };
-            let query = args["query"].as_str().map(str::trim).unwrap_or("");
-            let memories: Vec<Value> = crate::db::butler_memory::list(conn, viewer)?
+            let all_visible: Vec<crate::db::butler_memory::Memory> =
+                crate::db::butler_memory::list(conn, viewer)?
+                    .into_iter()
+                    .filter(|m| !delta::sensitive(&m.content))
+                    .filter(|m| query.is_empty() || m.content.contains(query))
+                    .collect();
+            let total = all_visible.len();
+            let memories: Vec<Value> = all_visible
                 .into_iter()
-                .filter(|m| !delta::sensitive(&m.content))
-                .filter(|m| query.is_empty() || m.content.contains(query))
-                .take(40)
-                .map(|m| {
-                    json!({
-                        "id": m.id,
-                        "revision": m.revision,
-                        "scope_type": m.scope_type,
-                        "content": m.content,
-                        "origin": m.origin,
-                    })
-                })
+                .skip(offset)
+                .take(limit)
+                .map(|m| memory_to_json(conn, &m))
                 .collect();
-            Ok(json!({ "memories": memories, "count": memories.len() }))
+            Ok(json!({ "memories": memories, "count": memories.len(), "total": total }))
         }
-        "remember" | "update" => {
+        "remember" => {
             let content = args["content"].as_str().map(str::trim).filter(|s| !s.is_empty()).context("缺少记忆内容 content")?;
             ensure!(content.chars().count() <= 300, "记忆内容超过 300 字上限");
             ensure!(!delta::sensitive(content), "记忆内容含疑似敏感信息，禁止保存");
             let source = verify_source_from_args(conn, cfg, args)?;
             let global = args["global"].as_bool().unwrap_or(false);
-            let replace = if action == "update" {
-                let id = args["id"].as_i64().context("update 缺少 id")?;
-                let revision = args["revision"].as_i64().context("update 缺少 revision")?;
-                Some((id, revision))
-            } else {
-                None
-            };
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if replace.is_none() {
-                let undone_before: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM butler_proactive_evidence WHERE conversation_id=?1 AND source_position=?2 AND kind='memory' AND quote=?3)",
-                    params![source.conversation, source.position, source.text],
-                    |r| r.get(0),
-                )?;
-                if undone_before {
-                    return Ok(json!({ "saved": false, "reason": "该原话曾整理并被用户撤销，跳过重复写入" }));
-                }
-                let evidence_kind = serde_json::to_string(&("memory", content))?;
-                if tx.execute(
-                    "INSERT OR IGNORE INTO butler_proactive_evidence VALUES(?1,?2,?3,?4)",
-                    params![source.conversation, source.position, evidence_kind, source.text],
-                )? == 0
-                {
-                    return Ok(json!({ "saved": false, "reason": "相同来源与内容的记忆已整理过" }));
-                }
+            let undone_before: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM butler_proactive_evidence WHERE conversation_id=?1 AND source_position=?2 AND kind='memory' AND quote=?3)",
+                params![source.conversation, source.position, source.text],
+                |r| r.get(0),
+            )?;
+            if undone_before {
+                return Ok(json!({ "saved": false, "reason": "该原话曾整理并被用户撤销，跳过重复写入" }));
             }
-            memory::save(&tx, &source, chief, content, replace, global)?;
+            let evidence_kind = serde_json::to_string(&("memory", content))?;
+            if tx.execute(
+                "INSERT OR IGNORE INTO butler_proactive_evidence VALUES(?1,?2,?3,?4)",
+                params![source.conversation, source.position, evidence_kind, source.text],
+            )? == 0
+            {
+                return Ok(json!({ "saved": false, "reason": "相同来源与内容的记忆已整理过" }));
+            }
+            memory::save(&tx, &source, chief, content, None, global)?;
             tx.commit()?;
             crate::sync::schedule_sync_after_local_change(app);
             let _ = app.emit(crate::api::butler_memory::CHANGED_EVENT, ());
-            Ok(json!({ "saved": true, "action": action, "content": content }))
+            Ok(json!({ "saved": true, "action": "remember", "content": content }))
+        }
+        "update" => {
+            let content = args["content"].as_str().map(str::trim).filter(|s| !s.is_empty()).context("缺少记忆内容 content")?;
+            ensure!(content.chars().count() <= 300, "记忆内容超过 300 字上限");
+            ensure!(!delta::sensitive(content), "记忆内容含疑似敏感信息，禁止保存");
+            let id = args["id"].as_i64().context("update 缺少 id")?;
+            let revision = args["revision"].as_i64().context("update 缺少 revision")?;
+            let has_chat_source = args.get("source_conversation_id").and_then(Value::as_i64).is_some()
+                || args.get("quote").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+            let mut merge_from = Vec::new();
+            if let Some(arr) = args.get("merge_from").and_then(Value::as_array) {
+                ensure!(arr.len() <= 10, "单次最多合并 10 条记忆");
+                for item in arr {
+                    let mid = item["id"].as_i64().context("merge_from 项缺少 id")?;
+                    let mrev = item["revision"].as_i64().context("merge_from 项缺少 revision")?;
+                    merge_from.push((mid, mrev));
+                }
+            }
+
+            if has_chat_source && merge_from.is_empty() {
+                let source = verify_source_from_args(conn, cfg, args)?;
+                let global = args["global"].as_bool().unwrap_or(false);
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                memory::save(&tx, &source, chief, content, Some((id, revision)), global)?;
+                tx.commit()?;
+                crate::sync::schedule_sync_after_local_change(app);
+                let _ = app.emit(crate::api::butler_memory::CHANGED_EVENT, ());
+                return Ok(json!({ "saved": true, "action": "update", "id": id, "content": content }));
+            }
+
+            let reason = args["reason"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("存量记忆整理/合并 update 必须提供 reason（若基于新对话更正请提供 source_conversation_id/source_position/quote）")?;
+            let run_id = current_run_id(conn, session);
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (updated, log_id, copied_sources) = memory::tidy_update(
+                &tx,
+                cfg,
+                chief,
+                &run_id,
+                id,
+                revision,
+                content,
+                &merge_from,
+                reason,
+            )?;
+            tx.commit()?;
+            crate::sync::schedule_sync_after_local_change(app);
+            let _ = app.emit(crate::api::butler_memory::CHANGED_EVENT, ());
+            Ok(json!({
+                "saved": true,
+                "action": "update",
+                "id": updated.id,
+                "revision": updated.revision,
+                "content": updated.content,
+                "merged_count": merge_from.len(),
+                "inherited_sources": copied_sources,
+                "tidy_log_id": log_id,
+            }))
+        }
+        "forget" => {
+            let id = args["id"].as_i64().context("forget 缺少 id")?;
+            let revision = args["revision"].as_i64().context("forget 缺少 revision")?;
+            let reason = args["reason"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .context("forget 必须提供 reason 说明移除原因")?;
+            let merged_into_id = args["merged_into_id"].as_i64();
+            let run_id = current_run_id(conn, session);
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let log_id = memory::tidy_forget(&tx, cfg, chief, &run_id, id, revision, reason, merged_into_id)?;
+            tx.commit()?;
+            crate::sync::schedule_sync_after_local_change(app);
+            let _ = app.emit(crate::api::butler_memory::CHANGED_EVENT, ());
+            Ok(json!({
+                "removed": true,
+                "action": "forget",
+                "id": id,
+                "tidy_log_id": log_id,
+            }))
         }
         other => bail!("不支持的 proactive_memory action: {other}"),
     }

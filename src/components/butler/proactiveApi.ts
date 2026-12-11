@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { ButlerMemoryTidyLog } from "@/data/ButlerMemory";
 
 export interface ProactiveConfig {
     release_pending?: boolean;
@@ -80,6 +81,12 @@ export const changeWatch = (id: number, revision: number, action: "pause" | "res
     invoke<void>("update_butler_proactive_watch", { id, revision, action });
 export const runWatchNow = (id: number) => invoke<string>("run_butler_proactive_watch_now", { id });
 export const undoProactiveMemory = (id: number, revision: number) => invoke<void>("undo_butler_proactive_memory", { id, revision });
+export const listMemoryTidyLogs = (params: { conversationId?: number; assistantId?: number | null; limit?: number }) =>
+    invoke<ButlerMemoryTidyLog[]>("list_butler_memory_tidy_logs", params);
+export const undoMemoryTidyLog = (id: number) =>
+    invoke<void>("undo_butler_memory_tidy_log", { id });
+export const runMemoryTidy = (scopeType: "global" | "assistant" | "group", scopeId?: number | null) =>
+    invoke<string>("run_butler_memory_tidy", { scopeType, scopeId: scopeId ?? null });
 
 export interface Confirmation {
     status: "confirm" | "sent" | "pending"; assistant?: number; name?: string; instruction?: string;

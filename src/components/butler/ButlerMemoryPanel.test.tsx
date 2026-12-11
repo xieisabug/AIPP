@@ -6,9 +6,15 @@ import ButlerMemoryPanel from "./ButlerMemoryPanel";
 const api = vi.hoisted(() => ({
     listButlerMemories: vi.fn(), updateButlerMemory: vi.fn(), deleteButlerMemory: vi.fn(),
     getButlerMemorySource: vi.fn(), onButlerMemoryChanged: vi.fn(), undoProactiveMemory: vi.fn(),
+    listMemoryTidyLogs: vi.fn(), undoMemoryTidyLog: vi.fn(), runMemoryTidy: vi.fn(),
 }));
 vi.mock("@/services/butlerMemoryService", () => api);
-vi.mock("./proactiveApi", () => ({undoProactiveMemory:api.undoProactiveMemory}));
+vi.mock("./proactiveApi", () => ({
+    undoProactiveMemory: api.undoProactiveMemory,
+    listMemoryTidyLogs: api.listMemoryTidyLogs,
+    undoMemoryTidyLog: api.undoMemoryTidyLog,
+    runMemoryTidy: api.runMemoryTidy,
+}));
 
 function memory(patch: Partial<ButlerMemory>): ButlerMemory {
     return {
@@ -24,6 +30,9 @@ const shared = memory({ id: 2, content: "所有回答使用中文", scope_type: 
 beforeEach(() => {
     api.listButlerMemories.mockResolvedValue([own, shared]);
     api.onButlerMemoryChanged.mockResolvedValue(() => {});
+    api.listMemoryTidyLogs.mockResolvedValue([]);
+    api.runMemoryTidy.mockResolvedValue("已整理 1 条冗余记忆");
+    api.undoMemoryTidyLog.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -110,5 +119,53 @@ describe("ButlerMemoryPanel", () => {
         expect(await screen.findByText("还没有记忆")).toBeInTheDocument();
         expect(screen.getByText(/大家记住/, { selector: "p.max-w-xs" })).toBeInTheDocument();
         expect(screen.queryByRole("region")).not.toBeInTheDocument();
+    });
+
+    it("should display multiple linked sources when a merged memory has multiple provenance messages", async () => {
+        api.getButlerMemorySource.mockResolvedValueOnce({
+            status: "available",
+            label: "私聊 A",
+            text: "第一条原话",
+            truncated: false,
+            sources: [
+                { status: "available", label: "私聊 A", text: "第一条原话", truncated: false },
+                { status: "available", label: "私聊 B", text: "第二条原话", truncated: false },
+            ],
+        });
+        render(<ButlerMemoryPanel conversationId={20} scope="assistant" />);
+        await screen.findByText("用户希望回答先给结论");
+        fireEvent.click(within(item("用户希望回答先给结论")).getByRole("button", { name: "查看来源" }));
+        expect(await screen.findByText("来源 1：私聊 A")).toBeInTheDocument();
+        expect(screen.getByText("第一条原话")).toBeInTheDocument();
+        expect(screen.getByText("来源 2：私聊 B")).toBeInTheDocument();
+        expect(screen.getByText("第二条原话")).toBeInTheDocument();
+    });
+
+    it("should trigger manual memory tidy and allow undoing a tidy log entry", async () => {
+        api.listMemoryTidyLogs.mockResolvedValue([
+            {
+                id: 9,
+                scope_type: "assistant",
+                scope_id: 2,
+                action: "forget",
+                reason: "临时日程已过期",
+                before_contents: ["周三下午开会"],
+                after_content: null,
+                created_at: Date.UTC(2026, 11, 11),
+                undone_at: null,
+                can_undo: true,
+            },
+        ]);
+        render(<ButlerMemoryPanel conversationId={20} assistantId={2} scope="assistant" />);
+        await screen.findByText("用户希望回答先给结论");
+
+        fireEvent.click(screen.getByRole("button", { name: "整理记忆" }));
+        await waitFor(() => expect(api.runMemoryTidy).toHaveBeenCalledWith("assistant", 2));
+        expect(await screen.findByRole("status")).toHaveTextContent("已整理 1 条冗余记忆");
+
+        fireEvent.click(screen.getByRole("button", { name: "整理记录" }));
+        expect(await screen.findByText("原因：临时日程已过期")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+        await waitFor(() => expect(api.undoMemoryTidyLog).toHaveBeenCalledWith(9));
     });
 });

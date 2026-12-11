@@ -733,7 +733,18 @@ pub async fn delete_butler_memory(app_handle: AppHandle, id: i64, revision: Opti
     Ok(deleted)
 }
 
+/// 单条来源消息展示项。
+#[derive(Debug, Serialize, PartialEq)]
+pub struct SourceItemView {
+    /// `available` 或 `deleted`。
+    pub status: String,
+    pub label: Option<String>,
+    pub text: Option<String>,
+    pub truncated: bool,
+}
+
 /// 界面查看来源：用户是全部记忆的主人，不按助手限制。
+/// 保留顶层 `status/label/text/truncated` 指向首条有效来源（兼容旧前端/测试），并新增 `sources` 返回全部关联来源。
 #[derive(Debug, Serialize, PartialEq)]
 pub struct SourceView {
     /// `available`、`deleted`（原消息或会话已删除）或 `none`（没有记录来源）。
@@ -742,28 +753,58 @@ pub struct SourceView {
     pub label: Option<String>,
     pub text: Option<String>,
     pub truncated: bool,
+    pub sources: Vec<SourceItemView>,
+}
+
+fn resolve_source_item(conn: &Connection, src: Source) -> Result<SourceItemView> {
+    let found: Option<(String, String)> = match src {
+        Source::Message(message) => conn
+            .query_row(
+                "SELECT c.name, m.content FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=?1",
+                [message],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?,
+        Source::GroupMessage { group, seq } => conn
+            .query_row(
+                "SELECT '群聊「' || g.name || '」', m.body FROM butler_chat_group_message m JOIN butler_chat_group g ON g.id=m.group_id
+                 WHERE m.group_id=?1 AND m.seq=?2",
+                params![group, seq],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?,
+    };
+    Ok(match found {
+        None => SourceItemView { status: "deleted".into(), label: None, text: None, truncated: false },
+        Some((label, body)) => {
+            let (text, truncated) = clip(crate::utils::turn_context::visible(&body));
+            SourceItemView { status: "available".into(), label: Some(label), text: Some(text), truncated }
+        }
+    })
 }
 
 pub(crate) fn source_view(conn: &Connection, id: i64) -> Result<SourceView> {
-    let entry = memory::get_any(conn, id)?.with_context(|| format!("记忆 #{id} 不存在"))?;
-    let missing = |status: &str| SourceView { status: status.into(), label: None, text: None, truncated: false };
-    let found: Option<(String, String)> = match entry.source() {
-        None => return Ok(missing("none")),
-        Some(Source::Message(message)) => conn.query_row(
-            "SELECT c.name, m.content FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE m.id=?1",
-            [message], |r| Ok((r.get(0)?, r.get(1)?))).optional()?,
-        Some(Source::GroupMessage { group, seq }) => conn.query_row(
-            "SELECT '群聊「' || g.name || '」', m.body FROM butler_chat_group_message m JOIN butler_chat_group g ON g.id=m.group_id
-             WHERE m.group_id=?1 AND m.seq=?2",
-            params![group, seq], |r| Ok((r.get(0)?, r.get(1)?))).optional()?,
+    let _entry = memory::get_any(conn, id)?.with_context(|| format!("记忆 #{id} 不存在"))?;
+    let raw_sources = memory::list_sources(conn, id)?;
+    if raw_sources.is_empty() {
+        return Ok(SourceView {
+            status: "none".into(),
+            label: None,
+            text: None,
+            truncated: false,
+            sources: Vec::new(),
+        });
+    }
+    let mut items = Vec::with_capacity(raw_sources.len());
+    for src in raw_sources {
+        items.push(resolve_source_item(conn, src)?);
+    }
+    let primary = items.iter().find(|item| item.status == "available").or_else(|| items.first());
+    let (status, label, text, truncated) = match primary {
+        Some(item) => (item.status.clone(), item.label.clone(), item.text.clone(), item.truncated),
+        None => ("none".into(), None, None, false),
     };
-    Ok(match found {
-        None => missing("deleted"),
-        Some((label, body)) => {
-            let (text, truncated) = clip(crate::utils::turn_context::visible(&body));
-            SourceView { status: "available".into(), label: Some(label), text: Some(text), truncated }
-        }
-    })
+    Ok(SourceView { status, label, text, truncated, sources: items })
 }
 
 #[tauri::command]

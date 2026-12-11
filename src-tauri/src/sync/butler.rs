@@ -13,6 +13,11 @@ const MEMORY_SOURCE: &[ForeignKeySpec] = &[
     soft("source_message_id", "conversation.message"),
     soft("source_group_id", "conversation"),
 ];
+const MEMORY_LINKED_SOURCE: &[ForeignKeySpec] = &[
+    owner("memory_id", "conversation.butler_memory"),
+    soft("source_message_id", "conversation.message"),
+    soft("source_group_id", "conversation"),
+];
 const PRIVATE_MEMORY: &[ForeignKeySpec] =
     &[MEMORY_SOURCE[0], MEMORY_SOURCE[1], MEMORY_SOURCE[2], owner("scope_id", "assistant")];
 const GROUP_MEMORY: &[ForeignKeySpec] =
@@ -151,6 +156,13 @@ pub(super) fn specs() -> Vec<SyncTableSpec> {
             ],
             &[],
             MEMORY_SOURCE,
+        ),
+        table(
+            "butler_memory_source",
+            "conversation.butler_memory_source",
+            &["id", "uuid", "memory_id", "source_message_id", "source_group_id", "source_group_seq", "created_at"],
+            &["uuid"],
+            MEMORY_LINKED_SOURCE,
         ),
         SyncTableSpec {
             db_name: "assistant.db",
@@ -543,7 +555,7 @@ pub(super) fn legacy_appearance(change: &PullChange) -> bool {
 
 fn positions(kind: &str) -> &'static [&'static str] {
     match kind {
-        "conversation.butler_memory" => &["source_group_seq"],
+        "conversation.butler_memory" | "conversation.butler_memory_source" => &["source_group_seq"],
         "conversation.group_member" => &["joined_after", "delivered_through"],
         "conversation.group_message" => &["seq", "reply_to"],
         "conversation.group_turn" => &["trigger_seq", "origin_seq", "input_through", "reply_seq"],
@@ -559,10 +571,11 @@ pub(super) fn encode_positions(
     fields: &mut Map<String, JsonValue>,
     refs: &mut Map<String, JsonValue>,
 ) -> Result<(), String> {
-    let group_column =
-        if kind == "conversation.butler_memory" { "source_group_id" } else { "group_id" };
+    let is_memory_source_kind =
+        matches!(kind, "conversation.butler_memory" | "conversation.butler_memory_source");
+    let group_column = if is_memory_source_kind { "source_group_id" } else { "group_id" };
     let Some(group) = field_as_i64(fields, group_column) else {
-        if kind == "conversation.butler_memory" {
+        if is_memory_source_kind {
             fields.insert("source_group_seq".into(), JsonValue::Null);
         }
         return Ok(());
@@ -594,10 +607,11 @@ pub(super) fn decode_positions(
     fields: &mut Map<String, JsonValue>,
     refs: &Map<String, JsonValue>,
 ) -> Result<(), String> {
-    let group_column =
-        if kind == "conversation.butler_memory" { "source_group_id" } else { "group_id" };
+    let is_memory_source_kind =
+        matches!(kind, "conversation.butler_memory" | "conversation.butler_memory_source");
+    let group_column = if is_memory_source_kind { "source_group_id" } else { "group_id" };
     let Some(group) = field_as_i64(fields, group_column) else {
-        if kind == "conversation.butler_memory" {
+        if is_memory_source_kind {
             fields.insert("source_group_seq".into(), JsonValue::Null);
         }
         return Ok(());
