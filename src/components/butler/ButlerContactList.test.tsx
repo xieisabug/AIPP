@@ -214,7 +214,7 @@ describe("ButlerContactList", () => {
             updated_at: "2026-11-16T00:00:00Z",
             typing: [2],
         };
-        const { container } = render(<ButlerContactList
+        const list = (translationUnread: boolean) => <ButlerContactList
             chief="总管家"
             contacts={contacts}
             ready
@@ -233,11 +233,12 @@ describe("ButlerContactList", () => {
             activity={{
                 visuals: new Map([[8, { state: "coding", label: "编程中" }]]),
                 approvals: new Set(),
-                unread: new Set([8]),
+                unread: new Set(translationUnread ? [8, 9] : [8]),
                 error: "",
                 acknowledge: undefined,
             }}
-        />);
+        />;
+        const { container, rerender } = render(list(false));
 
         const summary = container.querySelector('[data-aipp-slot="butler-active-summary"]') as HTMLElement;
         expect(summary).toBeTruthy();
@@ -267,5 +268,19 @@ describe("ButlerContactList", () => {
         expect(onSelect).toHaveBeenCalledWith(contacts[0]);
         fireEvent.click(screen.getByRole("button", { name: "切换到 研发群" }));
         expect(onSelectGroup).toHaveBeenCalledWith(group);
+
+        // 工作区已有联系人时，新未读行和快捷头像在计数更新的同一次渲染中可见。
+        rerender(list(true));
+        expect(summary).toHaveTextContent("2 位工作中 · 1 位有未读回复");
+        const unreadRow = activeSection.querySelector<HTMLElement>('[data-butler-active-id="assistant:9"]');
+        expect(unreadRow).toBeVisible();
+        expect(unreadRow).toHaveTextContent("翻译助手");
+        const shortcut = screen.getByRole("button", { name: "切换到 翻译助手" });
+        expect(shortcut).toBeVisible();
+        fireEvent.click(shortcut);
+        expect(onSelect).toHaveBeenLastCalledWith(contacts[1]);
+        rerender(list(false));
+        expect(activeSection).not.toContainElement(unreadRow);
+        expect(summary).not.toHaveTextContent("未读回复");
     });
 });

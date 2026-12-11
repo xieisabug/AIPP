@@ -1,6 +1,5 @@
 import AssistantItemContextMenu, { type AssistantItemAction } from "@/components/config/assistant/AssistantItemContextMenu";
 import { CalendarClock, CalendarHeart, PackageOpen, Search, Settings, UsersRound } from "lucide-react";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { ReactNode } from "react";
 import type { AssistantListItem } from "@/data/Assistant";
 import type { ButlerGroupSummary } from "@/data/ButlerGroup";
@@ -34,8 +33,6 @@ function UnreadDot() {
 function BusyDot() {
     return <span aria-label="工作中" title="正在处理" className="butler-busy-pulse"/>;
 }
-
-const SMOOTH_EASE = [0.22, 1, 0.36, 1] as const;
 
 type ButlerContactActivity = Omit<ReturnType<typeof useContactAvatarActivity>, "unread"> & { unread?: Set<number> };
 
@@ -121,8 +118,6 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
     groups, selectedGroup, onSelectGroup, onCreateGroup, onDeleteGroup, activity}: Props) {
     const titleBarLayout = useWindowTitleBarLayout();
     const framelessTitleBar = useFramelessTitleBar();
-    const reduced = useReducedMotion();
-    const smoothTransition = reduced ? { duration: 0 } : { duration: 0.25, ease: SMOOTH_EASE };
     const { visuals, approvals, unread: unreadAssistants, acknowledge } = activity;
     // 群成员在各自的执行会话里请求审批，群聊行按成员会话汇总。
     const pendingApprovals = usePendingApprovalConversations();
@@ -277,85 +272,47 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 </ConversationDraftPreview>
             </button>
         </div>
-        <AnimatePresence initial={false}>
-            {activeEntries.length > 0 && <motion.div key="active-summary"
-                data-aipp-slot="butler-active-summary"
-                initial={reduced ? false : { opacity: 0, height: 0, y: -6 }}
-                animate={{ opacity: 1, height: "auto", y: 0 }}
-                exit={reduced ? { opacity: 0 } : { opacity: 0, height: 0, y: -6 }}
-                transition={smoothTransition}
-                className="shrink-0 overflow-hidden px-2.5">
+        {activeEntries.length > 0 && (
+            <div data-aipp-slot="butler-active-summary" className="shrink-0 px-2.5">
                 <div className="butler-active-summary mb-2">
                     <span className="inline-flex min-w-0 items-center gap-1.5">
                         {workingCount || approvalCount ? <span aria-hidden="true" className="butler-busy-pulse"/> : <UnreadDot/>}
                         <span className="truncate" title={summaryText}>{summaryText}</span>
                     </span>
                     <span className="flex shrink-0 items-center">
-                        <AnimatePresence initial={false}>
-                            {activeEntries.slice(0, 5).map((entry, idx) => (
-                                <motion.button key={entry.id} type="button"
-                                    layout={reduced ? false : "position"}
-                                    initial={reduced ? false : { opacity: 0, scale: 0.6 }}
-                                    animate={{ opacity: 1, scale: 1 }}
-                                    exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.6 }}
-                                    transition={smoothTransition}
-                                    disabled={!ready}
-                                    onClick={entry.onJump}
-                                    aria-label={`切换到 ${entry.label}`}
-                                    title={`切换到 ${entry.label}`}
-                                    className={cn("inline-flex size-5 items-center justify-center rounded-full border border-background bg-background shadow-xs transition-transform hover:-translate-y-0.5 hover:z-10",
-                                        idx > 0 && "-ml-1.5")}>
-                                    {entry.chip}
-                                </motion.button>
-                            ))}
-                        </AnimatePresence>
+                        {activeEntries.slice(0, 5).map((entry, idx) => (
+                            <button key={entry.id} type="button" disabled={!ready}
+                                onClick={entry.onJump}
+                                aria-label={`切换到 ${entry.label}`}
+                                title={`切换到 ${entry.label}`}
+                                className={cn("inline-flex size-5 items-center justify-center rounded-full border border-background bg-background shadow-xs transition-transform hover:-translate-y-0.5 hover:z-10",
+                                    idx > 0 && "-ml-1.5")}>
+                                {entry.chip}
+                            </button>
+                        ))}
                         {activeEntries.length > 5 && <span className="ml-1 text-[10px] opacity-80">+{activeEntries.length - 5}</span>}
                     </span>
                 </div>
-            </motion.div>}
-        </AnimatePresence>
+            </div>
+        )}
         <nav aria-label="助手联系人" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
             {error && <button onClick={onRefresh} className="px-2 py-1 text-xs text-destructive">刷新联系人</button>}
-            <AnimatePresence initial={false}>
-                {activeEntries.length > 0 && <motion.div key="active-section"
-                    data-aipp-slot="butler-active-section"
-                    initial={reduced ? false : { opacity: 0, height: 0, y: -8 }}
-                    animate={{ opacity: 1, height: "auto", y: 0 }}
-                    exit={reduced ? { opacity: 0 } : { opacity: 0, height: 0, y: -6 }}
-                    transition={smoothTransition}
-                    className="mb-2.5 overflow-hidden">
+            {activeEntries.length > 0 && (
+                <div data-aipp-slot="butler-active-section" className="mb-2.5">
                     <div className="flex items-center justify-between px-1.5 pb-1 text-[11px] font-medium text-muted-foreground">
                         <span>工作</span>
                         <span>{activeEntries.length}</span>
                     </div>
                     <div className="butler-active-section">
-                        <AnimatePresence initial={false}>
-                            {activeEntries.map(entry => (
-                                <motion.div key={entry.id}
-                                    data-butler-active-id={entry.id}
-                                    layout={reduced ? false : "position"}
-                                    initial={reduced ? false : { opacity: 0, height: 0, y: -8, scale: 0.97 }}
-                                    animate={{ opacity: 1, height: "auto", y: 0, scale: 1 }}
-                                    exit={reduced ? { opacity: 0 } : { opacity: 0, height: 0, y: -6, scale: 0.97 }}
-                                    transition={smoothTransition}
-                                    className="overflow-hidden">
-                                    {entry.content}
-                                </motion.div>
-                            ))}
-                        </AnimatePresence>
+                        {activeEntries.map(entry => (
+                            <div key={entry.id} data-butler-active-id={entry.id}>{entry.content}</div>
+                        ))}
                     </div>
-                </motion.div>}
-            </AnimatePresence>
-            <AnimatePresence initial={false}>
-                {activeEntries.length > 0 && hasIdleRows && <motion.div key="idle-section-label"
-                    initial={reduced ? false : { opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: "auto" }}
-                    exit={reduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
-                    transition={smoothTransition}
-                    className="overflow-hidden px-1.5 pb-1 text-[11px] font-medium text-muted-foreground">
-                    全部联系人
-                </motion.div>}
-            </AnimatePresence>
+                </div>
+            )}
+            {activeEntries.length > 0 && hasIdleRows && (
+                <div className="px-1.5 pb-1 text-[11px] font-medium text-muted-foreground">全部联系人</div>
+            )}
             <ButlerSortableList rows={allRows}/>
         </nav>
     </>;
