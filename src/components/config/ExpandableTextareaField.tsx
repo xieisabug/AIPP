@@ -54,7 +54,7 @@ const ExpandableTextareaField: React.FC<ExpandableTextareaFieldProps> = ({
             </div>
 
             <Dialog open={open} onOpenChange={setOpen}>
-                <DialogContent className={mobile ? "fixed inset-0 left-0 top-0 translate-x-0 translate-y-0 w-full max-w-none h-screen max-h-none flex flex-col overflow-hidden safe-top safe-bottom" : "w-[70vw] max-w-[70vw] h-[80vh] max-h-[80vh] flex flex-col overflow-hidden"}>
+                <DialogContent className={mobile ? "fixed inset-0 left-0 top-0 m-0 w-full max-w-none h-screen max-h-none flex flex-col overflow-hidden safe-top safe-bottom" : "w-[70vw] max-w-[70vw] h-[80vh] max-h-[80vh] flex flex-col overflow-hidden"}>
                     <DialogHeader className="flex-shrink-0">
                         <DialogTitle>{label}</DialogTitle>
                     </DialogHeader>

@@ -1,6 +1,20 @@
 /* Platform-scoped: tablet landscape follows the same mobile form contract. */
+.aipp-mobile-platform {
+    /* Edge-to-edge Android WebViews can report a zero inset. */
+    --aipp-safe-top: max(24px, env(safe-area-inset-top, 0px));
+}
+.aipp-mobile-platform [data-slot="sheet-content"]:not([data-side="bottom"]) {
+    padding-top: var(--aipp-safe-top);
+}
+.aipp-mobile-platform [data-slot="sheet-content"]:not([data-side="bottom"]) > [data-slot="sheet-close"].absolute {
+    top: calc(var(--aipp-safe-top) + .5rem);
+    right: max(.25rem, env(safe-area-inset-right));
+    display: grid; place-items: center;
+    width: 44px; height: 44px;
+}
 .aipp-mobile-platform [data-slot="dialog-content"] {
-    top: var(--aipp-vv-offset-top, 0px); left: 0;
+    top: var(--aipp-vv-offset-top, 0px); left: 0; right: auto; bottom: auto;
+    margin: 0;
     /* Desktop centering / enter animations must not translate a fullscreen panel. */
     --tw-translate-x: 0; --tw-translate-y: 0;
     transform: none !important; translate: none !important; animation: none;
@@ -9,7 +23,7 @@
     width: 100%; min-width: 0; max-width: 100%;
     height: var(--aipp-vv-height, 100dvh); max-height: var(--aipp-vv-height, 100dvh);
     border-radius: 0; overflow-y: auto;
-    padding-top: max(24px, env(safe-area-inset-top));
+    padding-top: var(--aipp-safe-top);
     padding-bottom: max(1rem, env(safe-area-inset-bottom));
 }
 /* Desktop p-6 wastes ~15% of a 360px screen on side gutters. */
@@ -29,7 +43,7 @@
 .aipp-mobile-platform [data-slot="dialog-content"] input[data-slot="input"] { min-height: 44px; }
 /* Built-in close X: keep it below the status bar with a 44px hit area. */
 .aipp-mobile-platform [data-slot="dialog-content"] > [data-slot="dialog-close"].absolute {
-    top: max(24px, env(safe-area-inset-top)); right: max(.25rem, env(safe-area-inset-right));
+    top: var(--aipp-safe-top); right: max(.25rem, env(safe-area-inset-right));
     display: inline-flex; align-items: center; justify-content: center;
     width: 44px; height: 44px;
 }

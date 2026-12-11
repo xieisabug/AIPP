@@ -95,7 +95,7 @@ const AddAssistantDialog: React.FC<AddAssistantDialogProps & {
                 showCloseButton={false}
                 // 向导有多步输入，点到外面不关闭；用关闭按钮或 Esc 退出
                 onInteractOutside={(event) => event.preventDefault()}
-                className="flex h-[min(780px,88dvh,var(--aipp-vv-height,88dvh))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[760px] !max-h-[min(88dvh,var(--aipp-vv-height,88dvh))] top-[max(1rem,var(--aipp-vv-offset-top,0px))] translate-y-0 data-[state=open]:slide-in-from-top-2 sm:top-[50%] sm:translate-y-[-50%]"
+                className="flex h-[min(780px,88dvh,var(--aipp-vv-height,88dvh))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[760px] !max-h-[min(88dvh,var(--aipp-vv-height,88dvh))] top-[max(1rem,var(--aipp-vv-offset-top,0px))] bottom-auto my-0 data-[state=open]:slide-in-from-top-2 sm:top-0 sm:bottom-0 sm:my-auto"
                 data-aipp-slot="new-assistant-wizard"
             >
                 <WizardContent {...rest} busy={busy} setBusy={setBusy} onClose={() => setOpen(false)} />

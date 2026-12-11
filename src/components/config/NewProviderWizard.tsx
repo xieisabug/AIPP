@@ -62,7 +62,7 @@ const NewProviderWizard: React.FC<NewProviderWizardProps> = ({ open, onClose, em
             showCloseButton={false}
             // 向导有多步输入，点到外面不关闭；用关闭按钮或 Esc 退出
             onInteractOutside={(event) => event.preventDefault()}
-            className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl !max-h-[min(88dvh,var(--aipp-vv-height,88dvh))] top-[max(1rem,var(--aipp-vv-offset-top,0px))] translate-y-0 data-[state=open]:slide-in-from-top-2 sm:top-[50%] sm:translate-y-[-50%]"
+            className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl !max-h-[min(88dvh,var(--aipp-vv-height,88dvh))] top-[max(1rem,var(--aipp-vv-offset-top,0px))] bottom-auto my-0 data-[state=open]:slide-in-from-top-2 sm:top-0 sm:bottom-0 sm:my-auto"
             data-aipp-slot="new-provider-wizard"
         >
             <WizardContent onClose={onClose} {...rest} />

@@ -60,7 +60,7 @@ function DialogContent({
                 data-slot="dialog-content"
                 onOpenAutoFocus={withMobileOpenAutoFocus(onOpenAutoFocus)}
                 className={cn(
-                    "bg-background fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border p-6 shadow-lg sm:max-w-lg",
+                    "bg-background fixed inset-x-0 top-0 bottom-0 z-50 mx-auto my-auto grid h-fit w-full max-w-[calc(100%-2rem)] gap-4 rounded-lg border p-6 shadow-lg sm:max-w-lg",
                     !disableAnimation &&
                         "data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 duration-200",
                     className
@@ -141,7 +141,7 @@ function CompactDialogContent({
             disableAnimation={disableAnimation}
             data-aipp-dialog="compact"
             className={cn(
-                "flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg !max-h-[min(88dvh,var(--aipp-vv-height,88dvh))] top-[max(1rem,var(--aipp-vv-offset-top,0px))] translate-y-0 data-[state=open]:slide-in-from-top-2 sm:top-[50%] sm:translate-y-[-50%]",
+                "flex flex-col gap-0 overflow-hidden p-0 sm:max-w-lg !max-h-[min(88dvh,var(--aipp-vv-height,88dvh))] top-[max(1rem,var(--aipp-vv-offset-top,0px))] bottom-auto my-0 data-[state=open]:slide-in-from-top-2 sm:top-0 sm:bottom-0 sm:my-auto",
                 className,
             )}
             {...props}
