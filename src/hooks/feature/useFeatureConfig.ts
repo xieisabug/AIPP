@@ -13,14 +13,27 @@ interface FeatureConfigListItem {
     value: string;
 }
 
+// 同一轮渲染的多个组件会同时读取全量配置。只合并本轮同步发起的请求，
+// 不缓存结果，后续的保存和刷新仍读取最新值。
+let featureRead: Promise<FeatureConfigListItem[]> | undefined;
+function readFeatureRows() {
+    if (!featureRead) {
+        featureRead = invoke<FeatureConfigListItem[]>("get_all_feature_config");
+        queueMicrotask(() => { featureRead = undefined; });
+    }
+    return featureRead;
+}
+
 export const useFeatureConfig = () => {
     const [featureConfig, setFeatureConfig] = useState<FeatureConfig>(new Map());
     const [loading, setLoading] = useState(true);
+    const [loadFailed, setLoadFailed] = useState(false);
 
     // 加载功能配置
     const loadFeatureConfig = useCallback((isCurrent: () => boolean = () => true) => {
         setLoading(true);
-        return invoke<Array<FeatureConfigListItem>>("get_all_feature_config")
+        setLoadFailed(false);
+        return readFeatureRows()
             .then((feature_config_list) => {
                 const newFeatureConfig = new Map<string, Map<string, string>>();
                 for (let feature_config of feature_config_list) {
@@ -36,7 +49,10 @@ export const useFeatureConfig = () => {
                 return newFeatureConfig;
             })
             .catch((e) => {
-                if (isCurrent()) toast.error("获取配置失败: " + getErrorMessage(e));
+                if (isCurrent()) {
+                    setLoadFailed(true);
+                    toast.error("获取配置失败: " + getErrorMessage(e));
+                }
                 throw e;
             })
             .finally(() => {
@@ -68,7 +84,7 @@ export const useFeatureConfig = () => {
         return featureConfig.get(featureCode)?.get(key) || defaultValue;
     }, [featureConfig]);
 
-    useDataRefresh({
+    const retry = useDataRefresh({
         events: ["feature_config_changed"],
         initial: true,
         refresh: async (isCurrent) => { await loadFeatureConfig(isCurrent); },
@@ -77,6 +93,8 @@ export const useFeatureConfig = () => {
     return {
         featureConfig,
         loading,
+        loadFailed,
+        retry,
         loadFeatureConfig,
         saveFeatureConfig,
         getConfigByFeature,

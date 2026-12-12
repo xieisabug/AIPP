@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ConfigPageLoading } from "@/components/common";
 import { ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
 import OptionalConfigSection from "@/components/config/OptionalConfigSection";
 import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName } from "@/components/config/SettingsGroup";
@@ -69,7 +68,7 @@ export const NetworkProxyConfig: React.FC<NetworkProxyConfigProps> = ({
     subNav,
     onSubNavConsumed,
 }) => {
-    const { featureConfig, saveFeatureConfig, loading } = useFeatureConfig();
+    const { featureConfig, saveFeatureConfig, loading, loadFailed, retry } = useFeatureConfig();
     const [initialLoaded, setInitialLoaded] = useState(false);
     const [saving, setSaving] = useState(false);
     const [anchor, setAnchor] = useState<string | null>(null);
@@ -88,12 +87,12 @@ export const NetworkProxyConfig: React.FC<NetworkProxyConfigProps> = ({
     useSettingsAnchorHighlight(anchor, () => setAnchor(null), String(initialLoaded));
 
     useEffect(() => {
-        if (loading) return;
+        if (loading || loadFailed) return;
         const parsed = parseNetworkConfig(featureConfig.get("network_config"));
         baselineRef.current = structuredClone(parsed);
         form.reset(parsed);
         setInitialLoaded(true);
-    }, [loading, featureConfig, form]);
+    }, [loadFailed, loading, featureConfig, form]);
 
     const watched = form.watch();
     const isDirty = initialLoaded && JSON.stringify(watched) !== JSON.stringify(baselineRef.current);
@@ -142,16 +141,14 @@ export const NetworkProxyConfig: React.FC<NetworkProxyConfigProps> = ({
         onDiscard: handleDiscard,
     });
 
-    if (!initialLoaded) {
-        return <ConfigPageLoading />;
-    }
-
     const cacheKeyEnabled = watched.openai_prompt_cache_key_enabled;
     const statefulEnabled = watched.openai_responses_stateful_enabled;
 
     return (
         <>
             <SettingsPageShell
+                loading={!initialLoaded}
+                retry={loadFailed ? retry : undefined}
                 title="网络与代理"
                 description="配置请求超时、重试策略、网络代理、自定义请求头与 OpenAI Responses 协议选项。"
                 headerExtra={

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState, useMemo } from 'react';
+import { SettingsListLoading, SettingsLoading } from "./SettingsLoading";
+import React, { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
@@ -15,7 +16,6 @@ import {
     SidebarListGroups,
     ListItemButton,
     EmptyState,
-    ConfigPageLoading,
     SelectOption
 } from "../common";
 
@@ -39,8 +39,8 @@ interface SkillsManagerProps {
 const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
     const [skills, setSkills] = useState<ScannedSkill[]>([]);
     const [selectedSkill, setSelectedSkill] = useState<ScannedSkill | null>(null);
-    const [skillContent, setSkillContent] = useState<string>('');
-    const [isLoading, setIsLoading] = useState(false);
+    const [preview, setPreview] = useState<{ identifier: string; content: string } | null>(null);
+    const [scanFailed, setScanFailed] = useState(false);
     const [isRefreshing, setIsRefreshing] = useState(false);
     // 首次扫描完成前不渲染「暂无Skills」空状态
     const [hasScanned, setHasScanned] = useState(false);
@@ -64,23 +64,28 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
     const { checkOperationMcpForSkills, enableOperationMcpAndSkill, isAgentLoadSkillError } = useSkillsMcpValidation();
 
     // Scan all skills
+    const scanRevision = useRef(0);
     const scanSkills = useCallback(async () => {
+        const revision = ++scanRevision.current;
         setIsRefreshing(true);
+        setScanFailed(false);
         try {
             const scannedSkills = await invoke<ScannedSkill[]>('scan_skills');
+            if (revision !== scanRevision.current) return;
             setSkills(scannedSkills);
 
-            // If no skill selected and we have skills, select first one
-            if (!selectedSkill && scannedSkills.length > 0) {
-                setSelectedSkill(scannedSkills[0]);
-            }
+            setSelectedSkill(current =>
+                scannedSkills.find(skill => skill.identifier === current?.identifier) ?? scannedSkills[0] ?? null
+            );
+            setHasScanned(true);
         } catch (e) {
+            if (revision !== scanRevision.current) return;
+            setScanFailed(true);
             toast.error('扫描Skills失败: ' + e);
         } finally {
-            setIsRefreshing(false);
-            setHasScanned(true);
+            if (revision === scanRevision.current) setIsRefreshing(false);
         }
-    }, [selectedSkill]);
+    }, []);
 
     // Load assistant skill configs
     const loadAssistantSkills = useCallback(async () => {
@@ -94,23 +99,9 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
         }
     }, [assistantId]);
 
-    // Load skill content
-    const loadSkillContent = useCallback(async (identifier: string) => {
-        setIsLoading(true);
-        try {
-            const content = await invoke<{ content: string }>('get_skill_content', { identifier });
-            setSkillContent(content.content);
-        } catch (e) {
-            toast.error('加载Skill内容失败: ' + e);
-            setSkillContent('');
-        } finally {
-            setIsLoading(false);
-        }
-    }, []);
-
     useEffect(() => {
-        scanSkills();
-    }, []);
+        void scanSkills();
+    }, [scanSkills]);
 
     useEffect(() => {
         if (assistantId) {
@@ -119,10 +110,21 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
     }, [assistantId, loadAssistantSkills]);
 
     useEffect(() => {
-        if (selectedSkill) {
-            loadSkillContent(selectedSkill.identifier);
-        }
-    }, [selectedSkill, loadSkillContent]);
+        if (!selectedSkill) return;
+        const { identifier } = selectedSkill;
+        let current = true;
+        setPreview(null);
+        invoke<{ content: string }>('get_skill_content', { identifier })
+            .then(({ content }) => {
+                if (current) setPreview({ identifier, content });
+            })
+            .catch(e => {
+                if (!current) return;
+                toast.error('加载Skill内容失败: ' + e);
+                setPreview({ identifier, content: '读取内容失败' });
+            });
+        return () => { current = false; };
+    }, [selectedSkill]);
 
     // Handle skill selection
     const handleSelectSkill = useCallback((skill: ScannedSkill) => {
@@ -250,9 +252,6 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
 
             // Refresh skills list
             await scanSkills();
-
-            // Clear selection
-            setSelectedSkill(null);
         } catch (e) {
             toast.error('删除技能失败: ' + e);
         } finally {
@@ -321,7 +320,9 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
                 />
             }
         >
-            {skillGroups.length === 0 ? (
+            {!hasScanned ? (
+                scanFailed ? null : <SettingsListLoading label="正在扫描 Skills" />
+            ) : skillGroups.length === 0 ? (
                 <p className="px-3 py-6 text-center text-sm text-muted-foreground">没有匹配的 Skills</p>
             ) : (
                 <SidebarListGroups
@@ -347,7 +348,7 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
                 />
             )}
         </SidebarList>
-    ), [skillGroups, selectedSkill, isRefreshing, assistantId, getSkillConfig, handleSelectSkill, scanSkills, handleOpenSkillsFolder, handleInstallOfficial, handleShowInstallGuide, searchQuery]);
+    ), [hasScanned, scanFailed, skillGroups, selectedSkill, isRefreshing, assistantId, getSkillConfig, handleSelectSkill, scanSkills, handleOpenSkillsFolder, handleInstallOfficial, handleShowInstallGuide, searchQuery]);
 
     // Main content
     const content = useMemo(() => selectedSkill ? (
@@ -437,14 +438,14 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
             {/* Skill content preview */}
             <div className="bg-background rounded-lg border border-border p-6">
                 <h4 className="text-md font-semibold text-foreground mb-4">内容预览</h4>
-                {isLoading ? (
+                {preview?.identifier !== selectedSkill.identifier ? (
                     <div className="flex items-center justify-center py-8">
                         <RefreshCw className="h-6 w-6 animate-spin text-muted-foreground" />
                     </div>
                 ) : (
                     <div className="bg-muted rounded-lg p-4 max-h-96 overflow-auto">
                         <pre className="text-sm text-foreground whitespace-pre-wrap font-mono">
-                            {skillContent || '(无内容)'}
+                            {preview.content || '(无内容)'}
                         </pre>
                     </div>
                 )}
@@ -471,63 +472,41 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
             title="选择一个Skill"
             description="从左侧列表中选择一个Skill查看详情"
         />
-    ), [selectedSkill, skillContent, isLoading, assistantId, isSkillEnabled, handleToggleSkill, handleOpenSkillFolder]);
-
-    if (!hasScanned) {
-        return <ConfigPageLoading />;
-    }
-
-    // Empty state when no skills found
-    if (skills.length === 0 && !isRefreshing) {
-        return (
-            <>
-                <ConfigPageLayout
-                    sidebar={null}
-                    content={null}
-                    emptyState={
-                        <EmptyState
-                            icon={<Sparkles className="h-8 w-8 text-muted-foreground" />}
-                            title="暂无Skills"
-                            description="点击扫描按钮自动发现已安装的Skills，将扫描以下目录：~/.claude/plugins、~/.codex/skills/.system 以及AIPP应用数据skills目录"
-                            action={
-                                <div className="flex flex-wrap gap-2">
-                                    <Button variant="outline" onClick={handleShowInstallGuide}>
-                                        <Sparkles className="h-4 w-4 mr-2" />
-                                        安装Skills
-                                    </Button>
-                                    <Button onClick={scanSkills} disabled={isRefreshing}>
-                                        <RefreshCw className={`h-4 w-4 mr-2 ${isRefreshing ? 'animate-spin' : ''}`} />
-                                        扫描Skills
-                                    </Button>
-                                    <Button variant="outline" onClick={handleOpenSkillsFolder}>
-                                        <Folder className="h-4 w-4 mr-2" />
-                                        打开Skills文件夹
-                                    </Button>
-                                </div>
-                            }
-                        />
-                    }
-                    showEmptyState={true}
-                />
-
-                <SkillInstallGuideDialog
-                    isOpen={installGuideOpen}
-                    onClose={() => setInstallGuideOpen(false)}
-                    onSkillInstalled={() => scanSkills()}
-                />
-            </>
-        );
-    }
+    ), [selectedSkill, preview, assistantId, isSkillEnabled, handleToggleSkill, handleOpenSkillFolder]);
 
     return (
         <>
             <ConfigPageLayout
                 sidebar={sidebar}
-                content={content}
+                content={hasScanned ? content : <SettingsLoading retry={scanFailed ? scanSkills : undefined} />}
                 selectOptions={selectOptions}
                 selectedOptionId={selectedSkill?.identifier}
                 onSelectOption={handleSelectFromDropdown}
                 selectPlaceholder="选择Skill"
+                showEmptyState={hasScanned && skills.length === 0}
+                emptyState={
+                    <EmptyState
+                        icon={<Sparkles className="h-8 w-8 text-muted-foreground" />}
+                        title="暂无Skills"
+                        description="点击扫描按钮自动发现已安装的Skills，将扫描以下目录：~/.claude/plugins、~/.codex/skills/.system 以及AIPP应用数据skills目录"
+                        action={
+                            <div className="flex flex-wrap gap-2">
+                                <Button variant="outline" onClick={handleShowInstallGuide}>
+                                    <Sparkles className="h-4 w-4 mr-2" />
+                                    安装Skills
+                                </Button>
+                                <Button onClick={scanSkills} disabled={isRefreshing}>
+                                    <RefreshCw className={`h-4 w-4 mr-2 ${isRefreshing ? 'animate-spin' : ''}`} />
+                                    扫描Skills
+                                </Button>
+                                <Button variant="outline" onClick={handleOpenSkillsFolder}>
+                                    <Folder className="h-4 w-4 mr-2" />
+                                    打开Skills文件夹
+                                </Button>
+                            </div>
+                        }
+                    />
+                }
             />
 
             {/* 操作 MCP 启用确认对话框 */}

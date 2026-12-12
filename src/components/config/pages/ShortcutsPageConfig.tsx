@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
-import { ConfigPageLoading } from "@/components/common";
 import { ShortcutsConfigForm } from "@/components/config/feature/forms/ShortcutsConfigForm";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useUnsavedLeaveGuard } from "@/hooks/useUnsavedLeaveGuard";
@@ -8,7 +7,7 @@ import { APP_SHORTCUT_KEY_PREFIX, SHORTCUT_ACTIONS } from "@/data/Shortcuts";
 import SettingsPageShell from "./SettingsPageShell";
 
 export const ShortcutsPageConfig: React.FC = () => {
-    const { featureConfig, saveFeatureConfig, loading } = useFeatureConfig();
+    const { featureConfig, saveFeatureConfig, loading, loadFailed, retry } = useFeatureConfig();
     const [initialLoaded, setInitialLoaded] = useState(false);
     const baselineRef = useRef<Record<string, string>>({});
 
@@ -33,7 +32,7 @@ export const ShortcutsPageConfig: React.FC = () => {
     });
 
     useEffect(() => {
-        if (loading) return;
+        if (loading || loadFailed) return;
         const shortcutsConfig = featureConfig.get("shortcuts") ?? new Map<string, string>();
         const shortcut = shortcutsConfig.get("shortcut");
         const modifier_key = shortcutsConfig.get("modifier_key") || (isMac ? "option" : "alt");
@@ -58,7 +57,7 @@ export const ShortcutsPageConfig: React.FC = () => {
         baselineRef.current = { ...nextValues };
         form.reset(nextValues);
         setInitialLoaded(true);
-    }, [loading, featureConfig, defaultAppShortcutValues, form, isMac]);
+    }, [loadFailed, loading, featureConfig, defaultAppShortcutValues, form, isMac]);
 
     const watched = form.watch();
     const isDirty = initialLoaded && JSON.stringify(watched) !== JSON.stringify(baselineRef.current);
@@ -89,16 +88,14 @@ export const ShortcutsPageConfig: React.FC = () => {
         onDiscard: handleDiscard,
     });
 
-    if (!initialLoaded) {
-        return <ConfigPageLoading />;
-    }
-
     const showButlerShortcuts =
         featureConfig.get("experimental")?.get("butler_experiment_enabled") === "true";
 
     return (
         <>
             <SettingsPageShell
+                loading={!initialLoaded}
+                retry={loadFailed ? retry : undefined}
                 title="快捷键"
                 description="配置全局唤起快捷键及各窗口内的键盘快捷操作，点击快捷键格即可重新录入。"
                 headerExtra={

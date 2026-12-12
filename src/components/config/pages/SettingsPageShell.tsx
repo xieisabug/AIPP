@@ -1,11 +1,14 @@
 import React from "react";
 import { ConfigFooterLayout } from "@/components/common/ConfigSaveFooter";
+import { SettingsLoading } from "../SettingsLoading";
 
 interface SettingsPageShellProps {
     title: string;
     description?: string;
     headerExtra?: React.ReactNode;
     children: React.ReactNode;
+    loading?: boolean;
+    retry?: () => void;
 }
 
 /**
@@ -17,6 +20,8 @@ export const SettingsPageShell: React.FC<SettingsPageShellProps> = ({
     description,
     headerExtra,
     children,
+    loading = false,
+    retry,
 }) => {
     return (
         <div className="flex h-full min-h-0 flex-col bg-background">
@@ -30,9 +35,9 @@ export const SettingsPageShell: React.FC<SettingsPageShellProps> = ({
                                     <p className="mt-1 text-sm text-muted-foreground">{description}</p>
                                 ) : null}
                             </div>
-                            {headerExtra ? <div className="flex shrink-0 items-center gap-2">{headerExtra}</div> : null}
+                            {!loading && headerExtra ? <div className="flex shrink-0 items-center gap-2">{headerExtra}</div> : null}
                         </header>
-                        {children}
+                        {loading ? <SettingsLoading retry={retry} /> : children}
                     </div>
                 </div>
             </ConfigFooterLayout>

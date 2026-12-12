@@ -76,7 +76,9 @@ const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
     const isNarrow = useIsMobile();
     // 小屏幕时使用下拉菜单（宽度小于1200px）
     const isSmallScreen = windowWidth < 1200;
-    const hasList = Boolean(sidebarSelection || selectOptions?.length);
+    // 空状态由调用方单独展示。列表尚未返回时先保留当前宽度下的工具栏和操作按钮。
+    const pendingList = Boolean(sidebar && selectOptions?.length === 0);
+    const hasList = !showEmptyState && Boolean(sidebarSelection || selectOptions?.length || pendingList);
     const useMasterDetail = (isMobilePlatform || isNarrow) && hasList;
     const shouldShowDropdown = !useMasterDetail && isSmallScreen && hasList;
     const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -140,7 +142,7 @@ const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
                             />
                         </div>
                     ) : (
-                        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">共 {selectOptions?.length ?? 0} 项</span>
+                        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{pendingList ? selectPlaceholder : `共 ${selectOptions?.length ?? 0} 项`}</span>
                     )}
                     {addButton && <div className="flex flex-shrink-0 items-center">{addButton}</div>}
                 </div>
@@ -149,6 +151,7 @@ const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
                 {showDropdownSearch && dropdownQuery.trim() && filteredSelectOptions.length === 0 && (
                     <p className="px-4 py-6 text-center text-sm text-muted-foreground">没有匹配的项目</p>
                 )}
+                {pendingList && content}
                 <ul className="divide-y divide-border">
                     {filteredSelectOptions.map((option) => {
                         const selected = option.id === selectedOptionId;
@@ -225,7 +228,7 @@ const ConfigPageLayout: React.FC<ConfigPageLayoutProps> = ({
                 )}
                 <div className="flex items-center gap-3">
                     <div className="min-w-0 flex-1">
-                        <Select value={selectedOptionId} onValueChange={onSelectOption}>
+                        <Select disabled={pendingList} value={selectedOptionId ?? ""} onValueChange={onSelectOption}>
                             <SelectTrigger className="w-full h-auto min-h-11 [&>[data-slot=select-value]]:min-w-0 [&>[data-slot=select-value]]:line-clamp-none">
                                 <SelectValue placeholder={selectPlaceholder}>
                                     {selectedOption && (

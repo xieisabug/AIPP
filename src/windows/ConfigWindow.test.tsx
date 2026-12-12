@@ -31,7 +31,7 @@ it.each([true, false])("selects the Butler menu when settings navigation arrives
     let pending: typeof destination | null = beforeMount ? destination : null;
     const ready = vi.fn(() => ({
         selected: document.querySelector('[aria-current="page"]')?.textContent,
-        form: screen.queryByRole("heading", { name: "总管家" }) !== null,
+        form: screen.queryByRole("switch", { name: "启用总管家模式" }) !== null,
     }));
     mockInvokeHandler("config_navigation_ready", ready);
     let finishLoad!: () => void;
@@ -56,11 +56,13 @@ it.each([true, false])("selects the Butler menu when settings navigation arrives
     }
 
     await waitFor(() => expect(load).toHaveBeenCalled(), { timeout: 5000 });
+    expect(screen.getByRole("heading", { name: "总管家" })).toBeVisible();
+    expect(screen.queryByRole("switch", { name: "启用总管家模式" })).not.toBeInTheDocument();
     expect(ready).not.toHaveBeenCalled();
     await act(async () => finishLoad());
     expect(await screen.findByRole("heading", { name: "总管家" }, { timeout: 5000 })).toBeVisible();
     expect(screen.getByRole("button", { name: "总管家" })).toHaveAttribute("aria-current", "page");
-    expect(ready).toHaveBeenCalledExactlyOnceWith({ requestId: "first" });
+    await waitFor(() => expect(ready).toHaveBeenCalledExactlyOnceWith({ requestId: "first" }));
     expect(ready).toHaveReturnedWith({ selected: "总管家", form: true });
 
     pending = { ...destination, showRequestId: "already-open" };

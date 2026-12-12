@@ -594,7 +594,8 @@ fn trim_probe_output(value: &[u8], env: &HashMap<String, String>) -> String {
     if chars.next().is_some() { format!("{result}...") } else { result }
 }
 
-#[tauri::command]
+// 列表排序和详情读取会打开多个本地数据库，避免在 WebView 的事件线程执行。
+#[tauri::command(async)]
 #[instrument(skip(app_handle))]
 pub fn get_assistants(app_handle: tauri::AppHandle) -> Result<Vec<Assistant>, String> {
     let mut assistants = visible_assistants(&app_handle)?;
@@ -611,7 +612,7 @@ pub(super) fn visible_assistants(app_handle: &tauri::AppHandle) -> Result<Vec<As
     Ok(assistants)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 #[instrument(skip(app_handle), fields(assistant_id))]
 pub fn get_assistant(
     app_handle: tauri::AppHandle,

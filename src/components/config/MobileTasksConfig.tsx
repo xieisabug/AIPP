@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import ConfigPageLoading from "@/components/common/ConfigPageLoading";
+import { SettingsLoading } from "./SettingsLoading";
 import {
     butlerTaskStatusLabel,
     type ButlerTaskDetailResponse,
@@ -102,11 +102,11 @@ export default function MobileTasksConfig() {
         catch (error) { setActionError(`${label}失败：${String(error)}`); }
         finally { activeActions.current.delete(label); setBusy(activeActions.current.size > 0); refresh(); }
     };
-    if (!loaded) return <ConfigPageLoading />;
     return <div className="h-full overflow-auto p-3 safe-bottom space-y-5">
         <h1 className="text-lg font-semibold">本机任务</h1>
         <p className="text-sm text-muted-foreground">任务和飞书连接依赖应用进程。锁屏或退出后不保证继续执行。历史记录仅供查看，不代表本机正在运行。</p>
-        <Button className="min-h-11" variant="outline" onClick={refresh}>刷新本机状态</Button>
+        <Button className="min-h-11" variant="outline" disabled={!loaded} onClick={refresh}>刷新本机状态</Button>
+        {!loaded ? <SettingsLoading /> : <>
         {errors.map(error => <p role="alert" className="break-all text-sm" key={error}>{error}</p>)}
         {actionError && <p role="alert" className="break-all text-sm">{actionError}</p>}
         <section className="space-y-3"><h2 className="text-sm font-medium">Butler 任务</h2>
@@ -151,5 +151,6 @@ export default function MobileTasksConfig() {
             {!schedules.length && <p className="text-sm text-muted-foreground">暂无定时任务</p>}
         </section>
         <section className="space-y-3"><h2 className="text-sm font-medium">飞书本机连接</h2>{feishu && <><p>{feishu.status_text}</p><p className="text-sm">{feishu.connected ? "本机已连接" : "本机未连接"} · 最后事件：{feishu.last_event_at ?? "暂无"}</p><p className="text-sm break-words">{feishu.last_error}</p><p className="text-sm">{feishu.status_detail}</p><Button className="min-h-11" disabled={busy || !feishu.configured} onClick={() => void act("启动本机飞书连接", () => invoke("refresh_butler_feishu_runtime_command"))}>按配置连接</Button><Button className="min-h-11" variant="outline" disabled={busy || !feishu.running} onClick={() => void act("停止本机飞书连接", () => invoke("stop_mobile_feishu_runtime"))}>停止本机连接</Button></>}</section>
+        </>}
     </div>;
 }

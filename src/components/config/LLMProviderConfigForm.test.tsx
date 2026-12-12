@@ -140,12 +140,12 @@ describe("LLM provider field autosave", () => {
     });
     it("should show loading instead of an empty form when provider config has not loaded", async () => {
         mount();
-        expect(screen.getByText("加载中...")).toBeInTheDocument();
+        expect(screen.getByRole("status", { name: "正在读取设置" })).toBeInTheDocument();
         expect(screen.queryByLabelText("endpoint")).not.toBeInTheDocument();
         await refresh();
         expect(mocks.invoke).toHaveBeenCalledWith("get_llm_provider_config", { id: 1 });
         expect(mocks.invoke).toHaveBeenCalledWith("get_llm_models", { llmProviderId: "1" });
-        expect(screen.queryByText("加载中...")).not.toBeInTheDocument();
+        expect(screen.queryByRole("status", { name: "正在读取设置" })).not.toBeInTheDocument();
         expect(screen.getByLabelText("endpoint")).toHaveValue("remote");
     });
     it("should leave loading when provider config read fails", async () => {

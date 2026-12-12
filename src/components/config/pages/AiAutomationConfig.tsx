@@ -8,7 +8,6 @@ import { Progress } from "@/components/ui/progress";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { ConfigPageLoading } from "@/components/common";
 import { ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
 import { DecisionModelProbeButton } from "@/components/config/DecisionModelProbeButton";
 import { ReviewOutputCapability } from "@/components/config/feature/forms/SummaryConfigForm";
@@ -157,7 +156,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
     subNav,
     onSubNavConsumed,
 }) => {
-    const { featureConfig, saveFeatureConfig, loading } = useFeatureConfig();
+    const { featureConfig, saveFeatureConfig, loading, loadFailed, retry } = useFeatureConfig();
     const [initialLoaded, setInitialLoaded] = useState(false);
     const [saving, setSaving] = useState(false);
     const [anchor, setAnchor] = useState<string | null>(null);
@@ -185,8 +184,8 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
     }
 
     useEffect(() => {
-        if (!loading) setInitialLoaded(true);
-    }, [loading]);
+        if (!loading && !loadFailed) setInitialLoaded(true);
+    }, [loadFailed, loading]);
 
     const [summaryProgress, setSummaryProgress] = useState<MCPSummaryProgressPayload | null>(null);
     const [summaryTasks, setSummaryTasks] = useState<ExperimentalSummaryTaskStatus>({
@@ -381,10 +380,6 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
         }
     };
 
-    if (!initialLoaded) {
-        return <ConfigPageLoading />;
-    }
-
     const progressValue =
         summaryProgress && summaryProgress.total > 0
             ? Math.round((summaryProgress.completed / summaryProgress.total) * 100)
@@ -393,6 +388,8 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
     return (
         <>
             <SettingsPageShell
+                loading={!initialLoaded}
+                retry={loadFailed ? retry : undefined}
                 title="AI 与自动化"
                 description="统一配置系统默认辅助模型、工具自动审核、上下文压缩、MCP 动态加载与后台摘要任务。"
                 headerExtra={

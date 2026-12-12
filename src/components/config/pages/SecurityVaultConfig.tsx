@@ -4,6 +4,7 @@ import { AlertTriangle, Check, KeyRound, Shield } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
+import { SettingsLoading } from "../SettingsLoading";
 import VaultConfig from "@/components/config/VaultConfig";
 import { SettingsGroup, SettingRowText, settingRowClassName } from "@/components/config/SettingsGroup";
 import SettingsLink from "@/components/config/SettingsLink";
@@ -29,7 +30,7 @@ export const SecurityVaultConfig: React.FC<SecurityVaultConfigProps> = ({
 }) => {
     const [tab, setTab] = useState<"vault" | "policies">("vault");
     const [anchor, setAnchor] = useState<string | null>(null);
-    const { featureConfig, saveFeatureConfig, loading } = useFeatureConfig();
+    const { featureConfig, saveFeatureConfig, loading, loadFailed, retry } = useFeatureConfig();
     const [antiLeakageBusy, setAntiLeakageBusy] = useState(false);
     const [savedPulse, setSavedPulse] = useState(false);
     const [syncSnapshot, setSyncSnapshot] = useState<SyncSecuritySnapshot | null>(null);
@@ -46,7 +47,8 @@ export const SecurityVaultConfig: React.FC<SecurityVaultConfigProps> = ({
         onSubNavConsumed?.();
     }, [subNav, onSubNavConsumed]);
 
-    useSettingsAnchorHighlight(anchor, () => setAnchor(null), tab);
+    const policiesPending = !featureConfig.size && (loading || loadFailed);
+    useSettingsAnchorHighlight(anchor, () => setAnchor(null), `${tab}:${policiesPending}`);
 
     useEffect(() => {
         if (tab !== "policies") return;
@@ -118,6 +120,7 @@ export const SecurityVaultConfig: React.FC<SecurityVaultConfigProps> = ({
 
                 <TabsContent value="policies" className="mt-0 min-h-0 flex-1 overflow-y-auto">
                     <div className="w-full space-y-6 px-4 py-6 sm:px-6">
+                        {policiesPending ? <SettingsLoading retry={loadFailed ? retry : undefined} /> : <>
                         {butlerEnabled && trustAllWorkspaces ? (
                             <div
                                 role="alert"
@@ -230,6 +233,7 @@ export const SecurityVaultConfig: React.FC<SecurityVaultConfigProps> = ({
                                 </SettingsLink>
                             </div>
                         </SettingsGroup>
+                        </>}
                     </div>
                 </TabsContent>
             </Tabs>

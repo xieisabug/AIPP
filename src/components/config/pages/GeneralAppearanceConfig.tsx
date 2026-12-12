@@ -9,7 +9,6 @@ import { Button } from "@/components/ui/button";
 import { openOnboarding, useOnboardingEntry } from "@/components/onboarding/OnboardingSetup";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SettingsGroup, SettingRowText, settingRowClassName } from "@/components/config/SettingsGroup";
-import { ConfigPageLoading } from "@/components/common";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import { useMobileResume } from "@/hooks/useMobileResume";
@@ -50,7 +49,7 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
     const isMobilePlatform = useIsMobilePlatform();
     const canOpenOnboarding = useOnboardingEntry(!isMobilePlatform);
     const autostartAvailable = useFeatureAvailableOnPlatform("autostart");
-    const { featureConfig, saveFeatureConfig, loading } = useFeatureConfig();
+    const { featureConfig, saveFeatureConfig, loading, loadFailed, retry } = useFeatureConfig();
     const { themes, themeInfo } = useSyntectThemes();
     const mcpToolComponents = useMcpToolComponentRegistrySnapshot();
 
@@ -102,12 +101,12 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
     // Sync form values from featureConfig
     const butlerEnabled = featureConfig.get("experimental")?.get("butler_experiment_enabled") === "true";
     useEffect(() => {
-        if (loading) return;
+        if (loading || loadFailed) return;
         const next = buildDisplayFormValues(featureConfig.get("display"), featureConfig.get("experimental"));
         setValues(next);
         setMobileHapticsEnabled(next.mobile_haptics_enabled);
         setInitialLoaded(true);
-    }, [loading, featureConfig]);
+    }, [loadFailed, loading, featureConfig]);
 
     // Load autostart state on desktop
     useEffect(() => {
@@ -339,12 +338,10 @@ export const GeneralAppearanceConfig: React.FC<GeneralAppearanceConfigProps> = (
         [isMobilePlatform, values, persistDisplay]
     );
 
-    if (!initialLoaded) {
-        return <ConfigPageLoading />;
-    }
-
     return (
         <SettingsPageShell
+            loading={!initialLoaded}
+            retry={loadFailed ? retry : undefined}
             title="常规与外观"
             description="配置启动行为、系统通知、界面主题与对话消息渲染样式，更改立即生效。"
             headerExtra={

@@ -81,6 +81,39 @@ it("shows controls immediately and lets the user switch before the first detail 
     expect(search).toHaveValue("写");
 });
 
+it("shares a hover read with selection and invalidates recent details on assistant changes", async () => {
+    vi.stubGlobal("innerWidth", 1440);
+    mockInvokeHandler("get_assistants", () => assistants);
+    let finish!: () => void;
+    const read = vi.fn((args?: Record<string, unknown>) => {
+        const assistant = assistants[Number(args?.assistantId) - 1];
+        const result = { assistant, model: [], prompts: [], model_configs: [], prompt_params: [] };
+        if (assistant.id === 2 && !finish) {
+            return new Promise(resolve => { finish = () => resolve(result); });
+        }
+        return result;
+    });
+    mockInvokeHandler("get_assistant", read);
+    render(<AssistantConfig pluginList={[]} navigateTo={() => {}} />);
+    await screen.findByText("配置 写作");
+    const second = screen.getByRole("button", { name: "翻译" });
+    fireEvent.mouseEnter(second);
+    await waitFor(() => expect(finish).toBeDefined());
+    expect(screen.getByText("配置 写作")).toBeVisible();
+    fireEvent.click(second);
+    await act(async () => finish());
+    expect(await screen.findByText("配置 翻译")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "写作" }));
+    await screen.findByText("配置 写作");
+    expect(read).toHaveBeenCalledTimes(2);
+
+    await act(async () => emit("assistant_list_changed"));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    fireEvent.click(second);
+    await screen.findByText("配置 翻译");
+    expect(read).toHaveBeenCalledTimes(4);
+});
+
 it("allows retrying failed list and detail requests without showing an empty state", async () => {
     vi.stubGlobal("innerWidth", 1440);
     mockInvokeHandler("get_assistants", vi.fn().mockRejectedValueOnce(new Error("列表失败")).mockResolvedValue(assistants));

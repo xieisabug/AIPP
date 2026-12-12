@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
 import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName } from "@/components/config/SettingsGroup";
+import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { useVersionManager } from "@/hooks/feature/useVersionManager";
 import { useUnsavedLeaveGuard } from "@/hooks/useUnsavedLeaveGuard";
 import { parseSubNav, useSettingsAnchorHighlight } from "@/lib/settingsNavigation";
@@ -100,22 +101,24 @@ export const RuntimePreviewConfig: React.FC<RuntimePreviewConfigProps> = ({
     const [anchor, setAnchor] = useState<string | null>(null);
     const baselineJsonRef = useRef("");
     const [wtSettings, setWtSettings] = useState<WorktreeSettings>(DEFAULT_WORKTREE_SETTINGS);
-    const [wtBaseline, setWtBaseline] = useState<WorktreeSettings>(DEFAULT_WORKTREE_SETTINGS);
+    const [wtBaseline, setWtBaseline] = useState<WorktreeSettings | null>(null);
+    const [wtReadError, setWtReadError] = useState("");
     const [savingWt, setSavingWt] = useState(false);
 
-    useEffect(() => {
-        let active = true;
-        invoke<WorktreeSettings>("get_worktree_settings")
-            .then((loaded) => {
-                if (!active) return;
-                setWtSettings(loaded);
-                setWtBaseline(loaded);
-            })
-            .catch(() => undefined);
-        return () => { active = false; };
-    }, []);
+    const retryWorktree = useDataRefresh({
+        events: [],
+        initial: true,
+        refresh: async (isCurrent) => {
+            setWtReadError("");
+            const loaded = await invoke<WorktreeSettings>("get_worktree_settings");
+            if (!isCurrent()) return;
+            setWtSettings(loaded);
+            setWtBaseline(loaded);
+        },
+        onError: error => setWtReadError(getErrorMessage(error)),
+    });
 
-    const wtDirty = JSON.stringify(wtSettings) !== JSON.stringify(wtBaseline);
+    const wtDirty = !!wtBaseline && JSON.stringify(wtSettings) !== JSON.stringify(wtBaseline);
     const wtPreviewExample = wtSettings.location_template
         .replace("{repo_parent}", "E:/workspace/rust")
         .replace("{repo}", "aipp")
@@ -145,26 +148,22 @@ export const RuntimePreviewConfig: React.FC<RuntimePreviewConfigProps> = ({
 
     useSettingsAnchorHighlight(anchor, () => setAnchor(null), String(policyLoaded));
 
-    useEffect(() => {
-        let active = true;
-        invoke<PreviewExternalResourcePolicy>("get_preview_external_resource_policy")
-            .then((loaded) => {
-                if (!active) return;
-                const normalized = normalizePolicy(loaded);
-                const formatted = JSON.stringify(normalized, null, 2);
-                setPolicy(normalized);
-                setJsonText(formatted);
-                baselineJsonRef.current = formatted;
-                setPolicyError("");
-                setPolicyLoaded(true);
-            })
-            .catch((err) => {
-                if (!active) return;
-                setPolicyError(getErrorMessage(err));
-                setPolicyLoaded(true);
-            });
-        return () => { active = false; };
-    }, []);
+    const retryPolicy = useDataRefresh({
+        events: [],
+        initial: true,
+        refresh: async (isCurrent) => {
+            setPolicyError("");
+            const loaded = await invoke<PreviewExternalResourcePolicy>("get_preview_external_resource_policy");
+            if (!isCurrent()) return;
+            const normalized = normalizePolicy(loaded);
+            const formatted = JSON.stringify(normalized, null, 2);
+            setPolicy(normalized);
+            setJsonText(formatted);
+            baselineJsonRef.current = formatted;
+            setPolicyLoaded(true);
+        },
+        onError: error => setPolicyError(getErrorMessage(error)),
+    });
 
     const currentSerialized = jsonMode ? jsonText : JSON.stringify(policy, null, 2);
     const isDirty = policyLoaded && currentSerialized !== baselineJsonRef.current;
@@ -282,7 +281,7 @@ export const RuntimePreviewConfig: React.FC<RuntimePreviewConfigProps> = ({
                                 description="用于 React / Vue Artifact 预览与前端项目临时构建。"
                             />
                             <div className="flex shrink-0 items-center gap-1.5">
-                                {!bunInstalled ? (
+                                {!vm.bunVersion ? null : !bunInstalled ? (
                                     <Button
                                         type="button"
                                         size="sm"
@@ -367,7 +366,7 @@ export const RuntimePreviewConfig: React.FC<RuntimePreviewConfigProps> = ({
                                 description="用于管理 Python 运行环境与运行 Python 代码块。"
                             />
                             <div className="flex shrink-0 items-center gap-1.5">
-                                {!uvInstalled ? (
+                                {!vm.uvVersion ? null : !uvInstalled ? (
                                     <Button
                                         type="button"
                                         size="sm"
@@ -487,6 +486,9 @@ export const RuntimePreviewConfig: React.FC<RuntimePreviewConfigProps> = ({
 
                 <SettingsGroup
                     id="git-worktree"
+                    loading={!wtBaseline}
+                    loadError={wtReadError}
+                    retry={retryWorktree}
                     title="Git 工作树"
                     description="全局工作树默认规则：新建群聊或对话工作树时使用，已建好的工作树不受影响。"
                     action={
@@ -582,6 +584,9 @@ export const RuntimePreviewConfig: React.FC<RuntimePreviewConfigProps> = ({
 
                 <SettingsGroup
                     id="preview-whitelist"
+                    loading={!policyLoaded}
+                    loadError={policyError}
+                    retry={retryPolicy}
                     title="预览外部资源白名单策略"
                     description="控制代码预览沙箱中允许加载的外部 CDN 域名、资源类型和网络限额。"
                     action={

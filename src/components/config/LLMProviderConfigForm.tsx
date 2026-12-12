@@ -6,7 +6,7 @@ import TagInputContainer from "./TagInputContainer";
 import ReadOnlyModelList from "./ReadOnlyModelList";
 import ModelSelectionDialog from "./ModelSelectionDialog";
 import ConfigForm from "../ConfigForm";
-import ConfigPageLoading from "../common/ConfigPageLoading";
+import { SettingsLoading } from "./SettingsLoading";
 import { useNativeAgentProviderFields } from "./native-agent/NativeAgentFields";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
@@ -92,6 +92,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
     const [isUpdatingModels, setIsUpdatingModels] = useState<boolean>(false);
     const [hasApiKey, setHasApiKey] = useState<boolean>(false);
     // 已完成读取的提供商 id；与当前 id 不一致时表单仍是上一份（或空）数据，不应展示
+    const [failedId, setFailedId] = useState<number | null>(null);
     const [loadedId, setLoadedId] = useState<number | null>(null);
     const [quotaRevision, setQuotaRevision] = useState(0);
     const quotaSettings = React.useRef<string | undefined>(undefined);
@@ -295,24 +296,17 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
         return () => subscription.unsubscribe();
     }, [form, updateField]);
 
-    useDataRefresh({
+    const retry = useDataRefresh({
         events: ["llm_provider_changed"],
         identity: id,
         initial: true,
         refresh: async (isCurrent) => {
             const snapshot = saves.snapshot();
-            let configArray: Array<LLMProviderConfig>;
-            let modelList: Array<LLMModel>;
-            try {
-                [configArray, modelList] = await Promise.all([
-                    invoke<Array<LLMProviderConfig>>("get_llm_provider_config", { id }),
-                    invoke<Array<LLMModel>>("get_llm_models", { llmProviderId: String(id) }),
-                ]);
-            } catch (error) {
-                // 读取失败也结束加载态（错误由 onError 提示），避免一直停在加载中
-                if (isCurrent()) setLoadedId(id);
-                throw error;
-            }
+            setFailedId(null);
+            const [configArray, modelList] = await Promise.all([
+                invoke<Array<LLMProviderConfig>>("get_llm_provider_config", { id }),
+                invoke<Array<LLMModel>>("get_llm_models", { llmProviderId: String(id) }),
+            ]);
             if (!isCurrent()) return;
             const config = Object.fromEntries(configArray.map((item) => [item.name, item.value]));
             if (supportsQuota) {
@@ -330,7 +324,10 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             setTags(modelList.map(toModelTagItem));
             setLoadedId(id);
         },
-        onError: (error) => toast.error(`同步后刷新模型提供商失败（provider=${id}）: ${String(error)}`),
+        onError: (error) => {
+            setFailedId(id);
+            toast.error("读取模型提供商失败: " + String(error));
+        },
     });
 
     // 处理模型选择确认
@@ -1108,9 +1105,10 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                     useFormReturn={form}
                     onTitleClick={onRename ? handleOpenRenameDialog : undefined}
                 />
+            ) : failedId === id ? (
+                <SettingsLoading title="读取提供商配置失败" retry={retry} />
             ) : (
-                // 首次进入立即显示（衔接列表加载）；切换提供商时延迟显示，读取很快时不闪烁
-                <ConfigPageLoading delayMs={loadedId === null ? 0 : 200} />
+                <SettingsLoading title={name} />
             )}
             <ModelSelectionDialog
                 open={modelSelectionDialogOpen}

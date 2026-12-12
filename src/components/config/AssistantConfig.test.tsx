@@ -67,15 +67,23 @@ const detail = (id: number): AssistantDetail => ({
 });
 const config = (id: number) => [{ configId: id, pluginId: 8, assistantId: id, configKey: "note", configValue: "plugin-" + id }];
 
-function setup() {
-    let ids = [1, 2, 3];
+function setup(firstId = 1) {
+    let ids = [firstId, 2, 3];
     let resolve!: (value: ReturnType<typeof config>) => void;
     const pending = new Promise<ReturnType<typeof config>>((done) => { resolve = done; });
     mockInvokeHandler("get_assistants", () => ids.map((id) => detail(id).assistant));
     mockInvokeHandler("get_assistant", (args) => detail(Number(args?.assistantId)));
-    mockInvokeHandler("get_plugin_assistant_configs", (args) => Number(args?.assistantId) === 2 ? pending : config(Number(args?.assistantId)));
+    const readPlugin = vi.fn((args?: Record<string, unknown>) =>
+        Number(args?.assistantId) === 2 ? pending : config(Number(args?.assistantId)));
+    mockInvokeHandler("get_plugin_assistant_configs", readPlugin);
     render(<AssistantConfig pluginList={plugins} navigateTo={() => undefined} />);
-    return { removeFirst: () => { ids = [2, 3]; }, resolve };
+    const waitForFallback = async () => {
+        await waitFor(() => expect(readPlugin).toHaveBeenCalledWith({ assistantId: 2, pluginId: 8 }));
+        expect(screen.getByTestId("selected")).toHaveTextContent(String(firstId));
+        expect(screen.getByLabelText("prompt")).toHaveValue(`prompt-${firstId}`);
+        expect(screen.getByLabelText("plugin")).toHaveValue(`plugin-${firstId}`);
+    };
+    return { removeFirst: () => { ids = [2, 3]; }, resolve, waitForFallback };
 }
 
 describe("AssistantConfig sync selection", () => {
@@ -116,8 +124,10 @@ describe("AssistantConfig sync selection", () => {
     });
 
     it("still selects the requested assistant when effects replay and the parent clears subNav only after selection", async () => {
-        mockInvokeHandler("get_assistants", () => [1, 2, 3].map((id) => detail(id).assistant));
-        mockInvokeHandler("get_assistant", (args) => detail(Number(args?.assistantId)));
+        const readList = vi.fn(() => [1, 2, 3].map(id => detail(id).assistant));
+        const readDetail = vi.fn((args?: Record<string, unknown>) => detail(Number(args?.assistantId)));
+        mockInvokeHandler("get_assistants", readList);
+        mockInvokeHandler("get_assistant", readDetail);
         mockInvokeHandler("get_plugin_assistant_configs", (args) => config(Number(args?.assistantId)));
         function Harness() {
             const [subNav, setSubNav] = useState<string | undefined>("2");
@@ -129,6 +139,8 @@ describe("AssistantConfig sync selection", () => {
         render(<Harness />);
         await waitFor(() => expect(screen.getByTestId("selected")).toHaveTextContent("2"));
         expect(screen.getByLabelText("prompt")).toHaveValue("prompt-2");
+        expect(readList).toHaveBeenCalledOnce();
+        expect(readDetail).toHaveBeenCalledExactlyOnceWith({ assistantId: 2 });
     });
 
     it("switches to the requested assistant when settings is already open on another assistant", async () => {
@@ -140,6 +152,29 @@ describe("AssistantConfig sync selection", () => {
         view.rerender(<AssistantConfig pluginList={plugins} navigateTo={() => undefined} subNav="3" onSubNavConsumed={() => undefined} />);
         await waitFor(() => expect(screen.getByTestId("selected")).toHaveTextContent("3"));
         expect(screen.getByLabelText("prompt")).toHaveValue("prompt-3");
+    });
+
+    it("keeps a single placeholder until both the detail and plugin values are ready", async () => {
+        let finishDetail!: () => void;
+        let finishPlugin!: () => void;
+        mockInvokeHandler("get_assistants", () => [detail(1).assistant]);
+        mockInvokeHandler("get_assistant", () => new Promise(resolve => { finishDetail = () => resolve(detail(1)); }));
+        mockInvokeHandler("get_plugin_assistant_configs", () => new Promise(resolve => {
+            finishPlugin = () => resolve(config(1));
+        }));
+        render(<AssistantConfig pluginList={plugins} navigateTo={() => undefined} />);
+        const placeholder = screen.getByText("正在加载助手配置…");
+        await waitFor(() => {
+            expect(finishDetail).toBeDefined();
+            expect(finishPlugin).toBeDefined();
+        });
+        await act(async () => finishDetail());
+        expect(placeholder).toBeInTheDocument();
+        expect(screen.queryByLabelText("prompt")).toBeNull();
+        await act(async () => finishPlugin());
+        expect(screen.getByLabelText("prompt")).toHaveValue("prompt-1");
+        expect(screen.getByLabelText("plugin")).toHaveValue("plugin-1");
+        expect(placeholder).not.toBeInTheDocument();
     });
 
     it("preserves a dirty prompt on external refresh while allowing explicit selection", async () => {
@@ -158,13 +193,15 @@ describe("AssistantConfig sync selection", () => {
     });
 
     it("should keep copied assistant form when an older refresh finishes", async () => {
-        const state = setup();
-        mockInvokeHandler("copy_assistant", () => detail(4));
-        await waitFor(() => expect(screen.getByLabelText("prompt")).toHaveValue("prompt-1"));
+        const state = setup(5);
+        let finishCopy!: () => void;
+        mockInvokeHandler("copy_assistant", () => new Promise(resolve => { finishCopy = () => resolve(detail(4)); }));
+        await waitFor(() => expect(screen.getByLabelText("prompt")).toHaveValue("prompt-5"));
+        fireEvent.click(screen.getByRole("button", { name: "copy" }));
         state.removeFirst();
         await act(async () => { await emit("assistant_list_changed"); });
-        await waitFor(() => expect(screen.getByTestId("selected")).toHaveTextContent("2"));
-        fireEvent.click(screen.getByRole("button", { name: "copy" }));
+        await state.waitForFallback();
+        await act(async () => finishCopy());
         await waitFor(() => expect(screen.getByLabelText("prompt")).toHaveValue("prompt-4"));
         await act(async () => { state.resolve(config(2)); });
         expect(screen.getByTestId("selected")).toHaveTextContent("4");
@@ -177,7 +214,7 @@ describe("AssistantConfig sync selection", () => {
         await waitFor(() => expect(screen.getByLabelText("prompt")).toHaveValue("prompt-1"));
         state.removeFirst();
         await act(async () => { await emit("assistant_list_changed"); });
-        await waitFor(() => expect(screen.getByTestId("selected")).toHaveTextContent("2"));
+        await state.waitForFallback();
         await act(async () => { state.resolve(config(2)); });
         await waitFor(() => expect(screen.getByLabelText("prompt")).toHaveValue("prompt-2"));
         expect(screen.getByLabelText("plugin")).toHaveValue("plugin-2");
@@ -189,7 +226,7 @@ describe("AssistantConfig sync selection", () => {
         await waitFor(() => expect(screen.getByLabelText("prompt")).toHaveValue("prompt-1"));
         state.removeFirst();
         await act(async () => { await emit("assistant_list_changed"); });
-        await waitFor(() => expect(screen.getByTestId("selected")).toHaveTextContent("2"));
+        await state.waitForFallback();
         fireEvent.click(screen.getByRole("button", { name: "assistant-3" }));
         await waitFor(() => expect(screen.getByLabelText("prompt")).toHaveValue("prompt-3"));
         await act(async () => { state.resolve(config(2)); });

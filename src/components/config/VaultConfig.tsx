@@ -2,7 +2,8 @@ import { useCallback, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { AlertTriangle, ArrowRight, KeyRound, Plus, ShieldOff } from "lucide-react";
-import { ConfigPageLayout, EmptyState, ListItemButton, SidebarList, ConfigPageLoading } from "@/components/common";
+import { ConfigPageLayout, EmptyState, ListItemButton, SidebarList } from "@/components/common";
+import { SettingsListLoading, SettingsLoading } from "./SettingsLoading";
 import type { SelectOption } from "@/components/common";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import FormDialog from "@/components/FormDialog";
@@ -73,6 +74,7 @@ interface CreateState {
 const blankCreate = (): CreateState => ({ name: "", key: "", keyEdited: false, description: "", value: "" });
 
 export default function VaultConfig({ navigateTo }: VaultConfigProps) {
+    const [readFailed, setReadFailed] = useState(false);
     const [capability, setCapability] = useState<VaultCapability | null>(null);
     const [items, setItems] = useState<VaultItem[]>([]);
     const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -97,13 +99,22 @@ export default function VaultConfig({ navigateTo }: VaultConfigProps) {
     const keys = useMemo(() => items.map((item) => item.key), [items]);
 
     const refresh = useCallback(async (isCurrent: () => boolean) => {
+        setReadFailed(false);
         const nextCapability = await invoke<VaultCapability>("vault_capability");
         const nextItems = nextCapability.available ? await invoke<VaultItem[]>("vault_list") : [];
         if (!isCurrent()) return;
         setCapability(nextCapability);
         setItems(nextItems);
     }, []);
-    const reload = useDataRefresh({ events: ["vault_changed"], refresh, initial: true });
+    const reload = useDataRefresh({
+        events: ["vault_changed"],
+        refresh,
+        initial: true,
+        onError: (error) => {
+            setReadFailed(true);
+            toast.error("读取凭据保险箱失败: " + String(error));
+        },
+    });
 
     const selectedKey = selected?.id;
     const references = referenceState && referenceState.itemId === selectedKey ? referenceState.list : [];
@@ -264,19 +275,27 @@ export default function VaultConfig({ navigateTo }: VaultConfigProps) {
             searchValue={search}
             onSearchChange={setSearch}
             searchPlaceholder="搜索条目..."
-            addButton={addButton}
+            addButton={capability ? addButton : undefined}
         >
+            {!capability && !readFailed && <SettingsListLoading label="正在读取凭据列表" />}
             {filtered.map((item) => (
                 <ListItemButton key={item.id} isSelected={selected?.id === item.id} onClick={() => setSelectedId(item.id)}>
                     <span className="min-w-0 flex-1 truncate">{item.name}</span>
                     {item.status === "locked" && <span className="shrink-0 text-xs text-muted-foreground">待解锁</span>}
                 </ListItemButton>
             ))}
-            {filtered.length === 0 && <p className="px-3 py-6 text-center text-xs text-muted-foreground">没有匹配的条目</p>}
+            {capability && filtered.length === 0 && <p className="px-3 py-6 text-center text-xs text-muted-foreground">没有匹配的条目</p>}
         </SidebarList>
     );
 
-    if (!capability) return <ConfigPageLoading />;
+    if (!capability) {
+        return <ConfigPageLayout
+            sidebar={sidebar}
+            selectOptions={[]}
+            selectPlaceholder="选择条目"
+            content={<SettingsLoading retry={readFailed ? reload : undefined} />}
+        />;
+    }
 
     if (!capability.available) {
         return (

@@ -1,3 +1,4 @@
+import { SettingsListLoading, SettingsLoading } from "./SettingsLoading";
 import { useConnectionRefresh } from './apps/useConnectionRefresh';
 import { importDisabled } from './apps/connectionManagement';
 import { useDataRefresh } from "@/hooks/useDataRefresh";
@@ -27,7 +28,6 @@ import {
     SidebarList,
     ListItemButton,
     EmptyState,
-    ConfigPageLoading,
     SelectOption
 } from "../common";
 
@@ -89,6 +89,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
     // Loading states
     const [isRefreshing, setIsRefreshing] = useState(false);
     // 首次读取完成前不渲染空状态，避免先闪「还没有配置MCP服务器」
+    const [readFailed, setReadFailed] = useState(false);
     const [serversLoaded, setServersLoaded] = useState(false);
 
     // Tool expansion states
@@ -161,37 +162,44 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
         setAllServerTools(toolsMap);
     }, []);
 
-    useDataRefresh({
+    const retry = useDataRefresh({
         events: ["mcp_state_changed"],
-        identity: `${selectedServer?.id ?? ""}:${editingServer?.id ?? ""}`,
+        identity: `${selectedServer?.id ?? initialServerId ?? ""}:${editingServer?.id ?? ""}`,
         initial: true,
         refresh: async (isCurrent) => {
-            try {
-                await refreshMcpState(isCurrent);
-            } finally {
-                // 失败时错误由 onError 提示，这里只负责结束首次加载态
-                if (isCurrent()) setServersLoaded(true);
-            }
+            setReadFailed(false);
+            await refreshMcpState(isCurrent);
+            if (isCurrent()) setServersLoaded(true);
         },
-        onError: (error) => toast.error(`同步后刷新 MCP 配置失败: ${String(error)}`),
+        onError: (error) => {
+            setReadFailed(true);
+            toast.error(`读取 MCP 配置失败: ${String(error)}`);
+        },
     });
 
     async function refreshMcpState(isCurrent: () => boolean) {
         const servers = await invoke<MCPServer[]>("get_mcp_servers");
         const selected = servers.find((server) => server.id === (selectedServer?.id ?? initialServerId)) ?? (detailOnly ? null : servers[0]) ?? null;
-        const [tools, resources, prompts, allTools] = await Promise.all([
-            selected ? invoke<MCPServerTool[]>("get_mcp_server_tools", { serverId: selected.id }) : Promise.resolve([]),
+        if (!isCurrent()) return;
+        // 详情只需要当前服务和合并展示的 Office 工具。完整列表才需要全部工具用于搜索。
+        const group = compact ? findOfficeToolGroup(servers) : undefined;
+        const office = group && group.operation.id === selected?.id ? group.office : undefined;
+        const toolServers = detailOnly
+            ? servers.filter(server => server.id === selected?.id || server.id === office?.id)
+            : servers;
+        const [resources, prompts, toolEntries] = await Promise.all([
             selected ? invoke<MCPServerResource[]>("get_mcp_server_resources", { serverId: selected.id }) : Promise.resolve([]),
             selected ? invoke<MCPServerPrompt[]>("get_mcp_server_prompts", { serverId: selected.id }) : Promise.resolve([]),
-            Promise.all(servers.map(async (server) => [server.id, await invoke<MCPServerTool[]>("get_mcp_server_tools", { serverId: server.id })] as const)),
+            Promise.all(toolServers.map(async (server) => [server.id, await invoke<MCPServerTool[]>("get_mcp_server_tools", { serverId: server.id })] as const)),
         ]);
         if (!isCurrent()) return;
         setMcpServers(servers);
         setSelectedServer(selected);
-        setServerTools(tools);
+        const toolsByServer = new Map(toolEntries);
+        setServerTools(selected ? toolsByServer.get(selected.id) ?? [] : []);
         setServerResources(resources);
         setServerPrompts(prompts);
-        setAllServerTools(new Map(allTools));
+        setAllServerTools(toolsByServer);
         if (editingServer) {
             const updated = servers.find((server) => server.id === editingServer.id) ?? null;
             setEditingServer(updated);
@@ -524,6 +532,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
                 />
             }
         >
+            {!serversLoaded && !readFailed && <SettingsListLoading label="正在读取 MCP 列表" />}
             {filteredMcpServers.map((server) => (
                 <ListItemButton
                     key={server.id}
@@ -544,7 +553,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
                 </ListItemButton>
             ))}
         </SidebarList>
-    ), [filteredMcpServers, selectedServer?.id, handleSelectServer, handleTemplateSelect, handleJSONImport, searchQuery, isMobilePlatform]);
+    ), [serversLoaded, readFailed, filteredMcpServers, selectedServer?.id, handleSelectServer, handleTemplateSelect, handleJSONImport, searchQuery, isMobilePlatform]);
 
     // 右侧内容 - 使用 useMemo 避免重复创建（必须在条件返回之前）
     const content = useMemo(() => selectedServer ? (isMobileLayout ? (
@@ -802,7 +811,8 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
     ), [selectedServer, serverTools, serverPrompts, serverResources, expandedTools, isRefreshing, handleToggleServer, handleRefreshServerCapabilities, openEditServerDialog, handleDeleteServer, toggleToolExpansion, handleUpdateTool, handleUpdatePrompt, truncateText, isMobilePlatform, isMobileLayout, compact, onEditManaged, groupedOffice?.id]);
 
     if (!serversLoaded) {
-        return <ConfigPageLoading />;
+        if (detailOnly) return <SettingsLoading retry={readFailed ? retry : undefined} />;
+        return <ConfigPageLayout sidebar={sidebar} selectOptions={[]} content={<SettingsLoading retry={readFailed ? retry : undefined} />} />;
     }
 
     // 空状态

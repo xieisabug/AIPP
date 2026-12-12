@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AssistantConfig from "./AssistantConfig";
 import { buildAssistantFormValues, buildAssistantSaveDetail } from "./assistant/assistantEditorModel";
@@ -47,13 +47,34 @@ describe("AssistantConfig real form initialization", () => {
         expect(save({ prompt: "updated" })).toBeUndefined();
         expect(save({ tool_review_mode: "off" })?.value).toBe("off");
     });
-    it("should remain clean when opening and expanding an untouched assistant", async () => {
+    it("mounts secondary settings on first use and drops the previous assistant's panels when switching", async () => {
         mockInvokeHandler("get_assistants", () => [detail(1).assistant, detail(2).assistant]);
         mockInvokeHandler("get_assistant", args => detail(Number(args?.assistantId)));
+        mockInvokeHandler("get_filtered_models_for_select", () => []);
+        render(<AssistantConfig pluginList={[]} navigateTo={() => undefined} />);
+        await screen.findByDisplayValue("prompt-1");
+        expect(screen.queryByText("Skills")).toBeNull();
+        expect(screen.queryByText("Workspace")).toBeNull();
+        fireEvent.mouseDown(screen.getByRole("tab", { name: /能力与工具/ }), { button: 0 });
+        const skills = await screen.findByText("Skills");
+        fireEvent.mouseDown(screen.getByRole("tab", { name: /权限与工作区/ }), { button: 0 });
+        expect(await screen.findByText("Workspace")).toBeVisible();
+        expect(skills).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "assistant-2" }));
+        await screen.findByDisplayValue("prompt-2");
+        expect(screen.getByRole("tab", { name: /角色与模型/ })).toHaveAttribute("aria-selected", "true");
+        expect(screen.queryByText("Skills")).toBeNull();
+        expect(screen.queryByText("Workspace")).toBeNull();
+    });
+    it("should remain clean when opening and expanding an untouched assistant", async () => {
+        mockInvokeHandler("get_assistants", () => [detail(1).assistant, detail(2).assistant]);
+        const readDetail = vi.fn((args?: Record<string, unknown>) => detail(Number(args?.assistantId)));
+        mockInvokeHandler("get_assistant", readDetail);
         let resolvePlugin!: (value: unknown[]) => void;
         const pendingPlugin = new Promise<unknown[]>(resolve => { resolvePlugin = resolve; });
         mockInvokeHandler("get_plugin_assistant_configs", args => Number(args?.assistantId) === 2 ? pendingPlugin : []);
-        mockInvokeHandler("get_all_feature_config", () => [{ id: 1, feature_code: "experimental", key: "dynamic_mcp_loading_enabled", value: "true" }]);
+        const readFeatures = vi.fn(() => [{ id: 1, feature_code: "experimental", key: "dynamic_mcp_loading_enabled", value: "true" }]);
+        mockInvokeHandler("get_all_feature_config", readFeatures);
         mockInvokeHandler("get_filtered_models_for_select", () => [{ id: 1, name: "Test", code: "test", llm_provider_id: 1 }]);
         render(<AssistantConfig pluginList={plugins} navigateTo={() => undefined} />);
         await screen.findByRole("tab", { name: /参数与高级/ });
@@ -61,10 +82,20 @@ describe("AssistantConfig real form initialization", () => {
         expect(screen.queryByText("未保存")).toBeNull();
         fireEvent.mouseDown(screen.getByRole("tab", { name: /参数与高级/ }), { button: 0 });
         fireEvent.mouseDown(screen.getByRole("tab", { name: /权限与工作区/ }), { button: 0 });
+        const card = screen.getByRole("heading", { name: "assistant-1" }).closest("[data-aipp-config-section]");
+        const tab = screen.getByRole("tab", { name: /参数与高级/ });
+        expect(readFeatures).toHaveBeenCalledOnce();
         fireEvent.click(screen.getByRole("button", { name: "assistant-2" }));
-        await screen.findByText("正在加载助手配置…");
-        expect(screen.queryByRole("tab", { name: /参数与高级/ })).toBeNull();
+        await waitFor(() => expect(card).toHaveAttribute("aria-busy", "true"));
+        expect(card).toHaveAttribute("inert");
+        expect(tab).toBeVisible();
+        expect(screen.queryByText("正在加载助手配置…")).toBeNull();
+        expect(screen.getByDisplayValue("prompt-1")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "assistant-2" }));
+        expect(readDetail).toHaveBeenCalledTimes(2);
         await act(async () => { resolvePlugin([]); });
+        expect(card).not.toHaveAttribute("inert");
+        expect(screen.getByRole("heading", { name: "assistant-2" })).toBeVisible();
         await screen.findByRole("button", { name: /编辑资料与形象/ });
         fireEvent.mouseDown(screen.getByRole("tab", { name: /权限与工作区/ }), { button: 0 });
         expect(screen.getByText("人工审核")).toBeInTheDocument();

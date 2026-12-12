@@ -88,7 +88,7 @@ interface AssistantFormRendererProps {
     /** Value-based dirty state from AssistantConfig (overrides RHF formState.isDirty). */
     isDirty: boolean;
     isSaving?: boolean;
-    isLoading?: boolean;
+    isSwitching?: boolean;
     assistantConfigApi: AssistantConfigApi;
     onSave: () => void;
     onDiscard?: () => void;
@@ -106,7 +106,7 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
     form,
     isDirty,
     isSaving,
-    isLoading,
+    isSwitching = false,
     assistantConfigApi,
     onSave,
     onDiscard,
@@ -117,15 +117,21 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
     navigateTo,
 }) => {
     const mobile = useIsMobilePlatform();
-    const [activeTab, setActiveTab] = useState<AssistantTabId>("role");
     const [compatibility, setCompatibility] = useState<{ id: number; reasons: string[] } | null>(null);
     const assistantId = currentAssistant?.assistant.id;
     const assistantType = currentAssistant?.assistant.assistant_type ?? 0;
 
-    // Reset tab back to role when switching to a different assistant
-    useEffect(() => {
-        setActiveTab("role");
-    }, [assistantId]);
+    // 未打开的页签不挂载。首次打开后保留控件和未保存的输入，切换助手时重置。
+    const [tabs, setTabs] = useState<{ id?: number; active: AssistantTabId; visited: Set<AssistantTabId> }>(
+        () => ({ id: assistantId, active: "role", visited: new Set(["role"]) })
+    );
+    if (tabs.id !== assistantId) {
+        setTabs({ id: assistantId, active: "role", visited: new Set(["role"]) });
+    }
+    const activeTab = tabs.active;
+    const setActiveTab = (active: AssistantTabId) => {
+        setTabs({ id: assistantId, active, visited: new Set(tabs.visited).add(active) });
+    };
 
     useEffect(() => {
         if (!mobile || assistantId == null) return;
@@ -159,8 +165,8 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
         [formConfig]
     );
     const hasMcpSelect = useMemo(
-        () => formConfig.some((item) => String(item.config.type) === "mcp-select"),
-        [formConfig]
+        () => formConfig.some(item => String(item.config.type) === "mcp-select" && tabs.visited.has(classifyAssistantFieldTab(item))),
+        [formConfig, tabs.visited]
     );
 
     const { models, loading: modelsLoading, error: modelsError } = useFilteredModels(assistantType, hasModelSelect);
@@ -222,7 +228,6 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
     if (!currentAssistant) {
         return null;
     }
-    if (isLoading) return <p role="status" className="p-6 text-sm text-muted-foreground">正在加载助手配置…</p>;
 
     if (mobile && compatibility?.id !== assistantId) {
         return <p role="status" className="p-6 text-sm text-muted-foreground">正在检查助手兼容性…</p>;
@@ -274,7 +279,12 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
     const isDefaultAssistant = defaultNewChatAssistantId === assistantId;
 
     return (
-        <Card className="bottom-space border-border shadow-none" data-aipp-config-section>
+        <Card
+            className="bottom-space border-border shadow-none transition-opacity aria-busy:opacity-60 aria-busy:delay-150"
+            data-aipp-config-section
+            aria-busy={isSwitching}
+            inert={isSwitching}
+        >
             {/* 身份头栏 */}
             <CardHeader className="border-b border-border/60 pb-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
@@ -399,7 +409,7 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
             </CardHeader>
 
             <CardContent className="pt-4">
-                <Form {...form}>
+                <Form key={assistantId} {...form}>
                     <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as AssistantTabId)} className="space-y-5">
                         <TabsList className="flex h-auto w-full flex-wrap justify-start gap-1 bg-muted/60 p-1">
                             <TabsTrigger value="role" className="gap-1.5 text-xs sm:text-sm">
@@ -443,7 +453,7 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
                         {/* Tab 2: 能力与工具 */}
                         <TabsContent
                             value="tools"
-                            forceMount
+                            forceMount={tabs.visited.has("tools") || undefined}
                             className={`mt-0 space-y-5 ${activeTab !== "tools" ? "hidden" : ""}`}
                         >
                             {butlerEnabled ? (
@@ -468,7 +478,7 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
                         {/* Tab 3: 权限与工作区 */}
                         <TabsContent
                             value="permissions"
-                            forceMount
+                            forceMount={tabs.visited.has("permissions") || undefined}
                             className={`mt-0 space-y-5 ${activeTab !== "permissions" ? "hidden" : ""}`}
                         >
                             {assistantType === 4 && agentProviderId && agentProviderId !== "-1" ? (
@@ -500,7 +510,7 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
                         {/* Tab 4: 参数与高级 */}
                         <TabsContent
                             value="advanced"
-                            forceMount
+                            forceMount={tabs.visited.has("advanced") || undefined}
                             className={`mt-0 space-y-6 ${activeTab !== "advanced" ? "hidden" : ""}`}
                         >
                             {groupedFields.advancedBuiltin.length > 0 ? (
@@ -550,7 +560,7 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
                                 <div className="flex items-center gap-2">
                                     <Button
                                         type="button"
-                                        disabled={!isDirty || isSaving}
+                                        disabled={isSwitching || !isDirty || isSaving}
                                         onClick={onSave}
                                         className="bg-primary text-primary-foreground hover:bg-primary/90"
                                     >
@@ -560,7 +570,7 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
                                         <Button
                                             type="button"
                                             variant="outline"
-                                            disabled={isSaving}
+                                            disabled={isSwitching || isSaving}
                                             onClick={onDiscard}
                                         >
                                             放弃更改

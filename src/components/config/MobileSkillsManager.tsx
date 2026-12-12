@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -6,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { fileErrorMessage, mobileFileAction } from "@/services/mobileFileService";
 import type { ScannedSkill, SkillWithConfig } from "@/data/Skill";
 import { useSkillsMcpValidation } from "@/hooks/useSkillsMcpValidation";
-import ConfigPageLoading from "@/components/common/ConfigPageLoading";
+import { SettingsLoading } from "./SettingsLoading";
 
 export default function MobileSkillsManager({ assistantId }: { assistantId?: number }) {
     const [skills, setSkills] = useState<ScannedSkill[]>([]);
@@ -20,15 +21,33 @@ export default function MobileSkillsManager({ assistantId }: { assistantId?: num
     const [confirmUninstall, setConfirmUninstall] = useState(false);
     // 首次读取完成前不显示「尚未安装技能」
     const [loaded, setLoaded] = useState(false);
+    const [failed, setFailed] = useState(false);
     const detailRef = useRef<HTMLElement>(null);
     const { enableOperationMcpAndSkill } = useSkillsMcpValidation();
-    const refresh = async () => {
-        setSkills(await invoke<ScannedSkill[]>("scan_skills"));
-        if (assistantId) setBound(await invoke<SkillWithConfig[]>("get_assistant_skills", { assistantId }));
+    const refresh = async (isCurrent: () => boolean = () => true) => {
+        const [scanned, bindings] = await Promise.all([
+            invoke<ScannedSkill[]>("scan_skills"),
+            assistantId ? invoke<SkillWithConfig[]>("get_assistant_skills", { assistantId }) : [],
+        ]);
+        if (!isCurrent()) return;
+        setSkills(scanned);
+        setBound(bindings);
+        setLoaded(true);
     };
-    useEffect(() => {
-        void refresh().catch(error => toast.error(fileErrorMessage(error))).finally(() => setLoaded(true));
-    }, [assistantId]);
+    const loadSkills = useDataRefresh({
+        events: [],
+        identity: assistantId,
+        initial: true,
+        onInvalidate: () => {
+            setLoaded(false);
+            setFailed(false);
+        },
+        refresh,
+        onError: error => {
+            setFailed(true);
+            toast.error(fileErrorMessage(error));
+        },
+    });
     useEffect(() => {
         let active = true;
         setContent(""); setCompatibility("");
@@ -42,9 +61,9 @@ export default function MobileSkillsManager({ assistantId }: { assistantId?: num
         if (selected) requestAnimationFrame(() => detailRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }));
         return () => { active = false; };
     }, [selected]);
-    const run = async (operation: () => Promise<void>) => {
+    const run = async (operation?: () => Promise<void>) => {
         setBusy(true);
-        try { await operation(); await refresh(); } catch (error) { toast.error(fileErrorMessage(error)); }
+        try { if (operation) await operation(); await refresh(); } catch (error) { toast.error(fileErrorMessage(error)); }
         finally { setBusy(false); }
     };
     const importZip = () => run(async () => {
@@ -76,11 +95,11 @@ export default function MobileSkillsManager({ assistantId }: { assistantId?: num
     const visibleSkills = keyword
         ? skills.filter(skill => skill.display_name.toLowerCase().includes(keyword) || skill.identifier.toLowerCase().includes(keyword))
         : skills;
-    if (!loaded) return <ConfigPageLoading />;
     return <div className="flex flex-col gap-4 p-4 safe-bottom overflow-auto h-full">
         <h2 className="text-lg font-semibold">应用内技能</h2>
         <p className="text-sm text-muted-foreground">技能保存在此应用内，重启后保留。安装不代表可执行；本地脚本在 Android 不可执行。ZIP 上限 20 MiB，解压上限 50 MiB。</p>
-        <div className="flex gap-2"><Button className="min-h-11" disabled={busy} onClick={() => void importZip()}>导入 ZIP</Button><Button className="min-h-11" variant="outline" disabled={busy} onClick={() => void run(refresh)}>刷新</Button></div>
+        {!loaded ? <SettingsLoading retry={failed ? loadSkills : undefined} /> : <>
+        <div className="flex gap-2"><Button className="min-h-11" disabled={busy} onClick={() => void importZip()}>导入 ZIP</Button><Button className="min-h-11" variant="outline" disabled={busy} onClick={() => void run()}>刷新</Button></div>
         <Input className="min-h-11" type="url" inputMode="url" enterKeyHint="go" value={url} onChange={event => setUrl(event.target.value)}
             onKeyDown={event => { if (event.key === "Enter" && url.trim() && !busy) { event.preventDefault(); void installUrl(); } }}
             placeholder="HTTPS 技能压缩包地址" aria-label="技能压缩包地址" />
@@ -114,5 +133,6 @@ export default function MobileSkillsManager({ assistantId }: { assistantId?: num
         </div>)}
         {!skills.length && <p className="text-sm text-muted-foreground">尚未安装技能</p>}
         {skills.length > 0 && !visibleSkills.length && <p className="text-sm text-muted-foreground">没有匹配的技能</p>}
+        </>}
     </div>;
 }

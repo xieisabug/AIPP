@@ -187,6 +187,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
 
     const loadStatus = useCallback(
         async (syncFormValues = false) => {
+            if (syncFormValues) setStatusReadError(null);
             const revision = ++statusRevision.current;
             try {
                 const nextStatus = await invoke<SyncStatus>("get_sync_status");
@@ -652,6 +653,9 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                 {/* 卡片 2：跨设备同步 */}
                 <SettingsGroup
                     id="sync-connection"
+                    loading={!status}
+                    loadError={statusReadError}
+                    retry={() => void loadStatus(true)}
                     title="跨设备同步"
                     description="连接自建 AIPP sync-server 实现多设备实时同步，或保持仅本机存储。"
                 >
@@ -1066,7 +1070,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
             <ConfigSaveFooter>
                 <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
-                        <Button type="button" disabled={saving} onClick={() => void handleSave()}>
+                        <Button type="button" disabled={!status || saving} onClick={() => void handleSave()}>
                             {saving ? "保存中..." : "保存配置"}
                         </Button>
                         {hasUnsavedConnectionChanges ? (

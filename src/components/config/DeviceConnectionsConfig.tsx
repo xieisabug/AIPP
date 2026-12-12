@@ -74,14 +74,14 @@ export default function DeviceConnectionsConfig() {
         const timer = window.setTimeout(() => setQr(""), 300_000);
         return () => window.clearTimeout(timer);
     }, [qr]);
-    async function act(action: () => Promise<void>) {
+    async function act(action?: () => Promise<void>) {
         setBusy(true); setError("");
-        try { await action(); await refresh(); } catch (e) { setError(String(e)); } finally { setBusy(false); }
+        try { if (action) await action(); await refresh(); } catch (e) { setError(String(e)); } finally { setBusy(false); }
     }
     const chosen = status?.addresses.includes(address) ? address : status?.addresses[0] ?? "";
-    return <SettingsPageShell title="设备互联" description="允许已配对的手机通过局域网连接这台电脑。">
+    return <SettingsPageShell loading={!status && !error} title="设备互联" description="允许已配对的手机通过局域网连接这台电脑。">
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {!status ? <Button variant="outline" onClick={() => void act(refresh)}>重新读取连接状态</Button> :
+        {!status ? <Button variant="outline" onClick={() => void act()}>重新读取连接状态</Button> :
             <div className="max-w-xl space-y-5">
                 {status.listening ? <div className="space-y-3">
                     <p>{status.listening.name} · 正在监听 {status.listening.address}</p>
@@ -97,7 +97,7 @@ export default function DeviceConnectionsConfig() {
                         <SelectContent>{status.addresses.map(ip => <SelectItem key={ip} value={ip}>{ip}</SelectItem>)}</SelectContent>
                     </Select>
                     {!chosen && <p className="text-sm">请连接局域网后重新检测网卡。</p>}
-                    <Button variant="outline" disabled={busy} onClick={() => void act(refresh)}>重新检测</Button>{" "}
+                    <Button variant="outline" disabled={busy} onClick={() => void act()}>重新检测</Button>{" "}
                     <Button disabled={busy || !chosen || !name.trim()} onClick={() => void act(async () => {
                         await invoke("bridge_start", { name: name.trim(), address: chosen }); localStorage.setItem("host-bridge-name", name.trim());
                     })}>允许手机连接此电脑</Button>

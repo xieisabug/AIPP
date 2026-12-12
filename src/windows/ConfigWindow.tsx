@@ -67,7 +67,9 @@ import SettingsSearch from "../components/config/SettingsSearch";
 
 // 各设置页按需动态加载，避免打开设置窗口时一次性解析全部页面代码
 const LLMProviderConfig = React.lazy(() => import("../components/config/LLMProviderConfig"));
-const AssistantConfig = React.lazy(() => import("../components/config/AssistantConfig"));
+const loadAssistantPage = () => import("../components/config/AssistantConfig");
+const AssistantConfig = React.lazy(loadAssistantPage);
+const prepareAssistantPage = () => { void loadAssistantPage().catch(() => undefined); };
 const ButlerPageConfig = React.lazy(() => import("../components/config/pages/ButlerPageConfig"));
 const MCPConfig = React.lazy(() => import("../components/config/ConnectedAppsConfig"));
 const SkillsConfig = React.lazy(() => import("../components/config/SkillsConfig"));
@@ -217,6 +219,10 @@ function ConfigWindow() {
     }, []);
 
     const [visitedMenus, setVisitedMenus] = useState<SettingsMenuId[]>([]);
+    // 首次进入时和菜单选中状态一起挂载页面，后续保留访问过的页面。
+    const mobilePages = mobileMenuOpen || visitedMenus.includes(selectedMenu)
+        ? visitedMenus
+        : [...visitedMenus, selectedMenu];
     useEffect(() => {
         if (isMobilePlatform && !mobileMenuOpen) {
             setVisitedMenus((previous) =>
@@ -255,20 +261,12 @@ function ConfigWindow() {
                 setMobileMenuOpen(false);
                 setSidebarOpen(false);
             };
-            if (!requestId) {
-                requestConfigLeave(() => {
-                    // 等助手页代码可用就直接换页，避免首次切换先显示整页加载占位。
-                    if (resolved.menu === "assistant-config") React.startTransition(navigate);
-                    else navigate();
-                });
+            // 按需加载的页面代码就绪后直接换页，不先切到整页的 Suspense 占位。
+            // 未保存确认框必须在当前页面显示，不能和切页一起延迟。
+            if (!canLeaveConfigNow(() => React.startTransition(navigate))) {
+                if (requestId) confirmNavigation(requestId);
                 return;
             }
-            // 有未保存的编辑时先显示原页上的确认框，否则等待目标页的表单就绪。
-            if (!canLeaveConfigNow(navigate)) {
-                confirmNavigation(requestId);
-                return;
-            }
-            // 在后台直接切到按需加载的页面，跳过 Suspense 先显示加载占位的等待。
             React.startTransition(() => {
                 setShowRequestId(requestId);
                 navigate();
@@ -446,6 +444,8 @@ function ConfigWindow() {
                                                 : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                                             }
                                         `}
+                                        onMouseEnter={item.id === "assistant-config" ? prepareAssistantPage : undefined}
+                                        onFocus={item.id === "assistant-config" ? prepareAssistantPage : undefined}
                                         onClick={() => onSelect(item.id)}
                                     >
                                         {active && (
@@ -602,7 +602,7 @@ function ConfigWindow() {
                     )}
                     <Suspense fallback={configPageFallback}>
                         {isMobilePlatform ? (
-                            visitedMenus.map((menu) => {
+                            mobilePages.map((menu) => {
                                 const Page = contentMap[menu];
                                 return (
                                     <div key={menu} hidden={mobileMenuOpen || menu !== selectedMenu} className="h-full min-h-0">

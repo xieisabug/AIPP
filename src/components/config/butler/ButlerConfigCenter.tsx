@@ -28,7 +28,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ConfigPageLoading } from "@/components/common";
+import { SettingsLoading } from "../SettingsLoading";
 import { ConfigFooterLayout, ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
 import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName } from "@/components/config/SettingsGroup";
 import SettingsLink from "@/components/config/SettingsLink";
@@ -83,7 +83,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     onSubNavConsumed,
     navigateTo,
 }) => {
-    const { featureConfig, saveFeatureConfig, loadFeatureConfig, loading } = useFeatureConfig();
+    const { featureConfig, saveFeatureConfig, loadFeatureConfig, loading, loadFailed, retry } = useFeatureConfig();
     const proactive = useButlerProactiveConfig();
 
     const [tab, setTab] = useState<ButlerTabId>("basic");
@@ -125,7 +125,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     useSettingsAnchorHighlight(anchor, () => setAnchor(null), `${tab}:${initialLoaded}`);
 
     useEffect(() => {
-        if (loading) return;
+        if (loading || loadFailed) return;
         const values = buildExperimentalConfigFormValues(featureConfig);
         const next = { ...values } as ExperimentalConfigFormState;
         if (baselineFormRef.current) {
@@ -139,12 +139,12 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         baselineFormRef.current = JSON.stringify(values);
         form.reset(next);
         setInitialLoaded(true);
-    }, [loading, featureConfig, form]);
+    }, [loading, loadFailed, featureConfig, form]);
 
     // 隐藏的 WebView 可能暂停动画帧，直接在表单首次渲染完成后通知设置窗口。
     useEffect(() => {
-        if (initialLoaded) onPageReady?.();
-    }, [initialLoaded, onPageReady]);
+        if (initialLoaded || loadFailed) onPageReady?.();
+    }, [initialLoaded, loadFailed, onPageReady]);
 
     const watched = form.watch();
     const butlerEnabled = isEnabledValue(watched.butler_experiment_enabled);
@@ -368,10 +368,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         />
     );
 
-    if (!initialLoaded) {
-        return <ConfigPageLoading />;
-    }
-
     const footerActions = (
         <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -405,33 +401,35 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                     管理桌面管家工作台、模型、可信工作区、主动整理与关怀、飞书接入及长期记忆。
                 </p>
             </div>
-            <div className="flex shrink-0 items-center gap-3">
-                {butlerEnabled ? (
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setIsOnboardingOpen(true)}
-                    >
-                        <Wand2 className="mr-1.5 h-3.5 w-3.5" />
-                        配置向导
-                    </Button>
-                ) : null}
-                <Controller
-                    control={form.control}
-                    name="butler_experiment_enabled"
-                    render={({ field }) => (
-                        <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-                            <Switch
-                                aria-label="启用总管家模式"
-                                checked={isEnabledValue(field.value)}
-                                onCheckedChange={(checked) => field.onChange(checked ? "true" : "false")}
-                            />
-                            <span>{isEnabledValue(field.value) ? "已启用" : "未启用"}</span>
-                        </label>
-                    )}
-                />
-            </div>
+            {initialLoaded && (
+                <div className="flex shrink-0 items-center gap-3">
+                    {butlerEnabled ? (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setIsOnboardingOpen(true)}
+                        >
+                            <Wand2 className="mr-1.5 h-3.5 w-3.5" />
+                            配置向导
+                        </Button>
+                    ) : null}
+                    <Controller
+                        control={form.control}
+                        name="butler_experiment_enabled"
+                        render={({ field }) => (
+                            <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
+                                <Switch
+                                    aria-label="启用总管家模式"
+                                    checked={isEnabledValue(field.value)}
+                                    onCheckedChange={(checked) => field.onChange(checked ? "true" : "false")}
+                                />
+                                <span>{isEnabledValue(field.value) ? "已启用" : "未启用"}</span>
+                            </label>
+                        )}
+                    />
+                </div>
+            )}
         </div>
     );
 
@@ -474,7 +472,9 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
             >
                 {headerBar}
 
-                {!butlerEnabled ? (
+                {!initialLoaded ? (
+                    <SettingsLoading retry={loadFailed ? retry : undefined} />
+                ) : !butlerEnabled ? (
                     <div className="space-y-5">
                         <div className="rounded-xl border border-dashed border-border bg-muted/20 p-6 text-center space-y-3">
                             <p className="text-sm font-medium">总管家模式尚未启用</p>
@@ -802,7 +802,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                     </div>
                 )}
 
-                {tab !== "memory" ? <ConfigSaveFooter>{footerActions}</ConfigSaveFooter> : null}
+                {initialLoaded && tab !== "memory" ? <ConfigSaveFooter>{footerActions}</ConfigSaveFooter> : null}
             </Tabs>
 
             <ButlerOnboardingWizard

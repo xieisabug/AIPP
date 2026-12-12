@@ -77,14 +77,10 @@ export default function ButlerSortableList({ rows, onReorderAssistants }: Props)
     const rowTransition = reduced ? { duration: 0 } : { duration: 0.24, ease: ROW_EASE };
 
     if (saved === null) return null;
-    return <div><AnimatePresence initial={false}>{ordered.map((id, index) => {
+    const rowClass = "group/sort relative flex items-center overflow-hidden";
+    const items = ordered.map((id, index) => {
         const row = byId.get(id)!;
-        return <motion.div key={id} data-butler-sort-id={id} layout={reduced ? false : "position"}
-            initial={reduced ? false : { opacity: 0, height: 0, y: 6 }}
-            animate={{ opacity: 1, height: "auto", y: 0 }}
-            exit={reduced ? { opacity: 0 } : { opacity: 0, height: 0, y: -4 }}
-            transition={rowTransition}
-            className="group/sort relative flex items-center overflow-hidden">
+        const children = <>
             <div className="min-w-0 flex-1">{row.content}</div>
             {ordered.length > 1 &&
             <button type="button" disabled={!loaded} aria-label={`调整顺序：${row.label}`}
@@ -115,6 +111,15 @@ export default function ButlerSortableList({ rows, onReorderAssistants }: Props)
                     if (ordered[index + delta]) move(id, ordered[index + delta], delta > 0);
                 }}><GripVertical size={14}/></button>}
             {target?.id === id && <span className={`pointer-events-none absolute inset-x-0 h-0.5 bg-primary ${target.after ? "bottom-0" : "top-0"}`}/>}
-        </motion.div>;
-    })}</AnimatePresence></div>;
+        </>;
+        // 设置里的选择、搜索和编辑不需要逐行测量布局；拖动和键盘排序沿用同一套逻辑。
+        if (assistantsOnly) return <div key={id} data-butler-sort-id={id} className={rowClass}>{children}</div>;
+        return <motion.div key={id} data-butler-sort-id={id} layout={reduced ? false : "position"}
+            initial={reduced ? false : { opacity: 0, height: 0, y: 6 }}
+            animate={{ opacity: 1, height: "auto", y: 0 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, height: 0, y: -4 }}
+            transition={rowTransition}
+            className={rowClass}>{children}</motion.div>;
+    });
+    return <div>{assistantsOnly ? items : <AnimatePresence initial={false}>{items}</AnimatePresence>}</div>;
 }

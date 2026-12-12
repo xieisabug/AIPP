@@ -1,5 +1,6 @@
+import { SettingsListLoading, SettingsLoading } from "./SettingsLoading";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
-import React, { useCallback, useState, useMemo } from 'react';
+import React, { useCallback, useState, useMemo, useRef } from 'react';
 import { invoke } from "@tauri-apps/api/core";
 import { withConsent, type Consent } from '@/utils/consent';
 import LLMProviderConfigForm from "./LLMProviderConfigForm";
@@ -25,7 +26,6 @@ import {
     SidebarList,
     ListItemButton,
     EmptyState,
-    ConfigPageLoading,
     SelectOption
 } from "../common";
 
@@ -66,22 +66,29 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
     const [providerFilter, setProviderFilter] = useState<"all" | "api" | "local">("all");
     // 首次列表读取完成前不渲染空状态，避免先闪「还没有配置提供商」
     const [providersLoaded, setProvidersLoaded] = useState(false);
+    const [providerReadFailed, setProviderReadFailed] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     // 有搜索输入时才动态加载 pinyin-pro，加载完成后触发重新过滤
     const pinyinReady = usePinyinReady(searchQuery.trim().length > 0);
 
-    const getLLMProviderList = useCallback((isCurrent: () => boolean = () => true) => {
+    // 首次读取期间也能新建或导入，迟到的旧列表不能覆盖新选择。
+    const listRevision = useRef(0);
+    const getLLMProviderList = useCallback((isCurrent: () => boolean = () => true, preferredId?: number) => {
+        const revision = ++listRevision.current;
+        setProviderReadFailed(false);
         return invoke<Array<LLMProvider>>('get_llm_providers')
             .then((providers) => {
-                if (!isCurrent()) return;
+                if (!isCurrent() || revision !== listRevision.current) return;
                 setLLMProviders(providers);
-                setSelectedProvider((current) => providers.find((p) => p.id === current?.id) ?? providers[0] ?? null);
+                setProvidersLoaded(true);
+                setSelectedProvider(current =>
+                    providers.find(provider => provider.id === (preferredId ?? current?.id)) ?? providers[0] ?? null
+                );
             })
             .catch((e) => {
+                if (!isCurrent() || revision !== listRevision.current) return;
+                setProviderReadFailed(true);
                 toast.error('获取大模型提供商失败: ' + e);
-            })
-            .finally(() => {
-                if (isCurrent()) setProvidersLoaded(true);
             });
     }, []);
 
@@ -124,15 +131,8 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
 
     // 向导完成：刷新列表并选中新提供商
     const handleProviderCreated = useCallback((providerId: number) => {
-        invoke<Array<LLMProvider>>('get_llm_providers')
-            .then((providers) => {
-                setLLMProviders(providers);
-                setSelectedProvider(providers.find((p) => p.id === providerId) ?? providers[0] ?? null);
-            })
-            .catch((e) => {
-                toast.error('获取大模型提供商失败: ' + e);
-            });
-    }, []);
+        void getLLMProviderList(undefined, providerId);
+    }, [getLLMProviderList]);
 
     const [confirmDialogIsOpen, setConfirmDialogIsOpen] = useState(false);
     const [deleteLLMProviderId, setDeleteLLMProviderId] = useState<number | null>(null);
@@ -383,6 +383,7 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
             searchPlaceholder="搜索提供商..."
             addButton={addButton}
         >
+            {!providersLoaded && !providerReadFailed && <SettingsListLoading label="正在加载提供商列表" />}
             {hasLocalProviders ? (
                 <div className="mb-2 flex items-center gap-1 px-1">
                     {([
@@ -421,7 +422,7 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
                 filteredProviders.map(renderProviderButton)
             )}
         </SidebarList>
-    ), [filteredProviders, apiProviders, localAgentProviders, hasLocalProviders, providerFilter, renderProviderButton, addButton, searchQuery]);
+    ), [providersLoaded, providerReadFailed, filteredProviders, apiProviders, localAgentProviders, hasLocalProviders, providerFilter, renderProviderButton, addButton, searchQuery]);
 
     const selectedProviderApiType = selectedProvider ? PROVIDER_API_TYPES.find(type => type.value === selectedProvider.api_type)?.label || selectedProvider.api_type : "";
 
@@ -450,14 +451,10 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
         />
     ), [selectedProvider, LLMProviders, selectedProviderApiType, handleToggle, openConfirmDialog, handleShareProvider, handleRenameProvider]);
 
-    if (!providersLoaded) {
-        return <ConfigPageLoading />;
-    }
-
     // 空状态与列表共用同一棵树：向导创建草稿后列表从空变为非空时，向导不能被卸载
     return (
         <>
-            {LLMProviders.length === 0 ? (
+            {providersLoaded && LLMProviders.length === 0 ? (
                 <ConfigPageLayout
                     sidebar={null}
                     content={
@@ -497,7 +494,7 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
             ) : (
                 <ConfigPageLayout
                     sidebar={sidebar}
-                    content={content}
+                    content={providersLoaded ? content : <SettingsLoading retry={providerReadFailed ? refreshProviders : undefined} />}
                     selectOptions={selectOptions}
                     selectedOptionId={selectedProvider?.id.toString()}
                     onSelectOption={handleSelectFromDropdown}
