@@ -1157,6 +1157,7 @@ pub fn run() {
             get_selected,
             open_config_window,
             crate::window::take_config_navigation,
+            crate::window::config_navigation_ready,
             #[cfg(desktop)]
             crate::window::hide_config_window,
             open_chat_ui_window,

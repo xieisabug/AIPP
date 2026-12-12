@@ -773,10 +773,43 @@ pub struct ConfigNavigation {
     menu: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     sub_nav: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    show_request_id: Option<String>,
 }
 
 #[derive(Default)]
-pub struct PendingConfigNavigation(std::sync::Mutex<Option<ConfigNavigation>>);
+pub struct PendingConfigNavigation(std::sync::Mutex<ConfigNavigationState>);
+
+#[derive(Default)]
+struct ConfigNavigationState {
+    destination: Option<ConfigNavigation>,
+    ready: Option<(String, tokio::sync::oneshot::Sender<()>)>,
+}
+
+impl ConfigNavigationState {
+    fn replace(&mut self, target: Option<ConfigNavigation>) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        // 新的打开请求或关闭窗口会取消上一次等待。旧表单迟到的通知不能重新打开窗口。
+        self.ready = None;
+        self.destination = target;
+        let destination = self.destination.as_mut()?;
+        if !cfg!(desktop) || destination.menu != "butler-config" {
+            return None;
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        destination.show_request_id = Some(id.clone());
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        self.ready = Some((id, sender));
+        Some(receiver)
+    }
+
+    fn confirm(&mut self, request_id: &str) {
+        if self.ready.as_ref().is_some_and(|(id, _)| id == request_id) {
+            if let Some((_, sender)) = self.ready.take() {
+                let _ = sender.send(());
+            }
+        }
+    }
+}
 
 #[cfg(desktop)]
 #[tauri::command]
@@ -785,7 +818,7 @@ pub fn hide_config_window(window: tauri::WebviewWindow, pending: tauri::State<'_
         return Err("只有设置窗口可以执行此操作".into());
     }
     window.hide().map_err(|e| format!("隐藏设置窗口失败：{e}"))?;
-    pending.0.lock().unwrap().take();
+    pending.0.lock().unwrap().replace(None);
     Ok(())
 }
 
@@ -797,7 +830,20 @@ pub fn take_config_navigation(
     if window.label() != "config" {
         return Err("只有设置窗口可以读取待处理的设置导航".into());
     }
-    Ok(pending.0.lock().unwrap().take())
+    Ok(pending.0.lock().unwrap().destination.take())
+}
+
+#[tauri::command]
+pub fn config_navigation_ready(
+    window: tauri::WebviewWindow,
+    pending: tauri::State<'_, PendingConfigNavigation>,
+    request_id: String,
+) -> Result<(), String> {
+    if window.label() != "config" {
+        return Err("只有设置窗口可以确认设置导航".into());
+    }
+    pending.0.lock().unwrap().confirm(&request_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -806,32 +852,79 @@ pub async fn open_config_window(
     source_window: tauri::WebviewWindow,
     navigation: Option<ConfigNavigation>,
 ) -> Result<(), String> {
-    if let Some(window) = app_handle.get_webview_window("config") {
-        debug!("Showing config window");
-        #[cfg(desktop)]
-        {
-            reposition_to_source_monitor(&app_handle, &window, &source_window);
-            if window.is_minimized().unwrap_or(false) {
-                window.unminimize().map_err(|e| format!("还原设置窗口失败：{e}"))?;
-            }
-            window.show().map_err(|e| format!("显示设置窗口失败：{e}"))?;
-            window.set_focus().map_err(|e| format!("聚焦设置窗口失败：{e}"))?;
-        }
-    } else {
-        // 窗口不存在时创建（正常情况下不应该发生，因为启动时已预创建）
-        debug!("Creating config window (fallback)");
-        create_config_window_with_visibility(&app_handle, true).map_err(|e| format!("创建设置窗口失败：{e}"))?;
+    if app_handle.get_webview_window("config").is_none() {
+        create_config_window_with_visibility(&app_handle, false).map_err(|e| format!("创建设置窗口失败：{e}"))?;
     }
-    if let Some(target) = navigation {
-        let pending = app_handle.state::<PendingConfigNavigation>();
-        let mut destination = pending.0.lock().unwrap();
-        *destination = Some(target);
-        if let Err(error) = app_handle.emit_to("config", "config-navigation-pending", ()) {
-            destination.take();
-            return Err(format!("通知设置窗口读取导航失败：{error}"));
+    #[cfg(desktop)]
+    let window = app_handle.get_webview_window("config").ok_or("找不到设置窗口")?;
+    #[cfg(desktop)]
+    reposition_to_source_monitor(&app_handle, &window, &source_window);
+
+    let pending = app_handle.state::<PendingConfigNavigation>();
+    let ready = {
+        let mut state = pending.0.lock().unwrap();
+        let ready = state.replace(navigation);
+        if state.destination.is_some() {
+            if let Err(error) = app_handle.emit_to("config", "config-navigation-pending", ()) {
+                state.replace(None);
+                return Err(format!("通知设置窗口读取导航失败：{error}"));
+            }
         }
+        ready
+    };
+    // 设置窗口通常已在后台显示提供商页。等总管家表单提交到 DOM 后再还原或显示窗口。
+    if let Some(ready) = ready {
+        match tokio::time::timeout(std::time::Duration::from_secs(10), ready).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return Ok(()),
+            Err(_) => {
+                let mut state = pending.0.lock().unwrap();
+                if state.ready.as_ref().is_some_and(|(_, sender)| sender.is_closed()) {
+                    state.replace(None);
+                }
+                return Err("等待总管家设置页面加载超时".into());
+            }
+        }
+    }
+    #[cfg(desktop)]
+    {
+        if window.is_minimized().unwrap_or(false) {
+            window.unminimize().map_err(|e| format!("还原设置窗口失败：{e}"))?;
+        }
+        window.show().map_err(|e| format!("显示设置窗口失败：{e}"))?;
+        window.set_focus().map_err(|e| format!("聚焦设置窗口失败：{e}"))?;
     }
     Ok(())
+}
+
+#[cfg(all(test, desktop))]
+mod config_navigation_tests {
+    use super::*;
+    use tokio::sync::oneshot::error::TryRecvError;
+
+    fn target(menu: &str) -> ConfigNavigation {
+        ConfigNavigation { menu: menu.into(), sub_nav: None, show_request_id: None }
+    }
+
+    #[test]
+    fn butler_waits_for_matching_form_while_normal_opens_do_not_wait() {
+        let mut state = ConfigNavigationState::default();
+        assert!(state.replace(None).is_none());
+        assert!(state.replace(Some(target("assistant-config"))).is_none());
+        let mut first = state.replace(Some(target("butler-config"))).unwrap();
+        let old = state.destination.take().unwrap().show_request_id.unwrap();
+        assert_eq!(first.try_recv(), Err(TryRecvError::Empty));
+        let mut second = state.replace(Some(target("butler-config"))).unwrap();
+        let current = state.destination.take().unwrap().show_request_id.unwrap();
+        assert_eq!(first.try_recv(), Err(TryRecvError::Closed));
+        state.confirm(&old);
+        assert_eq!(second.try_recv(), Err(TryRecvError::Empty));
+        state.confirm(&current);
+        assert_eq!(second.try_recv(), Ok(()));
+        let mut closing = state.replace(Some(target("butler-config"))).unwrap();
+        state.replace(None);
+        assert_eq!(closing.try_recv(), Err(TryRecvError::Closed));
+    }
 }
 
 #[tauri::command]

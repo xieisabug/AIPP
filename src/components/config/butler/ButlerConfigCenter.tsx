@@ -66,6 +66,7 @@ const HELPER_MODEL_NONE = "__none__";
 type ButlerTabId = "basic" | "workspaces" | "proactive" | "feishu" | "advanced" | "memory";
 
 interface ButlerConfigCenterProps {
+    onPageReady?: () => void;
     /** Register configLeaveGuard when running as a top-level settings page. */
     enableLeaveGuard?: boolean;
     subNav?: string;
@@ -76,6 +77,7 @@ interface ButlerConfigCenterProps {
 const isEnabledValue = (value: unknown) => value === true || value === "true";
 
 export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
+    onPageReady,
     enableLeaveGuard = false,
     subNav,
     onSubNavConsumed,
@@ -138,6 +140,11 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         form.reset(next);
         setInitialLoaded(true);
     }, [loading, featureConfig, form]);
+
+    // 隐藏的 WebView 可能暂停动画帧，直接在表单首次渲染完成后通知设置窗口。
+    useEffect(() => {
+        if (initialLoaded) onPageReady?.();
+    }, [initialLoaded, onPageReady]);
 
     const watched = form.watch();
     const butlerEnabled = isEnabledValue(watched.butler_experiment_enabled);

@@ -113,6 +113,17 @@ const GROUP_ORDER: SettingsGroupId[] = ["core", "capabilities", "privacy", "syst
 
 const configPageFallback = <ConfigPageLoading />;
 
+interface ConfigDestination {
+    menu: string;
+    subNav?: string;
+    showRequestId?: string;
+}
+
+function confirmNavigation(requestId: string) {
+    void invoke("config_navigation_ready", { requestId })
+        .catch(error => toast.error(`确认设置导航失败：${error}`));
+}
+
 /** Windows 宽屏设置页顶部 40px 可拖动，窗口按钮居中。 */
 const WINDOWS_CONTENT_DRAG_HEIGHT = 40;
 const WINDOWS_CONTROLS_CENTER_Y = 20;
@@ -226,16 +237,37 @@ function ConfigWindow() {
 
     const [subNav, setSubNav] = useState<string | undefined>(undefined);
     const [pluginList, setPluginList] = useState<any[]>([]);
+    const [showRequestId, setShowRequestId] = useState<string>();
+    const onPageReady = useCallback(() => {
+        if (!showRequestId) return;
+        confirmNavigation(showRequestId);
+        setShowRequestId(undefined);
+    }, [showRequestId]);
 
     const navigateResolved = useCallback(
-        (rawMenu: string, rawSubNav?: string) => {
+        (rawMenu: string, rawSubNav?: string, requestId?: string) => {
             const resolved = resolveConfigNavigation(rawMenu, rawSubNav);
             if (!resolved || !contentMap[resolved.menu]) return;
             if (!availableMenuSet.has(resolved.menu)) return;
-            requestConfigLeave(() => {
+            const navigate = () => {
                 setSubNav(resolved.subNav);
                 goToSection(resolved.menu);
                 setMobileMenuOpen(false);
+                setSidebarOpen(false);
+            };
+            if (!requestId) {
+                requestConfigLeave(navigate);
+                return;
+            }
+            // 有未保存的编辑时先显示原页上的确认框，否则等待目标页的表单就绪。
+            if (!canLeaveConfigNow(navigate)) {
+                confirmNavigation(requestId);
+                return;
+            }
+            // 在后台直接切到按需加载的页面，跳过 Suspense 先显示加载占位的等待。
+            React.startTransition(() => {
+                setShowRequestId(requestId);
+                navigate();
             });
         },
         [availableMenuSet, goToSection]
@@ -244,6 +276,7 @@ function ConfigWindow() {
     const hideConfig = useCallback(async () => {
         try {
             await invoke("hide_config_window");
+            setShowRequestId(undefined);
             setSelectedMenu("llm-provider-config");
             setSubNav(undefined);
             setSidebarOpen(false);
@@ -281,8 +314,8 @@ function ConfigWindow() {
         const readDestination = async () => {
             if (!active) return;
             try {
-                const target = await invoke<{ menu: string; subNav?: string } | null>("take_config_navigation");
-                if (active && target) navigateRef.current(target.menu, target.subNav);
+                const target = await invoke<ConfigDestination | null>("take_config_navigation");
+                if (active && target) navigateRef.current(target.menu, target.subNav, target.showRequestId);
             } catch (error) {
                 if (active) toast.error(`读取设置导航失败：${error}`);
             }
@@ -589,6 +622,7 @@ function ConfigWindow() {
                         ) : (
                             <ConfigSectionContext.Provider value={selectedMenu}>
                                 <SelectedComponent
+                                    onPageReady={showRequestId ? onPageReady : undefined}
                                     pluginList={stablePluginList}
                                     navigateTo={navigateTo}
                                     subNav={subNav}
@@ -637,6 +671,7 @@ function ConfigWindow() {
                     <Suspense fallback={configPageFallback}>
                         <ConfigSectionContext.Provider value={selectedMenu}>
                             <SelectedComponent
+                                onPageReady={showRequestId ? onPageReady : undefined}
                                 pluginList={stablePluginList}
                                 navigateTo={navigateTo}
                                 subNav={subNav}

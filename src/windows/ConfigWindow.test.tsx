@@ -27,8 +27,17 @@ vi.mock("@/components/config/AssistantConfig", () => ({
 afterEach(clearAllMockHandlers);
 
 it.each([true, false])("selects the Butler menu when settings navigation arrives before mount: %s", async beforeMount => {
-    const destination = { menu: "butler-config" };
+    const destination = { menu: "butler-config", showRequestId: "first" };
     let pending: typeof destination | null = beforeMount ? destination : null;
+    const ready = vi.fn(() => ({
+        selected: document.querySelector('[aria-current="page"]')?.textContent,
+        form: screen.queryByRole("heading", { name: "总管家" }) !== null,
+    }));
+    mockInvokeHandler("config_navigation_ready", ready);
+    let finishLoad!: () => void;
+    const config = new Promise<never[]>(resolve => { finishLoad = () => resolve([]); });
+    const load = vi.fn(() => config);
+    mockInvokeHandler("get_all_feature_config", load);
     mockInvokeHandler("take_config_navigation", () => {
         const target = pending;
         pending = null;
@@ -46,8 +55,47 @@ it.each([true, false])("selects the Butler menu when settings navigation arrives
         await act(() => emit("config-navigation-pending"));
     }
 
+    await waitFor(() => expect(load).toHaveBeenCalled(), { timeout: 5000 });
+    expect(ready).not.toHaveBeenCalled();
+    await act(async () => finishLoad());
     expect(await screen.findByRole("heading", { name: "总管家" }, { timeout: 5000 })).toBeVisible();
     expect(screen.getByRole("button", { name: "总管家" })).toHaveAttribute("aria-current", "page");
+    expect(ready).toHaveBeenCalledExactlyOnceWith({ requestId: "first" });
+    expect(ready).toHaveReturnedWith({ selected: "总管家", form: true });
+
+    pending = { ...destination, showRequestId: "already-open" };
+    await act(() => emit("config-navigation-pending"));
+    await waitFor(() => expect(ready).toHaveBeenLastCalledWith({ requestId: "already-open" }));
+
+    mockInvokeHandler("hide_config_window", () => undefined);
+    await act(() => emit("test-close-requested", { preventDefault: vi.fn() }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "模型与提供商" })).toHaveAttribute("aria-current", "page"));
+    pending = { ...destination, showRequestId: "reopen" };
+    await act(() => emit("config-navigation-pending"));
+    await waitFor(() => expect(ready).toHaveBeenLastCalledWith({ requestId: "reopen" }));
+    expect(ready).toHaveLastReturnedWith({ selected: "总管家", form: true });
+});
+
+it("shows the leave prompt instead of waiting for a Butler form blocked by unsaved edits", async () => {
+    let pending: { menu: string; showRequestId: string } | null = null;
+    mockInvokeHandler("take_config_navigation", () => pending);
+    const ready = vi.fn();
+    mockInvokeHandler("config_navigation_ready", ready);
+    render(<ConfigWindow />);
+    await act(async () => {});
+    const guard = vi.fn<(proceed: () => void) => void>();
+    const unregister = registerConfigBeforeLeave(guard);
+    try {
+        pending = { menu: "butler-config", showRequestId: "dirty" };
+        await act(() => emit("config-navigation-pending"));
+        expect(guard).toHaveBeenCalledOnce();
+        expect(ready).toHaveBeenCalledExactlyOnceWith({ requestId: "dirty" });
+        expect(screen.getByRole("button", { name: "模型与提供商" })).toHaveAttribute("aria-current", "page");
+        act(() => guard.mock.calls[0][0]());
+        expect(screen.getByRole("button", { name: "总管家" })).toHaveAttribute("aria-current", "page");
+    } finally {
+        unregister();
+    }
 });
 
 it("keeps the desktop settings window open until the leave guard allows closing", async () => {
