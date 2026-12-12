@@ -34,8 +34,6 @@ interface UseContextListOptions {
     mcpToolCallStates: Map<number, MCPToolCallUpdateEvent>;
     // Messages in conversation (to extract sent attachments)
     messages?: Message[];
-    // ACP assistant working directory (resolved by backend)
-    acpWorkingDirectory?: string | null;
 }
 
 interface UseContextListReturn {
@@ -437,7 +435,6 @@ export function useContextList({
     userFiles,
     mcpToolCallStates,
     messages,
-    acpWorkingDirectory,
 }: UseContextListOptions): UseContextListReturn {
     const [loadedMcpTools, setLoadedMcpTools] = useState<LoadedMcpToolItem[]>([]);
 
@@ -499,16 +496,6 @@ export function useContextList({
             dedupeKeys.add(dedupeKey);
             items.push(item);
         };
-
-        if (acpWorkingDirectory) {
-            pushContextItem({
-                id: `acp-working-directory-${acpWorkingDirectory}`,
-                type: 'list_directory',
-                name: acpWorkingDirectory,
-                details: 'ACP 工作目录',
-                source: 'mcp',
-            }, acpWorkingDirectory);
-        }
 
         // Track attachment counts by type for naming
         const attachmentCounts: Record<string, number> = {};
@@ -901,7 +888,7 @@ export function useContextList({
         });
 
         return items;
-    }, [userFiles, mcpToolCallStates, messages, acpWorkingDirectory, loadedMcpTools]);
+    }, [userFiles, mcpToolCallStates, messages, loadedMcpTools]);
 
     return { contextItems };
 }

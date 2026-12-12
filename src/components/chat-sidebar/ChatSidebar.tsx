@@ -60,8 +60,8 @@ function ChatSidebar<T extends SidebarArtifact>({
     const [hasAutoExpanded, setHasAutoExpanded] = useState(false);
     const prevConversationId = useRef(conversationId);
     const lastToggleRequestVersion = useRef(toggleRequestVersion);
-    // Check if there's any data to display
-    const hasData = todos.length > 0 || artifacts.length > 0 || contextItems.length > 0;
+    // 上下文只计入收起条的数量，首次出现规划或 Artifact 时才自动展开。
+    const hasPlanOrArtifact = todos.length > 0 || artifacts.length > 0;
     const dataCount = todos.length + artifacts.length + contextItems.length;
 
     // Reset auto-expand state when conversation changes
@@ -83,13 +83,13 @@ function ChatSidebar<T extends SidebarArtifact>({
         }
     }, [toggleRequestVersion]);
 
-    // Auto-expand when first data arrives; an overlay would cover the conversation, so wait for room.
+    // 窄窗口下浮层会遮住会话，等空间足够再自动展开。
     useEffect(() => {
-        if (layout === "inline" && hasData && !hasAutoExpanded && conversationId) {
+        if (layout === "inline" && hasPlanOrArtifact && !hasAutoExpanded && conversationId) {
             setIsExpanded(true);
             setHasAutoExpanded(true);
         }
-    }, [hasData, hasAutoExpanded, conversationId, layout]);
+    }, [hasPlanOrArtifact, hasAutoExpanded, conversationId, layout]);
 
     // Shrinking into overlay mode must not leave the panel covering the conversation.
     useEffect(() => {

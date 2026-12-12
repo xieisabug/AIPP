@@ -1457,7 +1457,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             userFiles: fileInfoList,
             mcpToolCallStates,
             messages,
-            acpWorkingDirectory,
         });
 
         const handlePreviewFileContextClick = useCallback((item: ContextItem) => {

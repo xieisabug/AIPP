@@ -71,7 +71,6 @@ interface ContextItem {
   - `messages[].attachment_list`：用户已发送附件
   - `fileInfoList`：输入框里尚未发送的用户文件
   - `mcpToolCallStates`：MCP 工具调用状态、参数、结果
-  - `acpWorkingDirectory`：ACP 工作目录
   - `get_conversation_loaded_mcp_tools`：已加载 MCP 工具说明
 
 建议就在 `useContextList` 这一层把**轻量版 `previewData`** 填好，因为这里已经拿到了列表页所需的大多数上下文元数据。
@@ -259,7 +258,7 @@ const handleContextClick = useCallback(async (item: ContextItem) => {
 
 ### 5. `list_directory`
 
-- 顶部显示目录路径，副标题显示来源（ACP 工作目录 / list_directory 工具）。
+- 顶部显示目录路径，副标题显示工具名称。工作区目录只在工具实际读取后才作为目录条目显示。
 - 主区域展示目录结构摘要：
   - 若有列表结果，展示文件/子目录列表
   - 若只有路径，展示目录信息卡片

@@ -45,7 +45,6 @@ describe('useContextList', () => {
                 userFiles: null,
                 mcpToolCallStates: new Map(),
                 messages,
-                acpWorkingDirectory: null,
             }),
         );
 
@@ -99,7 +98,6 @@ describe('useContextList', () => {
                 userFiles: null,
                 mcpToolCallStates: new Map(),
                 messages,
-                acpWorkingDirectory: null,
             }),
         );
 
@@ -182,7 +180,6 @@ describe('useContextList', () => {
                 userFiles: null,
                 mcpToolCallStates,
                 messages: [],
-                acpWorkingDirectory: null,
             }),
         );
 
@@ -242,7 +239,6 @@ describe('useContextList', () => {
                 userFiles: null,
                 mcpToolCallStates,
                 messages: [],
-                acpWorkingDirectory: null,
             }),
         );
 
@@ -296,7 +292,6 @@ describe('useContextList', () => {
                 userFiles: null,
                 mcpToolCallStates,
                 messages: [],
-                acpWorkingDirectory: null,
             }),
         );
 
@@ -333,7 +328,6 @@ describe('useContextList', () => {
                 userFiles: null,
                 mcpToolCallStates,
                 messages: [],
-                acpWorkingDirectory: null,
             }),
         );
 
@@ -382,7 +376,6 @@ describe('useContextList', () => {
                 userFiles: null,
                 mcpToolCallStates,
                 messages: [],
-                acpWorkingDirectory: null,
             }),
         );
 
@@ -436,7 +429,6 @@ describe('useContextList', () => {
                 userFiles: null,
                 mcpToolCallStates,
                 messages: [],
-                acpWorkingDirectory: null,
             }),
         );
 
@@ -485,7 +477,6 @@ describe('useContextList', () => {
                 userFiles: null,
                 mcpToolCallStates,
                 messages: [],
-                acpWorkingDirectory: null,
             }),
         );
 
@@ -530,7 +521,6 @@ describe('useContextList', () => {
                 userFiles: null,
                 mcpToolCallStates,
                 messages: [],
-                acpWorkingDirectory: null,
             }),
         );
 
@@ -568,7 +558,7 @@ describe('useContextList', () => {
         }] as Message[];
 
         const { result } = renderHook(() => useContextList({
-            conversationId: 1, userFiles: null, mcpToolCallStates: new Map(), messages, acpWorkingDirectory: null,
+            conversationId: 1, userFiles: null, mcpToolCallStates: new Map(), messages,
         }));
 
         await waitFor(() => {

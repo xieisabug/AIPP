@@ -78,7 +78,7 @@ function renderChat() {
     </AntiLeakageProvider>);
 }
 
-/** 会话详情与私聊同一套 ChatSidebar：有规划/交付时自动展开。 */
+/** 会话详情与私聊共用 ChatSidebar，有规划或 Artifact 时才自动展开。 */
 async function detailsSidebar() {
     return within(await waitFor(() => {
         const content = document.querySelector('[data-aipp-slot="chat-inline-sidebar-content"]') as HTMLElement | null;
@@ -865,6 +865,7 @@ describe("ButlerGroupChat", () => {
         mockInvokeHandler("prepare_butler_file_preview", args => ({ request_id: args?.requestId,
             files: [{ title: "周报.md", type: "text", content: "文件来自 " + args?.conversationId }] }));
         renderChat();
+        fireEvent.click(await screen.findByRole("button", { name: "展开会话详情" }));
         const sidebar = await detailsSidebar();
         const delivery = await sidebar.findByRole("button", { name: "周报.md 写作助手" });
         expect(sidebar.getByRole("button", { name: "周报.md 总管家" })).toBeInTheDocument();

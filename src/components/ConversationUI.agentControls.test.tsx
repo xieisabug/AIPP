@@ -37,6 +37,23 @@ beforeEach(() => {
     mockInvokeHandler("ask_ai", () => ({ conversation_id: 20 }));
 });
 
+it("Agent 工作目录只显示在工作区，未读取目录时上下文为空", async () => {
+    const path = "E:/workspace/app";
+    mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: "codex_app_server", working_directory: path }));
+    mockInvokeHandler("get_conversation_workspaces_info", () => ({
+        is_agent: true, multi_workspace: false,
+        workspaces: [{ slot_key: "app", path, repo_name: "app", is_primary: true, exists: true, is_repo: false }],
+    }));
+    mockInvokeHandler("get_agent_git_status", () => ({ is_repo: false }));
+    render(<ConversationUI {...props} hideSidebar={false} />);
+    await screen.findByRole("button", { name: /权限模式/ });
+    const expand = screen.queryByRole("button", { name: "展开会话详情" });
+    if (expand) fireEvent.click(expand);
+    expect(await screen.findByRole("button", { name: "app" })).toHaveAttribute("title", path);
+    fireEvent.click(screen.getByRole("button", { name: "上下文" }));
+    expect(await screen.findByText("暂无上下文")).toBeVisible();
+});
+
 it("私聊切换后恢复原会话附件和引用，迟到的发送失败也只回到原会话", async () => {
     const drafts = createConversationDraftStore();
     function Chat({ id }: { id: string }) {

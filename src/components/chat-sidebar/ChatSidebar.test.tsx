@@ -60,6 +60,33 @@ describe("ChatSidebar layout", () => {
     });
 
     const artifacts = [{ id: "a", title: "周报预览", language: "html" }];
+    const search = { id: "mcp-1", type: "search", name: "项目文档", source: "mcp" } as const;
+    const tool = { id: "tool-2", type: "loaded_mcp_tool", name: "filesystem::read_file", source: "mcp" } as const;
+
+    it.each([
+        { first: search, next: tool, plans: todos, deliveries: [] },
+        { first: tool, next: search, plans: [], deliveries: artifacts },
+    ])("keeps $first.type updates collapsed until a plan or Artifact arrives", ({ first, next, plans, deliveries }) => {
+        const props = { todos: [], artifacts: [], conversationId: "1" };
+        const view = render(<ChatSidebar {...props} contextItems={[]} />, { container: conversationArea(1000) });
+        view.rerender(<ChatSidebar {...props} contextItems={[first]} />);
+        expect(screen.getByRole("button", { name: "展开会话详情" })).toHaveTextContent("1");
+        view.rerender(<ChatSidebar {...props} contextItems={[first, next]} />);
+        expect(screen.getByRole("button", { name: "展开会话详情" })).toHaveTextContent("2");
+
+        view.rerender(<ChatSidebar conversationId="1" todos={plans} artifacts={deliveries} contextItems={[first, next]} />);
+        expect(screen.getByTitle("收起")).toBeVisible();
+        expect(screen.getByText(search.name)).toBeVisible();
+        expect(screen.getByText(tool.name)).toBeVisible();
+    });
+
+    it("opens context on explicit focus even without a plan or Artifact", () => {
+        const props = { todos: [], artifacts: [], conversationId: "1", contextItems: [search] };
+        const view = render(<ChatSidebar {...props} />, { container: conversationArea(1000) });
+        expect(screen.getByRole("button", { name: "展开会话详情" })).toBeVisible();
+        view.rerender(<ChatSidebar {...props} focusedContextId={search.id} />);
+        expect(screen.getByText(search.name)).toBeVisible();
+    });
 
     it("should auto-expand beside a wide conversation", () => {
         render(<ChatSidebar todos={todos} artifacts={[]} contextItems={[]} conversationId="1" />, { container: conversationArea(1000) });
