@@ -137,6 +137,33 @@ describe("assistant configuration save button", () => {
         await waitFor(() => expect(button).toBeDisabled());
     });
 
+    it("shows the editor while Agent models load and keeps a later assistant selection", async () => {
+        const agent = assistant(1);
+        agent.assistant.assistant_type = 4;
+        mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: "codex_app_server" }));
+        mockInvokeHandler("get_filtered_providers", () => [{ id: 3, name: "Codex", api_type: "codex_app_server" }]);
+        mockInvokeHandler("get_llm_provider_config", () => []);
+        let finishModels!: () => void;
+        mockInvokeHandler("get_agent_model_options", () => new Promise(resolve => {
+            finishModels = () => resolve([{ code: "Beta%%3", name: "Beta", provider_id: 3, is_default: true, efforts: [] }]);
+        }));
+        vi.stubGlobal("innerWidth", 1440);
+        const records = [agent, assistant(2)];
+        mockInvokeHandler("get_assistants", () => records.map(record => record.assistant));
+        mockInvokeHandler("get_assistant", args => structuredClone(records[Number(args?.assistantId) - 1]));
+        const user = userEvent.setup();
+        render(<AssistantConfig pluginList={[]} navigateTo={() => undefined} />);
+        await waitFor(() => expect(finishModels).toBeDefined());
+        expect(await screen.findByRole("tab", { name: "角色与模型" })).toBeVisible();
+        expect(screen.getByRole("button", { name: "保存配置" })).toBeDisabled();
+        await user.click(screen.getByRole("button", { name: "助手 2" }));
+        const prompt = await screen.findByDisplayValue("提示词 2");
+        await user.type(prompt, "已编辑");
+        await act(async () => finishModels());
+        expect(prompt).toHaveValue("提示词 2已编辑");
+        expect(screen.getByRole("button", { name: "保存配置" })).toBeEnabled();
+    });
+
     it("should save the Antigravity model's advertised effort from the role and model tab", async () => {
         const agent = assistant(1);
         agent.assistant.assistant_type = 4;

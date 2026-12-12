@@ -256,7 +256,11 @@ function ConfigWindow() {
                 setSidebarOpen(false);
             };
             if (!requestId) {
-                requestConfigLeave(navigate);
+                requestConfigLeave(() => {
+                    // 等助手页代码可用就直接换页，避免首次切换先显示整页加载占位。
+                    if (resolved.menu === "assistant-config") React.startTransition(navigate);
+                    else navigate();
+                });
                 return;
             }
             // 有未保存的编辑时先显示原页上的确认框，否则等待目标页的表单就绪。
@@ -542,13 +546,7 @@ function ConfigWindow() {
                                 data-theme-slot="settings-menu-container"
                                 data-aipp-slot="config-menu"
                             >
-                                {renderMenuItems((id, nextSubNav) => {
-                                    requestConfigLeave(() => {
-                                        setSubNav(nextSubNav);
-                                        goToSection(id);
-                                        setSidebarOpen(false);
-                                    });
-                                }, true)}
+                                {renderMenuItems(navigateResolved, true)}
                             </div>
                         </SheetContent>
                     </Sheet>
@@ -649,12 +647,7 @@ function ConfigWindow() {
                     data-aipp-slot="config-menu"
                 >
                     {macOverlayTitleBar && <WindowTitleBar className="-mx-3 mb-2" data-aipp-slot="config-titlebar" />}
-                    {renderMenuItems((id, nextSubNav) => {
-                        requestConfigLeave(() => {
-                            setSubNav(nextSubNav);
-                            goToSection(id);
-                        });
-                    })}
+                    {renderMenuItems(navigateResolved)}
                 </div>
 
                 <div className="bg-card min-h-0 overflow-hidden flex flex-col pb-6" data-aipp-slot="config-content">

@@ -12,6 +12,7 @@ import ButlerSortableList from "@/components/butler/ButlerSortableList";
 import { ButlerAppearanceContext } from "@/components/butler/butlerAppearance";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { Button } from "../ui/button";
+import { Skeleton } from "../ui/skeleton";
 import { Tooltip, TooltipTrigger, TooltipContent } from "../ui/tooltip";
 import { useForm } from "react-hook-form";
 import { validateConfig } from "../../utils/validate";
@@ -19,7 +20,7 @@ import { PinyinFilter, usePinyinReady } from "../../utils/pinyinFilter";
 import AddAssistantDialog from "./AddAssistantDialog";
 
 // 导入公共组件
-import { ConfigPageLayout, SidebarList, ListItemButton, EmptyState, ConfigPageLoading } from "../common";
+import { ConfigPageLayout, SidebarList, ListItemButton, EmptyState } from "../common";
 
 // 导入新的 hooks 和组件
 import { useAssistantTypePlugin } from "@/hooks/assistant/useAssistantTypePlugin";
@@ -63,6 +64,32 @@ interface AssistantConfigProps {
 function parseAssistantSubNav(subNav?: string): number | null {
     const id = Number(subNav);
     return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+function AssistantDetailsLoading({ assistant }: { assistant?: AssistantListItem }) {
+    return (
+        <div role="status" className="rounded-xl border bg-card py-6">
+            <span className="sr-only">正在加载助手配置…</span>
+            <div className="flex items-center gap-3.5 border-b px-6 pb-6">
+                <div className="flex size-16 shrink-0 items-center justify-center rounded-xl bg-muted/40">
+                    {assistant
+                        ? <ButlerAvatar id={assistant.id} size={54} figure />
+                        : <Skeleton className="size-16 rounded-xl" />}
+                </div>
+                <div className="min-w-0 flex-1 space-y-2">
+                    {assistant
+                        ? <h2 className="truncate text-lg font-semibold">{assistant.name}</h2>
+                        : <Skeleton className="h-5 w-28" />}
+                    <Skeleton className="h-3 w-2/3 max-w-64" />
+                </div>
+            </div>
+            <div className="space-y-6 px-6 pt-6">
+                <Skeleton className="h-9 w-full" />
+                <Skeleton className="h-10 w-2/3" />
+                <Skeleton className="h-32 w-full" />
+            </div>
+        </div>
+    );
 }
 
 /** Clone form values so later edits cannot mutate the discard snapshot. */
@@ -324,8 +351,8 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         [currentAssistant, form, loadAgentModelOptions, setCurrentAssistant]
     );
 
-    // 首次进入：列表与首个助手详情（含表单回填）都完成后才展示，避免先闪空状态/空表单
-    const [initialLoaded, setInitialLoaded] = useState(false);
+    const [listState, setListState] = useState<"loading" | "ready" | "error">("loading");
+    const [opening, setOpening] = useState<{ assistant: AssistantListItem; failed?: boolean } | null>(null);
     const [addOpen, setAddOpen] = useState(false);
     const [mobileDetailRequest, setMobileDetailRequest] = useState(0);
     const openAddAssistant = useCallback(() => {
@@ -336,10 +363,10 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         setAddOpen(true);
     }, [isFormDirtyNow, setLeavePrompt]);
     useEffect(() => {
-        if (!initialLoaded || subNav !== "create") return;
+        if (subNav !== "create") return;
         openAddAssistant();
         onSubNavConsumed?.();
-    }, [initialLoaded, subNav, openAddAssistant, onSubNavConsumed]);
+    }, [subNav, openAddAssistant, onSubNavConsumed]);
     // 打开设置时指定的助手。在渲染阶段写入，这样列表请求返回时一定读得到；
     // 不要在副作用里立刻清掉父组件传来的 subNav，否则开发模式重放副作用后第二次只会选中第一个助手。
     const requestedAssistantIdRef = useRef<number | null>(null);
@@ -347,35 +374,13 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
     const requestedFromProp = parseAssistantSubNav(subNav);
     if (requestedFromProp != null) requestedAssistantIdRef.current = requestedFromProp;
 
-    // 初始化助手列表
-    useEffect(() => {
-        let cancelled = false;
-        loadAssistants(() => !cancelled)
-            .then((assistantList) => {
-                if (cancelled) return;
-                const requested = requestedAssistantIdRef.current;
-                const requestedAssistant = requested == null
-                    ? undefined
-                    : assistantList.find(assistant => Number(assistant.id) === requested);
-                if (requested != null && !requestedAssistant) requestedAssistantIdRef.current = null;
-                const target = requestedAssistant ?? assistantList[0];
-                if (!target) return;
-                const targetId = Number(target.id);
-                if (choosingAssistantIdRef.current === targetId) return;
-                choosingAssistantIdRef.current = targetId;
-                return handleChooseAssistant(target, true);
-            })
-            // 列表/详情读取失败已在 useAssistantOperations 中 toast 具体原因
-            .catch(() => undefined)
-            .finally(() => { if (!cancelled) setInitialLoaded(true); });
-        return () => { cancelled = true; };
-    }, [loadAssistants]);
     // Only explicit selections invalidate a refresh. Its own fallback selection
     // must finish loading plugin values and resetting the form.
     const [selectionRevision, setSelectionRevision] = useState(0);
     const selectionRequestRef = useRef(0);
     const invalidateSelection = useCallback(() => {
         selectionRequestRef.current += 1;
+        setOpening(null);
         setSelectionRevision((revision) => revision + 1);
     }, []);
     // 选择助手
@@ -383,10 +388,14 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         (assistant: AssistantListItem, force = false, isCurrent: () => boolean = () => true) => {
             if (force || !currentAssistant || currentAssistant.assistant.id !== assistant.id) {
                 const request = ++selectionRequestRef.current;
+                const switching = currentAssistant?.assistant.id !== assistant.id || formAssistantId !== assistant.id;
+                if (switching) setOpening({ assistant });
                 if (!force) setSelectionRevision((revision) => revision + 1);
                 const isSelectionCurrent = () => request === selectionRequestRef.current && isCurrent();
                 return loadAssistantDetail(assistant.id, isSelectionCurrent).then(async (assistantDetail) => {
                     if (!isSelectionCurrent()) return;
+                    // 详情已到，表单组件自行处理插件配置仍在读取的阶段。
+                    setOpening(null);
                     const pluginConfigValues = await loadPluginAssistantConfigValues(
                         assistantDetail.assistant.id, isSelectionCurrent
                     );
@@ -394,39 +403,43 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
                     form.reset(buildAssistantFormValues(assistantDetail, assistantTypeCustomField, pluginConfigValues));
                     commitFormBaseline(form.getValues());
                     setFormAssistantId(assistantDetail.assistant.id);
+                    if (switching) {
+                        setAgentModelOptions([]);
+                        setAgentModelError(null);
+                        setAgentModelLoading(false);
+                    }
                     if (
                         assistantDetail.assistant.assistant_type === 4
                         && (assistantDetail.model[0]?.provider_id ?? 0) > 0
                     ) {
+                        const providerRequest = ++modelRequest.current;
                         try {
                             const runtime = await invoke<{ agent_kind: string }>("get_agent_runtime_info", {
                                 assistantId: assistantDetail.assistant.id,
                             });
-                            if (!isSelectionCurrent()) return;
+                            if (!isSelectionCurrent() || providerRequest !== modelRequest.current) return;
                             if (AGENT_MODEL_OPTION_KINDS.includes(runtime.agent_kind)) {
                                 await loadAgentModelOptions(assistantDetail, runtime.agent_kind, null, isSelectionCurrent);
-                            } else {
-                                setAgentModelOptions([]);
-                                setAgentModelError(null);
                             }
                         } catch (error) {
-                            if (!isSelectionCurrent()) return;
-                            setAgentModelOptions([]);
+                            if (!isSelectionCurrent() || providerRequest !== modelRequest.current) return;
                             setAgentModelError(`无法识别 Agent 提供商：${getErrorMessage(error)}`);
                         }
-                    } else {
-                        setAgentModelOptions([]);
-                        setAgentModelError(null);
                     }
                     if (!isSelectionCurrent()) return;
                     setAssistantTypeCustomField([]);
                     const plugin = assistantTypePluginMap.get(assistantDetail.assistant.assistant_type);
                     plugin?.onAssistantTypeSelect?.(assistantTypeApi);
+                }).catch(error => {
+                    if (!isSelectionCurrent()) return;
+                    if (!switching) throw error;
+                    setOpening({ assistant, failed: true });
                 });
             }
         },
         [
             currentAssistant,
+            formAssistantId,
             assistantTypeCustomField,
             assistantTypePluginMap,
             assistantTypeApi,
@@ -438,6 +451,26 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         ]
     );
 
+    // 列表返回后即可搜索和选择。首项的详情、插件配置和 Agent 型号都不阻塞列表。
+    const retryList = useDataRefresh({
+        events: [],
+        initial: true,
+        onInvalidate: () => setListState("loading"),
+        refresh: async isCurrent => {
+            const revision = selectionRequestRef.current;
+            const unchanged = () => isCurrent() && revision === selectionRequestRef.current;
+            const list = await loadAssistants(unchanged);
+            if (!isCurrent()) return;
+            setListState("ready");
+            if (!unchanged() || !list.length) return;
+            const requested = requestedAssistantIdRef.current;
+            const target = list.find(item => item.id === requested) ?? list[0];
+            choosingAssistantIdRef.current = target.id;
+            void handleChooseAssistant(target, true, isCurrent);
+        },
+        onError: () => setListState("error"),
+    });
+
     const finishAssistantNavigation = useCallback((id: number) => {
         requestedAssistantIdRef.current = null;
         choosingAssistantIdRef.current = null;
@@ -448,7 +481,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
     // 窗口已经停在助手页时再收到导航。同一个编号只加载一次，避免先画出一个助手再跳到另一个。
     useEffect(() => {
         const id = parseAssistantSubNav(subNav);
-        if (id == null || !initialLoaded) return;
+        if (id == null || listState !== "ready") return;
         if (Number(currentAssistant?.assistant.id) === id && formAssistantId === id) {
             setMobileDetailRequest(value => value + 1);
             finishAssistantNavigation(id);
@@ -468,7 +501,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         if (choosingAssistantIdRef.current === id) return;
         choosingAssistantIdRef.current = id;
         void handleChooseAssistant(assistant, true);
-    }, [subNav, initialLoaded, assistants, currentAssistant, formAssistantId, handleChooseAssistant, isFormDirtyNow, finishAssistantNavigation]);
+    }, [subNav, listState, assistants, currentAssistant, formAssistantId, handleChooseAssistant, isFormDirtyNow, finishAssistantNavigation]);
 
 
     useEffect(() => {
@@ -514,13 +547,14 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
                 toast.warning("助手配置已更新，未保存的编辑已保留；保存或切换助手后可重新加载。");
                 return;
             }
-            const requested = requestedAssistantIdRef.current;
+            const requested = requestedAssistantIdRef.current ?? opening?.assistant.id;
             const selected = (requested == null ? undefined : list.find(assistant => Number(assistant.id) === requested))
                 ?? list.find((a) => a.id === currentAssistant?.assistant.id)
                 ?? list[0];
             if (selected) await handleChooseAssistant(selected, true, () => isCurrent() && !isFormDirtyNow());
             else {
                 selectionRequestRef.current += 1;
+                setOpening(null);
                 setCurrentAssistant(null);
                 setPluginAssistantConfigValues({});
                 form.reset({});
@@ -693,10 +727,15 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         (assistantDetail: AssistantDetail) => {
             invalidateSelection();
             addAssistant(assistantDetail);
+            // 向导可能在首次列表请求返回之前完成，保留新增项的选择并补齐其他助手。
+            if (listState !== "ready") {
+                setListState("ready");
+                void loadAssistants().catch(() => undefined);
+            }
             void handleChooseAssistant(assistantDetail.assistant, true);
             setMobileDetailRequest(value => value + 1);
         },
-        [addAssistant, invalidateSelection, handleChooseAssistant]
+        [addAssistant, invalidateSelection, handleChooseAssistant, listState, loadAssistants]
     );
 
     // 分享助手
@@ -711,7 +750,16 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
 
     const openAssistant = (assistant: AssistantListItem) => {
         const proceed = () => {
-            void handleChooseAssistant(assistant);
+            if (requestedFromProp != null && requestedFromProp !== assistant.id) {
+                requestedAssistantIdRef.current = null;
+                choosingAssistantIdRef.current = null;
+                onSubNavConsumed?.();
+            }
+            if (opening && currentAssistant?.assistant.id === assistant.id && formAssistantId === assistant.id) {
+                invalidateSelection();
+            } else if (opening?.assistant.id !== assistant.id || opening.failed) {
+                void handleChooseAssistant(assistant, !!opening?.failed);
+            }
             setMobileDetailRequest(value => value + 1);
         };
         if (isFormDirtyNow() && currentAssistant && currentAssistant.assistant.id !== assistant.id) {
@@ -794,20 +842,32 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         proceed();
     };
 
+    const selected = opening?.assistant ?? currentAssistant?.assistant;
     const sidebar = (
         <SidebarList title="助手列表" description="选择助手进行配置" icon={<Bot className="h-5 w-5" />} addButton={addButton}
             searchValue={searchQuery} onSearchChange={setSearchQuery} searchPlaceholder="搜索助手...">
-            <ButlerSortableList onReorderAssistants={reorderAssistants} rows={assistants.map(assistant => ({
+            {listState === "loading" && (
+                <div role="status" aria-label="正在加载助手列表">
+                    {[0, 1, 2, 3].map(index => (
+                        <div key={index} className="flex h-11 items-center gap-2 px-3">
+                            <Skeleton className="size-8 rounded-full" />
+                            <Skeleton className="h-3.5 w-24" />
+                        </div>
+                    ))}
+                </div>
+            )}
+            {listState === "error" && <Button variant="outline" onClick={retryList}>重新加载助手列表</Button>}
+            {listState === "ready" && <ButlerSortableList onReorderAssistants={reorderAssistants} rows={assistants.map(assistant => ({
                 id: `assistant:${assistant.id}`,
                 label: assistant.name,
                 hidden: hiddenAssistants.has(assistant.id),
                 content: <AssistantItemContextMenu assistant={assistant} onAction={handleItemAction}>
-                    <ListItemButton isSelected={currentAssistant?.assistant.id === assistant.id} onClick={() => openAssistant(assistant)}>
+                    <ListItemButton isSelected={selected?.id === assistant.id} onClick={() => openAssistant(assistant)}>
                         <ButlerAvatar id={assistant.id} size={32} compact figure />
                         <span className="truncate">{assistant.name}</span>
                     </ListItemButton>
                 </AssistantItemContextMenu>,
-            }))} />
+            }))} />}
             {assistants.length > 0 && hiddenAssistants.size === assistants.length &&
                 <p className="py-4 text-center text-sm text-muted-foreground">没有匹配的助手</p>}
         </SidebarList>
@@ -870,14 +930,8 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
             onAssistantAdded={handleAssistantAdded} pluginList={pluginList} navigateTo={navigateTo} />
     );
 
-    const waitingForAssistant = parseAssistantSubNav(subNav);
-    // 指定了助手时先不要画出上一个或列表里的第一个，窗口显示出来就是目标助手。
-    if (!initialLoaded || (waitingForAssistant != null && (Number(currentAssistant?.assistant.id) !== waitingForAssistant || formAssistantId !== waitingForAssistant))) {
-        return <ConfigPageLoading />;
-    }
-
     // 空状态
-    if (assistants.length === 0) {
+    if (listState === "ready" && assistants.length === 0) {
         return (
             <>
                 <ConfigPageLayout
@@ -911,16 +965,28 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         );
     }
 
+    let details = content;
+    if (opening?.failed) {
+        details = <div role="alert" className="flex items-center gap-3 p-6">
+            读取「{opening.assistant.name}」配置失败
+            <Button variant="outline" onClick={() => openAssistant(opening.assistant)}>重试</Button>
+        </div>;
+    } else if (listState === "error") {
+        details = <p role="alert" className="p-6 text-sm text-muted-foreground">读取助手列表失败</p>;
+    } else if (listState === "loading" || opening || (requestedFromProp != null && requestedFromProp !== formAssistantId)) {
+        details = <AssistantDetailsLoading assistant={opening?.assistant} />;
+    }
+
     return (
         <>
             <ButlerAppearanceContext.Provider value={featureConfig.get("butler_appearance") ?? new Map()}>
                 <ConfigPageLayout
                     sidebar={sidebar}
-                    content={content}
+                    content={details}
                     selectPlaceholder="选择助手"
                     sidebarSelection={{
-                        label: currentAssistant?.assistant.name ?? "",
-                        icon: currentAssistant && <ButlerAvatar id={currentAssistant.assistant.id} size={28} compact figure />,
+                        label: selected?.name ?? "",
+                        icon: selected && <ButlerAvatar id={selected.id} size={28} compact figure />,
                     }}
                     addButton={addButton}
                     mobileDetailRequest={mobileDetailRequest}
