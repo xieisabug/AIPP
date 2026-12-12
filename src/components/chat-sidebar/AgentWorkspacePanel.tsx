@@ -4,8 +4,8 @@ import { newWorkspaceDirectories, selectWorkspaceDirectories, workspaceAddMessag
 import { toast } from "sonner";
 import {
     AlertTriangle,
+    ArrowLeftRight,
     Check,
-    ChevronDown,
     FoldVertical,
     FolderGit2,
     FolderOpen,
@@ -24,6 +24,7 @@ import {
 import { cn } from "@/utils/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { CollapsibleSection } from "./ChatSidebarContent";
 import { Textarea } from "@/components/ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
@@ -92,13 +93,7 @@ const LineCounts: React.FC<{ insertions: number; deletions: number; showZero?: b
     </span>
 );
 
-/**
- * 详情侧栏顶部的 Agent 工作区面板，三层：
- * 1. 标题行「工作区」+ 压缩上下文，与下方各分区标题同一样式；
- * 2. 位置面包屑「仓库 / 分支」，两段各自打开工作区（工作树）与分支选择浮层；
- * 3. 改动汇总行 + 提交 / 推送，没有改动也没有待推送提交时整行不出现。
- * Git 相关内容只在工作目录是 Git 仓库时显示。
- */
+/** 工作区独立收放，切换展开状态时保留当前目录和提交草稿。 */
 const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     conversationId,
     compactSupported,
@@ -108,7 +103,14 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     mobile = false,
 }) => {
     const conversationIdNum = Number(conversationId);
+    const [expanded, setExpanded] = useState(false);
     const [wsInfo, setWsInfo] = useState<ConversationWorkspacesInfo | null>(null);
+    // Agent 未配置目录时仍会返回用户主目录。仅在有无工作区发生变化时重设展开状态。
+    const workspaceCount = wsInfo?.workspaces.filter(ws => ws.source !== "home_fallback").length ?? 0;
+    const hasWorkspace = workspaceCount > 0;
+    useEffect(() => {
+        setExpanded(hasWorkspace);
+    }, [hasWorkspace]);
     const [activeSlotKey, setActiveSlotKey] = useState<string | null>(null);
     const [workspacePopoverOpen, setWorkspacePopoverOpen] = useState(false);
     const [slotWorktrees, setSlotWorktrees] = useState<RepoWorktreeItem[] | null>(null);
@@ -213,6 +215,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         setWorkspacePopoverOpen(false);
         setSlotWorktrees(null);
         setForkDialogOpen(false);
+        setExpanded(false);
         setWsInfo(null);
         void loadWorkspacesInfo();
     }, [conversationIdNum, loadWorkspacesInfo]);
@@ -228,18 +231,18 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     useEffect(() => {
         if (wasBusyRef.current && !busy) {
             void loadWorkspacesInfo();
-            void refreshStatus();
+            if (expanded) void refreshStatus();
         }
         wasBusyRef.current = busy;
-    }, [busy, loadWorkspacesInfo, refreshStatus]);
+    }, [expanded, busy, loadWorkspacesInfo, refreshStatus]);
     useEffect(() => {
         const onFocus = () => {
             void loadWorkspacesInfo();
-            void refreshStatus();
+            if (expanded) void refreshStatus();
         };
         window.addEventListener("focus", onFocus);
         return () => window.removeEventListener("focus", onFocus);
-    }, [loadWorkspacesInfo, refreshStatus]);
+    }, [expanded, loadWorkspacesInfo, refreshStatus]);
 
     // ---------------- 工作区 / 工作树操作 ----------------
     const loadSlotWorktrees = useCallback(async (repoRoot: string) => {
@@ -560,14 +563,14 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     }, [applyMutationStatus, buildGitArgs, message]);
 
     const [pushing, setPushing] = useState(false);
-    // 合并外部编辑器和终端的连续改动。面板收起时卸载，窗口隐藏或读写未结束时跳过。
+    // 工作区收起、窗口隐藏或读写未结束时暂停轮询。
     useEffect(() => {
-        if (!status?.is_repo || switchingBranch || committing || pushing || savingWorkspace) return;
+        if (!expanded || !status?.is_repo || switchingBranch || committing || pushing || savingWorkspace) return;
         const timer = window.setInterval(() => {
             if (!document.hidden && !pendingStatusRead.current && !pendingChangesRead.current) void refreshStatus();
         }, VISIBLE_STATUS_INTERVAL_MS);
         return () => window.clearInterval(timer);
-    }, [status?.is_repo, switchingBranch, committing, pushing, savingWorkspace, refreshStatus]);
+    }, [expanded, status?.is_repo, switchingBranch, committing, pushing, savingWorkspace, refreshStatus]);
     const handlePush = useCallback(async () => {
         setPushing(true);
         try {
@@ -604,10 +607,6 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
         "flex min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-sm transition-colors hover:bg-muted/60 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent",
         mobile ? "min-h-11" : "h-8",
     );
-    const headerIconButtonClass = cn(
-        "aipp-icon-button inline-flex shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground",
-        mobile ? "h-11 w-11" : "h-7 w-7",
-    );
     const smallActionClass = cn("shrink-0 px-2 text-xs", mobile ? "h-9" : "h-6");
 
     const isRepo = Boolean(status?.is_repo);
@@ -617,7 +616,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     const diff = status?.diff;
     const branchLabel = status?.detached ? "分离 HEAD" : status?.branch ?? "（无分支）";
     const canPush = !hasChanges && ahead > 0 && Boolean(status?.has_remote);
-    // 没有任何改动、也没有待推送的提交时整行不出现，面板只剩标题和位置两行
+    // 没有任何改动、也没有待推送的提交时整行不出现
     const showChangesRow = isRepo && (hasChanges || canPush);
 
     const renderBranchItem = (branch: AgentGitBranch) => (
@@ -639,57 +638,32 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
 
     const activePrimaryLocked = Boolean(wsInfo?.primary_locked && activeWorkspace?.is_primary);
     const showCompactAction = wsInfo ? wsInfo.is_agent : true;
-    const workspaceCount = wsInfo?.workspaces.length ?? 0;
     const WorkspaceIcon = activeWorkspace?.is_worktree ? GitFork : activeWorkspace?.is_repo ? FolderGit2 : FolderOpen;
     const hasWorkspaceSegment = Boolean(wsInfo && activeWorkspace);
     const hasBranchSegment = isRepo && Boolean(status);
 
-    return (
-        <section
-            className={cn("shrink-0 cursor-default select-none", mobile ? "px-3 pb-3" : "px-1 pb-2")}
-            data-aipp-slot="chat-sidebar-agent-workspace"
-            aria-label="Agent 工作区"
-        >
-            {/* 标题行：与下方「规划 / Artifact / 上下文」同一字号；短操作收成图标按钮 */}
-            <div
-                className={cn("flex items-center justify-between gap-2 px-1", mobile ? "min-h-11" : "h-10")}
-                data-aipp-slot="chat-sidebar-agent-actions"
-            >
-                <span className="text-sm font-medium">工作区</span>
-                <div className="flex items-center gap-0.5">
-                    {showCompactAction ? (
-                        <button
-                            type="button"
-                            className={headerIconButtonClass}
-                            onClick={() => void handleCompact()}
-                            disabled={!compactSupported || busy || compactPending}
-                            aria-label="压缩上下文"
-                            title={
-                                !compactSupported
-                                    ? "当前 Agent 暂不支持手动压缩"
-                                    : compactPending
-                                        ? "正在压缩上下文…"
-                                        : busy
-                                            ? busyTitle
-                                            : "压缩上下文：让 Agent 精简当前会话，释放上下文窗口"
-                            }
-                            data-aipp-slot="chat-sidebar-agent-compact"
-                        >
-                            {compactPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <FoldVertical className="h-4 w-4" />}
-                        </button>
-                    ) : null}
-                </div>
-            </div>
+    const handleExpandedChange = (open: boolean) => {
+        setExpanded(open);
+        if (open) {
+            void loadWorkspacesInfo();
+            void refreshStatus();
+        } else {
+            setWorkspacePopoverOpen(false);
+            handleBranchOpenChange(false);
+        }
+    };
 
+    const workspaceContent = (
+        <div className={cn("@container select-none", mobile ? "px-3" : "px-1")} data-aipp-slot="chat-sidebar-agent-workspace">
             {/* 位置：仓库 / 分支 面包屑，两段各自打开原来的选择浮层 */}
             {hasWorkspaceSegment || hasBranchSegment ? (
-                <div className="flex min-w-0 items-center" data-aipp-slot="chat-sidebar-agent-location">
+                <div className="flex min-w-0 flex-col @3xs:flex-row @3xs:items-center" data-aipp-slot="chat-sidebar-agent-location">
                     {wsInfo && activeWorkspace ? (
                         <Popover open={workspacePopoverOpen} onOpenChange={setWorkspacePopoverOpen}>
                             <PopoverTrigger asChild>
                                 <button
                                     type="button"
-                                    className={cn(segmentClass, hasBranchSegment ? "max-w-[50%] shrink-0" : "flex-1")}
+                                    className={cn(segmentClass, hasBranchSegment ? "@3xs:max-w-[50%] shrink-0" : "@3xs:flex-1")}
                                     disabled={busy || savingWorkspace}
                                     title={activeWorkspace.path}
                                     data-aipp-slot="chat-sidebar-workspace-selector"
@@ -699,12 +673,10 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                                     {!activeWorkspace.exists ? (
                                         <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-destructive" />
                                     ) : null}
-                                    {workspaceCount > 1 ? (
-                                        <span className="shrink-0 text-xs text-muted-foreground">
-                                            {activeWorkspace.is_primary ? `+${workspaceCount - 1}` : "附加"}
-                                        </span>
+                                    {!activeWorkspace.is_primary ? (
+                                        <span className="shrink-0 text-xs text-muted-foreground">附加</span>
                                     ) : null}
-                                    {hasBranchSegment ? null : <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
+                                    <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                 </button>
                             </PopoverTrigger>
                             <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-80 cursor-default select-none p-2 space-y-2">
@@ -891,7 +863,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                     ) : null}
 
                     {hasWorkspaceSegment && hasBranchSegment ? (
-                        <span className="shrink-0 px-0.5 text-sm text-muted-foreground/60" aria-hidden>/</span>
+                        <span className="hidden shrink-0 px-0.5 text-sm text-muted-foreground/60 @3xs:inline" aria-hidden>/</span>
                     ) : null}
 
                     {status && hasBranchSegment ? (
@@ -904,7 +876,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                                     title={busy ? busyTitle : status.upstream ? `切换分支（跟踪 ${status.upstream}）` : "切换分支"}
                                     data-aipp-slot="chat-sidebar-agent-branch"
                                 >
-                                    {hasWorkspaceSegment ? null : <GitBranch className={iconClass} />}
+                                    <GitBranch className={iconClass} />
                                     <span className="min-w-0 truncate">{branchLabel}</span>
                                     {ahead > 0 || behind > 0 ? (
                                         <span className="shrink-0 text-xs tabular-nums text-muted-foreground"
@@ -912,7 +884,6 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                                             {ahead > 0 ? `↑${ahead}` : ""}{ahead > 0 && behind > 0 ? " " : ""}{behind > 0 ? `↓${behind}` : ""}
                                         </span>
                                     ) : null}
-                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                 </button>
                             </PopoverTrigger>
                             <PopoverContent align="start" side={mobile ? "bottom" : "left"} className="w-72 cursor-default select-none p-0">
@@ -971,16 +942,16 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
             {/* 待提交文件按 HEAD 统计；仅剩待推送提交时只显示推送操作。 */}
             {status && diff && showChangesRow ? (
                 <div
-                    className={cn("flex min-w-0 items-center gap-2 pl-1.5 pr-0.5", mobile ? "min-h-11" : "h-8")}
+                    className={cn("flex min-w-0 items-center gap-2 pl-1.5 pr-0.5", mobile ? "min-h-11" : "min-h-8")}
                     title={hasChanges ? `${diff.base ? `对比 ${diff.base}` : "全部文件（还没有提交）"}：${diff.files_changed} 个文件，+${diff.insertions} −${diff.deletions}${diff.untracked_files > 0 ? `（含 ${diff.untracked_files} 个未跟踪文件）` : ""}` : undefined}
                     data-aipp-slot="chat-sidebar-agent-changes"
                 >
-                    {hasChanges && <>
+                    {hasChanges && <div className="flex min-w-0 flex-col @3xs:flex-row @3xs:items-center @3xs:gap-2">
                         <span className="min-w-0 truncate text-xs text-muted-foreground">
                             {diff.files_changed} 个文件待提交
                         </span>
                         <LineCounts insertions={diff.insertions} deletions={diff.deletions} />
-                    </>}
+                    </div>}
                     <span className="flex-1" />
                     {hasChanges ? (
                         commitOpen ? null : (
@@ -1112,6 +1083,44 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                     </div>
                 </div>
             ) : null}
+
+            {showCompactAction ? (
+                <button
+                    type="button"
+                    className={cn(
+                        "aipp-icon-button mb-1 ml-auto flex items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50",
+                        mobile ? "h-11 w-11" : "h-7 w-7",
+                    )}
+                    onClick={() => void handleCompact()}
+                    disabled={!compactSupported || busy || compactPending}
+                    aria-label="压缩上下文"
+                    title={
+                        !compactSupported
+                            ? "当前 Agent 暂不支持手动压缩"
+                            : compactPending
+                                ? "正在压缩上下文…"
+                                : busy
+                                    ? busyTitle
+                                    : "压缩上下文"
+                    }
+                    data-aipp-slot="chat-sidebar-agent-compact"
+                >
+                    {compactPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <FoldVertical className="h-4 w-4" />}
+                </button>
+            ) : null}
+        </div>
+    );
+
+    return (
+        <CollapsibleSection
+            id="workspace"
+            title="工作区"
+            count={workspaceCount}
+            isOpen={expanded}
+            mobile={mobile}
+            onOpenChange={handleExpandedChange}
+        >
+            {workspaceContent}
 
             {/* 新建工作树弹框 */}
             {createDialogTarget ? (
@@ -1272,7 +1281,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                     </CompactDialogFooter>
                 </CompactDialogContent>
             </Dialog>
-        </section>
+        </CollapsibleSection>
     );
 };
 

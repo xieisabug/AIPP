@@ -4,14 +4,14 @@ export { DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, COLLAPSED_
 import ChatSidebarContent, { type ChatSidebarContentProps } from './ChatSidebarContent';
 import type { SidebarArtifact } from './types';
 interface ChatSidebarProps<T extends SidebarArtifact> extends Pick<ChatSidebarContentProps<T>,
-    "todos" | "artifacts" | "contextItems" | "pluginList" | "focusedContextId" | "onArtifactClick" | "onContextClick" | "onPreviewFileClick" | "onLocateSource"> {
+    "workspace" | "todos" | "artifacts" | "contextItems" | "pluginList" | "focusedContextId" | "onArtifactClick" | "onContextClick" | "onPreviewFileClick" | "onLocateSource"> {
     conversationId: string;
     toggleRequestVersion?: number;
     className?: string;
     title?: string;
     onOpenWindow?: () => void;
     onExpandChange?: (isExpanded: boolean, width: number) => void;
-    /** 固定在详情最顶上的面板（如 Agent 工作区），不参与下方分区的高度分配 */
+    /** 分区列表外的群聊插件和错误提示 */
     topPanel?: React.ReactNode;
     /** 详情栏贴着窗口右上角（聊天窗口）：展开时头部末尾显示 Windows 窗口控制按钮，空白处可拖动窗口。 */
     showWindowControls?: boolean;
@@ -35,6 +35,7 @@ function ChatSidebar<T extends SidebarArtifact>({
     onContextClick,
     onPreviewFileClick,
     onExpandChange,
+    workspace,
     topPanel,
     showWindowControls = false,
     title,
@@ -124,7 +125,7 @@ function ChatSidebar<T extends SidebarArtifact>({
             {topPanel}
             <ChatSidebarContent
                 className="min-h-0 flex-1"
-                separatePlan={Boolean(topPanel)}
+                workspace={workspace}
                 todos={todos}
                 artifacts={artifacts}
                 contextItems={contextItems}

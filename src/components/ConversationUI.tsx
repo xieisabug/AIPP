@@ -3060,7 +3060,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             onOpenWindow={handleOpenSidebarWindow}
                             onArtifactClick={(artifact) => handleArtifact(artifact.language, artifact.code, artifactRunBinding(artifact))}
                             onPreviewFileClick={handlePreviewFileContextClick}
-                            topPanel={renderAgentWorkspacePanel(false)}
+                            workspace={renderAgentWorkspacePanel(false)}
                             showWindowControls={showWindowControls}
                         />
                     )}
@@ -3100,10 +3100,9 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                     </Button>
                                 </div>
                                 <div ref={detailsScrollRef} className="min-h-0 flex-1 overflow-y-auto">
-                                    {renderAgentWorkspacePanel(true)}
                                     <ChatSidebarContent
                                         mobile
-                                        separatePlan={showAgentWorkspacePanel}
+                                        workspace={renderAgentWorkspacePanel(true)}
                                         restoreState={detailsRestoreState}
                                         todos={sidebarTodos}
                                         artifacts={artifacts}

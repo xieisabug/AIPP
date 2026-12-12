@@ -1,5 +1,5 @@
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -87,10 +87,46 @@ function renderPanel(props: Partial<React.ComponentProps<typeof AgentWorkspacePa
 describe("AgentWorkspacePanel", () => {
     beforeEach(() => {
         clearAllMockHandlers();
-        mockInvokeHandler("get_conversation_workspaces_info", () => ({ is_agent: true, multi_workspace: false, workspaces: [] }));
+        mockInvokeHandler("get_conversation_workspaces_info", () => ({
+            is_agent: true, multi_workspace: false,
+            workspaces: [{ slot_key: "repo", path: "E:/repo", repo_name: "repo", is_primary: true, exists: true, source: "assistant_workspace" }],
+        }));
         invoke.mockClear();
         toastMock.success.mockReset();
         toastMock.error.mockReset();
+    });
+
+    it("only auto-expands when a workspace is configured and respects manual collapse on refresh", async () => {
+        const home = { slot_key: "home", path: "E:/home", repo_name: "home", is_primary: true, exists: true, source: "home_fallback" };
+        const extra = { ...home, slot_key: "app", path: "E:/app", repo_name: "app", is_primary: false, source: "conversation_added" };
+        let workspaces = [home];
+        mockInvokeHandler("get_conversation_workspaces_info", () => ({ is_agent: true, multi_workspace: true, workspaces }));
+        mockInvokeHandler("get_agent_git_status", () => repoStatus({ is_repo: false }));
+        renderPanel();
+        const toggle = screen.getByRole("button", { name: "工作区" });
+        const refresh = async () => {
+            await act(async () => { window.dispatchEvent(new Event("focus")); });
+        };
+        await act(async () => {});
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+        expect(screen.queryByTitle(home.path)).toBeNull();
+        workspaces = [home, extra];
+        await refresh();
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+        expect(screen.getByTitle(home.path)).toBeVisible();
+        fireEvent.click(toggle);
+        await refresh();
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+        await act(async () => { fireEvent.click(toggle); });
+        workspaces = [home];
+        await refresh();
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+        workspaces = [extra];
+        await refresh();
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+        workspaces = [];
+        await refresh();
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
     });
 
     it("keeps a removed assistant workspace out of subsequent turns", async () => {
@@ -151,12 +187,40 @@ describe("AgentWorkspacePanel", () => {
         expect(invoke).toHaveBeenCalledWith("get_agent_git_status", { conversationId: 42 });
     });
 
-    it("should only show the header actions when the working directory is not a git repo", async () => {
+    it("collapses all workspace actions and preserves the commit draft on keyboard reopen", async () => {
+        mockInvokeHandler("get_agent_git_status", () => repoStatus());
+        mockInvokeHandler("list_agent_git_changes", () => []);
+        const user = userEvent.setup();
+        const { onCompact } = renderPanel();
+        const toggle = await screen.findByRole("button", { name: "工作区 1", expanded: true });
+        await user.click(await screen.findByRole("button", { name: "提交" }));
+        const draft = screen.getByLabelText("提交信息");
+        await user.type(draft, "保留草稿");
+        const compact = screen.getByRole("button", { name: "压缩上下文" });
+        expect(compact).toHaveAttribute("title", "压缩上下文");
+        expect(compact.textContent).toBe("");
+        expect(compact.querySelector("svg")).toBeInTheDocument();
+        expect(draft.compareDocumentPosition(compact) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        await user.click(toggle);
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+        expect(screen.queryByText("main")).toBeNull();
+        expect(screen.queryByLabelText("提交信息")).toBeNull();
+        expect(screen.queryByRole("button", { name: "压缩上下文" })).toBeNull();
+
+        await user.keyboard("{Enter}");
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+        expect(screen.getByLabelText("提交信息")).toHaveValue("保留草稿");
+        await user.click(screen.getByRole("button", { name: "压缩上下文" }));
+        expect(onCompact).toHaveBeenCalledOnce();
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("keeps compact available without Git controls in a non-repository directory", async () => {
         mockInvokeHandler("get_agent_git_status", () => repoStatus({ is_repo: false, branch: null }));
         renderPanel();
 
         await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_agent_git_status", { conversationId: 42 }));
-        expect(screen.getByRole("button", { name: /压缩/ })).toBeInTheDocument();
+        expect(await screen.findByRole("button", { name: /压缩/ })).toBeInTheDocument();
         expect(screen.queryByText("main")).not.toBeInTheDocument();
         expect(screen.queryByText(/改动/)).not.toBeInTheDocument();
     });
@@ -235,9 +299,17 @@ describe("AgentWorkspacePanel", () => {
             read.mockReturnValue(repoStatus());
             await act(() => vi.advanceTimersByTimeAsync(8000));
             expect(screen.getByText("3 个文件待提交")).toBeInTheDocument();
+            const toggle = screen.getByRole("button", { name: "工作区 1" });
+            fireEvent.click(toggle);
+            await act(() => vi.advanceTimersByTimeAsync(8000));
+            expect(read).toHaveBeenCalledTimes(2);
+            read.mockReturnValue(repoStatus({ branch: "dev" }));
+            await act(async () => { fireEvent.click(toggle); });
+            expect(screen.getByText("dev")).toBeVisible();
+            expect(read).toHaveBeenCalledTimes(3);
             unmount();
             await vi.advanceTimersByTimeAsync(8000);
-            expect(read).toHaveBeenCalledTimes(2);
+            expect(read).toHaveBeenCalledTimes(3);
         } finally {
             vi.restoreAllMocks();
             vi.useRealTimers();

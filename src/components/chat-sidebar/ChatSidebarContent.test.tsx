@@ -3,7 +3,7 @@ import { useMobileConversationDetails } from "@/hooks/useMobileConversationDetai
 import { runMobileBackHandlers } from "@/mobile/navigation";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import ChatSidebarContent from "./ChatSidebarContent";
+import ChatSidebarContent, { CollapsibleSection } from "./ChatSidebarContent";
 import type { LoadedPlugin } from "@/services/PluginRuntime";
 
 vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: vi.fn() }));
@@ -56,15 +56,16 @@ describe("ChatSidebarContent mobile details", () => {
         expect(screen.getByRole("button", { name: "展开搜索结果" })).toHaveClass("h-11", "w-11");
     });
 
-    it("should draw a separator above 规划 only when the workspace panel is present", () => {
-        const props = { todos: [], artifacts: [], contextItems: [] };
-        const { rerender } = render(<ChatSidebarContent {...props} />);
-        expect(document.querySelector('[data-aipp-slot="chat-sidebar-plan-separator"]')).not.toBeInTheDocument();
-
-        rerender(<ChatSidebarContent {...props} separatePlan />);
-        const separator = document.querySelector('[data-aipp-slot="chat-sidebar-plan-separator"]');
-        expect(separator).toBeInTheDocument();
-        expect(separator?.nextElementSibling?.querySelector("button")?.textContent).toContain("规划");
+    it("places workspace, plan, Artifact and context together without a separator", () => {
+        const workspace = <CollapsibleSection id="workspace" title="工作区" count={1} isOpen onOpenChange={() => {}}>
+            Comfy-Desktop
+        </CollapsibleSection>;
+        const { container } = render(<ChatSidebarContent workspace={workspace} todos={[]} artifacts={[]} contextItems={[]} />);
+        const sections = Array.from(container.firstElementChild!.children);
+        expect(sections.map(section => section.querySelector("button span")?.textContent))
+            .toEqual(["工作区", "规划", "Artifact", "上下文"]);
+        for (const section of sections) expect(section).toHaveAttribute("data-slot", "collapsible");
+        expect(screen.queryByRole("separator")).toBeNull();
     });
 
     it("should explain empty mobile plugins without changing desktop section visibility", () => {

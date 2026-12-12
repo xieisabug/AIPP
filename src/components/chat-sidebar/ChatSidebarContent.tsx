@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { cn } from '@/utils/utils';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ChevronDown } from 'lucide-react';
@@ -24,22 +24,8 @@ export interface ChatSidebarContentProps<T extends SidebarArtifact> {
     onArtifactClick?: (artifact: T) => void;
     onContextClick?: (item: ContextItem) => void;
     onPreviewFileClick?: (item: ContextItem) => void;
-    /** 规划标题上方画分隔线，用来和上方的工作区面板分开 */
-    separatePlan?: boolean;
+    workspace?: React.ReactNode;
 }
-
-interface SectionState {
-    id: string;
-    isOpen: boolean;
-    setIsOpen: (open: boolean) => void;
-}
-
-interface SectionsContextValue {
-    sections: SectionState[];
-    openCount: number;
-}
-
-const SectionsContext = createContext<SectionsContextValue>({ sections: [], openCount: 0 });
 
 interface CollapsibleSectionProps {
     id: ChatSidebarSectionId;
@@ -52,7 +38,7 @@ interface CollapsibleSectionProps {
     children: React.ReactNode;
 }
 
-const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
+export const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
     id,
     restoredScrollTop,
     title,
@@ -62,7 +48,6 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
     onOpenChange,
     children,
 }) => {
-    const { openCount } = useContext(SectionsContext);
     const scrollRef = React.useRef<HTMLDivElement>(null);
     // Restore the actual section scroller, not just the surrounding Sheet.
     // The second layout pass follows Radix's initial content measurement.
@@ -82,10 +67,9 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
             onOpenChange={onOpenChange}
             className={cn(
                 "flex flex-col",
-                // Desktop splits the column height between open sections; mobile lets the
-                // Sheet scroll as one page so a 360px screen is not carved into tiny scrollers.
+                // 短分区按内容高度排列，长分区共享剩余高度。移动端整页滚动。
                 !mobile && "min-h-0",
-                !mobile && isOpen && openCount > 0 && "flex-1"
+                !mobile && isOpen && "flex-1 max-h-fit"
             )}
         >
             <CollapsibleTrigger className={cn(
@@ -133,7 +117,7 @@ function ChatSidebarContent<T extends SidebarArtifact>({
     onArtifactClick,
     onContextClick,
     onPreviewFileClick,
-    separatePlan = false,
+    workspace,
     onLocateSource,
 }: ChatSidebarContentProps<T>) {
     const restored = mobile ? restoreState : null;
@@ -181,90 +165,77 @@ function ChatSidebarContent<T extends SidebarArtifact>({
         previousCounts.current.plugin = sidebarPluginViews.length;
     }, [sidebarPluginViews.length]);
 
-    const openCount = useMemo(() => {
-        return [todoOpen, artifactOpen, contextOpen, pluginViewsOpen].filter(Boolean).length;
-    }, [todoOpen, artifactOpen, contextOpen, pluginViewsOpen]);
-
-    const contextValue = useMemo(() => ({
-        sections: [],
-        openCount,
-    }), [openCount]);
-
     return (
-        <SectionsContext.Provider value={contextValue}>
-            <div className={cn("flex flex-col", mobile ? "pb-2" : "h-full gap-1", className)}>
-                {separatePlan ? (
-                    <div className="border-t border-border" role="separator" data-aipp-slot="chat-sidebar-plan-separator" />
-                ) : null}
-                {/* Planning Section */}
+        <div className={cn("flex flex-col", mobile ? "pb-2" : "h-full gap-1", className)}>
+            {workspace}
+            {/* Planning Section */}
+            <CollapsibleSection
+                id="todo"
+                restoredScrollTop={restored?.todo?.scrollTop}
+                title="规划"
+                count={todos.length}
+                isOpen={todoOpen}
+                mobile={mobile}
+                onOpenChange={setTodoOpen}
+            >
+                <TodoList todos={todos} />
+            </CollapsibleSection>
+
+            {/* Artifacts Section */}
+            <CollapsibleSection
+                id="artifact"
+                restoredScrollTop={restored?.artifact?.scrollTop}
+                title="Artifact"
+                count={artifacts.length}
+                isOpen={artifactOpen}
+                mobile={mobile}
+                onOpenChange={setArtifactOpen}
+            >
+                <ArtifactList onLocateSource={onLocateSource} artifacts={artifacts} mobile={mobile} onArtifactClick={onArtifactClick} />
+            </CollapsibleSection>
+
+            {/* Context Section */}
+            <CollapsibleSection
+                id="context"
+                restoredScrollTop={restored?.context?.scrollTop}
+                title="上下文"
+                count={contextItems.length}
+                isOpen={contextOpen}
+                mobile={mobile}
+                onOpenChange={setContextOpen}
+            >
+                <ContextList
+                    onLocateSource={onLocateSource}
+                    items={contextItems}
+                    mobile={mobile}
+                    focusedItemId={focusedContextId}
+                    selectedItemId={selectedContextId}
+                    onItemClick={onContextClick}
+                    onPreviewFileClick={onPreviewFileClick}
+                />
+            </CollapsibleSection>
+
+            {(mobile || sidebarPluginViews.length > 0) && (
                 <CollapsibleSection
-                    id="todo"
-                    restoredScrollTop={restored?.todo?.scrollTop}
-                    title="规划"
-                    count={todos.length}
-                    isOpen={todoOpen}
+                    id="plugin"
+                    restoredScrollTop={restored?.plugin?.scrollTop}
+                    title="插件视图"
+                    count={sidebarPluginViews.length}
+                    isOpen={pluginViewsOpen}
                     mobile={mobile}
-                    onOpenChange={setTodoOpen}
+                    onOpenChange={setPluginViewsOpen}
                 >
-                    <TodoList todos={todos} />
+                    <div className="p-2">
+                        <PluginViewHost
+                            pluginList={pluginList}
+                            location="conversation.sidebar"
+                            context={{ conversationId }}
+                            emptyDescription="当前没有插件提供会话侧栏视图。插件仅可使用已通过移动校验的能力；加载或执行失败会在此显示原因。"
+                        />
+                    </div>
                 </CollapsibleSection>
-
-                {/* Artifacts Section */}
-                <CollapsibleSection 
-                    id="artifact"
-                    restoredScrollTop={restored?.artifact?.scrollTop}
-                    title="Artifact" 
-                    count={artifacts.length} 
-                    isOpen={artifactOpen}
-                    mobile={mobile}
-                    onOpenChange={setArtifactOpen}
-                >
-                    <ArtifactList onLocateSource={onLocateSource} artifacts={artifacts} mobile={mobile} onArtifactClick={onArtifactClick} />
-                </CollapsibleSection>
-
-                {/* Context Section */}
-                <CollapsibleSection 
-                    id="context"
-                    restoredScrollTop={restored?.context?.scrollTop}
-                    title="上下文" 
-                    count={contextItems.length} 
-                    isOpen={contextOpen}
-                    mobile={mobile}
-                    onOpenChange={setContextOpen}
-                >
-                    <ContextList
-                        onLocateSource={onLocateSource}
-                        items={contextItems}
-                        mobile={mobile}
-                        focusedItemId={focusedContextId}
-                        selectedItemId={selectedContextId}
-                        onItemClick={onContextClick}
-                        onPreviewFileClick={onPreviewFileClick}
-                    />
-                </CollapsibleSection>
-
-                {(mobile || sidebarPluginViews.length > 0) && (
-                    <CollapsibleSection
-                        id="plugin"
-                        restoredScrollTop={restored?.plugin?.scrollTop}
-                        title="插件视图"
-                        count={sidebarPluginViews.length}
-                        isOpen={pluginViewsOpen}
-                        mobile={mobile}
-                        onOpenChange={setPluginViewsOpen}
-                    >
-                        <div className="p-2">
-                            <PluginViewHost
-                                pluginList={pluginList}
-                                location="conversation.sidebar"
-                                context={{ conversationId }}
-                                emptyDescription="当前没有插件提供会话侧栏视图。插件仅可使用已通过移动校验的能力；加载或执行失败会在此显示原因。"
-                            />
-                        </div>
-                    </CollapsibleSection>
-                )}
-            </div>
-        </SectionsContext.Provider>
+            )}
+        </div>
     );
 };
 
