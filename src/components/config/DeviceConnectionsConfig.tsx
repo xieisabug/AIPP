@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useAssistantListListener } from "@/hooks/useAssistantListListener";
 import type { AssistantListItem } from "@/data/Assistant";
 import SettingsPageShell from "./pages/SettingsPageShell";
 
@@ -23,12 +24,11 @@ function PairDecision({ phone, decide, busy }: {
     const [assistants, setAssistants] = useState<AssistantListItem[]>([]);
     const [grant, setGrant] = useState<Grant>({ assistants: [], butler: false, chat: false });
     const [error, setError] = useState("");
-    useEffect(() => {
-        let live = true;
-        invoke<AssistantListItem[]>("get_assistants").then(list => { if (live) setAssistants(list); })
-            .catch(e => { if (live) setError(String(e)); });
-        return () => { live = false; };
-    }, []);
+    useAssistantListListener({
+        initial: true,
+        onAssistantListChanged: setAssistants,
+        onError: error => setError(String(error)),
+    });
     return <section className="space-y-3 rounded-lg border p-4">
         <h3 className="font-medium">{phone.name} 请求配对</h3>
         <p className="text-sm text-muted-foreground">选择这部手机可以访问的助手和管家会话。</p>

@@ -1867,12 +1867,18 @@ async fn emit_sync_domain_events(app_handle: &AppHandle, types: &HashSet<String>
                 latest_map.entry(config.feature_code.clone()).or_default()
                     .insert(config.key.clone(), config.clone());
             }
+            let previous_order = map.get("butler_contacts").and_then(|configs| configs.get("order"));
+            let next_order = latest_map.get("butler_contacts").and_then(|configs| configs.get("order"));
+            let order_changed = previous_order.map(|c| &c.value) != next_order.map(|c| &c.value);
             *configs = latest;
             *map = latest_map;
-            Ok::<(), String>(())
+            Ok::<bool, String>(order_changed)
         }.await;
         match result {
-            Ok(()) => {
+            Ok(order_changed) => {
+                if order_changed {
+                    if let Err(error) = emit("assistant_order_changed", app_handle.emit("assistant_order_changed", ())) { errors.push(error); }
+                }
                 if let Err(error) = emit("feature_config_changed", app_handle.emit("feature_config_changed", ())) { errors.push(error); }
             }
             Err(error) => errors.push(error),

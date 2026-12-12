@@ -680,14 +680,21 @@ describe("ButlerGroupChat", () => {
         expect(input.value).toBe("@写作助手 ");
     });
 
-    it("should offer everyone in @ suggestions when the group has several members", async () => {
-        renderChat();
+    it("orders group @ suggestions by assistant order between chief and everyone", async () => {
+        const translator = { id: 3, assistant_id: 19, name: "翻译助手", conversation_id: 103, is_chief: false };
+        api.getButlerGroup.mockResolvedValue(detail({ members: [...members, translator] }));
+        render(<AntiLeakageProvider enabled={false}>
+            <ButlerGroupChat groupId={7} chiefName="总管家" assistants={[
+                { id: 19, name: "翻译助手", assistant_type: 0 },
+                { id: 12, name: "写作助手", assistant_type: 0 },
+            ]} onDeleted={() => {}} />
+        </AntiLeakageProvider>);
         const input = await screen.findByLabelText("群聊消息");
         fireEvent.change(input, { target: { value: "@", selectionStart: 1 } });
         const list = await screen.findByRole("listbox");
         const names = within(list).getAllByRole("option")
             .map(option => option.querySelector(".assistant-completion-name")?.textContent);
-        expect(names).toEqual(["总管家", "写作助手", "所有人"]);
+        expect(names).toEqual(["总管家", "翻译助手", "写作助手", "所有人"]);
     });
 
     it("should paste, remove and retry an attachment-only post while members are replying", async () => {

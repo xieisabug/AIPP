@@ -136,6 +136,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
 
     const {
         assistants,
+        setAssistants,
         currentAssistant,
         setCurrentAssistant,
         saveAssistant,
@@ -349,7 +350,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
     // 初始化助手列表
     useEffect(() => {
         let cancelled = false;
-        loadAssistants()
+        loadAssistants(() => !cancelled)
             .then((assistantList) => {
                 if (cancelled) return;
                 const requested = requestedAssistantIdRef.current;
@@ -479,6 +480,29 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
             setLeavePrompt({ proceed });
         });
     }, [isFormDirtyNow]);
+
+    // 窄窗口打开详情会卸载列表。按设置页的生命周期保留即时排序和待保存的操作。
+    const orderWrites = useRef(Promise.resolve());
+    const refreshOrder = useDataRefresh({
+        events: ["assistant_order_changed"],
+        refresh: async isCurrent => {
+            const pending = orderWrites.current;
+            await pending;
+            const stillCurrent = () => isCurrent() && pending === orderWrites.current;
+            if (stillCurrent()) await loadAssistants(stillCurrent);
+        },
+    });
+    const reorderAssistants = (order: string[]) => {
+        const positions = new Map(order.map((id, index) => [id, index]));
+        const position = (assistant: AssistantListItem) => positions.get(`assistant:${assistant.id}`) ?? order.length;
+        setAssistants(previous => [...previous].sort((a, b) => position(a) - position(b)));
+        orderWrites.current = orderWrites.current
+            .then(() => invoke<void>("save_butler_contact_order", { order, assistantsOnly: true }))
+            .catch(error => {
+                toast.error(`保存助手顺序失败：${String(error)}`);
+                refreshOrder();
+            });
+    };
 
     useDataRefresh({
         events: ["assistant_list_changed", "llm_provider_changed", "mcp_state_changed"],
@@ -773,7 +797,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
     const sidebar = (
         <SidebarList title="助手列表" description="选择助手进行配置" icon={<Bot className="h-5 w-5" />} addButton={addButton}
             searchValue={searchQuery} onSearchChange={setSearchQuery} searchPlaceholder="搜索助手...">
-            <ButlerSortableList assistantsOnly rows={assistants.map(assistant => ({
+            <ButlerSortableList onReorderAssistants={reorderAssistants} rows={assistants.map(assistant => ({
                 id: `assistant:${assistant.id}`,
                 label: assistant.name,
                 hidden: hiddenAssistants.has(assistant.id),

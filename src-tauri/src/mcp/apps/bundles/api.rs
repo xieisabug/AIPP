@@ -266,8 +266,9 @@ pub async fn set_agent_plugin_assistant(app_handle: tauri::AppHandle, key: Strin
 pub async fn get_agent_plugin_assistants(app_handle: tauri::AppHandle, key: String, server_id: Option<i64>) -> Result<Vec<super::super::AssistantAccess>, String> {
     let r = installed(&app_handle, &key).await?;
     let assistants = crate::db::assistant_db::AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-    let mut stmt = assistants.conn.prepare("SELECT id,name FROM assistant ORDER BY name").map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([], |row| Ok((row.get::<_,i64>(0)?, row.get::<_,String>(1)?))).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+    let mut stmt = assistants.conn.prepare("SELECT id,name FROM assistant").map_err(|e| e.to_string())?;
+    let mut rows = stmt.query_map([], |row| Ok((row.get::<_,i64>(0)?, row.get::<_,String>(1)?))).map_err(|e| e.to_string())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+    crate::sync::butler_order::order_assistants(&app_handle, &mut rows, |a| a.0);
     let skills = crate::db::skill_db::SkillDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     rows.into_iter().map(|(id,name)| {
         let configured = skills.get_assistant_skill_configs(id).map_err(|e| e.to_string())?;

@@ -6,7 +6,7 @@
 //! `session/new`，会出现在智能体自己的会话历史里，留到用户真正打开时再读（之后同样走缓存）。
 //! 预读只占结果本身的内存（几 KB）；拉起的 CLI 拿到列表就退出，逐个执行避免启动时同时拉起多个。
 
-use crate::api::assistant_api::{get_agent_model_options, get_assistants};
+use crate::api::assistant_api::{get_agent_model_options, visible_assistants};
 use crate::api::ai::codex_app_server::CODEX_APP_SERVER_API_TYPE;
 use crate::db::{assistant_db::AssistantDatabase, llm_db::LLMDatabase};
 use std::time::{Duration, Instant};
@@ -40,7 +40,7 @@ fn collect_candidates(app_handle: &tauri::AppHandle) -> Result<Vec<PrewarmCandid
     let assistant_db = AssistantDatabase::new(app_handle).map_err(|e| e.to_string())?;
     let llm_db = LLMDatabase::new(app_handle).map_err(|e| e.to_string())?;
     let mut candidates = Vec::new();
-    for assistant in get_assistants(app_handle.clone())? {
+    for assistant in visible_assistants(&app_handle)? {
         if assistant.assistant_type != Some(AGENT_ASSISTANT_TYPE) {
             continue;
         }

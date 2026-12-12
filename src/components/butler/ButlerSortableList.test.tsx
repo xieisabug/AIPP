@@ -16,7 +16,8 @@ it("should import the old order, persist a drop and refresh an open list after s
     const list = (...ids: string[]) => <nav><ButlerSortableList rows={ids.map(row)} /></nav>;
     const display = (node: HTMLElement) => Array.from(node.querySelectorAll("[data-butler-sort-id]"), el => el.getAttribute("data-butler-sort-id"));
     const first = render(list("assistant:1", "assistant:3", "group:2"));
-    const handle = screen.getByRole("button", { name: "调整顺序：assistant:3" });
+    expect(display(first.container)).toEqual([]);
+    const handle = await screen.findByRole("button", { name: "调整顺序：assistant:3" });
     const hitTest = vi.spyOn(document, "elementFromPoint").mockReturnValue(screen.getByText("group:2"));
     try {
         await waitFor(() => expect(handle).toBeEnabled());
@@ -30,7 +31,7 @@ it("should import the old order, persist a drop and refresh an open list after s
         const reopened = render(list("assistant:1", "group:4", "assistant:3"));
         await waitFor(() => expect(display(reopened.container)).toEqual(["assistant:3", "assistant:1", "group:4"]));
         saved = ["group:4", "assistant:3", "assistant:1"];
-        await act(() => emit("feature_config_changed", {}));
+        await act(() => emit("assistant_order_changed", {}));
         await waitFor(() => expect(display(reopened.container)).toEqual(saved));
         fireEvent.keyDown(screen.getByRole("button", { name: "调整顺序：assistant:1" }), { key: "ArrowUp" });
         await waitFor(() => expect(saved).toEqual(["group:4", "assistant:1", "assistant:3"]));

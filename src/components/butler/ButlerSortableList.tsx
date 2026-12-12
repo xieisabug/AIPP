@@ -4,41 +4,44 @@ import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
+import { loadContactOrder } from "@/services/contactOrder";
 
 interface Row { id: string; label: string; content: ReactNode; hidden?: boolean }
 
 const ROW_EASE = [0.22, 1, 0.36, 1] as const;
 
-const legacyKey = "butler-contact-order";
-function readLegacy(): string[] {
-    try {
-        const ids: unknown = JSON.parse(localStorage.getItem(legacyKey) ?? "[]");
-        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string" && /^(assistant|group):[1-9]\d*$/.test(id)) : [];
-    } catch { return []; }
+interface Props {
+    rows: Row[];
+    onReorderAssistants?: (order: string[]) => void;
 }
 
-export default function ButlerSortableList({ rows, assistantsOnly = false }: { rows: Row[]; assistantsOnly?: boolean }) {
-    const [saved, setSaved] = useState<string[]>(readLegacy);
-    const [loaded, setLoaded] = useState(false);
+export default function ButlerSortableList({ rows, onReorderAssistants }: Props) {
+    // 纯助手列表的首屏已由 get_assistants 排序。混合列表还需等群聊位置，避免先画错再移动。
+    const assistantsOnly = !!onReorderAssistants;
+    const [saved, setSaved] = useState<string[] | null>(assistantsOnly ? [] : null);
+    const [loaded, setLoaded] = useState(assistantsOnly);
     const writes = useRef(Promise.resolve());
     const revision = useRef(0);
     const refresh = useDataRefresh({
-        events: ["feature_config_changed", "assistant_list_changed", "conversation_data_changed"],
-        initial: true,
+        events: assistantsOnly ? [] : ["assistant_order_changed", "assistant_list_changed", "conversation_data_changed"],
+        initial: !assistantsOnly,
         refresh: async isCurrent => {
             const version = revision.current;
             await writes.current;
-            const legacy = readLegacy();
-            const order = await invoke<string[]>("get_butler_contact_order", { legacy });
+            const order = await loadContactOrder();
             if (!isCurrent() || version !== revision.current) return;
             setSaved(order);
             setLoaded(true);
-            if (legacy.length) localStorage.removeItem(legacyKey);
+        },
+        onError: error => {
+            setSaved(previous => previous ?? []);
+            setLoaded(false);
+            toast.error(`读取联系人顺序失败：${String(error)}`);
         },
     });
     const [target, setTarget] = useState<{ id: string; after: boolean } | null>(null);
     const byId = new Map(rows.map(row => [row.id, row]));
-    const all = [...new Set([...saved.filter(id => byId.has(id)), ...byId.keys()])];
+    const all = [...new Set([...(saved ?? []).filter(id => byId.has(id)), ...byId.keys()])];
     const ordered = all.filter(id => !byId.get(id)?.hidden);
 
     function move(id: string, to: string, after: boolean) {
@@ -46,13 +49,16 @@ export default function ButlerSortableList({ rows, assistantsOnly = false }: { r
         const next = ordered.filter(key => key !== id);
         next.splice(next.indexOf(to) + Number(after), 0, id);
         if (next.every((key, index) => key === ordered[index])) return;
-        const version = ++revision.current;
         // 搜索结果只交换命中项的槽位，清除搜索后其余助手仍在原处。
         let visibleIndex = 0;
         const order = all.map(key => byId.get(key)?.hidden ? key : next[visibleIndex++]);
+        if (onReorderAssistants) {
+            onReorderAssistants(order);
+            return;
+        }
+        const version = ++revision.current;
         setSaved(order);
-        writes.current = writes.current.then(() => invoke<void>("save_butler_contact_order",
-            assistantsOnly ? { order, assistantsOnly: true } : { order }))
+        writes.current = writes.current.then(() => invoke<void>("save_butler_contact_order", { order }))
             .catch(error => toast.error(`保存联系人顺序失败：${String(error)}`))
             .then(() => { if (version === revision.current) refresh(); });
     }
@@ -70,6 +76,7 @@ export default function ButlerSortableList({ rows, assistantsOnly = false }: { r
     const reduced = useReducedMotion();
     const rowTransition = reduced ? { duration: 0 } : { duration: 0.24, ease: ROW_EASE };
 
+    if (saved === null) return null;
     return <div><AnimatePresence initial={false}>{ordered.map((id, index) => {
         const row = byId.get(id)!;
         return <motion.div key={id} data-butler-sort-id={id} layout={reduced ? false : "position"}

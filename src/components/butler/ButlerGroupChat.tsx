@@ -265,15 +265,23 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
         return members.filter(member => ids.has(member.id));
     }, [detail?.turns, members]);
 
+    // 只调整成员列表和 @ 菜单的显示顺序，群聊执行仍使用原始成员记录。
+    const displayMembers = useMemo(() => {
+        const positions = new Map(assistants.map((assistant, index) => [assistant.id, index]));
+        const position = (member: typeof members[number]) =>
+            member.is_chief ? -1 : positions.get(member.assistant_id) ?? assistants.length;
+        return [...members].sort((a, b) => position(a) - position(b));
+    }, [assistants, members]);
+
     // @ 候选交给通用输入框过滤（支持拼音/首字母），这里只提供本群成员与头像。
-    const mentionCandidates = useMemo<MentionCandidate[]>(() => mentionTargets(members).map(target => ({
+    const mentionCandidates = useMemo<MentionCandidate[]>(() => mentionTargets(displayMembers).map(target => ({
         id: target.id,
         name: target.name,
         description: target.description,
         icon: target.member
             ? <ButlerAvatar id={target.member.assistant_id} chief={target.member.is_chief} size={20} figure />
             : <Users className="size-4 text-muted-foreground" />,
-    })), [members]);
+    })), [displayMembers]);
 
     const groupMessagesRef = useRef<ButlerGroupMessage[]>([]);
     groupMessagesRef.current = displayMessages;
@@ -564,7 +572,7 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
         </div>
         <ButlerGroupSidebar toggleRequestVersion={sidebarToggle} onExpandChange={setSidebarExpanded} detail={detail}
             speakers={speakers} results={results} onLocate={setSidebarSeq} />
-        {panelOpen && <ButlerGroupInfoDialog groupId={groupId} name={detail.name} members={members} returnFocusRef={infoTriggerRef}
+        {panelOpen && <ButlerGroupInfoDialog groupId={groupId} name={detail.name} members={displayMembers} returnFocusRef={infoTriggerRef}
             onClose={() => setPanelOpen(false)} onInvite={() => setInviteOpen(true)} onRemove={removeMember}
             onRename={async name => { await groups.renameButlerGroup(groupId, name); await refresh(); }}
             onReset={() => void resetContext()} onDelete={() => void deleteGroup()}

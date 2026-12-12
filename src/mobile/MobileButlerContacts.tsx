@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import ButlerAvatar from "@/components/butler/ButlerAvatar";
+import { useAssistantListListener } from "@/hooks/useAssistantListListener";
 import type { AssistantListItem } from "@/data/Assistant";
 import type { ButlerMainLoadResponse } from "@/data/Butler";
 
@@ -8,12 +9,11 @@ export default function MobileButlerContacts({ onSelect }: { onSelect: (id: stri
     const [assistants, setAssistants] = useState<AssistantListItem[]>([]);
     const [error, setError] = useState("");
     const [opening, setOpening] = useState(false);
-    useEffect(() => {
-        let live = true;
-        invoke<AssistantListItem[]>("get_assistants").then(items => { if (live) setAssistants(items); })
-            .catch(e => { if (live) setError(String(e)); });
-        return () => { live = false; };
-    }, []);
+    useAssistantListListener({
+        initial: true,
+        onAssistantListChanged: setAssistants,
+        onError: error => setError(String(error)),
+    });
     const mounted = useRef(false);
     useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     async function select(assistant?: AssistantListItem) {

@@ -142,6 +142,7 @@ describe("ButlerContactList", () => {
         expect(chiefAvatar).toHaveStyle({ width: "50px", height: "50px" });
         expect(chiefAvatar.querySelector("svg")).toHaveAttribute("viewBox", "-12 -12 534 534");
 
+        await waitFor(() => expect(container.querySelector('[data-aipp-slot="butler-group-avatar"]')).toBeTruthy());
         const groupAvatar = container.querySelector('[data-aipp-slot="butler-group-avatar"]') as HTMLElement;
         expect(groupAvatar).toHaveStyle({ width: "36px", height: "36px" });
 
@@ -164,7 +165,7 @@ describe("ButlerContactList", () => {
         expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toHaveTextContent("写作助手");
     });
 
-    it("should preview independent drafts for the chief, contact and group and restore their subtitles on clear", () => {
+    it("should preview independent drafts for the chief, contact and group and restore their subtitles on clear", async () => {
         const drafts = createConversationDraftStore();
         render(<ConversationDraftContext.Provider value={drafts}>
             <ButlerContactList chief="总管家" mainConversationId="1" ready
@@ -176,7 +177,7 @@ describe("ButlerContactList", () => {
                 onAssistantAction={vi.fn()} onSelectGroup={vi.fn()} onCreateGroup={vi.fn()} onDeleteGroup={vi.fn()} />
         </ConversationDraftContext.Provider>);
         const chief = screen.getByText("总管家").closest("button")!;
-        const contact = screen.getByText("写作助手").closest("button")!;
+        const contact = (await screen.findByText("写作助手")).closest("button")!;
         const group = screen.getByText("协作群").closest("button")!;
         act(() => {
             drafts.set("1", "给总管家");
@@ -196,7 +197,7 @@ describe("ButlerContactList", () => {
         expect(group).toHaveTextContent("尚无消息");
     });
 
-    it("should pin active assistants and typing groups into the top summary and active section with quick jump", () => {
+    it("should pin active assistants and typing groups into the top summary and active section with quick jump", async () => {
         const onSelect = vi.fn();
         const onSelectGroup = vi.fn();
         const contacts = [
@@ -253,7 +254,7 @@ describe("ButlerContactList", () => {
         // 活跃项只在顶部进行中区显示，不在下方排序区重复渲染；空闲项留在下方。
         expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toBeNull();
         expect(container.querySelector('[data-butler-sort-id="group:3"]')).toBeNull();
-        expect(container.querySelector('[data-butler-sort-id="assistant:9"]')).toBeTruthy();
+        await waitFor(() => expect(container.querySelector('[data-butler-sort-id="assistant:9"]')).toBeTruthy());
 
         // 干活且有未读时仍保留未读蓝点。
         const activeAssistantRow = activeSection.querySelector('[data-butler-active-id="assistant:8"]') as HTMLElement;

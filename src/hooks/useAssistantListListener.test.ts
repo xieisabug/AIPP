@@ -15,7 +15,7 @@ describe("useAssistantListListener", () => {
         vi.restoreAllMocks();
     });
 
-    it("keeps a single listener registration and dispatches to the latest callback", async () => {
+    it.each(["assistant_list_changed", "assistant_order_changed"])("registers once per event and dispatches %s to the latest callback", async event => {
         const assistantList: AssistantListItem[] = [
             {
                 id: 7,
@@ -26,10 +26,11 @@ describe("useAssistantListListener", () => {
         mockInvokeHandler("get_assistants", () => assistantList);
 
         let registeredHandler: (() => Promise<void>) | null = null;
-        vi.mocked(listen).mockImplementation(async (_event, handler) => {
+        vi.mocked(listen).mockImplementation(async (name, handler) => {
+            if (name !== event) return () => {};
             registeredHandler = async () => {
                 await handler({
-                    event: "assistant_list_changed",
+                    event,
                     id: 1,
                     payload: undefined,
                 });
@@ -51,17 +52,9 @@ describe("useAssistantListListener", () => {
             }
         );
 
-        await waitFor(() => {
-            expect(listen).toHaveBeenCalledTimes(1);
-        });
-
-        rerender({
-            onAssistantListChanged: secondCallback,
-        });
-
-        await waitFor(() => {
-            expect(listen).toHaveBeenCalledTimes(1);
-        });
+        expect(listen).toHaveBeenCalledTimes(2);
+        rerender({ onAssistantListChanged: secondCallback });
+        expect(listen).toHaveBeenCalledTimes(2);
 
         await act(async () => {
             await registeredHandler?.();

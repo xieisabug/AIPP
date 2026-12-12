@@ -1341,19 +1341,10 @@ pub struct AffectedAssistantInfo {
 pub async fn check_disable_operation_mcp(
     app_handle: tauri::AppHandle,
 ) -> Result<DisableOperationMcpCheckResult, String> {
-    use crate::db::assistant_db::AssistantDatabase;
     use crate::db::skill_db::SkillDatabase;
 
-    let assistant_db = AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     let skill_db = SkillDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-
-    // 获取所有助手
-    let assistants = assistant_db
-        .get_assistants()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|assistant| !is_butler_system_assistant(assistant))
-        .collect::<Vec<_>>();
+    let assistants = crate::api::assistant_api::get_assistants(app_handle)?;
 
     let mut affected_assistants = Vec::new();
 
@@ -1421,18 +1412,10 @@ pub async fn disable_operation_mcp_with_skills(app_handle: tauri::AppHandle) -> 
 pub async fn check_disable_agent_mcp(
     app_handle: tauri::AppHandle,
 ) -> Result<DisableOperationMcpCheckResult, String> {
-    use crate::db::assistant_db::AssistantDatabase;
     use crate::db::skill_db::SkillDatabase;
 
-    let assistant_db = AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     let skill_db = SkillDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-
-    let assistants = assistant_db
-        .get_assistants()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|assistant| !is_butler_system_assistant(assistant))
-        .collect::<Vec<_>>();
+    let assistants = crate::api::assistant_api::get_assistants(app_handle)?;
     let mut affected_assistants = Vec::new();
 
     for assistant in assistants {

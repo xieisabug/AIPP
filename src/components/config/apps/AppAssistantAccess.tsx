@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { useDataRefresh } from '@/hooks/useDataRefresh';
 import { invoke } from '@tauri-apps/api/core';
 import { Switch } from '@/components/ui/switch';
 
@@ -9,14 +10,23 @@ export default function AppAssistantAccess({ serverId, pluginKey }: { serverId?:
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState<number>();
-    useEffect(() => {
-        let alive = true;
-        setLoading(true); setError('');
-        void invoke<Row[]>(pluginKey ? 'get_agent_plugin_assistants' : 'get_app_assistant_access', pluginKey ? { key: pluginKey, serverId: serverId ?? null } : { serverId }).then(result => {
-            if (alive) setRows(result);
-        }).catch(e => { if (alive) setError(String(e)); }).finally(() => { if (alive) setLoading(false); });
-        return () => { alive = false; };
-    }, [serverId, pluginKey]);
+    useDataRefresh({
+        events: ['assistant_order_changed', 'assistant_list_changed'],
+        identity: JSON.stringify([serverId, pluginKey]),
+        initial: true,
+        paused: busy !== undefined,
+        onInvalidate: fromEvent => { if (!fromEvent) setLoading(true); },
+        refresh: async isCurrent => {
+            const result = pluginKey
+                ? await invoke<Row[]>('get_agent_plugin_assistants', { key: pluginKey, serverId: serverId ?? null })
+                : await invoke<Row[]>('get_app_assistant_access', { serverId });
+            if (!isCurrent()) return;
+            setRows(result);
+            setError('');
+            setLoading(false);
+        },
+        onError: error => { setError(String(error)); setLoading(false); },
+    });
 
     const toggle = async (id: number, enabled: boolean) => {
         setBusy(id); setError('');

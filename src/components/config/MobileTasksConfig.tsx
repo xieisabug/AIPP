@@ -76,7 +76,7 @@ export default function MobileTasksConfig() {
     };
     const refresh = useDataRefresh({
         initial: true,
-        events: ["assistant_list_changed", "butler_task_created", "butler_task_updated", "butler_task_permission_state_changed", "operation-permission-request", "operation-permission-resolved", "scheduled_task_run_updated", "scheduled_task_run_created", "scheduled_task_changed", "butler_feishu_status_changed"],
+        events: ["assistant_list_changed", "assistant_order_changed", "butler_task_created", "butler_task_updated", "butler_task_permission_state_changed", "operation-permission-request", "operation-permission-resolved", "scheduled_task_run_updated", "scheduled_task_run_created", "scheduled_task_changed", "butler_feishu_status_changed"],
         refresh: async isCurrent => {
             const results = await Promise.allSettled([
                 invoke<Overview>("get_mobile_butler_overview"), invoke<Schedule[]>("list_scheduled_tasks"),

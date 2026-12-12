@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { useAssistantListListener } from "@/hooks/useAssistantListListener";
 import { CalendarHeart } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -85,14 +85,14 @@ export default function ButlerProactiveSettings({ value, error, onChange, onOpen
         let current = true;
         // 建议时段与原生 Agent 列表只是辅助信息，读取失败不打扰设置本身
         center().then(c => { if (current) setSuggestion(c.window); }).catch(() => undefined);
-        invoke<AssistantOption[]>("get_assistants")
-            .then(list => {
-                if (!current || !Array.isArray(list)) return;
-                setNativeAgents(list.filter(a => a.assistant_type === 4));
-            })
-            .catch(() => undefined);
         return () => { current = false; };
     }, [enabled]);
+
+    useAssistantListListener({
+        enabled,
+        initial: true,
+        onAssistantListChanged: list => setNativeAgents(list.filter(a => a.assistant_type === 4)),
+    });
 
     if (!value) {
         return <SettingsGroup title="主动整理与关怀">

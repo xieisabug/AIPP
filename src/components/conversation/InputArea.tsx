@@ -759,9 +759,6 @@ const InputArea = React.memo(
                 void loadBangList();
                 void loadSlashSkills();
 
-                // Load assistants for @ selection（过滤结果在输入 @ 时才计算，这里只更新候选源）
-                invoke<AssistantItem[]>("get_assistants").then(setAssistants);
-
                 // Load artifacts for # selection
                 const loadArtifacts = () => {
                     invoke<ArtifactCollectionItem[]>("get_artifacts_for_completion").then((artifactList) => {
@@ -832,10 +829,9 @@ const InputArea = React.memo(
 
             // 监听助手列表变化
             useAssistantListListener({
-                enabled: !plainTextOnly,
-                onAssistantListChanged: useCallback((assistantList: AssistantItem[]) => {
-                    setAssistants(assistantList);
-                }, []),
+                enabled: !plainTextOnly && !mentionCandidates,
+                initial: true,
+                onAssistantListChanged: setAssistants,
             });
 
             useEffect(() => {

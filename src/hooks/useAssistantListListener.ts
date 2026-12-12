@@ -1,53 +1,24 @@
-import { useEffect, useRef } from 'react';
-import { listen } from '@tauri-apps/api/event';
-import { invoke } from '@tauri-apps/api/core';
-import { AssistantListItem } from '../data/Assistant';
+import { invoke } from "@tauri-apps/api/core";
+import type { AssistantListItem } from "@/data/Assistant";
+import { useDataRefresh } from "./useDataRefresh";
 
 interface UseAssistantListListenerOptions {
     onAssistantListChanged: (assistantList: AssistantListItem[]) => void;
     enabled?: boolean;
+    initial?: boolean;
+    onError?: (error: unknown) => void;
 }
 
-/**
- * 监听助手列表变化的自定义Hook
- * 当后端发送 assistant_list_changed 事件时，自动重新获取助手列表并调用回调
- */
-export function useAssistantListListener({ onAssistantListChanged, enabled = true }: UseAssistantListListenerOptions) {
-    const onAssistantListChangedRef = useRef(onAssistantListChanged);
-
-    useEffect(() => {
-        onAssistantListChangedRef.current = onAssistantListChanged;
-    }, [onAssistantListChanged]);
-
-    useEffect(() => {
-        if (!enabled) return;
-
-        let disposed = false;
-        let unsubscribe: (() => void) | null = null;
-
-        const setupListener = async () => {
-            const unlisten = await listen("assistant_list_changed", async () => {
-                try {
-                    const assistantList = await invoke<AssistantListItem[]>("get_assistants");
-                    onAssistantListChangedRef.current(assistantList);
-                } catch (error) {
-                    console.error("Failed to fetch assistant list:", error);
-                }
-            });
-
-            if (disposed) {
-                unlisten();
-                return;
-            }
-
-            unsubscribe = unlisten;
-        };
-
-        void setupListener();
-
-        return () => {
-            disposed = true;
-            unsubscribe?.();
-        };
-    }, [enabled]);
+export function useAssistantListListener({
+    onAssistantListChanged, enabled = true, initial = false, onError,
+}: UseAssistantListListenerOptions) {
+    useDataRefresh({
+        events: enabled ? ["assistant_list_changed", "assistant_order_changed"] : [],
+        initial: enabled && initial,
+        refresh: async isCurrent => {
+            const list = await invoke<AssistantListItem[]>("get_assistants");
+            if (isCurrent()) onAssistantListChanged(list);
+        },
+        onError: onError ?? (error => console.error("加载助手失败", error)),
+    });
 }

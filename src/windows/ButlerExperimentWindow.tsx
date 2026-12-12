@@ -812,6 +812,7 @@ function ButlerExperimentWindow() {
         let active = true;
         const refresh = () => { if (active) void loadAssistants(); };
         const listener = listen("assistant_list_changed", refresh);
+        const order = listen("assistant_order_changed", refresh);
         void listener.then(refresh).catch(error => { if (active) setRosterError(String(error)); });
         window.addEventListener("focus", refresh);
         return () => {
@@ -819,6 +820,7 @@ function ButlerExperimentWindow() {
             ++rosterRequest.current;
             window.removeEventListener("focus", refresh);
             void listener.then(stop => stop()).catch(console.warn);
+            void order.then(stop => stop()).catch(console.warn);
         };
     }, [loadAssistants]);
 

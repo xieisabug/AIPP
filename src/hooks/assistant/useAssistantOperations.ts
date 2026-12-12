@@ -2,6 +2,7 @@ import { useState, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { AssistantDetail, AssistantListItem } from "@/data/Assistant";
+import { migrateLegacyContactOrder } from "@/services/contactOrder";
 
 export const useAssistantOperations = () => {
     const [assistants, setAssistants] = useState<AssistantListItem[]>([]);
@@ -69,7 +70,8 @@ export const useAssistantOperations = () => {
     }, [currentAssistant, assistants]);
 
     // 获取助手列表
-    const loadAssistants = useCallback((isCurrent: () => boolean = () => true) => {
+    const loadAssistants = useCallback(async (isCurrent: () => boolean = () => true) => {
+        await migrateLegacyContactOrder().catch(error => toast.error(`迁移助手顺序失败：${String(error)}`));
         return invoke<Array<AssistantListItem>>("get_assistants")
             .then((assistantList) => {
                 if (isCurrent()) setAssistants(assistantList);

@@ -20,7 +20,9 @@ function setup(width: number) {
     vi.stubGlobal("innerWidth", width);
     let order = initial;
     let shape = "aipp";
-    mockInvokeHandler("get_assistants", () => assistants);
+    mockInvokeHandler("get_assistants", () => order
+        .filter(id => id.startsWith("assistant:"))
+        .map(id => assistants[Number(id.split(":")[1]) - 1]));
     mockInvokeHandler("get_assistant", args => ({
         assistant: assistants[Number(args?.assistantId) - 1], model: [], prompts: [], model_configs: [], prompt_params: [],
     }));
@@ -32,6 +34,7 @@ function setup(width: number) {
         const visible = (args.order as string[]).values();
         order = args.assistantsOnly ? order.map(id => id.startsWith("group:") ? id : visible.next().value!) : args.order;
         await emit("feature_config_changed");
+        await emit("assistant_order_changed");
     });
     mockInvokeHandler("save_butler_contact_order", save);
     render(<>
@@ -46,6 +49,27 @@ function orderIn(list: HTMLElement) {
 }
 
 afterEach(() => { clearAllMockHandlers(); vi.unstubAllGlobals(); });
+
+it("renders the saved order and selects its first assistant without a second order request", async () => {
+    vi.stubGlobal("innerWidth", 1440);
+    const loadOrder = vi.fn(() => []);
+    mockInvokeHandler("get_butler_contact_order", loadOrder);
+    let ordered = [assistants[2], assistants[0], assistants[1]];
+    mockInvokeHandler("get_assistants", () => ordered);
+    mockInvokeHandler("get_assistant", args => ({
+        assistant: assistants[Number(args?.assistantId) - 1], model: [], prompts: [], model_configs: [], prompt_params: [],
+    }));
+    render(<AssistantConfig pluginList={[]} navigateTo={() => {}} />);
+    const list = await screen.findByRole("navigation", { name: "助手列表" });
+    expect(orderIn(list)).toEqual(["assistant:3", "assistant:1", "assistant:2"]);
+    expect(await screen.findByText("配置 写代码")).toBeVisible();
+    expect(loadOrder).not.toHaveBeenCalled();
+
+    ordered = assistants;
+    await emit("assistant_order_changed");
+    await waitFor(() => expect(orderIn(list)).toEqual(["assistant:1", "assistant:2", "assistant:3"]));
+    expect(screen.getByText("配置 写代码")).toBeVisible();
+});
 
 it("should synchronize both open lists while preserving group slots, filtered assistants and selection", async () => {
     const { save, changeShape } = setup(1440);
@@ -68,8 +92,20 @@ it("should synchronize both open lists while preserving group slots, filtered as
     expect(screen.getByText("配置 写作")).toBeVisible();
 });
 
-it.each([390, 1000])("should keep sorting and detail navigation accessible at %ipx", async width => {
-    setup(width);
+it("restores the saved order when a move fails without changing the selection", async () => {
+    const { save } = setup(1440);
+    save.mockRejectedValueOnce(new Error("保存失败"));
+    const list = await screen.findByRole("navigation", { name: "助手列表" });
+    fireEvent.keyDown(within(list).getByRole("button", { name: "调整顺序：翻译" }), { key: "ArrowUp" });
+    expect(orderIn(list)[0]).toBe("assistant:2");
+    await waitFor(() => expect(orderIn(list)[0]).toBe("assistant:1"));
+    expect(screen.getByText("配置 写作")).toBeVisible();
+});
+
+it.each([390, 1000])("keeps the new order when reopening the list before saving finishes at %ipx", async width => {
+    const { save } = setup(width);
+    let finish!: () => void;
+    save.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
     if (width === 1000) fireEvent.click(await screen.findByRole("button", { name: /^选择助手/ }));
     const list = await screen.findByRole("navigation", { name: "助手列表" });
     const handle = within(list).getByRole("button", { name: "调整顺序：翻译" });
@@ -80,5 +116,6 @@ it.each([390, 1000])("should keep sorting and detail navigation accessible at %i
     expect(await screen.findByText("配置 翻译")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: width === 1000 ? /^选择助手/ : "返回列表" }));
     const reopened = await screen.findByRole("navigation", { name: "助手列表" });
-    await waitFor(() => expect(orderIn(reopened)[0]).toBe("assistant:2"));
+    expect(orderIn(reopened)[0]).toBe("assistant:2");
+    finish();
 });

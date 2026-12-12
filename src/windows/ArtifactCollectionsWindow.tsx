@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowDownUp, PackageOpen, SearchX } from "lucide-react";
 import { toast } from "sonner";
@@ -25,7 +25,7 @@ import {
     type CollectionSource,
     type CollectionSourceUpdate,
 } from "@/components/artifact/artifactCollection";
-import type { AssistantBasicInfo } from "@/data/ArtifactCollection";
+import { useArtifactAssistants } from "@/hooks/useArtifactAssistants";
 import { openConversationInChat, startConversationInChat } from "@/utils/openConversationInChat";
 import { COLLECTION_SORT_LABELS, filterAndSortCollections, type CollectionSort } from "./artifactCollectionFilters";
 
@@ -49,21 +49,12 @@ export default function ArtifactCollectionsWindow() {
 
     const [artifacts, setArtifacts] = useState<ArtifactCollectionRecord[]>([]);
     const [updates, setUpdates] = useState<Map<number, CollectionSourceUpdate>>(new Map());
-    const [assistants, setAssistants] = useState<AssistantBasicInfo[]>([]);
+    const assistants = useArtifactAssistants();
     const [isLoading, setIsLoading] = useState(true);
     const [search, setSearch] = useState("");
     const [sort, setSort] = useState<CollectionSort>(readInitialSort);
     const [selectedId, setSelectedId] = useState<number | null>(null);
     const [syncingId, setSyncingId] = useState<number | null>(null);
-
-    useEffect(() => {
-        invoke<AssistantBasicInfo[]>("artifact_get_assistants")
-            .then(setAssistants)
-            .catch((error) => {
-                console.warn("读取助手列表失败:", error);
-                setAssistants([]);
-            });
-    }, []);
 
     // 收藏列表，以及原会话里已有新版本的收藏
     const loadArtifacts = async (isCurrent: () => boolean = () => true) => {

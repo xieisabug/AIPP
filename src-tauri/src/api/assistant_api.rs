@@ -597,17 +597,18 @@ fn trim_probe_output(value: &[u8], env: &HashMap<String, String>) -> String {
 #[tauri::command]
 #[instrument(skip(app_handle))]
 pub fn get_assistants(app_handle: tauri::AppHandle) -> Result<Vec<Assistant>, String> {
-    let assistant_db = AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    let mut assistants = visible_assistants(&app_handle)?;
+    crate::sync::butler_order::order_assistants(&app_handle, &mut assistants, |a| a.id);
+    Ok(assistants)
+}
+
+// 发消息时匹配 @ 名称和预热模型都不依赖界面顺序，无需读取同步库。
+pub(super) fn visible_assistants(app_handle: &tauri::AppHandle) -> Result<Vec<Assistant>, String> {
+    let assistant_db = AssistantDatabase::new(app_handle).map_err(|e| e.to_string())?;
     debug!("loading assistants from database");
-    assistant_db
-        .get_assistants()
-        .map(|assistants| {
-            assistants
-                .into_iter()
-                .filter(|assistant| !is_butler_system_assistant(assistant))
-                .collect()
-        })
-        .map_err(|e| e.to_string())
+    let mut assistants = assistant_db.get_assistants().map_err(|e| e.to_string())?;
+    assistants.retain(|assistant| !is_butler_system_assistant(assistant));
+    Ok(assistants)
 }
 
 #[tauri::command]

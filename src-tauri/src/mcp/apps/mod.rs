@@ -615,9 +615,11 @@ pub struct AssistantAccess { pub id: i64, pub name: String, pub enabled: bool }
 pub fn get_app_assistant_access(app_handle: tauri::AppHandle, server_id: i64) -> Result<Vec<AssistantAccess>, String> {
     db(&app_handle)?.get_mcp_server(server_id).map_err(|e| e.to_string())?;
     let assistants = crate::db::assistant_db::AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-    let mut stmt = assistants.conn.prepare("SELECT a.id,a.name,COALESCE(c.is_enabled,0) FROM assistant a LEFT JOIN assistant_mcp_config c ON c.assistant_id=a.id AND c.mcp_server_id=?1 ORDER BY a.name").map_err(|e| e.to_string())?;
+    let mut stmt = assistants.conn.prepare("SELECT a.id,a.name,COALESCE(c.is_enabled,0) FROM assistant a LEFT JOIN assistant_mcp_config c ON c.assistant_id=a.id AND c.mcp_server_id=?1").map_err(|e| e.to_string())?;
     let rows = stmt.query_map([server_id], |r| Ok(AssistantAccess { id: r.get(0)?, name: r.get(1)?, enabled: r.get(2)? })).map_err(|e| e.to_string())?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+    let mut access = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+    crate::sync::butler_order::order_assistants(&app_handle, &mut access, |a| a.id);
+    Ok(access)
 }
 
 #[cfg(test)]

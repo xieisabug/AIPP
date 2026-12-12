@@ -70,6 +70,38 @@ fn local_order(sync: &Connection, order: &[String]) -> Result<Vec<String>, Strin
     Ok(local)
 }
 
+// 列表接口只调整展示顺序。群聊、尚未同步的助手和旧身份别名都不占用助手名额。
+fn sort_assistants<T>(items: &mut [T], order: &[String], id: impl Fn(&T) -> i64) {
+    let mut positions = HashMap::new();
+    for (index, key) in order.iter().enumerate() {
+        if let Some(("assistant", number)) = split_entry(key) {
+            if let Ok(assistant) = number.parse::<i64>() {
+                positions.entry(assistant).or_insert(index);
+            }
+        }
+    }
+    items.sort_by_key(|item| {
+        let assistant = id(item);
+        (positions.get(&assistant).copied().unwrap_or(usize::MAX), assistant)
+    });
+}
+
+pub(crate) fn order_assistants<T>(app: &AppHandle, items: &mut [T], id: impl Fn(&T) -> i64) {
+    if items.len() < 2 {
+        return;
+    }
+    let read = || -> Result<Vec<String>, String> {
+        let system = open_data_db(&get_db_path(app, "system.db")?)?;
+        let Some(order) = setting(&system)? else { return Ok(Vec::new()) };
+        local_order(&order_sync_db(app)?, &order)
+    };
+    let order = read().unwrap_or_else(|error| {
+        warn!(%error, "读取助手顺序失败，按本机编号显示");
+        Vec::new()
+    });
+    sort_assistants(items, &order, id);
+}
+
 // Keep slots for entries still downloading or temporarily absent from this view.
 fn merge_visible(previous: &[String], visible: &[String]) -> Vec<String> {
     let included: HashSet<_> = visible.iter().collect();

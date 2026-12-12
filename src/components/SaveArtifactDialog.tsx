@@ -19,7 +19,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { toast } from "sonner";
 import EmojiPicker from "@/components/ui/emoji-picker";
 import { getDefaultIcon, getEmojisByCategory } from "@/utils/emojiUtils";
-import { ArtifactMetadata, AssistantBasicInfo } from "@/data/ArtifactCollection";
+import { ArtifactMetadata } from "@/data/ArtifactCollection";
+import { useArtifactAssistants } from "@/hooks/useArtifactAssistants";
 import { Sparkles, Bot } from "lucide-react";
 
 interface SaveArtifactDialogProps {
@@ -49,7 +50,7 @@ export default function SaveArtifactDialog({
     const [isLoading, setIsLoading] = useState(false);
     const [isGeneratingMetadata, setIsGeneratingMetadata] = useState(false);
     const [autofillReason, setAutofillReason] = useState<string | null>("正在读取模型设置");
-    const [assistants, setAssistants] = useState<AssistantBasicInfo[]>([]);
+    const assistants = useArtifactAssistants(isOpen);
 
     const form = useForm({
         defaultValues: {
@@ -69,9 +70,6 @@ export default function SaveArtifactDialog({
             invoke<string | null>("artifact_autofill_unavailable_reason")
                 .then(reason => { if (current) setAutofillReason(reason); })
                 .catch(error => { if (current) setAutofillReason(String(error)); });
-            invoke<AssistantBasicInfo[]>("artifact_get_assistants")
-                .then(setAssistants)
-                .catch(console.error);
             return () => { current = false; };
         }
     }, [isOpen]);

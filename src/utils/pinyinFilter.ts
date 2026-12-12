@@ -238,7 +238,7 @@ export class PinyinFilter {
      * 基于搜索查询使用名称和拼音过滤助手
      * @param assistants 要过滤的助手列表
      * @param query 搜索查询（可以是中文字符、拼音或首字母）
-     * @returns 过滤并排序的助手列表
+     * @returns 按原顺序保留匹配的助手
      */
     static filterAssistants<T extends AssistantItem>(
         assistants: T[],
@@ -324,15 +324,8 @@ export class PinyinFilter {
             }
         }
 
-        // 按匹配类型优先级排序，然后按名称排序
-        return results.sort((a, b) => {
-            // 优先级：精确匹配 > 拼音匹配 > 首字母匹配
-            const priority = { exact: 0, pinyin: 1, initial: 2 };
-            if (a.matchType !== b.matchType) {
-                return priority[a.matchType] - priority[b.matchType];
-            }
-            return a.name.localeCompare(b.name);
-        });
+        // 与助手设置中的搜索一致，过滤后保留用户排好的相对顺序。
+        return results;
     }
 
     static filterSlashSkills(

@@ -53,6 +53,13 @@ describe("PinyinFilter", () => {
         expect(result[0].highlightIndices).toEqual([0, 1]);
     });
 
+    it("preserves the saved order of matching assistants", () => {
+        const result = PinyinFilter.filterAssistants(
+            [makeAssistant("Z助手"), makeAssistant("翻译"), makeAssistant("A助手")], "助手",
+        );
+        expect(result.map(item => item.name)).toEqual(["Z助手", "A助手"]);
+    });
+
     it("filters assistants by cached initials", () => {
         const result = PinyinFilter.filterAssistants(
             [makeAssistant("市场监管助手")],

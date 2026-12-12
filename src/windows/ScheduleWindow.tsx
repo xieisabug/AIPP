@@ -105,20 +105,11 @@ export default function ScheduleWindow() {
         }
     }, [toast]);
 
-    const loadAssistants = useCallback(async () => {
-        try {
-            setAssistants(await invoke<AssistantListItem[]>("get_assistants"));
-        } catch (error) {
-            console.error("加载助手失败:", error);
-        }
-    }, []);
-
-    useAssistantListListener({ onAssistantListChanged: setAssistants });
+    useAssistantListListener({ initial: true, onAssistantListChanged: setAssistants });
 
     useEffect(() => {
         void loadTasks();
-        void loadAssistants();
-    }, [loadTasks, loadAssistants]);
+    }, [loadTasks]);
 
     useEffect(() => {
         const unlisten = listen<ScheduleFocusTaskPayload>(SCHEDULE_FOCUS_TASK_EVENT, (event) => {

@@ -12,6 +12,19 @@ fn device() -> (Connection, Connection) {
 }
 
 #[test]
+fn assistant_order_preserves_first_alias_and_appends_unranked_in_id_order() {
+    let mut list = [10, 2, 1, 7, 3];
+    let order = ["group:1", "assistant:7", "assistant:3", "assistant:7", "assistant:99", "assistant:1"].map(String::from);
+    sort_assistants(&mut list, &order, |id| *id);
+    assert_eq!(list, [7, 3, 1, 2, 10]);
+    let mut filtered = [(10, true), (1, false), (7, true)];
+    sort_assistants(&mut filtered, &order, |row| row.0);
+    assert_eq!(filtered, [(7, true), (1, false), (10, true)]);
+    sort_assistants(&mut list, &[], |id| *id);
+    assert_eq!(list, [1, 2, 3, 7, 10]);
+}
+
+#[test]
 fn test_butler_contact_order_migrates_and_syncs_the_mixed_list_across_local_ids() {
     let (mut a, sync_a) = device();
     a.execute_batch(
@@ -57,6 +70,9 @@ fn test_butler_contact_order_migrates_and_syncs_the_mixed_list_across_local_ids(
         save_object_map(&sync_b, kind, kind, id, uid).unwrap();
     }
     assert_eq!(local_order(&sync_b, &merged).unwrap(), ["group:24", "assistant:56", "assistant:1"]);
+    let mut list = [1, 24, 56];
+    sort_assistants(&mut list, &local_order(&sync_b, &merged).unwrap(), |id| *id);
+    assert_eq!(list, [56, 1, 24]);
     assert!(!store(&mut b, &sync_b, &[portable[2].clone()], &[], true).unwrap());
     // Reordering two visible rows keeps the absent assistant in its old slot.
     let reordered = [portable[2].clone(), portable[0].clone()];

@@ -343,7 +343,7 @@ pub(crate) async fn invitable_assistants(app: &AppHandle) -> Result<(String, Vec
     let roster = roster(app).await?;
     let chief = roster.values().find(|entry| entry.chief).map(|entry| entry.name.clone()).unwrap_or_else(|| "总管家".into());
     let mut others = roster.into_iter().filter(|(_, entry)| !entry.chief).map(|(id, entry)| (id, entry.name)).collect::<Vec<_>>();
-    others.sort_by_key(|(id, _)| *id);
+    crate::sync::butler_order::order_assistants(app, &mut others, |a| a.0);
     Ok((chief, others))
 }
 

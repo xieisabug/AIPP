@@ -19,7 +19,7 @@ import { ArtifactStorageSetting } from "@/components/artifact/ArtifactStorageSet
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { AssistantBasicInfo } from "@/data/ArtifactCollection";
+import { useArtifactAssistants } from "@/hooks/useArtifactAssistants";
 import {
     loadArtifactRuntimeConfig,
     persistArtifactRuntimeConfig,
@@ -38,7 +38,7 @@ export default function ArtifactPreviewWindow() {
     useTheme(WINDOW_LABEL);
 
     const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfig>({});
-    const [assistants, setAssistants] = useState<AssistantBasicInfo[]>([]);
+    const assistants = useArtifactAssistants();
     const [artifactToSave, setArtifactToSave] = useState<ArtifactToSave | null>(null);
 
     const handleData = useCallback((data: ArtifactData) => {
@@ -71,12 +71,6 @@ export default function ArtifactPreviewWindow() {
     const { content } = session;
     const hasDataRef = useRef(false);
     hasDataRef.current = session.hasReceivedData || content !== null;
-
-    useEffect(() => {
-        invoke<AssistantBasicInfo[]>("artifact_get_assistants")
-            .then(setAssistants)
-            .catch(() => setAssistants([]));
-    }, []);
 
     // 窗口刷新后：若刷新前在预览且还没收到新数据，请后端按缓存重新推送
     const triedRestoreRef = useRef(false);

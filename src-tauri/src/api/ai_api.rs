@@ -23,7 +23,7 @@ use crate::api::ai::events::{
 };
 use crate::api::ai::title::{generate_title, maybe_generate_title_from_conversation_if_needed};
 use crate::api::ai::types::{AiRequest, AiResponse, McpOverrideConfig};
-use crate::api::assistant_api::{get_assistant, get_assistants};
+use crate::api::assistant_api::{get_assistant, visible_assistants};
 use crate::api::butler_api::{is_butler_system_assistant_name, mark_butler_task_cancelled};
 
 use crate::api::genai_client;
@@ -907,7 +907,7 @@ pub async fn enqueue_conversation_message(
             .assistant_id
             .ok_or_else(|| AppError::DatabaseError("对话未关联助手".to_string()))?
     };
-    let assistants = get_assistants(app_handle.clone()).map_err(AppError::UnknownError)?;
+    let assistants = visible_assistants(&app_handle).map_err(AppError::UnknownError)?;
     let (target_id, _) = extract_assistant_from_message(&assistants, &request.prompt, assistant_id).await?;
     let _owner_admission = crate::api::assistant_api::type_switch::admit(conversation.assistant_id.unwrap_or(assistant_id))?;
     let _target_admission = crate::api::assistant_api::type_switch::admit(target_id)?;
@@ -1737,7 +1737,7 @@ pub async fn ask_ai(
         }
     }
 
-    let assistants = get_assistants(app_handle.clone())
+    let assistants = visible_assistants(&app_handle)
         .map_err(|e| AppError::UnknownError(format!("Failed to get assistants: {}", e)))?;
 
     // 处理 @assistant_name 提取和消息清理

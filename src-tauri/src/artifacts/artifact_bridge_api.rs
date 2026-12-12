@@ -6,9 +6,7 @@ use tauri::State;
 use super::artifact_data_db::{ArtifactDataDatabase, ExecuteResult, QueryResult, TableInfo};
 use super::versions::{ArtifactVersionRef, READ_ONLY_MESSAGE};
 use crate::api::ai::config::{get_network_proxy_from_config, get_request_timeout_from_config};
-use crate::api::butler_api::is_butler_system_assistant;
 use crate::api::genai_client;
-use crate::db::assistant_db::AssistantDatabase;
 use crate::db::llm_db::LLMDatabase;
 use crate::FeatureConfigState;
 
@@ -193,12 +191,10 @@ fn parse_model_id(raw: &str) -> Result<(String, i64), String> {
 pub fn artifact_get_assistants(
     app_handle: tauri::AppHandle,
 ) -> Result<Vec<AssistantBasicInfo>, String> {
-    let db = AssistantDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-    let assistants = db.get_assistants().map_err(|e| e.to_string())?;
+    let assistants = crate::api::assistant_api::get_assistants(app_handle)?;
 
     Ok(assistants
         .into_iter()
-        .filter(|assistant| !is_butler_system_assistant(assistant))
         .map(|a| AssistantBasicInfo {
             id: a.id,
             name: a.name,

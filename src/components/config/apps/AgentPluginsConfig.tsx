@@ -137,11 +137,17 @@ export default function AgentPluginsConfig({ initialSource, directoryCatalog, on
         finally { await reload(); onChanged(); }
     });
     const matching = current ? servers.filter(s => current.preview.servers.some(p => p.config.url && p.config.url === s.url) || connections.some(c => c.server_id === s.id && c.app_id.startsWith(`agent-plugin:${current.preview.key}:`))) : [];
-    useEffect(() => {
-        let alive = true;
-        if (current && current.preview.agents?.length) void invoke<{id: number; name: string}[]>('get_agent_plugin_assistants', {key: current.preview.key, serverId: null}).then(rows => { if (alive) setTemplates(rows); }).catch(e => { if (alive) setError(String(e)); });
-        return () => { alive = false; };
-    }, [current?.preview.key]);
+    const templateKey = current?.preview.agents?.length ? current.preview.key : undefined;
+    useDataRefresh({
+        events: templateKey ? ['assistant_order_changed', 'assistant_list_changed'] : [],
+        identity: templateKey,
+        initial: !!templateKey,
+        refresh: async isCurrent => {
+            const rows = await invoke<{ id: number; name: string }[]>('get_agent_plugin_assistants', { key: templateKey, serverId: null });
+            if (isCurrent()) setTemplates(rows);
+        },
+        onError: error => setError(String(error)),
+    });
 
     const description = (directoryCatalog ?? catalog)?.entries?.find(({ source }) =>
         source.repo === preview?.source.repo && source.git_ref === preview.source.git_ref && source.path === preview.source.path
