@@ -90,6 +90,9 @@ fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
     let run_chat = db.conn.last_insert_rowid();
     db.set_run_conversation(run_id, run_chat).unwrap();
     let target = chat_db.conversation_repo().unwrap().open_butler_contact(task.assistant_id, "执行助手").unwrap();
+    db.conn.execute("INSERT INTO conversation(name,assistant_id,conversation_kind,created_time)
+        VALUES('被转移的旧私聊',?1,'butler_contact','2020-01-01')", [task.assistant_id]).unwrap();
+    crate::db::butler_contact::initialize(&db.conn).unwrap();
     let goal = butler_goal::apply(&db.conn, target, "replace", "正在处理另一项工作").unwrap();
     let cancel = CancellationToken::new();
     let response = |text: &str| genai::chat::ChatResponse {

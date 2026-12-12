@@ -168,6 +168,25 @@ fn test_cascade_delete_assistant_removes_owned_config_and_keeps_history() {
 }
 
 #[test]
+fn test_contact_recovery_delete_archives_before_transfer() {
+    let db = assistant_db();
+    let id = db.add_assistant("旧助手", "", Some(0), false).unwrap();
+    let (chat, keeper) = crate::db::conversation_db::ConversationDatabase::shared_in_memory();
+    chat.create_tables().unwrap();
+    peer(&db.conn, "aipp_delete_conversation", &keeper);
+    db.conn.execute("INSERT INTO aipp_delete_conversation.conversation(id,name,assistant_id,conversation_kind)
+        VALUES(10,'快速使用助手',1,'butler_contact'),(11,'旧助手',?1,'butler_contact'),
+            (12,'已归档',?1,'butler_contact_archive'),(13,'普通',?1,'normal')", [id]).unwrap();
+    db.delete_assistant(id).unwrap();
+    let table = "aipp_delete_conversation.conversation";
+    assert_eq!(count(&db.conn, table, "assistant_id=1"), 4);
+    assert_eq!(count(&db.conn, table, "id=10 AND conversation_kind='butler_contact'"), 1);
+    assert_eq!(count(&db.conn, table, "id=11 AND conversation_kind='butler_contact_archive' AND recovered_contact=1 AND name='旧助手'"), 1);
+    assert_eq!(count(&db.conn, table, "id=12 AND recovered_contact IS NULL AND conversation_kind='butler_contact_archive'"), 1);
+    assert_eq!(count(&db.conn, table, "id=13 AND conversation_kind='normal'"), 1);
+}
+
+#[test]
 fn test_cascade_delete_assistant_with_scheduled_task_is_rejected_without_changes() {
     let db=assistant_db(); let id=db.add_assistant("used","",Some(0),false).unwrap();
     db.add_assistant_prompt(id,"keep prompt").unwrap();

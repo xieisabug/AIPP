@@ -392,16 +392,7 @@ impl ConversationRepository {
 
     pub fn open_butler_contact(&self, assistant_id: i64, name: &str) -> Result<i64> {
         // Fast lock-free read path: existing contacts need neither the write mutex nor an INSERT.
-        if let Some(existing) = self
-            .conn
-            .query_row(
-                "SELECT id FROM conversation WHERE assistant_id=?1 AND conversation_kind='butler_contact'
-                 ORDER BY id LIMIT 1",
-                [assistant_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?
-        {
+        if let Some(existing) = super::butler_contact::current(&self.conn, assistant_id)? {
             return Ok(existing);
         }
         self.with_serialized_write(|conn| {
@@ -413,10 +404,7 @@ impl ConversationRepository {
                  (SELECT 1 FROM conversation WHERE assistant_id=?2 AND conversation_kind='butler_contact')",
                 rusqlite::params![name, assistant_id, Utc::now()],
             )?;
-            conn.query_row(
-                "SELECT id FROM conversation WHERE assistant_id=?1 AND conversation_kind='butler_contact'
-                 ORDER BY id LIMIT 1", [assistant_id], |row| row.get(0),
-            )
+            super::butler_contact::current(conn, assistant_id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)
         })
     }
 
@@ -2246,6 +2234,7 @@ impl ConversationDatabase {
             } else { None };
             super::conversation_identity::initialize(&conn, legacy.as_ref())?;
         }
+        super::butler_contact::initialize(&conn)?;
         conn.execute(
             "CREATE TABLE IF NOT EXISTS message (
                 id              INTEGER

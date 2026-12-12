@@ -334,6 +334,12 @@ impl<'a> Tables<'a> {
         let quick_exists = self.conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {} WHERE id=1 AND id!=?1)", self.names["assistant"]), [id], |r| r.get::<_, bool>(0))?;
         // 私有记忆随助手删除，不转给接手会话的默认助手；全局与群记忆保留。
         self.remove("butler_memory", "scope_type='assistant' AND scope_id=?1", id)?;
+        // 转移历史前先退出当前私聊，避免替代快速使用助手的会话或接收后续投递。
+        if self.has("conversation", "conversation_kind") {
+            let contact = "assistant_id=?1 AND conversation_kind='butler_contact'";
+            self.update("conversation", "recovered_contact", "1", contact, id)?;
+            self.update("conversation", "conversation_kind", "'butler_contact_archive'", contact, id)?;
+        }
         self.update("conversation", "assistant_id", if quick_exists { "1" } else { "NULL" }, "assistant_id=?1", id)?;
         self.update("artifacts_collection", "assistant_id", "NULL", "assistant_id=?1", id)?;
         self.remove("PluginAssistantConfigurations", "assistant_id=?1", id)?;

@@ -11,6 +11,46 @@ use crate::db::conversation_db::*;
 use chrono::Utc;
 use rusqlite::Connection;
 
+#[test]
+fn test_contact_recovery_keeps_receipts_and_only_marks_the_displayed_reply() {
+    use crate::db::butler_contact;
+    let (db, conn) = ConversationDatabase::shared_in_memory();
+    db.create_tables().unwrap();
+    conn.execute_batch("INSERT INTO conversation(id,assistant_id,name,conversation_kind,created_time,updated_time) VALUES
+        (1471,1,'旧助手','butler_contact','2026-11-05','2026-12-12'),
+        (1882,1,'快速使用助手','butler_contact','2026-12-07','2026-12-10'),
+        (2000,1,'旧助手2','butler_contact','2026-11-10','2026-12-11'),
+        (2200,1,'主动重开','butler_contact_archive','2026-11-09','2026-12-10');
+        INSERT INTO message(id,conversation_id,message_type,content,finish_time) VALUES
+        (1,1882,'response','已读','now'),(2,1471,'response','新闻','now'),
+        (3,1471,'response','[[NO_REPLY]]','now'),(4,1471,'response','下一条','now'),
+        (5,2000,'response','其他','now'),(6,2200,'response','不应提醒','now');
+        INSERT INTO butler_read_reply(message_id) VALUES(1);").unwrap();
+    db.create_tables().unwrap();
+    db.create_tables().unwrap();
+    let repo = db.conversation_repo().unwrap();
+    assert_eq!(repo.open_butler_contact(1, "快速使用助手").unwrap(), 1882);
+    let preview = || {
+        let mut rows = repo.butler_contact_previews().unwrap();
+        butler_contact::append_recovered(&conn, &mut rows).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["conversationId"], 1882);
+        assert_eq!(rows[0]["unread"], false);
+        rows.remove(0)
+    };
+    assert_eq!(preview()["recovered"], serde_json::json!({"conversationId":1471,"messageId":2,"title":"旧助手","count":3}));
+    assert_eq!(butler_contact::mark_recovered_read(&conn, 2000, 2).unwrap(), 0);
+    assert_eq!(butler_contact::mark_recovered_read(&conn, 1471, 3).unwrap(), 0);
+    assert_eq!(butler_contact::mark_recovered_read(&conn, 1471, 4).unwrap(), 1);
+    assert_eq!(preview()["recovered"]["messageId"], 2);
+    assert_eq!(preview()["recovered"]["count"], 2);
+    assert_eq!(butler_contact::mark_recovered_read(&conn, 1471, 2).unwrap(), 1);
+    assert_eq!(preview()["recovered"]["conversationId"], 2000);
+    assert_eq!(butler_contact::mark_recovered_read(&conn, 2000, 5).unwrap(), 1);
+    assert!(preview()["recovered"].is_null());
+    assert_eq!(conn.query_row("SELECT count(*) FROM message", [], |r| r.get::<_, i64>(0)).unwrap(), 6);
+}
+
 // ============================================================================
 // ConversationRepository CRUD 测试
 // ============================================================================

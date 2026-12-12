@@ -186,6 +186,38 @@ impl Device {
 }
 
 #[test]
+fn test_contact_recovery_sync_uses_uuid_for_ties_and_preserves_unread_source() {
+    let source = Device::new();
+    let target = Device::new();
+    for device in [&source, &target] {
+        crate::db::conversation_identity::initialize(&device.db, None).unwrap();
+        crate::db::butler_contact::initialize(&device.db).unwrap();
+    }
+    source.db.execute_batch("INSERT INTO assistant VALUES(1,'快速使用助手');
+        INSERT INTO conversation(id,name,assistant_id,conversation_kind,created_time)
+        VALUES (1,'保留',1,'butler_contact','2026-12-07'), (2,'归档',1,'butler_contact','2026-12-07');
+        UPDATE conversation_identity SET uuid='ffffffff-ffff-4fff-8fff-ffffffffffff' WHERE conversation_id=1;
+        UPDATE conversation_identity SET uuid='00000000-0000-4000-8000-000000000001' WHERE conversation_id=2;
+        INSERT INTO message(id,conversation_id,message_type,content,finish_time) VALUES(12,2,'response','新闻','now');").unwrap();
+    target.db.execute("INSERT INTO conversation(id,name,conversation_kind) VALUES(55,'其他','normal')", []).unwrap();
+    target.receive(&source.changes());
+    let verify = |device: &Device| {
+        let id = crate::db::butler_contact::current(&device.db, 1).unwrap().unwrap();
+        assert_eq!(crate::db::conversation_identity::get(&device.db, id).unwrap(), "ffffffff-ffff-4fff-8fff-ffffffffffff");
+        let archived: i64 = device.db.query_row("SELECT c.id FROM conversation c JOIN message m ON c.id=m.conversation_id
+            WHERE c.recovered_contact=1 AND c.conversation_kind='butler_contact_archive' AND m.content='新闻'", [], |r| r.get(0)).unwrap();
+        assert_ne!(id, archived);
+    };
+    verify(&target);
+    crate::db::butler_contact::initialize(&source.db).unwrap();
+    let fresh = Device::new();
+    crate::db::conversation_identity::initialize(&fresh.db, None).unwrap();
+    crate::db::butler_contact::initialize(&fresh.db).unwrap();
+    fresh.receive(&source.changes());
+    verify(&fresh);
+}
+
+#[test]
 fn group_apps_sync_marks_audience_and_local_message_position() {
     use crate::db::group_apps as apps;
     let mut a=Device::new();

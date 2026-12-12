@@ -602,7 +602,7 @@ fn specs() -> Vec<SyncTableSpec> {
             db_name: "conversation.db",
             table: "conversation",
             object_type: "conversation",
-            columns: &["id", "name", "assistant_id", "created_time", "updated_time", "conversation_kind", "parent_butler_conversation_id", "source_task_title", "is_hidden_from_normal_chat_list", "channel_source", "butler_task_status", "butler_task_summary", "butler_task_finalized_at", "assistant_type_revision"],
+            columns: &["id", "name", "assistant_id", "created_time", "updated_time", "conversation_kind", "parent_butler_conversation_id", "source_task_title", "is_hidden_from_normal_chat_list", "channel_source", "butler_task_status", "butler_task_summary", "butler_task_finalized_at", "assistant_type_revision", "recovered_contact"],
             natural_key_columns: &[],
             unique_key_columns: &[],
             seed_official_ids: &[],
@@ -2560,6 +2560,10 @@ fn read_snapshot_rows(
         }
 
         let local_id = local_id.ok_or_else(|| format!("{} row missing id", spec.table))?;
+        // 不改变普通会话的同步快照，避免升级后全量重推。
+        if spec.object_type == "conversation" && fields.get("recovered_contact").is_some_and(JsonValue::is_null) {
+            fields.remove("recovered_contact");
+        }
         let scoped;
         let spec = if spec.object_type == "conversation.butler_memory" {
             scoped = butler::memory_spec(spec, fields.get("scope_type").and_then(JsonValue::as_str))?;
@@ -3683,6 +3687,11 @@ fn apply_change_to_db_inner(
             let canonical = find_object_id(sync_conn, "conversation", id)?.ok_or("缺少会话同步映射")?;
             conn.execute("UPDATE conversation_identity SET uuid=?1 WHERE conversation_id=?2", params![canonical, id])
                 .map_err(|err| err.to_string())?;
+            if field_values.get("conversation_kind").and_then(JsonValue::as_str) == Some("butler_contact") {
+                if let Some(assistant) = field_as_i64(&field_values, "assistant_id") {
+                    crate::db::butler_contact::reconcile(conn, assistant).map_err(|err| err.to_string())?;
+                }
+            }
         }
     }
     if spec.object_type == "conversation.butler_memory"

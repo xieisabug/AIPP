@@ -16,6 +16,7 @@ import {
     prefetchConversation,
 } from "@/services/conversationSnapshotCache";
 import ButlerContactList, { ButlerAppActions, type ContactPreview } from "@/components/butler/ButlerContactList";
+import RecoveredContactReplies from "@/components/butler/RecoveredContactReplies";
 import { useContactRailWidth } from "@/components/butler/useContactRailWidth";
 import { cn } from "@/utils/utils";
 import { OnboardingSetupChip } from "@/components/onboarding/OnboardingSetup";
@@ -288,7 +289,7 @@ function ButlerExperimentWindow() {
         const request = ++previewRequest.current;
         try {
             const rows = await invoke<ContactPreview[]>("list_butler_contact_previews");
-            await Promise.all(rows.map(row => butlerGroups.importLegacyRead(row.conversationId, false)));
+            await Promise.all(rows.filter(row => row.conversationId > 0).map(row => butlerGroups.importLegacyRead(row.conversationId, false)));
             if (request === previewRequest.current) {
                 const nextMap = new Map<number, number>();
                 for (const row of rows) {
@@ -297,6 +298,13 @@ function ButlerExperimentWindow() {
                     }
                 }
                 knownContactConversationsRef.current = nextMap;
+                // 同步合并后，已打开的联系人也要跟随后端保留的当前私聊。
+                setContact(active => {
+                    if (!active) return active;
+                    const conversationId = nextMap.get(active.assistantId);
+                    return conversationId && conversationId !== active.conversationId
+                        ? { assistantId: active.assistantId, conversationId } : active;
+                });
                 setPreviews(rows);
             }
         } catch (error) {
@@ -377,11 +385,12 @@ function ButlerExperimentWindow() {
         const peer = listen("butler_peer_changed", invalidateAllAndSchedule);
         const task = listen("butler_task_updated", invalidateAllAndSchedule);
         const sync = listen("conversation_data_changed", invalidateAllAndSchedule);
+        const roster = listen("assistant_list_changed", schedule);
         const read = listen("butler_read_changed", schedule);
         return () => {
             disposed = true;
             clearTimeout(timer);
-            for (const listener of [activity, reply, scheduled, proactive, peer, task, sync, read]) void listener.then(stop => stop()).catch(console.warn);
+            for (const listener of [activity, reply, scheduled, proactive, peer, task, sync, roster, read]) void listener.then(stop => stop()).catch(console.warn);
         };
     }, [loadPreviews]);
     const focused = useFocusedWindow();
@@ -590,7 +599,7 @@ function ButlerExperimentWindow() {
             ids.add(conversationIdNumber);
         }
         if (contact) ids.add(contact.conversationId);
-        previews.forEach(row => ids.add(row.conversationId));
+        previews.forEach(row => { if (row.conversationId > 0) ids.add(row.conversationId); });
         tasks.forEach((task) => {
             ids.add(task.task_conversation_id);
         });
@@ -761,7 +770,7 @@ function ButlerExperimentWindow() {
         });
         invalidateConversationSnapshot(result.conversationId);
         knownContactConversationsRef.current.set(assistantId, result.conversationId);
-        setContact(active => active?.assistantId === assistantId && active.conversationId < result.conversationId
+        setContact(active => active?.assistantId === assistantId && result.archivedConversationIds.includes(active.conversationId)
             ? { assistantId, conversationId: result.conversationId }
             : active);
     }, []);
@@ -1212,6 +1221,19 @@ function ButlerExperimentWindow() {
                                 {...drag}
                                 data-aipp-slot="butler-main-header"
                             >
+                                {contact && <div className="col-start-1 min-w-0">
+                                    <RecoveredContactReplies key={contact.conversationId}
+                                        viewer={contact.conversationId}
+                                        next={previews.find(row => row.assistantId === contact.assistantId)?.recovered}
+                                        refresh={loadPreviews}
+                                        openHistory={reply => {
+                                            ++contactRequest.current;
+                                            const conversationId = String(reply.conversationId);
+                                            setHistoryView({ conversationId, title: reply.title });
+                                            setPendingScroll({ conversationId, messageId: reply.messageId });
+                                        }}
+                                    />
+                                </div>}
                                 <button type="button" className="group col-start-2 flex min-w-0 max-w-[22rem] items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
                                     aria-label="编辑助手"
                                     data-aipp-slot="butler-main-identity"

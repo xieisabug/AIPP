@@ -221,10 +221,17 @@ pub async fn mark_butler_replies_read(app_handle: AppHandle, conversation_id: i6
                 SELECT id FROM butler_chat_group_message WHERE group_id=?1 AND seq<=?2 AND kind='message' AND sender_member IS NOT NULL
                 AND EXISTS(SELECT 1 FROM butler_chat_group_message WHERE group_id=?1 AND seq=?2)", rusqlite::params![conversation_id,through])?);
         }
+        if let Some(ids) = visible_seqs {
+            if ids.as_slice() != [through] {
+                return Err(anyhow::anyhow!("归档私聊只确认当前显示的单条回复"));
+            }
+            return Ok(crate::db::butler_contact::mark_recovered_read(conn, conversation_id, through)?);
+        }
         let public_reply = crate::db::conversation_db::ConversationRepository::PUBLIC_BUTLER_REPLY;
         Ok(conn.execute(&format!("INSERT OR IGNORE INTO butler_read_reply(message_id)
             SELECT r.id FROM message r WHERE r.conversation_id=?1 AND r.id<=?2 AND {public_reply}
             AND EXISTS(SELECT 1 FROM message WHERE id=?2 AND conversation_id=?1)
+            AND EXISTS(SELECT 1 FROM conversation WHERE id=?1 AND conversation_kind IN ('butler_contact','butler_main'))
             AND NOT EXISTS(SELECT 1 FROM butler_read_reply seen WHERE seen.message_id=r.id)"),
             rusqlite::params![conversation_id,through])?)
     }).await?;

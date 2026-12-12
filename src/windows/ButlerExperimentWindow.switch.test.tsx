@@ -20,6 +20,80 @@ vi.mock("@/components/butler/ButlerGroupChat", () => ({
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("同步后跟随新的当前私聊，历史未读只在前台展示原文后逐条确认", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    let current = 302;
+    const pending = [
+        { conversationId: 15, messageId: 101, title: "旧私聊" },
+        { conversationId: 16, messageId: 102, title: "旧私聊2" },
+    ];
+    const mark = vi.fn(() => { pending.shift(); });
+    mockInvokeHandler("mark_butler_replies_read", mark);
+    mockInvokeHandler("list_butler_contact_previews", () => [{
+        assistantId: 2, conversationId: current, unread: false, replyId: 100, preview: "当前",
+        recovered: pending.length ? { ...pending[0], count: pending.length } : undefined,
+    }]);
+    mockInvokeHandler("get_message_preview", () => ({
+        conversation_id: pending[0].conversationId, message_id: pending[0].messageId,
+        content: "新闻" + pending[0].messageId, archived: true,
+    }));
+    try {
+        render(<ButlerExperimentWindow />);
+        fireEvent.click(await screen.findByRole("button", { name: /^测试联系人/ }));
+        await screen.findByText("302", { selector: "output" });
+        current = 20;
+        await act(() => emit("conversation_data_changed"));
+        await screen.findByText("20", { selector: "output" });
+        expect(mark).not.toHaveBeenCalled();
+        focus.mockReturnValue(false);
+        fireEvent.blur(window);
+        fireEvent.click(await screen.findByRole("button", { name: /其他会话.*2 条未读/ }));
+        await screen.findByText("新闻101");
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); });
+        expect(mark).not.toHaveBeenCalled();
+        focus.mockReturnValue(true);
+        fireEvent.focus(window);
+        await waitFor(() => expect(mark).toHaveBeenCalledExactlyOnceWith({
+            conversationId: 15, through: 101, group: false, visibleSeqs: [101],
+        }));
+        expect(screen.getByText("新闻101")).toBeInTheDocument();
+        fireEvent.click(await screen.findByRole("button", { name: "下一条未读" }));
+        await screen.findByText("新闻102");
+        await waitFor(() => expect(mark).toHaveBeenLastCalledWith({
+            conversationId: 16, through: 102, group: false, visibleSeqs: [102],
+        }));
+        fireEvent.click(screen.getByRole("button", { name: "查看原会话" }));
+        await screen.findByText("16", { selector: "output" });
+        fireEvent.click(screen.getByRole("button", { name: /返回测试联系人/ }));
+        await screen.findByText("20", { selector: "output" });
+        expect(screen.queryByText(/其他会话.*未读/)).toBeNull();
+        expect(mark).toHaveBeenCalledTimes(2);
+    } finally {
+        focus.mockRestore();
+    }
+});
+
+it("读取历史回复失败保留未读，重试时提前关闭不发回执", async () => {
+    const mark = vi.fn();
+    mockInvokeHandler("mark_butler_replies_read", mark);
+    mockInvokeHandler("list_butler_contact_previews", () => [{
+        assistantId: 2, conversationId: 20, preview: null,
+        recovered: { conversationId: 5, messageId: 9, title: "旧私聊", count: 1 },
+    }]);
+    mockInvokeHandler("get_message_preview", () => { throw new Error("读取失败"); });
+    render(<ButlerExperimentWindow />);
+    fireEvent.click(await screen.findByRole("button", { name: /^测试联系人/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /其他会话.*未读/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("读取失败");
+    let complete!: (result: unknown) => void;
+    mockInvokeHandler("get_message_preview", () => new Promise(resolve => { complete = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    await act(async () => complete({ conversation_id: 5, message_id: 9, archived: true, content: "迟到的正文" }));
+    expect(mark).not.toHaveBeenCalled();
+    expect(screen.getByText(/其他会话.*未读/)).toBeInTheDocument();
+});
+
 beforeEach(() => {
     const storage = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null,

@@ -36,7 +36,16 @@ function BusyDot() {
 
 type ButlerContactActivity = Omit<ReturnType<typeof useContactAvatarActivity>, "unread"> & { unread?: Set<number> };
 
-export interface ContactPreview { assistantId: number; conversationId: number; messageId: number | null; replyId?: number | null; unread?: boolean; preview: string | null }
+export interface RecoveredReply { conversationId: number; messageId: number; title: string; count: number }
+export interface ContactPreview {
+    assistantId: number;
+    conversationId: number;
+    messageId: number | null;
+    replyId?: number | null;
+    unread?: boolean;
+    preview: string | null;
+    recovered?: RecoveredReply;
+}
 interface Props {
     focused?: boolean;
     chief: string;

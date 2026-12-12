@@ -47,8 +47,11 @@ fn page(items: Vec<Value>, offset: usize, limit: usize) -> Value {
 fn clip(s: &str, limit: usize) -> String { s.chars().take(limit).collect() }
 
 fn contact(conn: &Connection, assistant_id: i64) -> anyhow::Result<Option<i64>> {
-    Ok(conn.query_row("SELECT id FROM conversation WHERE assistant_id=?1 AND conversation_kind IN ('butler_main','butler_contact') ORDER BY id DESC LIMIT 1",
-        [assistant_id],|r| r.get(0)).optional()?)
+    let main = conn.query_row("SELECT c.id FROM butler_main_state s JOIN conversation c
+        ON c.id=s.butler_conversation_id WHERE c.assistant_id=?1 AND c.conversation_kind='butler_main'",
+        [assistant_id], |r| r.get(0)).optional()?;
+    if main.is_some() { return Ok(main); }
+    Ok(crate::db::butler_contact::current(conn, assistant_id)?)
 }
 
 async fn runtime(app: &AppHandle, assistant_id: i64) -> anyhow::Result<Value> {

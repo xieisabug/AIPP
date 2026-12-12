@@ -4020,6 +4020,7 @@ pub async fn list_butler_contact_previews(
             }
         }
     }
+    crate::db::butler_contact::append_recovered(&conn, &mut previews).map_err(|e| e.to_string())?;
     Ok(previews)
 }
 

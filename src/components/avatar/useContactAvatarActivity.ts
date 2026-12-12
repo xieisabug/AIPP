@@ -284,7 +284,7 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
     const displayed = new Map(visuals);
     const unread = new Set<number>();
     for (const preview of previews) {
-        if (!preview.unread || preview.assistantId === selected) continue;
+        if ((!preview.unread && !preview.recovered) || preview.assistantId === selected) continue;
         unread.add(preview.assistantId);
         const current = displayed.get(preview.assistantId);
         // 正在干活或等待回复时不让未读感叹号盖掉工作动画；未读仍通过 unread 集合在右侧蓝点提示。
