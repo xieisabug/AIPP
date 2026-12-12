@@ -1227,6 +1227,9 @@ pub async fn install_acp_library(app: tauri::AppHandle, cli_command: String) -> 
 
                 if out.status.success() {
                     emit_log(&format!("{} 安装成功!", package_name_clone));
+                    if cli_command_clone == "codex" {
+                        crate::api::assistant_api::codex_cli_updated(&app_clone);
+                    }
                     emit_finished(true);
                 } else {
                     emit_log(&format!("安装失败，退出码: {}", out.status.code().unwrap_or(-1)));
@@ -1349,6 +1352,9 @@ pub async fn update_acp_library(
                                 }
                             }
                             emit_log(&format!("{} 更新命令已完成，当前版本 {}（{}）", package_name_clone, version, program.path.display()));
+                            if cli_command == "codex" {
+                                crate::api::assistant_api::codex_cli_updated(&app_clone);
+                            }
                             emit_finished(true);
                         }
                         Ok((program, _)) => {

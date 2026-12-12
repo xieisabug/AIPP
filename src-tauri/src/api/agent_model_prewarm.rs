@@ -28,9 +28,10 @@ pub(crate) struct PrewarmCandidate {
 }
 
 /// 预读对象：提供商已启用、且探测无副作用的 Agent 助手
-pub(crate) fn prewarm_targets(candidates: &[PrewarmCandidate]) -> Vec<i64> {
+pub(crate) fn prewarm_targets(candidates: &[PrewarmCandidate], codex_only: bool) -> Vec<i64> {
     candidates
         .iter()
+        .filter(|candidate| !codex_only || candidate.provider_api_type == CODEX_APP_SERVER_API_TYPE)
         .filter(|candidate| candidate.provider_enabled && is_prewarm_safe_agent(&candidate.provider_api_type))
         .map(|candidate| candidate.assistant_id)
         .collect()
@@ -60,10 +61,20 @@ fn collect_candidates(app_handle: &tauri::AppHandle) -> Result<Vec<PrewarmCandid
 }
 
 pub(crate) fn spawn(app_handle: tauri::AppHandle) {
+    spawn_prewarm(app_handle, false);
+}
+
+pub(crate) fn spawn_codex(app_handle: tauri::AppHandle) {
+    spawn_prewarm(app_handle, true);
+}
+
+fn spawn_prewarm(app_handle: tauri::AppHandle, codex_only: bool) {
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(PREWARM_DELAY).await;
+        if !codex_only {
+            tokio::time::sleep(PREWARM_DELAY).await;
+        }
         let targets = match collect_candidates(&app_handle) {
-            Ok(candidates) => prewarm_targets(&candidates),
+            Ok(candidates) => prewarm_targets(&candidates, codex_only),
             Err(error) => {
                 warn!(error = %error, "Agent model prewarm skipped: cannot list Agent assistants");
                 return;

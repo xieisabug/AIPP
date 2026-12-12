@@ -110,6 +110,7 @@ export const useAssistantFormConfig = ({
         return /^\d+$/.test(legacy) && Number.isSafeInteger(id) && id > 0 ? id : null;
     }, [isAgentAssistant, currentAssistant]);
 
+    const agentProvider = agentProviders.find((provider) => provider.id === activeAgentProviderId);
     const [providerConfigMap, setProviderConfigMap] = useState<Record<string, string>>({});
     useEffect(() => {
         if (!activeAgentProviderId) {
@@ -207,7 +208,6 @@ export const useAssistantFormConfig = ({
         // 智能体助手类型 (assistant_type === 4) 的专用配置
         if (currentAssistant?.assistant.assistant_type === 4) {
             const currentProviderId = String(activeAgentProviderId ?? -1);
-            const agentProvider = agentProviders.find((provider) => provider.id === activeAgentProviderId);
             const agentApiType = agentProvider?.api_type ?? "";
             const isCodexProvider = agentApiType === "codex_app_server";
             const isNativeAgentProvider = ["pi", "cursor", "opencode", "kiro", "antigravity"].includes(agentApiType);
@@ -789,7 +789,9 @@ export const useAssistantFormConfig = ({
         platform,
         providerConfigMap,
         activeAgentProviderId,
+        agentProvider,
+        agentProviders,
     ]);
 
-    return { formConfig };
+    return { formConfig, agentProvider };
 };

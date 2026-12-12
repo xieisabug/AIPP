@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import AntigravityEffortSelect from "@/components/config/assistant/AntigravityEffortSelect";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useFilteredProviders, type ProviderForSelect } from "@/hooks/useFilteredProviders";
+import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { buildCodexApprovalFields, buildNativeAgentApprovalFields, usesClaudePermissionMode } from "@/hooks/assistant/nativeAgentApprovalFields";
 import { resolveAgentDefaultSelection, type AgentModelOption } from "@/utils/agentDefaults";
 import { getErrorMessage } from "@/utils/error";
@@ -60,6 +61,14 @@ function ProviderFields({ assistantId, provider, field, choice, changes, onEdit,
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
     const [attempt, setAttempt] = useState(0);
+    const [modelRevision, setModelRevision] = useState(0);
+    useDataRefresh({
+        events: ["codex-models-changed"],
+        identity: assistantId,
+        refresh: () => {
+            if (provider.api_type === "codex_app_server") setModelRevision(value => value + 1);
+        },
+    });
     const needsConfig = provider.api_type === "acp" || provider.api_type === "codex_app_server";
     const [providerConfig, setProviderConfig] = useState<Record<string, string> | null>(null);
     const [configError, setConfigError] = useState("");
@@ -72,7 +81,7 @@ function ProviderFields({ assistantId, provider, field, choice, changes, onEdit,
             .catch(e => { if (active) setError(getErrorMessage(e)); })
             .finally(() => { if (active) setLoading(false); });
         return () => { active = false; };
-    }, [assistantId, provider.id, attempt]);
+    }, [assistantId, provider.id, attempt, modelRevision]);
 
     useEffect(() => {
         let active = true;

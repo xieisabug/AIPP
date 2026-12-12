@@ -64,6 +64,25 @@ describe("Butler profile editor", () => {
         expect(screen.queryByText(/已不可用/)).toBeNull();
     });
 
+    it("updates Codex models in the open profile without changing the saved choice", async () => {
+        const user = userEvent.setup();
+        mockInvokeHandler("get_filtered_providers", () => [{ id: 39, name: "Codex", api_type: "codex_app_server" }]);
+        mockInvokeHandler("get_llm_provider_config", () => []);
+        const names = ["Alpha"];
+        const read = vi.fn(() => names.map(name => ({ name, code: name + "%%39", provider_id: 39, efforts: [] })));
+        mockInvokeHandler("get_agent_model_options", read);
+        render(<ButlerProfileDialog butler assistantId={9} name="小B" description="" onSave={vi.fn()} onClose={vi.fn()}
+            model={{ assistantType: 4, typeName: "智能体助手", current: { modelCode: "Alpha", providerId: 39 } }} />);
+        const select = await screen.findByRole("combobox", { name: "默认模型" });
+        await waitFor(() => expect(select).toBeEnabled());
+        names.push("Beta");
+        await emit("codex-models-changed");
+        await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+        expect(select).toHaveTextContent("Alpha");
+        await user.click(select);
+        expect(await screen.findByRole("option", { name: "Beta" })).toBeVisible();
+    });
+
     it("should keep the saved model on discovery failure, retry, and ignore the previous provider's late response", async () => {
         const user = userEvent.setup();
         const onSave = vi.fn().mockResolvedValue(undefined);

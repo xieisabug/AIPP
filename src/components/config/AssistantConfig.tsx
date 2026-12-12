@@ -307,7 +307,10 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
 
     const modelRequest = useRef(0);
     const loadAgentModelOptions = useCallback(
-        async (assistantDetail: AssistantDetail, agentKind: string, providerId: number | null = null, isCurrent: () => boolean = () => true) => {
+        async (
+            assistantDetail: AssistantDetail, agentKind: string, providerId: number | null = null,
+            isCurrent: () => boolean = () => true, refreshOptionsOnly = false,
+        ) => {
             const request = ++modelRequest.current;
             const isActive = () => request === modelRequest.current && isCurrent();
             const selectedProviderId = providerId ?? assistantDetail.model[0]?.provider_id ?? 0;
@@ -333,12 +336,14 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
                     ? assistantDetail.model_configs.find((config) => config.name === "reasoning_effort")?.value
                     : null;
                 const ownOptions = options.filter(option => option.provider_id === selectedProviderId);
+                setAgentModelOptions(ownOptions);
+                // 目录变化不能覆盖用户尚未保存的选择，也不能把编辑中的表单标为已保存。
+                if (refreshOptionsOnly) return;
                 const selection = resolveAgentDefaultSelection(
                     ownOptions,
                     configuredModel,
                     configuredEffort,
                 );
-                setAgentModelOptions(ownOptions);
                 if (selection.model) {
                     const genericEffort = ["claude_sdk", "antigravity"].includes(agentKind) ? undefined : selection.effort;
                     applyAgentModelSelection(selection.model.code, genericEffort);
@@ -690,7 +695,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
     );
 
     // 使用新的 hook 生成表单配置
-    const { formConfig } = useAssistantFormConfig({
+    const { formConfig, agentProvider } = useAssistantFormConfig({
         currentAssistant,
         assistantTypeNameMap,
         assistantTypeCustomField,
@@ -708,6 +713,15 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         agentModelError,
         onAgentProviderChange: handleAgentProviderChange,
         onAgentModelChange: applyAgentModelSelection,
+    });
+
+    useDataRefresh({
+        events: ["codex-models-changed"],
+        identity: `${currentAssistant?.assistant.id}:${agentProvider?.id}`,
+        refresh: async (isCurrent) => {
+            if (!currentAssistant || agentProvider?.api_type !== "codex_app_server") return;
+            await loadAgentModelOptions(currentAssistant, agentProvider.api_type, agentProvider.id, isCurrent, true);
+        },
     });
 
     // 保存助手 — returns a Promise so leave-save can await before proceed

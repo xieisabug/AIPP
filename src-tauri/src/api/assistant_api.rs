@@ -126,6 +126,13 @@ static NATIVE_MODEL_PROBES: LazyLock<ProbeCache<Vec<(String, String)>>> =
 static ACP_MODEL_PROBES: LazyLock<ProbeCache<Vec<AcpSessionConfigOptionPayload>>> =
     LazyLock::new(|| ProbeCache::new(AGENT_MODEL_PROBE_FRESH_FOR));
 
+pub(crate) fn codex_cli_updated(app: &tauri::AppHandle) {
+    CODEX_MODEL_PROBES.clear();
+    // 已打开的选择器和预读共享同一次冷读取，不向窗口广播模型或启动配置。
+    let _ = app.emit("codex-models-changed", ());
+    crate::api::agent_model_prewarm::spawn_codex(app.clone());
+}
+
 /// 探测要拉起进程的 Agent 都只用到启动命令与参数、工作目录、环境变量，用它们区分缓存。
 fn launch_cache_key(
     cli_command: &str,
@@ -149,9 +156,18 @@ async fn probe_codex_models_cached(
         &config.working_directory,
         &config.env_vars,
     );
+    let notify = app_handle.clone();
     let app_handle = app_handle.clone();
     CODEX_MODEL_PROBES
-        .get_or_probe(key, move || async move { probe_codex_model_options(&app_handle, &config).await })
+        .get_or_probe_with_refresh(
+            key,
+            move || async move { probe_codex_model_options(&app_handle, &config).await },
+            move |previous, current| {
+                if previous != current {
+                    let _ = notify.emit("codex-models-changed", ());
+                }
+            },
+        )
         .await
 }
 

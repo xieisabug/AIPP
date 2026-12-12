@@ -271,8 +271,26 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
         }
     };
 
+    const [modelRevision, setModelRevision] = useState(0);
+    const lastModelRevision = useRef(0);
+    useDataRefresh({
+        events: ["codex-models-changed"],
+        identity: selectedAssistant,
+        refresh: async (isCurrent) => {
+            if (!isAgentAssistant || isMobilePlatform) return;
+            const driver = wsPreview?.driver_id ?? (await invoke<{ agent_kind: string }>(
+                "get_agent_runtime_info", { assistantId: selectedAssistant },
+            )).agent_kind;
+            if (isCurrent() && driver === "codex_app_server") {
+                setModelRevision(value => value + 1);
+            }
+        },
+    });
+
     useEffect(() => {
         let cancelled = false;
+        const refreshing = lastModelRevision.current !== modelRevision;
+        lastModelRevision.current = modelRevision;
         const load = async () => {
             if (!selectedAssistant || selectedAssistant < 0) {
                 setIsAgentAssistant(false);
@@ -295,6 +313,17 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                 });
                 if (cancelled) return;
                 const nextModels = modelList;
+                const retained = refreshing
+                    ? nextModels.find(model => model.code === selectedModel)
+                    : undefined;
+                if (retained) {
+                    setModels(nextModels);
+                    setEfforts(retained.efforts);
+                    if (!retained.efforts.includes(selectedEffort)) {
+                        onAgentConfigChange(retained.code, resolveAgentDefaultSelection([retained]).effort);
+                    }
+                    return;
+                }
                 const configuredCode = detail?.model?.[0]?.model_code;
                 const configuredEffort = detail?.model_configs?.find((config: { name?: string; value?: string | null }) => config.name === "reasoning_effort")?.value;
                 const { model: initialModel, efforts: firstEfforts, effort: initialEffort } =
@@ -315,7 +344,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
         };
         void load();
         return () => { cancelled = true; };
-    }, [selectedAssistant, selectedAssistantInfo?.assistant_type]);
+    }, [selectedAssistant, selectedAssistantInfo?.assistant_type, modelRevision]);
 
     // 首次使用 / 配置不完整引导：提供商、模型、助手及其模型绑定全部可用才算能发送。
     // 订阅配置变更事件，从设置页改完返回后自动刷新，不需要重进页面。

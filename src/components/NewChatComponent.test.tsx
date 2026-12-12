@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { emit } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import NewChatComponent from "./NewChatComponent";
@@ -74,6 +75,33 @@ describe("NewChatComponent Agent Plan mode", () => {
             expect.objectContaining({ path: "D:/repo", origin: "added", sort_order: 1 }),
             expect.objectContaining({ path: "D:/notes", origin: "added", sort_order: 2 }),
         ]));
+    });
+
+    it("updates the open Codex picker without resetting the chosen model or effort", async () => {
+        const onChange = vi.fn();
+        const options = ["Alpha", "Beta"].map(name => ({
+            code: name + "%%3", name, provider_id: 3, efforts: ["low", "high"], default_effort: "low",
+        }));
+        let updated = false;
+        invokeMock.mockImplementation(async (command: string) => {
+            if (command === "get_assistant") return { assistant: { assistant_type: 4 }, model: [], model_configs: [] };
+            if (command === "get_assistant_workspaces_preview") return { driver_id: "codex_app_server", workspaces: [] };
+            if (command === "get_agent_model_options") return updated
+                ? [...options, { ...options[0], name: "Gamma", code: "Gamma%%3" }] : options;
+            return [];
+        });
+        const user = userEvent.setup();
+        render(<NewChatComponent selectedText="" selectedAssistant={1} setSelectedAssistant={vi.fn()}
+            assistants={[{ id: 1, name: "Agent", assistant_type: 4 }]} selectedModel="Beta%%3" selectedEffort="high"
+            onAgentConfigChange={onChange} />);
+        await waitFor(() => expect(onChange).toHaveBeenCalledWith("Alpha%%3", "low"));
+        onChange.mockClear();
+        await user.click(screen.getByRole("button", { name: "选择模型" }));
+        expect(screen.queryByText("Gamma")).toBeNull();
+        updated = true;
+        await emit("codex-models-changed");
+        expect(await screen.findByText("Gamma")).toBeVisible();
+        expect(onChange).not.toHaveBeenCalled();
     });
 
     it.each([

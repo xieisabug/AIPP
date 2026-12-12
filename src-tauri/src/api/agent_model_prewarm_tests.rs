@@ -25,5 +25,16 @@ fn test_agent_model_prewarm_targets_skip_disabled_providers_and_unsafe_agents() 
         candidate(20, "cursor", true),
     ];
 
-    assert_eq!(prewarm_targets(&candidates), vec![16, 17, 20]);
+    assert_eq!(prewarm_targets(&candidates, false), vec![16, 17, 20]);
+}
+
+#[test]
+fn test_agent_model_prewarm_after_codex_update_only_reads_enabled_codex_assistants() {
+    let candidates = [
+        candidate(16, "codex_app_server", true),
+        candidate(17, "pi", true),
+        candidate(18, "codex_app_server", false),
+        candidate(19, "codex_app_server", true),
+    ];
+    assert_eq!(prewarm_targets(&candidates, true), vec![16, 19]);
 }

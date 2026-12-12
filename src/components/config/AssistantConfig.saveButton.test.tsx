@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { emit } from "@tauri-apps/api/event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import type { AssistantDetail } from "@/data/Assistant";
@@ -135,6 +136,32 @@ describe("assistant configuration save button", () => {
         await user.click(button);
         expect(write).toHaveBeenCalledWith({ assistantId: 1, pluginId: 8, key: "note", value: "原备注?" });
         await waitFor(() => expect(button).toBeDisabled());
+    });
+
+    it("refreshes Codex options without committing or overwriting unsaved edits", async () => {
+        const agent = assistant(1);
+        agent.assistant.assistant_type = 4;
+        mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: "codex_app_server" }));
+        mockInvokeHandler("get_filtered_providers", () => [{ id: 3, name: "Codex", api_type: "codex_app_server" }]);
+        mockInvokeHandler("get_llm_provider_config", () => []);
+        const names = ["Alpha", "Beta"];
+        const read = vi.fn(() => names.map(name => ({ name, code: name + "%%3", provider_id: 3, efforts: [] })));
+        mockInvokeHandler("get_agent_model_options", read);
+        mockInvokeHandler("get_assistants", () => [agent.assistant]);
+        mockInvokeHandler("get_assistant", () => structuredClone(agent));
+        render(<AssistantConfig pluginList={[]} navigateTo={() => undefined} />);
+        const select = (await screen.findByText("Alpha")).closest("button")!;
+        const button = screen.getByRole("button", { name: "保存配置" });
+        expect(button).toBeDisabled();
+        await chooseOption(select, "Beta");
+        await waitFor(() => expect(button).toBeEnabled());
+        names.push("Gamma");
+        await emit("codex-models-changed");
+        await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+        expect(select).toHaveTextContent("Beta");
+        expect(button).toBeEnabled();
+        await chooseOption(select, "Gamma");
+        expect(select).toHaveTextContent("Gamma");
     });
 
     it("shows the editor while Agent models load and keeps a later assistant selection", async () => {
