@@ -1,6 +1,6 @@
 pub(crate) mod provenance;
 pub(crate) mod permission;
-mod dynamic;
+pub(crate) mod dynamic;
 
 use crate::db::connection::Connection;
 use crate::db::mcp_db::MCPDatabase;

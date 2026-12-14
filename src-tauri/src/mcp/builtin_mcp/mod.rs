@@ -747,7 +747,7 @@ fn collect_dynamic_discovery_servers(
     Ok(result)
 }
 
-fn execute_dynamic_mcp_tool_with_db(
+pub(crate) fn execute_dynamic_mcp_tool_with_db(
     db: &MCPDatabase,
     access: &crate::mcp::assistant_access::Restrictions,
     acp_native_operation_server_ids: &std::collections::HashSet<i64>,

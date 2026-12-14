@@ -61,6 +61,39 @@ fn test_scheduled_client_failure_preserves_registered_run_conversation() {
 }
 
 #[test]
+fn failed_news_run_keeps_explanation_and_skips_delivery() {
+    use crate::db::scheduled_task_db::{ScheduledTaskRun, RUN_RUNNING};
+
+    let db = ScheduledTaskDatabase::from_connection(rusqlite::Connection::open_in_memory().unwrap());
+    db.create_tables().unwrap();
+    let now = Utc::now();
+    let input = TaskInput {
+        name: "每日新闻".into(), schedule: "every 1h".into(), assistant_id: 40, prompt: "检索新闻".into(),
+        deliver_to: Some(crate::db::scheduled_task_db::DELIVER_OWNER_CHAT.into()),
+        deliver_policy: Some("always".into()), ..Default::default()
+    };
+    let task = db.create_task(&service::build_task(&input, &TaskDefaults::default(), now).unwrap()).unwrap();
+    let run_id = "news-failed";
+    db.create_run(&ScheduledTaskRun::new(task.id, run_id, RUN_RUNNING, now)).unwrap();
+    let result = AgenticLoopResult {
+        final_text: "[TASK_FAILED]\n检索失败，未生成简报".into(),
+        rounds: 3, tool_calls_total: 2, tool_calls_success: 1, tool_calls_failed: 1,
+        status: AgenticLoopStatus::Completed { message_id: 42 },
+    };
+    let journal = ScheduledOutcomeJournal {
+        task_id: task.id, run_id: run_id.into(), finished_time: now,
+        outcome: result.into_outcome(41, 9, "model".into(), &task.deliver_policy),
+    };
+    let (failures, _) = store_run_delivery(&db, &journal, |_| panic!("失败说明不能作为简报发送")).unwrap();
+    let saved = db.read_run(run_id).unwrap().unwrap();
+    assert_eq!(failures, 1);
+    assert_eq!(saved.status, RUN_FAILED);
+    assert_eq!(saved.error_message.as_deref(), Some("检索失败，未生成简报"));
+    assert_eq!(saved.final_message_id, Some(42));
+    assert!(!saved.notify);
+}
+
+#[test]
 fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
     use crate::db::{butler_goal, scheduled_task_db::{ClaimResult, OccurrenceClaim}};
 

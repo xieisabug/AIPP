@@ -11,13 +11,13 @@ use tauri::Manager;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    classify_completion, log_task_message, suppress_completion_notification, RunError, ScheduledRunOutcome,
+    log_task_message, suppress_completion_notification, RunError, ScheduledRunOutcome,
     AGENTIC_LOOP_TOTAL_TIMEOUT_SECS,
 };
 use crate::api::ai::agent_driver::unattended::{release_background_session, stop_background_turn, OPERATION_FALLBACK_PROMPT};
 use crate::api::assistant_api::AssistantDetail;
 use crate::db::conversation_db::{Conversation, ConversationDatabase, Repository};
-use crate::db::scheduled_task_db::{ScheduledTask, ScheduledTaskDatabase, RUN_CANCELLED, RUN_FAILED};
+use crate::db::scheduled_task_db::{ScheduledTask, ScheduledTaskDatabase, RUN_CANCELLED};
 use crate::scheduler::{agent_run, expr};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
@@ -212,15 +212,7 @@ fn into_outcome(app: &tauri::AppHandle, ending: Ending, conversation_id: i64, dr
         },
         Ending::Finished { message_id, content, .. } => {
             let text = reply_text(&content);
-            let (status, end_reason) = classify_completion(&text, policy);
-            ScheduledRunOutcome {
-                status: status.to_string(),
-                end_reason: end_reason.to_string(),
-                error: (status == RUN_FAILED).then(|| "执行完成，但没有产出任何内容".to_string()),
-                text: (!text.is_empty()).then_some(text),
-                final_message_id: Some(message_id),
-                ..base
-            }
+            ScheduledRunOutcome { final_message_id: Some(message_id), ..base }.finish_reply(&text, policy)
         }
         Ending::Cancelled => ScheduledRunOutcome {
             status: RUN_CANCELLED.to_string(),

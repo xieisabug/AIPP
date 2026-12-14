@@ -10,10 +10,12 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info};
 use uuid::Uuid;
 
+use crate::acp_mcp_bridge::dynamic;
 use crate::api::ai::conversation::{build_chat_request_from_messages, ToolCallStrategy, ToolConfig};
 use crate::api::ai_api::{scoped_tool_config, resolve_tool_name, ToolNameMapping};
 use crate::db::conversation_db::{ConversationDatabase, MessageAttachment, Repository as ConversationRepository};
-use crate::db::mcp_db::MCPDatabase;
+use crate::db::mcp_db::{MCPDatabase, MCPToolCall};
+use crate::mcp::assistant_access::Restrictions;
 use crate::mcp::MCPInfoForAssistant;
 use crate::scheduler::gate::Admission;
 
@@ -135,31 +137,6 @@ pub(crate) fn extract_prompt_tool_calls(content: &str) -> (Vec<ToolCall>, String
     }
 }
 
-pub(crate) fn build_mcp_tool_call_ui_hint(
-    server_name: &str,
-    tool_name: &str,
-    parameters: &str,
-    call_db_id: Option<i64>,
-    llm_call_id: &str,
-) -> String {
-    let payload = match call_db_id {
-        Some(call_id) => serde_json::json!({
-            "server_name": server_name,
-            "tool_name": tool_name,
-            "parameters": parameters,
-            "call_id": call_id,
-            "llm_call_id": llm_call_id,
-        }),
-        None => serde_json::json!({
-            "server_name": server_name,
-            "tool_name": tool_name,
-            "parameters": parameters,
-            "llm_call_id": llm_call_id,
-        }),
-    };
-    format!("\n\n<!-- MCP_TOOL_CALL:{} -->\n", payload)
-}
-
 pub(crate) fn build_tool_config_for_mcp(mcp_info: &MCPInfoForAssistant, enable_tools: bool) -> Option<ToolConfig> {
     use crate::mcp::builtin_mcp::templates::is_dynamic_loading_fixed_tool;
     if mcp_info.enabled_servers.is_empty() {
@@ -189,15 +166,70 @@ pub(crate) fn build_tool_config_for_mcp(mcp_info: &MCPInfoForAssistant, enable_t
     Some(scoped_tool_config(&servers_for_injection, enable_tools))
 }
 
-#[derive(Debug, Clone)]
-struct PreparedAgenticToolCall {
-    llm_call_id: String,
-    call_db_id: Option<i64>,
-    call_record_error: Option<String>,
+/// 模型历史保留外层调用。审核记录、运行日志和执行使用校验后的目标。
+struct ToolInvocation {
     server_name: String,
     tool_name: String,
-    params_str: String,
-    params_json: serde_json::Value,
+    parameters: String,
+}
+
+impl ToolInvocation {
+    fn from_call(call: &ToolCall, mapping: &ToolNameMapping) -> Self {
+        let (server_name, tool_name) = resolve_tool_name(&call.fn_name, mapping);
+        Self { server_name, tool_name, parameters: normalize_tool_arguments(&call.fn_arguments) }
+    }
+
+    fn resolve_dynamic(
+        &self,
+        db: &MCPDatabase,
+        conversation_id: i64,
+        access: &Restrictions,
+    ) -> Result<Option<dynamic::Target>, String> {
+        let source = dynamic::resolve_server(db, &self.server_name)?;
+        if !source.is_builtin || source.command.as_deref() != Some("aipp:agent") {
+            return Ok(None);
+        }
+        dynamic::resolve_target(db, source, &self.tool_name, &self.parameters, conversation_id, access).map(Some)
+    }
+
+    fn target(&self, app: &tauri::AppHandle, conversation_id: i64) -> Result<Option<dynamic::Target>, String> {
+        if self.tool_name != "call_mcp_tool" {
+            return Ok(None);
+        }
+        let db = MCPDatabase::new(app).map_err(|e| e.to_string())?;
+        let access = Restrictions::conversation(app, Some(conversation_id))?;
+        self.resolve_dynamic(&db, conversation_id, &access)
+    }
+
+    fn record_fields<'a>(&'a self, target: Option<&'a dynamic::Target>) -> (&'a str, &'a str, &'a str) {
+        match target {
+            Some(target) => (&target.server.name, &target.tool_name, &target.parameters),
+            None => (&self.server_name, &self.tool_name, &self.parameters),
+        }
+    }
+
+    fn hint(&self, target: Option<&dynamic::Target>, call_id: Option<i64>, llm_id: &str, error: Option<&str>) -> String {
+        super::chat::build_native_tool_call_hint(
+            &self.server_name, &self.tool_name, &self.parameters, call_id, llm_id, error,
+            target.map(|t| self.record_fields(Some(t))),
+        )
+    }
+
+    fn verify_record(
+        original: &dynamic::Target,
+        current: Option<&dynamic::Target>,
+        record: &MCPToolCall,
+    ) -> Result<(), String> {
+        let Some(target) = current else {
+            return Err("动态工具入口已变更，请重新调用".into());
+        };
+        if original.server != target.server || target.server.id != record.server_id
+            || target.tool_name != record.tool_name || target.parameters != record.parameters
+        {
+            return Err("动态工具或参数已变更，本次审核已失效，请重新调用".into());
+        }
+        Ok(())
+    }
 }
 
 async fn create_tool_call_record(
@@ -230,6 +262,7 @@ fn fail_call(mcp_db: &MCPDatabase, call_db_id: i64, error: &str) {
 async fn execute_single_tool(
     app_handle: &tauri::AppHandle,
     call_db_id: i64,
+    dynamic_call: Option<(&ToolInvocation, &dynamic::Target)>,
     timeout: Duration,
     cancel_token: CancellationToken,
 ) -> (bool, String) {
@@ -261,6 +294,16 @@ async fn execute_single_tool(
     }
     if let Ok(latest_record) = mcp_db.get_mcp_tool_call(call_db_id) {
         record = latest_record;
+    }
+    // 总管家裁决可能需要等待，执行前再次核对当前会话的权限、加载状态和已审核的目标。
+    if let Some((call, original)) = dynamic_call {
+        let check = call.target(app_handle, record.conversation_id)
+            .and_then(|current| ToolInvocation::verify_record(original, current.as_ref(), &record))
+            .and_then(|_| crate::mcp::apps::access::validate_call(&mcp_db.conn, record.server_id, call_db_id));
+        if let Err(reason) = check {
+            fail_call(&mcp_db, call_db_id, &reason);
+            return (false, format!("Error: {reason}"));
+        }
     }
     let server = match mcp_db.get_mcp_server(record.server_id) {
         Ok(s) => s,
@@ -542,11 +585,12 @@ impl LoopStuckDetector {
             self.identical_nudged = false;
         }
 
-        if round_success == 0 && round_failed > 0 {
-            self.all_failed_streak += 1;
-        } else {
+        // 只有探查目录或加载成功时保留失败计数，避免反复「加载成功 → 调用失败」绕过熔断。
+        if round_success > 0 {
             self.all_failed_streak = 0;
             self.all_failed_nudged = false;
+        } else if round_failed > 0 {
+            self.all_failed_streak += 1;
         }
 
         if self.identical_streak >= IDENTICAL_BREAK_STREAK {
@@ -559,7 +603,7 @@ impl LoopStuckDetector {
         }
         if self.all_failed_streak >= ALL_FAILED_BREAK_STREAK {
             return LoopGuardAction::Break(format!(
-                "连续 {} 轮所有工具调用均失败或被拒绝",
+                "连续 {} 轮工具调用均失败或被拒绝（仅加载成功不计入）",
                 self.all_failed_streak
             ));
         }
@@ -761,81 +805,64 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
 
         ctx.observer.on_log("tool_round", format!("第 {} 轮：{} 个工具调用", round, captured_tool_calls.len()));
 
-        let mut prepared_tool_calls: Vec<PreparedAgenticToolCall> = Vec::new();
+        let mut round_execution_success = 0;
+        let mut round_failed = 0;
+        let mut round_signatures = Vec::with_capacity(captured_tool_calls.len());
+        let response_index = messages.len();
+        messages.push(("response".to_string(), String::new(), Vec::new()));
+        let calls_json = serde_json::to_string(&captured_tool_calls).ok();
+
+        // 同一轮可能先加载再调用。逐条解析、登记和执行，让后面的调用看到前面的加载结果。
         for tc in &captured_tool_calls {
-            let (server_name, tool_name) = resolve_tool_name(&tc.fn_name, ctx.tool_name_mapping);
-            let params_str = normalize_tool_arguments(&tc.fn_arguments);
-            let params_json = serde_json::from_str::<serde_json::Value>(&params_str)
-                .unwrap_or_else(|_| serde_json::Value::String(params_str.clone()));
-            let (call_db_id, call_record_error) = match create_tool_call_record(
-                ctx.app_handle,
-                ctx.conversation_id,
-                Some(response_message_id),
-                &server_name,
-                &tool_name,
-                &params_str,
-                &tc.call_id,
-            )
-            .await
-            {
-                Ok(call_id) => (Some(call_id), None),
-                Err(e) => (None, Some(format!("Error: failed to create tool call record: {}", e))),
-            };
-            response_content.push_str(&build_mcp_tool_call_ui_hint(&server_name, &tool_name, &params_str, call_db_id, &tc.call_id));
-            prepared_tool_calls.push(PreparedAgenticToolCall {
-                llm_call_id: tc.call_id.clone(),
-                call_db_id,
-                call_record_error,
-                server_name,
-                tool_name,
-                params_str,
-                params_json,
-            });
-        }
-
-        if let Ok(repo) = ctx.conversation_db.message_repo() {
-            if let Ok(Some(mut msg)) = repo.read(response_message_id) {
-                msg.content = response_content.clone();
-                msg.tool_calls_json = serde_json::to_string(&captured_tool_calls).ok();
-                let _ = repo.update(&msg);
-            }
-        }
-        messages.push(("response".to_string(), response_content.clone(), Vec::new()));
-
-        let mut round_success: usize = 0;
-        let mut round_failed: usize = 0;
-        let mut round_signatures: Vec<(String, String, String)> = Vec::with_capacity(prepared_tool_calls.len());
-
-        for tool_call in &prepared_tool_calls {
             if ctx.cancel_token.is_cancelled() {
                 ctx.observer.on_log("cancel", "任务已停止".to_string());
                 return result(final_text, round, tool_calls_total, tool_calls_success, tool_calls_failed, AgenticLoopStatus::Cancelled);
             }
+            let invocation = ToolInvocation::from_call(tc, ctx.tool_name_mapping);
+            let resolved = invocation.target(ctx.app_handle, ctx.conversation_id);
+            let target = resolved.as_ref().ok().and_then(Option::as_ref);
+            let (server_name, tool_name, parameters) = invocation.record_fields(target);
+            let record = match &resolved {
+                Ok(_) => create_tool_call_record(
+                    ctx.app_handle, ctx.conversation_id, Some(response_message_id),
+                    server_name, tool_name, parameters, &tc.call_id,
+                ).await,
+                Err(reason) => Err(reason.clone()),
+            };
+            let call_db_id = record.as_ref().ok().copied();
+            let error = record.as_ref().err().map(String::as_str);
+            response_content.push_str(&invocation.hint(target, call_db_id, &tc.call_id, error));
+            if let Ok(repo) = ctx.conversation_db.message_repo() {
+                if let Ok(Some(mut msg)) = repo.read(response_message_id) {
+                    msg.content = response_content.clone();
+                    msg.tool_calls_json = calls_json.clone();
+                    let _ = repo.update(&msg);
+                }
+            }
+            let params_json = serde_json::from_str::<serde_json::Value>(parameters)
+                .unwrap_or_else(|_| serde_json::Value::String(parameters.to_string()));
             tool_calls_total += 1;
-            round_signatures.push((
-                tool_call.server_name.clone(),
-                tool_call.tool_name.clone(),
-                tool_call.params_str.clone(),
-            ));
+            round_signatures.push((server_name.to_string(), tool_name.to_string(), parameters.to_string()));
             ctx.observer.on_log(
                 "tool_call",
                 serde_json::json!({
-                    "callId": tool_call.llm_call_id.clone(),
-                    "callDbId": tool_call.call_db_id,
-                    "serverName": tool_call.server_name.clone(),
-                    "toolName": tool_call.tool_name.clone(),
-                    "parameters": tool_call.params_json.clone(),
+                    "callId": tc.call_id.clone(),
+                    "callDbId": call_db_id,
+                    "serverName": server_name,
+                    "toolName": tool_name,
+                    "parameters": params_json,
                 })
                 .to_string(),
             );
 
-            let (success, result_text) = match tool_call.call_db_id {
-                Some(call_db_id) => match ctx.gate.admit(call_db_id, &progress).await {
+            let (success, result_text) = match record {
+                Ok(call_db_id) => match ctx.gate.admit(call_db_id, &progress).await {
                     Admission::Run(basis) => {
                         ctx.observer.on_log("admitted", basis);
                         execute_single_tool(
                             ctx.app_handle,
                             call_db_id,
+                            target.map(|t| (&invocation, t)),
                             Duration::from_secs(ctx.limits.per_tool_timeout_secs),
                             ctx.cancel_token.clone(),
                         )
@@ -848,33 +875,29 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
                         (false, reason)
                     }
                 },
-                None => (
-                    false,
-                    tool_call
-                        .call_record_error
-                        .clone()
-                        .unwrap_or_else(|| "Error: failed to create tool call record before execution".to_string()),
-                ),
+                Err(reason) => (false, format!("Error: {reason}")),
             };
             if success {
                 tool_calls_success += 1;
-                round_success += 1;
+                if !matches!(invocation.tool_name.as_str(), "load_mcp_server" | "load_mcp_tool") {
+                    round_execution_success += 1;
+                }
             } else {
                 tool_calls_failed += 1;
                 round_failed += 1;
             }
 
-            let tool_result_call_id = if tool_call.llm_call_id.trim().is_empty() {
-                tool_call.call_db_id.map(|id| format!("mcp_tool_call_{}", id)).unwrap_or_else(|| Uuid::new_v4().to_string())
+            let tool_result_call_id = if tc.call_id.trim().is_empty() {
+                call_db_id.map(|id| format!("mcp_tool_call_{}", id)).unwrap_or_else(|| Uuid::new_v4().to_string())
             } else {
-                tool_call.llm_call_id.clone()
+                tc.call_id.clone()
             };
             let tool_result_content = format!(
                 "Tool execution completed:\n\nTool Call ID: {}\nTool: {}\nServer: {}\nParameters: {}\nResult:\n{}",
                 tool_result_call_id.as_str(),
-                tool_call.tool_name.as_str(),
-                tool_call.server_name.as_str(),
-                tool_call.params_str.as_str(),
+                tool_name,
+                server_name,
+                parameters,
                 result_text
             );
             let _ = crate::api::ai_api::add_message(
@@ -896,17 +919,18 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
                 "tool_result",
                 serde_json::json!({
                     "callId": tool_result_call_id,
-                    "callDbId": tool_call.call_db_id,
-                    "serverName": tool_call.server_name.clone(),
-                    "toolName": tool_call.tool_name.clone(),
+                    "callDbId": call_db_id,
+                    "serverName": server_name,
+                    "toolName": tool_name,
                     "success": success,
-                    "parameters": tool_call.params_json.clone(),
+                    "parameters": params_json,
                     "result": result_text,
                 })
                 .to_string(),
             );
         }
 
+        messages[response_index].1 = response_content;
         if let Ok(repo) = ctx.conversation_db.message_repo() {
             if let Ok(Some(mut msg)) = repo.read(response_message_id) {
                 msg.finish_time = Some(Utc::now());
@@ -915,7 +939,7 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
         }
         final_text.clear();
 
-        match stuck_detector.observe(&round_signatures, round_success, round_failed) {
+        match stuck_detector.observe(&round_signatures, round_execution_success, round_failed) {
             LoopGuardAction::Continue => {}
             LoopGuardAction::Nudge(hint) => {
                 ctx.observer.on_log("loop_nudge", hint.to_string());
@@ -943,6 +967,10 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
         }
     }
 }
+
+#[cfg(test)]
+#[path = "unattended_loop_tests.rs"]
+mod dynamic_tests;
 
 #[cfg(test)]
 mod tests {

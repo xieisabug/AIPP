@@ -1,8 +1,8 @@
-//! Resolve the native bridge's dynamic-call wrapper before entering transport dispatch.
+//! Resolve dynamic MCP calls for the native bridge and unattended model runs.
 use crate::db::mcp_db::{MCPDatabase, MCPServer};
 use crate::mcp::assistant_access::Restrictions;
 
-pub(super) struct Target {
+pub(crate) struct Target {
     pub server: MCPServer,
     pub tool_name: String,
     pub parameters: String,
@@ -42,7 +42,22 @@ where F: FnOnce(Target) -> Fut, Fut: std::future::Future<Output = Result<String,
     }
 }
 
-pub(super) fn resolve_target(
+pub(crate) fn resolve_server(db: &MCPDatabase, server_name: &str) -> Result<MCPServer, String> {
+    let servers = db.get_mcp_servers().map_err(|e| e.to_string())?;
+    let exact = servers.iter().filter(|s| s.name == server_name).collect::<Vec<_>>();
+    let matches = if exact.is_empty() {
+        servers.iter().filter(|s| crate::api::ai_api::sanitize_tool_name(&s.name) == server_name).collect::<Vec<_>>()
+    } else {
+        exact
+    };
+    match matches.as_slice() {
+        [server] => Ok((*server).clone()),
+        [] => Err(format!("MCP 服务 {server_name} 不存在，未调用任何工具")),
+        _ => Err(format!("MCP 服务名 {server_name} 不唯一，请使用加载结果中的准确名称")),
+    }
+}
+
+pub(crate) fn resolve_target(
     db: &MCPDatabase, mut source: MCPServer, tool_name: &str, parameters: &str,
     conversation: i64, access: &Restrictions,
 ) -> Result<Target,String> {
@@ -74,16 +89,7 @@ pub(super) fn resolve_target(
     let parameters = call.get("parameters").filter(|value| value.is_object())
         .ok_or("call_mcp_tool 参数校验失败，未执行。请传 parameters 对象，无参数时传 {}")?
         .to_string();
-    let servers = db.get_mcp_servers().map_err(|e|e.to_string())?;
-    let exact = servers.iter().filter(|s|s.name==server_name).collect::<Vec<_>>();
-    let matches = if exact.is_empty() {
-        servers.iter().filter(|s|crate::api::ai_api::sanitize_tool_name(&s.name)==server_name).collect::<Vec<_>>()
-    } else {exact};
-    let server = match matches.as_slice() {
-        [server] => (*server).clone(),
-        [] => return Err(format!("MCP 服务 {server_name} 不存在，未调用任何工具")),
-        _ => return Err(format!("MCP 服务名 {server_name} 不唯一，请使用加载结果中的准确名称")),
-    };
+    let server = resolve_server(db, server_name)?;
     if !server.is_enabled || !access.server(server.id) { return Err(format!("MCP 服务 {server_name} 已禁用")); }
     if matches!(server.command.as_deref(),Some("aipp:agent"|"aipp:ui_interaction"|"aipp:superadmin")) {
         return Err("Agent、UI 和 SuperAdmin 工具须直接调用，不能通过 call_mcp_tool 嵌套执行".into());

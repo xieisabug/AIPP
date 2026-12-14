@@ -19,7 +19,7 @@ use crate::api::ai::config::{
 use crate::api::ai::conversation::ToolCallStrategy;
 #[allow(unused_imports)]
 pub(crate) use crate::api::ai::unattended_loop::{
-    await_llm_or_stop, build_mcp_tool_call_ui_hint, build_tool_config_for_mcp,
+    await_llm_or_stop, build_tool_config_for_mcp,
     extract_prompt_tool_calls, normalize_tool_arguments, run_unattended_loop, save_round_response,
     AgenticLoopResult, AgenticLoopStatus, LlmWait, LoopLimits, UnattendedLoopContext,
     UnattendedLoopObserver, UnattendedToolGate,
@@ -73,6 +73,7 @@ const AGENTIC_LOOP_TOTAL_TIMEOUT_SECS: u64 = 3000;
 const LLM_RETRY_DELAYS_SECS: [u64; 3] = [30, 120, 300];
 /// 模型没有值得告诉用户的内容时的回复。
 pub const NO_REPLY: &str = "[NO_REPLY]";
+const TASK_FAILED: &str = "[TASK_FAILED]";
 const SUMMARY_LIMIT: usize = 200;
 const PREVIOUS_RUN_LIMIT: usize = 1500;
 /// 实际开始比计划晚这么多时，在运行提示里说明延迟。
@@ -176,7 +177,7 @@ pub(crate) fn loop_status_failure(
 pub(crate) struct ScheduledRunOutcome {
     /// delivered（待投递/已投递）| quiet | failed | cancelled | skipped
     pub(crate) status: String,
-    /// completed / no_reply / never / cancelled / timeout / max_rounds_reached / error / interrupted / preflight
+    /// completed / no_reply / never / task_failed / cancelled / timeout / max_rounds_reached / error / interrupted / preflight
     pub(crate) end_reason: String,
     /// 交给用户的内容（或失败前的部分产出）。
     #[serde(default, alias = "detail")]
@@ -215,6 +216,24 @@ impl ScheduledRunOutcome {
         Self { status: RUN_SKIPPED.to_string(), end_reason: "preflight".to_string(), ..Self::failed("preflight", reason, None) }
     }
 
+    /// 只认首行独立标记，避免把简报中提及的失败、或已恢复的工具错误当成任务失败。
+    pub(crate) fn finish_reply(mut self, reply: &str, policy: &str) -> Self {
+        let (status, reason) = classify_completion(reply, policy);
+        let mut text = reply.trim();
+        self.status = status.into();
+        self.end_reason = reason.into();
+        self.error = match reason {
+            "task_failed" => {
+                text = text.trim_start_matches(TASK_FAILED).trim();
+                Some(summary_of(Some(text)).unwrap_or_else(|| "执行助手报告任务未完成".into()))
+            }
+            "empty_output" => Some("执行完成，但没有产出任何内容".into()),
+            _ => None,
+        };
+        self.text = (!text.is_empty()).then(|| text.to_string());
+        self
+    }
+
     /// 旧版本的 success 按当时是否通知映射。
     fn normalized(mut self) -> Self {
         if self.status == "success" {
@@ -229,6 +248,9 @@ pub(crate) fn classify_completion(final_text: &str, deliver_policy: &str) -> (&'
     let text = final_text.trim();
     if text.is_empty() {
         return (RUN_FAILED, "empty_output");
+    }
+    if text.lines().next().map(str::trim) == Some(TASK_FAILED) {
+        return (RUN_FAILED, "task_failed");
     }
     if text == NO_REPLY || text.trim_matches(|c: char| c == '`' || c.is_whitespace()) == NO_REPLY {
         return (RUN_QUIET, "no_reply");
@@ -570,7 +592,8 @@ pub(crate) fn unattended_contract(
     format!(
         "\n\n<scheduled_task_run>\n现在是定时任务《{name}》（task_id={id}）的第 {run_number} 次运行，{timing}。\n\
 - 用户此刻不在场，不能向用户提问或等待回答；需要用户决定的事写进最终回复。\n\
-- {delivery}直接写给用户，不要复述这段说明。\n\
+- 任务完成后，{delivery}直接写给用户，不要复述这段说明。\n\
+- 如果关键步骤失败且没有其他办法完成任务，最终回复首行单独写 {TASK_FAILED}，下一行起简述原因和未完成的部分。系统会记录失败，不会把它当成成果发送。已换用其他方式完成、或检查成功但没有新内容时不用此标记。\n\
 - 自动审核没通过的操作会被拒绝或交给总管家裁决；被拒绝的操作不要反复尝试，在最终回复里说明卡在哪一步。\n\
 - 任务已经完成、条件已经达成、不需要再运行时，用 schedule_task 的 pause 暂停本任务（task_id={id}）。{previous}\n</scheduled_task_run>",
         name = task.name,
@@ -881,11 +904,11 @@ async fn execute_run_inner(
             loop_result.status, loop_result.rounds, loop_result.tool_calls_success, loop_result.tool_calls_failed, loop_result.tool_calls_total
         ),
     );
-    let final_text = loop_result.final_text.trim().to_string();
-    if !final_text.is_empty() {
-        log_task_message(app_handle, task.id, run_id, "response", final_text.clone());
+    let outcome = loop_result.into_outcome(conversation_id, model_detail.model.id, model_detail.model.code.clone(), &task.deliver_policy);
+    if let Some(text) = &outcome.text {
+        log_task_message(app_handle, task.id, run_id, "response", text.clone());
     }
-    Ok(loop_result.into_outcome(conversation_id, model_detail.model.id, model_detail.model.code.clone(), &task.deliver_policy))
+    Ok(outcome)
 }
 
 impl AgenticLoopResult {
@@ -917,14 +940,7 @@ impl AgenticLoopResult {
                 ..base
             };
         }
-        let (status, end_reason) = classify_completion(&final_text, policy);
-        ScheduledRunOutcome {
-            status: status.to_string(),
-            end_reason: end_reason.to_string(),
-            error: (status == RUN_FAILED).then(|| "执行完成，但没有产出任何内容".to_string()),
-            text: (!final_text.is_empty()).then_some(final_text),
-            ..base
-        }
+        base.finish_reply(&final_text, policy)
     }
 }
 

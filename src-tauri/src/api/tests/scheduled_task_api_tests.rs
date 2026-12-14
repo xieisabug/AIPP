@@ -58,11 +58,34 @@ mod tests {
     }
 
     #[test]
+    fn explicit_task_failure_is_recorded_without_delivering_a_report() {
+        let finish = |reply: &str, policy: &str| {
+            let mut run = ScheduledRunOutcome::failed("error", String::new(), None);
+            run.final_message_id = Some(21);
+            run.finish_reply(reply, policy)
+        };
+        for policy in ["always", "if_needed", "never"] {
+            let failed = finish("[TASK_FAILED]\r\n没有取得可核验的新闻来源", policy);
+            assert_eq!(failed.status, "failed");
+            assert_eq!(failed.end_reason, "task_failed");
+            assert_eq!(failed.error.as_deref(), Some("没有取得可核验的新闻来源"));
+            assert_eq!(failed.text, failed.error);
+            assert_eq!(failed.final_message_id, Some(21));
+        }
+        let recovered = finish("搜索失败后已从其他来源核实。\n[TASK_FAILED]", "always");
+        assert_eq!(recovered.status, "delivered");
+        assert!(recovered.error.is_none());
+        assert_eq!(finish("[NO_REPLY]", "if_needed").status, "quiet");
+        assert_eq!(finish("  ", "always").end_reason, "empty_output");
+    }
+
+    #[test]
     fn test_unattended_contract_explains_delivery_lateness_and_self_pause() {
         let scheduled: DateTime<Utc> = "2026-11-12T08:00:00Z".parse().unwrap();
         let on_time = unattended_contract(&task("always"), 3, scheduled, scheduled + ChronoDuration::seconds(30), "与健身教练的私聊", None);
         assert!(on_time.contains("第 3 次运行") && on_time.contains("与健身教练的私聊") && on_time.contains("每次都会发送"));
         assert!(on_time.contains("pause") && on_time.contains("task_id=6"));
+        assert!(on_time.contains("[TASK_FAILED]"));
         assert!(!on_time.contains("晚了"));
         let late = unattended_contract(&task("if_needed"), 3, scheduled, scheduled + ChronoDuration::hours(2), "x", Some("上一次运行：已发送"));
         assert!(late.contains("晚了约 120 分钟") && late.contains(NO_REPLY));
@@ -81,14 +104,6 @@ mod tests {
             assert_eq!(normalize_tool_arguments(&value), "{}");
         }
         assert_eq!(normalize_tool_arguments(&serde_json::json!({})), "{}");
-    }
-
-    #[test]
-    fn test_build_mcp_tool_call_ui_hint() {
-        let hint = build_mcp_tool_call_ui_hint("zentao", "get_product_bugs", r#"{"product_id":4}"#, Some(123), "llm-call-1");
-        assert!(hint.contains("\"call_id\":123") && hint.contains("\"llm_call_id\":\"llm-call-1\""));
-        let hint = build_mcp_tool_call_ui_hint("zentao", "get_product_bugs", r#"{"product_id":4}"#, None, "llm-call-2");
-        assert!(!hint.contains("\"call_id\"") && hint.contains("\"llm_call_id\":\"llm-call-2\""));
     }
 
     #[test]

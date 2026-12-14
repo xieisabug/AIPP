@@ -1628,7 +1628,7 @@ mod tests {
     }
 }
 
-fn build_native_tool_call_hint(
+pub(super) fn build_native_tool_call_hint(
     server_name: &str,
     tool_name: &str,
     parameters: &str,
