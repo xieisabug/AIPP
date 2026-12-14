@@ -136,7 +136,8 @@ fn only_failed_wakes_wait_and_success_clears_retry_state() {
     db.execute("INSERT INTO butler_proactive_item(uuid,kind,title,source_conversation_id,source_message_id,
         owner_assistant_id,event_date,lead_days,next_check_at,updated_at)
         SELECT 'second',kind,'第二件事',source_conversation_id,source_message_id,owner_assistant_id,
-        event_date,lead_days,next_check_at,updated_at FROM butler_proactive_item WHERE uuid='trip'", []).unwrap();
+        event_date,lead_days,?1,updated_at FROM butler_proactive_item WHERE uuid='trip'",
+        [now.date_naive().to_string()]).unwrap();
     delivery::schedule(&db, now, &cfg).unwrap();
     let (others, items) = waking_jobs(&db, &cfg, None).unwrap();
     assert_eq!(items.len(), 1);
