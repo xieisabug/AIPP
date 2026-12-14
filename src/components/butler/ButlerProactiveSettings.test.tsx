@@ -71,6 +71,7 @@ describe("ButlerProactiveSettings", () => {
 
     it("should show the interval inputs when the cadence matches no preset", () => {
         render(<ButlerProactiveSettings value={{ ...base, pulse_hours: 5 }} onChange={vi.fn()} onOpenCenter={vi.fn()} />);
+        fireEvent.click(screen.getByText("巡检与送达设置"));
         expect(screen.getByRole("spinbutton", { name: "巡检间隔（小时）" })).toHaveValue(5);
         expect(screen.getByRole("spinbutton", { name: "每日触达上限" })).toHaveValue(3);
     });
@@ -78,10 +79,22 @@ describe("ButlerProactiveSettings", () => {
     it("should adopt the suggested activity window only when it differs and adaptive is off", async () => {
         const onChange = vi.fn();
         const { rerender } = render(<ButlerProactiveSettings value={base} onChange={onChange} onOpenCenter={vi.fn()} />);
+        expect(screen.getByLabelText("每日复盘")).toBeVisible();
+        expect(screen.getByLabelText("夜间提醒送达")).not.toBeVisible();
+        fireEvent.click(screen.getByText("巡检与送达设置"));
+        expect(screen.getByLabelText("夜间提醒送达")).toBeVisible();
         fireEvent.click(await screen.findByRole("button", { name: "采用建议时间" }));
         expect(onChange).toHaveBeenCalledWith({ ...base, release: "09:10", digest: "23:40" });
         rerender(<ButlerProactiveSettings value={{ ...base, adaptive_window: true }} onChange={onChange} onOpenCenter={vi.fn()} />);
         expect(screen.queryByRole("button", { name: "采用建议时间" })).not.toBeInTheDocument();
+    });
+
+    it("keeps patrol controls and hides delivery settings when notifications are off", () => {
+        render(<ButlerProactiveSettings value={{ ...base, allow_notifications: false }} onChange={vi.fn()} onOpenCenter={vi.fn()} />);
+        fireEvent.click(screen.getByText("巡检设置"));
+        expect(screen.getByLabelText("巡检间隔（小时）")).toBeVisible();
+        expect(screen.queryByLabelText("夜间提醒送达")).toBeNull();
+        expect(screen.queryByLabelText("每日触达上限")).toBeNull();
     });
 
     it("should open the center from the group action when enabled", () => {
