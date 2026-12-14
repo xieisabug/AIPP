@@ -89,8 +89,10 @@ export function ChatSidebarFrame({ expanded: isExpanded, onToggle: handleToggle,
         </button>
     );
 
+    // 首帧就按展开宽度排版，只做淡入，避免文字在收起条的 24px 宽度内逐字换行。
     const panel = (
-        <div className="h-full flex flex-col bg-background border-l border-border rounded-l-lg overflow-hidden" data-aipp-slot="chat-inline-sidebar-expanded">
+        <div className="h-full flex flex-col bg-background border-l border-border rounded-l-lg overflow-hidden motion-safe:animate-in motion-safe:fade-in-0"
+            data-aipp-slot="chat-inline-sidebar-expanded">
             {/* Resize handle */}
             <div
                 className={cn(
@@ -112,7 +114,7 @@ export function ChatSidebarFrame({ expanded: isExpanded, onToggle: handleToggle,
                 {...headerDrag}
                 data-aipp-slot="chat-inline-sidebar-header"
             >
-                <span className="text-sm font-medium" {...headerDrag} data-aipp-slot="chat-inline-sidebar-title">{title}</span>
+                <span className="truncate text-sm font-medium" {...headerDrag} data-aipp-slot="chat-inline-sidebar-title">{title}</span>
                 <div className="flex items-center gap-1 self-stretch" {...headerDrag}>
                     {onOpenWindow && <Button
                         variant="ghost"
@@ -153,7 +155,7 @@ export function ChatSidebarFrame({ expanded: isExpanded, onToggle: handleToggle,
                 {collapsedToggle}
             </div>
             {isExpanded && <>
-                <div aria-hidden className="absolute inset-0 z-20 bg-black/10" onClick={handleToggle} data-aipp-slot="chat-inline-sidebar-backdrop" />
+                <div aria-hidden className="absolute inset-0 z-20 bg-black/10 motion-safe:animate-in motion-safe:fade-in-0" onClick={handleToggle} data-aipp-slot="chat-inline-sidebar-backdrop" />
                 <div className={cn("absolute inset-y-0 right-0 z-30 max-w-full shadow-lg", className)} style={{ width: sidebarWidth }}
                     data-aipp-slot="chat-inline-sidebar-overlay">
                     {panel}
@@ -165,11 +167,7 @@ export function ChatSidebarFrame({ expanded: isExpanded, onToggle: handleToggle,
     return (
         <div
             ref={rootRef}
-            className={cn(
-                "relative flex-shrink-0 h-full",
-                !isResizing && "transition-all duration-300 ease-in-out",
-                className
-            )}
+            className={cn("relative flex-shrink-0 h-full", className)}
             style={{ width: isExpanded ? sidebarWidth : COLLAPSED_WIDTH }}
             data-aipp-slot="chat-inline-sidebar"
         >

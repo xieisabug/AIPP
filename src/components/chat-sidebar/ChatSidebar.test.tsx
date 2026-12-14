@@ -88,6 +88,28 @@ describe("ChatSidebar layout", () => {
         expect(screen.getByText(search.name)).toBeVisible();
     });
 
+    it("fades in at the full width and keeps the resized width when reopened", () => {
+        const { container } = render(<ChatSidebar todos={[]} artifacts={[]} contextItems={[search]} conversationId="1" />,
+            { container: conversationArea(1000) });
+        const frame = container.querySelector('[data-aipp-slot="chat-inline-sidebar"]')!;
+        expect(frame).toHaveStyle({ width: "24px" });
+        fireEvent.click(screen.getByRole("button", { name: "展开会话详情" }));
+        expect(frame).toHaveStyle({ width: "320px" });
+        expect(frame).not.toHaveClass("transition-all");
+        expect(frame.querySelector('[data-aipp-slot="chat-inline-sidebar-expanded"]'))
+            .toHaveClass("motion-safe:animate-in", "motion-safe:fade-in-0");
+
+        const handle = frame.querySelector('[data-aipp-slot="chat-inline-sidebar-resize-handle"]')!;
+        fireEvent.mouseDown(handle, { clientX: 680 });
+        fireEvent.mouseMove(document, { clientX: 600 });
+        fireEvent.mouseUp(document);
+        fireEvent.click(screen.getByTitle("收起"));
+        expect(frame).toHaveStyle({ width: "24px" });
+        fireEvent.click(screen.getByRole("button", { name: "展开会话详情" }));
+        expect(frame).toHaveStyle({ width: "400px" });
+        expect(screen.getByText(search.name)).toBeVisible();
+    });
+
     it("should auto-expand beside a wide conversation", () => {
         render(<ChatSidebar todos={todos} artifacts={[]} contextItems={[]} conversationId="1" />, { container: conversationArea(1000) });
         expect(document.querySelector('[data-aipp-slot="chat-inline-sidebar-expanded"]')).not.toBeNull();
