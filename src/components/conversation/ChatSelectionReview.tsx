@@ -121,13 +121,13 @@ function extractSurroundingContext(range: Range, messageEl: HTMLElement): { befo
     }
 }
 
-function selectionPoint(range: Range, fallback?: ViewportPoint): ViewportPoint {
+function selectionPoint(range: Range): ViewportPoint {
     const rects = typeof range.getClientRects === "function" ? range.getClientRects() : null;
     const rect = rects && rects.length > 0 ? rects[rects.length - 1] : range.getBoundingClientRect();
     if (rect && (rect.width > 0 || rect.height > 0)) {
         return { x: rect.left + rect.width / 2, y: rect.top };
     }
-    return fallback ?? { x: window.innerWidth / 2, y: window.innerHeight / 2 };
+    return { x: window.innerWidth / 2, y: window.innerHeight / 2 };
 }
 
 /**
@@ -155,7 +155,7 @@ export function useMessageTextSelection({
     }, []);
 
     const inspectSelection = useCallback(
-        (fallbackPoint?: ViewportPoint) => {
+        (mousePoint?: ViewportPoint) => {
             if (!enabled || suspended) {
                 setActiveSelection(null);
                 return;
@@ -207,7 +207,7 @@ export function useMessageTextSelection({
 
             const range = sel.getRangeAt(0);
             const { before, after } = extractSurroundingContext(range, anchorMessage);
-            const point = selectionPoint(range, fallbackPoint);
+            const point = mousePoint ?? selectionPoint(range);
             setActiveSelection({
                 selection: {
                     messageId: anchorMeta.messageId,
@@ -234,8 +234,8 @@ export function useMessageTextSelection({
         const onMouseUp = (event: MouseEvent) => {
             const target = event.target as HTMLElement | null;
             if (target?.closest("[data-aipp-no-selection-toolbar]")) return;
-            const fallback = { x: event.clientX, y: event.clientY };
-            requestAnimationFrame(() => inspectSelection(fallback));
+            const point = { x: event.clientX, y: event.clientY };
+            requestAnimationFrame(() => inspectSelection(point));
         };
 
         const onKeyUp = (event: KeyboardEvent) => {
@@ -280,14 +280,29 @@ export const FloatingSelectionToolbar: React.FC<{
     onDiscussInChat?: (active: ActiveTextSelection) => void;
 }> = ({ active, onAddSuggestion, onDiscussInChat }) => {
     const { rendered, state } = useAnimatedOverlay(active);
-    if (!rendered || typeof document === "undefined") return null;
+    const toolbarRef = useRef<HTMLDivElement>(null);
+    const showDiscuss = Boolean(onDiscussInChat);
 
-    const showAbove = rendered.point.y > 76;
-    const width = onDiscussInChat ? 236 : 96;
-    const left = Math.max(12, Math.min(rendered.point.x - width / 2, window.innerWidth - width - 12));
-    const top = showAbove
-        ? Math.max(8, rendered.point.y - 42)
-        : Math.min(window.innerHeight - 48, rendered.point.y + 24);
+    React.useLayoutEffect(() => {
+        const toolbar = toolbarRef.current;
+        if (!toolbar || !rendered) return;
+        const position = () => {
+            const { x, y } = rendered.point;
+            // 使用布局尺寸，避免入场动画的缩放影响定位。
+            const width = toolbar.offsetWidth;
+            const height = toolbar.offsetHeight;
+            const gap = 10;
+            const above = y - height - gap;
+            const top = above >= 8 ? above : y + gap;
+            toolbar.style.left = `${Math.max(12, Math.min(x - width / 2, window.innerWidth - width - 12))}px`;
+            toolbar.style.top = `${Math.max(8, Math.min(top, window.innerHeight - height - 8))}px`;
+        };
+        position();
+        window.addEventListener("resize", position);
+        return () => window.removeEventListener("resize", position);
+    }, [rendered, showDiscuss]);
+
+    if (!rendered || typeof document === "undefined") return null;
 
     return createPortal(
         <div
@@ -297,7 +312,7 @@ export const FloatingSelectionToolbar: React.FC<{
             data-testid="chat-selection-toolbar"
             data-state={state}
             className="aipp-selection-float fixed z-50 flex items-center gap-1 rounded-full border border-border bg-popover/95 px-1.5 py-1 text-popover-foreground shadow-lg backdrop-blur-sm"
-            style={{ left, top }}
+            ref={toolbarRef}
             onMouseDown={(event) => {
                 // 不清空当前选区、不打断用户选字状态
                 event.preventDefault();

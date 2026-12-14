@@ -73,6 +73,32 @@ function selectTextInNode(node: Node, start: number, end: number) {
 }
 
 describe("ChatSelectionReview & OfficeInlineReviewPane", () => {
+    it("centers the toolbar above mouseup and moves it below near the top edge", async () => {
+        render(
+            <ConversationDraftContext.Provider value={createConversationDraftStore()}>
+                <SelectionHarness onDiscussInChat={vi.fn()} />
+            </ConversationDraftContext.Provider>,
+        );
+        const text = screen.getByTestId("ai-text");
+        selectTextInNode(text.firstChild!, 0, 10);
+        const range = window.getSelection()!.getRangeAt(0);
+        range.getClientRects = vi.fn().mockReturnValue([new DOMRect(40, 300, 100, 20)]);
+        const selectAt = async (clientX: number, clientY: number) => {
+            fireEvent.mouseUp(text, { clientX, clientY });
+            await act(async () => { await new Promise(requestAnimationFrame); });
+        };
+        await selectAt(300, 134);
+        const toolbar = screen.getByRole("toolbar");
+        Object.defineProperties(toolbar, { offsetWidth: { value: 220 }, offsetHeight: { value: 38 } });
+        fireEvent(window, new Event("resize"));
+        expect(toolbar).toHaveStyle({ left: "190px", top: "86px" });
+        await selectAt(window.innerWidth - 2, 14);
+        expect(toolbar).toHaveStyle({ left: `${window.innerWidth - 232}px`, top: "24px" });
+        fireEvent.keyUp(text, { key: "Shift" });
+        await act(async () => { await new Promise(requestAnimationFrame); });
+        expect(toolbar).toHaveStyle({ left: "12px", top: "252px" });
+    });
+
     it("should show floating buttons on text selection, add/edit/remove suggestions, and trigger discuss in chat", async () => {
         const drafts = createConversationDraftStore();
         const onDiscuss = vi.fn();
