@@ -107,7 +107,10 @@ it("should display active watches tab and trigger immediate watch patrol", async
     const runsTab = screen.getByRole("tab", { name: "整理手记" });
     fireEvent.mouseDown(runsTab);
     fireEvent.click(runsTab);
-    expect(await screen.findByText("轻量侦察 → 主力深挖")).toBeInTheDocument();
+    expect(screen.queryByText("轻量侦察 → 主力深挖")).toBeNull();
+    expect(screen.queryByRole("button", { name: "查看侦察" })).toBeNull();
+    fireEvent.click(screen.getAllByRole("button", { name: "详情" })[0]);
+    expect(screen.getByText("轻量侦察 → 主力深挖")).toBeInTheDocument();
     expect(screen.getByText("翻看：项目讨论")).toBeInTheDocument();
     expect(screen.getByText("巡检：PR #142 修复同步锁")).toBeInTheDocument();
     expect(screen.getByText("MCP：github")).toBeInTheDocument();
@@ -132,9 +135,11 @@ it("should show the previous result and retry time when a manual patrol misses t
     fireEvent.click(tab);
     fireEvent.click(await screen.findByRole("button", { name: "立即巡检" }));
     expect(await screen.findByText("待补查")).toBeInTheDocument();
-    const timing = screen.getByText(/上次检查/).parentElement;
-    expect(timing).toHaveTextContent(`上次检查 ${new Date(original.last_checked_at * 1000).toLocaleString()}`);
-    expect(timing).toHaveTextContent(`预计补查 ${new Date(retryAt * 1000).toLocaleString()}`);
+    expect(screen.getByText(/上次检查/)).not.toBeVisible();
+    fireEvent.click(screen.getByText("关注详情"));
+    expect(screen.getByText(/上次检查/)).toBeVisible();
+    expect(screen.getByText(/上次检查/)).toHaveTextContent(`上次检查 ${new Date(original.last_checked_at * 1000).toLocaleString()}`);
+    expect(screen.getByText(`预计补查 ${new Date(retryAt * 1000).toLocaleString()}`)).toBeVisible();
     expect(screen.getByText(original.last_summary)).toBeInTheDocument();
     expect(toast.message).toHaveBeenCalledWith("本轮未取得巡检结果，已安排补查");
 });
@@ -182,6 +187,7 @@ it("opens both execution records even when the deep stage failed", async () => {
     render(<ButlerProactiveCenter open onOpenChange={vi.fn()} enabled />);
     await screen.findByText("妈妈生日");
     fireEvent.mouseDown(screen.getByRole("tab", { name: "整理手记" }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "详情" }))[0]);
     fireEvent.click(await screen.findByRole("button", { name: "查看侦察" }));
     fireEvent.click(screen.getByRole("button", { name: "查看深挖" }));
     expect(invoke).toHaveBeenCalledWith("open_butler_proactive_run", { conversation: 77 });
