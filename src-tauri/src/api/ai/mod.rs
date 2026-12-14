@@ -1,6 +1,7 @@
 pub mod acp;
 pub(crate) mod acp_adapter_probe;
 pub(crate) mod agent_driver;
+pub(crate) mod activity_payload;
 pub(crate) mod agent_activity;
 pub(crate) mod claude_activity;
 pub(crate) mod agent_completion;

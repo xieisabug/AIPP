@@ -2,6 +2,7 @@
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use crate::db::conversation_db::{MessageRepository, Repository};
+use super::activity_payload::strip_inline_images;
 
 pub(crate) fn merge_activity(previous: Option<&Value>, frame: &Value, offset: usize, order: u64) -> Value {
     let mut activity = previous.cloned().unwrap_or_else(|| json!({"item_id":frame["id"],"content_offset":offset,"order":order,"started_at":chrono::Utc::now(),"metadata":{}}));
@@ -14,6 +15,9 @@ pub(crate) fn merge_activity(previous: Option<&Value>, frame: &Value, offset: us
         if !activity["metadata"].is_object() { activity["metadata"] = json!({}); }
         for (key, value) in metadata { activity["metadata"][key] = value.clone(); }
     }
+    // Agents keep images in their own session files; window events and the stored record
+    // only need to know an image was returned, not carry its base64 payload.
+    if let Some(raw) = activity.pointer_mut("/metadata/rawResult") { strip_inline_images(raw); }
     activity["status"] = match frame.get("status").and_then(Value::as_str) {
         Some("running") => json!("executing"),
         Some(status) => json!(status),

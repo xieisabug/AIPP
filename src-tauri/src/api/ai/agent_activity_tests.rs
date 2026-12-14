@@ -18,6 +18,18 @@ fn test_agent_activity_terminal_updates_preserve_arguments_and_order() {
 }
 
 #[test]
+fn test_agent_activity_merge_drops_inline_image_payloads() {
+    let image = "A".repeat(4096);
+    let done = merge_activity(None, &json!({"id":"a","kind":"tool","status":"success","output":"[图片结果]",
+        "metadata":{"tool":"read","rawResult":{"content":[{"type":"image","data":image,"mimeType":"image/png"}],
+        "structuredContent":{"type":"image","data":image,"mimeType":"image/png"}}}}), 0, 0);
+    assert!(done["metadata"]["rawResult"]["content"][0].get("data").is_none());
+    assert!(done["metadata"]["rawResult"]["structuredContent"].get("data").is_none());
+    assert_eq!(done["metadata"]["rawResult"]["content"][0]["mimeType"], "image/png");
+    assert_eq!(done["output"], "[图片结果]");
+}
+
+#[test]
 fn test_agent_activity_partial_metadata_updates_preserve_running_state() {
     let first = merge_activity(None, &json!({"id":"a","kind":"tool","status":"running","input":{"path":"a"}}), 0, 0);
     let next = merge_activity(Some(&first), &json!({"id":"a","metadata":{"native_kind":"read"}}), 9, 4);

@@ -512,7 +512,8 @@ pub(crate) fn message_detail(message: Message, attachment_list: Vec<MessageAttac
         generation_group_id: message.generation_group_id,
         parent_group_id: message.parent_group_id,
         tool_calls_json: message.tool_calls_json,
-        metadata_json: message.metadata_json,
+        // Views get a compacted projection; the stored record stays complete (see activity_payload).
+        metadata_json: crate::api::ai::activity_payload::compact_metadata_for_view(message.metadata_json),
         first_token_time: message.first_token_time,
         ttft_ms: message.ttft_ms,
         attachment_list,
@@ -530,6 +531,24 @@ pub async fn get_conversation_message(
         .is_some_and(|c| c.conversation_kind.starts_with("butler"));
     let rows = db.message_repo()?.query_conversation_messages(conversation_id, Some(message_id))?;
     Ok(build_message_details(rows, butler).pop())
+}
+
+/// The stored agent activity for a detail view. Conversation snapshots only carry a
+/// compacted projection of large execution records.
+#[tauri::command]
+pub async fn get_agent_activity_detail(
+    app_handle: tauri::AppHandle, message_id: i64, item_id: String,
+) -> Result<Option<serde_json::Value>, String> {
+    tokio::task::spawn_blocking(move || {
+        let db = ConversationDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+        let message = db.message_repo().map_err(|e| e.to_string())?
+            .read(message_id).map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("执行记录所在的消息 {message_id} 不存在"))?;
+        let Some(metadata) = message.metadata_json.as_deref() else { return Ok(None) };
+        crate::api::ai::activity_payload::find_activity_detail(message_id, metadata, &item_id)
+    })
+    .await
+    .map_err(|e| format!("读取消息 {message_id} 的执行记录详情失败：{e}"))?
 }
 
 #[tauri::command]

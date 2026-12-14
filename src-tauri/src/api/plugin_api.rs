@@ -3846,7 +3846,16 @@ pub async fn plugin_update_message_metadata(
         .read(request.message_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Message not found: {}", request.message_id))?;
-    let metadata_json = serialize_metadata(request.metadata)?;
+    let mut metadata = request.metadata;
+    if let Some(value) = metadata.as_mut() {
+        // Plugins read compacted snapshots; never let one overwrite the full execution record.
+        crate::api::ai::activity_payload::restore_compacted_activities(
+            request.message_id,
+            value,
+            existing.metadata_json.as_deref(),
+        )?;
+    }
+    let metadata_json = serialize_metadata(metadata)?;
     repo.update_metadata(request.message_id, metadata_json.as_deref())
         .map_err(|e| e.to_string())?;
     let updated = repo

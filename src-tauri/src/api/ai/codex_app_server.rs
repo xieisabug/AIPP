@@ -2218,7 +2218,10 @@ fn persist_activity(app_handle: &tauri::AppHandle, message_id: i64, activity: &A
         .entry("agent_activities")
         .or_insert_with(|| json!([]));
     let Some(items) = activities.as_array_mut() else { return };
-    let replacement = serde_json::to_value(activity).unwrap_or(Value::Null);
+    let mut replacement = serde_json::to_value(activity).unwrap_or(Value::Null);
+    if let Some(raw) = replacement.pointer_mut("/metadata/rawResult") {
+        super::activity_payload::strip_inline_images(raw);
+    }
     if let Some(existing) = items.iter_mut().find(|candidate| {
         candidate.get("agent_kind") == replacement.get("agent_kind")
             && candidate.get("session_id") == replacement.get("session_id")
