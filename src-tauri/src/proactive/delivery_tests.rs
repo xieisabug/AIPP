@@ -91,7 +91,7 @@ fn test_proactive_overnight_brief_is_available_at_its_first_delivery_window() {
     ).unwrap();
     let item = db.last_insert_rowid();
     schedule(&db, night - Duration::hours(5), &cfg).unwrap();
-    assert!(update_pending_reminder(&db, item, "准备完成", release.timestamp(), true).unwrap());
+    assert!(update_pending_reminder(&db, item, None, night.date_naive(), "准备完成", release.timestamp(), true).unwrap());
 
     cancel_expired(&db, release.date_naive()).unwrap();
     assert!(due(&db, release.timestamp() - 1).unwrap().is_empty());
@@ -189,6 +189,36 @@ fn test_proactive_invalid_annual_item_does_not_block_healthy_reminder() {
     schedule(&db,Local::now(),&Config::default()).unwrap();
     assert_eq!(db.query_row("SELECT count(*) FROM butler_proactive_delivery_queue",[],|r|r.get::<_,usize>(0)).unwrap(),1);
     assert!(db.query_row("SELECT summary FROM butler_proactive_run WHERE status='failed'",[],|r|r.get::<_,String>(0)).unwrap().contains("年度事项缺少日期"));
+}
+
+#[test]
+fn test_proactive_quiet_preparation_does_not_consume_due_notification() {
+    use crate::proactive::topics;
+    for explicit in [true, false] {
+        let db = db();
+        let cfg = Config::default();
+        let now = Local::now();
+        let today = now.date_naive();
+        db.execute("INSERT INTO butler_proactive_item(uuid,kind,title,source_conversation_id,event_date,lead_days,next_check_at,updated_at)
+            VALUES('trip','prep_topic','出差',10,?1,1,?2,0)",
+            params![today.to_string(), (today - Duration::days(1)).to_string()]).unwrap();
+        let id = db.last_insert_rowid();
+        schedule(&db, now - Duration::days(1), &cfg).unwrap();
+        let prepare = format!("trip/{today}/prepare");
+        topics::finalize_woken(&db, &[(prepare.clone(), 1)]).unwrap();
+        schedule(&db, now, &cfg).unwrap();
+        let (stages, items) = topics::waking_jobs(&db, &cfg, Some(id)).unwrap();
+        assert_eq!(items[0]["stage"], "due");
+        let key = items[0]["occurrence_key"].as_str().unwrap();
+        assert!(update_pending_reminder(&db, id, Some(&prepare), today, "过期", 1, false).is_err());
+        assert!(update_pending_reminder(&db, id, explicit.then_some(key), today, "航班延误", 1, false).unwrap());
+        topics::finalize_woken(&db, &stages).unwrap();
+        cancel_expired(&db, today).unwrap();
+        let rows = due(&db, now.timestamp()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].stage, "due");
+        assert_eq!(rows[0].summary, "航班延误");
+    }
 }
 
 #[test]

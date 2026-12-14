@@ -207,6 +207,7 @@ pub(super) fn waking_jobs(db: &Connection, cfg: &Config, item: Option<i64>) -> R
         let linked = sources(db, cfg, item_id)?;
         stages.push((key, revision));
         items.push(json!({
+            "occurrence_key": key,
             "item_id": item_id,
             "revision": revision,
             "title": title,

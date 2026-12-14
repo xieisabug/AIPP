@@ -443,6 +443,8 @@ fn can_publish(cfg: &Config, day: NaiveDate, now: chrono::DateTime<Local>) -> bo
 pub(super) fn update_pending_reminder(
     conn: &Connection,
     item_id: i64,
+    occurrence_key: Option<&str>,
+    today: NaiveDate,
     summary: &str,
     deliver_after: i64,
     morning: bool,
@@ -451,9 +453,13 @@ pub(super) fn update_pending_reminder(
         "UPDATE butler_proactive_delivery_queue SET summary=?2, researched=1, status='queued',
              deliver_after=?3, morning=(morning OR ?4)
          WHERE id=(SELECT id FROM butler_proactive_delivery_queue WHERE item_id=?1
-             AND status IN ('queued','quiet') AND delivered_at IS NULL ORDER BY id LIMIT 1)",
-        params![item_id, summary, deliver_after, morning],
+             AND status IN ('queued','quiet') AND delivered_at IS NULL
+             AND (?5 IS NULL OR occurrence_key=?5)
+             AND ((stage='due' AND occurrence=?6) OR (stage='prepare' AND occurrence>?6))
+             ORDER BY (status='queued') DESC, occurrence, id LIMIT 1)",
+        params![item_id, summary, deliver_after, morning, occurrence_key, today.to_string()],
     )?;
+    anyhow::ensure!(occurrence_key.is_none() || updated == 1, "提醒已改期、取消或送达，请重新核对当前事项");
     Ok(updated == 1)
 }
 

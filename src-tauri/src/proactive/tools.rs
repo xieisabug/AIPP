@@ -486,6 +486,10 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "minimum": 1,
                         "description": "可选：关联已有的跟进事项 ID（如刚通过 proactive_track 创建或已唤醒的事项）"
                     },
+                    "occurrence_key": {
+                        "type": "string",
+                        "description": "通知 waking_items 中的事项时，连同 item_id 原样传入该次唤醒的 occurrence_key，区分提前准备和到期提醒"
+                    },
                     "watch_id": {
                         "type": "integer",
                         "minimum": 1,
@@ -2053,6 +2057,8 @@ fn handle_notify(
     let morning = cfg.quiet(&time)
         || (cfg.quiet_start != cfg.quiet_end && time >= cfg.quiet_end && time < cfg.release);
 
+    let occurrence_key = args["occurrence_key"].as_str();
+    ensure!(occurrence_key.is_none() || args["item_id"].is_i64(), "唤醒提醒缺少 item_id");
     let item_id = if let Some(existing_id) = args["item_id"].as_i64() {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let item_uuid: String = tx
@@ -2076,7 +2082,7 @@ fn handle_notify(
             tx.execute("UPDATE butler_proactive_item SET owner_assistant_id=NULL WHERE id=?1", [existing_id])?;
         }
         // 优先更新该事项已存在且未送达的队列行，避免重复投递
-        if !delivery::update_pending_reminder(&tx, existing_id, summary, deliver_after, morning)? {
+        if !delivery::update_pending_reminder(&tx, existing_id, occurrence_key, today, summary, deliver_after, morning)? {
             let occ_key = format!("{item_uuid}/{}/notify-{}", today, uuid::Uuid::new_v4());
             tx.execute(
                 "INSERT INTO butler_proactive_delivery_queue(item_id,occurrence,stage,status,deliver_after,morning,researched,summary,occurrence_key)
