@@ -41,6 +41,31 @@
     pointer-events: none;
 }
 
+.aipp-selection-actions[inert] {
+    position: absolute;
+    visibility: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .aipp-selection-actions[inert] {
+        animation: aipp-selection-actions-out 110ms ease-out forwards;
+    }
+
+    .aipp-selection-editor {
+        animation: aipp-selection-editor-in 160ms 35ms cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+}
+
+@keyframes aipp-selection-actions-out {
+    from { visibility: visible; opacity: 1; }
+    to { visibility: hidden; opacity: 0; transform: translateY(-3px); }
+}
+
+@keyframes aipp-selection-editor-in {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
 .aipp-selection-chip {
     animation: aipp-selection-chip-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
     transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
@@ -53,4 +78,9 @@
         animation: none !important;
         transition: none !important;
     }
+}
+
+::highlight(chat-suggestion) {
+    background-color: Highlight;
+    color: HighlightText;
 }

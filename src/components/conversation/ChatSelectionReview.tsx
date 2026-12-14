@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { MessageSquarePlus, MessageSquareShare, Quote, X } from "lucide-react";
+import { Check, MessageSquarePlus, MessageSquareShare, Quote, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -239,7 +239,7 @@ export function useMessageTextSelection({
         };
 
         const onKeyUp = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
+            if (event.key === "Escape" && !event.isComposing) {
                 setActiveSelection(null);
                 return;
             }
@@ -273,94 +273,237 @@ export function useMessageTextSelection({
     return { activeSelection, clearSelection };
 }
 
+function useDismissSuggestion(formRef: React.RefObject<HTMLFormElement | null>, open: boolean, onCancel: () => void, hasDraft = false) {
+    useEffect(() => {
+        if (!open) return;
+        const panel = formRef.current?.closest<HTMLElement>('[role="dialog"]');
+        const requestDismiss = () => {
+            if (!hasDraft) {
+                onCancel();
+                return;
+            }
+            formRef.current?.querySelector("textarea")?.focus({ preventScroll: true });
+            const frames = prefersReducedMotion()
+                ? [{ boxShadow: "0 0 0 2px var(--ring)" }, { boxShadow: "none" }]
+                : [0, -5, 4, -3, 2, 0].map(x => ({ translate: `${x}px 0` }));
+            panel?.animate?.(frames, { duration: 280, easing: "ease-in-out" });
+        };
+        const onOutside = (event: MouseEvent) => {
+            if (panel?.contains(event.target as Node)) return;
+            if (hasDraft) {
+                // 阻止同一次点击触发底层的会话切换等操作。
+                if (event.type !== "pointerdown") event.preventDefault();
+                event.stopPropagation();
+            }
+            if (event.type === "mousedown") requestDismiss();
+        };
+        const onKeyDown = (event: KeyboardEvent) => {
+            if (event.key === "Escape" && !event.isComposing) {
+                event.preventDefault();
+                if (hasDraft) event.stopPropagation();
+                requestDismiss();
+            }
+        };
+        document.addEventListener("mousedown", onOutside, true);
+        document.addEventListener("keydown", onKeyDown, true);
+        if (hasDraft) {
+            document.addEventListener("pointerdown", onOutside, true);
+            document.addEventListener("click", onOutside, true);
+        }
+        return () => {
+            document.removeEventListener("mousedown", onOutside, true);
+            document.removeEventListener("keydown", onKeyDown, true);
+            document.removeEventListener("pointerdown", onOutside, true);
+            document.removeEventListener("click", onOutside, true);
+        };
+    }, [formRef, open, onCancel, hasDraft]);
+}
+
+interface InlineSuggestion {
+    active: ActiveTextSelection;
+    range?: Range;
+    toolbarWidth: number;
+}
+
+function InlineSuggestionInput({ range, onConfirm, onCancel }: {
+    range?: Range;
+    onConfirm: (comment: string) => void;
+    onCancel: () => void;
+}) {
+    const [comment, setComment] = useState("");
+    const formRef = useRef<HTMLFormElement>(null);
+    const hasDraft = comment.length > 0;
+    useDismissSuggestion(formRef, true, onCancel, hasDraft);
+
+    React.useLayoutEffect(() => {
+        // WebView 将焦点移入输入框后会隐藏原生选区，用原 Range 保留正文高亮。
+        if (!range || !globalThis.CSS?.highlights || typeof Highlight === "undefined") return;
+        const highlight = new Highlight(range);
+        CSS.highlights.set("chat-suggestion", highlight);
+        return () => {
+            if (CSS.highlights.get("chat-suggestion") === highlight) CSS.highlights.delete("chat-suggestion");
+        };
+    }, [range]);
+
+    return (
+        <form
+            ref={formRef}
+            data-testid="chat-selection-popover"
+            className="aipp-selection-editor flex w-full items-end gap-1"
+            onSubmit={(event) => {
+                event.preventDefault();
+                if (comment.trim()) onConfirm(comment.trim());
+            }}
+        >
+            <textarea
+                autoFocus
+                rows={1}
+                aria-label="修改意见"
+                className="field-sizing-content min-h-7 max-h-[35vh] min-w-0 flex-1 resize-none bg-transparent px-2 py-1 text-sm leading-5 outline-none"
+                value={comment}
+                onChange={(event) => setComment(event.target.value)}
+                onKeyDown={(event) => {
+                    if (event.key !== "Escape") event.stopPropagation();
+                    if (event.key === "Enter" && !event.nativeEvent.isComposing && !event.shiftKey) {
+                        event.preventDefault();
+                        event.currentTarget.form?.requestSubmit();
+                    }
+                }}
+            />
+            {hasDraft && (
+                <Button type="button" variant="ghost" size="icon" aria-label="取消" onClick={onCancel}
+                    className="size-7 rounded-full text-muted-foreground">
+                    <X className="size-4" />
+                </Button>
+            )}
+            <Button type="submit" size="icon" aria-label="确定" disabled={!comment.trim()} className="size-7 rounded-full">
+                <Check className="size-4" />
+            </Button>
+        </form>
+    );
+}
+
 /** 划词后出现在选区旁的轻量操作条：不抢焦点，方便继续 Ctrl+C 复制。 */
 export const FloatingSelectionToolbar: React.FC<{
     active: ActiveTextSelection | null;
-    onAddSuggestion: (active: ActiveTextSelection) => void;
+    onAddSuggestion: (suggestion: InlineSuggestion) => void;
+    editor?: React.ReactNode;
+    toolbarWidth?: number;
     onDiscussInChat?: (active: ActiveTextSelection) => void;
-}> = ({ active, onAddSuggestion, onDiscussInChat }) => {
-    const { rendered, state } = useAnimatedOverlay(active);
+}> = ({ active, onAddSuggestion, onDiscussInChat, editor, toolbarWidth }) => {
+    const overlay = useAnimatedOverlay(active ? { active, editing: Boolean(editor) } : null);
+    const { state } = overlay;
+    const rendered = overlay.rendered?.active;
     const toolbarRef = useRef<HTMLDivElement>(null);
     const showDiscuss = Boolean(onDiscussInChat);
+    const editorWidth = toolbarWidth == null ? undefined : Math.round(Math.max(220, toolbarWidth) * 1.5);
+
+    React.useLayoutEffect(() => {
+        if (!toolbarWidth || !editorWidth || prefersReducedMotion()) return;
+        const animation = toolbarRef.current?.animate?.(
+            [{ width: `${toolbarWidth}px` }, { width: `${editorWidth}px` }],
+            { duration: 195, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        );
+        return () => animation?.cancel();
+    }, [toolbarWidth, editorWidth]);
 
     React.useLayoutEffect(() => {
         const toolbar = toolbarRef.current;
         if (!toolbar || !rendered) return;
+        const initialHeight = toolbar.offsetHeight;
         const position = () => {
             const { x, y } = rendered.point;
             // 使用布局尺寸，避免入场动画的缩放影响定位。
             const width = toolbar.offsetWidth;
             const height = toolbar.offsetHeight;
             const gap = 10;
-            const above = y - height - gap;
-            const top = above >= 8 ? above : y + gap;
+            // 输入变高时保持原来的展开方向，不从鼠标上方跳到下方。
+            const top = y >= initialHeight + gap + 8 ? y - height - gap : y + gap;
             toolbar.style.left = `${Math.max(12, Math.min(x - width / 2, window.innerWidth - width - 12))}px`;
             toolbar.style.top = `${Math.max(8, Math.min(top, window.innerHeight - height - 8))}px`;
         };
         position();
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
+        observer?.observe(toolbar);
         window.addEventListener("resize", position);
-        return () => window.removeEventListener("resize", position);
-    }, [rendered, showDiscuss]);
+        return () => {
+            observer?.disconnect();
+            window.removeEventListener("resize", position);
+        };
+    }, [rendered, showDiscuss, editorWidth]);
 
+    if (!active && overlay.rendered?.editing) return null;
     if (!rendered || typeof document === "undefined") return null;
 
     return createPortal(
         <div
-            role="toolbar"
+            role={editor ? "dialog" : "toolbar"}
+            style={{ width: editorWidth, maxWidth: "calc(100vw - 24px)", borderRadius: editor ? 19 : undefined }}
             aria-label="选区操作"
             data-aipp-no-selection-toolbar="true"
             data-testid="chat-selection-toolbar"
             data-state={state}
             className="aipp-selection-float fixed z-50 flex items-center gap-1 rounded-full border border-border bg-popover/95 px-1.5 py-1 text-popover-foreground shadow-lg backdrop-blur-sm"
             ref={toolbarRef}
-            onMouseDown={(event) => {
+            onMouseDown={editor ? undefined : (event) => {
                 // 不清空当前选区、不打断用户选字状态
                 event.preventDefault();
             }}
         >
-            <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                className="h-7 gap-1 rounded-full px-2.5 text-xs font-medium"
-                data-testid="chat-selection-suggest-btn"
-                onClick={() => onAddSuggestion(rendered)}
+            <div
+                className="aipp-selection-actions flex items-center gap-1"
+                inert={Boolean(editor)}
+                aria-hidden={editor ? true : undefined}
             >
-                <MessageSquarePlus className="size-3.5" />
-                提意见
-            </Button>
-            {onDiscussInChat && (
-                <>
-                    <span className="h-3.5 w-px bg-border" aria-hidden="true" />
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 gap-1 rounded-full px-2.5 text-xs font-medium"
-                        data-testid="chat-selection-discuss-btn"
-                        onClick={() => onDiscussInChat(rendered)}
-                    >
-                        <MessageSquareShare className="size-3.5" />
-                        在 Chat 界面讨论
-                    </Button>
-                </>
-            )}
+                <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 gap-1 rounded-full px-2.5 text-xs font-medium"
+                    data-testid="chat-selection-suggest-btn"
+                    onClick={() => {
+                        const selection = window.getSelection();
+                        onAddSuggestion({
+                            active: rendered,
+                            range: selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : undefined,
+                            toolbarWidth: toolbarRef.current?.offsetWidth ?? 220,
+                        });
+                    }}
+                >
+                    <MessageSquarePlus className="size-3.5" />
+                    提意见
+                </Button>
+                {onDiscussInChat && (
+                    <>
+                        <span className="h-3.5 w-px bg-border" aria-hidden="true" />
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 gap-1 rounded-full px-2.5 text-xs font-medium"
+                            data-testid="chat-selection-discuss-btn"
+                            onClick={() => onDiscussInChat(rendered)}
+                        >
+                            <MessageSquareShare className="size-3.5" />
+                            在 Chat 界面讨论
+                        </Button>
+                    </>
+                )}
+            </div>
+            {editor}
         </div>,
         document.body,
     );
 };
 
 export interface SelectionDraftState {
-    /** 正在编辑已有条目的 id；新建时为 null */
-    editingId: number | null;
+    editingId: number;
     kind: "chat_suggestion" | "chat_quote" | "office_suggestion";
     title: string;
     subtitle?: string;
     previewText: string;
     comment: string;
     point: ViewportPoint;
-    /** 新建 chat_suggestion 时的选区快照 */
-    selection?: ChatTextSelection;
 }
 
 /** 选区提意见 / 编辑已有建议浮窗（定位在视口内，防止被溢出裁切）。 */
@@ -373,26 +516,7 @@ export const SelectionSuggestionPopover: React.FC<{
     const { rendered, state } = useAnimatedOverlay(draft);
     const formRef = useRef<HTMLFormElement>(null);
 
-    useEffect(() => {
-        if (!draft) return;
-        const onPointerDown = (event: MouseEvent) => {
-            const target = event.target as HTMLElement | null;
-            if (formRef.current?.contains(target)) return;
-            onCancel();
-        };
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
-                event.preventDefault();
-                onCancel();
-            }
-        };
-        document.addEventListener("mousedown", onPointerDown);
-        document.addEventListener("keydown", onKeyDown);
-        return () => {
-            document.removeEventListener("mousedown", onPointerDown);
-            document.removeEventListener("keydown", onKeyDown);
-        };
-    }, [draft, onCancel]);
+    useDismissSuggestion(formRef, Boolean(draft), onCancel);
 
     if (!rendered || typeof document === "undefined") return null;
 
@@ -591,32 +715,22 @@ export function useChatSelectionReview({
     } = useConversationSelections(conversationKey);
     const [draft, setDraft] = useState<SelectionDraftState | null>(null);
 
+    const [suggestion, setSuggestion] = useState<InlineSuggestion | null>(null);
+
     // 切换会话时自动收起未提交的意见浮窗
     useEffect(() => {
         setDraft(null);
-    }, [conversationKey]);
+        setSuggestion(null);
+    }, [conversationKey, enabled]);
 
     const { activeSelection, clearSelection } = useMessageTextSelection({
         enabled,
         containerRef,
         resolveMeta,
-        suspended: Boolean(draft),
+        suspended: Boolean(draft || suggestion),
     });
 
-    const handleStartSuggestion = useCallback((active: ActiveTextSelection) => {
-        clearSelection();
-        window.getSelection()?.removeAllRanges();
-        setDraft({
-            editingId: null,
-            kind: "chat_suggestion",
-            title: "添加修改意见",
-            subtitle: describeChatSelectionSource(active.selection),
-            previewText: active.selection.selectedText,
-            comment: "",
-            point: active.point,
-            selection: active.selection,
-        });
-    }, [clearSelection]);
+    const cancelSuggestion = useCallback(() => setSuggestion(null), []);
 
     const handleDiscuss = useCallback((active: ActiveTextSelection) => {
         clearSelection();
@@ -633,17 +747,9 @@ export function useChatSelectionReview({
         if (!draft) return;
         const trimmed = draft.comment.trim();
         if (draft.kind !== "chat_quote" && !trimmed) return;
-        if (draft.editingId != null) {
-            updateSelection(draft.editingId, trimmed);
-        } else if (draft.selection) {
-            addSelection({
-                kind: "chat_suggestion",
-                selection: draft.selection,
-                comment: trimmed,
-            });
-        }
+        updateSelection(draft.editingId, trimmed);
         setDraft(null);
-    }, [addSelection, draft, updateSelection]);
+    }, [draft, updateSelection]);
 
     const handleCancelDraft = useCallback(() => {
         setDraft(null);
@@ -675,8 +781,19 @@ export function useChatSelectionReview({
         <>
             {enabled && (
                 <FloatingSelectionToolbar
-                    active={activeSelection}
-                    onAddSuggestion={handleStartSuggestion}
+                    active={suggestion?.active ?? activeSelection}
+                    onAddSuggestion={setSuggestion}
+                    toolbarWidth={suggestion?.toolbarWidth}
+                    editor={suggestion && (
+                        <InlineSuggestionInput
+                            range={suggestion.range}
+                            onCancel={cancelSuggestion}
+                            onConfirm={(comment) => {
+                                addSelection({ kind: "chat_suggestion", selection: suggestion.active.selection, comment });
+                                setSuggestion(null);
+                            }}
+                        />
+                    )}
                     onDiscussInChat={onDiscussInChat ? handleDiscuss : undefined}
                 />
             )}

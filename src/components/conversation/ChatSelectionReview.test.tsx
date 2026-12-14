@@ -1,6 +1,7 @@
 import React, { useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
 import { useChatSelectionReview, type ActiveTextSelection } from "./ChatSelectionReview";
 import { ChatSelectionComposerContext } from "./chatSelectionContext";
@@ -97,6 +98,67 @@ describe("ChatSelectionReview & OfficeInlineReviewPane", () => {
         fireEvent.keyUp(text, { key: "Shift" });
         await act(async () => { await new Promise(requestAnimationFrame); });
         expect(toolbar).toHaveStyle({ left: "12px", top: "252px" });
+    });
+
+    it("keeps the source highlighted while composing in place and clears it on dismissal", async () => {
+        const highlights = new Map<string, Range>();
+        vi.stubGlobal("CSS", { ...globalThis.CSS, highlights });
+        vi.stubGlobal("Highlight", class {
+            constructor(range: Range) { return range; }
+        });
+        try {
+            const user = userEvent.setup();
+            const outsideClick = vi.fn();
+            render(<>
+                <SelectionHarness onDiscussInChat={vi.fn()} />
+                <button onClick={outsideClick}>切换会话</button>
+            </>);
+            const text = screen.getByTestId("ai-text");
+            for (const dismiss of ["escape", "outside", "cancel", "enter"]) {
+                selectTextInNode(text.firstChild!, 0, 10);
+                fireEvent.mouseUp(text, { clientX: 200, clientY: 160 });
+                const toolbar = await screen.findByRole("toolbar");
+                Object.defineProperty(toolbar, "offsetWidth", { value: 240 });
+                await user.click(within(toolbar).getByRole("button", { name: "提意见" }));
+                expect(screen.getByTestId("chat-selection-toolbar")).toBe(toolbar);
+                expect(toolbar).toHaveStyle({ width: "360px" });
+                expect(toolbar.style.maxWidth).toBe("calc(100vw - 24px)");
+                expect(within(toolbar).queryByRole("button", { name: "提意见" })).toBeNull();
+                expect(within(toolbar).queryByRole("button", { name: "在 Chat 界面讨论" })).toBeNull();
+                expect(within(toolbar).getByTestId("chat-selection-popover").textContent).toBe("");
+                expect(within(toolbar).getAllByRole("button")).toHaveLength(1);
+                expect(within(toolbar).getByRole("button", { name: "确定" })).toBeDisabled();
+                const field = within(toolbar).getByRole("textbox");
+                expect(field).toHaveFocus();
+                await user.keyboard("更精简{Shift>}{Enter}{/Shift}保留重点");
+                expect(field).toHaveValue("更精简\n保留重点");
+                const cancel = within(toolbar).getByRole("button", { name: "取消" });
+                toolbar.animate = vi.fn();
+                await user.click(screen.getByRole("button", { name: "切换会话" }));
+                expect(outsideClick).not.toHaveBeenCalled();
+                expect(toolbar.animate).toHaveBeenCalledTimes(1);
+                await user.keyboard("{Escape}");
+                expect(toolbar.animate).toHaveBeenCalledTimes(2);
+                expect(field).toHaveFocus();
+                expect(field).toHaveValue("更精简\n保留重点");
+                expect(highlights.get("chat-suggestion")?.toString()).toBe(text.textContent!.slice(0, 10));
+                if (dismiss === "cancel") {
+                    await user.click(cancel);
+                } else if (dismiss === "enter") {
+                    await user.keyboard("{Enter}");
+                } else {
+                    await user.clear(field);
+                    expect(cancel).not.toBeInTheDocument();
+                    if (dismiss === "outside") await user.click(document.body);
+                    else await user.keyboard("{Escape}");
+                }
+                expect(highlights.size).toBe(0);
+                expect(screen.queryByLabelText("修改意见")).toBeNull();
+                expect(Boolean(screen.queryByTestId("composer-selection-chip-1"))).toBe(dismiss === "enter");
+            }
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it("should show floating buttons on text selection, add/edit/remove suggestions, and trigger discuss in chat", async () => {
