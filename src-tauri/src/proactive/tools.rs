@@ -1581,6 +1581,62 @@ fn memory_to_json(conn: &Connection, m: &crate::db::butler_memory::Memory) -> Va
     })
 }
 
+fn recall_scope_page(
+    conn: &mut Connection, session: i64, scope: crate::db::butler_memory::Scope,
+    query: &str, offset: usize, limit: usize,
+) -> Result<Value> {
+    let (scope_type, id) = memory::scope_key(scope);
+    let scope_id = (id > 0).then_some(id);
+    let snapshot = crate::db::butler_memory::list_scope(conn, scope)?;
+    let digest = memory::snapshot_digest(&snapshot);
+    let all_in_scope: Vec<_> = snapshot
+            .into_iter()
+            .filter(|m| !delta::sensitive(&m.content))
+            .filter(|m| query.is_empty() || m.content.contains(query))
+            .collect();
+    let total = all_in_scope.len();
+    let memories: Vec<Value> = all_in_scope
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|m| memory_to_json(conn, &m))
+        .collect();
+    let mut response = json!({
+        "scope_type": scope_type,
+        "scope_id": scope_id,
+        "memories": memories,
+        "count": memories.len(),
+        "total": total,
+    });
+    // 查助手私有或群记忆时一并附带全局记忆列表，便于识别与全局重复的条目（但绝不泄露其他助手隐私）。
+    if scope != crate::db::butler_memory::Scope::Global {
+        let global_memories: Vec<Value> =
+            crate::db::butler_memory::list_scope(conn, crate::db::butler_memory::Scope::Global)?
+                .into_iter()
+                .filter(|m| !delta::sensitive(&m.content))
+                .take(60)
+                .map(|m| memory_to_json(conn, &m))
+                .collect();
+        response["global_memories"] = json!(global_memories);
+    }
+    // 搜索、附带的全局示例、跳页都不能充当对这个范围的完整检查。
+    if query.is_empty() {
+        update_run_trace(conn, session, |doc| {
+            let page = &mut doc["memory_reads"][format!("{scope_type}:{id}")];
+            let next = if page["digest"] == digest {
+                page["next"].as_u64().unwrap_or(0) as usize
+            } else {
+                0
+            };
+            if offset <= next {
+                let read = next.max(offset + memories.len());
+                *page = json!({"digest": digest, "next": read, "complete": read == total});
+            }
+        })?;
+    }
+    Ok(response)
+}
+
 fn handle_memory(
     app: &AppHandle,
     conn: &mut Connection,
@@ -1600,38 +1656,7 @@ fn handle_memory(
                 let scope_id = args["scope_id"].as_i64();
                 let scope = memory::scope_from_parts(scope_type, scope_id)?;
                 memory::ensure_scope_authorized(cfg, chief, scope)?;
-                let all_in_scope: Vec<crate::db::butler_memory::Memory> =
-                    crate::db::butler_memory::list_scope(conn, scope)?
-                        .into_iter()
-                        .filter(|m| !delta::sensitive(&m.content))
-                        .filter(|m| query.is_empty() || m.content.contains(query))
-                        .collect();
-                let total = all_in_scope.len();
-                let memories: Vec<Value> = all_in_scope
-                    .into_iter()
-                    .skip(offset)
-                    .take(limit)
-                    .map(|m| memory_to_json(conn, &m))
-                    .collect();
-                let mut response = json!({
-                    "scope_type": scope_type,
-                    "scope_id": scope_id,
-                    "memories": memories,
-                    "count": memories.len(),
-                    "total": total,
-                });
-                // 查助手私有或群记忆时一并附带全局记忆列表，便于识别与全局重复的条目（但绝不泄露其他助手隐私）。
-                if scope != crate::db::butler_memory::Scope::Global {
-                    let global_memories: Vec<Value> =
-                        crate::db::butler_memory::list_scope(conn, crate::db::butler_memory::Scope::Global)?
-                            .into_iter()
-                            .filter(|m| !delta::sensitive(&m.content))
-                            .take(60)
-                            .map(|m| memory_to_json(conn, &m))
-                            .collect();
-                    response["global_memories"] = json!(global_memories);
-                }
-                return Ok(response);
+                return recall_scope_page(conn, session, scope, query, offset, limit);
             }
 
             let viewer = if let Some(cid) = args["conversation_id"].as_i64() {

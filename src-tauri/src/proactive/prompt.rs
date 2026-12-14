@@ -28,13 +28,16 @@ fn memory_hygiene_block(has_dirty_scopes: bool) -> String {
         "\n\n## 存量长期记忆整理（清理冗余与合并碎片）\n\
 - {lead}\n\
 - **先查全量再动手**：对每个待整理作用域调用 `proactive_memory(action=\"recall\", scope_type=..., scope_id=...)`（查助手或群记忆时会同时附带 `global_memories` 供去重核对；严禁混拼不同助手的私有记忆）。\n\
+- 不带 query，从 offset=0 开始，按返回的 count 累加 offset，直到读完 total。附带的全局样例不能代替全局单独检查。修改后从头复读核对最终版本；跳过、未读全或期间有变化的范围会留到下次复盘，手记中如实区分。\n\
+- **为未来对话检索而写**：私聊的个人与全局记忆共用 800 字预算，群聊的本群与全局共用 800 字、个人另有 400 字。按当前话题的词匹配，后续主要补充变化和相关未见条目。每条独立表达一个可复用要点，通常 30–100 字，不为凑长度删掉条件。\n\
+- 保留用户会再次提及的项目名、功能名、技术原词、适用场景、例外和明确否定，写清“什么情况下做什么”。不要用“这个项目”“同上”或堆关键词。改写后用未来可能的提问自检：单看这条能否匹配并正确执行？例如「星河项目周报用中文，客户要求英文时除外」。\n\
 - **应当移除（`action=\"forget\"`）**：\n\
   1. 明确已过期的一次性临时状态或过去日程（结合 `today` 与 `created_at` / `updated_at` 判断）；\n\
   2. 已被更新的明确决定推翻或取代的旧条目；\n\
   3. 与同作用域其他条目或 `global_memories` 完全重复的冗余项（助手私有与全局重复时删助手私有条）；\n\
   4. 无长期复用价值的琐碎对话噪音。\n\
 - **应当合并或精炼（`action=\"update\"`）**：\n\
-  - 同一主题的零散偏好、或同一决定的多次补充，使用 `proactive_memory(action=\"update\", id=..., revision=..., content=..., merge_from=[{{\"id\":...,\"revision\":...}}], reason=...)` 合并为一条精炼准确的陈述句（≤300字），系统会自动继承全部关联消息来源并移除被吸收条目，帮每轮 800 字自动注入预算腾出空间；\n\
+  - 仅当范围、对象和触发条件相同且指向同一规则时，才把多次补充合并；主题相近但使用场景不同要分开。确认可合并时，使用 `proactive_memory(action=\"update\", id=..., revision=..., content=..., merge_from=[{{\"id\":...,\"revision\":...}}], reason=...)` 合并为一条精炼准确的陈述句（≤300字），系统会自动继承全部关联消息来源并移除被吸收条目；\n\
   - 单条表述过于冗长口语化时，可不传 `merge_from`，直接传 `id + revision + content + reason` 精炼改写，原意不得改变。\n\
 - **保护红线与克制原则**：\n\
   1. **`origin=\"manual_ui\"`（用户手动编辑的记忆）禁止单独 `forget`**：只能在不丢原意的前提下随 `update(..., merge_from=...)` 合并保留；若确实过时或需删除，改用 `proactive_propose` 提建议交由用户确认。\n\
@@ -94,7 +97,7 @@ pub(crate) fn light_scout_prompt(cfg: &Config, trigger_kind: &str) -> String {
    - 遇到有价值的对话或独立任务（`butler_task`），调用 `proactive_read_thread` 翻看完整上下文（用户原话 + 助手回复 + 工具摘要）；需要查历史前因后果用 `proactive_search_history`；需要了解各助手职责与工作区路径用 `proactive_list_assistants`。\n\
    - 需要核查外部真实状态（无论是外部消息、审批、邮件、文档、日程、项目/工单、公开网页还是研发仓库与变更）时，按需通过动态 MCP 或 `load_skill` 加载对应只读工具亲自核实。{scheduled_note}\n\
 2. **常规事项直接办结**：\n\
-   - 发现明确的新长期偏好/事实/决定 → 用 `proactive_memory` 记录（须引用真实用户原话）；\n\
+   - 发现明确的新长期偏好/事实/决定 → 用 `proactive_memory` 记录（须引用真实用户原话，每条一个要点，保留项目原名、适用条件和例外）；\n\
    - 发现需要持续跟踪的动态事务（进行中的项目、等待他人反馈的外部线索、持续监控的信息源或工程任务等）→ 用 `proactive_watch(action=\"upsert\")` 登记，并写清下次核查指引与当前状态快照；\n\
    - 对 `due_watches` 逐项核查。查到结果后调用 `proactive_watch(action=\"update\")` 写入该项的新快照或结论，确认无变化也要记录。确认已闭环时在同一次 update 传 status=resolved。未查或查询失败时保留原快照和摘要，原因写入 `proactive_note`，系统会安排补查。\n\
    - 如果只是普通闲聊或没有需要介入的事项 → 直接调用 `proactive_note` 说明原因结束即可。\n\
@@ -149,7 +152,7 @@ pub(crate) fn system_prompt(cfg: &Config, trigger_kind: &str, has_dirty_memory_s
 2. **按需运用全部能力（动态 MCP + 全量 Skills + 授权工作区）**：\n\
    - 你可以根据实际事务类型（项目进度、外部审批/消息/邮件、日程文档、信息追踪、本地资料、研发任务等）自由组合你可用的工具：通过 `load_mcp_server` / `load_mcp_tool` / `call_mcp_tool` 动态加载全局启用的 MCP 工具，或通过 `load_skill` 加载对应 Skill。\n\
 3. **按需维护「持续关注清单（Watchlist）」与长期记忆**：\n\
-   - `proactive_memory` 用来沉淀稳定的个人偏好、习惯与长期事实；\n\
+   - `proactive_memory` 用来沉淀稳定的个人偏好、习惯与长期事实，每条独立表达一个要点，保留项目原名、适用条件和例外；\n\
    - 真正需要跨时间跟进的动态事务（进行中的项目、等待外部回复/审批的事项、需要周期追踪的公开信息或具体工作条目等），用 `proactive_watch` 登记，明确 `check_instruction`、`check_interval_hours` 和结构化状态快照 `last_state_json`。\n\
 4. **主动核查外部真实状态并深入分析风险**：\n\
    - 对到期或新发现的重要关注对象，主动通过只读工具核实最新真实状态，不要只停留在表面字段——结合历史上下文评估是否存在延期、遗漏、阻塞、冲突、异常或潜在风险。\n\

@@ -75,9 +75,13 @@ pub fn ensure_scope_authorized(cfg: &Config, chief: i64, scope: Scope) -> Result
 
 /// 计算指定作用域当前记忆集合的稳定指纹（按稳定 UUID + revision 排序哈希），用于检测增删改与跨设备同步变化。
 pub fn scope_digest(conn: &Connection, scope: Scope) -> Result<String> {
-    let mut rows = memory::list_scope(conn, scope)?;
+    Ok(snapshot_digest(&memory::list_scope(conn, scope)?))
+}
+
+pub(super) fn snapshot_digest(snapshot: &[Memory]) -> String {
+    let mut rows: Vec<_> = snapshot.iter().collect();
     if rows.is_empty() {
-        return Ok(String::new());
+        return String::new();
     }
     rows.sort_by(|a, b| a.handle().cmp(&b.handle()).then(a.id.cmp(&b.id)));
     let mut hasher = Sha256::new();
@@ -87,7 +91,7 @@ pub fn scope_digest(conn: &Connection, scope: Scope) -> Result<String> {
         hasher.update(item.revision.to_string().as_bytes());
         hasher.update(b"\n");
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    format!("{:x}", hasher.finalize())
 }
 
 fn scope_label(
@@ -150,7 +154,7 @@ pub fn dirty_scopes(
         if rows.is_empty() {
             continue;
         }
-        let current_digest = scope_digest(conn, scope)?;
+        let current_digest = snapshot_digest(&rows);
         let (st, sid) = scope_key(scope);
         let cursor: Option<(String, i64)> = conn
             .query_row(
@@ -190,6 +194,28 @@ pub fn dirty_scopes(
             .then(a.scope_id.cmp(&b.scope_id))
     });
     Ok(dirty)
+}
+
+/// 只有本轮完整翻过、且提交时没有新增或更改的作用域才能跳过下次复盘。
+pub(super) fn finish_review(conn: &Connection, run_id: &str, scopes: &[Scope]) -> Result<usize> {
+    let raw: String = conn.query_row(
+        "SELECT trace_json FROM butler_proactive_run WHERE id=?1", [run_id], |r| r.get(0),
+    )?;
+    let trace: serde_json::Value = serde_json::from_str(&raw)?;
+    let mut reviewed = Vec::new();
+    for &scope in scopes {
+        let (kind, id) = scope_key(scope);
+        let page = &trace["memory_reads"][format!("{kind}:{id}")];
+        if page["complete"] == true && page["digest"] == scope_digest(conn, scope)? {
+            reviewed.push(scope);
+        }
+    }
+    mark_scopes_tidied(conn, &reviewed)?;
+    conn.execute(
+        "UPDATE butler_proactive_run SET trace_json=json_remove(trace_json,'$.memory_reads') WHERE id=?1",
+        [run_id],
+    )?;
+    Ok(scopes.len() - reviewed.len())
 }
 
 /// 整理完成后刷新指定作用域的指纹与时间戳，防止整理自身再次触发循环。

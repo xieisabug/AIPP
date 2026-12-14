@@ -657,12 +657,13 @@ async fn run_batch(
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         delta::advance(&tx, &rows, tier)?;
         topics::finalize_woken(&tx, waking_stages)?;
+        let mut unreviewed = 0;
         if !dirty_memory_scopes.is_empty() {
             let tidied_scopes: Vec<Scope> = dirty_memory_scopes
                 .iter()
                 .filter_map(|s| memory::scope_from_parts(&s.scope_type, s.scope_id).ok())
                 .collect();
-            memory::mark_scopes_tidied(&tx, &tidied_scopes)?;
+            unreviewed = memory::finish_review(&tx, run_id, &tidied_scopes)?;
         }
         let pending_count = watch::pending_checks(&tx, run_id)?.len();
         enrich_run_trace(&tx, run_id, &used_sessions, tier, output.tool_calls_total);
@@ -693,7 +694,10 @@ async fn run_batch(
         if pending_count > 0 {
             summary.push_str(&format!("\n{pending_count} 个关注对象未取得本轮结果，已安排补查。"));
         }
-        let status = if kind == "digest" && delta::pending(&tx, &cfg, true)?.0 > 0 {
+        if unreviewed > 0 {
+            summary.push_str(&format!("\n还有 {unreviewed} 个记忆范围未核对完，留待下次复盘。"));
+        }
+        let status = if unreviewed > 0 || (kind == "digest" && delta::pending(&tx, &cfg, true)?.0 > 0) {
             "partial"
         } else if output.tool_calls_total == 0 && waking_stages.is_empty() {
             "quiet"

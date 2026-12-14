@@ -151,3 +151,31 @@ fn test_proactive_escalate_records_handoff_in_run_trace() {
     assert_eq!(handoff["focus_conversations"], json!([10, 12]));
     assert_eq!(handoff["focus_watches"], json!([7]));
 }
+
+#[test]
+fn memory_review_only_completes_after_all_unfiltered_pages_of_the_current_snapshot() {
+    use crate::db::butler_memory::{remember, Scope};
+    let mut db = crate::proactive::tests::db();
+    db.execute("INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at)
+        VALUES('run','digest','running',10,1)", []).unwrap();
+    let scope = Scope::Assistant(8);
+    for content in ["Rust 代码", "项目周报", "文档规范"] {
+        remember(&db, scope, content, None, Some(8)).unwrap();
+    }
+    remember(&db, Scope::Global, "全局偏好", None, Some(8)).unwrap();
+    let check = |db: &Connection| memory::finish_review(db, "run", &[scope, Scope::Global]).unwrap();
+    assert_eq!(check(&db), 2);
+    recall_scope_page(&mut db, 10, scope, "项目", 0, 5).unwrap();
+    assert_eq!(check(&db), 2);
+    recall_scope_page(&mut db, 10, scope, "", 0, 1).unwrap();
+    recall_scope_page(&mut db, 10, scope, "", 2, 1).unwrap();
+    assert_eq!(check(&db), 2);
+    recall_scope_page(&mut db, 10, scope, "", 0, 3).unwrap();
+    remember(&db, scope, "新偏好", None, Some(8)).unwrap();
+    assert_eq!(check(&db), 2);
+    recall_scope_page(&mut db, 10, scope, "", 0, 2).unwrap();
+    recall_scope_page(&mut db, 10, scope, "", 2, 2).unwrap();
+    assert_eq!(check(&db), 1);
+    assert_eq!(db.query_row("SELECT scope_type FROM butler_memory_hygiene_cursor", [],
+        |r| r.get::<_, String>(0)).unwrap(), "assistant");
+}
