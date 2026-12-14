@@ -6,14 +6,13 @@ import ButlerMemoryPanel from "./ButlerMemoryPanel";
 const api = vi.hoisted(() => ({
     listButlerMemories: vi.fn(), updateButlerMemory: vi.fn(), deleteButlerMemory: vi.fn(),
     getButlerMemorySource: vi.fn(), onButlerMemoryChanged: vi.fn(), undoProactiveMemory: vi.fn(),
-    listMemoryTidyLogs: vi.fn(), undoMemoryTidyLog: vi.fn(), runMemoryTidy: vi.fn(),
+    listMemoryTidyLogs: vi.fn(), undoMemoryTidyLog: vi.fn(),
 }));
 vi.mock("@/services/butlerMemoryService", () => api);
 vi.mock("./proactiveApi", () => ({
     undoProactiveMemory: api.undoProactiveMemory,
     listMemoryTidyLogs: api.listMemoryTidyLogs,
     undoMemoryTidyLog: api.undoMemoryTidyLog,
-    runMemoryTidy: api.runMemoryTidy,
 }));
 
 function memory(patch: Partial<ButlerMemory>): ButlerMemory {
@@ -31,7 +30,6 @@ beforeEach(() => {
     api.listButlerMemories.mockResolvedValue([own, shared]);
     api.onButlerMemoryChanged.mockResolvedValue(() => {});
     api.listMemoryTidyLogs.mockResolvedValue([]);
-    api.runMemoryTidy.mockResolvedValue("已整理 1 条冗余记忆");
     api.undoMemoryTidyLog.mockResolvedValue(undefined);
 });
 
@@ -141,7 +139,7 @@ describe("ButlerMemoryPanel", () => {
         expect(screen.getByText("第二条原话")).toBeInTheDocument();
     });
 
-    it("should trigger manual memory tidy and allow undoing a tidy log entry", async () => {
+    it("should only offer history and undo for automatic memory tidy", async () => {
         api.listMemoryTidyLogs.mockResolvedValue([
             {
                 id: 9,
@@ -159,10 +157,7 @@ describe("ButlerMemoryPanel", () => {
         render(<ButlerMemoryPanel conversationId={20} assistantId={2} scope="assistant" />);
         await screen.findByText("用户希望回答先给结论");
 
-        fireEvent.click(screen.getByRole("button", { name: "整理记忆" }));
-        await waitFor(() => expect(api.runMemoryTidy).toHaveBeenCalledWith("assistant", 2));
-        expect(await screen.findByRole("status")).toHaveTextContent("已整理 1 条冗余记忆");
-
+        expect(screen.queryByRole("button", { name: "整理记忆" })).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "整理记录" }));
         expect(await screen.findByText("原因：临时日程已过期")).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "撤销" }));

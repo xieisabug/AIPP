@@ -1,6 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { Brain, History, Loader2, Pencil, Quote, RotateCcw, Sparkles, Trash2 } from "lucide-react";
-import { listMemoryTidyLogs, runMemoryTidy, undoMemoryTidyLog, undoProactiveMemory } from "./proactiveApi";
+import { Brain, History, Loader2, Pencil, Quote, RotateCcw, Trash2 } from "lucide-react";
+import { listMemoryTidyLogs, undoMemoryTidyLog, undoProactiveMemory } from "./proactiveApi";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import {
@@ -104,8 +104,6 @@ export default function ButlerMemoryPanel({ conversationId, assistantId, scope }
     const [confirmingId, setConfirmingId] = useState<number | null>(null);
     const [busyId, setBusyId] = useState<number | null>(null);
     const [sources, setSources] = useState<Record<number, SourceState>>({});
-    const [tidying, setTidying] = useState(false);
-    const [tidyNotice, setTidyNotice] = useState("");
     const [logsOpen, setLogsOpen] = useState(false);
     const [tidyLogs, setTidyLogs] = useState<ButlerMemoryTidyLog[] | null>(null);
     const [loadingLogs, setLoadingLogs] = useState(false);
@@ -201,37 +199,6 @@ export default function ButlerMemoryPanel({ conversationId, assistantId, scope }
         const next = !logsOpen;
         setLogsOpen(next);
         if (next) await loadTidyLogs();
-    };
-
-    const handleRunTidy = async () => {
-        const ownMemories = (memories ?? []).filter((m) => m.scope_type !== "global");
-        const scopeType: "global" | "assistant" | "group" =
-            ownMemories.length === 0
-                ? "global"
-                : scope === "group"
-                    ? "group"
-                    : "assistant";
-        const scopeId =
-            scopeType === "global"
-                ? null
-                : scope === "group"
-                    ? (conversationId ?? ownMemories[0]?.scope_id ?? null)
-                    : scope === "chief"
-                        ? null
-                        : (assistantId ?? ownMemories[0]?.scope_id ?? null);
-        setTidying(true);
-        setActionError("");
-        setTidyNotice("");
-        try {
-            const summary = await runMemoryTidy(scopeType, scopeId);
-            setTidyNotice(summary || "已完成记忆整理");
-            await load();
-            if (logsOpen) await loadTidyLogs();
-        } catch (error) {
-            setActionError(`整理记忆失败：${errorText(error)}`);
-        } finally {
-            setTidying(false);
-        }
     };
 
     const handleUndoLog = async (logId: number) => {
@@ -336,19 +303,6 @@ export default function ButlerMemoryPanel({ conversationId, assistantId, scope }
         <div className="flex flex-wrap items-start justify-between gap-3">
             <p className="min-w-0 flex-1 text-sm leading-6 text-muted-foreground">{copy.intro}</p>
             <div className="flex shrink-0 items-center gap-1.5">
-                {Boolean(memories && memories.length > 0) && (
-                    <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={tidying}
-                        onClick={() => void handleRunTidy()}
-                        className="h-8 gap-1.5 text-xs"
-                    >
-                        {tidying ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
-                        {tidying ? "整理中…" : "整理记忆"}
-                    </Button>
-                )}
                 <Button
                     type="button"
                     size="sm"
@@ -362,16 +316,11 @@ export default function ButlerMemoryPanel({ conversationId, assistantId, scope }
                 </Button>
             </div>
         </div>
-        {tidyNotice && (
-            <div role="status" className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs leading-5 text-foreground/85">
-                {tidyNotice}
-            </div>
-        )}
         {logsOpen && (
             <section aria-label="记忆整理记录" className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
                     <span className="font-medium text-foreground">近期记忆整理记录</span>
-                    <span>每日复盘或手动整理产生的合并与移除均可一键撤销</span>
+                    <span>可撤销主动整理合并或移除的记忆</span>
                 </div>
                 {loadingLogs ? (
                     <div className="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">

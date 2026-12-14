@@ -1360,7 +1360,6 @@ pub fn run() {
             crate::proactive::undo_butler_proactive_memory,
             crate::proactive::list_butler_memory_tidy_logs,
             crate::proactive::undo_butler_memory_tidy_log,
-            crate::proactive::run_butler_memory_tidy,
             crate::proactive::proposal::accept_butler_proactive_proposal,
             crate::api::vault_api::vault_capability,
             crate::api::vault_api::vault_list,

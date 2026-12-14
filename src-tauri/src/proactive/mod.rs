@@ -467,34 +467,6 @@ pub async fn undo_butler_memory_tidy_log(app: AppHandle, id: i64) -> Result<(), 
 }
 
 #[tauri::command]
-pub async fn run_butler_memory_tidy(
-    app: AppHandle,
-    scope_type: String,
-    scope_id: Option<i64>,
-) -> Result<String, String> {
-    let scope = (|| -> Result<crate::db::butler_memory::Scope> {
-        let resolved_id = match scope_type.as_str() {
-            "assistant" if scope_id.is_none_or(|id| id <= 0) => {
-                let conn = connection(&app)?;
-                let main = crate::api::butler_api::active_butler_main_conversation_id(&app)
-                    .map_err(anyhow::Error::msg)?
-                    .context("请先配置总管家主会话")?;
-                let chief: i64 = conn.query_row(
-                    "SELECT assistant_id FROM conversation WHERE id=?1",
-                    [main],
-                    |r| r.get(0),
-                )?;
-                Some(chief)
-            }
-            _ => scope_id,
-        };
-        memory::scope_from_parts(&scope_type, resolved_id)
-    })()
-    .map_err(error)?;
-    runner::run_for_memory_scope(&app, scope).await.map_err(error)
-}
-
-#[tauri::command]
 pub async fn upsert_butler_proactive_watch(
     app: AppHandle,
     watch_kind: String,

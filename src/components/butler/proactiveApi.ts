@@ -86,8 +86,6 @@ export const listMemoryTidyLogs = (params: { conversationId?: number; assistantI
     invoke<ButlerMemoryTidyLog[]>("list_butler_memory_tidy_logs", params);
 export const undoMemoryTidyLog = (id: number) =>
     invoke<void>("undo_butler_memory_tidy_log", { id });
-export const runMemoryTidy = (scopeType: "global" | "assistant" | "group", scopeId?: number | null) =>
-    invoke<string>("run_butler_memory_tidy", { scopeType, scopeId: scopeId ?? null });
 
 export interface Confirmation {
     status: "confirm" | "sent" | "pending"; assistant?: number; name?: string; instruction?: string;

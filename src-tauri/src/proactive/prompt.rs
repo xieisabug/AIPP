@@ -19,15 +19,11 @@ fn custom_block(cfg: &Config) -> String {
     }
 }
 
-fn memory_hygiene_block(trigger_kind: &str, has_dirty_scopes: bool) -> String {
+fn memory_hygiene_block(has_dirty_scopes: bool) -> String {
     if !has_dirty_scopes {
         return String::new();
     }
-    let lead = if trigger_kind == "memory_tidy" {
-        "本次由用户手动触发「整理记忆」，请专注检查上下文 `dirty_memory_scopes` 列出的作用域，逐条审视并完成清理与合并，不必巡检无关会话或关注对象。"
-    } else {
-        "上下文中的 `dirty_memory_scopes` 列出了自上次整理后长期记忆发生过变动的作用域（助手私有 / 群聊 / 全局），请在本轮复盘中逐一审视并整理这些作用域的存量长期记忆。"
-    };
+    let lead = "上下文中的 `dirty_memory_scopes` 列出了自上次整理后长期记忆发生过变动的作用域（助手私有 / 群聊 / 全局），请在本轮复盘中逐一审视并整理这些作用域的存量长期记忆。";
     format!(
         "\n\n## 存量长期记忆整理（清理冗余与合并碎片）\n\
 - {lead}\n\
@@ -114,17 +110,13 @@ pub(crate) fn light_scout_prompt(cfg: &Config, trigger_kind: &str) -> String {
     )
 }
 
-/// 主力整理执行者 Prompt（每日深度复盘、手动整理、事项唤醒、专项记忆整理，以及接力轻量侦察升级的复杂任务）。
+/// 主力整理执行者 Prompt（每日深度复盘、手动整理、事项唤醒，以及接力轻量侦察升级的复杂任务）。
 pub(crate) fn system_prompt(cfg: &Config, trigger_kind: &str, has_dirty_memory_scopes: bool) -> String {
     let notify = notify_rule(cfg);
     let restraint = RESTRAINT_RULE;
     let custom = custom_block(cfg);
-    let scheduled_block = if trigger_kind == "memory_tidy" {
-        String::new()
-    } else {
-        scheduled_tasks_block(cfg, false)
-    };
-    let memory_hygiene = memory_hygiene_block(trigger_kind, has_dirty_memory_scopes);
+    let scheduled_block = scheduled_tasks_block(cfg, false);
+    let memory_hygiene = memory_hygiene_block(has_dirty_memory_scopes);
     let evidence_scheduled = if cfg.scheduled_tasks {
         "或定时任务（`scheduled_task_id` + `evidence_note`）"
     } else {
@@ -141,7 +133,6 @@ pub(crate) fn system_prompt(cfg: &Config, trigger_kind: &str, has_dirty_memory_s
         "会话/任务"
     };
     let trigger_note = match trigger_kind {
-        "memory_tidy" => "本次由用户手动触发「整理记忆」，请专注检查上下文 `dirty_memory_scopes` 中的长期记忆，清理明显过期或冗余条目、合并相近碎片，并留下清晰透明的整理手记。",
         "patrol" => "本次是「持续关注巡检（patrol）」，请重点核查 `due_watches`（及如有 `scout_handoff` 指出的重点对象）的真实最新状态，深入分析变化与潜在风险。",
         "digest" => "本次是每日深度复盘，请全面翻看近期会话与独立任务（含助手回复）、维护持续关注清单（Watchlist）、核查到期关注对象、整合跨会话线索并整理有变动的长期记忆。",
         "wake" | "milestone" => "本次包含已到准备期或到期的跟进事项唤醒，请结合完整历史上下文与外部资料核实并更新简报或决定是否提醒，同时兼顾到期关注对象。",

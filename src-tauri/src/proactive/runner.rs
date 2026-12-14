@@ -323,22 +323,17 @@ fn enrich_run_trace(
 }
 
 pub async fn run(app: &AppHandle, manual: bool) -> Result<String> {
-    run_internal(app, manual, None, None).await
+    run_internal(app, manual, None).await
 }
 
 pub async fn run_for_watch(app: &AppHandle, watch_id: i64) -> Result<String> {
-    run_internal(app, true, Some(watch_id), None).await
-}
-
-pub async fn run_for_memory_scope(app: &AppHandle, scope: Scope) -> Result<String> {
-    run_internal(app, true, None, Some(scope)).await
+    run_internal(app, true, Some(watch_id)).await
 }
 
 async fn run_internal(
     app: &AppHandle,
     manual: bool,
     target_watch_id: Option<i64>,
-    target_memory_scope: Option<Scope>,
 ) -> Result<String> {
     let Ok(_guard) = RUN.try_lock() else {
         if manual {
@@ -353,7 +348,7 @@ async fn run_internal(
         return Ok(String::new());
     }
     let stored = config(app)?;
-    if !stored.enabled && target_memory_scope.is_none() {
+    if !stored.enabled {
         proposal::recover(app).await?;
         if manual {
             anyhow::bail!("请先开启主动整理")
@@ -372,7 +367,6 @@ async fn run_internal(
         stored,
         manual,
         target_watch_id,
-        target_memory_scope,
         &run_id,
     )
     .await;
@@ -396,7 +390,6 @@ async fn run_batch(
     stored: Config,
     manual: bool,
     target_watch_id: Option<i64>,
-    target_memory_scope: Option<Scope>,
     run_id: &str,
 ) -> Result<String> {
     let cfg = super::effective_config(conn, stored.clone())?;
@@ -428,12 +421,9 @@ async fn run_batch(
     let Some(base_kind) = trigger(conn, &cfg, manual)? else {
         return Ok(String::new());
     };
-    let waking = target_memory_scope.is_none() && topics::pending(conn, &cfg)?;
-    let has_due_watches = target_memory_scope.is_none()
-        && (target_watch_id.is_some() || watch::has_due(conn, now_ts)?);
-    let kind = if target_memory_scope.is_some() {
-        "memory_tidy"
-    } else if target_watch_id.is_some() {
+    let waking = topics::pending(conn, &cfg)?;
+    let has_due_watches = target_watch_id.is_some() || watch::has_due(conn, now_ts)?;
+    let kind = if target_watch_id.is_some() {
         "patrol"
     } else if waking && !matches!(base_kind, "digest" | "manual") {
         "milestone"
@@ -442,7 +432,7 @@ async fn run_batch(
     } else {
         base_kind
     };
-    // 聊后、定期巡检和自动 Watch 巡检优先交由轻量模型多轮全工具侦察；每日复盘、手动整理、专项记忆整理与事项唤醒直达主力深度执行。
+    // 聊后、定期巡检和自动 Watch 巡检优先交由轻量模型多轮全工具侦察；每日复盘、手动整理与事项唤醒直达主力深度执行。
     let prefer_light_scout = matches!(kind, "idle_after_chat" | "pulse") || (kind == "patrol" && target_watch_id.is_none());
     let light_selection = if prefer_light_scout {
         light_model(app, &cfg).await?
@@ -454,7 +444,7 @@ async fn run_batch(
         return Ok(String::new());
     }
     let deep_cursor = light_selection.is_none();
-    if let Some((min_messages, min_idle)) = chat_idle_requirements(kind, waking || has_due_watches || target_memory_scope.is_some()) {
+    if let Some((min_messages, min_idle)) = chat_idle_requirements(kind, waking || has_due_watches) {
         if !app
             .state::<crate::ConversationActivityManager>()
             .list_running_conversation_ids()
@@ -468,20 +458,10 @@ async fn run_batch(
             return Ok(String::new());
         }
     }
-    let rows = if target_memory_scope.is_some() {
-        Vec::new()
-    } else {
-        delta::read(conn, &cfg, deep_cursor)?
-    };
+    let rows = delta::read(conn, &cfg, deep_cursor)?;
     let assistant_names = tools::load_assistant_names(app);
-    let recent_conversations = if target_memory_scope.is_some() {
-        Vec::new()
-    } else {
-        delta::list_conversations(conn, &cfg, &assistant_names, None, 12)?
-    };
-    let due_watches = if target_memory_scope.is_some() {
-        Vec::new()
-    } else if let Some(wid) = target_watch_id {
+    let recent_conversations = delta::list_conversations(conn, &cfg, &assistant_names, None, 12)?;
+    let due_watches = if let Some(wid) = target_watch_id {
         match watch::get(conn, wid)? {
             Some(w) if w.status == "active" => vec![w],
             Some(_) => anyhow::bail!("关注对象 #{wid} 已暂停或闭环"),
@@ -502,38 +482,7 @@ async fn run_batch(
             .ok(),
         None => None,
     };
-    let dirty_memory_scopes = if let Some(target_scope) = target_memory_scope {
-        let chief_id = chief_opt.context("请先配置总管家主会话")?;
-        let mems = crate::db::butler_memory::list_scope(conn, target_scope)?;
-        ensure!(!mems.is_empty(), "当前作用域暂无可整理的长期记忆");
-        let (st, sid) = memory::scope_key(target_scope);
-        let label = match target_scope {
-            Scope::Global => "全局记忆".into(),
-            Scope::Assistant(id) => {
-                let name = assistant_names.get(&id).cloned().unwrap_or_else(|| format!("助手 #{id}"));
-                if id == chief_id {
-                    format!("总管家「{name}」私有记忆")
-                } else {
-                    format!("助手「{name}」私有记忆")
-                }
-            }
-            Scope::Group(id) => conn
-                .query_row("SELECT name FROM butler_chat_group WHERE id=?1", [id], |r| r.get::<_, String>(0))
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .map(|name| format!("群聊「{name}」记忆"))
-                .unwrap_or_else(|| format!("群聊 #{id} 记忆")),
-        };
-        let total_chars: usize = mems.iter().map(|m| m.content.chars().count()).sum();
-        vec![memory::DirtyScope {
-            scope_type: st.into(),
-            scope_id: (sid > 0).then_some(sid),
-            label,
-            memory_count: mems.len(),
-            total_chars,
-            last_tidied_at: None,
-        }]
-    } else if matches!(kind, "digest" | "manual") {
+    let dirty_memory_scopes = if matches!(kind, "digest" | "manual") {
         match chief_opt {
             Some(chief_id) => memory::dirty_scopes(conn, &cfg, chief_id, &assistant_names)?,
             None => Vec::new(),
@@ -542,7 +491,7 @@ async fn run_batch(
         Vec::new()
     };
     let has_scheduled_activity =
-        target_memory_scope.is_none() && has_scheduled_task_activity(conn, &cfg, kind, manual)?;
+        has_scheduled_task_activity(conn, &cfg, kind, manual)?;
     let has_work = !rows.is_empty()
         || waking
         || !due_watches.is_empty()
