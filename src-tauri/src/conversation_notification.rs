@@ -17,6 +17,7 @@ pub(crate) enum Destination {
     Contact { id: i64, assistant: i64 },
     Group { id: i64 },
     History { id: i64, title: String },
+    ProactiveRun { id: i64, title: String },
 }
 
 #[cfg(desktop)]
@@ -49,7 +50,6 @@ pub(crate) fn take_notification_destination(window: tauri::Window) -> Option<Des
 #[cfg(desktop)]
 fn activate(app: &AppHandle, conversation: Option<i64>) {
     use crate::db::conversation_db::{ConversationDatabase, Repository};
-    use tauri::{Emitter, Manager};
     let destination = match conversation {
         Some(id) => {
             let read = || -> anyhow::Result<_> {
@@ -63,9 +63,17 @@ fn activate(app: &AppHandle, conversation: Option<i64>) {
         }
         None => Destination::Chat { id: None },
     };
+    if let Err(error) = open_destination(app, destination) {
+        tracing::warn!(%error, "cannot open notification window");
+    }
+}
+
+#[cfg(desktop)]
+pub(crate) fn open_destination(app: &AppHandle, destination: Destination) -> tauri::Result<()> {
+    use tauri::{Emitter, Manager};
     let label = destination.window();
     let handle = app.clone();
-    if let Err(error) = app.run_on_main_thread(move || {
+    app.run_on_main_thread(move || {
         PENDING.lock().unwrap_or_else(|e| e.into_inner()).insert(label, destination);
         if handle.get_webview_window(label).is_none() {
             if label == "chat_ui" {
@@ -82,9 +90,7 @@ fn activate(app: &AppHandle, conversation: Option<i64>) {
             }
             let _ = handle.emit_to(label, "notification-destination-ready", ());
         }
-    }) {
-        tracing::warn!(%error, "cannot open notification window");
-    }
+    })
 }
 
 pub(crate) fn show(app: &AppHandle, conversation: Option<i64>, title: String, body: String, reply_sound: bool) {

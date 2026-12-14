@@ -1,11 +1,15 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import ButlerProactiveCenter from "./ButlerProactiveCenter";
+import { ConfirmHost } from "@/components/common/ConfirmHost";
 
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => undefined) }));
+let refresh: () => void;
+vi.mock("@tauri-apps/api/event", () => ({
+    listen: vi.fn(async (_event, callback) => { refresh = callback; return () => undefined; }),
+}));
 vi.mock("sonner", () => ({ toast: { message: vi.fn(), success: vi.fn(), error: vi.fn() } }));
 
 const item = (o: Record<string, unknown>) => ({
@@ -128,7 +132,7 @@ it("should show the previous result and retry time when a manual patrol misses t
     fireEvent.click(tab);
     fireEvent.click(await screen.findByRole("button", { name: "立即巡检" }));
     expect(await screen.findByText("待补查")).toBeInTheDocument();
-    const timing = screen.getByText(/上次检查/);
+    const timing = screen.getByText(/上次检查/).parentElement;
     expect(timing).toHaveTextContent(`上次检查 ${new Date(original.last_checked_at * 1000).toLocaleString()}`);
     expect(timing).toHaveTextContent(`预计补查 ${new Date(retryAt * 1000).toLocaleString()}`);
     expect(screen.getByText(original.last_summary)).toBeInTheDocument();
@@ -151,6 +155,47 @@ it("should keep the first check unconfirmed when the patrol fails", async () => 
     fireEvent.click(tab);
     fireEvent.click(await screen.findByRole("button", { name: "立即巡检" }));
     expect(await screen.findByText("待补查")).toBeInTheDocument();
-    expect(screen.getByText(/暂无检查结果/)).toHaveTextContent("预计补查");
+    expect(screen.getByText(/暂无检查结果/).parentElement).toHaveTextContent("预计补查");
     expect(toast.error).toHaveBeenCalledWith("巡检失败：审批服务连接超时");
+});
+
+it("keeps a draft on concurrent rescheduling and never saves old timing under the new revision", async () => {
+    render(<ButlerProactiveCenter open onOpenChange={vi.fn()} enabled />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    fireEvent.change(screen.getByLabelText("事项标题"), { target: { value: "家人生日" } });
+    invoke.mockResolvedValueOnce({ ...content, items: [{ ...content.items[0], revision: 3, date: "05-11" }] });
+    await act(async () => { refresh(); });
+    expect(await screen.findByRole("alert")).toHaveTextContent("事项已更新");
+    expect(screen.getByLabelText("事项标题")).toHaveValue("家人生日");
+    expect(screen.getByRole("alert")).toHaveTextContent("05-11");
+    fireEvent.change(screen.getByLabelText("提醒日期"), { target: { value: "05-12" } });
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("提醒日期"), { target: { value: "03-14" } });
+    fireEvent.click(screen.getByRole("button", { name: "仅保存标题" }));
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_butler_proactive_item",
+        expect.objectContaining({ revision: 3, title: "家人生日", timing: undefined })));
+});
+
+it("opens both execution records even when the deep stage failed", async () => {
+    invoke.mockResolvedValueOnce({ ...content, runs: [{ ...content.runs[0], conversation: 88, status: "failed",
+        trace: { ...content.runs[0].trace, scout_conversation: 77 } }] });
+    render(<ButlerProactiveCenter open onOpenChange={vi.fn()} enabled />);
+    await screen.findByText("妈妈生日");
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "整理手记" }));
+    fireEvent.click(await screen.findByRole("button", { name: "查看侦察" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看深挖" }));
+    expect(invoke).toHaveBeenCalledWith("open_butler_proactive_run", { conversation: 77 });
+    expect(invoke).toHaveBeenCalledWith("open_butler_proactive_run", { conversation: 88 });
+});
+
+it("labels watch icons and lets the user cancel deletion", async () => {
+    invoke.mockResolvedValueOnce({ ...content, watches: [{ ...content.watches[0], source_conversation_id: 10 }] });
+    render(<><ButlerProactiveCenter open onOpenChange={vi.fn()} enabled /><ConfirmHost /></>);
+    fireEvent.mouseDown(await screen.findByRole("tab", { name: "持续关注 1" }));
+    for (const name of ["来源", "立即巡检", "暂停", "已闭环", "删除"]) {
+        expect(screen.getByRole("button", { name })).toHaveAttribute("title", name);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "删除" }));
+    fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+    expect(invoke).not.toHaveBeenCalledWith("update_butler_proactive_watch", expect.anything());
 });

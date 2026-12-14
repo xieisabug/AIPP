@@ -126,6 +126,16 @@ it("点击总管家设置时直接请求打开全局设置的总管家页", asyn
     expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+it("从设置窗口打开整理阶段后直接查看只读执行记录", async () => {
+    mockInvokeHandler("take_notification_destination", () => ({ kind: "proactive_run", id: 77, title: "管家主动整理" }));
+    render(<ButlerExperimentWindow />);
+    await screen.findByText("77", { selector: "output" });
+    expect(screen.getByText("只读")).toBeInTheDocument();
+    expect(screen.getByTitle("返回简洁聊天")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "返回当前会话" }));
+    await screen.findByText("10", { selector: "output" });
+});
+
 it("主动整理配置在设置窗口保存后更新工作台入口", async () => {
     let enabled = true;
     mockInvokeHandler("get_butler_proactive_config", () => ({ enabled }));

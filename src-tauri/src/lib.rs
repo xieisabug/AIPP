@@ -1351,6 +1351,7 @@ pub fn run() {
             crate::proactive::save_butler_proactive_config,
             crate::proactive::run_butler_proactive_now,
             crate::proactive::get_butler_proactive_center,
+            crate::proactive::open_butler_proactive_run,
             crate::proactive::get_butler_proactive_card,
             crate::proactive::update_butler_proactive_item,
             crate::proactive::upsert_butler_proactive_watch,

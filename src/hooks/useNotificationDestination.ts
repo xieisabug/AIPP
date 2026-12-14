@@ -4,7 +4,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 
 type Destination =
     | { kind: "chat"; id: number | null }
-    | { kind: "main" | "history"; id: number; title: string }
+    | { kind: "main" | "history" | "proactive_run"; id: number; title: string }
     | { kind: "group"; id: number }
     | { kind: "contact"; id: number; assistant: number };
 

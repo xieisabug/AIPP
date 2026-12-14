@@ -35,6 +35,7 @@ export interface ProactiveWatch {
     updated_at: number;
 }
 export interface ProactiveRunTrace {
+    scout_conversation?: number;
     tier?: "light_only" | "escalated" | "deep_only" | string;
     tool_calls_total?: number;
     read_conversations?: { id: number; label: string }[];

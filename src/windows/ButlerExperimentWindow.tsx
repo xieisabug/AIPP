@@ -583,6 +583,15 @@ function ButlerExperimentWindow() {
         setIsStatsDialogOpen(false);
         setProactiveCenterOpen(false);
         setPendingScroll(null);
+        if (target.kind === "proactive_run") {
+            ++contactRequest.current;
+            restoreContact.current = false;
+            setGroupId(null);
+            const conversationId = String(target.id);
+            setHistoryView({ conversationId, title: target.title });
+            setDetailsConversation(conversationId);
+            return;
+        }
         setDetailsConversation(null);
         if (target.kind === "group") {
             selectGroup(target);

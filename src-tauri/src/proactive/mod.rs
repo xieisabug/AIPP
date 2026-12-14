@@ -215,6 +215,30 @@ pub async fn run_butler_proactive_now(app: AppHandle) -> Result<String, String> 
 }
 
 #[tauri::command]
+pub async fn open_butler_proactive_run(app: AppHandle, conversation: i64) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        use crate::conversation_notification::{open_destination, Destination};
+        let conn = connection(&app).map_err(error)?;
+        let title = conn.query_row(
+            "SELECT name FROM conversation WHERE id=?1 AND conversation_kind='butler_proactive_run'",
+            [conversation],
+            |r| r.get::<_, String>(0),
+        ).map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => "该整理过程已清理，请刷新整理手记".to_string(),
+            _ => e.to_string(),
+        })?;
+        open_destination(&app, Destination::ProactiveRun { id: conversation, title })
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, conversation);
+        Err("请在桌面端查看整理过程".into())
+    }
+}
+
+#[tauri::command]
 pub async fn get_butler_proactive_center(app: AppHandle) -> Result<Value, String> {
     (||->Result<Value>{
         let conn=connection(&app)?;

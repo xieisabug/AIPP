@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
-import { Loader2 } from "lucide-react";
+import { CircleCheck, Loader2, MessageSquareQuote, Pause, Play, RefreshCw, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { confirmDialog } from "@/components/common/ConfirmHost";
 import { Button } from "@/components/ui/button";
 import {
     Dialog,
@@ -42,7 +43,8 @@ const labels: Record<string, string> = {
 const label = (key: string) => labels[key] ?? key;
 
 const listClassName = "divide-y rounded-lg border";
-const rowClassName = "space-y-1.5 px-4 py-3 text-sm";
+const rowClassName = "min-w-0 space-y-1.5 px-4 py-3 text-sm [overflow-wrap:anywhere]";
+const watchIcon = "size-8 text-muted-foreground hover:text-foreground";
 
 type Draft = { title: string; date: string; yearly: boolean; calendar: string; lead: number };
 
@@ -51,10 +53,21 @@ function itemTiming(i: ProactiveItem) {
     return parts.filter(Boolean).join(" · ");
 }
 
-function ItemEditor({ item, busy, onSave, onCancel }: {
-    item: ProactiveItem; busy: boolean; onSave: (draft: Draft) => void; onCancel: () => void;
+function ItemEditor({ item, latest, busy, onSave, onCancel }: {
+    item: ProactiveItem;
+    latest: ProactiveItem;
+    busy: boolean;
+    onSave: (revision: number, title: string, timing?: Omit<Draft, "title">) => void;
+    onCancel: () => void;
 }) {
     const [draft, setDraft] = useState<Draft>({ title: item.title, date: item.date ?? "", yearly: item.yearly, calendar: item.calendar, lead: item.lead });
+    const { title, ...timing } = draft;
+    const timingChanged = timing.date !== (item.date ?? "") || timing.yearly !== item.yearly
+        || timing.calendar !== item.calendar || timing.lead !== item.lead;
+    const changed = latest.revision !== item.revision;
+    // 只有标题没有被他人改过且本地未动排期时，才能将改名安全地应用到新版。
+    const canRename = changed && latest.status === "active" && latest.title === item.title
+        && title !== item.title && !timingChanged;
     return <div className="grid gap-3">
         <Input aria-label="事项标题" value={draft.title} onChange={e => setDraft({ ...draft, title: e.target.value })} />
         <div className="flex flex-wrap items-center gap-3">
@@ -72,8 +85,15 @@ function ItemEditor({ item, busy, onSave, onCancel }: {
                     onChange={e => setDraft({ ...draft, lead: Number(e.target.value) })} />天
             </label>
         </div>
+        {changed && <p role="alert" className={canRename ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
+            {canRename
+                ? `事项已更新。仅保存标题将保留最新安排（${itemTiming(latest) || "无日期"}）。`
+                : "事项已更新，草稿尚未保存。请复制需要保留的内容，取消后重新编辑。"}
+        </p>}
         <div className="flex gap-2">
-            <Button size="sm" disabled={busy} onClick={() => onSave(draft)}>保存</Button>
+            {canRename
+                ? <Button size="sm" disabled={busy} onClick={() => onSave(latest.revision, title)}>仅保存标题</Button>
+                : <Button size="sm" disabled={busy || changed} onClick={() => onSave(item.revision, title, timingChanged ? timing : undefined)}>保存</Button>}
             <Button size="sm" variant="ghost" onClick={onCancel}>取消</Button>
         </div>
     </div>;
@@ -91,7 +111,7 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
     const [busy, setBusy] = useState(false);
     const [running, setRunning] = useState(false);
     const [patrollingWatchId, setPatrollingWatchId] = useState<number>();
-    const [editing, setEditing] = useState<number>();
+    const [editing, setEditing] = useState<ProactiveItem>();
     const [addingWatch, setAddingWatch] = useState(false);
     const [watchDraft, setWatchDraft] = useState({
         watchKind: "project",
@@ -126,6 +146,14 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
         finally { setRunning(false); }
     }
 
+    async function openProcess(conversation: number) {
+        try {
+            await invoke("open_butler_proactive_run", { conversation });
+        } catch (error) {
+            toast.error(getErrorMessage(error));
+        }
+    }
+
     async function patrolWatch(id: number) {
         setPatrollingWatchId(id);
         try { toast.message(await runWatchNow(id) || "本轮巡检已结束"); }
@@ -138,45 +166,54 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
     const activeWatches = content?.watches?.filter(w => w.status === "active") ?? [];
     const inactiveWatches = content?.watches?.filter(w => w.status !== "active") ?? [];
 
+    async function removeWatch(w: ProactiveWatch) {
+        const confirmed = await confirmDialog({
+            title: "删除关注？",
+            description: `将停止巡检「${w.title}」并删除这条关注。若要保留检查结果，可以改用暂停。`,
+            confirmText: "删除",
+            destructive: true,
+        });
+        if (confirmed) await work(() => changeWatch(w.id, w.revision, "delete"), "已移除关注");
+    }
+
     const renderWatch = (w: ProactiveWatch) => <article key={w.id} className={rowClassName} data-aipp-slot="butler-proactive-watch">
-        <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                    <Badge variant="secondary" className="font-normal">{label(w.watch_kind)}</Badge>
-                    <span className="font-medium">{w.title}</span>
-                    {w.check_status && <Badge variant="outline" className="font-normal">
-                        {w.check_status === "checking" ? "巡检中" : "待补查"}
-                    </Badge>}
-                    {w.status !== "active" && <Badge variant="outline" className="font-normal">{label(w.status)}</Badge>}
-                </div>
-                <p className="truncate font-mono text-xs text-muted-foreground" title={w.target_ref}>{w.target_ref}</p>
-                <p className="text-xs text-muted-foreground">
-                    每 {w.check_interval_hours} 小时巡检
-                    {w.last_checked_at != null ? ` · 上次检查 ${new Date(w.last_checked_at * 1000).toLocaleString()}` : " · 暂无检查结果"}
-                    {w.status === "active" && w.check_status !== "checking"
-                        && ` · ${w.check_status === "retry" ? "预计补查" : "下次"} ${new Date(w.next_check_at * 1000).toLocaleString()}`}
-                </p>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <div className="flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-2">
+                <Badge variant="secondary" className="font-normal">{label(w.watch_kind)}</Badge>
+                <span className="font-medium">{w.title}</span>
+                {w.status !== "active" && <Badge variant="outline" className="font-normal">{label(w.status)}</Badge>}
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-0.5">
-                {w.source_conversation_id && <Button size="sm" variant="ghost"
-                    onClick={() => showConversation(w.source_conversation_id!, w.source_message_id ?? undefined)}>来源</Button>}
+            <div className="ml-auto flex items-center gap-0.5">
+                {w.source_conversation_id && <Button size="icon" variant="ghost" iconLabel="来源" className={watchIcon}
+                    onClick={() => showConversation(w.source_conversation_id!, w.source_message_id ?? undefined)}><MessageSquareQuote /></Button>}
                 {w.status === "active" && <>
-                    <Button size="sm" variant="ghost" disabled={!enabled || running || w.check_status === "checking" || patrollingWatchId !== undefined}
+                    <Button size="icon" variant="ghost" iconLabel="立即巡检" className="size-8"
+                        disabled={!enabled || running || w.check_status === "checking" || patrollingWatchId !== undefined}
                         onClick={() => void patrolWatch(w.id)}>
-                        {patrollingWatchId === w.id && <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />}立即巡检
+                        {patrollingWatchId === w.id || w.check_status === "checking" ? <Loader2 className="animate-spin" /> : <RefreshCw />}
                     </Button>
-                    <Button size="sm" variant="ghost" disabled={busy}
-                        onClick={() => void work(() => changeWatch(w.id, w.revision, "pause"), "已暂停关注")}>暂停</Button>
-                    <Button size="sm" variant="ghost" disabled={busy}
-                        onClick={() => void work(() => changeWatch(w.id, w.revision, "resolve"), "已标记为闭环")}>已闭环</Button>
+                    <Button size="icon" variant="ghost" iconLabel="暂停" className={watchIcon} disabled={busy}
+                        onClick={() => void work(() => changeWatch(w.id, w.revision, "pause"), "已暂停关注")}><Pause /></Button>
+                    <Button size="icon" variant="ghost" iconLabel="已闭环" className={watchIcon} disabled={busy}
+                        onClick={() => void work(() => changeWatch(w.id, w.revision, "resolve"), "已标记为闭环")}><CircleCheck /></Button>
                 </>}
-                {w.status !== "active" && <Button size="sm" variant="ghost" disabled={busy}
-                    onClick={() => void work(() => changeWatch(w.id, w.revision, "resume"), "已恢复关注")}>恢复</Button>}
-                <Button size="sm" variant="ghost" disabled={busy}
-                    onClick={() => void work(() => changeWatch(w.id, w.revision, "delete"), "已移除关注")}>删除</Button>
+                {w.status !== "active" && <Button size="icon" variant="ghost" iconLabel="恢复" className={watchIcon} disabled={busy}
+                    onClick={() => void work(() => changeWatch(w.id, w.revision, "resume"), "已恢复关注")}><Play /></Button>}
+                <Button size="icon" variant="ghost" iconLabel="删除" className="size-8 text-muted-foreground hover:text-destructive"
+                    disabled={busy} onClick={() => void removeWatch(w)}><Trash2 /></Button>
             </div>
         </div>
-        {w.last_summary && <p className="whitespace-pre-wrap text-muted-foreground">{w.last_summary}</p>}
+        {w.last_summary && <p className="whitespace-pre-wrap">{w.last_summary}</p>}
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {w.check_status && <Badge variant="outline" className="font-normal">
+                {w.check_status === "checking" ? "巡检中" : "待补查"}
+            </Badge>}
+            {w.status === "active" && w.check_status !== "checking" &&
+                <span className="font-medium text-foreground">{w.check_status === "retry" ? "预计补查" : "下次检查"} {new Date(w.next_check_at * 1000).toLocaleString()}</span>}
+            <span>{w.last_checked_at != null ? `上次检查 ${new Date(w.last_checked_at * 1000).toLocaleString()}` : "暂无检查结果"}</span>
+            <span>每 {w.check_interval_hours} 小时巡检</span>
+        </div>
+        <p className="truncate font-mono text-xs text-muted-foreground" title={w.target_ref}>{w.target_ref}</p>
         {w.check_instruction && <details className="group">
             <summary className="cursor-pointer text-xs text-muted-foreground hover:text-foreground">巡检说明</summary>
             <p className="mt-1 whitespace-pre-wrap rounded-md bg-muted/40 p-2.5 text-xs">{w.check_instruction}</p>
@@ -184,12 +221,12 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
     </article>;
 
     const renderItem = (i: ProactiveItem) => <article key={i.id} className={rowClassName} data-aipp-slot="butler-proactive-item">
-        {editing === i.id
-            ? <ItemEditor item={i} busy={busy} onCancel={() => setEditing(undefined)} onSave={draft => void work(async () => {
-                await changeItem(i.id, i.revision, "rename", undefined, draft.title,
-                    { date: draft.date, yearly: draft.yearly, calendar: draft.calendar, lead: draft.lead });
-                setEditing(undefined);
-            })} />
+        {editing?.id === i.id
+            ? <ItemEditor item={editing} latest={i} busy={busy} onCancel={() => setEditing(undefined)}
+                onSave={(revision, title, timing) => void work(async () => {
+                    await changeItem(editing.id, revision, "rename", undefined, title, timing);
+                    setEditing(undefined);
+                })} />
             : <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -201,7 +238,7 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
                 <div className="flex shrink-0 items-center">
                     {i.position > 0 && <Button size="sm" variant="ghost" onClick={() => showConversation(i.source, i.position)}>查看原话</Button>}
                     {i.status === "active" && <>
-                        <Button size="sm" variant="ghost" onClick={() => setEditing(i.id)}>编辑</Button>
+                        <Button size="sm" variant="ghost" onClick={() => setEditing(i)}>编辑</Button>
                         <Button size="sm" variant="ghost" disabled={busy}
                             onClick={() => void work(() => changeItem(i.id, i.revision, "dismiss"), "已不再跟进")}>不再跟进</Button>
                     </>}
@@ -317,8 +354,8 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
                         <TabsContent value="runs" className="mt-0 space-y-4">
                             {content.runs.length > 0
                                 ? <div className={listClassName}>{content.runs.map(r => <article key={r.id} className={rowClassName}>
-                                    <div className="flex items-center justify-between gap-3">
-                                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex min-w-0 flex-1 basis-64 flex-wrap items-center gap-2">
                                             <span className="font-medium">{label(r.trigger)}</span>
                                             <Badge variant={r.status === "failed" ? "destructive" : "outline"} className="font-normal">{label(r.status)}</Badge>
                                             {r.trace?.tier && <Badge variant="secondary" className="font-normal">{label(r.trace.tier)}</Badge>}
@@ -327,8 +364,13 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
                                             )}
                                             <span className="text-xs text-muted-foreground">{new Date(r.time * 1000).toLocaleString()}</span>
                                         </div>
-                                        {r.conversation && <Button size="sm" variant="ghost" className="shrink-0"
-                                            onClick={() => showConversation(r.conversation!)}>查看过程</Button>}
+                                        {r.conversation && <div className="ml-auto flex items-center">
+                                            {r.trace?.scout_conversation && <Button size="sm" variant="ghost" className="px-2"
+                                                onClick={() => void openProcess(r.trace!.scout_conversation!)}>查看侦察</Button>}
+                                            <Button size="sm" variant="ghost" className="px-2" onClick={() => void openProcess(r.conversation!)}>
+                                                {r.trace?.scout_conversation ? "查看深挖" : "查看过程"}
+                                            </Button>
+                                        </div>}
                                     </div>
                                     {r.summary && <p className="whitespace-pre-wrap text-muted-foreground">{r.summary}</p>}
                                     {r.trace && (
