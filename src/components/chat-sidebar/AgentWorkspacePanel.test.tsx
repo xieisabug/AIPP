@@ -96,6 +96,24 @@ describe("AgentWorkspacePanel", () => {
         toastMock.error.mockReset();
     });
 
+    it("first shows a configured workspace already expanded", async () => {
+        mockInvokeHandler("get_agent_git_status", () => repoStatus({ is_repo: false }));
+        renderPanel();
+        expect(screen.queryByRole("button", { name: /工作区/ })).toBeNull();
+        const toggle = await screen.findByRole("button", { name: "工作区 1" });
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("allows manual retry after the initial workspace read fails", async () => {
+        mockInvokeHandler("get_agent_git_status", () => repoStatus({ is_repo: false }));
+        mockInvokeHandler("get_conversation_workspaces_info", () => { throw new Error("读取失败"); });
+        renderPanel();
+        const toggle = await screen.findByRole("button", { name: "工作区", expanded: false });
+        mockInvokeHandler("get_conversation_workspaces_info", () => ({ workspaces: [], multi_workspace: true }));
+        await userEvent.setup().click(toggle);
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+    });
+
     it("only auto-expands when a workspace is configured and respects manual collapse on refresh", async () => {
         const home = { slot_key: "home", path: "E:/home", repo_name: "home", is_primary: true, exists: true, source: "home_fallback" };
         const extra = { ...home, slot_key: "app", path: "E:/app", repo_name: "app", is_primary: false, source: "conversation_added" };
@@ -103,7 +121,7 @@ describe("AgentWorkspacePanel", () => {
         mockInvokeHandler("get_conversation_workspaces_info", () => ({ is_agent: true, multi_workspace: true, workspaces }));
         mockInvokeHandler("get_agent_git_status", () => repoStatus({ is_repo: false }));
         renderPanel();
-        const toggle = screen.getByRole("button", { name: "工作区" });
+        const toggle = await screen.findByRole("button", { name: "工作区" });
         const refresh = async () => {
             await act(async () => { window.dispatchEvent(new Event("focus")); });
         };

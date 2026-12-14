@@ -103,13 +103,15 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     mobile = false,
 }) => {
     const conversationIdNum = Number(conversationId);
-    const [expanded, setExpanded] = useState(false);
-    const [wsInfo, setWsInfo] = useState<ConversationWorkspacesInfo | null>(null);
+    const [manualOpen, setManualOpen] = useState<boolean>();
+    // undefined 表示首次读取中，null 表示读取失败，仍可手动展开重试。
+    const [wsInfo, setWsInfo] = useState<ConversationWorkspacesInfo | null>();
     // Agent 未配置目录时仍会返回用户主目录。仅在有无工作区发生变化时重设展开状态。
     const workspaceCount = wsInfo?.workspaces.filter(ws => ws.source !== "home_fallback").length ?? 0;
     const hasWorkspace = workspaceCount > 0;
+    const expanded = manualOpen ?? hasWorkspace;
     useEffect(() => {
-        setExpanded(hasWorkspace);
+        setManualOpen(undefined);
     }, [hasWorkspace]);
     const [activeSlotKey, setActiveSlotKey] = useState<string | null>(null);
     const [workspacePopoverOpen, setWorkspacePopoverOpen] = useState(false);
@@ -180,6 +182,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
             if (requestId === workspaceRequestId.current) setWsInfo(info);
         } catch {
             // 初次读取失败沿用默认目录，后续读取失败保留已选工作区和正在编辑的提交说明。
+            if (requestId === workspaceRequestId.current) setWsInfo(current => current ?? null);
         }
     }, [conversationIdNum]);
 
@@ -210,13 +213,13 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     }, []);
 
     // 切换会话：清空旧状态再拉取
-    useEffect(() => {
+    React.useLayoutEffect(() => {
         setActiveSlotKey(null);
         setWorkspacePopoverOpen(false);
         setSlotWorktrees(null);
         setForkDialogOpen(false);
-        setExpanded(false);
-        setWsInfo(null);
+        setManualOpen(undefined);
+        setWsInfo(undefined);
         void loadWorkspacesInfo();
     }, [conversationIdNum, loadWorkspacesInfo]);
 
@@ -643,7 +646,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
     const hasBranchSegment = isRepo && Boolean(status);
 
     const handleExpandedChange = (open: boolean) => {
-        setExpanded(open);
+        setManualOpen(open);
         if (open) {
             void loadWorkspacesInfo();
             void refreshStatus();
@@ -652,6 +655,9 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
             handleBranchOpenChange(false);
         }
     };
+
+    // 等默认状态确定后再挂载，避免先显示收起的标题再旋转箭头。
+    if (wsInfo === undefined && conversationIdNum) return null;
 
     const workspaceContent = (
         <div className={cn("@container select-none", mobile ? "px-3" : "px-1")} data-aipp-slot="chat-sidebar-agent-workspace">
