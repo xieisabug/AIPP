@@ -64,21 +64,28 @@ export default function ProactiveCard({ data, conversation, message, grouped }: 
         ? { label: showBrief ? "收起详情" : "查看详情", run: () => setShowBrief(!showBrief) }
         : data.position > 0 ? { label: "查看详情", run: () => showConversation(data.source, data.position) } : undefined;
     const small = "h-6 px-2 text-xs";
+    if (draft !== undefined && confirmation?.status === "confirm") {
+        return <div className="mt-2 space-y-2 border-t pt-2 text-xs [overflow-wrap:anywhere]">
+            <p>{confirmation.redirected ? "原联系人不可用，改由" : "交给"} {confirmation.name} 执行</p>
+            <textarea aria-label="待执行指令" className="block min-h-20 w-full rounded-md border bg-background p-2 text-sm"
+                value={draft} disabled={busy} onChange={e => setDraft(e.target.value)} />
+            <div className="flex gap-2">
+                <Button size="sm" disabled={busy || !draft.trim()} onClick={() => void act("edit")}>保存并核对</Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDraft(undefined)}>取消</Button>
+            </div>
+        </div>;
+    }
     return <div className="mt-2 space-y-2 border-t pt-2 text-xs">
         {grouped && item?.title && <p>{item.title}</p>}
         {showBrief && data.brief && <MessagePreviewToolCall conversationId={conversation} parameters={JSON.stringify({ message_id: data.brief, title: "预研简报" })} />}
         {confirmation?.status === "confirm" && <p className="whitespace-pre-wrap">{confirmation.redirected ? "原联系人不可用，改由" : "交给"} {confirmation.name} 执行：{confirmation.instruction}</p>}
-        {draft !== undefined && <label className="block">待执行指令
-            <textarea className="w-full rounded border bg-background p-2" value={draft} onChange={e => setDraft(e.target.value)} />
-            <Button size="sm" disabled={busy || !draft.trim()} onClick={() => void act("edit")}>保存并核对</Button>
-            <Button size="sm" variant="ghost" onClick={() => setDraft(undefined)}>取消</Button></label>}
         {receipt || confirmation?.status === "sent" || confirmation?.status === "pending"
             ? <div className="flex items-center gap-1">
                 <p role="status" className="text-muted-foreground">{receipt || (confirmation?.status === "sent" ? "已派发" : "等待目标会话空闲")}</p>
                 {detail && <Button size="sm" variant="ghost" className={small} onClick={detail.run}>{detail.label}</Button>}
             </div>
             : local && <div className="flex flex-wrap items-center gap-1">
-                {data.kind === "proposal" ? <><Button size="sm" className={small} disabled={busy || !confirmation || draft !== undefined} onClick={() => void act("accept")}>采纳并执行</Button>
+                {data.kind === "proposal" ? <><Button size="sm" className={small} disabled={busy || !confirmation} onClick={() => void act("accept")}>采纳并执行</Button>
                     <Button size="sm" variant="ghost" className={small} disabled={busy || !confirmation} onClick={() => setDraft(confirmation?.instruction)}>改一下再发</Button>
                     <Button size="sm" variant="ghost" className={small} disabled={busy} onClick={() => void act("dismiss")}>暂不需要</Button></>
                     : <Button size="sm" variant="outline" className={small} disabled={busy} onClick={() => void act("done")}>知道了</Button>}

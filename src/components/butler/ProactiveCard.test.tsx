@@ -10,6 +10,27 @@ const data:Delivery={origin:"butler_proactive",role:"result",kind:"proposal",rev
 beforeEach(()=>{invoke.mockReset();});
 afterEach(cleanup);
 
+it("keeps the editor separate from confirmation and requires a fresh review before sending", async () => {
+    let instruction = "提醒复诊";
+    invoke.mockImplementation(async (cmd, args) => {
+        if (cmd === "get_butler_proactive_card") return { item: 5, delivery: 4, state: "active", status: "delivered" };
+        if (cmd === "update_butler_proactive_item") { instruction = args.title; return; }
+        return { status: "confirm", assistant: 8, revision: 2, name: "教练", instruction };
+    });
+    render(<ProactiveCard data={data} conversation={10} message={12} />);
+    await screen.findByText(/教练.*提醒复诊/);
+    fireEvent.click(screen.getByRole("button", { name: "改一下再发" }));
+    expect(screen.getByText(/教练/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "改一下再发" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("待执行指令"), { target: { value: "改到周六提醒" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存并核对" }));
+    expect(await screen.findByText(/教练.*改到周六提醒/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "采纳并执行" })).toBeEnabled();
+    expect(invoke).not.toHaveBeenCalledWith("accept_butler_proactive_proposal",
+        expect.objectContaining({ confirmedAssistant: 8 }));
+});
+
 it("should show the confirmed target and instruction before dispatching and opening its receipt",async()=>{
     invoke.mockImplementation(async (cmd, args)=>{
         if(cmd==="get_butler_proactive_card") return {item:5,delivery:4,state:"active",status:"delivered"};
