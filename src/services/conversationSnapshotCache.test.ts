@@ -12,6 +12,7 @@ import {
     getCachedMcpToolCalls,
     invalidateConversationMcpToolCalls,
     invalidateConversationSnapshot,
+    getConversationSnapshotEpoch,
     prefetchConversation,
 } from "./conversationSnapshotCache";
 import type { ConversationWithMessages } from "@/data/Conversation";
@@ -52,6 +53,25 @@ describe("conversationSnapshotCache", () => {
     beforeEach(() => {
         clearConversationSnapshotCache();
         vi.mocked(invoke).mockClear();
+    });
+
+    it("skips background prefetch of a snapshot too large to cache until it is invalidated", async () => {
+        const huge = makeSnapshot(20, "x".repeat(4_000_001));
+        const handler = vi.fn(() => Promise.resolve(huge));
+        mockInvokeHandler("get_conversation_with_messages", handler);
+        mockInvokeHandler("get_mcp_tool_calls_by_conversation", () => Promise.resolve([]));
+
+        await fetchConversationWithMessages(20);
+        expect(getCachedConversationSnapshot(20)).toBeUndefined();
+        prefetchConversation(20);
+        await Promise.resolve();
+        expect(handler).toHaveBeenCalledTimes(1);
+
+        const epoch = getConversationSnapshotEpoch(20);
+        invalidateConversationSnapshot(20);
+        expect(getConversationSnapshotEpoch(20)).toBe(epoch + 1);
+        prefetchConversation(20);
+        await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
     });
 
     it("deduplicates concurrent get_conversation_with_messages and caches result", async () => {

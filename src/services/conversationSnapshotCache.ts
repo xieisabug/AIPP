@@ -32,6 +32,8 @@ const interactionsInFlight = new Map<number, Promise<InteractionRow[]>>();
 const peerPostsInFlight = new Map<number, Promise<PeerPost[]>>();
 
 const snapshotEpochs = new Map<number, number>();
+/** Conversations whose last snapshot was too large to cache; background prefetch skips them until invalidated. */
+const oversizedSnapshots = new Set<number>();
 const mcpEpochs = new Map<number, number>();
 const interactionsEpochs = new Map<number, number>();
 const peerPostsEpochs = new Map<number, number>();
@@ -120,8 +122,10 @@ export function setCachedConversationSnapshot(
             existing.snapshotAt = 0;
             existing.approxChars = 0;
         }
+        oversizedSnapshots.add(conversationId);
         return;
     }
+    oversizedSnapshots.delete(conversationId);
     const entry = getOrCreateEntry(conversationId);
     totalApproxChars = Math.max(0, totalApproxChars - entry.approxChars) + approxChars;
     entry.snapshot = snapshot;
@@ -308,10 +312,12 @@ export function invalidateConversationSnapshot(conversationId?: number): void {
         mcpInFlight.clear();
         interactionsInFlight.clear();
         peerPostsInFlight.clear();
+        oversizedSnapshots.clear();
         cache.clear();
         totalApproxChars = 0;
         return;
     }
+    oversizedSnapshots.delete(conversationId);
     snapshotInFlight.delete(conversationId);
     mcpInFlight.delete(conversationId);
     interactionsInFlight.delete(conversationId);
@@ -331,7 +337,8 @@ export function prefetchConversation(
     const now = Date.now();
     const entry = cache.get(conversationId);
 
-    if (!entry?.snapshot || now - entry.snapshotAt > PREFETCH_FRESH_MS) {
+    // A snapshot that was already too large to cache would only be pulled again and thrown away.
+    if (!oversizedSnapshots.has(conversationId) && (!entry?.snapshot || now - entry.snapshotAt > PREFETCH_FRESH_MS)) {
         void fetchConversationWithMessages(conversationId).catch(() => {});
     }
     if (!entry?.mcpToolCalls || now - entry.mcpToolCallsAt > PREFETCH_FRESH_MS) {
@@ -347,8 +354,14 @@ export function prefetchConversation(
     }
 }
 
+/** Invalidation version of one conversation's snapshot; changes whenever its cached content is dropped. */
+export function getConversationSnapshotEpoch(conversationId: number): number {
+    return snapshotEpochs.get(conversationId) ?? 0;
+}
+
 export function clearConversationSnapshotCache(): void {
     cache.clear();
+    oversizedSnapshots.clear();
     totalApproxChars = 0;
     snapshotInFlight.clear();
     mcpInFlight.clear();

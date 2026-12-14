@@ -13,6 +13,7 @@ import { useFocusedWindow } from "@/hooks/useFocusedWindow";
 import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
 import {
     invalidateConversationSnapshot,
+    getConversationSnapshotEpoch,
     prefetchConversation,
 } from "@/services/conversationSnapshotCache";
 import ButlerContactList, { ButlerAppActions, type ContactPreview } from "@/components/butler/ButlerContactList";
@@ -312,15 +313,20 @@ function ButlerExperimentWindow() {
         }
     }, []);
     // Warm up the most recently active contacts during browser idle time so even first clicks are instant.
-    useEffect(() => {
-        if (!mainConversationId || previews.length === 0) return;
-        const activeId = Number(activeConversationId || 0);
-        const candidates = [...previews]
-            .filter(row => row.conversationId > 0 && row.conversationId !== activeId)
+    // Keyed by candidate ids plus their snapshot epochs: a previews refresh (focus, events) with the same
+    // contacts must not re-pull every snapshot, while a contact whose snapshot was invalidated is warmed again.
+    const prefetchActiveId = Number(activeConversationId || 0);
+    const prefetchKey = mainConversationId
+        ? [...previews]
+            .filter(row => row.conversationId > 0 && row.conversationId !== prefetchActiveId)
             .sort((left, right) => (right.messageId ?? 0) - (left.messageId ?? 0))
             .slice(0, 5)
-            .map(row => row.conversationId);
-        if (candidates.length === 0) return;
+            .map(row => `${row.conversationId}:${getConversationSnapshotEpoch(row.conversationId)}`)
+            .join(",")
+        : "";
+    useEffect(() => {
+        if (!prefetchKey) return;
+        const candidates = prefetchKey.split(",").map(part => Number(part.split(":")[0]));
         let cancelled = false;
         let index = 0;
         let idleId: number | null = null;
@@ -348,7 +354,7 @@ function ButlerExperimentWindow() {
             }
             if (timerId !== null) clearTimeout(timerId);
         };
-    }, [mainConversationId, previews]);
+    }, [prefetchKey]);
     useEffect(() => {
         if (!mainConversationId) return;
         void loadPreviews();
