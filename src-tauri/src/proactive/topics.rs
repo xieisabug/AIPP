@@ -205,7 +205,7 @@ pub(super) fn waking_jobs(db: &Connection, cfg: &Config, item: Option<i64>) -> R
     let mut items = Vec::with_capacity(rows.len());
     for (key, item_id, revision, title, occurrence, stage, detail, tracking) in rows {
         let linked = sources(db, cfg, item_id)?;
-        stages.push((key, revision));
+        stages.push((key.clone(), revision));
         items.push(json!({
             "occurrence_key": key,
             "item_id": item_id,
