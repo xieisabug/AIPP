@@ -5,7 +5,7 @@ use super::{
 };
 use anyhow::Result;
 use chrono::Local;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -165,7 +165,8 @@ fn wake_query() -> String {
         AND q.occurrence>=?5 AND (q.stage!='prepare' OR q.occurrence>?5) AND {SCOPE}
         AND (?6 IS NULL OR i.id=?6)
         AND NOT EXISTS(SELECT 1 FROM butler_proactive_wake_retry b WHERE b.queue_id=q.id AND b.retry_at>unixepoch())
-        ORDER BY q.occurrence,q.id LIMIT 6"
+        ORDER BY EXISTS(SELECT 1 FROM butler_proactive_wake_retry b WHERE b.queue_id=q.id),
+                 q.occurrence,q.id LIMIT 6"
     )
 }
 
@@ -221,9 +222,83 @@ pub(super) fn waking_jobs(db: &Connection, cfg: &Config, item: Option<i64>) -> R
     Ok((stages, items))
 }
 
+// 登录、密钥或余额需要用户处理，定时巡检不再唤醒这些行。
+const PAUSED: i64 = i64::MAX;
+
+pub(super) fn resume_paused_wakes(db: &Connection) -> Result<()> {
+    db.execute("UPDATE butler_proactive_wake_retry SET retry_at=0 WHERE retry_at=?1", [PAUSED])?;
+    Ok(())
+}
+
+fn wake_retry_at(error: &str, failures: usize, now: i64) -> i64 {
+    let message = error.to_lowercase();
+    let requires_action = [
+        "invalid_api_key", "invalid api key", "incorrect api key", "unauthorized", "authentication_error",
+        "insufficient_quota", "insufficient balance", "insufficient credits", "billing_hard_limit",
+        "login required", "not logged in", "please log in", "请先登录", "登录已过期", "未登录",
+        "密钥无效", "余额不足", "额度不足", "额度耗尽", "已停用", "配额用尽",
+    ].iter().any(|phrase| message.contains(phrase));
+    let denied = ["401", "402", "403"].iter().any(|status| {
+        message.starts_with(status) || ["http ", "status ", "status: ", "error ", ": "].iter()
+            .any(|prefix| message.contains(&format!("{prefix}{status}")))
+    });
+    if requires_action || denied {
+        return PAUSED;
+    }
+    // 仅当上游传回明确的等待时间时覆盖默认退避，支持 HTTP 日期和秒数。
+    for marker in ["retry-after", "retry_after", "retry after"] {
+        if let Some((_, tail)) = message.split_once(marker) {
+            let value = tail.trim_start_matches(['"', ' ', ':', '=', '\t']);
+            let seconds = value.split(|c: char| !c.is_ascii_digit()).next().unwrap_or_default();
+            if let Ok(n @ 1..=31_536_000) = seconds.parse::<i64>() {
+                return now.saturating_add(n.max(60));
+            }
+            if let Some(date) = value.get(..29).and_then(|v| chrono::DateTime::parse_from_rfc2822(v).ok()) {
+                return date.timestamp().max(now + 60);
+            }
+        }
+    }
+    now + [300, 900, 1800, 3600][failures.min(3)]
+}
+
+pub(super) fn defer_failed_wakes(
+    db: &Connection, stages: &[(String, i64)], error: &str, now: i64,
+) -> Result<String> {
+    let mut earliest = None;
+    for (key, revision) in stages {
+        let row = db.query_row(
+            "SELECT q.id, COALESCE(b.failure_count,0) FROM butler_proactive_delivery_queue q
+             JOIN butler_proactive_item i ON i.id=q.item_id
+             LEFT JOIN butler_proactive_wake_retry b ON b.queue_id=q.id
+             WHERE q.occurrence_key=?1 AND q.researched=0 AND q.status='queued'
+               AND q.delivered_at IS NULL AND i.revision=?2 AND i.status='active'",
+            params![key, revision], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, usize>(1)?)),
+        ).optional()?;
+        let Some((id, failures)) = row else { continue };
+        let at = wake_retry_at(error, failures, now);
+        db.execute(
+            "INSERT INTO butler_proactive_wake_retry(queue_id,retry_at,failure_count) VALUES(?1,?2,1)
+             ON CONFLICT(queue_id) DO UPDATE SET retry_at=excluded.retry_at,failure_count=failure_count+1",
+            params![id, at],
+        )?;
+        earliest = Some(at.min(earliest.unwrap_or(at)));
+    }
+    Ok(match earliest {
+        Some(PAUSED) => format!("事项复核已暂停，请检查模型登录、密钥或余额，修复后点「立即整理一次」。\n{error}"),
+        Some(at) => format!("事项复核失败，最早约 {} 分钟后重试。\n{error}", (at - now + 59) / 60),
+        None => error.to_owned(),
+    })
+}
+
 /// 本轮 Agent 跑完后，把已交付给 Agent 审查但 Agent 未触发 `proactive_notify` 的唤醒行标为已审查并静默，避免重复唤醒。
 pub(super) fn finalize_woken(db: &Connection, stages: &[(String, i64)]) -> Result<()> {
     for (key, revision) in stages {
+        db.execute(
+            "DELETE FROM butler_proactive_wake_retry WHERE queue_id IN
+             (SELECT q.id FROM butler_proactive_delivery_queue q JOIN butler_proactive_item i ON i.id=q.item_id
+              WHERE q.occurrence_key=?1 AND i.revision=?2)",
+            params![key, revision],
+        )?;
         db.execute(
             "UPDATE butler_proactive_delivery_queue SET researched=1,status='quiet'
              WHERE occurrence_key=?1 AND researched=0 AND status='queued' AND delivered_at IS NULL

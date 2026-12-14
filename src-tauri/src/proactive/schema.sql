@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS butler_proactive_delivery_queue (
 CREATE INDEX IF NOT EXISTS idx_proactive_queue_due ON butler_proactive_delivery_queue(status,deliver_after);
 CREATE TABLE IF NOT EXISTS butler_proactive_wake_retry (
     queue_id INTEGER PRIMARY KEY REFERENCES butler_proactive_delivery_queue(id) ON DELETE CASCADE,
-    retry_at INTEGER NOT NULL
+    retry_at INTEGER NOT NULL,
+    failure_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS butler_proactive_memory_change (
     memory_id INTEGER PRIMARY KEY REFERENCES butler_memory(id) ON DELETE CASCADE,

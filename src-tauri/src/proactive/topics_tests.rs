@@ -109,3 +109,43 @@ fn test_proactive_search_respects_scope_and_hides_assistant_or_relayed_messages(
     let private_off = Config { private_chats: false, ..cfg };
     assert!(delta::search(&db, &private_off, "成都返程").unwrap().is_empty());
 }
+
+#[test]
+fn wake_retries_follow_provider_delay_and_pause_on_credentials() {
+    let now = 1000;
+    for (count, seconds) in [300, 900, 1800, 3600, 3600].into_iter().enumerate() {
+        assert_eq!(wake_retry_at("会话 #401: timeout", count, now), now + seconds);
+    }
+    assert_eq!(wake_retry_at("429 Retry-After: 7200", 0, now), 8200);
+    assert_eq!(wake_retry_at("429 Retry-After: Wed, 21 Oct 2015 07:28:00 GMT", 0, now), 1445412480);
+    for error in ["HTTP 401", "invalid_api_key", "未登录", "429 insufficient_quota", "余额不足"] {
+        assert_eq!(wake_retry_at(error, 0, now), PAUSED);
+    }
+}
+
+#[test]
+fn only_failed_wakes_wait_and_success_clears_retry_state() {
+    let db = db();
+    let cfg = Config::default();
+    trip(&db);
+    let now = Local::now();
+    delivery::schedule(&db, now, &cfg).unwrap();
+    let (stages, _) = waking_jobs(&db, &cfg, None).unwrap();
+    defer_failed_wakes(&db, &stages, "timeout", now.timestamp()).unwrap();
+    assert!(!pending(&db, &cfg).unwrap());
+    db.execute("INSERT INTO butler_proactive_item(uuid,kind,title,source_conversation_id,source_message_id,
+        owner_assistant_id,event_date,lead_days,next_check_at,updated_at)
+        SELECT 'second',kind,'第二件事',source_conversation_id,source_message_id,owner_assistant_id,
+        event_date,lead_days,next_check_at,updated_at FROM butler_proactive_item WHERE uuid='trip'", []).unwrap();
+    delivery::schedule(&db, now, &cfg).unwrap();
+    let (others, items) = waking_jobs(&db, &cfg, None).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["title"], "第二件事");
+    finalize_woken(&db, &others).unwrap();
+    defer_failed_wakes(&db, &stages, "余额不足", now.timestamp()).unwrap();
+    assert!(!pending(&db, &cfg).unwrap());
+    resume_paused_wakes(&db).unwrap();
+    assert_eq!(waking_jobs(&db, &cfg, None).unwrap().0, stages);
+    finalize_woken(&db, &stages).unwrap();
+    assert_eq!(db.query_row("SELECT count(*) FROM butler_proactive_wake_retry", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}

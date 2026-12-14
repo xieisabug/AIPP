@@ -361,6 +361,7 @@ async fn run_internal(
     }
     let mut conn = connection(app)?;
     let run_id = uuid::Uuid::new_v4().to_string();
+    let mut waking_stages = Vec::new();
     let result = run_batch(
         app,
         &mut conn,
@@ -368,14 +369,19 @@ async fn run_internal(
         manual,
         target_watch_id,
         &run_id,
+        &mut waking_stages,
     )
     .await;
     if let Err(e) = &result {
-        let changed = conn.execute(
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let error = format!("{e:#}");
+        let summary = topics::defer_failed_wakes(&tx, &waking_stages, &error, Local::now().timestamp())?;
+        let changed = tx.execute(
             "UPDATE butler_proactive_run SET status='failed',summary=?2,finished_at=unixepoch()
              WHERE id=?1 AND status='running'",
-            params![run_id, format!("{e:#}")],
+            params![run_id, summary],
         )?;
+        tx.commit()?;
         if changed > 0 {
             let _ = app.emit("butler_proactive_changed", ());
             cleanup(&mut conn)?;
@@ -391,6 +397,7 @@ async fn run_batch(
     manual: bool,
     target_watch_id: Option<i64>,
     run_id: &str,
+    waking_stages: &mut Vec<(String, i64)>,
 ) -> Result<String> {
     let cfg = super::effective_config(conn, stored.clone())?;
     let interrupted = conn.execute(
@@ -532,14 +539,19 @@ async fn run_batch(
         let _ = app.emit("butler_proactive_changed", ());
     }
 
+    let waking_items = if deep_cursor && target_watch_id.is_none() {
+        if manual {
+            topics::resume_paused_wakes(conn)?;
+        }
+        let (stages, items) = topics::waking_jobs(conn, &cfg, None)?;
+        *waking_stages = stages;
+        items
+    } else {
+        Vec::new()
+    };
     let active_watches = watch::list(conn, false)?;
     let (memories, tracked, recent_notes) =
         collect_context_snapshot(conn, &cfg, chief, &rows)?;
-    let (waking_stages, waking_items) = if deep_cursor {
-        topics::waking_jobs(conn, &cfg, None)?
-    } else {
-        (Vec::new(), Vec::new())
-    };
     let recent_activity = delta::enrich_sources(conn, &rows, &assistant_names);
     let today = Local::now().date_naive();
 
@@ -644,7 +656,7 @@ async fn run_batch(
         ensure!(config(app)? == stored, "整理期间设置已改变，本批次保留待重新扫描");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         delta::advance(&tx, &rows, tier)?;
-        topics::finalize_woken(&tx, &waking_stages)?;
+        topics::finalize_woken(&tx, waking_stages)?;
         if !dirty_memory_scopes.is_empty() {
             let tidied_scopes: Vec<Scope> = dirty_memory_scopes
                 .iter()
