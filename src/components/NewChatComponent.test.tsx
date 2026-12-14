@@ -31,7 +31,7 @@ describe("NewChatComponent Agent Plan mode", () => {
         layout.isMobilePlatform = false;
     });
 
-    it("retains an explicit removal from the assistant's default workspace list", async () => {
+    it("keeps workspaces collapsed behind the icon trigger until opened and retains explicit removals", async () => {
         const workspaces = ["app", "lib"].map((name, index) => ({
             slot_key: name, path: `E:/${name}`, repo_name: name, is_primary: index === 0,
             source: "assistant_workspace", exists: true, trusted: true,
@@ -45,18 +45,27 @@ describe("NewChatComponent Agent Plan mode", () => {
         render(<NewChatComponent selectedText="" selectedAssistant={1} setSelectedAssistant={vi.fn()}
             assistants={[{ id: 1, name: "Agent", assistant_type: 4 }]} selectedModel="" selectedEffort=""
             onAgentConfigChange={vi.fn()} onInitialWorkspacesChange={onChange} />);
+        const trigger = await screen.findByRole("button", { name: "配置本次对话工作区" });
+        expect(trigger).toHaveAttribute("aria-expanded", "false");
+        expect(trigger).toHaveAttribute("title", "本次对话工作区：app 等 2 个目录");
+        expect(screen.queryByTitle("移除工作区")).not.toBeInTheDocument();
+        expect(screen.queryByText("本次对话工作区")).not.toBeInTheDocument();
+
+        fireEvent.click(trigger);
+        expect(trigger).toHaveAttribute("aria-expanded", "true");
         fireEvent.click(await screen.findByTitle("移除工作区"));
         expect(onChange).toHaveBeenLastCalledWith([
             expect.objectContaining({ slot_key: "app", is_primary: true }),
             expect.objectContaining({ slot_key: "lib", origin: "removed", trusted: false }),
         ]);
+        expect(trigger).toHaveAttribute("title", "本次对话工作区：app（已调整）");
     });
 
     it("adds a mixed selection to the draft once and preserves its primary workspace", async () => {
         vi.mocked(open).mockResolvedValueOnce(["D:/PRIMARY/", "D:/repo", "D:/notes"]);
         invokeMock.mockImplementation(async (command, args) => {
             if (command === "get_assistant_workspaces_preview") return { multi_workspace: true, workspaces: [
-                { path: "D:/primary", slot_key: "primary", is_primary: true, repo_name: "primary", trusted: true },
+                { path: "D:/primary", slot_key: "primary", is_primary: true, repo_name: "primary", exists: true, trusted: true },
             ] };
             if (command === "list_repo_worktrees") {
                 if (args.repoPath === "D:/notes") throw new Error("not a Git repository");
@@ -66,15 +75,40 @@ describe("NewChatComponent Agent Plan mode", () => {
             return [];
         });
         const onChange = vi.fn();
+        const user = userEvent.setup();
         render(<NewChatComponent selectedText="" selectedAssistant={1} setSelectedAssistant={vi.fn()}
             assistants={[{ id: 1, name: "助手", assistant_type: 0 }]} selectedModel="" selectedEffort=""
             onAgentConfigChange={vi.fn()} onInitialWorkspacesChange={onChange} />);
-        await userEvent.setup().click(await screen.findByRole("button", { name: "添加目录" }));
+        await user.click(await screen.findByRole("button", { name: "配置本次对话工作区" }));
+        await user.click(await screen.findByRole("button", { name: "添加目录" }));
         await waitFor(() => expect(onChange).toHaveBeenLastCalledWith([
             expect.objectContaining({ path: "D:/primary", is_primary: true }),
             expect.objectContaining({ path: "D:/repo", origin: "added", sort_order: 1 }),
             expect.objectContaining({ path: "D:/notes", origin: "added", sort_order: 2 }),
         ]));
+    });
+
+    it("closes the workspace dialog when switching assistants", async () => {
+        invokeMock.mockImplementation(async (command: string, args?: { assistantId?: number }) => {
+            if (command === "get_assistant_workspaces_preview") {
+                return { multi_workspace: true, workspaces: args?.assistantId === 1 ? [
+                    { path: "E:/aipp", slot_key: "aipp", is_primary: true, repo_name: "aipp", exists: true, trusted: true },
+                ] : [] };
+            }
+            if (command === "get_assistant") return { assistant: { assistant_type: 0 }, model: [], model_configs: [] };
+            return [];
+        });
+        const assistants = [{ id: 1, name: "助手一", assistant_type: 0 }, { id: 2, name: "助手二", assistant_type: 0 }];
+        const { rerender } = render(<NewChatComponent selectedText="" selectedAssistant={1} setSelectedAssistant={vi.fn()}
+            assistants={assistants} selectedModel="" selectedEffort="" onAgentConfigChange={vi.fn()} />);
+        fireEvent.click(await screen.findByRole("button", { name: "配置本次对话工作区" }));
+        expect(await screen.findByText("本次对话工作区")).toBeVisible();
+
+        rerender(<NewChatComponent selectedText="" selectedAssistant={2} setSelectedAssistant={vi.fn()}
+            assistants={assistants} selectedModel="" selectedEffort="" onAgentConfigChange={vi.fn()} />);
+        await waitFor(() => expect(screen.queryByText("本次对话工作区")).not.toBeInTheDocument());
+        const trigger = await screen.findByRole("button", { name: "配置本次对话工作区" });
+        expect(trigger).toHaveAttribute("title", "本次对话工作区（未添加）");
     });
 
     it("updates the open Codex picker without resetting the chosen model or effort", async () => {

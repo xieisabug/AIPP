@@ -4,6 +4,13 @@ import {
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup,
     DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
+import {
+    Dialog,
+    CompactDialogContent,
+    CompactDialogHeader,
+    CompactDialogBody,
+    CompactDialogFooter,
+} from "./ui/dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Button } from "./ui/button";
 import { useIsMobile } from "../hooks/use-mobile";
@@ -12,7 +19,7 @@ import { isMobileExecutableAssistantType } from "../lib/mobileUnsupported";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { navigateMobileConfig } from "@/mobile/navigation";
-import { Check, ChevronDown, Cpu, Brain, CircleAlert, FolderGit2, FolderPlus, GitBranch, Plus, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, Cpu, Brain, CircleAlert, FolderGit2, FolderOpen, FolderPlus, FolderTree, GitBranch, GitFork, Plus, X } from "lucide-react";
 import { newWorkspaceDirectories, selectWorkspaceDirectories, workspaceAddMessage, workspacePathKey } from "@/utils/workspaceDirectories";
 import type {
     AssistantWorkspacesPreview,
@@ -168,6 +175,8 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     const [setupGuide, setSetupGuide] = useState<SetupGuide | null>(null);
     const [wsPreview, setWsPreview] = useState<AssistantWorkspacesPreview | null>(null);
     const [draftWorkspaces, setDraftWorkspaces] = useState<WorkspaceEntryInfo[]>([]);
+    const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
+    const [hasWorkspaceCustomized, setHasWorkspaceCustomized] = useState(false);
     const draftRef = useRef(draftWorkspaces);
     const selectionVersion = useRef(0);
     const [addingDirectories, setAddingDirectories] = useState(false);
@@ -179,6 +188,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     const emitDraftWorkspaces = (list: WorkspaceEntryInfo[]) => {
         draftRef.current = list;
         setDraftWorkspaces(list);
+        setHasWorkspaceCustomized(true);
         const entries: ConversationWorkspaceInput[] = list.map((w, idx) => ({
             slot_key: w.slot_key,
             path: w.path,
@@ -200,6 +210,9 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
         let cancelled = false;
         selectionVersion.current++;
         setAddingDirectories(false);
+        setWorkspaceDialogOpen(false);
+        setWtPopoverSlot(null);
+        setHasWorkspaceCustomized(false);
         draftRef.current = [];
         setWsPreview(null);
         setDraftWorkspaces([]);
@@ -399,6 +412,24 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     // 移动平台不需要拖动区域（桌面窄窗口仍保持可拖动）
     const dragProps = isMobilePlatform ? {} : { "data-tauri-drag-region": true };
 
+    const showWorkspaceEntry = !isMobilePlatform && Boolean(wsPreview) && (draftWorkspaces.length > 0 || Boolean(wsPreview?.multi_workspace));
+    const hasMissingWorkspace = draftWorkspaces.some((entry) => !entry.exists);
+    const primaryWorkspace = draftWorkspaces[0];
+    const workspaceTriggerTitle = (() => {
+        if (!primaryWorkspace) {
+            return hasWorkspaceCustomized ? "本次对话工作区：已清空" : "本次对话工作区（未添加）";
+        }
+        const branchPart = primaryWorkspace.branch
+            ? ` (${primaryWorkspace.is_worktree ? `WT·${primaryWorkspace.branch}` : primaryWorkspace.branch})`
+            : "";
+        const base = draftWorkspaces.length > 1
+            ? `本次对话工作区：${primaryWorkspace.repo_name}${branchPart} 等 ${draftWorkspaces.length} 个目录`
+            : `本次对话工作区：${primaryWorkspace.repo_name}${branchPart}`;
+        if (hasMissingWorkspace) return `${base}（有目录不存在）`;
+        if (hasWorkspaceCustomized) return `${base}（已调整）`;
+        return base;
+    })();
+
     return (
         <div
             className={`relative flex h-full min-h-0 flex-col items-center justify-center select-none p-10 theme-background-image ${
@@ -490,148 +521,215 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                     {configError ? <span className="text-xs text-muted-foreground">{configError}</span> : null}
                 </div>
             ) : null}
-            {!isMobilePlatform && wsPreview && (draftWorkspaces.length > 0 || wsPreview.multi_workspace) ? (
-                <div
-                    className="mt-3 flex w-88 max-w-full flex-col gap-1.5 rounded-lg border border-border bg-background/70 p-2.5 text-left"
-                    data-aipp-slot="chat-new-conversation-workspaces"
-                >
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                        <span>本次对话工作区{wsPreview.is_agent ? "（发第一条后锁定主目录）" : ""}</span>
-                        {wsPreview.multi_workspace ? (
-                            <button
-                                type="button"
-                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-foreground hover:bg-muted"
-                                disabled={addingDirectories}
-                                onClick={() => void handleAddExtraWorkspace()}
-                            >
-                                <FolderPlus className="h-3 w-3" />
-                                添加目录
-                            </button>
+            {showWorkspaceEntry ? (
+                <div className="mt-1 flex w-88 max-w-full justify-end">
+                    <button
+                        type="button"
+                        aria-label="配置本次对话工作区"
+                        aria-haspopup="dialog"
+                        aria-expanded={workspaceDialogOpen}
+                        title={workspaceTriggerTitle}
+                        data-aipp-slot="chat-new-conversation-workspace-trigger"
+                        onClick={() => setWorkspaceDialogOpen(true)}
+                        className={`aipp-icon-button relative flex h-8 w-8 items-center justify-center rounded-md outline-none transition-colors hover:bg-muted/70 hover:text-foreground focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 ${
+                            hasMissingWorkspace
+                                ? "text-destructive/80"
+                                : hasWorkspaceCustomized
+                                    ? "text-foreground/75"
+                                    : "text-muted-foreground/45"
+                        }`}
+                    >
+                        <FolderTree className="h-4 w-4" />
+                        {hasMissingWorkspace ? (
+                            <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-destructive" aria-hidden />
+                        ) : hasWorkspaceCustomized ? (
+                            <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-primary" aria-hidden />
                         ) : null}
-                    </div>
-                    {draftWorkspaces.map((entry, idx) => (
-                        <div
-                            key={`${entry.slot_key}-${idx}`}
-                            className="flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1.5 text-xs"
-                        >
-                            <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                            <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1">
-                                    <span className="truncate font-medium">{entry.repo_name}</span>
-                                    {wsPreview.multi_workspace && draftWorkspaces.length > 1 ? (
-                                        <span className={`shrink-0 rounded px-1 text-[10px] ${idx === 0 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
-                                            {idx === 0 ? "主" : "附"}
-                                        </span>
-                                    ) : null}
-                                    {entry.branch ? (
-                                        <span className="shrink-0 truncate rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
-                                            {entry.is_worktree ? `WT·${entry.branch}` : entry.branch}
-                                        </span>
-                                    ) : null}
+                    </button>
+                </div>
+            ) : null}
+            {showWorkspaceEntry && wsPreview ? (
+                <Dialog
+                    open={workspaceDialogOpen}
+                    onOpenChange={(open) => {
+                        setWorkspaceDialogOpen(open);
+                        if (!open) setWtPopoverSlot(null);
+                    }}
+                >
+                    <CompactDialogContent
+                        className="sm:max-w-[440px]"
+                        data-aipp-slot="chat-new-conversation-workspaces"
+                    >
+                        <CompactDialogHeader
+                            icon={<FolderTree className="h-4 w-4" />}
+                            title="本次对话工作区"
+                            subtitle={wsPreview.is_agent ? "发第一条后锁定主目录" : undefined}
+                            description={wsPreview.is_agent
+                                ? "配置本次对话的工作目录，发送第一条消息后主目录将被锁定。"
+                                : "为本次对话附加或调整工作区目录。"}
+                        />
+                        <CompactDialogBody className="space-y-2.5">
+                            {draftWorkspaces.length === 0 ? (
+                                <div className="rounded-md border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
+                                    暂未添加工作区目录。添加后，助手可在本次对话中访问所选目录。
                                 </div>
-                                <div className="truncate font-mono text-[10px] text-muted-foreground" title={entry.path}>
-                                    {entry.path}
-                                </div>
-                            </div>
-                            {entry.is_repo ? (
-                                <Popover
-                                    open={wtPopoverSlot === idx}
-                                    onOpenChange={(open) => {
-                                        if (open) handleOpenSlotWorktrees(idx, entry);
-                                        else setWtPopoverSlot(null);
-                                    }}
-                                >
-                                    <PopoverTrigger asChild>
-                                        <button
-                                            type="button"
-                                            className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
-                                        >
-                                            工作树 ▾
-                                        </button>
-                                    </PopoverTrigger>
-                                    <PopoverContent align="end" className="w-72 p-1">
-                                        <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
-                                            {entry.repo_name} 的工作目录
-                                        </div>
-                                        {repoWorktrees === null ? (
-                                            <div className="px-2 py-3 text-center text-xs text-muted-foreground">读取中…</div>
-                                        ) : (
-                                            repoWorktrees.worktrees.map((wt) => {
-                                                const active = wt.path.toLowerCase() === entry.path.toLowerCase();
-                                                return (
-                                                    <button
-                                                        key={wt.path}
-                                                        type="button"
-                                                        className={`flex w-full items-start gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent ${active ? "bg-accent" : ""}`}
-                                                        onClick={() => {
-                                                            const next = draftWorkspaces.map((item, i) =>
-                                                                i === idx
-                                                                    ? {
-                                                                          ...item,
-                                                                          path: wt.path,
-                                                                          worktree_id: wt.worktree_id,
-                                                                          is_worktree: !wt.is_main,
-                                                                          branch: wt.branch,
-                                                                      }
-                                                                    : item
-                                                            );
-                                                            emitDraftWorkspaces(next);
-                                                            setWtPopoverSlot(null);
+                            ) : (
+                                <div className="flex flex-col gap-1.5">
+                                    {draftWorkspaces.map((entry, idx) => {
+                                        const EntryIcon = entry.is_worktree
+                                            ? GitFork
+                                            : entry.is_repo
+                                                ? FolderGit2
+                                                : FolderOpen;
+                                        return (
+                                            <div
+                                                key={`${entry.slot_key}-${idx}`}
+                                                className="flex items-center gap-2 rounded-md border border-border bg-card px-2.5 py-2 text-xs"
+                                            >
+                                                <EntryIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="flex items-center gap-1.5">
+                                                        <span className="truncate font-medium">{entry.repo_name}</span>
+                                                        {wsPreview.multi_workspace && draftWorkspaces.length > 1 ? (
+                                                            <span className={`shrink-0 rounded px-1 text-[10px] ${idx === 0 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}>
+                                                                {idx === 0 ? "主" : "附"}
+                                                            </span>
+                                                        ) : null}
+                                                        {entry.branch ? (
+                                                            <span className="shrink-0 truncate rounded bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+                                                                {entry.is_worktree ? `WT·${entry.branch}` : entry.branch}
+                                                            </span>
+                                                        ) : null}
+                                                        {!entry.exists ? (
+                                                            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-destructive" aria-label="目录不存在" />
+                                                        ) : null}
+                                                    </div>
+                                                    <div className="truncate font-mono text-[11px] text-muted-foreground" title={entry.path}>
+                                                        {entry.path}
+                                                    </div>
+                                                </div>
+                                                {entry.is_repo ? (
+                                                    <Popover
+                                                        open={wtPopoverSlot === idx}
+                                                        onOpenChange={(open) => {
+                                                            if (open) handleOpenSlotWorktrees(idx, entry);
+                                                            else setWtPopoverSlot(null);
                                                         }}
                                                     >
-                                                        <Check className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${active ? "opacity-100" : "opacity-0"}`} />
-                                                        <div className="min-w-0 flex-1">
-                                                            <div className="flex items-center gap-1">
-                                                                <span className="truncate font-medium">
-                                                                    {wt.is_main ? "原目录" : wt.branch || "工作树"}
-                                                                </span>
-                                                                {wt.is_main && wt.branch ? (
-                                                                    <span className="rounded bg-muted px-1 font-mono text-[10px]">{wt.branch}</span>
-                                                                ) : null}
+                                                        <PopoverTrigger asChild>
+                                                            <button
+                                                                type="button"
+                                                                className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                                                            >
+                                                                工作树 ▾
+                                                            </button>
+                                                        </PopoverTrigger>
+                                                        <PopoverContent align="end" className="w-72 p-1">
+                                                            <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                                                                {entry.repo_name} 的工作目录
                                                             </div>
-                                                            <div className="truncate font-mono text-[10px] text-muted-foreground">{wt.path}</div>
-                                                        </div>
+                                                            {repoWorktrees === null ? (
+                                                                <div className="px-2 py-3 text-center text-xs text-muted-foreground">读取中…</div>
+                                                            ) : (
+                                                                repoWorktrees.worktrees.map((wt) => {
+                                                                    const active = wt.path.toLowerCase() === entry.path.toLowerCase();
+                                                                    return (
+                                                                        <button
+                                                                            key={wt.path}
+                                                                            type="button"
+                                                                            className={`flex w-full items-start gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent ${active ? "bg-accent" : ""}`}
+                                                                            onClick={() => {
+                                                                                const next = draftWorkspaces.map((item, i) =>
+                                                                                    i === idx
+                                                                                        ? {
+                                                                                              ...item,
+                                                                                              path: wt.path,
+                                                                                              worktree_id: wt.worktree_id,
+                                                                                              is_worktree: !wt.is_main,
+                                                                                              branch: wt.branch,
+                                                                                          }
+                                                                                        : item
+                                                                                );
+                                                                                emitDraftWorkspaces(next);
+                                                                                setWtPopoverSlot(null);
+                                                                            }}
+                                                                        >
+                                                                            <Check className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${active ? "opacity-100" : "opacity-0"}`} />
+                                                                            <div className="min-w-0 flex-1">
+                                                                                <div className="flex items-center gap-1">
+                                                                                    <span className="truncate font-medium">
+                                                                                        {wt.is_main ? "原目录" : wt.branch || "工作树"}
+                                                                                    </span>
+                                                                                    {wt.is_main && wt.branch ? (
+                                                                                        <span className="rounded bg-muted px-1 font-mono text-[10px]">{wt.branch}</span>
+                                                                                    ) : null}
+                                                                                </div>
+                                                                                <div className="truncate font-mono text-[10px] text-muted-foreground">{wt.path}</div>
+                                                                            </div>
+                                                                        </button>
+                                                                    );
+                                                                })
+                                                            )}
+                                                            <div className="my-1 border-t border-border" />
+                                                            <button
+                                                                type="button"
+                                                                className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-xs hover:bg-accent"
+                                                                onClick={() => {
+                                                                    setWtPopoverSlot(null);
+                                                                    setCreateWtTarget({
+                                                                        idx,
+                                                                        repoPath: entry.repo_root || entry.path,
+                                                                        repoName: entry.repo_name,
+                                                                    });
+                                                                }}
+                                                            >
+                                                                <GitBranch className="h-3.5 w-3.5" />
+                                                                新建工作树…
+                                                            </button>
+                                                        </PopoverContent>
+                                                    </Popover>
+                                                ) : null}
+                                                {(!wsPreview.is_agent || idx > 0) ? (
+                                                    <button
+                                                        type="button"
+                                                        className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
+                                                        title="移除工作区"
+                                                        onClick={() => emitDraftWorkspaces(draftWorkspaces.filter((_, i) => i !== idx))}
+                                                    >
+                                                        <X className="h-3.5 w-3.5" />
                                                     </button>
-                                                );
-                                            })
-                                        )}
-                                        <div className="my-1 border-t border-border" />
-                                        <button
-                                            type="button"
-                                            className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-xs hover:bg-accent"
-                                            onClick={() => {
-                                                setWtPopoverSlot(null);
-                                                setCreateWtTarget({
-                                                    idx,
-                                                    repoPath: entry.repo_root || entry.path,
-                                                    repoName: entry.repo_name,
-                                                });
-                                            }}
-                                        >
-                                            <GitBranch className="h-3.5 w-3.5" />
-                                            新建工作树…
-                                        </button>
-                                    </PopoverContent>
-                                </Popover>
+                                                ) : null}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                            {wsPreview.is_agent && !wsPreview.multi_workspace ? (
+                                <p className="text-xs text-muted-foreground">
+                                    当前 Agent 仅支持单个工作目录；可在上方为该目录选择或新建工作树。
+                                </p>
                             ) : null}
-                            {(!wsPreview.is_agent || idx > 0) ? (
-                                <button
+                        </CompactDialogBody>
+                        <CompactDialogFooter>
+                            {wsPreview.multi_workspace ? (
+                                <Button
                                     type="button"
-                                    className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
-                                    title="移除工作区"
-                                    onClick={() => emitDraftWorkspaces(draftWorkspaces.filter((_, i) => i !== idx))}
+                                    size="sm"
+                                    variant="outline"
+                                    className="mr-auto"
+                                    disabled={addingDirectories}
+                                    onClick={() => void handleAddExtraWorkspace()}
                                 >
-                                    <X className="h-3.5 w-3.5" />
-                                </button>
+                                    <FolderPlus className="h-3.5 w-3.5" />
+                                    添加目录
+                                </Button>
                             ) : null}
-                        </div>
-                    ))}
-                    {wsPreview.is_agent && !wsPreview.multi_workspace ? (
-                        <div className="px-0.5 text-[11px] text-muted-foreground">
-                            当前 Agent 仅支持单个工作目录；可在上方为该目录选择工作树。
-                        </div>
-                    ) : null}
-                </div>
+                            <Button type="button" size="sm" onClick={() => setWorkspaceDialogOpen(false)}>
+                                完成
+                            </Button>
+                        </CompactDialogFooter>
+                    </CompactDialogContent>
+                </Dialog>
             ) : null}
             {createWtTarget ? (
                 <WorktreeCreateDialog
