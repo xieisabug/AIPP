@@ -120,6 +120,19 @@ fn stored_config(db: &SystemDatabase) -> Result<Config> {
     Config::validate(&config)?;
     Ok(config)
 }
+pub(crate) fn is_light_scout(app: &AppHandle, session: Option<i64>) -> Result<bool> {
+    let Some(session) = session else { return Ok(false) };
+    running_scout(&connection(app)?, session)
+}
+
+fn running_scout(conn: &Connection, session: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM butler_proactive_run WHERE conversation_id=?1
+         AND status='running' AND json_extract(trace_json,'$.tier')='light_only')",
+        [session], |r| r.get(0),
+    )?)
+}
+
 pub(crate) fn allow_notifications(app: &AppHandle) -> Result<bool> {
     Ok(config(app)?.allow_notifications)
 }

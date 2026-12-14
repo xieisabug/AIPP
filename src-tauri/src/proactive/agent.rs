@@ -39,7 +39,7 @@ pub(super) struct ExecutionOutput {
     pub tool_calls_total: usize,
 }
 
-/// 轻量单轮文本调用：用于小模型初筛（`ACT`/`QUIET`）与联系人提醒文案润色。
+/// 轻量单轮文本调用：用于联系人提醒文案润色。
 pub(super) async fn chat_simple(
     app: &AppHandle,
     session: Option<i64>,
@@ -102,7 +102,7 @@ pub(super) fn parse_native_assistant_id(selection: &str) -> Option<i64> {
 
 /// 轻量侦察多轮执行入口：使用全局轻量/管家辅助模型运行完整多轮循环（动态 MCP + 全量 Skills + 充足 max_tokens），
 /// 注入 `proactive_escalate` 以便遇到复杂/高风险线索时无缝交接给主力整理执行者。
-/// 若所选轻量模型属于本机智能体（无直接无头 API 通道），自动平滑退化为单轮文本判断。
+/// 本机智能体通过独立后台会话执行，模型选择只对本轮生效。
 pub(super) async fn execute_light_scout(
     app: &AppHandle,
     session: i64,
@@ -112,11 +112,19 @@ pub(super) async fn execute_light_scout(
     system: &str,
     user_input: &str,
 ) -> Result<ExecutionOutput> {
-    let (_, provider_id) = resolve_llm_selection(app, selection).await?;
-    let provider = LLMDatabase::new(app)?.get_llm_provider(provider_id)?;
-    if crate::db::llm_db::is_local_agent_api_type(&provider.api_type) {
-        let text = chat_simple(app, Some(session), selection, system, user_input).await?;
-        return Ok(ExecutionOutput { final_text: text, tool_calls_total: 0 });
+    let (code, provider_id) = resolve_llm_selection(app, selection).await?;
+    let local = {
+        let db = LLMDatabase::new(app)?;
+        let provider = db.get_provider_for_request(provider_id)?;
+        let local = crate::db::llm_db::is_local_agent_api_type(&provider.api_type);
+        if local {
+            db.get_light_model(&provider_id, &code)?;
+        }
+        local
+    };
+    if local {
+        let model = format!("{code}%%{provider_id}");
+        return execute_native_agent(app, session, chief, system, user_input, Some(model)).await;
     }
     execute_llm_loop_with_selection(
         app,
@@ -153,7 +161,7 @@ pub(super) async fn execute(
         parse_native_assistant_id(&cfg.deep_model)
     };
     if let Some(assistant_id) = native {
-        execute_native_agent(app, session, assistant_id, system, user_input).await
+        execute_native_agent(app, session, assistant_id, system, user_input, None).await
     } else {
         execute_llm_loop_with_selection(
             app,
@@ -371,6 +379,7 @@ async fn execute_native_agent(
     assistant_id: i64,
     system: &str,
     user_input: &str,
+    scout_model: Option<String>,
 ) -> Result<ExecutionOutput> {
     if cfg!(mobile) {
         anyhow::bail!("移动端不支持使用本地原生 Agent 执行主动整理");
@@ -378,7 +387,7 @@ async fn execute_native_agent(
     let assistant_detail = crate::api::assistant_api::get_assistant(app.clone(), assistant_id)
         .map_err(|e| anyhow!("读取原生 Agent 助手 #{assistant_id} 失败：{e}"))?;
     ensure!(
-        assistant_detail.assistant.assistant_type == Some(4),
+        scout_model.is_some() || assistant_detail.assistant.assistant_type == Some(4),
         "所选助手「{}」不是原生 Agent 助手",
         assistant_detail.assistant.name
     );
@@ -410,6 +419,11 @@ async fn execute_native_agent(
         .map_err(|e| anyhow!("获取原生 Agent 执行窗口失败：{e}"))?;
     let feature_configs = app.state::<crate::FeatureConfigState>().config_feature_map.lock().await.clone();
     let messages = vec![("user".to_string(), user_input.to_string(), Vec::new())];
+    let timeout_secs = if scout_model.is_some() {
+        LIGHT_SCOUT_TOTAL_TIMEOUT_SECS
+    } else {
+        PROACTIVE_TOTAL_TIMEOUT_SECS
+    };
     let overrides = None;
     let request = crate::api::ai::agent_driver::AgentTurnRequest {
         assistant: &assistant_detail,
@@ -418,7 +432,7 @@ async fn execute_native_agent(
         source_message_id: Some(user_msg.id),
         prompt: user_input.to_string(),
         display_prompt: user_input.to_string(),
-        override_model_id: None,
+        override_model_id: scout_model,
         overrides: &overrides,
         feature_configs: &feature_configs,
         messages: &messages,
@@ -430,7 +444,7 @@ async fn execute_native_agent(
             if let Some(err) = resp.error_message {
                 Err(anyhow!("原生 Agent 启动失败：{err}"))
             } else {
-                wait_native_turn_completion(app, session, user_msg.id).await
+                wait_native_turn_completion(app, session, user_msg.id, timeout_secs).await
             }
         }
         Err(err) => Err(anyhow!("原生 Agent 派发失败：{err}")),
@@ -440,12 +454,13 @@ async fn execute_native_agent(
     result
 }
 
-async fn wait_native_turn_completion(app: &AppHandle, session: i64, user_msg_id: i64) -> Result<ExecutionOutput> {
-    let deadline = Instant::now() + Duration::from_secs(PROACTIVE_TOTAL_TIMEOUT_SECS);
+async fn wait_native_turn_completion(app: &AppHandle, session: i64, user_msg_id: i64, timeout_secs: u64) -> Result<ExecutionOutput> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let activity = app.state::<crate::ConversationActivityManager>();
     loop {
         if Instant::now() >= deadline {
-            anyhow::bail!("原生 Agent 主动整理超过 {PROACTIVE_TOTAL_TIMEOUT_SECS} 秒");
+            ai::agent_driver::unattended::stop_background_turn(app, session).await;
+            anyhow::bail!("原生 Agent 主动整理超过 {timeout_secs} 秒");
         }
         if !activity.get_runtime_state(session).await.is_running {
             let conn = super::connection(app)?;

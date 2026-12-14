@@ -779,3 +779,15 @@ fn test_memory_hygiene_dirty_scopes_merge_multi_source_guard_and_undo() {
     .unwrap();
     assert_eq!(merged_manual.content, "Rust 编码与长期原则合并");
 }
+
+#[test]
+fn native_escalation_is_only_offered_to_the_active_scout() {
+    let db = db();
+    db.execute("INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at,trace_json)
+        VALUES('scout','patrol','running',10,unixepoch(),json_object('tier','light_only'))", []).unwrap();
+    assert!(super::running_scout(&db, 10).unwrap());
+    assert!(!super::running_scout(&db, 11).unwrap());
+    runner::attach_deep_session(&db, "scout", 11).unwrap();
+    assert!(!super::running_scout(&db, 10).unwrap());
+    assert!(!super::running_scout(&db, 11).unwrap());
+}

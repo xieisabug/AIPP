@@ -519,9 +519,9 @@ async fn run_batch(
         let session = tx.last_insert_rowid();
         watch::begin_checks(&tx, &due_watches, run_id, now_ts)?;
         tx.execute(
-            "INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at,scanned)
-             VALUES(?1,?2,'running',?3,unixepoch(),?4)",
-            params![run_id, kind, session, rows.len()],
+            "INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at,scanned,trace_json)
+             VALUES(?1,?2,'running',?3,unixepoch(),?4,json_object('tier',?5))",
+            params![run_id, kind, session, rows.len(), if deep_cursor { "deep_only" } else { "light_only" }],
         )?;
         let due_watches = watch::pending_checks(&tx, run_id)?;
         ensure!(target_watch_id.is_none() || !due_watches.is_empty(), "关注对象已变更，请刷新后重试");

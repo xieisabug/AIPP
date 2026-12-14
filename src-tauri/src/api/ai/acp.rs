@@ -294,7 +294,7 @@ pub fn build_selected_mcp_tools_with_catalog(
             &mut servers,
             allow_notifications,
             allow_scheduled_tasks,
-            false,
+            crate::proactive::is_light_scout(app_handle, conversation_id).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         dynamic_catalog = collect_native_dynamic_mcp_catalog(&servers);
