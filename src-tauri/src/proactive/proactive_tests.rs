@@ -304,6 +304,51 @@ fn test_proactive_quiet_window_and_budget_independent_digest() {
 }
 
 #[test]
+fn test_proactive_native_failure_is_terminal_even_after_partial_reply() {
+    let db = db();
+    db.execute_batch(
+        "INSERT INTO message(conversation_id,parent_id,message_type,content,finish_time)
+         VALUES(10,1,'response','处理中',NULL), (11,1,'error','其他会话',CURRENT_TIMESTAMP);",
+    ).unwrap();
+    assert!(agent::native_turn_result(&db, 10, 1).unwrap().is_none());
+    db.execute("UPDATE message SET finish_time=CURRENT_TIMESTAMP WHERE parent_id=1", []).unwrap();
+    assert_eq!(agent::native_turn_result(&db, 10, 1).unwrap().unwrap().final_text, "处理中");
+    db.execute_batch(
+        "INSERT INTO message(conversation_id,parent_id,message_type,content,finish_time)
+         VALUES(10,1,'error','连接中断',CURRENT_TIMESTAMP), (10,2,'response','其他回合',CURRENT_TIMESTAMP);",
+    ).unwrap();
+    let failure = agent::native_turn_result(&db, 10, 1).err().unwrap();
+    assert!(failure.to_string().contains("连接中断"));
+}
+
+#[test]
+fn test_proactive_retention_keeps_both_stages_for_thirty_runs() {
+    let mut db = db();
+    for day in 1..=31 {
+        let scout = day * 2 + 100;
+        let deep = scout + 1;
+        for session in [scout, deep] {
+            db.execute("INSERT INTO conversation(id,name,conversation_kind) VALUES(?1,'过程','butler_proactive_run')", [session]).unwrap();
+            db.execute("INSERT INTO message(conversation_id,message_type,content) VALUES(?1,'response','记录')", [session]).unwrap();
+        }
+        db.execute("INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at)
+            VALUES(?1,'patrol','running',?2,?1)", params![day, scout]).unwrap();
+        runner::attach_deep_session(&db, &day.to_string(), deep).unwrap();
+        db.execute("UPDATE butler_proactive_run SET status='failed' WHERE id=?1", [day]).unwrap();
+        runner::cleanup(&mut db).unwrap();
+    }
+    let retained: i64 = db.query_row(
+        "SELECT count(*) FROM butler_proactive_run r
+         JOIN message a ON a.conversation_id=json_extract(r.trace_json,'$.scout_conversation')
+         JOIN message b ON b.conversation_id=r.conversation_id
+         WHERE a.conversation_id+1=b.conversation_id AND json_extract(r.trace_json,'$.tier')='escalated'",
+        [], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(retained, 30);
+    assert_eq!(db.query_row("SELECT count(*) FROM message WHERE conversation_id IN (102,103)", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+}
+
+#[test]
 fn test_proactive_retention_keeps_only_final_brief_at_original_message_id() {
     let mut db = db();
     for day in 1..=31 {

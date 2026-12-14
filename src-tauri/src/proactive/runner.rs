@@ -633,10 +633,7 @@ async fn run_batch(
                     [chief],
                 )?;
                 let sid = tx.last_insert_rowid();
-                tx.execute(
-                    "UPDATE butler_proactive_run SET conversation_id=?2, summary='' WHERE id=?1",
-                    params![run_id, sid],
-                )?;
+                attach_deep_session(&tx, run_id, sid)?;
                 tx.commit()?;
                 sid
             };
@@ -780,16 +777,31 @@ pub(super) fn record_failure(conn: &Connection, kind: &str, error: &anyhow::Erro
     Ok(())
 }
 
+/// 切换工具写入的会话时保留侦察入口，深度阶段失败时也能回看两段过程。
+pub(super) fn attach_deep_session(conn: &Connection, run_id: &str, session: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE butler_proactive_run SET
+            trace_json=json_set(trace_json,'$.scout_conversation',conversation_id,'$.tier','escalated'),
+            conversation_id=?2, summary='' WHERE id=?1",
+        params![run_id, session],
+    )?;
+    Ok(())
+}
+
 pub(super) fn cleanup(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
     tx.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS expired_proactive(id INTEGER PRIMARY KEY);
         DELETE FROM expired_proactive;
-        INSERT INTO expired_proactive SELECT conversation_id FROM butler_proactive_run WHERE conversation_id IS NOT NULL
-        ORDER BY started_at DESC,rowid DESC LIMIT -1 OFFSET 30;
-        INSERT OR IGNORE INTO expired_proactive SELECT id FROM conversation
+        INSERT INTO expired_proactive
+        WITH retained AS (
+            SELECT conversation_id, json_extract(trace_json,'$.scout_conversation') AS scout
+            FROM butler_proactive_run WHERE conversation_id IS NOT NULL
+            ORDER BY started_at DESC,rowid DESC LIMIT 30
+        )
+        SELECT id FROM conversation
         WHERE conversation_kind='butler_proactive_run'
-        AND id NOT IN (SELECT conversation_id FROM butler_proactive_run WHERE conversation_id IS NOT NULL);
+        AND id NOT IN (SELECT conversation_id FROM retained UNION SELECT scout FROM retained WHERE scout IS NOT NULL);
         INSERT INTO conversation(name,conversation_kind,is_hidden_from_normal_chat_list)
         SELECT '管家预研简报','butler_proactive_brief',1 WHERE EXISTS(SELECT 1 FROM message m WHERE m.conversation_id IN (SELECT id FROM expired_proactive) AND m.id IN
         (SELECT prep_message_id FROM butler_proactive_item UNION SELECT brief_message_id FROM butler_proactive_delivery_queue))
@@ -798,7 +810,8 @@ pub(super) fn cleanup(conn: &mut Connection) -> Result<()> {
         WHERE conversation_id IN (SELECT id FROM expired_proactive) AND id IN (SELECT prep_message_id FROM butler_proactive_item UNION SELECT brief_message_id FROM butler_proactive_delivery_queue);
         DELETE FROM message WHERE conversation_id IN (SELECT id FROM expired_proactive);
         DELETE FROM conversation WHERE id IN (SELECT id FROM expired_proactive) AND conversation_kind='butler_proactive_run';
-        UPDATE butler_proactive_run SET conversation_id=NULL WHERE conversation_id IN (SELECT id FROM expired_proactive);",
+        UPDATE butler_proactive_run SET conversation_id=NULL,trace_json=json_remove(trace_json,'$.scout_conversation')
+        WHERE conversation_id IN (SELECT id FROM expired_proactive);",
     )?;
     tx.commit()?;
     Ok(())

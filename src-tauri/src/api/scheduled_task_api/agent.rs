@@ -170,14 +170,8 @@ async fn wait_for_turn(app: &tauri::AppHandle, conversation_id: i64, user_messag
 /// 这一轮最后一条已结束的回复（失败时智能体会把它改成 `error`）。
 fn finished_reply(app: &tauri::AppHandle, conversation_id: i64, user_message_id: i64) -> Option<(i64, String, String)> {
     let conn = ConversationDatabase::new(app).ok()?.get_connection().ok()?;
-    conn.query_row(
-        "SELECT id, message_type, content FROM message
-         WHERE conversation_id = ?1 AND parent_id = ?2 AND message_type IN ('response', 'error') AND finish_time IS NOT NULL
-         ORDER BY id DESC LIMIT 1",
-        rusqlite::params![conversation_id, user_message_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )
-    .ok()
+    crate::api::ai::agent_driver::unattended::finished_reply(&conn, conversation_id, user_message_id)
+        .ok().flatten()
 }
 
 /// 停止或超时前智能体已经写出的回复正文。

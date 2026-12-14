@@ -447,25 +447,28 @@ async fn wait_native_turn_completion(app: &AppHandle, session: i64, user_msg_id:
         if Instant::now() >= deadline {
             anyhow::bail!("原生 Agent 主动整理超过 {PROACTIVE_TOTAL_TIMEOUT_SECS} 秒");
         }
-        let running = activity.get_runtime_state(session).await.is_running;
-        let conn = super::connection(app)?;
-        let finished: Option<(String, Option<String>)> = conn
-            .query_row(
-                "SELECT content, finish_time FROM message WHERE conversation_id=?1 AND parent_id=?2 AND message_type='response' ORDER BY id DESC LIMIT 1",
-                rusqlite::params![session, user_msg_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok();
-        if let Some((content, Some(_))) = finished {
-            if !running {
-                let tool_calls_total: usize = conn
-                    .query_row("SELECT count(*) FROM mcp_tool_call WHERE conversation_id=?1", [session], |r| r.get(0))
-                    .unwrap_or(0);
-                return Ok(ExecutionOutput { final_text: content, tool_calls_total });
+        if !activity.get_runtime_state(session).await.is_running {
+            let conn = super::connection(app)?;
+            if let Some(output) = native_turn_result(&conn, session, user_msg_id)? {
+                return Ok(output);
             }
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
     }
+}
+
+pub(super) fn native_turn_result(
+    conn: &rusqlite::Connection,
+    session: i64,
+    user_msg_id: i64,
+) -> Result<Option<ExecutionOutput>> {
+    let reply = ai::agent_driver::unattended::finished_reply(conn, session, user_msg_id)?;
+    let Some((_, kind, content)) = reply else { return Ok(None) };
+    ensure!(kind != "error", "原生 Agent 执行失败：{content}");
+    let tool_calls_total = conn
+        .query_row("SELECT count(*) FROM mcp_tool_call WHERE conversation_id=?1", [session], |r| r.get(0))
+        .unwrap_or(0);
+    Ok(Some(ExecutionOutput { final_text: content, tool_calls_total }))
 }
 
 async fn release_native_session(app: &AppHandle, conversation_id: i64) {
