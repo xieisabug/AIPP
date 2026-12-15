@@ -90,18 +90,14 @@ export interface MessageElementEntry {
     groupControl: any;
 }
 
-function exchangeEntry(message: Message, isLatestTurn: boolean): MessageElementEntry {
+function exchangeEntry(message: Message): MessageElementEntry {
     if (message.message_type === "butler_report") return {
         messageId: message.id, groupControl: null,
         messageElement: <ReportBubble text={message.content} />,
     };
     if (message.butler_interaction) return {
         messageId: message.id, groupControl: null,
-        messageElement: (
-            <MessageTurnContext.Provider value={isLatestTurn}>
-                <div className="w-full">{message.butler_interaction}</div>
-            </MessageTurnContext.Provider>
-        ),
+        messageElement: <div className="w-full">{message.butler_interaction}</div>,
     };
     if (message.message_type === "butler_processing") {
         return {
@@ -436,7 +432,8 @@ export function useMessageListElements({
         let start = 0;
         for (let index = allDisplayMessages.length - 1; index >= 0; index--) {
             const message = allDisplayMessages[index];
-            if (message.message_type === "user" && !message.content?.startsWith("Tool execution results:\n")) {
+            if (message.message_type === "user" && !backgroundMessageKind(message)
+                && !message.content?.startsWith("Tool execution results:\n")) {
                 start = index + 1;
                 break;
             }
@@ -547,7 +544,7 @@ export function useMessageListElements({
         if (!isMergeAssistantMessages) {
             // 非合并模式：每条消息单独渲染
             const entries = allDisplayMessages.map((message) => {
-                if (message.message_type === "butler_report" || message.butler_interaction || message.butler_posts || message.message_type === "butler_processing") return exchangeEntry(message, latestTurnMessages.has(message));
+                if (message.message_type === "butler_report" || message.butler_interaction || message.butler_posts || message.message_type === "butler_processing") return exchangeEntry(message);
                 const custom = customEntry(message);
                 if (custom) return custom;
                 const streamEvent = streamingMessages.get(message.id);
@@ -703,7 +700,7 @@ export function useMessageListElements({
         for (const message of allDisplayMessages) {
             if (message.message_type === "butler_report" || message.butler_interaction || message.butler_posts || message.message_type === "butler_processing") {
                 flushGroup({ keepExpanded: false });
-                result.push(exchangeEntry(message, latestTurnMessages.has(message)));
+                result.push(exchangeEntry(message));
                 continue;
             }
             const custom = customEntry(message);
@@ -775,7 +772,6 @@ export function useMessageListElements({
         return result;
     }, [
         allDisplayMessages,
-        latestTurnMessages,
         streamingMessages,
         getGenerationGroupControl,
         shiningMessageIds,
@@ -894,6 +890,9 @@ export function useMessageListElements({
             if (message?.message_type === "user") turnKey = `user-${identity}`;
             const turn = { turnKey, ...(lastTurn ? { lastTurn: true } : {}) };
             const sourceMessage = message ?? allDisplayMessages[0];
+            // 一轮可包含多个气泡及独立交互行。群聊卡片挂在下一条发言之前，
+            // 挂在最新用户发言前的卡片仍属于上一轮。
+            const latest = latestTurnMessages.has(sourceMessage);
             const shouldKeepLive =
                 lastTurn
                 || sourceMessage?.message_type === "reasoning"
@@ -906,7 +905,7 @@ export function useMessageListElements({
                         messageId: segment.messageIds[segment.messageIds.length - 1],
                         messageIds: segment.messageIds,
                         estimatedHeight: segment.estimatedHeight,
-                        element: segment.element,
+                        element: <MessageTurnContext.Provider value={latest}>{segment.element}</MessageTurnContext.Provider>,
                         virtualizationMode,
                         joinsNext: index < segments.length - 1,
                         ...turn,
@@ -921,7 +920,7 @@ export function useMessageListElements({
                         entry.estimatedHeight
                         ?? estimatedHeightByMessageId.get(entry.messageId)
                         ?? 0,
-                    element: entry.messageElement,
+                    element: <MessageTurnContext.Provider value={latest}>{entry.messageElement}</MessageTurnContext.Provider>,
                     virtualizationMode,
                     ...turn,
                 });
@@ -969,13 +968,15 @@ export function useMessageListElements({
                 messageId: null,
                 estimatedHeight: fallbackInlineInteractionItems.length * 112,
                 element: (
-                    <div className="flex flex-col gap-4 pt-2">
-                        {fallbackInlineInteractionItems.map((item) => (
-                            <React.Fragment key={item.key}>
-                                {item.content}
-                            </React.Fragment>
-                        ))}
-                    </div>
+                    <MessageTurnContext.Provider value={true}>
+                        <div className="flex flex-col gap-4 pt-2">
+                            {fallbackInlineInteractionItems.map((item) => (
+                                <React.Fragment key={item.key}>
+                                    {item.content}
+                                </React.Fragment>
+                            ))}
+                        </div>
+                    </MessageTurnContext.Provider>
                 ),
                 ...tail,
             });
@@ -1004,6 +1005,7 @@ export function useMessageListElements({
         versionMap,
         placeholderElements,
         fallbackInlineInteractionItems,
+        latestTurnMessages,
         allDisplayMessages,
         estimatedHeightByMessageId,
         isMobile,

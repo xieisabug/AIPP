@@ -8,6 +8,7 @@ import MessagePreviewToolCall, {
 import type { McpToolComponentProps } from "@/services/mcpToolComponentRegistry";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { withPeerTimeline } from "@/components/butler/butlerTimeline";
+import { MessageTurnContext } from "@/components/conversation/messageTurnContext";
 import type { Message, MCPToolCallUpdateEvent } from "@/data/Conversation";
 
 vi.mock("@/components/UnifiedMarkdown", () => ({
@@ -110,6 +111,19 @@ describe("MessagePreviewToolCall", () => {
         render(<MessagePreviewToolCall {...props()} />);
         await flushEffects();
         expect(screen.getByText(/不在管家会话或管家定时任务里/)).toBeInTheDocument();
+    });
+
+    it("keeps long references open for the current turn and honors manual collapse", async () => {
+        mockInvokeHandler("get_message_preview", () => preview("段落\n".repeat(40)));
+        const card = (latest: boolean) => <MessageTurnContext.Provider value={latest}>
+            <MessagePreviewToolCall {...props()} />
+        </MessageTurnContext.Provider>;
+        const view = render(card(true));
+        await userEvent.click(await screen.findByRole("button", { name: "收起" }));
+        view.rerender(card(true));
+        await userEvent.click(screen.getByRole("button", { name: "展开全文" }));
+        view.rerender(card(false));
+        expect(screen.getByRole("button", { name: "展开全文" })).toBeInTheDocument();
     });
 
     it("should collapse a long reply until the user expands it", async () => {

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { it, expect, vi, beforeEach } from "vitest";
 import InlineChoicesCard from "./InlineChoicesCard";
+import { MessageTurnContext } from "@/components/conversation/messageTurnContext";
 import type { ChoiceCard, ChoiceDecision, ChoiceRequest } from "@/utils/presentChoices";
 const { invoke, writeText } = vi.hoisted(() => ({ invoke: vi.fn(), writeText: vi.fn(async () => {}) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke, convertFileSrc: (id: string) => "about:blank#" + id }));
@@ -66,6 +67,34 @@ it.each([
     expect(screen.getByTitle("A")).toBeInTheDocument();
     expect(screen.getByTitle("C")).toBeInTheDocument();
 });
+it("keeps the submitted comparison visible until the next turn", async () => {
+    const record: ChoiceCard = {
+        request_id: "compare", recovered: false,
+        request: {
+            title: "选开篇", selection_mode: "single", layout: "tabs", allow_feedback: false,
+            candidates: [
+                { type: "text", id: "a", title: "甲", content: "第一稿" },
+                { type: "text", id: "b", title: "乙", content: "第二稿" },
+            ],
+        },
+    };
+    invoke.mockImplementation(async (name, args) => {
+        if (name === "get_present_choices") return structuredClone(record);
+        if (name === "submit_present_choices_response") record.decision = args.decision;
+    });
+    const comparison = (latest: boolean) => <MessageTurnContext.Provider value={latest}>
+        <InlineChoicesCard conversationId={7} callId={12} />
+    </MessageTurnContext.Provider>;
+    const view = render(comparison(true));
+    fireEvent.click(await screen.findByRole("radio", { name: "选择 甲" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认选择" }));
+    expect(await screen.findByText("已选择")).toBeInTheDocument();
+    expect(screen.getByText("第一稿")).toBeInTheDocument();
+    view.rerender(comparison(false));
+    expect(screen.queryByText("第一稿")).toBeNull();
+    expect(screen.getByText("已选择")).toBeInTheDocument();
+});
+
 it("should submit only the chosen stable ID and feedback when two versions have the same title", async () => {
     const record: ChoiceCard = {
         request_id: "request-A",

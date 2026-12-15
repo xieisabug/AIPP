@@ -196,6 +196,14 @@ describe("Butler transcript", () => {
         expect(butlerTranscript([history[0],partial],new Set([6]))).toEqual([history[0]]);
     });
 
+    it.each(["preview_file", "preview_code", "ask_user_question"])("omits failed %s markers without losing other cards", name => {
+        const failed = '<!-- MCP_TOOL_CALL:{"call_id":7} -->';
+        const choices = '<!-- MCP_TOOL_CALL:{"tool_name":"present_choices","call_id":8} -->';
+        const calls = new Map([[7, { tool_name: name, status: "failed" }], [8, { tool_name: "present_choices", status: "failed" }]]);
+        const rows = [message(1, "response", failed), message(2, "response", failed + choices)];
+        expect(butlerTranscript(rows, new Set(), new Set(), calls).map(row => row.content)).toEqual([choices]);
+    });
+
     it.each(["preview_file", "preview_code", "ask_user_question"])("should show %s during execution and after reload", (name) => {
         const preview = `<!-- MCP_TOOL_CALL:{"tool_name":"${name}","call_id":8,"parameters":"<!-- example -->"} -->`;
         const delivered = message(3, "response", step.content + preview);

@@ -14,7 +14,7 @@ const toolSegments = /(`+)[\s\S]*?\1|(~{3,})[\s\S]*?\2|<!--\s*MCP_TOOL_CALL(?:_S
 
 // Rendering only. Conversation history, runtime and export retain the original messages.
 export function butlerTranscript(messages: Message[], unpublished = new Set<number>(), questionIds = new Set<string>(),
-    calls?: ReadonlyMap<number, { tool_name?: string }>, reports?: ReadonlyMap<number, ProgressReport[]>,
+    calls?: ReadonlyMap<number, { tool_name?: string; status?: string }>, reports?: ReadonlyMap<number, ProgressReport[]>,
     interactionRows?: ReadonlyMap<number, Message[]>, positionedCalls?: ReadonlySet<number>, toolOwners?: ReadonlySet<number>): Message[] {
     const result: Message[] = [];
     const lastResponses = new Set<Message>();
@@ -105,6 +105,9 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
                 if (backticks || tildes) return segment;
                 const { name, callId } = completeTool(segment, calls);
                 if (callId && positionedCalls?.has(callId)) return "";
+                // 失败的预览和问答没有可见卡片，保留标记只会产生空白气泡。方案比选会显示失败原因。
+                if (callId && calls?.get(callId)?.status === "failed"
+                    && isButlerInteractionTool(name) && name !== "present_choices") return "";
                 if (isButlerInteractionTool(name) || (!pending && isResultCardTool(name) && !segment.startsWith("<!-- MCP_TOOL_CALL_STREAMING"))) {
                     if (delivery && !pending) return segment;
                     shownPreviews.push(segment);

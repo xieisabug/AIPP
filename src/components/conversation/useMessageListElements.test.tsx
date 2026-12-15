@@ -1,4 +1,7 @@
 import { butlerTranscript } from "../butler/butlerTranscript";
+import { withPeerTimeline } from "../butler/butlerTimeline";
+import { useIsLatestMessageTurn } from "./messageTurnContext";
+import { mockInvokeHandler, clearAllMockHandlers } from "@/__tests__/mocks/tauri";
 import { ButlerResultsOnlyContext } from "../butler/ButlerPresentationContext";
 import { render, renderHook, screen, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +12,7 @@ import {
     useMessageListElements,
     type UseMessageListElementsProps,
 } from "./useMessageListElements";
-import type { Message } from "@/data/Conversation";
+import type { Message, MCPToolCallUpdateEvent } from "@/data/Conversation";
 
 const mockDisplayConfig = {
     isUserMessageMarkdownEnabled: true,
@@ -126,7 +129,59 @@ function makeHookProps(
 
 describe("useMessageListElements merged assistant preview state", () => {
     afterEach(() => {
+        clearAllMockHandlers();
         vi.clearAllMocks();
+    });
+
+    it.each([true, false])("omits a failed preview bubble and keeps both results open until the next user input (merge=%s)", async merge => {
+        mockInvokeHandler("list_preview_code_requests_for_conversation", () => []);
+        const at = (id: number) => new Date(2026, 0, 1, 0, id);
+        const row = (id: number, content: string, message_type = "response") =>
+            makeMessage({ id, content, message_type, created_time: at(id), finish_time: at(id) });
+        const parameters = JSON.stringify({ renderer: "html", title: "演示", code: "<div>示例</div>" });
+        const call: MCPToolCallUpdateEvent = { call_id: 7, conversation_id: 1, message_id: 2,
+            tool_name: "preview_code", status: "failed", started_time: at(2) };
+        const retry: MCPToolCallUpdateEvent = { ...call, call_id: 8, message_id: 3, status: "success", parameters, started_time: at(3) };
+        mockInvokeHandler("get_mcp_tool_call", () => ({ ...retry, id: 8 }));
+        const history = [
+            row(1, "对比两种做法", "user"),
+            row(2, '先看演示<!-- MCP_TOOL_CALL:{"tool_name":"preview_code","call_id":7} -->'),
+            row(3, '<!-- MCP_TOOL_CALL:{"tool_name":"preview_code","call_id":8} -->'),
+        ];
+        const cards = withPeerTimeline(history, new Set(), [], 1, [{
+            kind: "code", id: 1, anchor: 3, request_id: "native", occurred_ms: at(4).getTime(),
+            request: { parameters, status: "submitted" },
+        }], [], new Map([[7, call], [8, retry]]));
+        expect(cards.map(m => m.message_type)).toEqual(["user", "butler_interaction", "butler_interaction"]);
+
+        function List({ messages }: { messages: Message[] }) {
+            const { renderItems } = useMessageListElements({ ...makeHookProps(messages), mergeAssistantMessages: merge });
+            return <>{renderItems.map(item => <div key={item.key}>{item.element}</div>)}</>;
+        }
+        const timeline = [...cards, row(5, "说明"), row(6, "Tool execution results:\n完成", "user"), row(7, "总结")];
+        const view = render(<List messages={cards} />);
+        expect(await screen.findAllByRole("button", { name: "收起" })).toHaveLength(2);
+        view.rerender(<List messages={timeline} />);
+        expect(screen.queryByText("点击展开预览")).toBeNull();
+        view.unmount();
+        const reopened = render(<List messages={timeline} />);
+        expect(await screen.findAllByRole("button", { name: "收起" })).toHaveLength(2);
+        reopened.rerender(<List messages={[...timeline, row(8, "下一句", "user")]} />);
+        expect(await screen.findAllByText("点击展开预览")).toHaveLength(2);
+    });
+
+    it("keeps group results before the next user row in the previous turn", () => {
+        function Result() {
+            return <span>{useIsLatestMessageTurn() ? "本轮" : "上轮"}</span>;
+        }
+        const { result } = renderHook(() => useMessageListElements({
+            ...makeHookProps([makeMessage({ id: 1, message_type: "user" }), makeMessage({ id: 2 }),
+                makeMessage({ id: 3, message_type: "user" }), makeMessage({ id: 4 })]),
+            mergeAssistantMessages: false,
+            renderMessageRow: () => <Result />,
+        }));
+        const { container } = render(<>{result.current.renderItems.map(item => <div key={item.key}>{item.element}</div>)}</>);
+        expect(container.textContent).toBe("上轮上轮上轮本轮");
     });
 
     it("should render each external delivery with its own full message card when merging is on", () => {

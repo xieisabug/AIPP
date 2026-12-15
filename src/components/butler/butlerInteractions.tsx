@@ -92,7 +92,7 @@ export function interactionContent(row: InteractionRow, live: InlineInteractionI
     if (row.kind === "file") return <HistoricalFile key={row.request_id} requestId={row.request_id} conversationId={conversationId} />;
     if (row.kind === "code" && row.request.status !== "failed") return <InlineCodePreviewCard key={row.request_id}
         conversationId={conversationId} messageId={row.anchor ?? undefined} parameters={row.request.parameters}
-        sourceRequestId={row.request_id} savedStatus={row.request.status} isLastMessage={!row.request.status} />;
+        sourceRequestId={row.request_id} savedStatus={row.request.status} />;
     return null;
 }
 
@@ -102,7 +102,7 @@ export function storedCallContent(call: MCPToolCallUpdateEvent) {
         conversationId={call.conversation_id} parameters={call.parameters} currentToolCall={call} />;
     return <ButlerInteractionResult toolName={call.tool_name} callId={call.call_id} status={call.status}
         conversationId={call.conversation_id} messageId={call.message_id} llmCallId={call.llm_call_id}
-        parameters={call.parameters} isLastMessage={call.status === "executing"} />;
+        parameters={call.parameters} />;
 }
 
 /** Some native drivers also project a successful bridge call into the ordinary MCP call list. */

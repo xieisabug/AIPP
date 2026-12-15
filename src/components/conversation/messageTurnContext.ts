@@ -1,10 +1,6 @@
 import { createContext, useContext } from "react";
 
-/**
- * Whether the surrounding message belongs to the latest turn. `MessageItem` provides it so cards
- * rendered inside a message (inline interaction items, tool result cards) can fold themselves once
- * the conversation moves on, the same way preview_code does. Outside a message it stays `true`.
- */
-export const MessageTurnContext = createContext(true);
+// 由消息列表按用户发言划分轮次。独立使用的卡片沿用各自的默认展开状态。
+export const MessageTurnContext = createContext<boolean | undefined>(undefined);
 
-export const useIsLatestMessageTurn = () => useContext(MessageTurnContext);
+export const useIsLatestMessageTurn = (fallback = true) => useContext(MessageTurnContext) ?? fallback;

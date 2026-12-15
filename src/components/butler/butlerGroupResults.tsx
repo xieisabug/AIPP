@@ -47,7 +47,7 @@ function resultCard(conversation: number, owner: number, call: MCPToolCall): Rea
                 tool_name: call.tool_name, parameters: call.parameters, result: call.result, error: call.error }} />;
     }
     return <ButlerInteractionResult toolName={call.tool_name} callId={call.id} status={call.status} conversationId={conversation}
-        messageId={owner} parameters={call.parameters} isLastMessage={call.status === "executing"} />;
+        messageId={owner} parameters={call.parameters} />;
 }
 
 function groupResults(conversation: number, calls: MCPToolCall[], rows: InteractionRow[], held: Set<number>): GroupResult[] {

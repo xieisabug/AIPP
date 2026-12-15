@@ -19,6 +19,7 @@ import {
 import { createPreviewCodeRuntime } from "@/utils/previewCodeRuntime";
 import { CheckCircle, Loader2, Sparkles, XCircle } from "lucide-react";
 import { useDisplayConfig } from "@/hooks/useDisplayConfig";
+import { useIsLatestMessageTurn } from "./conversation/messageTurnContext";
 import { loadMcpToolCall, loadPreviewCodeRequests } from "@/services/conversationResourceCache";
 import PreviewExternalResourcesDialog from "@/components/PreviewExternalResourcesDialog";
 import {
@@ -336,6 +337,7 @@ export default function InlineCodePreviewCard({
     isStreaming = false,
     streamingPreviewState,
 }: InlineCodePreviewCardProps) {
+    const isLatestTurn = useIsLatestMessageTurn(isLastMessage);
     const hostRef = useRef<HTMLDivElement | null>(null);
     const runtimeRef = useRef<ReturnType<typeof createPreviewCodeRuntime> | null>(null);
     const { isPreviewCodeShowToolbar } = useDisplayConfig();
@@ -349,10 +351,10 @@ export default function InlineCodePreviewCard({
         useState<PreviewExternalResourcesPayload | null>(null);
     const [isResourceDialogOpen, setIsResourceDialogOpen] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
-    const [isCollapsed, setIsCollapsed] = useState(!isLastMessage && !isStreaming);
+    const [isCollapsed, setIsCollapsed] = useState(!isLatestTurn && !isStreaming);
     const [isHidden, setIsHidden] = useState(false);
     const [isRuntimeActivated, setIsRuntimeActivated] = useState(
-        isStreaming || isLastMessage,
+        isStreaming || isLatestTurn,
     );
     const [optimisticResult, setOptimisticResult] = useState<ReturnType<typeof parsePreviewCodeToolResult> | null>(null);
     const [displayStreamingPreviewState, setDisplayStreamingPreviewState] =
@@ -591,7 +593,7 @@ export default function InlineCodePreviewCard({
         : PREVIEW_CODE_DEFAULT_VIEWPORT_HEIGHT_PX;
 
     useEffect(() => {
-        const defaultCollapsed = !isLastMessage && !isStreaming;
+        const defaultCollapsed = !isLatestTurn && !isStreaming;
         setResolvedRequestId(null);
         setPreparedPreviewRequest(null);
         setClientDetectedExternalResources(null);
@@ -603,7 +605,7 @@ export default function InlineCodePreviewCard({
         setIsRuntimeActivated(isStreaming || !defaultCollapsed);
         preparingRequestSignatureRef.current = null;
         reportedRuntimeErrorKeysRef.current.clear();
-    }, [conversationId, hasScriptContent, isLastMessage, isStreaming, requestSignature]);
+    }, [conversationId, hasScriptContent, isLatestTurn, isStreaming, requestSignature]);
 
     const handleRuntimeError = useCallback(
         (message: string | null) => {
@@ -990,7 +992,7 @@ export default function InlineCodePreviewCard({
             isRuntimeActivated,
             hasScriptContent,
             isInteractionEnabled,
-            isLastMessage,
+            isLatestTurn,
             shouldRenderRuntimeHost,
             handleRuntimeError,
         ]);

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
+import { useIsLatestMessageTurn } from "@/components/conversation/messageTurnContext";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -137,7 +138,9 @@ function ChoicesCard(props: ChoicesCardProps) {
     const [busy, setBusy] = useState(false);
     const [selected, setSelected] = useState<string[]>([]);
     const [feedback, setFeedback] = useState("");
-    const [expanded, setExpanded] = useState(false);
+    const latestTurn = useIsLatestMessageTurn(false);
+    const [expanded, setExpanded] = useState(latestTurn);
+    useEffect(() => setExpanded(latestTurn), [latestTurn, record?.request_id]);
     const [active, setActive] = useState(0);
     const [other, setOther] = useState(1);
     const [layout, setLayout] = useState<Layout>();
@@ -237,7 +240,6 @@ function ChoicesCard(props: ChoicesCardProps) {
             });
             setRecord(r);
             setLarge(false);
-            setExpanded(false);
             setDiff(false);
         } catch (e) {
             setError(String(e));

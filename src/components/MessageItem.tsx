@@ -18,7 +18,6 @@ import { DEFAULT_SHINE_BORDER_CONFIG } from "@/utils/shineConfig";
 import { Message, StreamEvent, MCPToolCallUpdateEvent, AgentActivityEvent, readScheduledTaskMetadata } from "../data/Conversation";
 import { AgentActivityTranscript } from "./conversation/AgentActivityTranscript";
 import { AgentPlanCard } from "./conversation/AgentPlanCard";
-import { MessageTurnContext } from "./conversation/messageTurnContext";
 import { buildActivitySegments } from "./conversation/agent-activity/activitySegments";
 import { useCopyHandler } from "../hooks/useCopyHandler";
 import { useCustomTagParser } from "../hooks/useCustomTagParser";
@@ -829,17 +828,10 @@ const areEqual = (prevProps: MessageItemProps, nextProps: MessageItemProps) => {
 
 MessageItem.displayName = "MessageItem";
 
-// 让消息内的卡片（preview_file 等）知道自己是否属于最新一轮，进入新一轮后自动收起。
-const MessageItemWithTurn = (props: MessageItemProps) => props.remoteTextOnly
+const MessageItemRow = (props: MessageItemProps) => props.remoteTextOnly
     ? <div data-message-id={props.message.id} className={`flex ${props.message.message_type === "user" ? "justify-end" : "justify-start"}`}>
         <div className="aipp-mobile-message-bubble min-w-0 max-w-[92%] whitespace-pre-wrap break-words rounded-2xl border border-border bg-background px-3 py-2 text-foreground">{props.message.content}</div>
       </div>
-    : props.isLastMessage === undefined
-    ? <MessageItem {...props} />
-    : (
-        <MessageTurnContext.Provider value={props.isLastMessage}>
-            <MessageItem {...props} />
-        </MessageTurnContext.Provider>
-    );
+    : <MessageItem {...props} />;
 
-export default React.memo(MessageItemWithTurn, areEqual);
+export default React.memo(MessageItemRow, areEqual);

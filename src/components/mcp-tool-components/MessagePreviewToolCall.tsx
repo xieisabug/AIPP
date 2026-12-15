@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Loader2, MessageSquareQuote } from "lucide-react";
 import UnifiedMarkdown from "@/components/UnifiedMarkdown";
+import { useIsLatestMessageTurn } from "@/components/conversation/messageTurnContext";
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/utils/error";
 import type { McpToolComponentProps } from "@/services/mcpToolComponentRegistry";
@@ -104,7 +105,9 @@ const MessagePreviewToolCall: React.FC<McpToolComponentProps> = (props) => {
     const failed = status === "failed";
     const key = reference && viewer ? `${viewer}:${reference.messageId ?? reference.workRef}` : null;
     const [state, setState] = useState<{ key: string; value: LoadState } | null>(null);
-    const [expanded, setExpanded] = useState(false);
+    const latestTurn = useIsLatestMessageTurn(false);
+    const [expanded, setExpanded] = useState(latestTurn);
+    useEffect(() => setExpanded(latestTurn), [key, latestTurn]);
 
     const messageId = reference?.messageId;
     const workRef = reference?.workRef;
