@@ -897,6 +897,45 @@ describe("ButlerGroupChat", () => {
         expect(screen.queryByText("preview_file")).toBeNull();
     });
 
+    it.each(["live", "saved"])("attributes suggestions on a %s report to its author, not the adjacent speaker", async source => {
+        const text = "我先整理本周的交付。";
+        const base = detail();
+        const reply = { ...base.messages[2], sender_member: 1, sender_assistant: 11, sender_name: "总管家", source_conversation_id: 101 };
+        api.getButlerGroup.mockResolvedValue(detail({
+            messages: [...base.messages.slice(0, 2), reply],
+            turns: source === "live" ? [{ member_id: 2, state: "running", round: 1, rounds: 1 }] : [],
+            interaction_turns: [{ conversation_id: 102, input_id: 8900, trigger_seq: 2, reply_seq: null }],
+        }));
+        const report = { text, request_id: "progress", anchor: 9000 };
+        mockInvokeHandler("get_butler_progress_summary", args => args?.conversationId === 102 && source === "live"
+            ? { conversation_id: 102, epoch: 1, reports: [report], helper: null } : null);
+        mockInvokeHandler("list_butler_interactions", args => args?.conversationId === 102 && source === "saved" ? [
+            { ...report, kind: "report", id: 1, occurred_ms: Date.parse("2026-11-09T08:01:20Z"), request: { text } },
+        ] : []);
+        renderChat();
+        const bubble = await screen.findByText(text);
+        const range = document.createRange();
+        range.setStart(bubble.firstChild!, 2);
+        range.setEnd(bubble.firstChild!, 6);
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+        fireEvent.mouseUp(bubble);
+        const toolbar = within(await screen.findByRole("toolbar", { name: "选区操作" }));
+        expect(toolbar.getByRole("button", { name: "在 Chat 界面讨论" })).toBeInTheDocument();
+        fireEvent.click(toolbar.getByRole("button", { name: "提意见" }));
+        fireEvent.change(screen.getByLabelText("修改意见"), { target: { value: "也要看上周" } });
+        fireEvent.click(toolbar.getByRole("button", { name: "确定" }));
+        expect(screen.getByText("建议 1")).toBeInTheDocument();
+        fireEvent.click(screen.getByLabelText("发送"));
+        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledOnce());
+        const body = api.postButlerGroupMessage.mock.calls[0][2];
+        expect(body).toContain("建议 1：也要看上周");
+        expect(body).toContain('role="assistant" speaker="写作助手" excerpt="整理本周"');
+        expect(body).toContain("选区前文：我先");
+        expect(body).toContain("选区后文：的交付。");
+        expect(body).not.toMatch(/groupseq=|messageid=/);
+    });
+
     it("should keep a member's open questionnaire between their report and another member's reply", async () => {
         const base = detail();
         const reply = { ...base.messages[2], sender_member:1, sender_assistant:11, sender_name:"总管家", source_conversation_id:101 };

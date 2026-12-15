@@ -48,7 +48,8 @@ function toTranscriptMessage(groupId: number, message: ButlerGroupMessage, quote
 
 function TypingRow({ member, shown }: { member: ButlerGroupMember; shown?: PublishedButlerReport[] }) {
     const progress = useButlerProgress(member.conversation_id);
-    return <div role="status" aria-label={`${member.name} 正在输入`} data-aipp-slot="butler-group-typing">
+    return <div role="status" aria-label={`${member.name} 正在输入`} data-aipp-slot="butler-group-typing"
+        data-group-speaker-conversation={member.conversation_id}>
         <ButlerGroupSpeaker assistantId={member.assistant_id} chief={member.is_chief} label={member.name}>
             <ButlerAvatar id={member.assistant_id} chief={member.is_chief} size={20} figure animated state="thinking" />
         </ButlerGroupSpeaker>
@@ -201,7 +202,8 @@ export default function ButlerGroupTranscript({ results, speakers, groupId, open
     const { before, tail, currentReports } = useMemo(() => positionGroupResults(results, turns, messages, questions), [results, turns, messages, questions]);
     const renderResult = useCallback((event: (typeof tail)[number]) => {
         const member = speakers.get(event.conversation);
-        return member && <div key={event.key} data-group-reminder={event.reminderKey} className="mb-2" data-aipp-slot={event.liveQuestion ? "butler-group-question" : undefined}>
+        return member && <div key={event.key} data-group-reminder={event.reminderKey} className="mb-2"
+            data-group-speaker-conversation={event.conversation} data-aipp-slot={event.liveQuestion ? "butler-group-question" : undefined}>
             <ButlerGroupSpeaker assistantId={member.assistant_id} chief={member.is_chief} label={event.liveQuestion ? `${member.name} 想问你` : member.name} />
             {event.content}
         </div>;

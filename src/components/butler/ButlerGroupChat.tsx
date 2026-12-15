@@ -289,6 +289,12 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
     membersRef.current = members;
 
     const resolveGroupSelectionMeta = useCallback((messageEl: HTMLElement): ResolvedMessageSelectionMeta | null => {
+        // 上报可能在实时行中，也可能挂在另一位成员的发言前。它没有独立的群消息序号。
+        if (messageEl.dataset.messageType === "butler_report") {
+            const host = messageEl.closest<HTMLElement>("[data-group-speaker-conversation]");
+            const member = speakers.get(Number(host?.dataset.groupSpeakerConversation));
+            return member ? { role: "assistant", speaker: member.name, assistantId: member.assistant_id } : null;
+        }
         const seqHost = messageEl.closest<HTMLElement>("[data-group-message-seq]");
         if (!seqHost) return null;
         const seq = Number(seqHost.dataset.groupMessageSeq ?? "");
@@ -318,7 +324,7 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
             speaker: fromUser ? "我的消息" : (groupMessage.sender_name || "群成员"),
             assistantId,
         };
-    }, []);
+    }, [speakers]);
 
     const handleDiscussGroupSelectionInChat = useCallback((active: ActiveTextSelection) => {
         const fallbackAssistantId = membersRef.current.find((member) => member.is_chief)?.assistant_id

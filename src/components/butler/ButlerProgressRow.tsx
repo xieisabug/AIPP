@@ -16,7 +16,8 @@ function useElapsedSeconds(startedAtMs: number) {
 const formatElapsed = (seconds: number) => seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 
 export function ReportBubble({ text }: { text: string }) {
-    return <div data-aipp-slot="butler-report" className="butler-peer-bubble w-fit max-w-full whitespace-pre-line break-words">{text}</div>;
+    return <div data-aipp-slot="butler-report" data-message-item data-message-type="butler_report"
+        className="butler-peer-bubble w-fit max-w-full whitespace-pre-line break-words">{text}</div>;
 }
 
 /** 已经进入时间线的每次成功上报，只抵消实时快照中的一次。 */
