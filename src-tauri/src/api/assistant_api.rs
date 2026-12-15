@@ -130,6 +130,7 @@ pub(crate) fn codex_cli_updated(app: &tauri::AppHandle) {
     CODEX_MODEL_PROBES.clear();
     // 已打开的选择器和预读共享同一次冷读取，不向窗口广播模型或启动配置。
     let _ = app.emit("codex-models-changed", ());
+    #[cfg(desktop)]
     crate::api::agent_model_prewarm::spawn_codex(app.clone());
 }
 
