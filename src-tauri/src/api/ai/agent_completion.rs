@@ -85,12 +85,20 @@ pub(super) fn notify_completion(app: &tauri::AppHandle, conversation_id: i64, me
     if kind == crate::db::butler_group::MEMBER_KIND {
         return; // 群成员只有在回复正式公开后才通知。
     }
-    if matches!(kind, "butler_main" | "butler_contact") {
-        if !message_id.is_some_and(|id| repo.is_public_butler_reply(conversation_id, id).unwrap_or(false)) {
-            return;
-        }
+    let reply;
+    let content = if matches!(kind, "butler_main" | "butler_contact") {
+        let Some(id) = message_id else { return };
+        reply = match repo.public_butler_reply(conversation_id, id) {
+            Ok(Some(text)) => text,
+            Ok(None) => return,
+            Err(error) => {
+                warn!(conversation_id, %error, "failed to read Butler reply for notification");
+                return;
+            }
+        };
         let _ = app.emit("butler_reply_received", conversation_id);
-    }
+        reply.as_str()
+    } else { content };
     if kind == "butler_main" {
         let name = config.get("experimental").and_then(|c| c.get("butler_display_name"))
             .map(|c| c.value.trim()).filter(|s| !s.is_empty()).unwrap_or("总管家");

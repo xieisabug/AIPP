@@ -227,13 +227,7 @@ pub async fn mark_butler_replies_read(app_handle: AppHandle, conversation_id: i6
             }
             return Ok(crate::db::butler_contact::mark_recovered_read(conn, conversation_id, through)?);
         }
-        let public_reply = crate::db::conversation_db::ConversationRepository::PUBLIC_BUTLER_REPLY;
-        Ok(conn.execute(&format!("INSERT OR IGNORE INTO butler_read_reply(message_id)
-            SELECT r.id FROM message r WHERE r.conversation_id=?1 AND r.id<=?2 AND {public_reply}
-            AND EXISTS(SELECT 1 FROM message WHERE id=?2 AND conversation_id=?1)
-            AND EXISTS(SELECT 1 FROM conversation WHERE id=?1 AND conversation_kind IN ('butler_contact','butler_main'))
-            AND NOT EXISTS(SELECT 1 FROM butler_read_reply seen WHERE seen.message_id=r.id)"),
-            rusqlite::params![conversation_id,through])?)
+        Ok(crate::db::butler_contact::mark_read(conn, conversation_id, through)?)
     }).await?;
     if changed > 0 {
         crate::sync::schedule_sync_after_local_change(&app_handle);

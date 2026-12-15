@@ -338,7 +338,7 @@ impl ConversationRepository {
         self.conn
     }
 
-    // 与简洁聊天一致，协作输入决定这一轮的最终答复是否面向用户。
+    // 远程历史读取的原始记录过滤条件（普通聊天也使用）。管家未读与提醒使用 butler_contact::public_reply_sql。
     pub(crate) const PUBLIC_BUTLER_REPLY: &'static str = "r.finish_time IS NOT NULL
         AND r.message_type IN ('assistant','response') AND trim(r.content) NOT IN ('','[[NO_REPLY]]')
         AND r.content NOT LIKE '%<!-- MCP_TOOL_CALL%' AND r.content NOT LIKE '%<mcp_tool_call%'
@@ -350,9 +350,12 @@ impl ConversationRepository {
             ELSE 1 END ELSE 1 END FROM message u
             WHERE u.conversation_id=r.conversation_id AND u.message_type='user' AND u.id<r.id ORDER BY u.id DESC LIMIT 1),1)";
 
-    pub fn is_public_butler_reply(&self, conversation: i64, message: i64) -> Result<bool> {
-        self.conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM message r WHERE r.id=?1 AND r.conversation_id=?2 AND {})", Self::PUBLIC_BUTLER_REPLY),
-            params![message, conversation], |r| r.get(0))
+    pub fn public_butler_reply(&self, conversation: i64, message: i64) -> Result<Option<String>> {
+        let reply = super::butler_contact::public_reply_sql(&self.conn)?;
+        let body = super::butler_contact::reply_body_sql("r");
+        self.conn.query_row(&format!("SELECT {body}
+            FROM message r WHERE r.id=?1 AND r.conversation_id=?2 AND {reply}"),
+            params![message, conversation], |r| r.get(0)).optional()
     }
 
     pub fn butler_contact_previews(&self) -> Result<Vec<serde_json::Value>> {
@@ -363,22 +366,23 @@ impl ConversationRepository {
                         CASE WHEN p.outgoing THEN '发给 ' ELSE '来自 ' END ||
                         CASE WHEN c.id=e.owner THEN e.recipient ELSE e.sender END || '：' ||
                         CASE WHEN p.leg='request' THEN e.body ELSE e.reply END,1,140)
-                    ELSE substr({visible},1,140) END,
+                    WHEN m.message_type='user' THEN substr({visible},1,140)
+                    WHEN m.id IS NOT NULL THEN substr({body},1,140) END,
                     (SELECT max(r.id) FROM message r WHERE r.conversation_id=c.id AND {reply}),
-                    EXISTS(SELECT 1 FROM message r WHERE r.conversation_id=c.id AND {reply}
-                        AND NOT EXISTS(SELECT 1 FROM butler_read_reply seen WHERE seen.message_id=r.id))
+                    EXISTS(SELECT 1 FROM message r WHERE r.conversation_id=c.id
+                        AND NOT EXISTS(SELECT 1 FROM butler_read_reply seen WHERE seen.message_id=r.id) AND {reply})
              FROM conversation c LEFT JOIN message m ON m.id=(
-                 SELECT id FROM message WHERE conversation_id=c.id
-                   AND message_type IN ('user','assistant','response') AND trim(content) NOT IN ('','[[NO_REPLY]]')
-                   AND (message_type='user' OR (content NOT LIKE '%MCP_TOOL_CALL%' AND content NOT LIKE '%<mcp_tool_call%'
-                       AND COALESCE(tool_calls_json,'') IN ('','[]','null')))
-                   AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json,'$.origin'),'') NOT IN ('internal','butler_peer') ELSE 1 END
-                 ORDER BY id DESC LIMIT 1)
+                 SELECT r.id FROM message r WHERE r.conversation_id=c.id AND (
+                    (r.message_type='user' AND trim(r.content)<>''
+                        AND butler_turn_kind(r.message_type,r.metadata_json,r.parent_id)='user')
+                    OR ({reply}))
+                 ORDER BY r.id DESC LIMIT 1)
              LEFT JOIN butler_peer_post p ON p.id=(SELECT id FROM butler_peer_post WHERE conversation_id=c.id ORDER BY anchor DESC,id DESC LIMIT 1)
              LEFT JOIN butler_peer_exchange e ON e.id=p.exchange_id
              WHERE (c.conversation_kind='butler_contact' AND c.assistant_id IS NOT NULL) OR
                  (c.conversation_kind='butler_main' AND c.id IN (SELECT butler_conversation_id FROM butler_main_state)) ORDER BY c.id",
-            reply = Self::PUBLIC_BUTLER_REPLY,
+            reply = super::butler_contact::public_reply_sql(&self.conn)?,
+            body = super::butler_contact::reply_body_sql("m"),
             visible = crate::utils::turn_context::visible_sql("m.content"),
         ))?;
         let rows = stmt.query_map([], |row| Ok(serde_json::json!({

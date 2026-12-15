@@ -12,6 +12,107 @@ use chrono::Utc;
 use rusqlite::Connection;
 
 #[test]
+fn test_butler_unread_uses_the_final_answer_for_internal_callbacks() {
+    let (db, conn) = ConversationDatabase::shared_in_memory();
+    db.create_tables().unwrap();
+    conn.execute_batch(r#"INSERT INTO conversation(id,name,conversation_kind) VALUES(10,'总管家','butler_main');
+        INSERT INTO butler_main_state(butler_conversation_id) VALUES(10);
+        INSERT INTO message(id,conversation_id,message_type,content,metadata_json,finish_time) VALUES
+        (1,10,'user','你好',NULL,NULL),
+        (2,10,'response','上次答复',NULL,'now'),
+        (3,10,'user','定时任务等待裁决','{"origin":"internal"}',NULL),
+        (4,10,'response','核对🔎[[NO_REPLY]]','{"agent_final":{"start":3}}','now'),
+        (5,10,'user','下一次裁决','{"origin":"internal"}',NULL),
+        (6,10,'response','正在核对','{"agent_final":{"text":"  [[NO_REPLY]]\n"}}','now'),
+        (7,10,'user','旧版审批','{"origin":"internal"}',NULL),
+        (8,10,'response','查证[[NO_REPLY]]','{"agent_activities":[{"kind":"tool","content_offset":2}]}','now');
+        INSERT INTO butler_read_reply(message_id) VALUES(2);"#).unwrap();
+    let repo = db.conversation_repo().unwrap();
+    let preview = || repo.butler_contact_previews().unwrap().remove(0);
+    let row = preview();
+    assert_eq!(row["unread"], false);
+    assert_eq!(row["replyId"], 2);
+    assert_eq!(row["messageId"], 2);
+    assert_eq!(row["preview"], "上次答复");
+    for id in [4, 6, 8] {
+        assert_eq!(repo.public_butler_reply(10, id).unwrap(), None);
+    }
+
+    conn.execute_batch(r#"INSERT INTO message(id,conversation_id,message_type,content,metadata_json,finish_time) VALUES
+        (9,10,'user','回调','{"origin":"internal"}',NULL),
+        (10,10,'response','核对🔎审批已完成','{"agent_final":{"start":3}}','now');"#).unwrap();
+    let row = preview();
+    assert_eq!(row["unread"], true);
+    assert_eq!(row["replyId"], 10);
+    assert_eq!(row["preview"], "审批已完成");
+    assert_eq!(repo.public_butler_reply(10, 10).unwrap().as_deref(), Some("审批已完成"));
+    assert_eq!(crate::db::butler_contact::mark_read(&conn, 10, 10).unwrap(), 1);
+    assert_eq!(preview()["unread"], false);
+}
+
+#[test]
+fn test_butler_unread_follows_turns_across_background_deliveries() {
+    let (db, conn) = ConversationDatabase::shared_in_memory();
+    db.create_tables().unwrap();
+    conn.execute_batch(r#"INSERT INTO conversation(id,assistant_id,name,conversation_kind) VALUES(10,1,'助手','butler_contact');
+        INSERT INTO message(id,conversation_id,message_type,content,metadata_json,finish_time) VALUES
+        (1,10,'user','提问',NULL,NULL),
+        (2,10,'response','准备查找','{"agent_final":{"start":0}}','now'),
+        (3,10,'user','后台触发','{"origin":"scheduled_task","role":"trigger"}',NULL),
+        (4,10,'response','新闻','{"origin":"scheduled_task","role":"result"}','now'),
+        (5,10,'response','查找中','{"agent_final":{"text":"查找结果"}}','now'),
+        (6,10,'user','协作','{"origin":"butler_peer","audience":"peer"}',NULL),
+        (7,10,'user','后台触发','{"origin":"butler_proactive","role":"trigger"}',NULL),
+        (8,10,'response','简报','{"origin":"butler_proactive","role":"result"}','now'),
+        (9,10,'response','仅协作者可见',NULL,'now'),
+        (10,10,'user','回调','{"origin":"internal"}',NULL),
+        (11,10,'response','已取消','{"end_reason":"cancelled"}','now'),
+        (12,10,'user','回调','{"origin":"internal"}',NULL),
+        (13,10,'response','无正文','{"agent_final":{"start":3}}','now'),
+        (14,10,'user','回调','{"origin":"internal"}',NULL),
+        (15,10,'response','尚未完成',NULL,NULL);"#).unwrap();
+    let repo = db.conversation_repo().unwrap();
+    for id in [2, 9, 11, 13, 15] {
+        assert_eq!(repo.public_butler_reply(10, id).unwrap(), None, "message {id}");
+    }
+    for (id, text) in [(4, "新闻"), (5, "查找结果"), (8, "简报")] {
+        assert_eq!(repo.public_butler_reply(10, id).unwrap().as_deref(), Some(text));
+    }
+    let preview = || repo.butler_contact_previews().unwrap().remove(0);
+    assert_eq!(preview()["preview"], "简报");
+    assert_eq!(preview()["replyId"], 8);
+    conn.execute_batch("INSERT INTO butler_read_reply(message_id) VALUES(5),(8);").unwrap();
+    assert_eq!(preview()["unread"], true);
+    assert_eq!(crate::db::butler_contact::mark_read(&conn, 10, 8).unwrap(), 1);
+    assert_eq!(preview()["unread"], false);
+}
+
+#[test]
+fn test_butler_unread_keeps_visible_answer_before_silent_tools_only_for_user_turns() {
+    let (db, conn) = ConversationDatabase::shared_in_memory();
+    db.create_tables().unwrap();
+    conn.execute_batch(r#"INSERT INTO conversation(id,assistant_id,name,conversation_kind) VALUES(10,1,'助手','butler_contact');
+        INSERT INTO message(id,conversation_id,message_type,content,metadata_json,finish_time) VALUES
+        (1,10,'user','提问',NULL,NULL),
+        (2,10,'response','总结<!-- MCP_TOOL_CALL:{"tool_name":"butler_memory"} -->',NULL,'now'),
+        (3,10,'tool_result','原始工具数据',NULL,'now'),
+        (4,10,'response','[[NO_REPLY]]',NULL,'now'),
+        (5,10,'user','继续',NULL,NULL),
+        (6,10,'response','查🔎结果[[NO_REPLY]]','{"agent_final":{"start":4},"agent_activities":[{"kind":"command","content_offset":2},{"kind":"tool","content_offset":4}]}','now'),
+        (7,10,'user','后台审批','{"origin":"internal"}',NULL),
+        (8,10,'response','核对[[NO_REPLY]]','{"agent_final":{"start":2},"agent_activities":[{"kind":"tool","content_offset":2}]}','now');"#).unwrap();
+    let repo = db.conversation_repo().unwrap();
+    assert_eq!(repo.public_butler_reply(10, 4).unwrap().as_deref(), Some("总结"));
+    assert_eq!(repo.public_butler_reply(10, 6).unwrap().as_deref(), Some("结果"));
+    assert_eq!(repo.public_butler_reply(10, 8).unwrap(), None);
+    let row = repo.butler_contact_previews().unwrap().remove(0);
+    assert_eq!(row["preview"], "结果");
+    assert_eq!(row["replyId"], 6);
+    assert_eq!(crate::db::butler_contact::mark_read(&conn, 10, 6).unwrap(), 2);
+    assert_eq!(repo.butler_contact_previews().unwrap()[0]["unread"], false);
+}
+
+#[test]
 fn test_contact_recovery_keeps_receipts_and_only_marks_the_displayed_reply() {
     use crate::db::butler_contact;
     let (db, conn) = ConversationDatabase::shared_in_memory();

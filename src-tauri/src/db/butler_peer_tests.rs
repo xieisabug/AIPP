@@ -6,7 +6,7 @@ pub(super) fn database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch("CREATE TABLE conversation(id INTEGER PRIMARY KEY,assistant_id INTEGER,name TEXT,conversation_kind TEXT,updated_time TEXT);
         CREATE TABLE message(id INTEGER PRIMARY KEY,conversation_id INTEGER,message_type TEXT,content TEXT,metadata_json TEXT,created_time TEXT DEFAULT CURRENT_TIMESTAMP,
-            llm_model_id INTEGER,llm_model_name TEXT,token_count INTEGER,input_token_count INTEGER,output_token_count INTEGER,finish_time TEXT,tool_calls_json TEXT);
+            llm_model_id INTEGER,llm_model_name TEXT,token_count INTEGER,input_token_count INTEGER,output_token_count INTEGER,finish_time TEXT,tool_calls_json TEXT,parent_id INTEGER);
         CREATE TABLE conversation_summary(conversation_id INTEGER);
         CREATE TABLE butler_read_reply(id INTEGER PRIMARY KEY,message_id INTEGER UNIQUE);
         CREATE TABLE butler_main_state(butler_conversation_id INTEGER);
@@ -146,7 +146,6 @@ fn nested_watch_resumes_original_work_after_user_interjection() {
 #[test]
 fn replaced_sender_goal_withdraws_a_queued_completion() {
     let mut db = database();
-    db.execute_batch("ALTER TABLE message ADD COLUMN parent_id INTEGER").unwrap();
     let goal = crate::db::butler_goal::apply(&db, 20, "replace", "核对").unwrap().unwrap();
     let root = message(&db, 20, "user", "核对");
     crate::db::butler_goal::bind_turn(&db, 20, root, goal.revision).unwrap();
@@ -395,8 +394,8 @@ fn test_butler_previews_track_only_public_replies_in_current_conversations() {
     conn.execute("UPDATE message SET metadata_json=?1 WHERE id=?2", params![r#"{"origin":"butler_peer","audience":"peer"}"#, hidden_input]).unwrap();
     let hidden = message(&conn, 20, "response", "仅供助手参考");
     let repo = crate::db::conversation_db::ConversationRepository::new(conn);
-    assert!(!repo.is_public_butler_reply(20, hidden).unwrap());
-    assert!(repo.is_public_butler_reply(10, reply).unwrap());
+    assert_eq!(repo.public_butler_reply(20, hidden).unwrap(), None);
+    assert_eq!(repo.public_butler_reply(10, reply).unwrap().as_deref(), Some("收到"));
     let rows = repo.butler_contact_previews().unwrap();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows.iter().find(|r| r["assistantId"] == 0).unwrap()["replyId"], reply);
@@ -829,7 +828,6 @@ fn test_butler_peer_turn_work_and_subtree_stop_spare_parallel_work() {
 #[test]
 fn test_butler_peer_old_goal_output_cannot_be_settled_as_success() {
     let mut db=database();
-    db.execute("ALTER TABLE message ADD COLUMN parent_id INTEGER",[]).unwrap();
     super::super::butler_goal::schema(&db).unwrap();
     message(&db,20,"user","review");
     let ex=enqueue(&mut db,request("old-goal","review old goal")).unwrap();
