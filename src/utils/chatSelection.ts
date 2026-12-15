@@ -5,6 +5,7 @@
  */
 import type { ModernOfficeExtension, OfficePreviewSource } from "@/utils/officeFile";
 import { officeSourceKey } from "@/utils/officeFile";
+import { CUSTOM_TAG_PATTERN } from "@/utils/userMessageCollapse";
 import {
     buildOfficeSelectionTag,
     describeSelectionLocation,
@@ -62,6 +63,9 @@ export type ComposerSelectionItem =
     | ChatSuggestionItem
     | ChatQuoteItem
     | InlineOfficeSuggestionItem;
+
+export type SentChatSelection = ChatSuggestionItem | ChatQuoteItem;
+const SUGGESTIONS_ONLY_INSTRUCTION = "请结合以上标注的各处具体修改意见，给出精准的调整或修改结果。";
 
 export interface RegisteredOfficeSelectionRef {
     refId: string;
@@ -155,6 +159,61 @@ export function parseChatSelectionAttrs(raw: string): ChatSelectionTagAttrs {
         groupseq: get("groupseq"),
         excerpt: get("excerpt"),
     };
+}
+
+export function chatSelectionFromAttrs(attrs: Partial<ChatSelectionTagAttrs>): ChatTextSelection {
+    const messageId = Number(attrs.messageid);
+    const groupSeq = Number(attrs.groupseq);
+    return {
+        role: attrs.role === "user" ? "user" : "assistant",
+        speaker: attrs.speaker ?? "",
+        selectedText: attrs.excerpt ?? "",
+        messageId: Number.isSafeInteger(messageId) && messageId > 0 ? messageId : undefined,
+        groupSeq: Number.isSafeInteger(groupSeq) && groupSeq > 0 ? groupSeq : undefined,
+    };
+}
+
+/** 在折叠和 Markdown 解析前还原发送时的徽章。只处理展示副本，保留模型输入与编辑原文。 */
+export function splitSentChatSelections(content: string): { content: string; selections: SentChatSelection[] } {
+    const selections: SentChatSelection[] = [];
+    if (!content.includes("<messageselection ")) return { content, selections };
+
+    const paragraphs: string[] = [];
+    let cursor = 0;
+    let plainStart = 0;
+    for (const match of content.matchAll(CUSTOM_TAG_PATTERN)) {
+        const tag = match[0];
+        const end = match.index + tag.length;
+        // 附件和 Office 选区内部可能也有「建议 N：」或标签示例，不能把它们拆成聊天建议。
+        if (!tag.startsWith("<messageselection ")) {
+            plainStart = end;
+            continue;
+        }
+        const openEnd = tag.indexOf(">") + 1;
+        const selection = chatSelectionFromAttrs(parseChatSelectionAttrs(tag.slice(0, openEnd)));
+        // 只展示选中的文字，选区前后文仅供模型定位。旧格式缺少正文时退回摘录。
+        const body = tag.slice(openEnd, -"</messageselection>".length).replaceAll("\r\n", "\n");
+        const text = body.match(/^\n来源：[^\n]*\n选中的文字：\n([\s\S]*?)(?:\n\n选区前文：|\n选区后文：|\n$)/);
+        if (text) selection.selectedText = text[1];
+
+        const before = content.slice(plainStart, match.index);
+        const prefix = Array.from(before.matchAll(/(?:^|\r?\n\r?\n)(?:建议 (\d+)|引用说明)：/g)).at(-1);
+        const general = content.slice(cursor, prefix ? plainStart + prefix.index : match.index).trim();
+        if (general) paragraphs.push(general);
+        const comment = prefix ? before.slice(prefix.index + prefix[0].length).trim() : "";
+        if (prefix?.[1]) {
+            selections.push({ kind: "chat_suggestion", id: Number(prefix[1]), selection, comment });
+        } else {
+            selections.push({ kind: "chat_quote", id: selections.length + 1, selection, comment });
+        }
+        cursor = end;
+        plainStart = end;
+    }
+    if (!selections.length) return { content, selections };
+    const tail = content.slice(cursor).trim();
+    const autoInstruction = tail === SUGGESTIONS_ONLY_INSTRUCTION && selections.some(item => item.kind === "chat_suggestion");
+    if (tail && !autoInstruction) paragraphs.push(tail);
+    return { content: paragraphs.join("\n\n"), selections };
 }
 
 /** 选区预览文字（用于浮窗预览、徽章悬停提示）。 */
@@ -252,7 +311,7 @@ export function buildComposerSelectionPrompt(
     }
 
     if (hasSuggestions && !trimmedGeneral && items.some((i) => i.kind === "chat_suggestion")) {
-        blocks.push("请结合以上标注的各处具体修改意见，给出精准的调整或修改结果。");
+        blocks.push(SUGGESTIONS_ONLY_INSTRUCTION);
     }
 
     return blocks.join("\n\n");

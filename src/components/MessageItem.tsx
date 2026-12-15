@@ -33,6 +33,8 @@ import { splitClosedMarkdownBlocks } from "../utils/streamingMarkdownBlocks";
 import { resolveMessageDisplayContent } from "../utils/streamingOverlayHandoff";
 import { splitTurnContext } from "../utils/turnContext";
 import { collapseUserMessage } from "../utils/userMessageCollapse";
+import { splitSentChatSelections } from "@/utils/chatSelection";
+import { SentSelectionChip } from "./conversation/MessageTextSelection";
 import type { InlineInteractionItem } from "./ConversationUI";
 import { CalendarClock, ChevronDown, ChevronUp, ListEnd, Send, Zap } from "lucide-react";
 import { openScheduleTask } from "../lib/scheduleTaskFocus";
@@ -360,12 +362,13 @@ const MessageItem = React.memo<MessageItemProps>(
             return shouldMaskContent ? maskContent(rawContent) : rawContent;
         }, [turnContext, shouldMaskContent, message.content, streamEvent, maskContent]);
 
-        const messageView = useMemo(
-            () => message.message_type === "user" && !shouldMaskContent
-                ? collectMessageFileAttachments(displayContent, message.attachment_list)
-                : { content: displayContent, attachments: message.attachment_list },
-            [displayContent, message.message_type, message.attachment_list, shouldMaskContent],
-        );
+        const messageView = useMemo(() => {
+            if (message.message_type !== "user" || shouldMaskContent) {
+                return { content: displayContent, attachments: message.attachment_list, selections: [] };
+            }
+            const { content, selections } = splitSentChatSelections(displayContent);
+            return { ...collectMessageFileAttachments(content, message.attachment_list), selections };
+        }, [displayContent, message.message_type, message.attachment_list, shouldMaskContent]);
         const { copyIconState, handleCopy } = useCopyHandler(displayContent);
         const { isUserMessageMarkdownEnabled } = useDisplayConfig();
         const { pendingMessageId, resendMessageToFeishuDebug } = useFeishuDebugResend();
@@ -530,7 +533,7 @@ const MessageItem = React.memo<MessageItemProps>(
             </>
         ) : (
             <>
-                <div className="prose prose-sm max-w-none text-foreground break-all">
+                <div className={`prose prose-sm max-w-none text-foreground break-all ${messageView.selections.length ? "[&>:first-child]:mt-0! [&>:last-child]:mb-0!" : ""}`}>
                     {richMessageContent}
                 </div>
                 {agentActivities && agentActivities.length > 0 && (
@@ -540,6 +543,11 @@ const MessageItem = React.memo<MessageItemProps>(
         );
 
         const messageBodyContent = <>
+            {messageView.selections.length > 0 && (
+                <div className={`flex flex-wrap gap-1.5 ${renderedDisplayContent ? "mb-2" : ""}`} data-aipp-no-selection-toolbar="true">
+                    {messageView.selections.map((item, index) => <SentSelectionChip key={index} item={item} />)}
+                </div>
+            )}
             {obsoleteGoal && <div role="note" className="mb-2 text-xs text-muted-foreground">旧目标的历史回复，不是当前结果</div>}
             {web && web.calls.length > 0 && <DeepSeekWebProcess report={web} messageId={message.id} conversationId={message.conversation_id}
                 settled={message.finish_time != null || streamEvent?.is_done === true} />}

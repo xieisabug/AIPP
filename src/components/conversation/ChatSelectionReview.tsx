@@ -1,19 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, MessageSquarePlus, MessageSquareShare, Quote, X } from "lucide-react";
+import { Check, MessageSquarePlus, MessageSquareShare, X } from "lucide-react";
 import { toast } from "sonner";
-import { Badge } from "@/components/ui/badge";
+import { SelectionChip } from "./SelectionChip";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { OfficeFormatIcon } from "@/components/office/OfficePreviewPane";
 import { describeSelectionLocation } from "@/utils/officeSelection";
 import { useConversationSelections } from "@/hooks/useConversationDraft";
 import type { ChatSelectionComposerApi } from "./chatSelectionContext";
 import {
     MAX_CHAT_SELECTION_CONTEXT,
-    composerSelectionChipLabel,
     composerSelectionPreviewText,
-    composerSelectionTitle,
     describeChatSelectionSource,
     type ChatTextSelection,
     type ComposerSelectionItem,
@@ -605,48 +602,18 @@ export const ComposerSelectionBar: React.FC<{
             data-testid="composer-selection-bar"
             data-aipp-no-selection-toolbar="true"
         >
-            {items.map((item) => {
-                const label = composerSelectionChipLabel(item);
-                const tooltip = composerSelectionTitle(item);
-                return (
-                    <Badge
-                        key={item.id}
-                        variant="secondary"
-                        title={tooltip}
-                        className="aipp-selection-chip max-w-[220px] gap-1 py-0.5 pl-2 pr-1 text-xs font-normal"
-                        data-testid={`composer-selection-chip-${item.id}`}
-                    >
-                        <button
-                            type="button"
-                            disabled={disabled}
-                            className="inline-flex min-w-0 items-center gap-1 text-left hover:text-foreground disabled:opacity-50"
-                            onClick={(event) => {
-                                const rect = event.currentTarget.getBoundingClientRect();
-                                onEdit(item, { x: rect.left, y: rect.top });
-                            }}
-                        >
-                            {item.kind === "office_suggestion" ? (
-                                <OfficeFormatIcon ext={item.format} className="size-3 shrink-0 text-muted-foreground" />
-                            ) : item.kind === "chat_quote" ? (
-                                <Quote className="size-3 shrink-0 text-muted-foreground" />
-                            ) : (
-                                <MessageSquarePlus className="size-3 shrink-0 text-muted-foreground" />
-                            )}
-                            <span className="truncate">{label}</span>
-                        </button>
-                        <button
-                            type="button"
-                            disabled={disabled}
-                            aria-label={`删除 ${label}`}
-                            title={`删除 ${label}`}
-                            className="aipp-icon-button inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted-foreground/15 hover:text-foreground disabled:opacity-50"
-                            onClick={() => onRemove(item.id)}
-                        >
-                            <X className="size-3" />
-                        </button>
-                    </Badge>
-                );
-            })}
+            {items.map((item) => (
+                <SelectionChip
+                    key={item.id}
+                    item={item}
+                    disabled={disabled}
+                    onClick={(event) => {
+                        const rect = event.currentTarget.getBoundingClientRect();
+                        onEdit(item, { x: rect.left, y: rect.top });
+                    }}
+                    onRemove={onRemove}
+                />
+            ))}
         </div>
     );
 };

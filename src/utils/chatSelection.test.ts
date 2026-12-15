@@ -4,6 +4,7 @@ import {
     buildChatSelectionTag,
     buildComposerSelectionPrompt,
     parseChatSelectionAttrs,
+    splitSentChatSelections,
     type ChatTextSelection,
     type ComposerSelectionItem,
 } from "./chatSelection";
@@ -19,6 +20,29 @@ const aiSelection: ChatTextSelection = {
 };
 
 describe("chatSelection", () => {
+    it("recovers multiple chips from saved messages without the model-only instruction or context", () => {
+        const items: ComposerSelectionItem[] = [
+            { kind: "chat_suggestion", id: 3, selection: aiSelection, comment: "第一行\n\n第二段" },
+            { kind: "chat_quote", id: 4, selection: { ...aiSelection, selectedText: "另一处" }, comment: "对照" },
+        ];
+        const prompt = buildComposerSelectionPrompt("", items);
+        const view = splitSentChatSelections(prompt.replaceAll("\n", "\r\n"));
+        expect(view.content).toBe("");
+        expect(view.selections).toMatchObject([
+            { kind: "chat_suggestion", id: 3, comment: "第一行\r\n\r\n第二段", selection: { messageId: 42, selectedText: aiSelection.selectedText } },
+            { kind: "chat_quote", comment: "对照", selection: { selectedText: "另一处" } },
+        ]);
+        expect(JSON.stringify(view)).not.toMatch(/前一段提到|需要再精简/);
+    });
+
+    it("keeps selection examples inside attachments out of the chip row", () => {
+        const attachment = `<fileattachment name="示例">建议 1：示例\n\n${buildChatSelectionTag(aiSelection)}</fileattachment>`;
+        const view = splitSentChatSelections(`${attachment}\n\n${buildChatSelectionTag(aiSelection)}`);
+        expect(view.content).toBe(attachment);
+        expect(view.selections).toHaveLength(1);
+        expect(view.selections[0].kind).toBe("chat_quote");
+    });
+
     it("should serialize attributes safely and escape nested closing tags in body", () => {
         const tricky: ChatTextSelection = {
             ...aiSelection,
@@ -87,5 +111,9 @@ describe("chatSelection", () => {
         expect(prompt).toMatch(/建议 1：改成更简洁的一句话[\s\S]*<messageselection[\s\S]*这里的措辞有些啰嗦/);
         expect(prompt).toContain("跨窗带过来的文本");
         expect(prompt).toMatch(/建议 3：换成新版标题[\s\S]*<officeselection refid="ofr_1234567890abcdef"/);
+        const view = splitSentChatSelections(prompt);
+        expect(view.content).toContain("整体语气更正式一些");
+        expect(view.content).toContain('建议 3：换成新版标题\n\n<officeselection refid="ofr_1234567890abcdef"');
+        expect(view.selections.map(item => item.kind)).toEqual(["chat_suggestion", "chat_quote"]);
     });
 });
