@@ -596,6 +596,7 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
     Ok(())
 }
 
+// 飞书只发送提醒正文，卡片关联的简报留在 AIPP「查看详情」中。
 fn external_summary(conn: &Connection) -> Result<Option<(String, String)>> {
     let mut stmt = conn.prepare(
         "WITH eligible AS (
@@ -610,17 +611,14 @@ fn external_summary(conn: &Connection) -> Result<Option<(String, String)>> {
         )
         SELECT q.external_key, q.wording, q.card_count=count(*) OVER () AS whole_message,
                coalesce(nullif(q.summary,''),q.title) AS item_text, q.fallback_reason IS NOT NULL AS fallback,
-               b.content AS brief, q.item_id, q.title, q.kind, q.occurrence
+               q.item_id, q.title, q.kind, q.occurrence
         FROM eligible q
-        LEFT JOIN message b ON b.id=q.brief_message_id AND q.fallback_reason IS NULL
-            AND json_extract(b.metadata_json,'$.origin')='proactive_brief'
         WHERE q.external_key=(SELECT external_key FROM eligible ORDER BY id LIMIT 1)
         ORDER BY q.position",
     )?;
     let mut rows = stmt.query([])?;
     let mut key = None;
     let mut parts = Vec::new();
-    let mut briefs = Vec::new();
     while let Some(row) = rows.next()? {
         if row.get::<_, bool>("whole_message")? {
             // 整条桌面提醒都可外发时，保留联系人实际发出的措辞。
@@ -635,23 +633,11 @@ fn external_summary(conn: &Connection) -> Result<Option<(String, String)>> {
         } else {
             parts.push(row.get("item_text")?);
         }
-        if let Some(brief) = row.get::<_, Option<String>>("brief")? {
-            if !brief.trim().is_empty() && !briefs.contains(&brief) {
-                briefs.push(brief);
-            }
-        }
         if key.is_none() {
             key = Some(row.get::<_, String>("external_key")?);
         }
     }
-    let mut text = parts.join("\n");
-    for brief in briefs {
-        if !text.contains(brief.trim()) {
-            text.push_str("\n\n");
-            text.push_str(&brief);
-        }
-    }
-    Ok(key.map(|key| (key, text)))
+    Ok(key.map(|key| (key, parts.join("\n"))))
 }
 
 pub async fn external(app: &AppHandle, cfg: &Config) -> Result<()> {

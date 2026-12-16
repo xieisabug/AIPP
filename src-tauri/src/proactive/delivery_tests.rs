@@ -229,7 +229,7 @@ fn test_proactive_quiet_boundary_rechecked_after_contact_wording() {
 }
 
 #[test]
-fn test_proactive_synced_final_brief_materialized_on_delivery() {
+fn test_proactive_synced_brief_available_in_aipp_but_excluded_from_feishu() {
     let mut db=db();
     let cfg=Config{quiet_start:"00:00".into(),quiet_end:"00:00".into(),..Config::default()};
     db.execute_batch("INSERT INTO butler_proactive_item(uuid,kind,title,detail,source_conversation_id,source_message_id,next_check_at,updated_at,high_priority)
@@ -242,16 +242,16 @@ fn test_proactive_synced_final_brief_materialized_on_delivery() {
     let content:String=db.query_row("SELECT b.content FROM message m JOIN butler_proactive_delivery_queue q ON q.message_id=m.id
         JOIN message b ON q.brief_message_id=b.id AND b.id=json_extract(m.metadata_json,'$.cards[0].brief') WHERE m.id=?1",[id],|r|r.get(0)).unwrap();
     assert_eq!(content,"最新预研全文");
-    assert_eq!(external_summary(&db).unwrap().unwrap().1, "行前简报\n\n最新预研全文");
+    assert_eq!(external_summary(&db).unwrap().unwrap().1, "行前简报");
 }
 
 #[test]
 fn test_proactive_feishu_only_includes_eligible_reminders_in_a_mixed_message() {
     let mut db = db();
     let cfg = Config { quiet_start: "00:00".into(), quiet_end: "00:00".into(), ..Config::default() };
-    db.execute_batch("INSERT INTO butler_proactive_item(uuid,kind,title,source_conversation_id,next_check_at,updated_at,high_priority)
-        VALUES('local','open_loop','仅桌面可见',10,'2000-01-01',0,0),
-              ('external','open_loop','约好复查',10,'2000-01-01',0,1);").unwrap();
+    db.execute_batch("INSERT INTO butler_proactive_item(uuid,kind,title,detail,source_conversation_id,next_check_at,updated_at,high_priority)
+        VALUES('local','open_loop','仅桌面可见','',10,'2000-01-01',0,0),
+              ('external','prep_topic','约好复查','复查准备清单全文',10,'2000-01-01',0,1);").unwrap();
     let now = Local::now();
     schedule(&db, now, &cfg).unwrap();
     db.execute("UPDATE butler_proactive_delivery_queue SET summary='明早九点去复查，记得带检查报告。'
