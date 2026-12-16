@@ -484,6 +484,18 @@ fn test_proactive_watch_retries_missing_result_and_resolves_after_confirmation()
     assert_eq!(watch::list(&db, true).unwrap().len(), 1);
 }
 
+fn thread_mcp() -> rusqlite::Connection {
+    let mcp = rusqlite::Connection::open_in_memory().unwrap();
+    mcp.execute_batch("CREATE TABLE mcp_tool_call(
+      id INTEGER PRIMARY KEY,conversation_id INTEGER,message_id INTEGER,assistant_message_id INTEGER,
+      server_name TEXT,tool_name TEXT,status TEXT);
+      INSERT INTO mcp_tool_call VALUES
+        (1,20,11,NULL,'Agent','list_assistants','success'),
+        (2,20,12,11,'Agent','load_mcp_tool','failed'),
+        (3,21,11,11,'other','private','success');").unwrap();
+    mcp
+}
+
 #[test]
 fn test_proactive_browsing_sees_assistant_replies_and_tasks() {
     let db = db();
@@ -506,8 +518,10 @@ fn test_proactive_browsing_sees_assistant_replies_and_tasks() {
     let convs = delta::list_conversations(&db, &cfg, &names, None, 20).unwrap();
     assert!(convs.iter().any(|c| c.conversation_id == 20 && c.last_assistant_preview.contains("pull/999")));
 
-    let thread = delta::read_thread(&db, &cfg, &names, 20, None, None, None, 10).unwrap();
+    let thread = delta::read_thread(&db, &thread_mcp(), &cfg, &names, 20, None, None, None, 10).unwrap();
     assert_eq!(thread.messages.len(), 2);
+    assert_eq!(thread.messages[1].tool_calls, ["Agent/list_assistants(success)", "Agent/load_mcp_tool(failed)"]);
+    assert!(delta::read_thread(&db, &db, &cfg, &names, 20, None, None, None, 10).is_err());
     assert_eq!(thread.messages[1].role, "assistant");
     assert!(thread.messages[1].text.contains("pull/999"));
 
@@ -568,6 +582,7 @@ fn test_proactive_scheduled_tasks_scope_and_pull_inspection() {
             conversation_id INTEGER,
             delivery_error TEXT
         );
+        CREATE TABLE scheduled_task_run_outcome(run_id TEXT PRIMARY KEY,outcome_json TEXT);
         CREATE TABLE scheduled_task_log(
             id INTEGER PRIMARY KEY,
             task_id INTEGER NOT NULL,
@@ -603,7 +618,7 @@ fn test_proactive_scheduled_tasks_scope_and_pull_inspection() {
     let sched_convs = delta::list_conversations(&db, &cfg_on, &names, Some("scheduled_run"), 20).unwrap();
     assert_eq!(sched_convs.len(), 1);
     assert_eq!(sched_convs[0].conversation_id, 30);
-    let thread = delta::read_thread(&db, &cfg_on, &names, 30, None, None, None, 10).unwrap();
+    let thread = delta::read_thread(&db, &thread_mcp(), &cfg_on, &names, 30, None, None, None, 10).unwrap();
     assert_eq!(thread.messages.len(), 2);
     assert!(delta::quote_any(&db, &cfg_on, 30, 302, "仍有 3 个接口失败").unwrap().is_some());
 
@@ -643,7 +658,7 @@ fn test_proactive_scheduled_tasks_scope_and_pull_inspection() {
 
     // 关闭定时任务开关时：不可翻看 scheduled_run，pull 工具拒绝，prompt 不带定时任务指引
     let cfg_off = Config { scheduled_tasks: false, ..Config::default() };
-    assert!(delta::read_thread(&db, &cfg_off, &names, 30, None, None, None, 10).is_err());
+    assert!(delta::read_thread(&db, &thread_mcp(), &cfg_off, &names, 30, None, None, None, 10).is_err());
     assert!(delta::quote_any(&db, &cfg_off, 30, 302, "仍有 3 个接口失败").unwrap().is_none());
     assert!(tools::inspect_scheduled_tasks_db(&db, &cfg_off, &names, &json!({"action":"list"})).is_err());
     assert!(!prompt::system_prompt(&cfg_off, "digest", false).contains("proactive_scheduled_tasks"));

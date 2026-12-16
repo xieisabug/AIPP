@@ -1747,7 +1747,9 @@ pub async fn ask_ai(
         .map(|s| s.parse::<i64>().map_err(|e| AppError::UnknownError(format!("群聊回复来源无效：{s}；{e}"))))
         .transpose()?;
     let confirmed_proposal = crate::proactive::proposal::ACCEPTANCE.try_with(|_| ()).is_ok();
-    let (actual_assistant_id, cleaned_prompt) = if peer_turn || group_turn.is_some() || confirmed_proposal || remote_chat {
+    let approval = crate::scheduler::escalation::APPROVAL_CONTEXT.try_with(Clone::clone).ok();
+    let fixed_input = confirmed_proposal || remote_chat || approval.is_some();
+    let (actual_assistant_id, cleaned_prompt) = if peer_turn || group_turn.is_some() || fixed_input {
         (request.assistant_id, request.prompt.clone())
     } else {
         extract_assistant_from_message(&assistants, &request.prompt, request.assistant_id).await?
@@ -1756,7 +1758,7 @@ pub async fn ask_ai(
     crate::api::mobile_capability::ensure_assistant_execution(
         &app_handle, actual_assistant_id, "send_preflight", &request.conversation_id,
     ).await.map_err(AppError::UnknownError)?;
-    let slash_parse_result = if group_turn.is_some() || confirmed_proposal || remote_chat {
+    let slash_parse_result = if group_turn.is_some() || fixed_input {
         crate::slash::types::SlashParseResult {
             display_prompt: cleaned_prompt.clone(),
             runtime_user_prompt: cleaned_prompt.clone(),
@@ -1787,7 +1789,7 @@ pub async fn ask_ai(
         .run_guard_filter("chat.beforeSend", before_send_context)
         .await
         .map_err(AppError::UnknownError)?;
-    if confirmed_proposal || remote_chat {
+    if fixed_input {
         let filtered=&before_send_result.context;
         if filtered["assistantId"].as_i64()!=Some(request.assistant_id)
             || filtered["prompt"].as_str()!=Some(request.prompt.as_str())
@@ -1849,7 +1851,7 @@ pub async fn ask_ai(
     let turn_context_block = build_turn_context(
         &app_handle,
         processed_request.conversation_id.parse::<i64>().ok(),
-        runtime_user_prompt_prefix.as_deref(),
+        approval.as_deref().or(runtime_user_prompt_prefix.as_deref()),
         &artifact_reference_sections,
         group_turn,
         butler_goal_conversation,
@@ -1951,7 +1953,7 @@ pub async fn ask_ai(
     let mut mcp_info = mcp_info;
     let search_servers = deepseek_web::filter_search(&mut mcp_info, web_enabled);
     let _need_generate_title = processed_request.conversation_id.is_empty();
-    let request_prompt_result = if group_turn.is_some() || confirmed_proposal || remote_chat {
+    let request_prompt_result = if group_turn.is_some() || fixed_input {
         processed_request.prompt.clone()
     } else {
         compose_user_message_with_active_skills(
@@ -1961,7 +1963,7 @@ pub async fn ask_ai(
     };
     // 附加上下文不再作为前缀临时拼接：它由 initialize_conversation 接在正文末尾并一起存储。
     let runtime_prompt_result = request_prompt_result.clone();
-    let display_prompt_result = if group_turn.is_some() || confirmed_proposal || remote_chat {
+    let display_prompt_result = if group_turn.is_some() || fixed_input {
         processed_request.prompt.clone()
     } else {
         compose_user_message_with_active_skills(

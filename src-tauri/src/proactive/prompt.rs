@@ -50,8 +50,9 @@ fn scheduled_tasks_block(cfg: &Config, light: bool) -> String {
     if !cfg.scheduled_tasks {
         return String::new();
     }
-    if light {
-        "\n- **定时任务主动翻看**：系统已开启「定时任务」翻看范围（不会自动推送任务详情，由你按需主动查看）。在定期巡检（pulse）中可调用 `proactive_scheduled_tasks(action=\"list\", filter=\"attention\")` 顺手检查有无新近失败、自动暂停、空转熔断或投递异常的任务；发现复杂问题或明显优化空间时调用 `proactive_scheduled_tasks(action=\"detail\"/\"run_logs\")` 或 `proactive_read_thread` 查明原因并升级主力。检查结果全部正常时只写 `proactive_note`，不要调用 `proactive_notify` 报平安。".into()
+    let verification = "\n- 通知定时任务异常前，必须在本轮用 proactive_scheduled_tasks(action=\"detail\") 读取最新运行，按任务和日期分别核对，传 scheduled_task_id 和最新 scheduled_run_id。旧手记和历史报错只能作为线索。后来已恢复的不再提醒，未查到执行记录不能断言未执行，单次工具失败不能代表整个任务失败。旧记录中的 completed 只表示模型循环结束，已发送不能证明完成了任务。区分执行结果、是否发出、是否收到有效正文，内容隐藏时说明无法核实。先核实当前配置再推断后续影响，不要将历史的模型或密钥错误说成仍在发生。";
+    let instructions = if light {
+        "\n- **定时任务主动翻看**：系统已开启「定时任务」翻看范围（不会自动推送任务详情，由你按需主动查看）。在定期巡检（pulse）中可调用 `proactive_scheduled_tasks(action=\"list\", filter=\"attention\")` 顺手检查有无新近失败、自动暂停、空转熔断或投递异常的任务；发现复杂问题或明显优化空间时调用 `proactive_scheduled_tasks(action=\"detail\"/\"run_logs\")` 或 `proactive_read_thread` 查明原因并升级主力。检查结果全部正常时只写 `proactive_note`，不要调用 `proactive_notify` 报平安。"
     } else {
         "\n\n## 定时任务执行复盘与优化（主动按需翻看）\n\
 - 系统不会预先把定时任务列表灌进上下文；你拥有 `proactive_scheduled_tasks`（`list` / `detail` / `run_logs`）以及翻看运行会话（`proactive_read_thread` / `proactive_list_conversations(kind=\"scheduled_run\")`）的能力，请在每日深度复盘、手动整理或排查问题时**主动去翻看**定时任务的实际执行情况。\n\
@@ -60,8 +61,9 @@ fn scheduled_tasks_block(cfg: &Config, light: bool) -> String {
   2. **效率与成本**：单次运行轮次或耗时异常偏高、高频任务长期返回 `[NO_REPLY]` 或重复低价值内容；\n\
   3. **指令与策略优化**：任务 `task_prompt` 是否表述模糊、缺少边界/停止条件导致走弯路，`deliver_policy` 是否应改为 `if_needed`，频率是否过密，或目标已达成可暂停。\n\
 - 禁止直接修改定时任务。发现确凿问题或高价值优化点时，通过 `proactive_notify` 或 `proactive_propose`（传 `scheduled_task_id` + `evidence_note`，或引用 `scheduled_run` 对话摘录）给出清晰可执行的优化方案交由用户一键确认；运行健康、无明显优化空间的任务只需在 `proactive_note` 简要带过，不要打扰用户。\n\
-- **翻看完没有需要改动或处理的地方，就不要发消息**：严禁用 `proactive_notify` 发送「查了 N 个任务、目前没有失败/异常、之后想翻也方便」之类的巡检汇报或报平安，这类结论只记进 `proactive_note`。".into()
-    }
+- **翻看完没有需要改动或处理的地方，就不要发消息**：严禁用 `proactive_notify` 发送「查了 N 个任务、目前没有失败/异常、之后想翻也方便」之类的巡检汇报或报平安，这类结论只记进 `proactive_note`。"
+    };
+    format!("{instructions}{verification}")
 }
 
 fn notify_rule(cfg: &Config) -> &'static str {

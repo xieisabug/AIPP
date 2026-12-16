@@ -516,6 +516,17 @@ async fn run_batch(
         return Ok("没有新增对话、记忆改动或待巡检关注对象，已跳过整理".into());
     }
     let chief = chief_opt.context("请先配置总管家主会话")?;
+    // 在占用关注事项、创建会话或推进扫描位置之前检查，冷却期间保留待办。
+    let selection = light_selection.as_deref().unwrap_or(&cfg.deep_model);
+    if agent::parse_native_assistant_id(selection).is_none() {
+        let (code, provider) = agent::resolve_llm_selection(app, selection).await?;
+        if let Some(reason) = crate::api::ai::unattended_quota::blocked(conn, provider, &code)? {
+            if manual || target_watch_id.is_some() {
+                anyhow::bail!("{reason}");
+            }
+            return Ok(String::new());
+        }
+    }
     let (session, due_watches) = {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(

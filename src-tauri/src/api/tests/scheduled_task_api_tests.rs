@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn test_classify_completion_handles_no_reply_policy_and_empty_output() {
-        assert_eq!(classify_completion("今天休息，记得拉伸", "always"), ("delivered", "completed"));
+        assert_eq!(classify_completion("今天休息，记得拉伸", "always"), ("delivered", "result_ready"));
         assert_eq!(classify_completion("  [NO_REPLY]  ", "if_needed"), ("quiet", "no_reply"));
         assert_eq!(classify_completion("`[NO_REPLY]`", "always"), ("quiet", "no_reply"));
         assert_eq!(classify_completion("有更新", "never"), ("quiet", "never"));
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(calls[0].fn_arguments["limit"], 100);
         assert!(!sanitized.contains("<mcp_tool_call>"));
         let (calls, _) = extract_prompt_tool_calls("<mcp_tool_call><server_name>a</server_name><tool_name>b</tool_name><parameters>not-json</parameters></mcp_tool_call>");
-        assert_eq!(calls[0].fn_arguments, serde_json::json!({}));
+        assert!(calls.is_empty(), "损坏的参数不能替换成空对象执行");
     }
 
     #[test]

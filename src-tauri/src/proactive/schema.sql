@@ -66,6 +66,14 @@ CREATE TABLE IF NOT EXISTS butler_proactive_delivery_queue (
     UNIQUE(item_id,occurrence,stage)
 );
 CREATE INDEX IF NOT EXISTS idx_proactive_queue_due ON butler_proactive_delivery_queue(status,deliver_after);
+-- 本机复盘的依据，避免同一运行重复提醒，延迟发送前再核对任务。
+CREATE TABLE IF NOT EXISTS butler_proactive_task_notice (
+    item_id INTEGER PRIMARY KEY REFERENCES butler_proactive_item(id) ON DELETE CASCADE,
+    task_id INTEGER NOT NULL,
+    run_id TEXT NOT NULL,
+    task_updated TEXT NOT NULL,
+    UNIQUE(task_id, run_id, task_updated)
+);
 CREATE TABLE IF NOT EXISTS butler_proactive_wake_retry (
     queue_id INTEGER PRIMARY KEY REFERENCES butler_proactive_delivery_queue(id) ON DELETE CASCADE,
     retry_at INTEGER NOT NULL,

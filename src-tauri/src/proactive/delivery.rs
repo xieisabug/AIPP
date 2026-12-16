@@ -268,6 +268,7 @@ fn publish(
     ensure!(current, "目标管家会话 #{target} 已归档或删除");
     let stamp = chrono::Utc::now();
     ensure!(can_publish(cfg, today, Local::now()), "当前不在投递时段，提醒保留在队列中");
+    cancel_stale_task_notices(&tx)?;
     let mut cards = Vec::new();
     for row in rows {
         let mut card = row.card(reason.is_some());
@@ -463,6 +464,27 @@ pub(super) fn update_pending_reminder(
     Ok(updated == 1)
 }
 
+fn cancel_stale_task_notices(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT n.item_id, n.task_id, n.run_id, n.task_updated
+         FROM butler_proactive_task_notice n JOIN butler_proactive_delivery_queue q ON q.item_id=n.item_id
+         WHERE q.status='queued' AND q.delivered_at IS NULL"
+    )?;
+    let notices = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?,
+        r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for (item, task, run, updated) in notices {
+        let valid: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM scheduled_task t WHERE t.id=?1 AND t.updated_time=?2
+             AND ?3=(SELECT run_id FROM scheduled_task_run WHERE task_id=t.id ORDER BY started_time DESC,id DESC LIMIT 1))",
+            params![task, updated, run], |r| r.get(0),
+        )?;
+        if !valid {
+            conn.execute("UPDATE butler_proactive_delivery_queue SET status='cancelled' WHERE item_id=?1 AND status='queued'", [item])?;
+        }
+    }
+    Ok(())
+}
+
 fn cancel_expired(conn: &Connection, today: NaiveDate) -> Result<()> {
     // 旧版即时简报把创建日记作事项日期。跨夜排队时，至少保留到安排送达的当天。
     conn.execute(
@@ -488,6 +510,7 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         schedule(&tx, now, cfg)?;
         cancel_expired(&tx, today)?;
+        cancel_stale_task_notices(&tx)?;
         tx.commit()?;
     }
     let time = now.format("%H:%M").to_string();

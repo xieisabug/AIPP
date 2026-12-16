@@ -246,17 +246,8 @@ fn wake_retry_at(error: &str, failures: usize, now: i64) -> i64 {
         return PAUSED;
     }
     // 仅当上游传回明确的等待时间时覆盖默认退避，支持 HTTP 日期和秒数。
-    for marker in ["retry-after", "retry_after", "retry after"] {
-        if let Some((_, tail)) = message.split_once(marker) {
-            let value = tail.trim_start_matches(['"', ' ', ':', '=', '\t']);
-            let seconds = value.split(|c: char| !c.is_ascii_digit()).next().unwrap_or_default();
-            if let Ok(n @ 1..=31_536_000) = seconds.parse::<i64>() {
-                return now.saturating_add(n.max(60));
-            }
-            if let Some(date) = value.get(..29).and_then(|v| chrono::DateTime::parse_from_rfc2822(v).ok()) {
-                return date.timestamp().max(now + 60);
-            }
-        }
+    if let Some(at) = crate::api::ai::unattended_quota::retry_after(&message, now) {
+        return at.max(now + 60);
     }
     now + [300, 900, 1800, 3600][failures.min(3)]
 }

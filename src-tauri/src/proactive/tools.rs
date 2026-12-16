@@ -74,7 +74,7 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
         },
         BuiltinToolInfo {
             name: TOOL_READ_THREAD.into(),
-            description: "翻看指定会话或独立任务的完整对话上下文（同时包含用户发言、助手回复及工具调用摘要，自动脱敏）。当活动摘要信息不足、需要查明助手提到的 PR/MR 链接、仓库路径、报错或任务结论时务必调用。".into(),
+            description: "翻看指定会话或独立任务的完整对话上下文（同时包含用户发言、助手回复及工具调用摘要，自动脱敏。以 tool_calls 的 success/failed 等状态为准，正文里的 MCP_TOOL_CALL 是记录格式。状态缺失只能说明无法核实，不能断定未执行）。当活动摘要信息不足、需要查明助手提到的 PR/MR 链接、仓库路径、报错或任务结论时务必调用。".into(),
             input_schema: json!({
                 "type": "object",
                 "required": ["conversation_id"],
@@ -498,7 +498,11 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                     "scheduled_task_id": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "可选：来自定时任务巡检发现的异常或优化通知时传入对应 task_id（此时无需提供用户原话 quote）"
+                        "description": "定时任务通知须先在本轮读 detail，传 task_id 与最新 scheduled_run_id"
+                    },
+                    "scheduled_run_id": {
+                        "type": "string",
+                        "description": "定时任务通知必填，取最新 detail.runs[0].run_id，已恢复或没有新情况时不通知"
                     },
                     "evidence_note": {
                         "type": "string",
@@ -1012,6 +1016,10 @@ pub(super) fn inspect_scheduled_tasks_db(
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
 
+            let mut reason_stmt = conn.prepare(
+                "SELECT CASE WHEN json_valid(outcome_json) THEN json_extract(outcome_json,'$.end_reason') END
+                 FROM scheduled_task_run_outcome WHERE run_id=?1",
+            )?;
             let mut run_stmt = conn.prepare(
                 "SELECT run_id, status, notify, summary, error_message, started_time, finished_time,
                         conversation_id, delivery_error
@@ -1076,11 +1084,17 @@ pub(super) fn inspect_scheduled_tasks_db(
                         _ => {}
                     }
                 }
+                let reason: Option<String> = match runs.first() {
+                    Some(run) => reason_stmt.query_row([&run.0], |r| r.get(0)).optional()?.flatten(),
+                    None => None,
+                };
                 let last_run = runs.first().map(|(rid, st, notify, summary, err, started, finished, cid, del_err)| {
                     json!({
                         "run_id": rid,
                         "status": st,
-                        "status_text": crate::scheduler::service::status_text(st, *notify),
+                        "status_text": crate::scheduler::service::outcome_label(st, *notify, reason.as_deref(), del_err.is_some()),
+                        "end_reason": reason,
+                        "sent": notify,
                         "summary": summary.as_deref().map(|s| sanitize_clip(s, 200)),
                         "error": err.as_deref().map(|s| sanitize_clip(s, 300)),
                         "started_time": started,
@@ -1097,7 +1111,7 @@ pub(super) fn inspect_scheduled_tasks_db(
                     && paused_reason
                         .as_deref()
                         .is_some_and(|r| r != "已完成" && r != "已手动暂停");
-                let needs_attention = consecutive_failures >= 2 || auto_paused || last_failed;
+                let needs_attention = consecutive_failures >= 2 || auto_paused || last_failed || reason.as_deref() == Some("partial");
 
                 if filter == "enabled" && !enabled {
                     continue;
@@ -1150,7 +1164,7 @@ pub(super) fn inspect_scheduled_tasks_db(
                             COALESCE(deliver_policy,'always'), COALESCE(deliver_to,'owner_chat'),
                             COALESCE(butler_mode,0), ends_at, max_runs, COALESCE(run_count,0),
                             COALESCE(missed_policy,'run_once'), COALESCE(consecutive_failures,0),
-                            paused_reason, last_run_at, next_run_at
+                            paused_reason, last_run_at, next_run_at, updated_time
                      FROM scheduled_task WHERE id=?1",
                     [task_id],
                     |r| {
@@ -1171,6 +1185,7 @@ pub(super) fn inspect_scheduled_tasks_db(
                             r.get::<_, Option<String>>(13)?,
                             r.get::<_, Option<String>>(14)?,
                             r.get::<_, Option<String>>(15)?,
+                            r.get::<_, String>(16)?,
                         ))
                     },
                 )
@@ -1193,6 +1208,7 @@ pub(super) fn inspect_scheduled_tasks_db(
                 paused_reason,
                 last_run_at,
                 next_run_at,
+                updated_time,
             ) = task;
 
             let mut run_stmt = conn.prepare(
@@ -1230,6 +1246,10 @@ pub(super) fn inspect_scheduled_tasks_db(
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
 
+            let mut reason_stmt = conn.prepare(
+                "SELECT CASE WHEN json_valid(outcome_json) THEN json_extract(outcome_json,'$.end_reason') END
+                 FROM scheduled_task_run_outcome WHERE run_id=?1",
+            )?;
             let mut runs = Vec::with_capacity(runs_raw.len());
             for (rid, st, notify, summary, err, scheduled_for, started, finished, cid, del_err) in runs_raw {
                 let loop_done: Option<String> = loop_stmt
@@ -1238,10 +1258,13 @@ pub(super) fn inspect_scheduled_tasks_db(
                 let warning_log_count: i64 = warn_stmt
                     .query_row(params![task_id, &rid], |r| r.get(0))
                     .unwrap_or(0);
+                let reason: Option<String> = reason_stmt.query_row([&rid], |r| r.get(0)).optional()?.flatten();
                 runs.push(json!({
                     "run_id": rid,
                     "status": st,
-                    "status_text": crate::scheduler::service::status_text(&st, notify),
+                    "status_text": crate::scheduler::service::outcome_label(&st, notify, reason.as_deref(), del_err.is_some()),
+                    "end_reason": reason,
+                    "sent": notify,
                     "summary": summary.as_deref().map(|s| sanitize_clip(s, 260)),
                     "error": err.as_deref().map(|s| sanitize_clip(s, 400)),
                     "scheduled_for": scheduled_for,
@@ -1278,6 +1301,7 @@ pub(super) fn inspect_scheduled_tasks_db(
                 "paused_reason": paused_reason.as_deref().map(|s| sanitize_clip(s, 200)),
                 "last_run_at": last_run_at,
                 "next_run_at": next_run_at,
+                "updated_time": updated_time,
                 "runs": runs,
             });
             Ok((payload, Some((task_id, safe_name))))
@@ -1349,6 +1373,13 @@ fn handle_scheduled_tasks(
     let (payload, inspected) = inspect_scheduled_tasks_db(conn, cfg, &names, args)?;
     if let Some((task_id, label)) = inspected {
         update_run_trace(conn, session, |doc| {
+            if args["action"] == "detail" {
+                doc["schedule_checks"][task_id.to_string()] = json!({
+                    "run": payload["runs"][0]["run_id"],
+                    "status": payload["runs"][0]["status"],
+                    "updated": payload["updated_time"],
+                });
+            }
             let list = doc
                 .as_object_mut()
                 .unwrap()
@@ -1375,7 +1406,8 @@ fn handle_read_thread(
     let around = args["around_position"].as_i64().filter(|&v| v > 0);
     let limit = args["limit"].as_u64().unwrap_or(16) as usize;
     let names = load_assistant_names(app);
-    let page = delta::read_thread(conn, cfg, &names, cid, before, after, around, limit)?;
+    let mcp = crate::db::mcp_db::MCPDatabase::new(app)?;
+    let page = delta::read_thread(conn, &mcp.conn, cfg, &names, cid, before, after, around, limit)?;
     let display = if !page.name.trim().is_empty() {
         page.name.clone()
     } else if !page.assistant_name.trim().is_empty() {
@@ -2048,6 +2080,32 @@ fn handle_track(
     }
 }
 
+// 与通知入队共用写事务，避免核查后恰好出现新一轮，或夜间排队后仍按旧结果提醒。
+fn bind_task_notice(conn: &Connection, session: i64, item: i64, task: i64, run: &str) -> Result<()> {
+    let raw: String = conn.query_row(
+        "SELECT trace_json FROM butler_proactive_run WHERE conversation_id=?1 AND status='running'",
+        [session], |r| r.get(0),
+    )?;
+    let trace: Value = serde_json::from_str(&raw)?;
+    let checked = &trace["schedule_checks"][task.to_string()];
+    ensure!(checked["run"] == run && !run.is_empty(),
+        "请先用 proactive_scheduled_tasks 的 detail 核实最新运行，传入最新 scheduled_run_id");
+    let (latest, status, updated): (String, String, String) = conn.query_row(
+        "SELECT r.run_id,r.status,t.updated_time FROM scheduled_task t JOIN scheduled_task_run r ON r.task_id=t.id
+         WHERE t.id=?1 ORDER BY r.started_time DESC,r.id DESC LIMIT 1", [task],
+        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+    ).context("定时任务或运行记录已删除")?;
+    ensure!(latest == run && status != "running" && checked["status"] == status && checked["updated"] == updated,
+        "任务配置或最新运行已变化，重新查 detail，已恢复时无需通知");
+    let inserted = conn.execute(
+        "INSERT INTO butler_proactive_task_notice(item_id,task_id,run_id,task_updated) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(task_id,run_id,task_updated) DO NOTHING",
+        params![item, task, run, updated],
+    )?;
+    ensure!(inserted == 1, "已安排过这次运行的提醒，不要重复通知");
+    Ok(())
+}
+
 fn handle_notify(
     app: &AppHandle,
     conn: &mut Connection,
@@ -2082,6 +2140,10 @@ fn handle_notify(
     let morning = cfg.quiet(&time)
         || (cfg.quiet_start != cfg.quiet_end && time >= cfg.quiet_end && time < cfg.release);
 
+    let task_id = args["scheduled_task_id"].as_i64();
+    if task_id.is_some() {
+        ensure!(cfg.scheduled_tasks && !args["item_id"].is_i64(), "定时任务复盘需开启对应范围并单独新建提醒");
+    }
     let occurrence_key = args["occurrence_key"].as_str();
     ensure!(occurrence_key.is_none() || args["item_id"].is_i64(), "唤醒提醒缺少 item_id");
     let item_id = if let Some(existing_id) = args["item_id"].as_i64() {
@@ -2139,6 +2201,17 @@ fn handle_notify(
             ],
         )?;
         let new_id = tx.last_insert_rowid();
+        if let Some(source) = evidence.conversation_source().filter(|s| s.kind == "scheduled_run") {
+            let (task, run): (i64, String) = tx.query_row(
+                "SELECT task_id, run_id FROM scheduled_task_run WHERE conversation_id=?1",
+                [source.conversation], |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            ensure!(Some(task) == task_id && args["scheduled_run_id"] == run,
+                "引用的运行会话须与 scheduled_task_id 和最新 scheduled_run_id 一致");
+        }
+        if let Some(task) = task_id {
+            bind_task_notice(&tx, session, new_id, task, args["scheduled_run_id"].as_str().unwrap_or(""))?;
+        }
         if let Some(conv_source) = evidence.conversation_source() {
             topics::link(&tx, new_id, conv_source, &conv_source.text)?;
         }

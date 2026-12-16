@@ -1,5 +1,5 @@
 use super::{Config, RunTier};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::sync::LazyLock;
@@ -476,27 +476,26 @@ pub struct ThreadPage {
     pub has_more_before: bool,
 }
 
-fn load_tool_call_labels(conn: &Connection, conversation_id: i64, message_id: i64) -> Vec<String> {
-    let Ok(mut stmt) = conn.prepare(
+// 工具调用与消息分库。只读当前会话和消息的状态，不读取参数或结果正文。
+fn load_tool_call_labels(mcp: &Connection, conversation_id: i64, message_id: i64) -> Result<Vec<String>> {
+    let mut stmt = mcp.prepare_cached(
         "SELECT server_name, tool_name, status FROM mcp_tool_call
-         WHERE conversation_id=?1 AND message_id=?2 ORDER BY id ASC LIMIT 8",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = stmt.query_map(params![conversation_id, message_id], |r| {
+         WHERE conversation_id=?1 AND (assistant_message_id=?2 OR (assistant_message_id IS NULL AND message_id=?2))
+         ORDER BY id",
+    )?;
+    let labels = stmt.query_map(params![conversation_id, message_id], |r| {
         let server: String = r.get(0)?;
         let tool: String = r.get(1)?;
         let status: String = r.get(2)?;
         Ok(format!("{server}/{tool}({status})"))
-    }) else {
-        return Vec::new();
-    };
-    rows.filter_map(|r| r.ok()).collect()
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(labels)
 }
 
 /// 读取指定会话的完整对话上下文（包含用户发言、助手回复与工具调用摘要），供主动整理 Agent 按需翻看。
 pub(super) fn read_thread(
     conn: &Connection,
+    mcp: &Connection,
     cfg: &Config,
     assistant_names: &std::collections::HashMap<i64, String>,
     conversation_id: i64,
@@ -664,7 +663,7 @@ pub(super) fn read_thread(
         for (mid, msg_type, time, content) in raw.drain(..) {
             let text = sanitize_text(&content, 2400);
             let tool_calls = if msg_type != "user" {
-                load_tool_call_labels(conn, conversation_id, mid)
+                load_tool_call_labels(mcp, conversation_id, mid).context("读取工具执行状态失败，不能据此判断工具未执行")?
             } else {
                 Vec::new()
             };

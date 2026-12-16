@@ -347,9 +347,26 @@ pub fn status_text(status: &str, notify: bool) -> &'static str {
     }
 }
 
+pub(crate) fn outcome_label(status: &str, notify: bool, end_reason: Option<&str>, delivery_failed: bool) -> &'static str {
+    match (end_reason, delivery_failed, status) {
+        (Some("partial"), true, _) => "部分完成，发送失败",
+        (_, true, _) => "已完成，发送失败",
+        (Some("partial"), _, RUN_DELIVERED) if notify => "部分完成，已发送",
+        (Some("partial"), _, _) => "部分完成，未发送",
+        (Some("result_ready"), _, RUN_DELIVERED) if notify => "已完成，已发送",
+        (Some("never"), _, RUN_QUIET) => "已完成，仅记录",
+        (Some("task_failed" | "missing_lookup" | "unfinished" | "tool_protocol" | "empty_output"), _, RUN_FAILED) => "未完成",
+        _ => status_text(status, notify),
+    }
+}
+
+pub(crate) fn run_status_text(run: &ScheduledTaskRun) -> &'static str {
+    outcome_label(&run.status, run.notify, run.end_reason.as_deref(), run.delivery_error.is_some())
+}
+
 pub fn run_view(run: ScheduledTaskRun, local_running: bool) -> RunView {
     RunView {
-        status_text: status_text(&run.status, run.notify).to_string(),
+        status_text: run_status_text(&run).to_string(),
         local_running: local_running && run.status == RUN_RUNNING,
         run_id: run.run_id,
         status: run.status,

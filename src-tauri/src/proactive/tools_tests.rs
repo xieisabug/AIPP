@@ -179,3 +179,22 @@ fn memory_review_only_completes_after_all_unfiltered_pages_of_the_current_snapsh
     assert_eq!(db.query_row("SELECT scope_type FROM butler_memory_hygiene_cursor", [],
         |r| r.get::<_, String>(0)).unwrap(), "assistant");
 }
+
+#[test]
+fn test_scheduled_notice_needs_a_fresh_check_and_cannot_repeat() {
+    let db = crate::proactive::tests::db();
+    db.execute_batch(r#"ALTER TABLE scheduled_task ADD COLUMN id INTEGER;
+        ALTER TABLE scheduled_task ADD COLUMN updated_time TEXT;
+        INSERT INTO scheduled_task(id,updated_time) VALUES(14,'today');
+        CREATE TABLE scheduled_task_run(id INTEGER PRIMARY KEY, task_id INTEGER, run_id TEXT, status TEXT, started_time TEXT);
+        INSERT INTO scheduled_task_run VALUES(1,14,'failed-1','failed','09:00');
+        INSERT INTO butler_proactive_item(id,uuid,kind,title,source_conversation_id,updated_at)
+            VALUES(1,'a','open_loop','异常',10,0),(2,'b','open_loop','重报',10,0);
+        INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at,trace_json)
+            VALUES('r','patrol','running',13,1,'{"schedule_checks":{"14":{"run":"failed-1","status":"failed","updated":"today"}}}');"#).unwrap();
+    assert!(bind_task_notice(&db, 13, 1, 14, "older").is_err());
+    bind_task_notice(&db, 13, 1, 14, "failed-1").unwrap();
+    assert!(bind_task_notice(&db, 13, 2, 14, "failed-1").is_err());
+    db.execute("INSERT INTO scheduled_task_run VALUES(2,14,'recovered','delivered','10:00')", []).unwrap();
+    assert!(bind_task_notice(&db, 13, 2, 14, "failed-1").unwrap_err().to_string().contains("已变化"));
+}

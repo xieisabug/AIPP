@@ -337,3 +337,24 @@ fn test_proactive_contact_validation_supports_native_agent_and_rejects_disabled_
         .unwrap();
     assert!(validate_contact_assistant(&assistant_db, &llm_db, normal_id).is_err());
 }
+
+#[test]
+fn test_queued_failure_is_cancelled_if_a_newer_run_recovered() {
+    let db = db();
+    db.execute_batch("ALTER TABLE scheduled_task ADD COLUMN id INTEGER;
+        ALTER TABLE scheduled_task ADD COLUMN updated_time TEXT;
+        INSERT INTO scheduled_task(id,updated_time) VALUES(14,'today');
+        CREATE TABLE scheduled_task_run(id INTEGER PRIMARY KEY, task_id INTEGER, run_id TEXT, status TEXT, started_time TEXT);
+        INSERT INTO scheduled_task_run VALUES(1,14,'failed-1','failed','09:00');
+        INSERT INTO butler_proactive_item(id,uuid,kind,title,source_conversation_id,updated_at)
+            VALUES(1,'a','open_loop','异常',10,0);
+        INSERT INTO butler_proactive_delivery_queue(occurrence_key,item_id,occurrence,stage,deliver_after)
+            VALUES('key',1,'today','due',0);
+        INSERT INTO butler_proactive_task_notice VALUES(1,14,'failed-1','today');").unwrap();
+    let state = || db.query_row("SELECT status FROM butler_proactive_delivery_queue", [], |r| r.get::<_, String>(0)).unwrap();
+    cancel_stale_task_notices(&db).unwrap();
+    assert_eq!(state(), "queued");
+    db.execute("INSERT INTO scheduled_task_run VALUES(2,14,'recovered','delivered','10:00')", []).unwrap();
+    cancel_stale_task_notices(&db).unwrap();
+    assert_eq!(state(), "cancelled");
+}

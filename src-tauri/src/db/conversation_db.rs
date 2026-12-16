@@ -2596,6 +2596,7 @@ impl ConversationDatabase {
         } else {
             super::butler_memory::schema(&conn)?;
         }
+        conn.execute_batch(crate::api::ai::unattended_quota::SCHEMA)?;
         conn.execute_batch(include_str!("../proactive/schema.sql"))?;
         ensure_column_exists(&conn, "butler_proactive_item", "tracking_summary", "TEXT NOT NULL DEFAULT ''")?;
         ensure_column_exists(&conn, "butler_proactive_delivery_queue", "researched", "INTEGER NOT NULL DEFAULT 0")?;

@@ -68,6 +68,7 @@ pub(crate) trait UnattendedToolGate: Send + Sync {
 pub(crate) trait UnattendedLoopObserver: Send + Sync {
     fn on_log(&self, _kind: &str, _content: String) {}
     fn on_response(&self, _response: &ChatResponse) {}
+    fn on_tool_success(&self, _tool: &str, _result: &str) {}
 }
 
 pub(crate) struct UnattendedLoopContext<'a> {
@@ -80,6 +81,7 @@ pub(crate) struct UnattendedLoopContext<'a> {
     pub(crate) tool_name_mapping: &'a ToolNameMapping,
     pub(crate) tool_config: Option<ToolConfig>,
     pub(crate) tool_call_strategy: ToolCallStrategy,
+    pub(crate) provider_id: i64,
     pub(crate) llm_model_id: i64,
     pub(crate) llm_model_code: String,
     pub(crate) run_label: &'a str,
@@ -115,11 +117,10 @@ pub(crate) fn extract_prompt_tool_calls(content: &str) -> (Vec<ToolCall>, String
         else {
             continue;
         };
-        let parameters_raw = cap.get(3).map(|m| m.as_str().trim()).unwrap_or("{}");
-        let fn_arguments = serde_json::from_str::<serde_json::Value>(parameters_raw)
-            .ok()
-            .filter(|value| value.is_object())
-            .unwrap_or_else(|| serde_json::json!({}));
+        let parameters_raw = cap.get(3).map(|m| m.as_str().trim()).unwrap_or_default();
+        let Ok(fn_arguments @ serde_json::Value::Object(_)) = serde_json::from_str(parameters_raw) else {
+            return (Vec::new(), content.to_string());
+        };
 
         tool_calls.push(ToolCall {
             call_id: Uuid::new_v4().to_string(),
@@ -414,6 +415,17 @@ pub(crate) fn loop_status_failure_with_limits(
     }
 }
 
+impl UnattendedLoopContext<'_> {
+    fn quota_notice(&self, error: Option<&str>) -> Result<Option<String>, String> {
+        let db = self.conversation_db.get_connection().map_err(|e| e.to_string())?;
+        let result = match error {
+            Some(error) => super::unattended_quota::record(&db, self.provider_id, &self.llm_model_code, error),
+            None => super::unattended_quota::blocked(&db, self.provider_id, &self.llm_model_code),
+        };
+        result.map_err(|e| format!("处理后台模型限流记录失败：{e}"))
+    }
+}
+
 async fn exec_chat_with_retry(
     ctx: &UnattendedLoopContext<'_>,
     messages: &[(String, String, Vec<MessageAttachment>)],
@@ -422,6 +434,9 @@ async fn exec_chat_with_retry(
 ) -> Result<ChatResponse, AgenticLoopStatus> {
     let mut attempt = 0usize;
     loop {
+        if let Some(reason) = ctx.quota_notice(None).map_err(AgenticLoopStatus::Error)? {
+            return Err(AgenticLoopStatus::Error(reason));
+        }
         let request = build_chat_request_from_messages(messages, ctx.tool_call_strategy, ctx.tool_config.clone()).chat_request;
         let result = match await_llm_or_stop(
             ctx.client.exec_chat(ctx.model_name, request, Some(ctx.chat_options)),
@@ -451,6 +466,10 @@ async fn exec_chat_with_retry(
             Err(error) => error,
         };
         error!(run = ctx.run_label, round, attempt, error = %error, "LLM call failed in unattended run");
+        if let Some(reason) = ctx.quota_notice(Some(&error.to_string())).map_err(AgenticLoopStatus::Error)? {
+            ctx.observer.on_log("rate_limited", reason.clone());
+            return Err(AgenticLoopStatus::Error(reason));
+        }
         let Some(delay) = ctx.limits.retry_delays_secs.get(attempt).copied() else {
             return Err(AgenticLoopStatus::Error(format!(
                 "模型调用失败（已重试 {} 次）：{error}",
@@ -510,17 +529,25 @@ pub(crate) fn save_round_response(
 ) -> Result<SavedRoundResponse, String> {
     let mut response_text = chat_response.texts().join("");
     let mut captured_tool_calls: Vec<ToolCall> = chat_response.tool_calls().into_iter().cloned().collect();
-    let failure = crate::mcp::dsml::recover(&mut response_text, &mut captured_tool_calls, mapping).err();
+    let mut failure = crate::mcp::dsml::recover(&mut response_text, &mut captured_tool_calls, mapping).err();
     let mut metadata = None;
     if let Some(reason) = &failure {
         metadata = Some(serde_json::Value::Object(crate::mcp::dsml::failure_metadata(&response_text, reason)).to_string());
         response_text = format!("工具调用未执行：{reason}");
     } else if captured_tool_calls.is_empty() {
         metadata = crate::mcp::detection::unattended_prompt_failure_metadata(&response_text);
-        let (prompt_tool_calls, sanitized_text) = extract_prompt_tool_calls(&response_text);
-        if !prompt_tool_calls.is_empty() {
-            captured_tool_calls = prompt_tool_calls;
-            response_text = sanitized_text;
+        if let Some(raw) = metadata.as_deref() {
+            // 参数异常时整批不执行，不能把损坏的参数替换成 {} 后继续调用。
+            let details = serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();
+            let reason = details["prompt_tool_errors"][0]["reason"].as_str().unwrap_or("工具参数无效");
+            response_text = format!("工具调用未执行：{reason}");
+            failure = Some(reason.to_owned());
+        } else {
+            let (prompt_tool_calls, sanitized_text) = extract_prompt_tool_calls(&response_text);
+            if !prompt_tool_calls.is_empty() {
+                captured_tool_calls = prompt_tool_calls;
+                response_text = sanitized_text;
+            }
         }
     }
     let now = Utc::now();
@@ -649,14 +676,24 @@ async fn run_soft_wrap_up(
     let request = build_chat_request_from_messages(&wrap_messages, ToolCallStrategy::NonNative, None).chat_request;
     let wrap_options = ctx.chat_options.clone().with_capture_tool_calls(false);
     let wrap_deadline = std::cmp::min(deadline, now + Duration::from_secs(WRAP_UP_MAX_CALL_SECS));
-    let LlmWait::Done(Ok(response)) = await_llm_or_stop(
+    match ctx.quota_notice(None) {
+        Ok(None) => {}
+        Ok(Some(reason)) | Err(reason) => return reason,
+    }
+    let response = match await_llm_or_stop(
         ctx.client.exec_chat(ctx.model_name, request, Some(&wrap_options)),
         &ctx.cancel_token,
         wrap_deadline,
     )
-    .await
-    else {
-        return String::new();
+    .await {
+        LlmWait::Done(Ok(response)) => response,
+        LlmWait::Done(Err(error)) => {
+            return match ctx.quota_notice(Some(&error.to_string())) {
+                Ok(Some(reason)) | Err(reason) => reason,
+                Ok(None) => String::new(),
+            };
+        }
+        _ => return String::new(),
     };
     ctx.observer.on_response(&response);
     match save_round_response(
@@ -878,6 +915,7 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
                 Err(reason) => (false, format!("Error: {reason}")),
             };
             if success {
+                ctx.observer.on_tool_success(tool_name, &result_text);
                 tool_calls_success += 1;
                 if !matches!(invocation.tool_name.as_str(), "load_mcp_server" | "load_mcp_tool") {
                     round_execution_success += 1;

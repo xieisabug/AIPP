@@ -344,6 +344,8 @@ fn test_review_policy_reaches_chat_and_decision_models() {
     let call = build_review_user_prompt("shell", "execute_bash",
         r#"{"command":"Get-ChildItem -Name ./config"}"#, None, None);
     assert!(review_system_prompt().contains(REVIEW_POLICY));
+    assert!(REVIEW_POLICY.contains("查询比任务更具体"));
+    assert!(REVIEW_POLICY.contains("检查每一个参数是否泄露非公开信息或触发写入"));
     for (model, protocol, field) in [
         ("jev-latest", DecisionProtocol::TypesafeSystemOne, "state"),
         ("gpt-6-luna", DecisionProtocol::OpenAiDecisions, "input"),

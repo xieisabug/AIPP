@@ -15,12 +15,19 @@ fn request() -> Request {
     }
 }
 
-#[test]
-fn test_request_message_carries_intent_call_and_reason() {
+#[tokio::test]
+async fn test_request_message_carries_intent_call_and_reason() {
     let message = request_message("sched-1", &request());
     for expected in ["request_id=\"sched-1\"", "日报推送", "每天把日报发到飞书群", "飞书 / send_message", "需要确认收件方", "还没有输出"] {
         assert!(message.contains(expected), "missing {expected}: {message}");
     }
+    let context = APPROVAL_CONTEXT.scope(message, async {
+        crate::utils::turn_context::wrap(APPROVAL_CONTEXT.try_with(Clone::clone).ok())
+    }).await;
+    assert!(APPROVAL_CONTEXT.try_with(Clone::clone).is_err());
+    let turn = crate::utils::turn_context::append(&request_prompt("sched-1", "日报推送"), context.as_deref());
+    assert!(turn.contains("研发周会") && turn.contains("飞书 / send_message"));
+    assert!(!crate::utils::turn_context::visible(&turn).contains("研发周会"));
     let prompt = request_prompt("sched-1", "日报推送");
     assert!(prompt.contains("decide") && prompt.contains("sched-1") && prompt.contains("不要向用户提问"));
 }

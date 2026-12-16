@@ -90,6 +90,8 @@ fn failed_news_run_keeps_explanation_and_skips_delivery() {
     assert_eq!(saved.status, RUN_FAILED);
     assert_eq!(saved.error_message.as_deref(), Some("检索失败，未生成简报"));
     assert_eq!(saved.final_message_id, Some(42));
+    assert_eq!(saved.end_reason.as_deref(), Some("task_failed"));
+    assert_eq!(service::run_status_text(&saved), "未完成");
     assert!(!saved.notify);
 }
 
@@ -135,6 +137,17 @@ fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
         stop_reason: Some(genai::chat::StopReason::Completed("stop".into())), captured_raw_body: None, response_id: None,
     };
     let call = response("<mcp_tool_call><server_name>test</server_name><tool_name>query</tool_name><parameters>{}</parameters></mcp_tool_call>");
+    let broken = "准备查询。\r\n<mcp_tool_call><server_name>test</server_name><tool_name>query</tool_name><parameters>{bad}</parameters></mcp_tool_call>";
+    let reason = save_round_response(&chat_db, run_chat, &response(broken), 9, "model", "group", &Default::default())
+        .err().expect("不得用空对象替代格式错误的工具参数");
+    let (raw, saved_reason): (String, String) = db.conn.query_row(
+        "SELECT json_extract(metadata_json,'$.prompt_tool_error_response'),
+                json_extract(metadata_json,'$.prompt_tool_errors[0].reason')
+         FROM message WHERE conversation_id=?1 ORDER BY id DESC LIMIT 1",
+        [run_chat], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(raw, broken);
+    assert_eq!(saved_reason, reason);
     let intermediate = save_round_response(&chat_db, run_chat, &call, 9, "model", "group", &Default::default()).unwrap();
     assert!(intermediate.next_step(&cancel, 1, 0, 0, 0).is_continue());
 
@@ -182,4 +195,31 @@ fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
     assert_eq!(repo.read(source).unwrap().unwrap().content, result.content);
     assert_eq!(repo.list_by_conversation_id(target).unwrap().len(), 2);
     assert_eq!(butler_goal::current(&db.conn, target).unwrap(), goal);
+}
+
+#[test]
+fn test_scheduled_completion_distinguishes_partial_results_progress_and_failed_delivery() {
+    for text in ["正在检索", "为你汇总新闻，正在检索各类权威来源并核对日期。", "<｜DSML｜ calls>"] {
+        assert_eq!(classify_completion(text, "always").0, RUN_FAILED);
+    }
+    assert!(requires_online_lookup("1. 使用网络搜索工具检索当天最新新闻，核对来源。"));
+    assert!(!requires_online_lookup("必要时使用网络搜索工具。"));
+    assert!(!requires_online_lookup("提醒我散步。"));
+    assert!(!lookup_result("load_mcp_tool", "https://example.org"));
+    assert!(!lookup_result("list_assistants", "快速助手"));
+    assert!(lookup_result("search_web", "检索结果"));
+    assert!(lookup_result("custom_tool", "来源 https://example.org"));
+    assert_eq!(classify_completion("正在检索的资料已核实。\n链接 https://example.org", "always").0, RUN_DELIVERED);
+    let outcome = ScheduledRunOutcome::failed("error", String::new(), None)
+        .finish_reply("[TASK_PARTIAL]\n已核对国内来源，国际部分未完成", "always");
+    assert_eq!(outcome.text.as_deref(), Some("已核对国内来源，国际部分未完成"));
+    assert_eq!(outcome.end_reason, "partial");
+    assert_eq!(outcome.status, RUN_DELIVERED);
+    assert_eq!(classify_completion("[TASK_PARTIAL]\n可用的部分", "never"), (RUN_QUIET, "partial"));
+    assert_eq!(classify_completion("[TASK_PARTIAL]", "always").0, RUN_FAILED);
+    assert_eq!(service::outcome_label(RUN_DELIVERED, true, Some("partial"), false), "部分完成，已发送");
+    assert_eq!(service::outcome_label(RUN_DELIVERED, true, Some("completed"), false), "已发送");
+    assert_eq!(service::outcome_label(RUN_DELIVERED, true, Some("result_ready"), false), "已完成，已发送");
+    assert_eq!(service::outcome_label(RUN_FAILED, false, Some("result_ready"), true), "已完成，发送失败");
+    assert!(!crate::db::scheduled_task_db::counts_as_failure(RUN_SKIPPED, Some("模型服务限流（429），暂停至明天")));
 }

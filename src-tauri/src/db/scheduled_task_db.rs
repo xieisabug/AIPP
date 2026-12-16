@@ -86,6 +86,9 @@ pub struct ScheduledTaskRun {
     pub task_id: i64,
     pub run_id: String,
     pub status: String,
+    /// 从结果日志读取，旧运行可能没有。投递状态与执行结果分别展示。
+    #[serde(default)]
+    pub end_reason: Option<String>,
     /// 是否已投递给用户。
     pub notify: bool,
     /// 产出的简短预览。
@@ -113,6 +116,7 @@ impl ScheduledTaskRun {
             task_id,
             run_id: run_id.into(),
             status: status.to_string(),
+            end_reason: None,
             notify: false,
             summary: None,
             error_message: None,
@@ -161,7 +165,9 @@ fn scheduled_task_from_row(row: &Row) -> rusqlite::Result<ScheduledTask> {
 }
 
 const RUN_COLUMNS: &str = "id, task_id, run_id, status, notify, summary, error_message, started_time, finished_time,
-    scheduled_for, conversation_id, final_message_id, delivered_message_id, delivery_conversation_id, delivery_error";
+    scheduled_for, conversation_id, final_message_id, delivered_message_id, delivery_conversation_id, delivery_error,
+    (SELECT CASE WHEN json_valid(o.outcome_json) THEN json_extract(o.outcome_json,'$.end_reason') END
+     FROM scheduled_task_run_outcome o WHERE o.run_id=r.run_id)";
 
 fn scheduled_task_run_from_row(row: &Row) -> rusqlite::Result<ScheduledTaskRun> {
     Ok(ScheduledTaskRun {
@@ -180,6 +186,7 @@ fn scheduled_task_run_from_row(row: &Row) -> rusqlite::Result<ScheduledTaskRun> 
         delivered_message_id: row.get(12)?,
         delivery_conversation_id: row.get(13)?,
         delivery_error: row.get(14)?,
+        end_reason: row.get(15)?,
     })
 }
 
@@ -230,11 +237,12 @@ pub struct RunFinish {
 pub fn counts_as_failure(status: &str, reason: Option<&str>) -> bool {
     match status {
         RUN_FAILED => true,
-        RUN_SKIPPED => !reason.is_some_and(|r| r.starts_with(SKIP_OVERLAP) || r.starts_with(SKIP_SWITCH_OFF)),
+        RUN_SKIPPED => !reason.is_some_and(|r| r.starts_with(SKIP_OVERLAP) || r.starts_with(SKIP_SWITCH_OFF) || r.starts_with(SKIP_QUOTA)),
         _ => false,
     }
 }
 
+pub const SKIP_QUOTA: &str = "模型服务限流（429）";
 pub const SKIP_OVERLAP: &str = "上一次运行尚未结束";
 pub const SKIP_SWITCH_OFF: &str = "定时任务已关闭";
 pub const MISSED_REASON: &str = "应用未运行，错过了这次计划时间";
@@ -677,7 +685,7 @@ impl ScheduledTaskDatabase {
     #[instrument(level = "debug", skip(self), fields(task_id, limit))]
     pub fn list_runs_by_task(&self, task_id: i64, limit: u32) -> Result<Vec<ScheduledTaskRun>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {RUN_COLUMNS} FROM scheduled_task_run WHERE task_id = ? ORDER BY started_time DESC, id DESC LIMIT ?"
+            "SELECT {RUN_COLUMNS} FROM scheduled_task_run r WHERE task_id = ? ORDER BY started_time DESC, id DESC LIMIT ?"
         ))?;
         let rows = stmt.query_map(params![task_id, limit], scheduled_task_run_from_row)?;
         rows.collect()
@@ -696,7 +704,7 @@ impl ScheduledTaskDatabase {
     #[instrument(level = "debug", skip(self), fields(run_id))]
     pub fn read_run(&self, run_id: &str) -> Result<Option<ScheduledTaskRun>> {
         self.conn
-            .query_row(&format!("SELECT {RUN_COLUMNS} FROM scheduled_task_run WHERE run_id = ?"), [run_id], scheduled_task_run_from_row)
+            .query_row(&format!("SELECT {RUN_COLUMNS} FROM scheduled_task_run r WHERE run_id = ?"), [run_id], scheduled_task_run_from_row)
             .optional()
     }
 
@@ -856,7 +864,7 @@ pub(crate) fn mark_interrupted_runs_in_connection(
     let tx = conn.unchecked_transaction()?;
     let candidates: Vec<ScheduledTaskRun> = {
         let mut stmt = tx.prepare(&format!(
-            "SELECT {RUN_COLUMNS} FROM scheduled_task_run WHERE status = 'running' AND finished_time IS NULL"
+            "SELECT {RUN_COLUMNS} FROM scheduled_task_run r WHERE status = 'running' AND finished_time IS NULL"
         ))?;
         let rows = stmt.query_map([], scheduled_task_run_from_row)?;
         rows.collect::<Result<Vec<_>>>()?

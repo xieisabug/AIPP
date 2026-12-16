@@ -7,6 +7,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
@@ -74,6 +75,7 @@ const LLM_RETRY_DELAYS_SECS: [u64; 3] = [30, 120, 300];
 /// 模型没有值得告诉用户的内容时的回复。
 pub const NO_REPLY: &str = "[NO_REPLY]";
 const TASK_FAILED: &str = "[TASK_FAILED]";
+const TASK_PARTIAL: &str = "[TASK_PARTIAL]";
 const SUMMARY_LIMIT: usize = 200;
 const PREVIOUS_RUN_LIMIT: usize = 1500;
 /// 实际开始比计划晚这么多时，在运行提示里说明延迟。
@@ -141,13 +143,40 @@ impl UnattendedToolGate for ScheduledToolGate<'_> {
     }
 }
 
+// 只对明确要求实际联网的任务检查执行证据。普通提醒、可选搜索和原生 Agent 自有工具不受影响。
+fn requires_online_lookup(prompt: &str) -> bool {
+    let required = ["使用网络搜索工具", "必须联网", "必须搜索网页", "请联网查询", "必须使用搜索工具", "必须使用网络搜索"];
+    let optional = ["可选", "可以使用", "按需", "必要时", "无需", "不用", "禁止", "不要", "不得", "不必", "不使用", "如果", "不允许", "不需要", "是否", "提醒我", "不必联网", "可以不"];
+    prompt.split(['。', '；', '\n']).any(|line| {
+        required.iter().any(|word| line.contains(word)) && !optional.iter().any(|word| line.contains(word))
+    })
+}
+
+fn lookup_result(tool: &str, result: &str) -> bool {
+    if result.trim().is_empty() || matches!(tool, "load_mcp_tool" | "load_mcp_server" | "load_skill" | "superadmin_catalog" | "schedule_task") {
+        return false;
+    }
+    // 支持第三方检索、浏览器和脚本取回的链接，不将单纯加载工具或助手信息当成检索。
+    let tool = tool.to_ascii_lowercase();
+    ["search_web", "search_http", "web_search", "fetch_url", "web_fetch", "firecrawl", "browser_", "http_request"]
+        .iter().any(|name| tool.contains(name))
+        || result.contains("https://") || result.contains("http://")
+}
+
 struct ScheduledLoopObserver<'a> {
+    has_lookup: AtomicBool,
     app_handle: &'a tauri::AppHandle,
     task_id: i64,
     run_id: &'a str,
 }
 
 impl UnattendedLoopObserver for ScheduledLoopObserver<'_> {
+    fn on_tool_success(&self, tool: &str, result: &str) {
+        if lookup_result(tool, result) {
+            self.has_lookup.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn on_log(&self, kind: &str, content: String) {
         log_task_message(self.app_handle, self.task_id, self.run_id, kind, content);
     }
@@ -177,7 +206,7 @@ pub(crate) fn loop_status_failure(
 pub(crate) struct ScheduledRunOutcome {
     /// delivered（待投递/已投递）| quiet | failed | cancelled | skipped
     pub(crate) status: String,
-    /// completed / no_reply / never / task_failed / cancelled / timeout / max_rounds_reached / error / interrupted / preflight
+    /// 执行结束原因，与投递状态分开保存。
     pub(crate) end_reason: String,
     /// 交给用户的内容（或失败前的部分产出）。
     #[serde(default, alias = "detail")]
@@ -216,7 +245,7 @@ impl ScheduledRunOutcome {
         Self { status: RUN_SKIPPED.to_string(), end_reason: "preflight".to_string(), ..Self::failed("preflight", reason, None) }
     }
 
-    /// 只认首行独立标记，避免把简报中提及的失败、或已恢复的工具错误当成任务失败。
+    /// 以末轮独立标记为准，不能用中间工具失败次数推断完成程度。
     pub(crate) fn finish_reply(mut self, reply: &str, policy: &str) -> Self {
         let (status, reason) = classify_completion(reply, policy);
         let mut text = reply.trim();
@@ -227,6 +256,12 @@ impl ScheduledRunOutcome {
                 text = text.trim_start_matches(TASK_FAILED).trim();
                 Some(summary_of(Some(text)).unwrap_or_else(|| "执行助手报告任务未完成".into()))
             }
+            "partial" => {
+                text = text.trim_start_matches(TASK_PARTIAL).trim();
+                None
+            }
+            "unfinished" => Some("仅收到进度说明，未取得最终结果".into()),
+            "tool_protocol" => Some("最终回复仍包含未执行的工具调用".into()),
             "empty_output" => Some("执行完成，但没有产出任何内容".into()),
             _ => None,
         };
@@ -249,8 +284,36 @@ pub(crate) fn classify_completion(final_text: &str, deliver_policy: &str) -> (&'
     if text.is_empty() {
         return (RUN_FAILED, "empty_output");
     }
+    if text.lines().next().map(str::trim) == Some(TASK_PARTIAL) {
+        let body = text[TASK_PARTIAL.len()..].trim();
+        if body.is_empty() {
+            return (RUN_FAILED, "empty_output");
+        }
+        let (status, reason) = classify_body(body, deliver_policy);
+        if matches!(reason, "no_reply" | "task_failed") {
+            return (RUN_FAILED, "empty_output");
+        }
+        if status == RUN_FAILED {
+            return (status, reason);
+        }
+        return (status, "partial");
+    }
+    classify_body(text, deliver_policy)
+}
+
+fn classify_body(text: &str, deliver_policy: &str) -> (&'static str, &'static str) {
     if text.lines().next().map(str::trim) == Some(TASK_FAILED) {
         return (RUN_FAILED, "task_failed");
+    }
+    if text.starts_with("<｜DSML｜") || text.starts_with("<|DSML|") || text.starts_with("<mcp_tool_call>") {
+        return (RUN_FAILED, "tool_protocol");
+    }
+    // 仅拦下整条都是短进度说明的回复。含正文、链接的报告不按其中一句进度说明判失败。
+    if text.chars().count() <= 100 && !text.contains(['\n', '：', ':'])
+        && !text.trim_end_matches(['。', '！', '.']).contains(['。', '！', '.'])
+        && ["正在检索", "正在搜索", "正在查询", "正在收集", "正在整理", "请稍候", "请稍等"]
+            .iter().any(|word| text.starts_with(word) || text.contains(&format!("，{word}"))) {
+        return (RUN_FAILED, "unfinished");
     }
     if text == NO_REPLY || text.trim_matches(|c: char| c == '`' || c.is_whitespace()) == NO_REPLY {
         return (RUN_QUIET, "no_reply");
@@ -258,7 +321,8 @@ pub(crate) fn classify_completion(final_text: &str, deliver_policy: &str) -> (&'
     if deliver_policy == service::DELIVER_NEVER {
         return (RUN_QUIET, "never");
     }
-    (RUN_DELIVERED, "completed")
+    // 历史 completed 只说明模型循环结束，旧记录不能升级为已确认的任务成果。
+    (RUN_DELIVERED, "result_ready")
 }
 
 // A separate, synced outbox survives a transient SQLite write failure. It is removed
@@ -389,7 +453,8 @@ fn store_run_delivery(
             }
             Err(error) => {
                 finish.status = RUN_FAILED.to_string();
-                finish.error_message = Some(format!("已完成，但发送给用户失败：{error}"));
+                let completion = if outcome.end_reason == "partial" { "部分完成" } else { "已完成" };
+                finish.error_message = Some(format!("{completion}，但发送给用户失败：{error}"));
                 finish.delivery_error = Some(error);
             }
         }
@@ -403,6 +468,9 @@ fn after_finish(app_handle: &tauri::AppHandle, task_id: i64, run_id: &str, failu
     let Ok(db) = ScheduledTaskDatabase::new(app_handle) else { return };
     let Ok(Some(task)) = db.read_task(task_id) else { return };
     let Ok(Some(run)) = db.read_run(run_id) else { return };
+    if !crate::db::scheduled_task_db::counts_as_failure(&run.status, run.error_message.as_deref()) {
+        return;
+    }
     let reason = run.error_message.clone().unwrap_or_else(|| "未记录原因".to_string());
     let notice = if failures >= AUTO_PAUSE_AFTER && task.is_enabled {
         let pause_reason = format!("连续失败 {failures} 次，已自动暂停");
@@ -543,7 +611,7 @@ fn previous_run_note(db: &ScheduledTaskDatabase, task_id: i64, run_id: &str) -> 
         .into_iter()
         .find(|run| run.run_id != run_id && matches!(run.status.as_str(), RUN_DELIVERED | RUN_QUIET | RUN_FAILED | "success"))?;
     let at = previous.finished_time.unwrap_or(previous.started_time);
-    let status = service::status_text(&previous.status, previous.notify);
+    let status = service::run_status_text(&previous);
     let text = db
         .read_run_outcome(&previous.run_id)
         .ok()
@@ -593,6 +661,7 @@ pub(crate) fn unattended_contract(
         "\n\n<scheduled_task_run>\n现在是定时任务《{name}》（task_id={id}）的第 {run_number} 次运行，{timing}。\n\
 - 用户此刻不在场，不能向用户提问或等待回答；需要用户决定的事写进最终回复。\n\
 - 任务完成后，{delivery}直接写给用户，不要复述这段说明。\n\
+- 最终答复必须是实际结果。需要联网检索或执行操作时先调用工具，不得将准备、正在执行或工具调用文本作为结果。仅完成部分要求且有可用成果时，首行单独写 {TASK_PARTIAL}，随后给出可用成果和缺口。工具曾出错但最终完成全部要求时正常回复。\n\
 - 如果关键步骤失败且没有其他办法完成任务，最终回复首行单独写 {TASK_FAILED}，下一行起简述原因和未完成的部分。系统会记录失败，不会把它当成成果发送。已换用其他方式完成、或检查成功但没有新内容时不用此标记。\n\
 - 自动审核没通过的操作会被拒绝或交给总管家裁决；被拒绝的操作不要反复尝试，在最终回复里说明卡在哪一步。\n\
 - 任务已经完成、条件已经达成、不需要再运行时，用 schedule_task 的 pause 暂停本任务（task_id={id}）。{previous}\n</scheduled_task_run>",
@@ -693,6 +762,12 @@ async fn execute_run_inner(
         let model_detail = llm_db
             .get_model_for_request(&model_info.provider_id, &model_info.model_code)
             .map_err(|e| RunError::Preflight(format!("执行助手配置的模型不可用（{} / provider {}）：{e}", model_info.model_code, model_info.provider_id)))?;
+        let conn = ConversationDatabase::new(app_handle).and_then(|db| db.get_connection())
+            .map_err(|e| RunError::Failed(e.to_string()))?;
+        if let Some(reason) = crate::api::ai::unattended_quota::blocked(&conn, model_info.provider_id, &model_info.model_code)
+            .map_err(|e| RunError::Failed(e.to_string()))? {
+            return Err(RunError::Preflight(reason));
+        }
         Executor::Api(Box::new(model_detail))
     };
 
@@ -869,7 +944,7 @@ async fn execute_run_inner(
             cancel: &cancel_token,
         },
     };
-    let observer = ScheduledLoopObserver { app_handle, task_id: task.id, run_id };
+    let observer = ScheduledLoopObserver { app_handle, task_id: task.id, run_id, has_lookup: AtomicBool::new(false) };
     let loop_ctx = UnattendedLoopContext {
         app_handle,
         client: &client,
@@ -880,6 +955,7 @@ async fn execute_run_inner(
         tool_name_mapping: &tool_name_mapping,
         tool_config,
         tool_call_strategy,
+        provider_id: model_detail.provider.id,
         llm_model_id: model_detail.model.id,
         llm_model_code: model_detail.model.code.clone(),
         run_label: run_id,
@@ -904,7 +980,14 @@ async fn execute_run_inner(
             loop_result.status, loop_result.rounds, loop_result.tool_calls_success, loop_result.tool_calls_failed, loop_result.tool_calls_total
         ),
     );
-    let outcome = loop_result.into_outcome(conversation_id, model_detail.model.id, model_detail.model.code.clone(), &task.deliver_policy);
+    let mut outcome = loop_result.into_outcome(conversation_id, model_detail.model.id, model_detail.model.code.clone(), &task.deliver_policy);
+    if matches!(outcome.end_reason.as_str(), "result_ready" | "partial" | "never" | "no_reply")
+        && requires_online_lookup(&task.task_prompt) && !observer.has_lookup.load(Ordering::Relaxed)
+    {
+        outcome.status = RUN_FAILED.into();
+        outcome.end_reason = "missing_lookup".into();
+        outcome.error = Some("任务要求联网查询，但没有成功获取资料的工具记录".into());
+    }
     if let Some(text) = &outcome.text {
         log_task_message(app_handle, task.id, run_id, "response", text.clone());
     }

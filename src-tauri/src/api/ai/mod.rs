@@ -23,6 +23,7 @@ pub mod summary;
 pub mod title;
 pub mod types;
 pub(crate) mod unattended_loop;
+pub(crate) mod unattended_quota;
 pub(crate) mod working_directory;
 pub(crate) mod official_cli;
 #[cfg(test)]

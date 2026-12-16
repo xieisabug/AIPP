@@ -52,6 +52,10 @@ pub(super) async fn chat_simple(
     let detail = LLMDatabase::new(app)?
         .get_light_model(&provider, &code)
         .with_context(|| format!("读取模型 {code} / {provider}"))?;
+    let db = ConversationDatabase::new(app)?;
+    if let Some(reason) = ai::unattended_quota::blocked(&db.get_connection()?, provider, &code)? {
+        anyhow::bail!("{reason}");
+    }
     let client = ai::light_model::LightClient::new(app, session, &detail, &cfg).await?;
     let request = build_chat_request_from_messages(
         &[("system".into(), system.into(), Vec::new()), ("user".into(), input.into(), Vec::new())],
@@ -59,7 +63,13 @@ pub(super) async fn chat_simple(
         None,
     )
     .chat_request;
-    let reply = client.complete(request).await.map_err(anyhow::Error::msg)?;
+    let reply = match client.complete(request).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            let reason = ai::unattended_quota::record(&db.get_connection()?, provider, &code, &error)?;
+            anyhow::bail!("{}", reason.unwrap_or(error));
+        }
+    };
     if let Some(sid) = session {
         record_usage(app, sid, detail.model.id, &detail.model.name, &reply.usage);
     }
@@ -81,7 +91,7 @@ fn record_usage(app: &AppHandle, session: i64, model_id: i64, model_name: &str, 
     }
 }
 
-async fn resolve_llm_selection(app: &AppHandle, selection: &str) -> Result<(String, i64)> {
+pub(super) async fn resolve_llm_selection(app: &AppHandle, selection: &str) -> Result<(String, i64)> {
     let trimmed = selection.trim();
     if trimmed.is_empty() {
         let m = butler_api::get_butler_model_selection(app).await.map_err(anyhow::Error::msg)?;
@@ -349,6 +359,7 @@ async fn execute_llm_loop_with_selection(
         tool_name_mapping: &tool_name_mapping,
         tool_config,
         tool_call_strategy,
+        provider_id,
         llm_model_id: model_detail.model.id,
         llm_model_code: model_detail.model.code.clone(),
         run_label: &run_label,
