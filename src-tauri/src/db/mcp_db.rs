@@ -447,6 +447,7 @@ impl MCPDatabase {
             id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)")?;
         self.create_dynamic_loading_tables()?;
         self.create_tool_review_log_table()?;
+        crate::mcp::tool_grants::init(&self.conn)?;
         let _ = self.rebuild_dynamic_mcp_catalog();
 
         Ok(())

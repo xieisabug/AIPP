@@ -37,7 +37,16 @@ fn test_native_review_exemption_checks_loaded_dynamic_target_in_current_conversa
     let resolve = |cid, args: &serde_json::Value| exempt_target(&db, registered, args, cid, "", &Restrictions::default());
     assert_eq!(resolve(7, &args).unwrap().server.id, artifact);
     assert!(resolve(8, &args).is_none());
-    assert!(resolve(7, &serde_json::from_str(&arguments()).unwrap()).is_none());
+    let external = serde_json::from_str(&arguments()).unwrap();
+    assert!(resolve(7, &external).is_none());
+    let grant = |cid| crate::acp_mcp_bridge::permission::external_target(&db,registered,&external,cid,&Restrictions::default());
+    assert!(grant(8).is_none());
+    let target = grant(7).unwrap();
+    assert_eq!(target.tool_name,"read_notes");
+    assert_eq!(target.server.name,"Notes");
+    assert_eq!(target.parameters,r#"{"query":"hello"}"#);
+    db.update_mcp_server_tool(external_tool,false,false).unwrap();
+    assert!(grant(7).is_none());
 }
 
 #[test]

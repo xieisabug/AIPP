@@ -10,6 +10,8 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 **应用与工具**：`ConnectedAppsConfig` 合并内置工具、本地 MCP 与 aipp-helper `/api/apps` 声明目录。目录连接复用 `mcp_server.id`；元数据在 `mcp/apps`，秘密在系统钥匙串，HTTP 传输在 Rust 解析凭据引用。不得将引用当认证头发送、把秘密回填普通配置，或绕过已断开连接的启用约束。现有助手/工具权限继续生效，本期不做账号权限矩阵。协议与边界见 [应用目录协议](./docs/connected-apps-protocol.md)。
 
+**外部工具授权**：`mcp/tool_grants.rs` 按本机助手、连接、工具定义、会话或独立定时任务及精确参数匹配。普通调用在 `tool_review`、原生调用在 `acp_mcp_bridge/provenance`、定时任务在 `scheduler/gate` 接入。只允许核实后的外部目标，不能给动态入口、内置操作或保险箱授予该权限。仅用户界面可管理规则，助手及主动整理不得扩大授权。见[工具授权](./docs/product/04-MCP工具系统.md#工具授权)。
+
 **插件页**：`PluginCenterConfig` 与应用与工具共用 `config/catalog/` 组件（卡片外壳、筛选、列表行、详情提示条），不要再各写一份。分类按 `plugins/pluginCatalog.ts` 的主分类规则取 9 种 pluginType 之一。「官方」只认 `PluginInstallSource.kind = official`，且只能由 `install_plugin_archive_source` 在重新拉取官方目录并通过 `verify_official_install` 后写入；不得按 code 匹配或信任前端标记。见 [插件系统](./docs/product/10-插件系统.md#插件页插件市场)。
 
 **官方插件发布**：推 `plugins-vX.Y.Z`（批次号，与插件版本无关）打包 `plugin/` 下除 Office 预览外的全部插件，`plugin-<code>-vX.Y.Z` 只打单个插件；两者都只触发 Package official plugins，不触发应用发版（应用是 `vX.Y.Z`）。客户端是否提示更新看 `plugin.json` 的 `version`，必须升版本；依赖新宿主能力时提高 `minAippVersion`，helper 会给旧客户端保留上一版。推完标签还要在 AIPP-helper 跑 `scripts/sync-plugin-release.mjs` 并部署才算发布。脚本式插件用 `scripts/build-script-plugin.mjs` 构建（根目录 TS 7 已无 `outFile`）。见 [插件市场接口要求](./docs/plugin-store-api-requirements.md#发布流程)。

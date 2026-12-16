@@ -16,6 +16,7 @@ mod http_transport_tests;
 #[cfg(test)]
 mod http_transport_auth_tests;
 pub mod tool_review;
+pub(crate) mod tool_grants;
 pub mod tool_review_output;
 pub mod prompt;
 pub mod registry_api;

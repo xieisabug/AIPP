@@ -1,3 +1,4 @@
+import { ToolGrantsButton } from "@/components/permission/ToolGrants";
 import { ConfigSheetBody } from "@/components/common/ConfigSaveFooter";
 import { useConnectionRefresh } from './useConnectionRefresh';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -362,7 +363,7 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
                                 <MCPConfig key={server.id} initialServerId={server.id} detailOnly compact
                                 onEditManaged={connection ? () => connection.definition.connection.transport === 'stdio' ? void openPluginConnection(connection.definition) : startConnect(connection) : undefined}
                                 onRefreshManaged={!server.is_builtin ? () => verify(server.id) : undefined} /></TabsContent>
-                            {!server.is_builtin && <TabsContent value="access" className="mt-0"><AppAssistantAccess serverId={server.id} /></TabsContent>}
+                            {!server.is_builtin && <TabsContent value="access" className="mt-0 space-y-3"><ToolGrantsButton serverId={server.id} /><AppAssistantAccess serverId={server.id} /></TabsContent>}
                             {connection && <TabsContent value="settings" className="mt-0 space-y-4">
                                 <Panel title={localMcp || localCli ? '本地工具' : '账号与凭据'} description={localMcp ? '重新配置时会检测本机环境并确认安装版本。' : localCli ? '工具使用本机 CLI 内置资料。' : connection.definition.connection.transport === 'managed_cli' ? '登录凭据由本机 CLI 管理。' : connection.credential_status}>
                                     <div className="flex flex-wrap items-center justify-between gap-3 text-sm">

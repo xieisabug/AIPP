@@ -1,3 +1,4 @@
+import { ToolGrantsButton } from "@/components/permission/ToolGrants";
 import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { invoke } from "@tauri-apps/api/core";
@@ -464,6 +465,7 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
                                     </span>
                                 </div>
                             ) : null}
+                            {assistantId != null && <ToolGrantsButton assistantId={assistantId} />}
                             {groupedFields.tools.length === 0 ? (
                                 <p className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
                                     当前助手类型暂无可单独配置的工具项。

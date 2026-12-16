@@ -1,3 +1,4 @@
+import { GrantApproval, type ApprovalSource } from "./ToolGrants";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { approvalLabels } from "./approvalLabels";
@@ -18,7 +19,8 @@ export type ApprovalAction = {
     type?: "button" | "submit";
 } & ({ role: keyof typeof defaultLabels; label?: string } | { role: "scope" | "abort"; label: string });
 
-export function ApprovalActions({ actions, disabled = false }: {
+export function ApprovalActions({ actions, disabled = false, source }: {
+    source?: ApprovalSource;
     actions: (ApprovalAction | false)[];
     disabled?: boolean;
 }) {
@@ -40,6 +42,7 @@ export function ApprovalActions({ actions, disabled = false }: {
             </Button>
         )));
     const negative = buttons(["cancel", "deny"]);
+    const allow = available.find(a => a.role === "allow")?.onClick;
     const positive = buttons(["session", "allow"]);
     const additional = buttons(["scope", "abort"]);
     return (
@@ -47,7 +50,10 @@ export function ApprovalActions({ actions, disabled = false }: {
             {(negative.length > 0 || positive.length > 0) && (
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                     {negative.length > 0 && <div className="flex max-w-full flex-wrap gap-2">{negative}</div>}
-                    {positive.length > 0 && <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">{positive}</div>}
+                    {positive.length > 0 && <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
+                        {positive}
+                        {source && allow && <GrantApproval key={source.request_id ?? source.call_id} source={source} allow={allow} disabled={disabled} />}
+                    </div>}
                 </div>
             )}
             {additional.length > 0 && <div className="flex min-w-0 flex-wrap justify-end gap-2">{additional}</div>}

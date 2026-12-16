@@ -146,7 +146,9 @@ export async function openPi(config, emit, dependencies = {}) {
     }
     if (frame.type === 'auto_retry_end' && !frame.success && frame.finalError) modelError = frame.finalError;
     if (frame.type === 'extension_ui_request' && frame.method === 'confirm') {
-      emit({ type: 'permission', turn, id: frame.id, title: frame.title, input: frame.message,
+      const registered = /^\[aipp:([a-f0-9-]{36})\](.+)$/.exec(frame.title);
+      emit({ type: 'permission', turn, id: frame.id, title: registered?.[2] ?? frame.title, input: frame.message,
+        ...(registered ? { confirmation: registered[1] } : {}),
         options: [{ id: 'allow', name: '允许一次', kind: 'allow_once' }, { id: 'deny', name: '拒绝', kind: 'reject_once' }] });
     } else if (frame.type === 'extension_ui_request' && ['input', 'select', 'editor'].includes(frame.method)) {
       const question = frame.title || frame.method;

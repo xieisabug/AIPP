@@ -1,7 +1,24 @@
 import { ReviewModelHint } from "./ReviewModelHint";
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { loadMcpToolCall } from "@/services/conversationResourceCache";
+import { ToolGrantsButton } from "../permission/ToolGrants";
 import { Loader2 } from "lucide-react";
 import { useToolReview } from "@/hooks/toolReviewStore";
+
+function GrantedTool({ callId, reason }: { callId: number; reason: string }) {
+    const [server, setServer] = useState<number>();
+    useEffect(() => {
+        let current = true;
+        void loadMcpToolCall(callId).then(call => {
+            if (current) setServer(call.server_id);
+        }).catch(() => {});
+        return () => { current = false; };
+    }, [callId]);
+    return <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted px-2 py-1.5 text-xs">
+        <span>{reason}</span>
+        {server && <ToolGrantsButton serverId={server} />}
+    </div>;
+}
 
 const verdictLabel = (verdict: string): string => {
     switch (verdict) {
@@ -30,6 +47,10 @@ export const ToolReviewNotice: React.FC<{ callId?: number | null }> = ({ callId 
         return null;
     }
 
+    if (review.phase === "done" && review.verdict === "granted" && !review.reason.includes("定时任务")) {
+        return <GrantedTool key={review.callId} callId={review.callId} reason={review.reason} />;
+    }
+    if (review.phase === "done" && review.verdict === "granted") return <p className="text-xs">{review.reason}</p>;
     if (review.phase === "done" && review.verdict === "manual") return <ReviewModelHint />;
 
     if (review.phase === "reviewing") {

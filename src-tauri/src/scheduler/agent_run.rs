@@ -110,7 +110,19 @@ pub(crate) async fn admit_proxy_tool(
         cancel: &run.cancel,
     };
     match gate::admit(&ctx, record.id, &progress(app, conversation_id)).await {
-        Admission::Run(_) => Ok(Some(record.id)),
+        Admission::Run(_) => {
+            let db = MCPDatabase::new(app).map_err(|e| e.to_string())?;
+            let check = if record.server_id != server.id || record.tool_name != tool_name || record.parameters != parameters {
+                Err("定时任务工具与登记的调用不一致".into())
+            } else {
+                crate::mcp::tool_grants::verify_call(app, &db, &record, server)
+            };
+            if let Err(reason) = check {
+                let _ = db.update_mcp_tool_call_status(record.id, "failed", None, Some(&reason));
+                return Err(reason);
+            }
+            Ok(Some(record.id))
+        }
         Admission::Refuse(reason) => {
             if let Ok(db) = MCPDatabase::new(app) {
                 let _ = db.update_mcp_tool_call_status(record.id, "failed", None, Some(&reason));

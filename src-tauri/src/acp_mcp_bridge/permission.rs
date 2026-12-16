@@ -6,7 +6,7 @@ use super::{acp_loaded_tool_name, dynamic, parse_selected_mcp_tools};
 use crate::{db::mcp_db::MCPDatabase, mcp::assistant_access::Restrictions};
 
 #[derive(Debug)]
-pub(super) struct Registration { server: i64, id: i64, name: String }
+pub(super) struct Registration { pub(super) server: i64, id: i64, pub(super) name: String }
 pub(super) type Catalog = HashMap<String, Registration>;
 
 pub(super) fn catalog(payload: &str) -> Result<Catalog, String> {
@@ -19,6 +19,19 @@ pub(super) fn catalog(payload: &str) -> Result<Catalog, String> {
 fn exempt(target: &dynamic::Target) -> bool {
     target.server.transport_type == "stdio" && crate::mcp::tool_review::is_review_exempt_tool(
         target.server.is_builtin, target.server.command.as_deref(), &target.tool_name, &target.parameters)
+}
+
+pub(super) fn external_target(db: &MCPDatabase, tool: &Registration, args: &Value, cid: i64, access: &Restrictions) -> Option<dynamic::Target> {
+    if !args.is_object() || !access.tool(tool.server,tool.id) { return None; }
+    let server = db.get_mcp_server(tool.server).ok()?;
+    if !server.is_enabled { return None; }
+    if server.is_builtin && !(server.command.as_deref()==Some("aipp:agent") && tool.name=="call_mcp_tool") {
+        return None;
+    }
+    db.get_mcp_server_tools(tool.server).ok()?.into_iter()
+        .find(|t|t.id==tool.id && t.tool_name==tool.name && t.is_enabled)?;
+    let target = dynamic::resolve_target(db,server,&tool.name,&args.to_string(),cid,access).ok()?;
+    (!target.server.is_builtin).then_some(target)
 }
 
 pub(super) fn exempt_target(db: &MCPDatabase, tool: &Registration, args: &Value, cid: i64, kind: &str, access: &Restrictions) -> Option<dynamic::Target> {
@@ -50,7 +63,7 @@ pub(super) fn exempt_target(db: &MCPDatabase, tool: &Registration, args: &Value,
 #[derive(Default, Debug)]
 pub(super) struct Exemptions(HashMap<(i64, String, [u8; 32]), (i64, Option<String>, String)>);
 
-fn call_key(server: i64, name: &str, args: &Value) -> (i64, String, [u8; 32]) {
+pub(super) fn call_key(server: i64, name: &str, args: &Value) -> (i64, String, [u8; 32]) {
     let mut args = args.clone();
     args.sort_all_objects();
     (server, name.into(), Sha256::digest(args.to_string().as_bytes()).into())

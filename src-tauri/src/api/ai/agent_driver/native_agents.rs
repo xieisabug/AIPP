@@ -1007,7 +1007,12 @@ pub(crate) async fn approve_exempt_mcp_call(
     let Some((prompt, call)) = prompt.zip(call) else { return false };
     if event.options.iter().filter(|option| option.kind == "allow_once").count() != 1 { return false; }
     let ReviewOutcome::Allow(option_id) = review_outcome(&event.options, "safe", "") else { return false };
-    if !prompt.review_exempt(app, call) { return false; }
+    if !prompt.review_exempt(app, call) {
+        if let Some(ctx) = prompt.grant_target(app,call) {
+            app.state::<crate::api::ai::acp::AcpPermissionState>().set_grant_context(&event.request_id,ctx).await;
+        }
+        return false;
+    }
     let target = AgentReplyTarget { request_id: event.request_id.clone(), scope: scope.clone() };
     crate::api::operation_api::resolve_agent_interaction_response(app, target,
         AgentInteractionReply::Permission(AgentPermissionReply::Select { option_id })).await.is_ok()
@@ -1216,7 +1221,12 @@ async fn queue_permission(app: &tauri::AppHandle, identity: &AgentEventIdentity,
     let scope = super::approval::AgentRequestScope::native(&identity.driver_id, identity.instance_id.as_deref().and_then(|id|id.parse().ok()), identity.conversation_id, identity.run_id.as_deref().unwrap_or_default());
     let (sender, receiver) = oneshot::channel();
     app.state::<AcpPermissionState>().store_request_guarded(event.clone(), sender, scope.clone(), guard.clone()).await?;
+    let pi = if identity.driver_id=="pi" {
+        prompt.and_then(|p|p.take_pi_confirmation(frame["confirmation"].as_str()?,
+            frame["title"].as_str()?,frame["input"].as_str()?))
+    } else { None };
     let call = match identity.driver_id.as_str() {
+        "pi" => pi.as_ref().map(|(name,args)|(name.as_str(),args)),
         "kiro" | "antigravity" | "opencode" => frame["toolMeta"].as_object().zip(frame.get("input"))
             .and_then(|(meta, input)| crate::acp_mcp_bridge::permission::acp_call(meta, input, "aipp")),
         _ => None,

@@ -27,6 +27,7 @@ export default async function aippExtension(pi) {
     if (!['all', 'read_only', 'none'].includes(approval)) throw new Error(`Unsupported Pi approval scope '${approval}'`);
     if (approval !== 'none') pi.on('tool_call', async (event, context) => {
       if (approval === 'read_only' && READ_ONLY_TOOLS.has(event.toolName)) return;
+      let title = `允许 Pi 使用 ${event.toolName}`;
       if (registrations.has(event.toolName)) {
         const matches = pi.getAllTools?.().filter(tool => tool.name === event.toolName);
         const active = matches?.length === 1 && matches[0];
@@ -36,9 +37,10 @@ export default async function aippExtension(pi) {
         if (ownsTool) {
           const review = await reviewBridgeCall(event.toolName, event.input).catch(() => null);
           if (review?.exempt === true) return;
+          if (review?.confirmation) title = `[aipp:${review.confirmation}]${event.toolName}`;
         }
       }
-      if (!(await context.ui.confirm(`允许 Pi 使用 ${event.toolName}`, JSON.stringify(event.input)))) {
+      if (!(await context.ui.confirm(title, JSON.stringify(event.input)))) {
         return { block: true, reason: 'User denied this tool call' };
       }
     });

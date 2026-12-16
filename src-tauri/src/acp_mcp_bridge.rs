@@ -223,7 +223,10 @@ async fn execute_proxy_tool(
     if let Some(name) = request.get("review_registered_tool") {
         let exempt = name.as_str().zip(request.get("arguments"))
             .is_some_and(|call| prompt.review_exempt(app_handle, call));
-        return Ok(json!({"exempt": exempt}));
+        let confirmation = if exempt { None } else {
+            name.as_str().zip(request.get("arguments")).and_then(|(n,args)|prompt.pi_confirmation(n,args))
+        };
+        return Ok(json!({"exempt": exempt, "confirmation": confirmation}));
     }
     let cancel = prompt.cancellation();
     let server_id = request
@@ -258,6 +261,10 @@ async fn execute_proxy_tool(
     prompt.ensure_active()?;
     let exempt_prompt = prompt.clone();
     let execute = dynamic::dispatch(&db, server, tool_name, &parameters, conversation_id, &access, |target| async move {
+        {
+            let current = MCPDatabase::new(app_handle).map_err(|e|e.to_string())?;
+            exempt_prompt.check_grant(app_handle,&current,server_id,tool_name,&arguments,&target)?;
+        }
         exempt_prompt.check_exempt_target(server_id, tool_name, &arguments, &target)?;
         use crate::api::ai::agent_driver::unattended::UnattendedKind;
         let audited_call_id = match unattended {

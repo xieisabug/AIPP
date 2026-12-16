@@ -1,3 +1,4 @@
+import { ToolGrantsButton } from "@/components/permission/ToolGrants";
 import { memo, useMemo, useState } from "react";
 import { AlertCircle, ArrowRight, MoreHorizontal, Pencil, Play, RefreshCw, Send, Square, Trash2, User } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -200,7 +201,10 @@ function ScheduleTaskDetail({
                                 </Badge>
                             )}
                         </div>
-                        <p className="mt-1.5 text-sm">{task.scheduleText}</p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                            <p className="text-sm">{task.scheduleText}</p>
+                            <ToolGrantsButton key={task.id} taskId={task.id} />
+                        </div>
                         {task.upcomingText.length > 0 && (
                             <p className="mt-1 text-xs text-muted-foreground" data-aipp-slot="schedule-detail-upcoming">
                                 接下来：{task.upcomingText.join("、")}

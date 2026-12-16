@@ -126,20 +126,31 @@ function PermissionSurface({ conversationId, open, inline, width, title, actions
             const root = composer.getBoundingClientRect();
             host.style.left = (box.left - root.left) + "px";
             host.style.width = box.width + "px";
-            host.style.top = (host.dataset.placement === "top" ? box.bottom - root.top + 6 : box.top - root.top - 6) + "px";
+            const below = host.dataset.placement === "top";
+            host.style.top = (below ? box.bottom - root.top + 6 : box.top - root.top - 6) + "px";
+            const viewport = window.visualViewport;
+            const edge = viewport?.offsetTop ?? 0;
+            const free = below ? edge + (viewport?.height ?? innerHeight) - box.bottom : box.top - edge;
+            host.style.setProperty("--approval-space", Math.max(0, free - 14) + "px");
         };
         align();
         const observer = new ResizeObserver(align);
         observer.observe(input);
         observer.observe(composer);
-        return () => observer.disconnect();
+        window.addEventListener("resize", align);
+        window.visualViewport?.addEventListener("resize", align);
+        return () => {
+            observer.disconnect();
+            window.removeEventListener("resize", align);
+            window.visualViewport?.removeEventListener("resize", align);
+        };
     }, [host, open]);
     if (!open) return null;
     if (inline || host) {
         const card = (
-            <div data-reminder-card="" className="grid min-w-0 gap-2 rounded-xl border bg-background px-3 py-2 text-sm shadow-lg">
-                <details open className="min-w-0">
-                    <summary className="cursor-pointer font-semibold"><span className="inline-flex items-center gap-2 align-middle">{title}</span></summary>
+            <div data-reminder-card="" className="grid max-h-[var(--approval-height,48dvh)] min-w-0 grid-rows-[minmax(0,1fr)_auto] gap-2 overflow-hidden rounded-xl border bg-background px-3 py-2 text-sm shadow-lg">
+                <details open className="min-h-0 min-w-0 overflow-y-auto overscroll-contain">
+                    <summary className="sticky top-0 z-10 cursor-pointer bg-background font-semibold"><span className="inline-flex items-center gap-2 align-middle">{title}</span></summary>
                     <div className="mt-2">{children}</div>
                 </details>
                 {actions}
@@ -232,7 +243,7 @@ function agentAction(agent: string | undefined, option: AcpPermissionOption): Ap
         case "allow_once": return { role: "allow" };
         case "reject_once": return { role: "deny" };
         case "allow_always": return { role: "scope", label: agent === "opencode" && option.option_id === "always"
-            ? approvalLabels.rememberRule : "始终允许" };
+            ? approvalLabels.rememberRule : agent === "antigravity" || agent === "kiro" ? `始终允许（由 ${agent === "kiro" ? "Kiro" : "Antigravity"} 保存）` : "始终允许" };
         case "reject_always": return { role: "scope", label: "始终拒绝" };
         default: return { role: "scope", label: option.name || "未知选项" };
     }
@@ -354,12 +365,13 @@ export function AcpPermissionDialog({
                     ? "Codex 执行权限请求"
                     : `${({ pi: "Pi", cursor: "Cursor", opencode: "OpenCode", kiro: "Kiro", antigravity: "Antigravity", claude_sdk: "Claude Code" } as Record<string, string>)[request.agent_kind ?? ""] ?? "ACP"} 工具权限请求`}
             </PermissionTitle>}
-            actions={<ApprovalActions disabled={isSubmitting} actions={actions} />}>
+            actions={<ApprovalActions disabled={isSubmitting} actions={actions}
+                source={request.options.filter(o => o.kind === "allow_once").length === 1 ? { request_id: request.request_id } : undefined} />}>
             <div className={permissionDialogBodyClassName}>
+                {request.review && request.review.verdict !== "manual" && <PermissionReviewNotice review={request.review} />}
                 {request.agent_kind === "codex_app_server"
                     ? <CodexPermissionDetails request={request} />
                     : <NativeToolPermissionDetails request={request} />}
-                {request.review && request.review.verdict !== "manual" && <PermissionReviewNotice review={request.review} />}
                 {errorMessage ? (
                     <p className="text-xs text-destructive">{errorMessage}</p>
                 ) : null}

@@ -566,6 +566,7 @@ pub enum AcpPermissionDecision {
 }
 
 struct PendingAcpPermissionRequest {
+    grant: Option<crate::mcp::tool_grants::Context>,
     presented: Option<JsonValue>,
     butler_guard: Option<crate::mcp::builtin_mcp::superadmin::approval::NativeApprovalGuard>,
     sender: oneshot::Sender<AcpPermissionDecision>,
@@ -654,11 +655,21 @@ impl AcpPermissionState {
             return Err(format!("Permission request '{request_id}' is already pending"));
         }
         pending.insert(request_id.clone(), PendingAcpPermissionRequest {
-            presented: None, sender, conversation_id, event, scope, butler_guard,
+            grant: None, presented: None, sender, conversation_id, event, scope, butler_guard,
             review_code: Self::build_review_code(&request_id),
             feishu_message_id: None, allowed_open_id: None, allowed_chat_id: None,
         });
         Ok(())
+    }
+
+    pub(crate) async fn set_grant_context(&self, id: &str, ctx: crate::mcp::tool_grants::Context) {
+        if let Some(request) = self.pending_requests.lock().await.get_mut(id) {
+            request.grant = Some(ctx);
+        }
+    }
+
+    pub(crate) async fn grant_context(&self, id: &str) -> Option<crate::mcp::tool_grants::Context> {
+        self.pending_requests.lock().await.get(id)?.grant.clone()
     }
 
     pub(crate) async fn mark_presented(&self, id: &str, payload: JsonValue) -> bool {

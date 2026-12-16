@@ -319,6 +319,10 @@ async fn execute_single_tool(
         fail_call(&mcp_db, call_db_id, &err);
         return (false, err);
     }
+    if let Err(error) = crate::mcp::tool_grants::verify_call(app_handle,&mcp_db,&record,&server) {
+        fail_call(&mcp_db,call_db_id,&error);
+        return (false,format!("Error: {error}"));
+    }
     let execution = tokio::time::timeout(
         timeout,
         crate::mcp::execution_api::execute_tool_by_transport_on_large_stack(

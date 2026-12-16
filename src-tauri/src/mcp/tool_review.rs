@@ -1883,6 +1883,10 @@ async fn review_decision(
     let tool_name = call.tool_name.as_str();
     let parameters = call.parameters.as_str();
     let review_exempt = is_review_exempt_tool(server.is_builtin, server.command.as_deref(), tool_name, parameters);
+    if let Some(reason) = super::tool_grants::admit_call(app_handle,&call,&server,None) {
+        emit_tool_review_status(app_handle,conversation_id,call_id,"done",Some("granted"),&reason);
+        return ReviewDecision::Run;
+    }
     if review_exempt || mode != "auto_model" {
         return run_or_hold(resolve_auto_execute(&mode, review_exempt, None));
     }
@@ -2066,7 +2070,7 @@ pub fn record_user_allow_if_review_held(app_handle: &tauri::AppHandle, call_id: 
     let Ok(Some(review)) = db.get_tool_review_by_call_id(call_id) else {
         return;
     };
-    if review.verdict == "safe" {
+    if matches!(review.verdict.as_str(), "safe" | "granted") {
         return;
     }
     if let Err(error) = db.set_tool_review_user_decision(call_id, "allow") {

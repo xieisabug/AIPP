@@ -100,7 +100,7 @@ function HeldToolCall({ call }: { call: MCPToolCallUpdateEvent }) {
     // 自动审核进行中、审核通过、或用户已手动处理：不弹卡片。
     // 审核结论已出（有风险/失败）立即请用户确认；一直没有审核事件则等延迟后再当作人工确认。
     const visible = !reviewing
-        && verdict !== "safe"
+        && verdict !== "safe" && verdict !== "granted"
         && verdict !== "cancelled"
         && (review !== null || unknownSettled);
     if (!visible) return null;
@@ -204,7 +204,7 @@ function HeldToolCallCard({ call, review }: { call: MCPToolCallUpdateEvent; revi
 
             {review?.phase === "done" && review.verdict === "manual" && <ReviewModelHint />}
             <div className="mt-2">
-                <ApprovalActions disabled={deciding !== null} actions={[
+                <ApprovalActions source={{ call_id: call.call_id }} disabled={deciding !== null} actions={[
                     { role: "deny", busy: deciding === "reject", onClick: () => void decide("reject") },
                     { role: "allow", busy: deciding === "execute", onClick: () => void decide("execute") },
                 ]} />

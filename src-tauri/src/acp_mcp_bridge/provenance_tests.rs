@@ -1,6 +1,20 @@
 use super::*;
 
 #[test]
+fn test_tool_grants_pi_confirmation_is_bound_to_arguments_and_consumed_once() {
+    let scope = NativeMcpScope::new(1).unwrap();
+    let _prompt = scope.begin_prompt(10).unwrap();
+    let request = capture(scope.token(),1).unwrap();
+    let name = "aipp_t12_call_mcp_tool";
+    assert!(request.pi_confirmation(name,&serde_json::json!({})).is_none());
+    for (id,input) in [("wrong","{}"),("ok",r#"{"a":1}"#)] {
+        request.identity.pi_confirmations.lock().unwrap().insert(id.into(),(name.into(),serde_json::json!({"a":1})));
+        assert_eq!(request.take_pi_confirmation(id,name,input).is_some(),id=="ok");
+        assert!(request.take_pi_confirmation(id,name,r#"{"a":1}"#).is_none());
+    }
+}
+
+#[test]
 fn test_native_mcp_missing_idle_and_wrong_runtime_fail_closed() {
     let scope = NativeMcpScope::new(1).unwrap();
     assert!(capture("unknown", 1).is_err());

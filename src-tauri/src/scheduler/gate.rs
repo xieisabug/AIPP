@@ -94,6 +94,12 @@ pub async fn admit(ctx: &GateContext<'_>, call_id: i64, progress: &str) -> Admis
             "该操作{reason}，必须由用户亲自处理，定时任务不会执行。请在最终回复里告诉用户需要他亲自完成哪一步。"
         ));
     }
+    if call.conversation_id==ctx.conversation_id {
+        if let Some(reason) = crate::mcp::tool_grants::admit_call(ctx.app,&call,&server,Some(ctx.task)) {
+            log(ctx,"tool_grant",format!("{} / {}：{reason}",call.server_name,call.tool_name));
+            return Admission::Run(reason);
+        }
+    }
     let reason = match tool_review::review_unattended(ctx.app, ctx.conversation_id, call_id).await {
         UnattendedReview::Exempt => return Admission::Run("免审核工具".to_string()),
         UnattendedReview::Safe(reason) => return Admission::Run(format!("自动审核通过：{reason}")),

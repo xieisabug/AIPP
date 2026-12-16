@@ -143,6 +143,22 @@ test('should fail restoration without creating a replacement Pi session', async 
   assert.equal(fixture.child.killed, true);
 });
 
+test('should separate Pi confirmation identity from the visible tool name', async () => {
+  const fixture = piFixture(), events = [];
+  const runtime = await openPi({ cwd: process.cwd() }, event => events.push(event), fixture);
+  try {
+    await runtime.prompt('hello', 'turn1');
+    const id = '00000000-0000-4000-8000-000000000001';
+    fixture.emit({ type: 'extension_ui_request', id: 'tool', method: 'confirm',
+      title: `[aipp:${id}]aipp_t12_call_mcp_tool`, message: '{"a":1}' });
+    const request = events.find(event => event.type === 'permission');
+    assert.equal(request.title, 'aipp_t12_call_mcp_tool');
+    assert.equal(request.confirmation, id);
+    await runtime.reply('tool', 'allow');
+    assert.equal(fixture.commands.at(-1).confirmed,true);
+  } finally { await runtime.close(); }
+});
+
 test('should forward Pi text and approval while accepting abort before the user replies', async () => {
   const fixture = piFixture(); const events = [];
   const runtime = await openPi({ cwd: process.cwd() }, event => events.push(event), fixture);

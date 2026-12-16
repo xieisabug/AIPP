@@ -45,6 +45,8 @@ struct PromptIdentity {
     signal: Mutex<Option<(watch::Receiver<u64>, u64)>>,
     catalog: Arc<super::permission::Catalog>,
     exemptions: Mutex<super::permission::Exemptions>,
+    pi_confirmations: Mutex<std::collections::HashMap<String,(String,serde_json::Value)>>,
+    grants: Mutex<std::collections::HashMap<(i64,String,[u8;32]),crate::mcp::tool_grants::Context>>,
 }
 /// The scope's token is an opaque capability for one runtime, never a global
 /// token that lets a bridge choose another conversation/source in JSON.
@@ -84,7 +86,7 @@ impl NativeMcpScope {
         let catalog = self.0.selected_tools.lock().map_err(|_| "Native MCP catalog lock poisoned")?
             .as_ref().map(|(_, catalog)| catalog.clone()).unwrap_or_default();
         let identity = Arc::new(PromptIdentity { message_id, cancel: CancellationToken::new(), signal: Mutex::new(None),
-            catalog, exemptions: Mutex::default() });
+            catalog, pi_confirmations: Mutex::default(), grants: Mutex::default(), exemptions: Mutex::default() });
         *active = Some(identity.clone());
         Ok(NativeMcpPrompt { scope: Arc::downgrade(&self.0), identity, watcher: None })
     }
@@ -130,6 +132,39 @@ impl Drop for NativeMcpPrompt {
 #[derive(Clone)]
 pub struct CapturedNativeMcpPrompt { conversation_id: i64, identity: Arc<PromptIdentity> }
 impl CapturedNativeMcpPrompt {
+    fn external(&self, app: &tauri::AppHandle, name: &str, args: &serde_json::Value)
+        -> Option<(crate::db::mcp_db::MCPDatabase,super::dynamic::Target,crate::mcp::tool_grants::Context)> {
+        self.ensure_active().ok()?;
+        let tool = self.identity.catalog.get(name)?;
+        let db = crate::db::mcp_db::MCPDatabase::new(app).ok()?;
+        let cid = self.conversation_id;
+        let access = crate::mcp::assistant_access::Restrictions::conversation(app,Some(cid)).ok()?;
+        let target = super::permission::external_target(&db,tool,args,cid,&access)?;
+        let context = crate::mcp::tool_grants::Context::interactive(app,&db,cid,&target.server,&target.tool_name,&target.parameters)?;
+        Some((db,target,context))
+    }
+
+    // Pi's UI transports plain text. Associate it once with the structured bridge request.
+    pub(super) fn pi_confirmation(&self, name: &str, args: &serde_json::Value) -> Option<String> {
+        self.identity.catalog.get(name)?;
+        if !args.is_object() { return None; }
+        let id = uuid::Uuid::new_v4().to_string();
+        self.identity.pi_confirmations.lock().ok()?.insert(id.clone(),(name.into(),args.clone()));
+        Some(id)
+    }
+
+    pub(crate) fn take_pi_confirmation(&self, id: &str, title: &str, input: &str) -> Option<(String,serde_json::Value)> {
+        self.ensure_active().ok()?;
+        let (name,args) = self.identity.pi_confirmations.lock().ok()?.remove(id)?;
+        if title!=name || serde_json::from_str::<serde_json::Value>(input).ok()?!=args { return None; }
+        Some((name,args))
+    }
+
+    pub(crate) fn grant_target(&self, app: &tauri::AppHandle, (name,args): (&str,&serde_json::Value))
+        -> Option<crate::mcp::tool_grants::Context> {
+        self.external(app,name,args).map(|(_,_,context)| context)
+    }
+
     pub(crate) fn review_exempt(&self, app: &tauri::AppHandle, (name, args): (&str, &serde_json::Value)) -> bool {
         let Some(tool) = self.identity.catalog.get(name) else { return false };
         if self.ensure_active().is_err() || !args.is_object() { return false; }
@@ -138,12 +173,35 @@ impl CapturedNativeMcpPrompt {
         // 定时任务：本轮注册的 AIPP 工具在桥接执行前一定经过 `scheduler::gate`（含总管家裁决），
         // 智能体这层的权限请求直接放行，避免两次审核、也避免在这里被拒而错过总管家裁决。
         if kind == crate::db::message_preview::SCHEDULED_RUN_KIND { return true; }
+        if let Some((db,target,context)) = self.external(app,name,args) {
+            let Ok(mut grants) = self.identity.grants.lock() else { return false };
+            if context.admit(&db,&target.server,0).is_none() { return false; }
+            grants.insert(super::permission::call_key(tool.server,&tool.name,args),context);
+            return true;
+        }
         let Ok(db) = crate::db::mcp_db::MCPDatabase::new(app) else { return false };
         let Ok(access) = crate::mcp::assistant_access::Restrictions::conversation(app, Some(cid)) else { return false };
         let Some(target) = super::permission::exempt_target(&db, tool, args, cid, &kind, &access) else { return false };
         let Ok(mut exemptions) = self.identity.exemptions.lock() else { return false };
         exemptions.record(tool, args, &target);
         true
+    }
+
+    pub(super) fn check_grant(&self, app: &tauri::AppHandle, db: &crate::db::mcp_db::MCPDatabase,
+        server: i64, name: &str, args: &serde_json::Value, target: &super::dynamic::Target) -> Result<(),String> {
+        let mut grants = self.identity.grants.lock().map_err(|_|"授权状态不可用")?;
+        if grants.is_empty() { return Ok(()); }
+        let key = super::permission::call_key(server,name,args);
+        if let Some(previous) = grants.remove(&key) {
+            let current = crate::mcp::tool_grants::Context::interactive(app,db,self.conversation_id,
+                &target.server,&target.tool_name,&target.parameters);
+            if !current.is_some_and(|ctx|ctx.still_allowed(db,&previous)) {
+                return Err("授权或工具已变化，请重新发起调用".into());
+            }
+        } else if grants.keys().any(|(s,n,_)| *s==server && n==name) {
+            return Err("工具参数与待执行的授权不一致，请重新发起调用".into());
+        }
+        Ok(())
     }
 
     pub(super) fn check_exempt_target(&self, server: i64, name: &str, args: &serde_json::Value, target: &super::dynamic::Target) -> Result<(), String> {

@@ -103,7 +103,7 @@ describe("ButlerHeldToolCalls", () => {
         const buttons = screen.getByRole("group", { name: "审批操作" }).querySelectorAll<HTMLButtonElement>("button:disabled");
         expect(buttons.length).toBe(2);
         fireEvent.click(screen.getByText("拒绝"));
-        const decisions = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd !== "get_tool_review");
+        const decisions = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd !== "get_tool_review" && cmd !== "tool_grant_context");
         expect(decisions.map(([cmd]) => cmd)).toEqual(["execute_mcp_tool_call"]);
         await act(async () => { fail("MCP 服务未连接"); });
         expect(toast.error).toHaveBeenCalledWith("执行工具 tool_1 失败（调用 #1）：MCP 服务未连接");
