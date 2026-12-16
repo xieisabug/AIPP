@@ -3,7 +3,7 @@ import { useConnectionRefresh } from './useConnectionRefresh';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { shareConfig, checkFailure, type ConnectionCheck } from './connectionManagement';
 import { CatalogEndpoints } from './CatalogCapabilities';
-import { ReactNode, useState } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { toast } from 'sonner';
@@ -20,6 +20,7 @@ import ConfirmDialog from '../../ConfirmDialog';
 import MCPConfig from '../MCPConfig';
 import AppIcon from './AppIcon';
 import AppStatusBadge from './AppStatusBadge';
+import LocalMcpConnect, { installCompanion } from './LocalMcpConnect';
 import ManagedCliConnect from './ManagedCliConnect';
 import AppConnectForm from './AppConnectForm';
 import AppAssistantAccess from './AppAssistantAccess';
@@ -85,7 +86,19 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
         : app.connection.managed_cli?.tools?.some(tool => tool.local));
     const pluginSource = requestedSource ?? app?.plugin_source ?? apps.find(a => a.id === app?.id)?.plugin_source;
     const official = pluginCatalog?.entries.find(entry => sourceMatches(entry.source, pluginSource));
-    const pluginOverview = !mobile && !!pluginSource;
+    const localMcp = app?.connection.transport === 'local_mcp';
+    const pluginOverview = !mobile && !!pluginSource && !localMcp;
+    const [installedCompanion, setInstalledCompanion] = useState<string>();
+    const companion = localMcp && !mobile && server ? app.plugin_source : undefined;
+    useEffect(() => {
+        let active = true;
+        if (companion) {
+            invoke<{preview: {source: PluginSource}}[]>('list_agent_plugins').then(items => {
+                if (active) setInstalledCompanion(items.some(i => sourceMatches(i.preview.source, companion)) ? companion.path : undefined);
+            }).catch(() => {});
+        }
+        return () => { active = false; };
+    }, [companion, serverId]);
     const deviceSupported = !server || !mobile || isMobileExecutableMcpServer(server);
     const connectView = activeForm ?? (quickConnect ? { generation: 0, connection: undefined, update: undefined } : undefined);
     const cancelConnect = () => {
@@ -185,7 +198,7 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
                         <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void disconnect(connection.server_id, false)}>删除凭据，不撤销授权</Button>
                     </>}>{error}</Notice>
                     : <Notice icon={<Unplug />} title="连接已断开" actions={<Button size="sm" disabled={!!busy} onClick={() => reconnect(connection)}><Plug className="h-4 w-4" />重新连接</Button>}>
-                        本机凭据已删除，助手无法使用此连接。重新连接会沿用这个连接实例和已有的助手授权。</Notice>;
+                        {localMcp ? '助手无法使用此连接。重新连接会沿用已有的助手授权。' : '本机凭据已删除，助手无法使用此连接。重新连接会沿用这个连接实例和已有的助手授权。'}</Notice>;
             }
             if (!server.is_enabled) return <Notice icon={<Power />} title="连接已停用" actions={<Button size="sm" variant="outline" disabled={!!busy} onClick={() => void enable(server.id)}>{busyIcon('正在启用…')}启用</Button>}>
                 停用期间助手不会调用它的工具。</Notice>;
@@ -274,7 +287,18 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
                 </button>;
             })}</div>
         </section>}
-        {app && <CatalogEndpoints entries={[{ name: app.name, description: ['stdio','managed_cli'].includes(app.connection.transport) ? '本地程序' : app.connection.url }]} />}
+        {app && <CatalogEndpoints entries={[{ name: app.name, description: ['stdio','managed_cli','local_mcp'].includes(app.connection.transport) ? '本地程序' : app.connection.url }]} />}
+        {localMcp && app && server && !mobile && <div className="flex flex-wrap gap-2">
+            {app.id === 'jianying' && server.is_enabled && !status?.attention && <Button size="sm" variant="outline" disabled={!!busy}
+                onClick={() => void run('正在查询草稿…', () => invoke<string>('check_jianying_drafts', { serverId: server.id }))}>
+                {busyIcon('正在查询草稿…')}验证草稿查询
+            </Button>}
+            {companion && installedCompanion === companion.path && <span className="self-center text-xs text-muted-foreground">配套技能已安装，可在助手设置中启用</span>}
+            {companion && installedCompanion !== companion.path && <Button size="sm" variant="outline" disabled={!!busy}
+                onClick={() => void run('正在安装配套技能…', async () => { await installCompanion(app); setInstalledCompanion(companion.path); return '配套技能已安装'; })}>
+                {busyIcon('正在安装配套技能…')}安装配套技能
+            </Button>}
+        </div>}
         {pluginOverview && <AgentPluginsConfig key={JSON.stringify(pluginSource)} embedded directoryCatalog={pluginCatalog} hasConnection={!!connection || matching.length > 0} initialSource={pluginSource!} app={app}
             onChanged={() => void refresh().catch(() => {})} />}
         {!pluginOverview && app?.skill_ids && app.skill_ids.length > 0 && <AppRelatedSkills key={app.id} ids={app.skill_ids} />}
@@ -289,7 +313,10 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
             {!connectView.connection && matching.length > 0 && <p className="text-sm text-muted-foreground">将新建一个独立连接，不影响已有的 {matching.length} 个连接。</p>}
         </div>
         {appSupported(app)
-            ? app.connection.transport === 'managed_cli'
+            ? localMcp
+                ? <LocalMcpConnect key={`${app.id}-${connectView.generation}`} app={app} connection={connectView.connection}
+                    onConnected={onConnected} onSelect={id => { reset(); onSelect({ kind: 'server', serverId: id }); }} />
+                : app.connection.transport === 'managed_cli'
                 ? <ManagedCliConnect key={`${app.id}-${connectView.generation}`} app={app} serverId={connectView.connection?.server_id}
                     localConnection={connectView.connection ? connectView.connection.config.mode === 'local' : undefined} onConnected={onConnected} />
                 : <AppConnectForm key={`${app.id}-${connectView.connection?.server_id ?? 'new'}-${connectView.generation}`} app={connectView.update ?? connectView.connection?.definition ?? catalogApp ?? app} updateDefinition={!!connectView.update} connection={connectView.connection} onConnected={onConnected} onCancel={cancelConnect} />
@@ -337,7 +364,7 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
                                 onRefreshManaged={!server.is_builtin ? () => verify(server.id) : undefined} /></TabsContent>
                             {!server.is_builtin && <TabsContent value="access" className="mt-0"><AppAssistantAccess serverId={server.id} /></TabsContent>}
                             {connection && <TabsContent value="settings" className="mt-0 space-y-4">
-                                <Panel title={localCli ? '本地工具' : '账号与凭据'} description={localCli ? '工具使用本机 CLI 内置资料。' : connection.definition.connection.transport === 'managed_cli' ? '登录凭据由本机 CLI 管理。' : connection.credential_status}>
+                                <Panel title={localMcp || localCli ? '本地工具' : '账号与凭据'} description={localMcp ? '重新配置时会检测本机环境并确认安装版本。' : localCli ? '工具使用本机 CLI 内置资料。' : connection.definition.connection.transport === 'managed_cli' ? '登录凭据由本机 CLI 管理。' : connection.credential_status}>
                                     <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
                                         <div className="space-y-0.5"><p>{connection.label}</p><p className="text-xs text-muted-foreground">{localCli ? '无需登录' : connection.definition.connection.transport === 'managed_cli' ? 'CLI 用户授权' : authLabel(connection.definition.connection.auth)}</p></div>
                                         {connection.definition.connection.transport !== 'stdio'
@@ -348,7 +375,7 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
                                 {['http', 'http_api'].includes(server.transport_type) && <Panel title="网络" description="调整超时和代理不需要重新授权。">
                                     <AppTransportSettings key={`${server.id}-${server.timeout}-${server.proxy_enabled}`} server={server} onSaved={() => { toast.success('网络设置已保存'); void refresh().catch(() => {}); }} />
                                 </Panel>}
-                                <Panel danger title="断开连接" description={localCli ? '断开后，助手将停用此连接的工具。已安装的 CLI 和 Skills 会保留。' : connection.definition.connection.transport === 'managed_cli'
+                                <Panel danger title="断开连接" description={localMcp ? '断开后，助手将无法调用此连接。已安装的技能和本地文件会保留。' : localCli ? '断开后，助手将停用此连接的工具。已安装的 CLI 和 Skills 会保留。' : connection.definition.connection.transport === 'managed_cli'
                                     ? '断开会停用这个账号在 AIPP 中的工具。CLI 和 Skills 保留在本机，终端账号可继续使用。'
                                     : connection.credential_on_device === false
                                     ? '这台设备没有此连接的凭据，无法撤销服务商授权；断开会停用连接并同步到其他设备。建议在保存凭据的设备上断开。'

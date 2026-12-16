@@ -59,7 +59,7 @@ describe('ConnectedAppsConfig', () => {
         expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'connect_catalog_app')).toBe(false);
     });
     it('should show fresh local catalogs without network requests until manually refreshed', async () => {
-        localStorage.setItem('aipp.directory.v2.false', JSON.stringify({...response(),time:Date.now(),etag:'cached'}));
+        localStorage.setItem('aipp.directory.v3.false', JSON.stringify({...response(),time:Date.now(),etag:'cached'}));
         render(<ConnectedAppsConfig />);
         expect(await screen.findByText('笔记服务')).toBeInTheDocument();
         expect(vi.mocked(invoke).mock.calls.some(([cmd])=>cmd==='fetch_app_directory')).toBe(false);
@@ -67,7 +67,7 @@ describe('ConnectedAppsConfig', () => {
         await waitFor(()=>expect(invoke).toHaveBeenCalledWith('fetch_app_directory',expect.objectContaining({etag:'cached'})));
     });
     it('should retain cached categories when background refresh fails', async () => {
-        localStorage.setItem('aipp.directory.v2.false',JSON.stringify({...response(),time:0}));
+        localStorage.setItem('aipp.directory.v3.false',JSON.stringify({...response(),time:0}));
         render(<ConnectedAppsConfig />);
         expect(await screen.findByText('笔记服务')).toBeInTheDocument();
         expect(await screen.findByRole('status')).toHaveTextContent('正在显示缓存');

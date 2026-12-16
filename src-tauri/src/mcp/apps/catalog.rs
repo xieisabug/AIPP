@@ -42,6 +42,8 @@ pub struct AppDefinition {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConnectionRecipe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_mcp: Option<super::local_mcp::Manifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed_cli: Option<super::managed_cli::Manifest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_api: Option<super::declarative::HttpApi>,
@@ -145,6 +147,16 @@ impl AppCatalog {
 /// Everything about one entry except its identity, which is checked across the whole catalog.
 pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
     if app.version.is_empty() || app.name.is_empty() { return Err("应用缺少名称或版本".into()); }
+    if app.connection.transport == "local_mcp" {
+        let spec = app.connection.local_mcp.as_ref().ok_or("缺少本机 MCP 安装声明")?;
+        if app.connection.auth != "none" || !app.fields.is_empty() || app.connection.http_api.is_some()
+            || app.connection.managed_cli.is_some() || app.version != spec.version {
+            return Err("本机 MCP 声明不一致".into());
+        }
+        public_https(&app.connection.url)?;
+        return spec.validate();
+    }
+    if app.connection.local_mcp.is_some() { return Err("应用连接方式与本机 MCP 声明不符".into()); }
     if app.connection.transport == "managed_cli" {
         let recipe = app.connection.managed_cli.as_ref().ok_or("缺少 CLI 应用清单")?;
         if recipe.version != app.version || app.connection.auth != "none" || !app.fields.is_empty() || app.connection.http_api.is_some() {

@@ -63,7 +63,7 @@ fn import_configs(db: &MCPDatabase, requests: &[MCPServerRequest]) -> Result<(),
         }
         if r.command
             .as_deref()
-            .is_some_and(|cmd| cmd.trim_start().starts_with(apps::bundles::runtime::PREFIX))
+            .is_some_and(|cmd| cmd.trim_start().starts_with(apps::bundles::runtime::PREFIX) || cmd.trim_start().starts_with(apps::local_mcp::PREFIX))
         {
             return Err("本地插件连接请从应用目录安装".into());
         }

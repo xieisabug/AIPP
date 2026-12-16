@@ -17,6 +17,7 @@ pub async fn fetch_app_directory(category: Option<String>, query: Option<String>
         let mut args = url.query_pairs_mut();
         args.append_pair("lang","zh-CN");
         args.append_pair("managed_cli","1");
+        if cfg!(desktop) { args.append_pair("local_mcp", "1"); }
         if native_only { args.append_pair("scope","native"); }
         if let Some(category) = category { args.append_pair("category",&category); }
         if let Some(query) = query { args.append_pair("q",&query); }
@@ -48,7 +49,7 @@ pub async fn detail(app: &tauri::AppHandle, id: &str, version: Option<&str>) -> 
             }
         }
     }
-    let mut request=client()?.get(format!("{}/{id}?lang=zh-CN&cli_local=1&cli_args=1&cli_text=1",catalog::CATALOG_URL)).timeout(Duration::from_secs(10));
+    let mut request=client()?.get(format!("{}/{id}?lang=zh-CN&cli_local=1&cli_args=1&cli_text=1&local_mcp=1",catalog::CATALOG_URL)).timeout(Duration::from_secs(10));
     if let Some((_,_,tag,_))=&cached { if !tag.is_empty() { request=request.header(reqwest::header::IF_NONE_MATCH,tag); } }
     let response=match request.send().await {
         Ok(r)=>r,

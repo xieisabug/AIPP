@@ -1629,6 +1629,8 @@ pub fn run() {
             crate::mcp::apps::fetch_app_catalog,
             crate::mcp::apps::directory::fetch_app_directory,
             crate::mcp::apps::directory::get_app_directory_detail,
+            crate::mcp::apps::local_mcp::inspect_local_mcp,
+            crate::mcp::apps::local_mcp::check_jianying_drafts,
             crate::mcp::apps::managed_cli::inspect_managed_cli,
             crate::mcp::apps::managed_cli::install_managed_cli,
             crate::mcp::apps::managed_cli::resume_managed_cli,

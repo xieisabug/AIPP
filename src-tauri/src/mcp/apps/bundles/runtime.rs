@@ -146,7 +146,7 @@ async fn prepare(app: &tauri::AppHandle, server: &MCPServer) -> Result<Option<(C
     }).await.map_err(|e| format!("准备 stdio 工作进程：{e}"))?
 }
 
-pub struct Diagnostics { buffer: Arc<Mutex<String>>, redactor: Arc<ResponseRedactor>, task: tokio::task::JoinHandle<()>, id: i64, pid: Option<u32>, key: Option<String> }
+pub struct Diagnostics { _local: Option<tempfile::TempDir>, buffer: Arc<Mutex<String>>, redactor: Arc<ResponseRedactor>, task: tokio::task::JoinHandle<()>, id: i64, pid: Option<u32>, key: Option<String> }
 impl Diagnostics {
     /// The complete secret set includes plugin connection credentials resolved at spawn time.
     /// Normal tool responses must use it too, not just process/transport diagnostics.
@@ -233,7 +233,14 @@ impl Drop for Diagnostics { fn drop(&mut self) { self.task.abort(); if let Some(
 pub async fn spawn(app: &tauri::AppHandle, server: &MCPServer, fallback: Command, extra_secrets: Vec<String>) -> Result<(rmcp::transport::TokioChildProcess,Diagnostics),String> {
     let key = binding(server.command.as_deref())?.map(|b|b.key);
     let _guard = if key.is_some() { Some(super::api::INSTALL_LOCK.lock().await) } else { None };
-    let (mut command,mut secrets) = prepare(app,server).await?.unwrap_or((fallback,vec![]));
+    let mut local = None;
+    let (mut command,mut secrets) = if server.command.as_deref().is_some_and(|cmd| cmd.starts_with(super::super::local_mcp::PREFIX)) {
+        let (command, directory) = super::super::local_mcp::prepare(app, server).await?;
+        local = Some(directory);
+        (command, vec![])
+    } else {
+        prepare(app,server).await?.unwrap_or((fallback,vec![]))
+    };
     crate::utils::background_process::hide_console(command.as_std_mut());
     secrets.extend(extra_secrets);
     let context_redactor = crate::vault::placeholder::current_redactor();
@@ -247,5 +254,5 @@ pub async fn spawn(app: &tauri::AppHandle, server: &MCPServer, fallback: Command
     });
     let pid = transport.id();
     if let Some(key)=&key { *ACTIVE.lock().unwrap_or_else(|e|e.into_inner()).entry(key.clone()).or_default() += 1; }
-    Ok((transport,Diagnostics { buffer,redactor,task,id:server.id,pid,key }))
+    Ok((transport,Diagnostics { _local: local,buffer,redactor,task,id:server.id,pid,key }))
 }

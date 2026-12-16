@@ -2,13 +2,21 @@
 
 本期覆盖 #290–293 的连接核心。用户明确暂不做账号级权限矩阵，复用助手服务器授权、工具开关及已有执行审核。Skill Server 为独立仓库 `AIPP-helper`，客户端不维护第二份外部应用列表。
 
+## 本机 MCP
+
+桌面端通过 `local_mcp=1` 请求支持本机安装的首页、分页和详情。旧客户端保留原能力包入口。目录按 `plugin_source` 合并同源条目，旧连接仍沿用原身份和授权。应用声明使用 `connection.transport=local_mcp`、`auth=none`、空字段和 `connection.local_mcp`，包含 package、version、integrity、node_min、targets。仅支持 npm 官方源、精确版本、SHA-512 SRI 和不依赖额外安装步骤的单入口 Node 包。
+
+用户选择「连接」后检测本机平台、Node.js 版本和已有连接。确认安装前显示包名、版本、来源和本机执行提示。确认绑定应用、发布方和安装声明。下载、完整性校验、解包和 MCP 工具发现通过后保存为 stdio 连接。归档与安装凭据仅存本设备；其他设备须重新配置。每次启动从已校验归档生成独立临时工作目录，调用沿用现有助手授权、工具开关与审批。断开后禁止新调用，保留已安装的技能和本地文件。
+
+剪映电脑版支持 Windows x64、macOS Intel 与 Apple Silicon。配套技能按需安装，可在助手设置启用。连接后的「验证草稿查询」由用户手动触发，可能启动剪映，只调用该连接的 list_projects 并显示查询状态或数量，不写入对话。复测工具发现时将 `AIPP_JIANYING_ARCHIVE` 指向固定版本的 npm tgz，并运行 `cargo test --manifest-path src-tauri/Cargo.toml --lib mcp::apps::local_mcp::tests -- --include-ignored`。
+
 ## 数据来源与接口
 
 - `GET /api/apps` 返回 `{schema_version:1, version, apps:[...]}`；`GET /api/apps/:id` 返回 `{schema_version:1, app:{...}}` 单项详情。
 - 保留 `/api/skills` 与 `/api/plugins`。普通插件、独立 Skills、模型供应商入口不变。
 - `apps` 的每项包含 `id/version/name/description/publisher/category/platforms/connection/fields`；可选 `icon/homepage/notice/skill_ids/plugin_source`。
 - `connection` 声明固定 HTTPS MCP 地址及 `auth: none | fields | oauth`。OAuth 为授权码 + S256 PKCE 公共客户端；可声明 `client_id/scopes`，未提供 client_id 时要求服务支持动态注册。
-- `fields` 支持 text/password/select/boolean/number，默认值、必填、帮助、选项及 `visible_when:{field,equals}`。`header/prefix` 表示受控请求头绑定；`secret:true` 的值不保存到普通配置。v1 不接收远端可执行 JS，也不执行目录下发的命令。
+- `fields` 支持 text/password/select/boolean/number，默认值、必填、帮助、选项及 `visible_when:{field,equals}`。`header/prefix` 表示受控请求头绑定；`secret:true` 的值不保存到普通配置。目录不接收可执行脚本或任意启动命令。本机应用使用下述固定包声明。
 - 新的协议或认证机制需要客户端适配；不能把未知方式标成已支持。
 - 客户端先显示本地通过校验的目录；应用与插件目录分别按五分钟有效期在打开时后台更新，手动刷新立即更新两者。外部应用目录刷新失败明确显示缓存时间和错误；缓存本身也损坏时同时给出两处原因。服务器下线不影响内置工具及已有连接的管理。
 - 目录逐条校验：标识为空、重复或占用 `builtin:` 仍整份拒绝；单个条目使用本客户端不认识的认证方式、字段类型或结构时只跳过该条并在目录页列出“需要更新 AIPP”，其余应用照常可用。

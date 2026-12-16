@@ -2,6 +2,7 @@ pub mod catalog;
 pub mod declarative;
 pub mod directory;
 pub mod managed_cli;
+pub mod local_mcp;
 mod startup;
 pub use startup::recheck_available_connections;
 pub mod credentials;
@@ -337,6 +338,27 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
         }
         app = latest;
     }
+    let (_change, local_binding) = if app.connection.transport == "local_mcp" {
+        // Download and probe without blocking unrelated connections. A disconnect or
+        // reconfiguration during setup must win over this pending installation.
+        let snapshot = || -> Result<_, String> {
+            let database = db(&app_handle)?;
+            database.conn.query_row(
+                "SELECT c.server_id,c.request_id,c.status,s.command,s.is_enabled FROM app_connection c
+                 JOIN mcp_server s ON c.server_id=s.id WHERE c.server_id=?1 OR c.request_id=?2",
+                params![request.server_id, request.request_id],
+                |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,bool>(4)?))
+            ).optional().map_err(|e| e.to_string())
+        };
+        let before = snapshot()?;
+        drop(_change);
+        app = directory::detail(&app_handle, &request.app_id, None).await?;
+        if app.id != request.app_id { return Err("本机应用身份已变化，请重新检测".into()); }
+        let binding = local_mcp::install(&app_handle, &app, request.values.get("confirmation")).await?;
+        let guard = CHANGE_LOCK.lock().await;
+        if snapshot()? != before { return Err("连接状态已变化，请重新检测".into()); }
+        (guard, Some(binding))
+    } else { (_change, None) };
     let (mut config, headers) = app.configuration(&request.values)?;
     if app.connection.transport == "managed_cli" {
         let expected = if request.values.get("mode").is_some_and(|mode| mode == "local") {
@@ -380,6 +402,9 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
                 params![name, app.description, app.connection.url, header_json, app.connection.transport]).map_err(|e| e.to_string())?;
             transaction.last_insert_rowid()
         };
+        if let Some(binding) = &local_binding {
+            transaction.execute("UPDATE mcp_server SET command=?2,transport_type='stdio' WHERE id=?1", params![id,binding]).map_err(|e|e.to_string())?;
+        }
         if app.connection.transport == "managed_cli" {
             transaction.execute("UPDATE mcp_server SET command=?2 WHERE id=?1", params![id,request.request_id]).map_err(|e|e.to_string())?;
         }
@@ -475,7 +500,7 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
         db(&app_handle)?.toggle_mcp_server(id, true).map_err(|e| e.to_string())?;
         drop(_change);
         let verified = verify_app_connection(app_handle, id).await;
-        if app.connection.transport == "managed_cli" { verified?; }
+        if local_binding.is_some() || app.connection.transport == "managed_cli" { verified?; }
         Ok(ConnectResult { server_id: id, authorization_url: None })
     }
 }
@@ -533,7 +558,11 @@ pub(super) async fn disconnect_locked(app_handle:tauri::AppHandle,server_id:i64,
         reference.flatten()
     };
     set_status(&app_handle, server_id, "disconnected", None)?;
-    if db(&app_handle)?.get_mcp_server(server_id).map_err(|e|e.to_string())?.transport_type == "managed_cli" {
+    let server = db(&app_handle)?.get_mcp_server(server_id).map_err(|e|e.to_string())?;
+    if server.command.as_deref().is_some_and(|cmd| cmd.starts_with(local_mcp::PREFIX)) {
+        return Ok("已断开本机工具连接，保留已安装的技能和本地文件".into());
+    }
+    if server.transport_type == "managed_cli" {
         return Ok("已断开 AIPP 工具连接，CLI 的本机登录状态已保留".into());
     }
     let result = clear_disconnected(&app_handle, server_id, reference, revoke_remote.unwrap_or(true)).await;
