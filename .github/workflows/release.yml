@@ -30,67 +30,27 @@ jobs:
               run: |
                   VERSION="${GITHUB_REF_NAME}"
                   if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
-                      VERSION=$(git describe --tags --abbrev=0)
+                      VERSION=$(git describe --tags --match 'v[0-9]*' --abbrev=0)
                   fi
                   echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-            - name: Generate changelog
+            - name: Read versioned release content from AIPP-helper
               id: changelog
+              env:
+                  TAG: ${{ steps.get_version.outputs.version }}
               run: |
-                  # 获取当前版本 tag
-                  CURRENT_TAG="${{ steps.get_version.outputs.version }}"
+                  [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+                  curl --fail --silent --show-error --retry 3 --max-time 30 \
+                      "https://aipp-helper.xiejingyang.com/releases/${TAG#v}.json" \
+                      --output "$RUNNER_TEMP/release.json"
+                  node scripts/release-content.mjs "$RUNNER_TEMP/release.json" "$TAG"
 
-                  # 获取上一个版本 tag
-                  PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-
-                  if [ -z "$PREV_TAG" ]; then
-                      # 如果没有上一个 tag，获取所有 commit
-                      COMMITS=$(git log --pretty=format:"- %s (%h)" --reverse)
-                      CHANGELOG="## 🎉 Release $CURRENT_TAG
-
-                  这是首次发布！
-
-                  ### 📝 更新内容
-
-                  $COMMITS"
-                  else
-                      # 获取两个 tag 之间的 commits
-                      COMMITS=$(git log ${PREV_TAG}..${CURRENT_TAG} --pretty=format:"- %s (%h)" --reverse)
-
-                      # 按类型分组 commit
-                  FEATURES=$(echo "$COMMITS" | grep -i "^-.*feat\|^-.*新增\|^-.*添加" || echo "")
-                  FIXES=$(echo "$COMMITS" | grep -i "^-.*fix\|^-.*修复\|^-.*bug" || echo "")
-                  DOCS=$(echo "$COMMITS" | grep -i "^-.*doc\|^-.*文档\|^-.*更新说明" || echo "")
-                  REFACTOR=$(echo "$COMMITS" | grep -i "^-.*refactor\|^-.*重构\|^-.*优化" || echo "")
-                  OTHER=$(echo "$COMMITS" | grep -v -i "^-.*feat\|^-.*新增\|^-.*添加\|^-.*fix\|^-.*修复\|^-.*bug\|^-.*doc\|^-.*文档\|^-.*更新说明\|^-.*refactor\|^-.*重构\|^-.*优化" || echo "")
-
-                  CHANGELOG="## 🎉 Release $CURRENT_TAG
-
-                  ### ✨ 新功能
-                  $FEATURES
-
-                  ### 🐛 Bug 修复
-                  $FIXES
-
-                  ### 📚 文档
-                  $DOCS
-
-                  ### ♻️ 重构 & 优化
-                  $REFACTOR
-
-                  ### 🔧 其他
-                  $OTHER"
-                  fi
-
-                  # 保存到文件供后续使用
-                  echo "$CHANGELOG" > changelog.md
-
-                  # 设置输出（注意处理多行内容）
-                  {
-                      echo 'changelog<<EOF'
-                      cat changelog.md
-                      echo EOF
-                  } >> $GITHUB_OUTPUT
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: release-content
+                  path: ${{ runner.temp }}/release.json
+                  if-no-files-found: error
+                  overwrite: true
 
             - name: Create Release
               id: create-release
@@ -163,10 +123,16 @@ jobs:
                       libayatana-appindicator3-dev librsvg2-dev patchelf \
                       libxdo-dev
 
+            - uses: actions/download-artifact@v4
+              with:
+                  name: release-content
+                  path: ${{ runner.temp }}
+
             - name: Build Tauri App
               id: build
               uses: tauri-apps/tauri-action@action-v0.6.1
               env:
+                  AIPP_RELEASE_FILE: ${{ runner.temp }}/release.json
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
                   TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
                   TAURI_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}

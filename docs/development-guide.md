@@ -6,6 +6,18 @@
 
 运行 `pnpm run tauri dev` 时，桌面开发清单只生成 `rlib`，并为本次进程设置 `MBX_INCREMENTAL=1`，由 Cargo 维护开发增量状态。首次切换需要建立增量状态，之后继续使用 `src-tauri/target`。修改代码、依赖和 Tauri 配置时，编辑 `src-tauri` 中的原文件；同级的 `.aipp-desktop-dev` 是启动时生成的目录。Android、发布构建和直接调用 `pnpm exec tauri` 使用原清单。
 
+## 桌面应用更新说明
+
+更新素材统一维护在 [AIPP-helper](https://github.com/xieisabug/AIPP-helper) 的 `releases/`。本机项目为 `E:\workspace\js\AIPP-helper`。详细写法、生成提示词和检查步骤见该项目的 `RELEASES.md`。
+
+1. 在打应用标签前，用 `git describe --tags --match 'v[0-9]*' --abbrev=0` 找上一版，核对该标签到待发提交的改动、实际界面和产品文档。按使用场景合并重复修改，剔除开发过程、未发布的计划和内部提交编号。
+2. 在 helper 的 `drafts/X.Y.Z/` 按 `templates/notes.md` 写本版短说明。系列首发版 `X.Y.0` 另按 `templates/highlights.md` 写亮点，围绕一项主变化用 imagegen 生成全新横幅，保存 `cover.webp` 和 `cover-prompt.md`。修订版只写短说明，helper 自动读取 `releases/X.Y.0/` 的长文和封面。
+3. 在 helper 运行 `node scripts/build-releases.mjs --draft X.Y.Z`，得到 `tmp/release-preview/X.Y.Z.json`。AIPP 的版本号与它一致后，把 `AIPP_RELEASE_FILE` 指向该文件的绝对路径再构建。核对更新对话框、关于页的短说明及「查看亮点」，检查明暗主题和窄窗口。普通开发不设该变量，构建无需 helper 或网络。
+4. 确认发版时，将对应草稿移入 helper 的 `releases/X.Y.Z/` 并先部署 helper。下载 `https://aipp-helper.xiejingyang.com/releases/X.Y.Z.json` 到临时文件，在 AIPP 运行 `node scripts/release-content.mjs <临时文件> vX.Y.Z` 核对版本和展示类型。通过后再推应用标签。旧版本目录保留，避免重跑时拿到其他版本的内容。
+5. Release 工作流在创建 GitHub Release 前拉取并校验该文件，缺稿、版本错配、亮点缺图时停止。修正 helper 并部署后可重跑。GitHub Release、`latest.json` 和桌面安装包共用本次读取的快照，只有短说明进入更新接口。已安装应用离线读取本版快照，后续修改 helper 不会改动已发布的安装包。
+
+自动弹窗由桌面端按设备判断。用本机记录的版本与当前版本比较，只有升级且主版本号或次版本号变化才自动展示一次。测试同一目标时，应覆盖 `1.9.2 → 1.10.3` 弹窗和 `1.10.2 → 1.10.3` 不弹窗。全新安装直接记录当前版本，降级不回退记录。旧安装没有记录时，首次遇到带系列亮点的版本展示一次。
+
 ## Adding a New API Endpoint
 
 1. Create Tauri command in `src-tauri/src/api/[module].rs`

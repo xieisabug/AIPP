@@ -12,6 +12,44 @@ pub mod desktop {
     use tauri_plugin_updater::{Update, UpdaterExt};
 
     use crate::FeatureConfigState;
+    use crate::db::system_db::SystemDatabase;
+
+    // 多个桌面窗口会预先加载。仅在窗口进入前台后领取，同一主、次版本只展示一次。
+    #[tauri::command]
+    pub fn claim_app_release(app: AppHandle, window: tauri::WebviewWindow) -> Result<bool, String> {
+        if !matches!(window.label(), "chat_ui" | "butler_experiment" | "ask")
+            || !window.is_visible().map_err(|e| e.to_string())?
+            || !window.is_focused().map_err(|e| e.to_string())?
+        {
+            return Ok(false);
+        }
+        let mut db = SystemDatabase::new(&app).map_err(|e| e.to_string())?;
+        claim_release(&mut db.conn, env!("CARGO_PKG_VERSION")).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn claim_release(conn: &mut rusqlite::Connection, version: &str) -> rusqlite::Result<bool> {
+        use rusqlite::OptionalExtension;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let seen: Option<String> = tx.query_row(
+            "SELECT value FROM system_config WHERE key='app_release_seen'", [], |row| row.get(0),
+        ).optional()?;
+        let current = semver::Version::parse(version).expect("Cargo package version");
+        let previous = seen.and_then(|value| semver::Version::parse(&value).ok());
+        if previous.as_ref().is_some_and(|previous| previous >= &current) {
+            return Ok(false);
+        }
+        // 全新安装在建库时写入当前版本。已有数据库缺少记录时，首次遇到系列亮点展示一次。
+        // 同系列升级也推进版本记录。直接跳过 X.Y.0 升到 X.Y.3 时仍应看到新系列的介绍。
+        let changed_series = previous.is_none_or(|previous| {
+            (previous.major, previous.minor) != (current.major, current.minor)
+        });
+        tx.execute(
+            "INSERT INTO system_config(key,value) VALUES ('app_release_seen',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value", [version],
+        )?;
+        tx.commit()?;
+        Ok(changed_series)
+    }
 
     #[derive(Clone, Copy, Default, PartialEq, Serialize)]
     #[serde(rename_all = "snake_case")]
@@ -239,3 +277,7 @@ pub mod desktop {
         });
     }
 }
+
+#[cfg(all(test, desktop))]
+#[path = "updater_api_tests.rs"]
+mod tests;

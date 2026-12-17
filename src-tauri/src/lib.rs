@@ -149,7 +149,7 @@ use crate::api::token_statistics_api::{
 };
 use crate::api::updater_api::get_app_version;
 #[cfg(desktop)]
-use crate::api::updater_api::desktop::{check_app_update, get_app_update_status, install_app_update};
+use crate::api::updater_api::desktop::{check_app_update, claim_app_release, get_app_update_status, install_app_update};
 #[cfg(target_os = "macos")]
 use crate::api::updater_api::desktop::restart_after_app_update;
 use crate::artifacts::artifact_bridge_api::{
@@ -1689,6 +1689,8 @@ pub fn run() {
             crate::api::mobile_recovery::save_mobile_draft,
             crate::api::plugin_api::validate_mobile_plugin_command,
             // Updater commands
+            #[cfg(desktop)]
+            claim_app_release,
             #[cfg(desktop)]
             get_app_update_status,
             #[cfg(desktop)]

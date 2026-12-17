@@ -7,8 +7,9 @@ import { useFeatureAvailableOnPlatform } from "@/lib/mobileUnsupported";
 import { usePlatform } from "@/hooks/use-platform";
 
 export function useAppUpdater() {
-    const available = useFeatureAvailableOnPlatform("app_updater");
+    const supported = useFeatureAvailableOnPlatform("app_updater");
     const platform = usePlatform();
+    const available = supported && platform !== null && platform !== "unknown";
     const [status, setStatus] = useState<AppUpdateStatus | null>(null);
     const [readError, setReadError] = useState("");
 

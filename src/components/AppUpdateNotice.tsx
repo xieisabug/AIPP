@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowUpFromLine, Download, Globe } from "lucide-react";
 import type { AppUpdateStatus } from "@/data/Update";
+import { parseReleaseNotes } from "@/data/releaseNotes";
+import { ReleaseText } from "./ReleaseNotes";
 import { checkAppUpdate, installAppUpdate, restartAfterAppUpdate, useAppUpdater } from "@/hooks/useAppUpdater";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -9,6 +11,7 @@ import {
     CompactDialogContent,
     CompactDialogHeader,
     CompactDialogBody,
+    CompactDialogFooter,
 } from "@/components/ui/dialog";
 
 const phaseLabel: Record<AppUpdateStatus["phase"], string> = {
@@ -27,12 +30,10 @@ function RestartUpdateButton() {
     return <Button type="button" size="sm" onClick={restartAfterAppUpdate}>重启 AIPP</Button>;
 }
 
-export function AppUpdateDetails({ status, canRestart }: { status: AppUpdateStatus; canRestart: boolean }) {
-    const { phase, version, body, downloaded, total, error } = status;
-    const busy = ["checking", "downloading", "installing", "installed"].includes(phase);
-    const ready = phase === "ready" && !!version;
-    return <div className="space-y-3">
-        {phase !== "idle" && <p className="text-sm font-medium">
+function UpdateProgress({ status }: { status: AppUpdateStatus }) {
+    const { phase, version, downloaded, total, error } = status;
+    return <>
+        {phase !== "idle" && <p role="status" className="text-sm font-medium">
             {version && `v${version} · `}{phaseLabel[phase]}
         </p>}
         {phase === "downloading" && <div className="space-y-1">
@@ -44,17 +45,43 @@ export function AppUpdateDetails({ status, canRestart }: { status: AppUpdateStat
                     : `已下载 ${byteSize(downloaded)}`}
             </p>
         </div>}
-        {error && <p role="alert" className="break-words text-sm text-destructive">{error}</p>}
-        {body && <div className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted p-3 text-sm">{body}</div>}
-        {canRestart && <RestartUpdateButton />}
-        {!busy && <div className="flex gap-2">
-            <Button type="button" variant={ready ? "default" : "outline"}
-                onClick={() => ready ? installAppUpdate(version) : checkAppUpdate()}>
-                {ready ? "立即安装" : phase === "failed" ? "重试" : "检查更新"}
-            </Button>
-            {!ready && <Button type="button" variant="outline" size="icon" aria-label="使用代理检查并下载更新"
-                title="使用代理检查并下载更新" onClick={() => checkAppUpdate(true)}><Globe /></Button>}
-        </div>}
+        {error && <p role="alert" className="max-h-24 overflow-y-auto wrap-anywhere text-sm text-destructive">{error}</p>}
+    </>;
+}
+
+type UpdateProps = { status: AppUpdateStatus; canRestart: boolean };
+
+function UpdateActions({ status: { phase, version }, canRestart }: UpdateProps) {
+    if (canRestart) return <RestartUpdateButton />;
+    if (phase === "ready" && version) {
+        return <Button type="button" onClick={() => installAppUpdate(version)}>立即安装</Button>;
+    }
+    if (phase !== "failed" && phase !== "idle" && phase !== "up_to_date") return null;
+    return <div className="flex gap-2">
+        <Button type="button" variant="outline" onClick={() => checkAppUpdate()}>
+            {phase === "failed" ? "重试" : "检查更新"}
+        </Button>
+        <Button type="button" variant="outline" size="icon" iconLabel="使用代理检查并下载更新"
+            onClick={() => checkAppUpdate(true)}><Globe /></Button>
+    </div>;
+}
+
+function UpdateBody({ status }: { status: AppUpdateStatus }) {
+    const notes = useMemo(() => parseReleaseNotes(status.body ?? ""), [status.body]);
+    if (!status.version) return null;
+    if (!notes.title && !notes.intro.length && !notes.sections.length) {
+        return <p className="text-sm text-muted-foreground">此版本暂无更新说明</p>;
+    }
+    return <ReleaseText notes={notes} />;
+}
+
+export function AppUpdateDetails(props: UpdateProps) {
+    return <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-2"><UpdateProgress status={props.status} /></div>
+            <UpdateActions {...props} />
+        </div>
+        <UpdateBody status={props.status} />
     </div>;
 }
 
@@ -64,21 +91,25 @@ export function AppUpdateNotice({ rounded = false }: { rounded?: boolean }) {
     if (!available || !status?.version) return null;
     const version = status.version;
     const ready = status.phase === "ready";
-    const title = `v${version} · ${ready ? "点击安装更新" : phaseLabel[status.phase]}`;
+    const title = `v${version} · ${ready ? "查看更新并安装" : phaseLabel[status.phase]}`;
     return <>
         {canRestart ? <RestartUpdateButton /> : <Button type="button" size="icon" variant={rounded ? "outline" : "ghost"}
             className={`relative size-8 text-primary ${rounded ? "rounded-full" : ""}`}
             title={title} aria-label={title}
-            onClick={() => ready ? installAppUpdate(version) : setOpen(true)}>
+            onClick={() => setOpen(true)}>
             {ready ? <ArrowUpFromLine /> : <Download />}
             <span aria-hidden className="absolute right-1 top-1 size-1.5 rounded-full bg-primary" />
         </Button>}
         <Dialog open={open} onOpenChange={setOpen}>
-            <CompactDialogContent className="sm:max-w-md" aria-describedby={undefined}>
-                <CompactDialogHeader title="应用更新" subtitle={version ? `v${version}` : undefined} />
-                <CompactDialogBody>
-                    <AppUpdateDetails status={status} canRestart={canRestart} />
+            <CompactDialogContent className="sm:max-w-[540px]" aria-describedby={undefined}>
+                <CompactDialogHeader title="应用更新" />
+                <CompactDialogBody className="max-h-[min(28rem,56dvh)]" tabIndex={0}>
+                    <UpdateBody status={status} />
                 </CompactDialogBody>
+                <CompactDialogFooter>
+                    <div className="min-w-0 flex-1 space-y-2"><UpdateProgress status={status} /></div>
+                    <UpdateActions status={status} canRestart={canRestart} />
+                </CompactDialogFooter>
             </CompactDialogContent>
         </Dialog>
     </>;

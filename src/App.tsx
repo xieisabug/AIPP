@@ -13,6 +13,7 @@ import { startOfficeEditRunner } from "./services/officeEditRunner";
 
 // Office 预览窗口只在打开时才需要，懒加载避免增加首屏体积
 const OfficePreviewModal = lazy(() => import("./components/office/OfficePreviewModal"));
+const ReleaseNotice = lazy(() => import("./components/ReleaseNotes"));
 
 // 按需加载各个窗口，避免一次性打包全部页面导致移动端首屏加载过慢
 const windowLoaders: Record<string, () => Promise<{ default: React.ComponentType<any> }>> = {
@@ -64,6 +65,9 @@ function App() {
             <Suspense fallback={null}>
                 <OfficePreviewModal />
             </Suspense>
+            {!isMobilePlatform && COLD_START_WINDOW_LABELS.has(winLabel) && (
+                <Suspense fallback={null}><ReleaseNotice /></Suspense>
+            )}
             <Toaster richColors />
             <ConfirmHost />
         </ColdStartProvider>

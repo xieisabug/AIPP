@@ -8,6 +8,10 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 - 测试框架与编写规范：[docs/testing-guidelines.md](./docs/testing-guidelines.md)
 - 各功能用户向文档：[docs/product/](./docs/product/README.md)（ACP 集成细节见 `docs/product/11-ACP集成.md`）
 
+**应用发版（`vX.Y.Z`）**：按[发版说明与封面流程](./docs/development-guide.md#桌面应用更新说明)核对用户可见改动。每版在 AIPP-helper 按模板写短说明。每个系列的首发版 `X.Y.0` 另写系列亮点，用 imagegen 根据本系列主题新建专属封面并检查排版。修订版只写短说明，自动沿用本系列首发稿和封面。所有素材由 helper 管理，先发布并核验 helper，再发 AIPP。仅准备草稿时不部署。发版前检查桌面与移动端编译条件和构建兼容性。插件发布流程独立。
+
+**升级后弹窗**：仅在升级且本机上次版本与当前版本的主版本号或次版本号变化时，自动展示一次目标系列亮点。必须比较前后两版的 `X.Y`，不能只看目标的第三段是否为 0。例：`1.9.2 → 1.10.3` 弹，`1.10.2 → 1.10.3` 不弹。首次安装、重复打开、降级均不弹。关于页可手动重看系列亮点。
+
 **应用与工具**：`ConnectedAppsConfig` 合并内置工具、本地 MCP 与 aipp-helper `/api/apps` 声明目录。目录连接复用 `mcp_server.id`；元数据在 `mcp/apps`，秘密在系统钥匙串，HTTP 传输在 Rust 解析凭据引用。不得将引用当认证头发送、把秘密回填普通配置，或绕过已断开连接的启用约束。现有助手/工具权限继续生效，本期不做账号权限矩阵。协议与边界见 [应用目录协议](./docs/connected-apps-protocol.md)。
 
 **外部工具授权**：`mcp/tool_grants.rs` 按本机助手、连接、工具定义、会话或独立定时任务及精确参数匹配。普通调用在 `tool_review`、原生调用在 `acp_mcp_bridge/provenance`、定时任务在 `scheduler/gate` 接入。只允许核实后的外部目标，不能给动态入口、内置操作或保险箱授予该权限。仅用户界面可管理规则，助手及主动整理不得扩大授权。见[工具授权](./docs/product/04-MCP工具系统.md#工具授权)。

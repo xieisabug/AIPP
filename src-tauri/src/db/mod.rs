@@ -98,6 +98,11 @@ pub fn database_upgrade(
     match system_version {
         Ok(version) => {
             if version.is_empty() {
+                // 新安装不弹升级说明。已有数据库没有此键时，由首个前台窗口展示一次。
+                #[cfg(desktop)]
+                if let Err(error) = system_db.add_system_config("app_release_seen", env!("CARGO_PKG_VERSION")) {
+                    tracing::warn!(%error, "Failed to initialize release notice version");
+                }
                 let _ = system_db.add_system_config("system_version", CURRENT_VERSION);
                 info!("Initialized system_version to current version");
                 if let Err(err) = system_db.init_feature_config() {

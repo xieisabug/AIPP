@@ -43,17 +43,37 @@ describe("AppUpdateNotice", () => {
         expect(install).toHaveBeenCalledWith({ version: ready.version });
     });
 
-    it("should install on a ready toolbar click even if a stale snapshot arrives after the event", async () => {
+    it("should show notes before installing when a stale snapshot follows the ready event", async () => {
         let resolve!: (status: AppUpdateStatus) => void;
         const snapshot = vi.fn(() => new Promise<AppUpdateStatus>(done => { resolve = done; }));
         mockInvokeHandler("get_app_update_status", snapshot);
         render(<AppUpdateNotice />);
         await waitFor(() => expect(snapshot).toHaveBeenCalled());
-        await act(() => emit("app-update-status", ready));
+        const body = "## 🎉 Release v2.0.0\n### ✨ 新功能\n- feat(chat): 聊天分组 (1234abcd)\n### 🐛 Bug 修复\n- feat(chat): 聊天分组 (1234abcd)\n### 📚 文档";
+        await act(() => emit("app-update-status", { ...ready, body }));
         await act(async () => resolve(downloading));
         expect(install).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole("button", { name: /点击安装更新/ }));
+        fireEvent.click(screen.getByRole("button", { name: /查看更新并安装/ }));
+        const dialog = within(screen.getByRole("dialog"));
+        expect(dialog.getByText("聊天分组")).toBeVisible();
+        expect(dialog.queryByText(/Release|问题修复|文档|1234abcd|更新亮点/)).toBeNull();
+        expect(install).not.toHaveBeenCalled();
+        fireEvent.click(dialog.getByRole("button", { name: "立即安装" }));
         expect(install).toHaveBeenCalledExactlyOnceWith({ version: ready.version });
+    });
+
+    it("should show only the pending release as plain text in settings when an update is ready", async () => {
+        function About() { return <AboutConfigForm form={useForm()} />; }
+        mockInvokeHandler("get_app_version", () => "1.9.2");
+        mockInvokeHandler("get_app_update_status", () => ({
+            ...ready, body: "# 新版标题\n新功能现在可用\n## 变化\n- <img src='https://example.org/a'>",
+        }));
+        const { container } = render(<About />);
+        expect(await screen.findByText("新版标题")).toBeVisible();
+        expect(screen.getByText("新功能现在可用")).toBeVisible();
+        expect(screen.getByText(/<img/)).toBeVisible();
+        expect(container.querySelector("img")).toBeNull();
+        expect(screen.queryByText("工具授权")).toBeNull();
         expect(screen.queryByRole("dialog")).toBeNull();
     });
 

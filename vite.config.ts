@@ -1,4 +1,5 @@
 import path from "path"
+import { readRelease } from "./scripts/release-content.mjs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import svgr from "vite-plugin-svgr"
@@ -6,6 +7,9 @@ import tailwindcss from '@tailwindcss/vite'
 
 // https://vitejs.dev/config/
 export default defineConfig(async () => ({
+	define: {
+		"import.meta.env.AIPP_RELEASE": JSON.stringify(readRelease(process.env.AIPP_RELEASE_FILE)),
+	},
 	plugins: [react(), svgr(), tailwindcss()],
 	optimizeDeps: {
 		// Only scan the app entry; artifact templates and tmp backups are separate apps.
