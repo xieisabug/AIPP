@@ -43,12 +43,12 @@ const AskWindowPrepare: React.FC<AskWindowPrepareProps> = ({
     const helpContent = (
         <>
             <p {...dragProps}>
-                拖拽或者粘贴文件/图片后，可与快捷对话助手根据文件进行交流
+                可拖入或粘贴文件和图片
             </p>
             {isMobile ? (
                 <p {...dragProps}>需要换行时可用输入框内换行；发送请点发送按钮。</p>
             ) : null}
-            <p {...dragProps}>对话中可以使用以下!bang命令：</p>
+            <p {...dragProps}>输入 ! 选择命令</p>
             <div className="mt-2.5" data-aipp-slot="ask-prepare-bang-list" {...dragProps}>
                 <div className="mt-2.5 flex items-center" data-aipp-slot="ask-prepare-bang-item" {...dragProps}>
                     <Badge className="mr-2 py-1.25 px-2.5 bg-primary rounded-lg text-primary-foreground flex-none" {...dragProps}>!s</Badge>
@@ -98,26 +98,24 @@ const AskWindowPrepare: React.FC<AskWindowPrepareProps> = ({
             <p className={isMobile ? "text-sm text-foreground" : undefined} {...dragProps}>
                 {isMobile
                     ? "输入内容后点击发送，开始与助手交流"
-                    : "输入文本后回车，与快捷对话助手进行交流"}
+                    : "回车发送，Shift + 回车换行"}
             </p>
 
-            {isMobile ? (
-                <Collapsible open={helpOpen} onOpenChange={setHelpOpen} className="mt-4 text-left">
-                    <CollapsibleTrigger asChild>
-                        <button
-                            type="button"
-                            className="inline-flex min-h-11 items-center gap-1 text-muted-foreground hover:text-foreground"
-                            data-aipp-slot="ask-prepare-help-toggle"
-                        >
-                            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${helpOpen ? "rotate-180" : ""}`} />
-                            高级提示（拖拽 / 回车 / !bang）
-                        </button>
-                    </CollapsibleTrigger>
-                    <CollapsibleContent className="mt-2 space-y-2">
-                        {helpContent}
-                    </CollapsibleContent>
-                </Collapsible>
-            ) : helpContent}
+            <Collapsible open={helpOpen} onOpenChange={setHelpOpen} className={isMobile ? "mt-4 text-left" : "mt-1"}>
+                <CollapsibleTrigger asChild>
+                    <button
+                        type="button"
+                        className={`inline-flex items-center gap-1 text-muted-foreground hover:text-foreground ${isMobile ? "min-h-11" : "h-7"}`}
+                        data-aipp-slot="ask-prepare-help-toggle"
+                    >
+                        <ChevronDown className={`h-3.5 w-3.5 transition-transform ${helpOpen ? "rotate-180" : ""}`} />
+                        {isMobile ? "高级提示（拖拽 / 回车 / !bang）" : "快捷命令"}
+                    </button>
+                </CollapsibleTrigger>
+                <CollapsibleContent className="mt-2 max-h-[40vh] space-y-2 overflow-y-auto text-left">
+                    {helpContent}
+                </CollapsibleContent>
+            </Collapsible>
         </div>
     );
 };

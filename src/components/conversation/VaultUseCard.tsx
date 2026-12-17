@@ -1,3 +1,4 @@
+import { useApprovalPrivacy } from "../permission/useApprovalPrivacy";
 import { Fragment, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, KeyRound, TriangleAlert } from "lucide-react";
 import { ApprovalActions } from "../permission/ApprovalActions";
@@ -61,6 +62,8 @@ export function VaultUseCard({ request, onRespond }: VaultUseCardProps) {
     const who = request.assistantName ? `助手「${request.assistantName}」` : "助手";
     const origin = request.destination.origin;
 
+    const reveal = useApprovalPrivacy();
+    if (reveal) return <div data-reminder-card="" className="px-4">{reveal}</div>;
     return (
         <div data-reminder-card="" className="my-2 rounded-xl border border-border bg-card p-4 shadow-sm" role="group" aria-label="保险箱使用确认">
             <div className="flex items-start gap-3">

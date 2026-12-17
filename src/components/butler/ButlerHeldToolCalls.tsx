@@ -91,8 +91,8 @@ function FloatingDock({ children }: { children: ReactNode }) {
     );
 }
 
-function HeldToolCall({ call }: { call: MCPToolCallUpdateEvent }) {
-    const review = useToolReview(call.call_id);
+export function useHeldToolCall(callId: number) {
+    const review = useToolReview(callId);
     const reviewing = review?.phase === "reviewing";
     const verdict = review?.phase === "done" ? review.verdict : null;
     // 还没有审核事件：免审核调用会很快转为 executing，稍等再判断是否真的需要人工确认。
@@ -104,6 +104,11 @@ function HeldToolCall({ call }: { call: MCPToolCallUpdateEvent }) {
         && verdict !== "safe" && verdict !== "granted"
         && verdict !== "cancelled"
         && (review !== null || unknownSettled);
+    return { visible, review };
+}
+
+function HeldToolCall({ call }: { call: MCPToolCallUpdateEvent }) {
+    const { visible, review } = useHeldToolCall(call.call_id);
     if (!visible) return null;
     return <HeldToolCallCard call={call} review={review} />;
 }
@@ -139,10 +144,10 @@ export function summarizeParameters(parameters: string): string {
 
 type Decision = "execute" | "reject";
 
-function HeldToolCallCard({ call, review }: { call: MCPToolCallUpdateEvent; review: ToolReviewView | null }) {
+export function HeldToolCallCard({ call, review, showParameters = false }: { call: MCPToolCallUpdateEvent; review: ToolReviewView | null; showParameters?: boolean }) {
     const isMobile = useIsMobilePlatform();
     const { enabled: antiLeakageEnabled, isRevealed } = useAntiLeakage();
-    const [expanded, setExpanded] = useState(false);
+    const [expanded, setExpanded] = useState(showParameters);
     const [deciding, setDeciding] = useState<Decision | null>(null);
     const decidingRef = useRef(false);
 
@@ -156,6 +161,7 @@ function HeldToolCallCard({ call, review }: { call: MCPToolCallUpdateEvent; revi
         : raw;
     const summary = useMemo(() => summarizeParameters(display.parameters), [display.parameters]);
     const hold = describeHold(review);
+    const masked = antiLeakageEnabled && !isRevealed;
     const view = useMemo(() => describeToolCall(display.toolName, parseJson(display.parameters), display.serverName),
         [display.toolName, display.parameters, display.serverName]);
 
@@ -192,7 +198,7 @@ function HeldToolCallCard({ call, review }: { call: MCPToolCallUpdateEvent; revi
                     </div>
                     <p className="text-xs text-foreground" data-aipp-slot="butler-held-tool-call-reason" aria-live="polite">
                         <span className="font-medium">{hold.title}</span>
-                        {hold.reason ? <span className="text-muted-foreground">：{hold.reason}</span> : null}
+                        {!masked && hold.reason ? <span className="text-muted-foreground">：{hold.reason}</span> : null}
                     </p>
                 </div>
             </div>
@@ -201,7 +207,9 @@ function HeldToolCallCard({ call, review }: { call: MCPToolCallUpdateEvent; revi
                 className={`mt-2 flex w-full min-w-0 items-center gap-1 rounded-md px-1 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground ${isMobile ? "min-h-11" : "py-1"}`}>
                 <ChevronRight aria-hidden="true" className={`size-3 shrink-0 transition-transform ${expanded ? "rotate-90" : ""}`} />
                 <span className="shrink-0">{expanded ? "收起参数" : "参数"}</span>
-                {!expanded && summary ? <span className="min-w-0 truncate font-mono" title={summary}>{summary}</span> : null}
+                {summary && (!expanded || showParameters) && <span
+                    className={expanded ? "ask-compact-summary min-w-0 font-mono" : "min-w-0 truncate font-mono"}
+                    title={summary}>{summary}</span>}
             </button>
             {expanded && <div className="mt-1"><PendingMcpDetails view={view} parameters={display.parameters} /></div>}
 

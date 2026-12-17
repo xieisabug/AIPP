@@ -1,3 +1,4 @@
+import { copyableResponseText } from "@/utils/exportFormatters";
 import { composerKey } from "@/utils/composerMessage";
 import React, { useCallback, useMemo, useState } from "react";
 import ProactiveCard from "./butler/ProactiveCard";
@@ -257,6 +258,10 @@ function QueuedMessageIndicator({
     const sizeClass = useIsMobilePlatform() ? "h-11 w-11" : "h-7 w-7";
     const isInterrupt = meta.queueKind === "interrupt";
     const label = isInterrupt ? "打断消息" : "排队消息";
+    if (!onSendNow && (isInterrupt || !onPromote)) {
+        const status = isInterrupt ? (meta.paused ? "插队已暂停" : "插队中") : (meta.paused ? "已暂停" : "排队中");
+        return <span className="text-xs text-muted-foreground">{status}</span>;
+    }
     return (
         <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -278,7 +283,7 @@ function QueuedMessageIndicator({
                         立即发送
                     </DropdownMenuItem>
                 )}
-                {!isInterrupt && (
+                {!isInterrupt && onPromote && (
                     <DropdownMenuItem onClick={() => onPromote?.(meta.queueId)}>
                         <Zap className="h-4 w-4" />
                         提升为打断消息
@@ -369,7 +374,8 @@ const MessageItem = React.memo<MessageItemProps>(
             const { content, selections } = splitSentChatSelections(displayContent);
             return { ...collectMessageFileAttachments(content, message.attachment_list), selections };
         }, [displayContent, message.message_type, message.attachment_list, shouldMaskContent]);
-        const { copyIconState, handleCopy } = useCopyHandler(displayContent);
+        const { copyIconState, handleCopy } = useCopyHandler(message.message_type === "response"
+            ? copyableResponseText(displayContent) : displayContent);
         const { isUserMessageMarkdownEnabled } = useDisplayConfig();
         const { pendingMessageId, resendMessageToFeishuDebug } = useFeishuDebugResend();
         const isFeishuDebugSending = pendingMessageId === message.id;

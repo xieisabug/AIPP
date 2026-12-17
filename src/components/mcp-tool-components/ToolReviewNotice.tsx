@@ -1,3 +1,4 @@
+import { useAntiLeakage } from "@/contexts/AntiLeakageContext";
 import { ReviewModelHint } from "./ReviewModelHint";
 import React, { useEffect, useState } from "react";
 import { loadMcpToolCall } from "@/services/conversationResourceCache";
@@ -37,6 +38,7 @@ const verdictLabel = (verdict: string): string => {
 
 export const ToolReviewNotice: React.FC<{ callId?: number | null }> = ({ callId }) => {
     const review = useToolReview(callId);
+    const privacy = useAntiLeakage(true);
 
     if (!review) {
         return null;
@@ -47,6 +49,9 @@ export const ToolReviewNotice: React.FC<{ callId?: number | null }> = ({ callId 
         return null;
     }
 
+    if (privacy?.enabled && !privacy.isRevealed && review.phase === "done") {
+        return <span className="text-xs">{review.verdict === "granted" ? "已授权" : verdictLabel(review.verdict)}</span>;
+    }
     if (review.phase === "done" && review.verdict === "granted" && !review.reason.includes("定时任务")) {
         return <GrantedTool key={review.callId} callId={review.callId} reason={review.reason} />;
     }

@@ -101,9 +101,11 @@ function shouldHandleConversationRequest(
  */
 function toAskUserQuestionItems(request: AcpElicitationRequest): AskUserQuestionItem[] {
     const requiredSet = new Set(request.schema.required ?? []);
-    return Object.entries(request.schema.properties ?? {}).map(([name, field]) => {
+    const fields = Object.entries(request.schema.properties ?? {});
+    const prompt = fields.length === 1 ? request.message?.trim() : undefined;
+    return fields.map(([name, field]) => {
         const item: AskUserQuestionItem = {
-            question: field.description || field.title || name,
+            question: field.description || prompt || field.title || name,
             header: field.title || name,
             options: [],
             multiSelect: false,
@@ -117,7 +119,7 @@ function toAskUserQuestionItems(request: AcpElicitationRequest): AskUserQuestion
                 (field.enum ?? []).map((value) => ({ value, title: value }));
             item.options = options.map((option) => ({
                 label: option.title,
-                description: option.description ?? option.value,
+                description: option.description ?? (option.value === option.title ? "" : option.value),
             }));
             item.optionValues = Object.fromEntries(
                 options.map((option) => [option.title, option.value])
@@ -133,7 +135,7 @@ function toAskUserQuestionItems(request: AcpElicitationRequest): AskUserQuestion
             item.multiSelect = true;
             item.options = options.map((option) => ({
                 label: option.title,
-                description: option.description ?? option.value,
+                description: option.description ?? (option.value === option.title ? "" : option.value),
             }));
             item.optionValues = Object.fromEntries(
                 options.map((option) => [option.title, option.value])

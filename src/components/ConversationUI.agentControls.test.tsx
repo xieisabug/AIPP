@@ -54,7 +54,7 @@ it("Agent 工作目录只显示在工作区，未读取目录时上下文为空"
     expect(await screen.findByText("暂无上下文")).toBeVisible();
 });
 
-it("私聊切换后恢复原会话附件和引用，迟到的发送失败也只回到原会话", async () => {
+function privateChatFixture() {
     const drafts = createConversationDraftStore();
     function Chat({ id }: { id: string }) {
         const quote = useButlerQuoteDraft(drafts.butlerComposer(id));
@@ -63,6 +63,36 @@ it("私聊切换后恢复原会话附件和引用，迟到的发送失败也只�
             <ConversationUI {...props} conversationId={id} />
         </ButlerQuoteContext.Provider></ConversationDraftContext.Provider>;
     }
+    return Chat;
+}
+
+it("管家私聊发送失败时保留独立的新草稿，附件和引用只跟随原消息", async () => {
+    const Chat = privateChatFixture();
+    const view = render(<Chat id="20" />);
+    mockInvokeHandler("add_attachment", () => ({ attachment_id: 74, attachment_type: 1, path: "封面.png" }));
+    let reject!: (error: Error) => void;
+    mockInvokeHandler("ask_ai", () => new Promise((_resolve, fail) => { reject = fail; }));
+    const input = await screen.findByRole("textbox");
+    fireEvent.change(input, { target: { value: "请看附件" } });
+    fireEvent.paste(input, { clipboardData: { files: [new File(["image"], "封面.png", { type: "image/png" })] } });
+    await screen.findByLabelText("预览 封面.png");
+    fireEvent.click(screen.getByLabelText("引用回复"));
+    await screen.findByRole("button", { name: "权限模式：只读免审 · 只读" });
+    fireEvent.click(view.container.querySelector('[data-aipp-slot="chat-input-send-button"]')!);
+    await waitFor(() => expect(reject).toBeDefined());
+    fireEvent.change(input, { target: { value: "新问题" } });
+    await act(async () => reject(new Error("未发送")));
+    expect(input).toHaveValue("新问题");
+    expect(screen.queryByLabelText("取消引用")).toBeNull();
+    expect(screen.queryByLabelText("移除 封面.png")).toBeNull();
+    fireEvent.click(screen.getByText("发送失败 · 切换草稿"));
+    expect(input).toHaveValue("请看附件");
+    expect(screen.getByLabelText("取消引用")).toBeVisible();
+    expect(screen.getByLabelText("移除 封面.png")).toBeVisible();
+});
+
+it("私聊切换后恢复原会话附件和引用，迟到的发送失败也只回到原会话", async () => {
+    const Chat = privateChatFixture();
     const view = render(<Chat id="20" />);
     mockInvokeHandler("add_attachment", () => ({ attachment_id: 74, attachment_type: 1, path: "封面.png" }));
     let reject!: (error: Error) => void;
@@ -236,4 +266,26 @@ it.each(["antigravity", "cursor", "opencode", "claude_sdk"])("%s 在回复中更
             expect(screen.getByRole("img", { name: "已取消" })).toBeVisible();
         }
     } finally { off(); }
+});
+
+it("should queue the file without stopping a running ordinary chat when only an attachment is sent", async () => {
+    mockInvokeHandler("get_conversation_runtime_state", () => ({
+        conversation_id: 30, epoch: 1, revision: 1, is_running: true, phase: "assistant_streaming",
+    }));
+    mockInvokeHandler("add_attachment", () => ({ attachment_id: 37, attachment_type: 2, path: "附件.txt" }));
+    const queue = vi.fn(() => new Promise(() => {}));
+    mockInvokeHandler("enqueue_conversation_message", queue);
+    render(<ConversationUI {...props} windowLabel="chat_ui" conversationId="30" />);
+    await screen.findByRole("button", { name: "停止" });
+    const input = screen.getByRole("textbox");
+    fireEvent.paste(input, {
+        clipboardData: { files: [new File(["data"], "附件.txt", { type: "text/plain" })] },
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: "发送" })).toBeEnabled());
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => expect(queue).toHaveBeenCalledWith(expect.objectContaining({
+        request: expect.objectContaining({ conversation_id: "30", prompt: "", attachment_list: [37] }),
+        queueKind: "normal",
+    })));
+    expect(invoke).not.toHaveBeenCalledWith("cancel_ai", expect.anything());
 });

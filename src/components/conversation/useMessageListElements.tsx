@@ -30,6 +30,8 @@ import {
 
 export interface UseMessageListElementsProps {
     isMobile?: boolean;
+    /** Ask 让窗口直接承载回答，不再包一层消息气泡。 */
+    answerOnly?: boolean;
     allDisplayMessages: Message[];
     streamingMessages: Map<number, StreamEvent>;
     shiningMessageIds: Set<number>;
@@ -296,6 +298,7 @@ function reuseMcpSlice(
 
 export function useMessageListElements({
     isMobile = false,
+    answerOnly = false,
     allDisplayMessages,
     agentActivities = new Map(),
     streamingMessages,
@@ -327,7 +330,7 @@ export function useMessageListElements({
     renderMessageRow,
 }: UseMessageListElementsProps) {
     const displayConfig = useDisplayConfig();
-    const isMergeAssistantMessages = mergeAssistantMessages ?? displayConfig.isMergeAssistantMessages;
+    const isMergeAssistantMessages = !answerOnly && (mergeAssistantMessages ?? displayConfig.isMergeAssistantMessages);
     const { isShowThinking } = displayConfig;
     const isMobilePlatform = useIsMobilePlatform();
     const { pendingMessageId, resendMessageToFeishuDebug } = useFeishuDebugResend();
@@ -559,6 +562,7 @@ export function useMessageListElements({
                     messageElement: (
                         <MessageItem
                             key={`message-${rowIdentity(message)}`}
+                            mergedMode={answerOnly}
                             message={message}
                             streamEvent={streamEvent}
                             onCodeRun={onCodeRun}
@@ -792,6 +796,7 @@ export function useMessageListElements({
         allowFeishuDebugResend,
         lastMessageId,
         isMergeAssistantMessages,
+        answerOnly,
         pendingMessageId,
         resendMessageToFeishuDebug,
         resultsOnly,
@@ -877,7 +882,7 @@ export function useMessageListElements({
 
     const renderItems = useMemo(() => {
         const items: RenderableConversationItem[] = [];
-        const lastReplyStartIndex = findLastReplyStartIndex(
+        const lastReplyStartIndex = answerOnly ? 0 : findLastReplyStartIndex(
             allDisplayMessages,
             messageElements,
         );
@@ -982,8 +987,8 @@ export function useMessageListElements({
             });
         }
 
-        // Desktop input floats over the list; keep room at the end. Mobile input has its own space.
-        if (!isMobile && items.length > 0) {
+        // Only floating desktop composers overlap the bottom of the list.
+        if (!isMobile && !answerOnly && items.length > 0) {
             items.push({
                 key: "chat-bottom-spacer",
                 messageId: null,
@@ -1009,6 +1014,7 @@ export function useMessageListElements({
         allDisplayMessages,
         estimatedHeightByMessageId,
         isMobile,
+        answerOnly,
         messageById,
     ]);
 

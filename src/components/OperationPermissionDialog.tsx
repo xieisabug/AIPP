@@ -1,3 +1,5 @@
+import { useApprovalPrivacy } from "./permission/useApprovalPrivacy";
+import { AskPresentationContext } from "./ask/AskPresentationContext";
 import { ReviewModelHint } from "./mcp-tool-components/ReviewModelHint";
 import {
     AlertDialog,
@@ -7,7 +9,7 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
+import { type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { usePermissionHost } from "./conversation/ComposerPermissionSlot";
 import { ApprovalActions, type ApprovalAction } from "./permission/ApprovalActions";
@@ -97,6 +99,8 @@ function PermissionSurface({ conversationId, open, inline, assistant, channel, q
     children: ReactNode;
 }) {
     const titleRef = useRef<HTMLHeadingElement>(null);
+    const compact = useContext(AskPresentationContext);
+    const reveal = useApprovalPrivacy();
     const host = usePermissionHost(inline ? undefined : conversationId);
     useLayoutEffect(() => {
         if (!host || !open) return;
@@ -128,7 +132,18 @@ function PermissionSurface({ conversationId, open, inline, assistant, channel, q
         };
     }, [host, open]);
     if (!open) return null;
+    if (compact && inline) {
+        return <div className="ask-permission">
+            <div className="min-h-0 overflow-auto">{children}</div>
+            {actions}
+        </div>;
+    }
     const source = [assistant?.trim(), channel].filter(Boolean).join(" · ");
+    if (reveal) {
+        question = "待处理请求";
+        children = <div>审批详情已遮盖</div>;
+        actions = reveal;
+    }
     if (inline || host) {
         const card = (
             <div data-reminder-card="" className="grid max-h-[var(--approval-height,48dvh)] min-w-0 grid-rows-[minmax(0,1fr)_auto] gap-2 overflow-hidden rounded-xl border bg-background px-3 py-2 text-sm shadow-lg">
@@ -136,7 +151,7 @@ function PermissionSurface({ conversationId, open, inline, assistant, channel, q
                     <summary className="sticky top-0 z-10 cursor-pointer bg-background font-semibold [overflow-wrap:anywhere]">
                         <ShieldAlert className="mx-1 inline-block size-4 text-amber-600 dark:text-amber-400" aria-hidden />
                         {question}
-                        <span className="ml-2 text-xs font-normal text-muted-foreground">{source}</span>
+                        {!reveal && <span className="ml-2 text-xs font-normal text-muted-foreground">{source}</span>}
                     </summary>
                     <div className="mt-2">{children}</div>
                 </details>
@@ -156,7 +171,7 @@ function PermissionSurface({ conversationId, open, inline, assistant, channel, q
                     </span>
                     <span className="min-w-0 [overflow-wrap:anywhere]">
                         {question}
-                        <span className="mt-0.5 block text-[13px] font-normal text-muted-foreground">{source}</span>
+                        {!reveal && <span className="mt-0.5 block text-[13px] font-normal text-muted-foreground">{source}</span>}
                     </span>
                 </AlertDialogTitle>
                 <AlertDialogDescription asChild><div className="min-w-0 text-left text-sm text-foreground">{children}</div></AlertDialogDescription>

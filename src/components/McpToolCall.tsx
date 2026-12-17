@@ -1,3 +1,4 @@
+import { toolDecisionLabel } from "@/utils/toolOutcome";
 import React, { createContext, useState, useCallback, useMemo, useEffect, useRef, useLayoutEffect, useContext } from "react";
 import { Play, Loader2, CheckCircle, XCircle, Blocks, ChevronDown, ChevronUp, RotateCcw, Square, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -20,6 +21,7 @@ import { noteToolReview, useToolReview } from "@/hooks/toolReviewStore";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 
 interface McpToolCallProps {
+    onFailureContinued?: (callId: number) => void;
     serverName?: string;
     toolName?: string;
     parameters?: string;
@@ -42,6 +44,10 @@ const ToolErrorContinueContext = createContext(true);
 export const ToolErrorContinueProvider = ToolErrorContinueContext.Provider;
 
 export const useToolErrorContinueEnabled = () => useContext(ToolErrorContinueContext);
+
+export function stopMcpToolCall(callId: number) {
+    return invoke<void>("stop_mcp_tool_call", { callId });
+}
 
 export const JsonDisplay: React.FC<{ content: string; maxHeight?: string; className?: string }> = ({
     content,
@@ -118,6 +124,7 @@ export const StatusIndicator: React.FC<{ state: ExecutionState }> = ({ state }) 
 };
 
 const McpToolCall: React.FC<McpToolCallProps> = ({
+    onFailureContinued,
     serverName = "未知服务器",
     toolName = "未知工具",
     parameters = "{}",
@@ -269,7 +276,8 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
     const isExecuting = executionState === "executing";
     const canExecute = executionState === "idle" || executionState === "pending" || executionState === "failed"; // idle/pending/failed 状态都可以执行
     const isProtocolFailureWithoutCall = !effectiveCallId && isFailed && (status === "failed" || Boolean(error));
-    const shouldHideFailedActions = isFailed && continueOnToolErrorEnabled;
+    const decision = isFailed ? toolDecisionLabel(metaOverride?.error ?? executionError ?? error) : undefined;
+    const shouldHideFailedActions = isFailed && (continueOnToolErrorEnabled || Boolean(decision));
     const pendingApproval = executionState === "pending";
     const approvalView = useMemo(() => pendingApproval
         ? describeToolCall(displayToolName, parseJson(displayParameters), displayServerName)
@@ -499,7 +507,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
         }
 
         try {
-            await invoke("stop_mcp_tool_call", { callId: effectiveCallId });
+            await stopMcpToolCall(effectiveCallId);
             // 状态会通过 mcp_tool_call_update 事件自动更新
         } catch (error) {
             const errorMessage = getErrorMessage(error) || "停止失败";
@@ -509,6 +517,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
         }
     }, [effectiveCallId]);
 
+    const [continuing, setContinuing] = useState(false);
     const handleContinueWithError = useCallback(async () => {
         if (!effectiveCallId) {
             console.error("Cannot continue: no tool call ID");
@@ -516,14 +525,17 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
         }
 
         try {
+            setContinuing(true);
             await invoke("continue_with_error", { callId: effectiveCallId, errorMessage: executionError });
-            // 继续对话，状态保持为 failed
+            onFailureContinued?.(effectiveCallId);
         } catch (error) {
             const errorMessage = getErrorMessage(error) || "继续失败";
             console.error("Failed to continue with error:", errorMessage);
             setExecutionError(errorMessage);
+        } finally {
+            setContinuing(false);
         }
-    }, [effectiveCallId, executionError]);
+    }, [effectiveCallId, executionError, onFailureContinued]);
 
     const renderResult = () => {
         // 防泄露模式：结果也需要脱敏
@@ -550,6 +562,22 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
 
         return null;
     };
+
+    if (onFailureContinued && !decision) {
+        return <div className="px-4 pb-2 text-sm">
+            <div className="break-words font-medium">{displayServerName} · {displayToolName}</div>
+            <div className="my-2 whitespace-pre-wrap break-all text-xs text-destructive" role="alert">
+                {shouldMask ? "******" : executionError}
+            </div>
+            <details className="text-xs"><summary className="cursor-pointer">查看参数</summary>
+                <JsonDisplay content={displayParameters} />
+            </details>
+            <div className="ask-actions flex justify-end gap-2 pt-2">
+                <Button size="sm" variant="outline" disabled={!isFailed || continuing} onClick={handleContinueWithError}>以错误继续</Button>
+                <Button size="sm" disabled={!isFailed || continuing} onClick={handleExecute}>重试</Button>
+            </div>
+        </div>;
+    }
 
     return (
         <MotionToolCard data-reminder-card="" animateEntrance={isRunning || isStreaming}>
@@ -578,7 +606,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                 </button>
                 <div className="flex flex-shrink-0 flex-wrap items-center justify-end gap-1">
                     <MotionStatusSlot stateKey={executionState} present={executionState !== "idle"}>
-                        <StatusIndicator state={executionState} />
+                        {decision ? <Badge variant="outline">{decision}</Badge> : <StatusIndicator state={executionState} />}
                     </MotionStatusSlot>
                     {isExecuting && (
                         <Button

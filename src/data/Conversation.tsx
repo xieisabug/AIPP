@@ -252,6 +252,7 @@ export interface StreamCompleteEvent {
     reasoning_message_id?: number | null;
     has_response: boolean;
     has_reasoning: boolean;
+    has_plan?: boolean;
     response_length?: number;
     reasoning_length?: number;
 }

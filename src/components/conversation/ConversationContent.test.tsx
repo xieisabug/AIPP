@@ -8,7 +8,9 @@ import type { InlineInteractionItem } from "../ConversationUI";
 import ConversationContent from "./ConversationContent";
 
 vi.mock("./VirtuosoMessageList", () => ({
-    default: ({ historyLoaded }: { historyLoaded: boolean }) => <div data-testid="virtuoso-message-list" data-history-loaded={String(historyLoaded)} />,
+    default: ({ historyLoaded, answerOnly }: { historyLoaded: boolean; answerOnly: boolean }) => (
+        <div data-testid="virtuoso-message-list" data-history-loaded={String(historyLoaded)} data-answer-only={String(answerOnly)} />
+    ),
 }));
 
 vi.mock("../NewChatComponent", () => ({
@@ -91,6 +93,14 @@ describe("ConversationContent virtualization engine", () => {
         expect(screen.getByTestId("virtuoso-message-list")).toHaveAttribute("data-history-loaded", "false");
         rerender(<ConversationContent {...props} historyLoaded />);
         expect(screen.getByTestId("virtuoso-message-list")).toHaveAttribute("data-history-loaded", "true");
+    });
+
+    it("should only remove bubble wrappers for Ask", () => {
+        const props = makeProps();
+        const { rerender } = render(<ConversationContent {...props} quickChat />);
+        expect(screen.getByTestId("virtuoso-message-list")).toHaveAttribute("data-answer-only", "true");
+        rerender(<ConversationContent {...props} />);
+        expect(screen.getByTestId("virtuoso-message-list")).toHaveAttribute("data-answer-only", "false");
     });
 
     it("renders the Virtuoso list for an open conversation", () => {

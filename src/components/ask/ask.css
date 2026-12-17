@@ -1,0 +1,102 @@
+/* Keep the answer mounted while inspecting the current turn. */
+[data-aipp-window="ask"] [data-aipp-slot="chat-conversation-main"]:has(> .ask-pane) > :is([data-aipp-slot="chat-conversation-scroll"], [data-aipp-slot="chat-mobile-scroll-controls"]) {
+    display: none;
+}
+[data-aipp-window="ask"] [data-aipp-slot="chat-conversation-main"]:has(> .ask-tasks) > [data-aipp-slot="chat-mobile-scroll-controls"] {
+    display: none;
+}
+.ask-pane {
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    padding-inline: 20px;
+    font-size: 14px;
+}
+.ask-progress {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    height: 30px;
+    font-size: 12px;
+    color: hsl(var(--muted-foreground));
+}
+.ask-progress svg { flex-shrink: 0; }
+.ask-progress:enabled:hover { color: hsl(var(--foreground)); }
+.ask-tasks {
+    border-top: 2px solid var(--color-amber-500);
+    display: flex;
+    flex-direction: column;
+    max-height: min(61dvh, 80%);
+    min-height: 0;
+    --approval-height: calc(61dvh - 38px);
+}
+.ask-request {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+.ask-request[inert] { opacity: .7; }
+.ask-request [data-reminder-card], .ask-request [data-aipp-slot="butler-held-tool-call"] {
+    width: 100%;
+    max-width: none;
+    overflow: visible;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: hsl(var(--background));
+    padding: 8px 16px;
+    margin: 0;
+}
+.ask-request [data-reminder-card] > header { padding: 0; border: none; }
+.ask-request :is(.ask-actions, footer, [data-reminder-card] > .mt-3:last-child, [data-aipp-slot="butler-held-tool-call"] > :last-child) {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding: 6px 0;
+    background: hsl(var(--background));
+}
+.ask-permission {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) auto;
+    max-height: var(--approval-height);
+    padding: 6px 16px 8px;
+    gap: 6px;
+}
+.ask-permission [data-operation-intro] { display: none; }
+.ask-permission [role="status"], .ask-permission .bg-muted {
+    padding: 5px 8px;
+    font-size: 12px;
+    margin-bottom: 5px;
+}
+.ask-permission dl { row-gap: 2px; }
+.ask-permission pre { padding-block: 2px; }
+.ask-permission [aria-label="审批操作"] {
+    max-height: 29dvh;
+    overflow: auto;
+    gap: 4px;
+}
+.ask-request [data-aipp-slot="butler-held-tool-call"] > div:first-child > svg { display: none; }
+.ask-request [data-aipp-slot="butler-held-tool-call"] button[aria-expanded] span:last-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+.ask-compact-summary { display: none; }
+@media (max-height: 400px) {
+    .ask-compact-summary { display: inline; }
+    .ask-request [data-aipp-slot="butler-held-tool-call"] button[aria-expanded] {
+        margin-top: 3px;
+        align-items: baseline;
+    }
+}
+.ask-request [data-reminder-card] > [aria-label="审批操作"] > div:only-child {
+    gap: 4px;
+}
+[data-aipp-window="ask"] [data-message-item] > .prose > :first-child { margin-top: 0 !important; }
+[data-aipp-window="ask"] [data-message-item] > .prose > :last-child { margin-bottom: 0 !important; }
+
+/* 发送失败提示不遮挡草稿恢复入口。 */
+body:has([data-aipp-window="ask"]) [data-sonner-toaster][data-y-position="bottom"] {
+    bottom: 46px;
+}

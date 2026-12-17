@@ -13,14 +13,15 @@ describe("AskWindowPrepare first-use guidance", () => {
         expect(screen.queryByText("!s")).not.toBeInTheDocument();
     });
 
-    it("should show all bang hints without a toggle when on desktop", () => {
+    it("should reveal commands and the current selection on demand on desktop", () => {
         render(<AskWindowPrepare selectedText="选中的文字" />);
-        expect(screen.queryByRole("button", { name: /高级提示/ })).not.toBeInTheDocument();
+        expect(screen.queryByText("!s")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: /快捷命令/ }));
         for (const bang of ["!s", "!cd", "!ct", "!w(url)", "!wm(url)", "!file(path)"]) {
             expect(screen.getByText(bang)).toBeVisible();
         }
         expect(screen.getByText("选中的文字")).toBeVisible();
-        expect(screen.getByText("输入文本后回车，与快捷对话助手进行交流")).toBeVisible();
+        expect(screen.getByText("回车发送，Shift + 回车换行")).toBeVisible();
         expect(screen.queryByText(/桌面端也可按回车发送/)).not.toBeInTheDocument();
     });
 });

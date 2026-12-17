@@ -1,7 +1,7 @@
 import { createContext, Dispatch, SetStateAction, useCallback, useContext, useRef, useState, useSyncExternalStore } from "react";
 import { FileInfo } from "@/data/Conversation";
 import type { ComposerSelectionItem } from "@/utils/chatSelection";
-import { createButlerComposerDraft, type ButlerComposerDraft } from "./composerDraft";
+import { createFileDraft, createButlerComposerDraft, type ButlerComposerDraft } from "./composerDraft";
 import {
     draftAttachmentsToFileInfo,
     draftMissingAttachments,
@@ -17,11 +17,20 @@ export function createConversationDraftStore() {
     const drafts = new Map<string, string>();
     const selections = new Map<string, ComposerSelectionItem[]>();
     const nextSelectionIds = new Map<string, number>();
+    const desktopFiles = new Map<string, ReturnType<typeof createFileDraft>>();
     const butlerComposers = new Map<string, ButlerComposerDraft>();
     const listeners = new Set<() => void>();
     const selectionListeners = new Set<() => void>();
     const notifySelections = () => selectionListeners.forEach(notify => notify());
     return {
+        files(id: string) {
+            let draft = desktopFiles.get(id);
+            if (!draft) {
+                draft = createFileDraft();
+                desktopFiles.set(id, draft);
+            }
+            return draft;
+        },
         butlerComposer(id: string) {
             let composer = butlerComposers.get(id);
             if (!composer) {

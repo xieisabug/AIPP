@@ -24,7 +24,7 @@ export function useSendButtonSlots(plugins: LoadedPlugin[] | null | undefined, {
         if (plugins === null || (!activeTheme && plugins?.length)) return { sendButtonPending: true };
         const context = {
             activeTheme: activeTheme ?? "default", conversationId, conversationName, assistantId, assistantName,
-            isResponding, inputText, fileCount, placement: "bottom", isMobile, windowLabel,
+            isResponding, inputText, fileCount, placement: windowLabel === "ask" ? "top" : "bottom", isMobile, windowLabel,
         };
         return {
             sendButtonVisual: pluginRuntime.renderSendButtonSlot(plugins ?? [], "chat.input.send-button-visual", context),

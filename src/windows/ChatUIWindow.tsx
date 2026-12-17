@@ -1,6 +1,6 @@
-import { useFocusedWindow } from "@/hooks/useFocusedWindow";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { emit, listen } from "@tauri-apps/api/event";
+import { useChatInteractions, useChatWindowPlugins } from "@/hooks/useChatInteractions";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { emit, emitTo, listen } from "@tauri-apps/api/event";
 import ChatUIToolbar from "../components/ChatUIToolbar";
 import MobileButlerContacts from "../mobile/MobileButlerContacts";
 import MobileOfflineBanner from "../mobile/MobileOfflineBanner";
@@ -19,39 +19,20 @@ import ConversationSearchDialog from "../components/ConversationSearchDialog";
 import { OnboardingSetupChip } from "@/components/onboarding/OnboardingSetup";
 import ConversationUI, {
     ConversationUIRef,
-    type InlineInteractionItem,
     type PreviewFileContextSelection,
 } from "../components/ConversationUI";
-import {
-    AcpPermissionDialog,
-    OperationPermissionDialog,
-} from "../components/OperationPermissionDialog";
-import {
-    AskUserQuestionCard,
-    PreviewFileCard,
-} from "../components/InlineInteractionCards";
 import { Conversation, ConversationSearchHit } from "../data/Conversation";
 import { useTheme } from "../hooks/useTheme";
 import { useColdStartHold } from "../hooks/useColdStartReveal";
 import { useIsMobile } from "../hooks/use-mobile";
 import { useIsMobilePlatform, usePlatform } from "../hooks/use-platform";
-import {
-    useAcpPermission,
-    useOperationPermission,
-} from "../hooks/useOperationPermission";
-import { useApprovalSurface } from "../hooks/useApprovalAttention";
 import { useNotificationDestination } from "../hooks/useNotificationDestination";
-import { useAcpElicitation } from "../hooks/useAcpElicitation";
-import { useAskUserQuestion, usePreviewFile } from "../hooks/useInlineInteraction";
-import { useVaultUseRequests } from "../hooks/useVaultUseRequests";
-import { useVaultInputRequests } from "../hooks/useVaultInputRequests";
-import { vaultInlineItems } from "../components/conversation/VaultUseCard";
-import { vaultInputInlineItems } from "../components/conversation/VaultInputCard";
 import { useFeatureConfig } from "../hooks/feature/useFeatureConfig";
 import { formatShortcutDisplay, useAppShortcuts } from "../hooks/useAppShortcuts";
 import { APP_SHORTCUT_KEY_PREFIX, SHORTCUT_ACTIONS } from "../data/Shortcuts";
 import useConversationManager from "../hooks/useConversationManager";
 import { ConversationDraftContext, createConversationDraftStore } from "../hooks/useConversationDraft";
+import { ASK_HANDOFF, ASK_RECEIVED, hasChatDraft, receiveAskDraft, type AskHandoff } from "../utils/askHandoff";
 import { START_CONVERSATION_WITH_DRAFT_EVENT, type StartConversationDraftPayload } from "../utils/openConversationInChat";
 import ChatArtifactPane from "../components/artifact/ChatArtifactPane";
 import { enableArtifactPane, useArtifactPaneOpen } from "../components/artifact/artifactPane";
@@ -83,7 +64,6 @@ import type {
 import { getErrorMessage } from "../utils/error";
 
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { pluginRuntime } from "../services/PluginRuntime";
 
 interface ChatScrollPerfTestOptions {
     conversationIndex?: number;
@@ -213,8 +193,6 @@ async function sampleInitialScrollSettle(
     return samples;
 }
 
-const EMPTY_INLINE_INTERACTION_ITEMS: InlineInteractionItem[] = [];
-
 function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: React.ReactNode } = {}) {
     // 集成主题系统
     useTheme("chat_ui");
@@ -253,7 +231,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
     const [pendingPreviewFileSelection, setPendingPreviewFileSelection] =
         useState<PreviewFileContextSelection | null>(null);
 
-    const [pluginList, setPluginList] = useState<any[]>([]);
+    const pluginList = useChatWindowPlugins();
 
     const [selectedConversation, setSelectedConversation] = useState<string>(() =>
         mobileEnvironmentSwitch ? sessionStorage.getItem("aipp.mobile.localConversation") ?? "" : "");
@@ -280,147 +258,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
     );
     const { listConversations } = useConversationManager();
 
-    // 只为当前会话弹审批（权限弹窗与工具调用确认卡片），聚焦时这个会话的审批不再发系统通知。
-    useApprovalSurface(selectedConversation ? [parseInt(selectedConversation, 10)] : []);
-
-    const acceptBackgroundRequests = useFocusedWindow();
-
-    // 操作权限对话框
-    const {
-        pendingRequest,
-        isDialogOpen,
-        decisionError,
-        isSubmitting,
-        handleDecision,
-    } = useOperationPermission({
-        acceptBackgroundRequests,
-        conversationId: selectedConversation ? parseInt(selectedConversation) : undefined,
-    });
-    const {
-        pendingRequest: pendingAcpRequest,
-        isDialogOpen: isAcpDialogOpen,
-        decisionError: acpDecisionError,
-        isSubmitting: isAcpSubmitting,
-        handleDecision: handleAcpDecision,
-    } = useAcpPermission({
-        acceptBackgroundRequests,
-        conversationId: selectedConversation ? parseInt(selectedConversation) : undefined,
-    });
-    const {
-        questionRequest: elicitationQuestionRequest,
-        decisionError: elicitationDecisionError,
-        handleSubmit: handleElicitationSubmit,
-        handleCancel: handleElicitationCancel,
-    } = useAcpElicitation({
-        conversationId: selectedConversation ? parseInt(selectedConversation) : undefined,
-    });
-    const {
-        pendingRequest: pendingAskUserRequest,
-        isDialogOpen: isAskUserDialogOpen,
-        viewMode: askUserViewMode,
-        completedAnswers: askUserCompletedAnswers,
-        readOnly: isAskUserReadOnly,
-        callId: askUserCallId,
-        messageId: askUserMessageId,
-        handleSubmit: handleAskUserSubmit,
-        handleCancel: handleAskUserCancel,
-    } = useAskUserQuestion({
-        conversationId: selectedConversation ? parseInt(selectedConversation) : undefined,
-    });
-    const {
-        pendingRequest: pendingPreviewFileRequest,
-        isDialogOpen: isPreviewFileDialogOpen,
-        callId: previewFileCallId,
-        messageId: previewFileMessageId,
-        handleOpenChange: handlePreviewFileOpenChange,
-        reopenPersistedPreview: reopenPersistedPreviewFile,
-    } = usePreviewFile({
-        conversationId: selectedConversation ? parseInt(selectedConversation) : undefined,
-    });
-    const { requests: vaultUseRequests, respond: respondVaultUse } = useVaultUseRequests(
-        selectedConversation ? parseInt(selectedConversation) : null,
-    );
-    const vaultInput = useVaultInputRequests(selectedConversation ? parseInt(selectedConversation) : null);
-    const inlineInteractionItems = useMemo(() => {
-        const items: InlineInteractionItem[] = [];
-        items.push(...vaultInlineItems(vaultUseRequests, respondVaultUse));
-        items.push(...vaultInputInlineItems(vaultInput.requests, vaultInput.submit, vaultInput.decline));
-        if (isAskUserDialogOpen && pendingAskUserRequest) {
-            items.push({
-                key: `ask-user-question-${pendingAskUserRequest.request_id}`,
-                callId: askUserCallId,
-                messageId: askUserMessageId,
-                content: (
-                    <AskUserQuestionCard
-                        request={pendingAskUserRequest}
-                        isOpen={isAskUserDialogOpen}
-                        viewMode={askUserViewMode}
-                        completedAnswers={askUserCompletedAnswers}
-                        readOnly={isAskUserReadOnly}
-                        onSubmit={handleAskUserSubmit}
-                        onCancel={handleAskUserCancel}
-                    />
-                ),
-            });
-        }
-        if (elicitationQuestionRequest) {
-            items.push({
-                key: `acp-elicitation-${elicitationQuestionRequest.request_id}`,
-                callId: null,
-                messageId: null,
-                content: (
-                    <AskUserQuestionCard
-                        request={elicitationQuestionRequest}
-                        isOpen
-                        viewMode="questionnaire"
-                        errorMessage={elicitationDecisionError}
-                        onSubmit={handleElicitationSubmit}
-                        onCancel={handleElicitationCancel}
-                    />
-                ),
-            });
-        }
-        if (isPreviewFileDialogOpen && pendingPreviewFileRequest) {
-            items.push({
-                key: `preview-file-${pendingPreviewFileRequest.request_id}`,
-                callId: previewFileCallId,
-                messageId: previewFileMessageId,
-                content: (
-                    <PreviewFileCard
-                        request={pendingPreviewFileRequest}
-                        isOpen={isPreviewFileDialogOpen}
-                        onOpenChange={handlePreviewFileOpenChange}
-                    />
-                ),
-            });
-        }
-        return items.length === 0 ? EMPTY_INLINE_INTERACTION_ITEMS : items;
-    }, [
-        askUserCallId,
-        askUserCompletedAnswers,
-        askUserMessageId,
-        askUserViewMode,
-        elicitationDecisionError,
-        elicitationQuestionRequest,
-        handleAskUserCancel,
-        handleAskUserSubmit,
-        handleElicitationCancel,
-        handleElicitationSubmit,
-        handlePreviewFileOpenChange,
-        isAskUserDialogOpen,
-        isAskUserReadOnly,
-        isPreviewFileDialogOpen,
-        pendingAskUserRequest,
-        pendingPreviewFileRequest,
-        previewFileCallId,
-        previewFileMessageId,
-        respondVaultUse,
-        vaultInput.decline,
-        vaultInput.requests,
-        vaultInput.submit,
-        vaultUseRequests,
-    ]);
-    const hasInlineInteraction = inlineInteractionItems.length > 0;
+    const { permissionDialogs, inlineInteractionItems, hasInlineInteraction, isPreviewFileDialogOpen, reopenPersistedPreviewFile } = useChatInteractions(selectedConversation);
 
     // 移动端选择对话后自动关闭侧边栏
     const handleSelectConversation = useCallback(
@@ -834,7 +672,21 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
 
     // 组件挂载完成后，发送窗口加载事件，通知 AskWindow
     useEffect(() => {
-        emit("chat-ui-window-load");
+        let receivedKey: string | undefined;
+        const handoff = getCurrentWebviewWindow().listen<AskHandoff>(ASK_HANDOFF, ({ payload }) => {
+            if (receivedKey === payload.key) return;
+            receivedKey = payload.key;
+            const emptyNewChat = !payload.conversationId && !hasChatDraft(conversationDrafts, "");
+            const accepted = receiveAskDraft(conversationDrafts, payload);
+            if (!accepted) {
+                toast.info("聊天窗口已有草稿，快捷提问的草稿仍保留在原窗口");
+            } else if (emptyNewChat && payload.assistantId > 0) {
+                conversationUIRef.current?.selectNewChatAssistant(payload.assistantId);
+            }
+            setSelectedConversation(payload.conversationId);
+            requestAnimationFrame(() => conversationUIRef.current?.focus());
+            void emitTo("ask", ASK_RECEIVED, { key: payload.key, accepted });
+        });
 
         // 监听 AskWindow 发来的选中对话事件 (只注册一次)
         const unlisten = getCurrentWebviewWindow().listen("select_conversation", (event) => {
@@ -846,6 +698,12 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
         // 切到新会话，并把一段话 / 自动选中的助手 / 选区引用文本放进输入框（不自动发送）
         const unlistenDraft = getCurrentWebviewWindow().listen<StartConversationDraftPayload>(START_CONVERSATION_WITH_DRAFT_EVENT, (event) => {
             const payload = event.payload ?? {};
+            const replacesDraft = typeof payload.text === "string" || (payload.quoteSelection && selectedConversationRef.current !== "");
+            if (replacesDraft && conversationDrafts.files("").attachments.get()?.length) {
+                toast.info("新会话已有附件，请先处理当前草稿再打开新的提问");
+                setSelectedConversation("");
+                return;
+            }
             if (typeof payload.text === "string") {
                 conversationDrafts.set("", payload.text);
             } else if (payload.quoteSelection && selectedConversationRef.current !== "") {
@@ -867,6 +725,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
             requestAnimationFrame(() => conversationUIRef.current?.focus());
         });
 
+        void Promise.all([handoff, unlisten, unlistenDraft]).then(() => emit("chat-ui-window-load"));
         // 监听窗口隐藏事件，重置状态准备下次打开
         const unlistenHidden = listen("chat-ui-window-hidden", () => {
             console.log("ChatUIWindow hidden, resetting state");
@@ -879,36 +738,8 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
         return () => {
             unlisten.then((unlisten) => unlisten());
             unlistenHidden.then((unlistenFn) => unlistenFn());
+            handoff.then(stop => stop());
             unlistenDraft.then((unlistenFn) => unlistenFn());
-        };
-    }, []);
-
-    useEffect(() => {
-        let mounted = true;
-        const loadPlugins = async (forceReload = false) => {
-            try {
-                const plugins = forceReload
-                    ? await pluginRuntime.reloadPlugins()
-                    : await pluginRuntime.loadPlugins();
-                if (mounted) {
-                    setPluginList(plugins);
-                }
-            } catch (error) {
-                console.error("[ChatUIWindow] Failed to load plugins:", error);
-                if (mounted) {
-                    setPluginList([]);
-                }
-            }
-        };
-        loadPlugins();
-
-        const unlistenRegistryChanged = listen("plugin_registry_changed", () => {
-            loadPlugins(true);
-        });
-
-        return () => {
-            mounted = false;
-            unlistenRegistryChanged.then((unlisten) => unlisten());
         };
     }, []);
 
@@ -1164,20 +995,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                         onOpenChange={setSearchOpen}
                         onSelectResult={handleSearchSelect}
                     />
-                    <OperationPermissionDialog
-                        request={pendingRequest}
-                        isOpen={isDialogOpen}
-                        isSubmitting={isSubmitting}
-                        errorMessage={decisionError}
-                        onDecision={handleDecision}
-                    />
-                    <AcpPermissionDialog
-                        request={pendingAcpRequest}
-                        isOpen={isAcpDialogOpen}
-                        isSubmitting={isAcpSubmitting}
-                        errorMessage={acpDecisionError}
-                        onDecision={handleAcpDecision}
-                    />
+                    {permissionDialogs}
                 </div>
             </AntiLeakageProvider>
             </ConversationDraftContext.Provider>
@@ -1243,20 +1061,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                 />
 
                 {/* 操作权限对话框 */}
-                <OperationPermissionDialog
-                    request={pendingRequest}
-                    isOpen={isDialogOpen}
-                    isSubmitting={isSubmitting}
-                    errorMessage={decisionError}
-                    onDecision={handleDecision}
-                />
-                <AcpPermissionDialog
-                    request={pendingAcpRequest}
-                    isOpen={isAcpDialogOpen}
-                    isSubmitting={isAcpSubmitting}
-                    errorMessage={acpDecisionError}
-                    onDecision={handleAcpDecision}
-                />
+                {permissionDialogs}
             </div>
         </AntiLeakageProvider>
         </ConversationDraftContext.Provider>

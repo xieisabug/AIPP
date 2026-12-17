@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useMemo, ReactNode } from "react";
+import React, { createContext, useContext, useState, useCallback, useMemo, useEffect, ReactNode } from "react";
 
 interface AntiLeakageContextValue {
     /** 防泄露模式是否启用 */
@@ -32,6 +32,12 @@ export const AntiLeakageProvider: React.FC<AntiLeakageProviderProps> = ({ childr
         setIsRevealed(false);
     }, []);
 
+    useEffect(() => {
+        if (!enabled || !isRevealed) return;
+        window.addEventListener("blur", resetReveal);
+        return () => window.removeEventListener("blur", resetReveal);
+    }, [enabled, isRevealed, resetReveal]);
+
     const setEnabled = useCallback((newEnabled: boolean) => {
         // 关闭防泄露模式时重置临时显示状态
         if (!newEnabled) {
@@ -53,12 +59,14 @@ export const AntiLeakageProvider: React.FC<AntiLeakageProviderProps> = ({ childr
 /**
  * Hook to access the anti-leakage mode context
  */
-export const useAntiLeakage = (): AntiLeakageContextValue => {
+export function useAntiLeakage(): AntiLeakageContextValue;
+export function useAntiLeakage(optional: true): AntiLeakageContextValue | undefined;
+export function useAntiLeakage(optional = false) {
     const context = useContext(AntiLeakageContext);
-    if (!context) {
+    if (!context && !optional) {
         throw new Error("useAntiLeakage must be used within an AntiLeakageProvider");
     }
     return context;
-};
+}
 
 export default AntiLeakageContext;

@@ -5,6 +5,7 @@ export const useCopyHandler = (content: string) => {
     const [copyIconState, setCopyIconState] = useState<'copy' | 'ok'>('copy');
 
     const handleCopy = useCallback(() => {
+        if (!content.trim()) return;
         writeText(content);
         setCopyIconState('ok');
     }, [content]);

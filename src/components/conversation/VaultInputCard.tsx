@@ -1,3 +1,4 @@
+import { useApprovalPrivacy } from "../permission/useApprovalPrivacy";
 import { useState } from "react";
 import { KeyRound } from "lucide-react";
 import { toast } from "sonner";
@@ -52,6 +53,8 @@ export function VaultInputCard({ request, onSubmit, onDecline }: VaultInputCardP
         }
     };
 
+    const reveal = useApprovalPrivacy();
+    if (reveal) return <div data-reminder-card="" className="px-4">{reveal}</div>;
     return (
         <form
             data-reminder-card=""

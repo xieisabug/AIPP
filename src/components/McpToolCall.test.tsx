@@ -514,6 +514,20 @@ describe("McpToolCall call_id binding", () => {
         expect(screen.getByText("以错误继续")).toBeInTheDocument();
     });
 
+    it.each([["用户拒绝执行：目标位置", "已拒绝"], ["Stopped by user", "已停止"]])(
+        "does not retry a user decision: %s", async (error, label) => {
+            const call = { call_id: 72, conversation_id: 20, status: "failed" as const, error };
+            render(<ToolErrorContinueProvider value={false}>
+                <McpToolCall conversationId={20} messageId={24} callId={72} status="failed" error={error}
+                    mcpToolCallStates={new Map([[72, call]])} />
+            </ToolErrorContinueProvider>);
+            await flushEffects();
+            expect(screen.getByText(label)).toBeInTheDocument();
+            expect(screen.queryByText("重新执行")).toBeNull();
+            expect(screen.queryByText("以错误继续")).toBeNull();
+        }
+    );
+
     it("renders protocol-level failures without execution actions when no call_id exists", async () => {
         render(
             <McpToolCall

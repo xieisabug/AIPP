@@ -1,3 +1,4 @@
+import type { ComposerSnapshot } from "./composerDraft";
 import { newComposerMessage, type ComposerReceipt } from "@/utils/composerMessage";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { ButlerQuoteState } from "@/components/butler/ButlerQuote";
@@ -19,6 +20,8 @@ import type { ConversationWorkspaceInput } from "@/data/AgentWorkspace";
 export interface UseConversationOperationsProps {
     conversation?: Conversation;
     viewConversationId?: string;
+    recoverDraft?: (snapshot: ComposerSnapshot, key: string) => void;
+    submittedSelections?: ComposerSnapshot["selections"];
     onQueuedAccepted?: (row: QueuedConversationMessage) => void;
     onComposerMessage?: (row: Message) => void;
     onComposerResult?: (key: string, receipt: ComposerReceipt) => boolean | void;
@@ -85,6 +88,7 @@ export interface UseConversationOperationsReturn {
 
 export function useConversationOperations({
     conversation,
+    recoverDraft, submittedSelections,
     viewConversationId, onComposerMessage, onComposerResult, onQueuedAccepted,
     selectedAssistant,
     assistants,
@@ -156,6 +160,10 @@ export function useConversationOperations({
         if (!key) return;
         const accepted = onComposerResult?.(key, receipt);
         if (receipt.error && !accepted) {
+            if (recoverDraft && !isMobilePlatform) {
+                recoverDraft({ text: inputText, files: fileInfoList ?? [], quote, selections: submittedSelections ?? [] }, key);
+                return accepted;
+            }
             if (draftSubmission && draftSubmission.current !== key) return accepted;
             // setInputText is bound to the draft in which this submission was made.
             setInputText(text => text || inputText);
@@ -370,12 +378,17 @@ export function useConversationOperations({
     ) => {
         if (viewConversationId && conversation?.id !== Number(viewConversationId)) return;
         const composerText = direct ? direct.prompt : composed ? composed.prompt : inputText;
-        const isStopAction = aiIsResponsing && !composerText.trim();
+        const hasAttachments = !direct && Boolean(fileInfoList?.length);
+        const isStopAction = aiIsResponsing && !composerText.trim() && !hasAttachments;
         if (!isStopAction && isMobilePlatform && navigator.onLine === false) return;
         const composerFiles = direct ? undefined : fileInfoList;
         const composerQuote = direct ? null : quote;
         if (aiIsResponsing) {
-            if (composerText.trim() !== "" && conversation?.id) {
+            if (!conversation?.id) {
+                toast.info("正在创建会话，请稍后再试");
+                return;
+            }
+            if (!isStopAction) {
                 let assistantId = conversation.assistant_id ?? selectedAssistant;
                 let finalPrompt = composerText;
                 let parsedAssistantId = assistantId;
@@ -446,15 +459,12 @@ export function useConversationOperations({
                 })
                 .catch((err) => {
                     console.error("cancel_ai invoke failed:", err);
-                    // 即使取消失败，也要确保本地 UI 清理，避免闪烁残留
-                    setAiIsResponsing(false);
-                    clearShiningMessages();
-                    updateShiningMessages();
+                    toast.error("停止失败", { description: describeAskAiError(err) });
                 });
         } else {
             // 正常发送消息流程
             const submittedText = composerText.trim() ? composerText : emptyPrompt ?? "";
-            if (!submittedText) {
+            if (!submittedText && !hasAttachments) {
                 setInputText("");
                 return;
             }

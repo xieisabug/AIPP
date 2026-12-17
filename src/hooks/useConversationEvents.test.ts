@@ -822,6 +822,29 @@ describe("useConversationEvents MCP completion reconciliation", () => {
         expect(onError).toHaveBeenCalledWith("No available providers");
     });
 
+    it("should report an empty completion only when there is no response, reasoning or plan", async () => {
+        const onEmptyResponse = vi.fn();
+        mockInvokeHandler("get_mcp_tool_calls_by_conversation", () => []);
+        mockInvokeHandler("get_shine_state", () => createShineState(19, 1, { target_type: "none" }, 6));
+        mockInvokeHandler("get_conversation_runtime_state", () => createRuntimeState(19, 1, "idle", 6));
+        renderHook(() => useConversationEvents({ conversationId: 19, onEmptyResponse }));
+        await flushEffects();
+        const complete = async (flags: Record<string, boolean>) => {
+            await act(async () => {
+                await emit("conversation_event_19", {
+                    type: "stream_complete",
+                    data: { conversation_id: 19, has_response: false, has_reasoning: false, ...flags },
+                });
+            });
+        };
+        await complete({ has_plan: true });
+        await complete({ has_reasoning: true });
+        await complete({ has_response: true });
+        expect(onEmptyResponse).not.toHaveBeenCalled();
+        await complete({});
+        expect(onEmptyResponse).toHaveBeenCalledTimes(1);
+    });
+
     it("clears user-message shine when stream_complete syncs the final idle state", async () => {
         const conversationId = 19;
         const userMessageId = 902;

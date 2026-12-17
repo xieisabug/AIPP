@@ -178,7 +178,7 @@ describe("NewChatComponent home hints", () => {
         { isNarrow: true, isMobilePlatform: false },
         { isNarrow: false, isMobilePlatform: true },
         { isNarrow: true, isMobilePlatform: true },
-    ])("should offer collapsible hints only on mobile when layout is $isNarrow and platform is $isMobilePlatform", async (scenario) => {
+    ])("should offer collapsible hints when layout is $isNarrow and platform is $isMobilePlatform", async (scenario) => {
         Object.assign(layout, scenario);
         invokeMock.mockImplementation((command: string) => {
             if (command === "get_llm_providers") return Promise.resolve([{ id: 1 }]);
@@ -208,8 +208,9 @@ describe("NewChatComponent home hints", () => {
             expect(screen.queryByText("!s")).not.toBeInTheDocument();
         } else {
             expect(screen.queryByRole("button", { name: /高级提示/ })).not.toBeInTheDocument();
+            expect(screen.queryByText("!s")).not.toBeInTheDocument();
+            fireEvent.click(screen.getByRole("button", { name: "快捷命令" }));
             expect(screen.getByText("!s")).toBeVisible();
-            expect(screen.getByText("请选择一个对话，或者选择一个助手开始新聊天")).toBeVisible();
         }
     });
 });

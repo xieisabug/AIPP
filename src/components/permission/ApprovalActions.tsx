@@ -1,3 +1,6 @@
+import { useApprovalPrivacy } from "./useApprovalPrivacy";
+import { useContext } from "react";
+import { AskPresentationContext } from "../ask/AskPresentationContext";
 import { GrantApproval, type ApprovalSource } from "./ToolGrants";
 import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -24,6 +27,9 @@ export function ApprovalActions({ actions, disabled = false, source }: {
     actions: (ApprovalAction | false)[];
     disabled?: boolean;
 }) {
+    const compact = useContext(AskPresentationContext);
+    const reveal = useApprovalPrivacy();
+    if (!compact && reveal) return reveal;
     const available = actions.filter((action): action is ApprovalAction => action !== false);
     const buttons = (roles: ApprovalRole[]) => roles.flatMap(role => available
         .filter(action => action.role === role)
@@ -58,7 +64,12 @@ export function ApprovalActions({ actions, disabled = false, source }: {
                     </div>}
                 </div>
             )}
-            {additional.length > 0 && <div className="flex min-w-0 flex-wrap justify-end gap-2">{additional}</div>}
+            {additional.length > 0 && (compact && positive.length > 0
+                ? <details className="text-right text-xs text-muted-foreground">
+                    <summary className="cursor-pointer">更多选项</summary>
+                    <div className="mt-1 flex flex-wrap justify-end gap-2 text-foreground">{additional}</div>
+                </details>
+                : <div className="flex min-w-0 flex-wrap justify-end gap-2">{additional}</div>) }
         </div>
     );
 }

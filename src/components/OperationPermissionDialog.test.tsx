@@ -1,3 +1,4 @@
+import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
 import { ComposerPermissionSlot } from "./conversation/ComposerPermissionSlot";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
@@ -15,6 +16,20 @@ const request = {
 };
 
 describe("AcpPermissionDialog", () => {
+    it("should hide permission details and approval actions again on blur", () => {
+        const decide = vi.fn();
+        render(<AntiLeakageProvider enabled>
+            <AcpPermissionDialog request={request} isOpen inline onDecision={decide} />
+        </AntiLeakageProvider>);
+        expect(screen.queryByText("rm -rf build")).toBeNull();
+        expect(screen.queryByText("允许一次")).toBeNull();
+        fireEvent.click(screen.getByText("临时显示详情并处理"));
+        expect(screen.getByText("rm -rf build")).toBeVisible();
+        fireEvent.blur(window);
+        expect(screen.queryByText("rm -rf build")).toBeNull();
+        expect(decide).not.toHaveBeenCalled();
+    });
+
     it("should move the same request between the composer and dialog when switching conversations", () => {
         const decide = vi.fn();
         const view = (id: number) => <>

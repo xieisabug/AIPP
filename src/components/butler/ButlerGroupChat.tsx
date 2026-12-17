@@ -8,7 +8,8 @@ import { useSendButtonSlots } from "@/hooks/useSendButtonSlots";
 import FileDropArea from "@/components/FileDropArea";
 import { AttachmentType } from "@/data/Conversation";
 import InputArea, { type InputAreaRef } from "@/components/conversation/InputArea";
-import { useConversationDraft, useConversationDraftStore } from "@/hooks/useConversationDraft";
+import { useDraftRecovery } from "@/hooks/useDraftRecovery";
+import { ConversationDraftContext, useConversationDraft, useConversationDraftStore } from "@/hooks/useConversationDraft";
 import { useColdStartHold } from "@/hooks/useColdStartReveal";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { reuseEquivalentRows } from "@/utils/streamingMessageState";
@@ -66,7 +67,12 @@ interface Props {
 const HISTORY_PAGE_SIZE = 200;
 
 export default function ButlerGroupChat(props: Props) {
-    return <GroupAppsProvider key={props.groupId} groupId={props.groupId} plugins={props.pluginList ?? undefined}><GroupChatContent {...props} /></GroupAppsProvider>;
+    const drafts = useConversationDraftStore();
+    return <ConversationDraftContext.Provider value={drafts}>
+        <GroupAppsProvider key={props.groupId} groupId={props.groupId} plugins={props.pluginList ?? undefined}>
+            <GroupChatContent {...props} />
+        </GroupAppsProvider>
+    </ConversationDraftContext.Provider>;
 }
 
 function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onDeleted, permissions, sourceSeq, onSourceLocated }: Props) {
@@ -77,7 +83,8 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
     const draftKey = `butler-group-${groupId}`;
     const draftStore = useConversationDraftStore();
     const composer = draftStore.butlerComposer(draftKey);
-    const { fileInfoList, composerAttachments, clearFileInfoList, returnFiles, handleChooseFile, handlePaste, handleDeleteFile, handleDropFiles, addLocalPaths } = useFileManagement(undefined, composer.files);
+    const recovery = useDraftRecovery(draftStore, draftKey, composer);
+    const { fileInfoList, composerAttachments, clearFileInfoList, handleChooseFile, handlePaste, handleDeleteFile, handleDropFiles, addLocalPaths } = useFileManagement(undefined, composer.files);
     const { isDragging, setIsDragging, dropRef } = useFileDropHandler(handleDropFiles, addLocalPaths, !!detail);
     const [draft, setDraft] = useConversationDraft(draftKey);
     const inputRef = useRef<InputAreaRef>(null);
@@ -369,7 +376,8 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
         if (composer.groupPost?.signature !== signature) {
             composer.groupPost = { signature, key: crypto.randomUUID() };
         }
-        const requestKey = composer.groupPost.key;
+        const groupPost = composer.groupPost;
+        const requestKey = groupPost.key;
         composer.lastSubmission.current = requestKey;
         setLocalPost({
             group_id: groupId, seq: Number.MAX_SAFE_INTEGER, request_key: requestKey, sendStatus: "sending",
@@ -394,12 +402,7 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
         } catch (error) {
             if (composer.lastSubmission.current !== requestKey) return;
             setLocalPost(current => current && { ...current, sendStatus: "failed", sendError: String(error) });
-            setDraft(current => current || body);
-            if (selections.length > 0) {
-                selectionReview.setSelections((current) => current.length ? current : selections);
-            }
-            if (quote) setQuote(current => current ?? quote);
-            returnFiles(files);
+            recovery.recover({ text: body, files, quote, selections, groupPost }, requestKey);
             // 草稿保留，重试时沿用同一个 request key，后端不会重复入群
             toast.error(`发送群消息失败：${error}`);
         } finally {
@@ -568,7 +571,10 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
                 mentionCandidates={mentionCandidates}
                 placeholder="发消息，输入 @ 可以点名"
                 ariaLabel="群聊消息"
-                topChip={quote ? <ButlerQuoteChip quote={quote} onClear={() => setQuote(null)} /> : undefined}
+                topChip={recovery.chip || quote ? <>
+                    {recovery.chip}
+                    {quote && <ButlerQuoteChip quote={quote} onClear={() => setQuote(null)} />}
+                </> : undefined}
                 selectionBar={selectionReview.selectionBar}
                 hasSelectionItems={selectionReview.hasSelectionItems}
             />

@@ -218,10 +218,10 @@ const InputArea = React.memo(
             const capsuleRef = useRef<HTMLDivElement>(null);
             const selectionBarRef = useRef<HTMLDivElement>(null);
             const [selectionBarHeight, setSelectionBarHeight] = useState(0);
-            const showPlanModeToggle = Boolean(onPlanModeToggle) && placement === "bottom";
-            const showFooter = placement === "bottom" && (showPlanModeToggle || Boolean(permissionControl) || Boolean(composerActions));
+            const showPlanModeToggle = Boolean(onPlanModeToggle);
+            const showFooter = showPlanModeToggle || Boolean(permissionControl) || Boolean(composerActions);
             // 桌面端嵌在上边框；窄窗/移动端保留输入框下方一行
-            const showModeLegend = showFooter && !isMobile;
+            const showModeLegend = showFooter && !isMobile && placement === "bottom";
             const topChipHeight = showModeLegend ? TOP_CHIP_HEIGHT_WITH_LEGEND : TOP_CHIP_HEIGHT;
 
             const hasSelectionBar = Boolean(selectionBar);
@@ -601,7 +601,7 @@ const InputArea = React.memo(
                     if (!isStopAction) {
                         triggerHaptic("send");
                     }
-                    if (alternate && aiIsResponsing && (text || hasSelectionItems) && busySendBehavior) {
+                    if (alternate && aiIsResponsing && hasInput && busySendBehavior) {
                         handleSend(undefined, busySendBehavior === "queue" ? "interrupt" : "queue");
                     } else {
                         handleSend(emptyPrompt);
@@ -1522,14 +1522,17 @@ const InputArea = React.memo(
                     e.preventDefault();
                     setSelectedBangIndex((prevIndex) => (prevIndex < bangList.length - 1 ? prevIndex + 1 : 0));
                 } else if (e.key === "Escape") {
-                    e.preventDefault();
+                    if (e.nativeEvent.isComposing) return;
+                    if (placement !== "top") e.preventDefault();
                     if (
                         bangListVisible ||
                         assistantListVisible ||
                         artifactListVisible ||
                         slashListVisible
                     ) {
-                        // Hide completion lists
+                        // Escape 先关闭补全，不能继续冒泡关闭 Ask。
+                        e.preventDefault();
+                        e.stopPropagation();
                         setBangListVisible(false);
                         setAssistantListVisible(false);
                         setArtifactListVisible(false);
@@ -1781,7 +1784,7 @@ const InputArea = React.memo(
                         size={isMobile ? "medium" : placement === "bottom" ? "large" : "medium"}
                         disabled={waitingForAttachments}
                         onClick={event => submit(!aiIsResponsing && !hasInput ? "继续你的工作" : undefined, event.ctrlKey || event.metaKey)}
-                        title={waitingForAttachments ? "正在准备附件" : busySendBehavior && aiIsResponsing && (inputText.trim() || hasSelectionItems) ? (
+                        title={waitingForAttachments ? "正在准备附件" : busySendBehavior && aiIsResponsing && hasInput ? (
                             busySendBehavior === "queue" ? "排队发送（Ctrl/⌘ + Enter 插队）" : "插队发送（Ctrl/⌘ + Enter 排队）"
                         ) : undefined}
                         icon={sendButtonVisual ?? sendButtonIcon ?? defaultSendButtonIcon}

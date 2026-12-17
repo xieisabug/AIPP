@@ -20,6 +20,7 @@ import {
 import {
     Fragment,
     useCallback,
+    useContext,
     useEffect,
     useMemo,
     useRef,
@@ -82,7 +83,8 @@ import { useSendButtonSlots } from "@/hooks/useSendButtonSlots";
 import type { LoadedPlugin } from "@/services/PluginRuntime";
 import { useScrollManagement } from "@/hooks/useScrollManagement";
 import { useColdStartHold } from "@/hooks/useColdStartReveal";
-import { useConversationDraft } from "@/hooks/useConversationDraft";
+import { useDraftRecovery } from "@/hooks/useDraftRecovery";
+import { ConversationDraftContext, useConversationDraft, useConversationDraftStore } from "@/hooks/useConversationDraft";
 import { previewMobile } from "@/mobile/navigation";
 import { useTextSelection } from "@/hooks/useTextSelection";
 import { useAssistantRuntime } from "@/hooks/useAssistantRuntime";
@@ -94,7 +96,7 @@ import { useButlerTranscript } from "@/components/butler/useButlerTranscript";
 import ButlerHeldToolCalls from "@/components/butler/ButlerHeldToolCalls";
 import { useButlerInteractions, type InteractionRow } from "@/components/butler/butlerInteractions";
 import { useButlerPeerTimeline } from "@/components/butler/useButlerPeerTimeline";
-import { useMessageProcessing } from "@/hooks/useMessageProcessing";
+import { getAskTurn, useMessageProcessing } from "@/hooks/useMessageProcessing";
 import { useReasoningExpand } from "@/hooks/useReasoningExpand";
 import { webQuestionToResend } from "@/utils/deepSeekWeb";
 import { useConversationOperations } from "@/hooks/useConversationOperations";
@@ -179,6 +181,7 @@ export interface ConversationUIRef {
 }
 
 export interface InlineInteractionItem {
+    label?: string;
     key: string;
     requestId?: string;
     requireCallMarker?: boolean;
@@ -305,7 +308,30 @@ function AcpConfigSelect({ option, disabled, onChange }: AcpConfigSelectProps) {
 const EMPTY_STREAMS = new Map();
 const EMPTY_PLUGINS: LoadedPlugin[] = [];
 
+const EMPTY_ASK_ACTIVITIES = new Map<string, AgentActivityEvent>();
+
+export interface ConversationFooterState {
+    assistantId: number;
+    assistantName?: string;
+    messages: Message[];
+    turn?: ReturnType<typeof getAskTurn>;
+    draftRecovery?: ReactNode;
+    calls: Map<number, MCPToolCallUpdateEvent>;
+    activities: Map<string, AgentActivityEvent>;
+    streams: Map<number, StreamEvent>;
+    queue: QueuedConversationMessage[];
+    promote: (id: number) => void;
+    sendNow: (id: number) => void;
+    cancelQueued: (id: number) => Promise<void>;
+    outcome?: "complete" | "cancelled" | "error";
+    hasDelivery: boolean;
+    running: boolean;
+    creating: boolean;
+    regenerate?: (id: number) => void;
+}
+
 interface ConversationUIProps {
+    renderFooter?: (state: ConversationFooterState) => ReactNode;
     assistantRoster?: AssistantListItem[];
     conversationId: string;
     onChangeConversationId: (conversationId: string) => void;
@@ -364,6 +390,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             headerExtraActions,
             showWindowControls = false,
             renderHeader,
+            renderFooter,
             allowFeishuDebugResend = false,
             windowLabel = "chat_ui",
             showExecutionDetails = false,
@@ -375,6 +402,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         ref
     ) => {
         const pluginList = loadedPlugins ?? EMPTY_PLUGINS;
+        const isAsk = windowLabel === "ask";
         const resultOnly = windowLabel === "butler_experiment" && !showExecutionDetails;
         const framelessTitleBar = useFramelessTitleBar();
         const rejectReadOnlyAction = useCallback(() => {
@@ -390,7 +418,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const newChatAssistant = useRef<number | null>(null);
         const [localAssistants, setAssistants] = useState<AssistantListItem[]>([]);
         const assistants = assistantRoster ?? localAssistants;
-        const [selectedAssistant, setSelectedAssistant] = useState(-1);
+        const [selectedAssistant, setSelectedAssistant] = useState(isAsk ? 1 : -1);
         const [initialWorkspaces, setInitialWorkspaces] = useState<ConversationWorkspaceInput[]>([]);
         const [normalHasWorkspaces, setNormalHasWorkspaces] = useState(false);
         const [selectedAgentModel, setSelectedAgentModel] = useState("");
@@ -572,7 +600,12 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // 文本选择
         const { selectedText } = useTextSelection();
 
-        // 文件管理（需先于草稿，便于跨进程恢复附件引用）
+        // 桌面附件与文字使用同一个会话键。Android 继续从本机草稿恢复。
+        const isMobilePlatform = useIsMobilePlatform();
+        const windowDrafts = useContext(ConversationDraftContext);
+        const draftStore = useConversationDraftStore();
+        const recovery = useDraftRecovery(draftStore, conversationId, butlerQuote?.draft);
+        const draftFiles = butlerQuote?.draft?.files ?? (isMobilePlatform ? undefined : windowDrafts?.files(conversationId));
         const {
             fileInfoList,
             composerAttachments,
@@ -587,7 +620,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             handleDeleteFile,
             handlePaste,
             handleDropFiles, addLocalPaths,
-        } = useFileManagement(undefined, butlerQuote?.draft?.files);
+        } = useFileManagement(undefined, draftFiles);
 
         // Readiness belongs to a conversation, not the previous render. On a key
         // change, effects must not save the old attachment list into the new draft.
@@ -595,8 +628,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const draftReady = draftReadyKey === conversationId;
         useEffect(() => {
             setDraftReadyKey(null);
-            if (!butlerQuote?.draft) restoreFiles([]);
-        }, [conversationId, restoreFiles, butlerQuote?.draft]);
+            if (!draftFiles) restoreFiles([]);
+        }, [conversationId, restoreFiles, draftFiles]);
 
         // 输入相关状态（移动端会把附件 ID 一并写入本机草稿）
         // 草稿里有附件无法恢复时逐项告知，并给出重新选择入口（走系统选择器，不扩大文件权限）
@@ -902,9 +935,11 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             });
         }, []);
 
+        const [askOutcome, setAskOutcome] = useState<ConversationFooterState["outcome"]>();
         const handleAiResponseStart = useCallback(() => {
+            if (isAsk) setAskOutcome(undefined);
             setAiIsResponsing(true);
-        }, [setAiIsResponsing]);
+        }, [isAsk, setAiIsResponsing]);
 
         const handleAiResponseComplete = useCallback(() => {
             setAiIsResponsing(false);
@@ -1013,6 +1048,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     cancelData: ConversationCancelEvent,
                     streamingSnapshot: ReadonlyMap<number, StreamEvent>
                 ) => {
+                    if (isAsk) setAskOutcome("cancelled");
                     if (windowLabel === "butler_experiment") handleMessageAdd({});
                     if (streamingSnapshot.size === 0) {
                         return;
@@ -1034,7 +1070,14 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 onMCPToolCallUpdate: handleMCPToolCallUpdate,
                 onAiResponseStart: handleAiResponseStart,
                 onAiResponseComplete: handleAiResponseComplete,
-                onError: handleError,
+                onStreamEnd: isAsk ? () => setAskOutcome("complete") : undefined,
+                onEmptyResponse: windowLabel !== "chat_ui" ? undefined : () => {
+                    toast.info("模型未返回内容，可重新发送这条消息");
+                },
+                onError: (error: string) => {
+                    if (isAsk) setAskOutcome("error");
+                    handleError(error);
+                },
                 onQueuedMessageAdd: upsertQueuedMessage,
                 onQueuedMessageUpdate: upsertQueuedMessage,
                 onQueuedMessageRemove: handleQueuedMessageRemove,
@@ -1226,7 +1269,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             return queuedMessages.map((queued) => {
                 const queueKind = queued.queue_kind === "interrupt" ? "interrupt" : "normal";
                 const createdTime = queued.created_time ? new Date(queued.created_time) : new Date();
-                let payload: { recovered_question_id?: string; client_request_id?: string; quote?: { kind: string; id: number } } = {};
+                let payload: { attachment_list?: number[]; recovered_question_id?: string; client_request_id?: string; quote?: { kind: string; id: number } } = {};
                 try { payload = JSON.parse(queued.request_json); } catch { /* Legacy queue record. */ }
                 const recoveryId = queueKind === "interrupt" ? payload.recovered_question_id : undefined;
                 const localRow = payload.quote && payload.client_request_id
@@ -1236,7 +1279,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     id: -queued.id,
                     conversation_id: queued.conversation_id,
                     message_type: "user",
-                    content: queued.prompt,
+                    content: queued.prompt || (payload.attachment_list?.length ? `已添加 ${payload.attachment_list.length} 个附件` : ""),
                     llm_model_id: null,
                     created_time: createdTime,
                     start_time: null,
@@ -1375,12 +1418,19 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             messages: allDisplayMessages, posts: peerTimeline?.posts, interactions, liveItems: inlineInteractionItems,
             calls: mcpToolCallStates, activities: displayAgentActivities,
         });
-        const nativeChoices = useNativeChoices(Number(conversationId), !resultOnly);
+        const askTurn = useMemo(() => isAsk ? getAskTurn(transcript) : undefined, [isAsk, transcript]);
+        const visibleTranscript = askTurn?.answer ?? transcript;
+        const nativeChoices = useNativeChoices(Number(conversationId), !resultOnly, askTurn?.questionId);
         const remainingInlineItems = useMemo(() => {
-            if (!resultOnly) return nativeChoices?.length ? [...(inlineInteractionItems ?? []), ...nativeChoices] : inlineInteractionItems;
+            if (!resultOnly) {
+                const current = askTurn ? inlineInteractionItems?.filter(item =>
+                    item.messageId == null || item.messageId === askTurn.questionId
+                    || askTurn.rows.some(row => row.id === item.messageId)) : inlineInteractionItems;
+                return nativeChoices?.length ? [...(current ?? []), ...nativeChoices] : current;
+            }
             const positioned = new Set(transcript.map(row => row.butler_live_item_key).filter(Boolean));
             return inlineInteractionItems?.filter(item => !positioned.has(item.key));
-        }, [transcript, inlineInteractionItems, resultOnly, nativeChoices]);
+        }, [transcript, inlineInteractionItems, resultOnly, nativeChoices, askTurn]);
         // 滚动管理 - 移除依赖项，改为手动调用
         const {
             messagesEndRef,
@@ -1607,6 +1657,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             quote: butlerQuote?.quote ?? null,
             setQuote: setButlerQuote,
             draftSubmission: butlerQuote?.draft?.lastSubmission,
+            recoverDraft: windowDrafts ? recovery.recover : undefined,
+            submittedSelections: draftStore.getSelections(conversationId),
             viewConversationId: conversationId,
             onQueuedAccepted: acceptQueuedReceipt,
             onComposerMessage: beginComposerMessage,
@@ -1768,7 +1820,10 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 clearStreamingMessages();
                 clearShiningMessages();
 
-                Promise.all([invoke<Array<AssistantListItem>>("get_assistants"), invoke<number | null>("get_default_new_chat_assistant").catch(() => null)]).then(([assistantList, defaultId]) => {
+                Promise.all([
+                    invoke<Array<AssistantListItem>>("get_assistants"),
+                    isAsk ? 1 : invoke<number | null>("get_default_new_chat_assistant").catch(() => null),
+                ]).then(([assistantList, defaultId]) => {
                     if (loadRequestIdRef.current !== requestId) return;
                     setAssistants(assistantList);
                     if (assistantList.length > 0) {
@@ -1976,13 +2031,13 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
 
         // 引导可能在预先创建的聊天窗口背后完成。收到明确的默认助手变更时更新空白新对话。
         useEffect(() => {
-            if (conversationId) return;
+            if (conversationId || isAsk) return;
             let active = true;
             const subscription = listen<number>("default-new-chat-assistant-changed", ({ payload }) => {
                 if (active && payload > 0) setSelectedAssistant(payload);
             });
             return () => { active = false; void subscription.then(stop => stop()); };
-        }, [conversationId]);
+        }, [conversationId, isAsk]);
 
         // 监听助手列表变化
         useAssistantListListener({
@@ -2012,7 +2067,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const configuredAgentKind = assistantRuntime?.kind ?? null;
 
         // 移动端不能连接/启动本机 CLI Agent（MOB-02），不自动连接 ACP 会话
-        const isMobilePlatform = useIsMobilePlatform();
 
         // Fetch ACP working directory for current assistant
         useEffect(() => {
@@ -2798,7 +2852,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     className={`h-full min-h-0 relative flex bg-background ${isMobile ? '' : 'rounded-xl'}`}
                     data-aipp-slot="chat-conversation-root"
                 >
-                    {!isMobile && conversationId && (
+                    {!isMobile && !isAsk && conversationId && (
                         <ConversationTurnRail
                             turns={userTurns}
                             scrollContainerRef={scrollContainerRef}
@@ -2853,7 +2907,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 if (!isLoadingShow && renderingConversationId === null && !container.closest('[hidden]')) readingPositions.current.set(conversationId, container.scrollHeight - container.scrollTop);
                                 setShowBackToBottom(container.scrollHeight - container.scrollTop - container.clientHeight > 96);
                             }}
-                            className={`conversation-scroll-transparent-track min-h-0 h-full flex-1 overflow-y-auto flex flex-col box-border gap-4 ${isMobile ? 'p-3' : 'p-6'}`}
+                            className={`conversation-scroll-transparent-track min-h-0 h-full flex-1 overflow-y-auto flex flex-col box-border gap-4 ${isAsk ? 'px-5 py-4' : isMobile ? 'p-3' : 'p-6'}`}
                             data-aipp-slot="chat-conversation-scroll"
                             {...dragRegionProps(!viewConversationId && framelessTitleBar)}
                             style={{ overflowAnchor: "none" }}
@@ -2863,19 +2917,20 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             <ChatSelectionJumpContext.Provider value={handleJumpToSelection}>
                             <ChatSelectionComposerContext.Provider value={selectionReview.composerApi}>
                             <ConversationContent
+                                quickChat={isAsk}
                                 butlerBubbleMotion={windowLabel === "butler_experiment"}
                                 historyLoaded={!isLoadingShow && String(conversation?.id) === conversationId}
                                 isMobile={isMobile}
                                 conversationId={viewConversationId}
                                 // MessageList props
-                                allDisplayMessages={transcript}
+                                allDisplayMessages={visibleTranscript}
                                 resetHistory={resetHistory.rows}
                                 streamingMessages={resultOnly ? EMPTY_STREAMS : streamingMessages}
                                 shiningMessageIds={shiningMessageIds}
                                 shiningMcpCallId={shiningMcpCallId}
                                 reasoningExpandStates={reasoningExpandStates}
                                 mcpToolCallStates={mcpToolCallStates}
-                                agentActivities={transcriptActivities}
+                                agentActivities={isAsk ? EMPTY_ASK_ACTIVITIES : transcriptActivities}
                                 generationGroups={messageGroupsData.generationGroups}
                                 selectedVersions={messageGroupsData.selectedVersions}
                                 getGenerationGroupControl={messageGroupsData.getGenerationGroupControl}
@@ -2884,8 +2939,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 onMessageRegenerate={readOnly ? rejectReadOnlyAction : handleMessageRegenerate}
                                 onMessageEdit={readOnly ? rejectReadOnlyAction : handleMessageEdit}
                                 onMessageFork={typeArchived ? rejectReadOnlyAction : handleMessageFork}
-                                onQueuedMessagePromote={readOnly ? undefined : handleQueuedMessagePromote}
-                                onQueuedMessageSendNow={readOnly ? undefined : handleQueuedMessageSendNow}
+                                onQueuedMessagePromote={readOnly || !effectiveAiIsResponsing ? undefined : handleQueuedMessagePromote}
+                                onQueuedMessageSendNow={readOnly || effectiveAiIsResponsing ? undefined : handleQueuedMessageSendNow}
                                 onQueuedMessageCancel={readOnly ? undefined : handleQueuedMessageCancel}
                                 onToggleReasoningExpand={toggleReasoningExpand}
                                 inlineInteractionItems={conversationId ? remainingInlineItems : undefined}
@@ -2924,9 +2979,9 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 floating={!isMobile} />}
                         {isDragging ? <FileDropArea onDragChange={setIsDragging} onFilesSelect={handleDropFiles} /> : null}
 
-                        {isMobile && (showBackToBottom || (turnJumpReturnOrigin?.conversationId === conversationId)) ? (
+                        {(isMobile || isAsk) && (showBackToBottom || (turnJumpReturnOrigin?.conversationId === conversationId)) ? (
                             <div
-                                className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-3 py-1"
+                                className={isAsk ? "absolute bottom-10 left-1/2 z-10 -translate-x-1/2" : "flex shrink-0 flex-wrap items-center justify-center gap-2 px-3 py-1"}
                                 data-aipp-slot="chat-mobile-scroll-controls"
                             >
                                 {turnJumpReturnOrigin?.conversationId === conversationId ? (
@@ -2955,7 +3010,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                         type="button"
                                         variant="secondary"
                                         size="sm"
-                                        className="min-h-11 rounded-full px-3 text-xs"
+                                        className={isAsk ? "rounded-full shadow-sm" : "min-h-11 rounded-full px-3 text-xs"}
                                         data-aipp-slot="chat-mobile-back-to-bottom"
                                         onClick={() => {
                                             setTurnJumpReturnOrigin(null);
@@ -2991,7 +3046,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             }}
                             busySendBehavior={busySendBehavior}
                             aiIsResponsing={effectiveAiIsResponsing}
-                            placement="bottom"
+                            allowAttachmentOnlySend
+                            placement={isAsk ? "top" : "bottom"}
                             isMobile={isMobile}
                             sidebarVisible={!isMobile && !hideSidebar && Boolean(viewConversationId)}
                             {...sendButtonSlots}
@@ -3022,13 +3078,33 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             onPlanModeToggle={showPlanModeToggle
                                 ? () => void setAgentPlanMode(!isPlanMode)
                                 : undefined}
-                            topChip={butlerQuote?.quote
-                                ? <ButlerQuoteChip quote={butlerQuote.quote} onClear={clearButlerQuote} />
-                                : undefined}
+                            topChip={!isAsk && (recovery.chip || butlerQuote?.quote) ? <>
+                                {recovery.chip}
+                                {butlerQuote?.quote && <ButlerQuoteChip quote={butlerQuote.quote} onClear={clearButlerQuote} />}
+                            </> : undefined}
                             selectionBar={selectionReview.selectionBar}
                             hasSelectionItems={selectionReview.hasSelectionItems}
                         />}
                         {selectionReview.overlays}
+                        {renderFooter?.({
+                            assistantId: activeAssistantId ?? -1,
+                            assistantName: loadedConversation?.assistant_name ?? listedAssistant?.name,
+                            messages: visibleTranscript,
+                            turn: askTurn,
+                            draftRecovery: recovery.chip,
+                            calls: mcpToolCallStates,
+                            activities: transcriptActivities,
+                            streams: streamingMessages,
+                            outcome: askOutcome,
+                            hasDelivery: Boolean(remainingInlineItems?.length),
+                            queue: queuedMessages,
+                            promote: handleQueuedMessagePromote,
+                            sendNow: handleQueuedMessageSendNow,
+                            cancelQueued: handleQueuedMessageCancel,
+                            running: effectiveAiIsResponsing || hasActiveComposerSend,
+                            creating: !conversationId && hasActiveComposerSend,
+                            regenerate: readOnly ? undefined : handleMessageRegenerate,
+                        })}
                     </div>
 
                     {/* Right sidebar - only show on desktop when sidebar window is not open */}

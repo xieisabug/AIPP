@@ -2,7 +2,7 @@ import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { Message, StreamEvent } from "@/data/Conversation";
 import { useMessageGroups } from "@/hooks/useMessageGroups";
-import { useMessageProcessing } from "@/hooks/useMessageProcessing";
+import { getAskTurn, useMessageProcessing } from "@/hooks/useMessageProcessing";
 
 function makeMessage(
     id: number,
@@ -209,5 +209,29 @@ describe("useMessageProcessing stream-only messages", () => {
         }));
 
         expect(result.current.allDisplayMessages.map((message) => message.id)).toEqual([1, 2, 3, 4]);
+    });
+});
+
+describe("getAskTurn", () => {
+    const selectAskAnswer = (messages: Message[]) => getAskTurn(messages).answer;
+    const row = (id: number, type: string) => makeMessage(id, type, "2026-12-17T00:00:00Z");
+    it("should show only this answer without exposing sent, queued or failed prompts", () => {
+        const first = row(5, "response");
+        const last = row(7, "response");
+        const messages: Message[] = [
+            row(1, "user"), row(2, "response"), row(3, "user"), row(4, "reasoning"), first,
+            { ...row(6, "user"), content: "Tool execution results:\n内部结果" }, last,
+            row(-1, "user"), { ...row(-2, "user"), sendStatus: "failed" },
+        ];
+        expect(selectAskAnswer(messages)).toEqual([first, last]);
+        expect(messages[2].content).toBe("user-3");
+        expect(selectAskAnswer([...messages, row(8, "user")])).toEqual([]);
+        expect(selectAskAnswer([...messages, row(8, "user"), row(9, "response")])).toEqual([row(9, "response")]);
+    });
+
+    it("should keep actionable plans and errors when there is no answer text", () => {
+        const plan = row(2, "agent_plan");
+        const error = row(3, "error");
+        expect(selectAskAnswer([row(1, "user"), plan, error])).toEqual([plan, error]);
     });
 });

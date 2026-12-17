@@ -240,10 +240,7 @@ const useFileManagement = (onFileSelect?: FileSelectCallback, sharedDraft?: Retu
                     return registered;
                 } catch (error) {
                     if (imports.delete(placeholder.id)) {
-                        setFileInfoList((current) => {
-                            const next = current?.filter((item) => item.id !== placeholder.id) ?? [];
-                            return next.length ? next : null;
-                        });
+                        setFileInfoList(current => current?.filter(item => item.id !== placeholder.id) ?? []);
                         toast.error("文件上传失败: " + fileErrorMessage(error));
                     }
                     return undefined;
@@ -523,7 +520,7 @@ const useFileManagement = (onFileSelect?: FileSelectCallback, sharedDraft?: Retu
     }, [draft, setFileInfoList]);
 
     return {
-        composerAttachments,
+        composerAttachments: composerAttachments?.length ? composerAttachments : null,
         fileInfoList,
         clearFileInfoList,
         restoreFiles,

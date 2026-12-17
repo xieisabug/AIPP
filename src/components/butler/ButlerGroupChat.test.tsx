@@ -650,6 +650,26 @@ describe("ButlerGroupChat", () => {
         expect(screen.queryByLabelText("取消引用")).toBeNull();
     });
 
+    it("should keep a failed group reply and its retry identity separate from a new draft", async () => {
+        let reject!: (error: Error) => void;
+        api.postButlerGroupMessage.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));
+        renderChat();
+        const reply = await screen.findByText("初稿如下");
+        fireEvent.click(within(reply.closest("[data-aipp-slot='butler-group-member-message']") as HTMLElement).getByLabelText("引用回复"));
+        const input = screen.getByLabelText("群聊消息");
+        fireEvent.change(input, { target: { value: "改短" } });
+        fireEvent.click(screen.getByLabelText("发送"));
+        fireEvent.change(input, { target: { value: "新问题" } });
+        await act(async () => reject(new Error("连接中断")));
+        expect(input).toHaveValue("新问题");
+        expect(screen.queryByLabelText("取消引用")).toBeNull();
+        fireEvent.click(screen.getByText("发送失败 · 切换草稿"));
+        expect(input).toHaveValue("改短");
+        expect(screen.getByLabelText("取消引用")).toBeVisible();
+        fireEvent.click(screen.getByLabelText("发送"));
+        expect(api.postButlerGroupMessage.mock.calls[1]).toEqual(api.postButlerGroupMessage.mock.calls[0]);
+    });
+
     it("should quote a member reply with the private chat quote button and chip", async () => {
         let reject!: (error: Error) => void;
         api.postButlerGroupMessage.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail; }));

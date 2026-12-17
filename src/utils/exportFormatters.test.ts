@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getLatestBranchMessages } from "./exportFormatters";
+import { copyableResponseText, getLatestBranchMessages } from "./exportFormatters";
 
 type TestMessage = {
     id: number;
@@ -126,4 +126,10 @@ describe("getLatestBranchMessages (BDD)", () => {
         const result = getLatestBranchMessages(messages);
         expect(result.map((msg) => msg.id)).toEqual([1, 2, 3, 4, 6, 7, 8]);
     });
+});
+
+it("should preserve blank lines when copying a response with tool placeholders", () => {
+    const body = "第一行\n\n\n第二行";
+    expect(copyableResponseText(body + "<!-- MCP_TOOL_CALL_STREAMING:abc -->" +
+        "<!-- MCP_TOOL_CALL:{} --><mcp_tool_call>abc</mcp_tool_call>")).toBe(body);
 });

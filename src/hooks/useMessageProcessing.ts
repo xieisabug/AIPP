@@ -24,6 +24,25 @@ export interface UseMessageProcessingReturn {
 
 const EMPTY_MESSAGES: Message[] = [];
 
+// 排队中的追问和失败的本地草稿不能截断正在阅读的回答。
+export function getAskTurn(messages: Message[]) {
+    const rows: Message[] = [];
+    let questionId: number | undefined;
+    for (let index = messages.length - 1; index >= 0; index--) {
+        const message = messages[index];
+        if (message.message_type === "user") {
+            if (message.id <= 0 || message.sendStatus || backgroundMessageKind(message)
+                || message.content?.startsWith("Tool execution results:\n")) continue;
+            questionId = message.id;
+            break;
+        }
+        rows.push(message);
+    }
+    rows.reverse();
+    const answer = rows.filter(message => ["response", "assistant", "agent_plan", "error"].includes(message.message_type));
+    return { questionId, rows, answer };
+}
+
 export function useMessageProcessing({
     messages,
     streamingMessages,

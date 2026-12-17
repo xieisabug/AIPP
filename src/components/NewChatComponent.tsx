@@ -1,4 +1,5 @@
 import { openOnboarding, useOnboardingEntry } from "./onboarding/OnboardingSetup";
+import { askModel } from "./onboarding/onboardingService";
 import AskWindowPrepare from "./AskWindowPrepare";
 import {
     DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup,
@@ -145,6 +146,7 @@ function SetupGuideNotice({ guide, touchFriendly, onConfigureProviders, onConfig
 }
 
 interface NewChatComponentProps {
+    quickChat?: boolean;
     selectedText: string;
     selectedAssistant: number;
     setSelectedAssistant: (assistantId: number) => void;
@@ -156,6 +158,7 @@ interface NewChatComponentProps {
 }
 
 const NewChatComponent: React.FC<NewChatComponentProps> = ({
+    quickChat = false,
     selectedText,
     selectedAssistant,
     setSelectedAssistant,
@@ -384,7 +387,16 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                 }
             }
             if (!isCurrent()) return;
-            setSetupGuide(resolveSetupGuide({ providers, models, assistantCount: assistants.length, assistantModel }));
+            const guide = resolveSetupGuide({ providers, models, assistantCount: assistants.length, assistantModel });
+            // 快速使用助手还要核对 API Key 和本机通道，沿用首次引导的判定。
+            if (!guide && quickChat && selectedAssistant === 1 && !(await askModel())) {
+                if (isCurrent()) setSetupGuide({
+                    kind: "assistant_model_invalid", title: "快速使用助手未就绪",
+                    detail: "请检查助手绑定的模型、提供商和密钥", primary: "assistant",
+                });
+                return;
+            }
+            if (isCurrent()) setSetupGuide(guide);
         },
     });
 
@@ -441,11 +453,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
 
             <div className="text-sm text-gray-500 text-center mb-4" data-aipp-slot="chat-new-conversation-hint" {...dragProps}>
                 <AskWindowPrepare selectedText={selectedText} isMobile={isMobilePlatform} />
-                <p className="mt-4" {...dragProps}>
-                    {isMobilePlatform
-                        ? "请选择一个对话，或者在下方选择助手后点击发送开始新聊天"
-                        : "请选择一个对话，或者选择一个助手开始新聊天"}
-                </p>
+                {isMobilePlatform && <p className="mt-4">请选择一个对话，或者在下方选择助手后点击发送开始新聊天</p>}
             </div>
             <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -482,7 +490,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                     guide={setupGuide}
                     touchFriendly={isMobilePlatform}
                     onConfigureProviders={() => { void openConfigMenu("llm-provider-config"); }}
-                    onConfigureAssistant={setupGuide.kind === "no_assistant" ? createAssistant : () => { void openConfigMenu("assistant-config"); }}
+                    onConfigureAssistant={setupGuide.kind === "no_assistant" ? createAssistant : () => { void openConfigMenu("assistant-config", quickChat ? String(selectedAssistant) : undefined); }}
                 />
             ) : null}
             {isMobilePlatform && isAgentAssistant ? (

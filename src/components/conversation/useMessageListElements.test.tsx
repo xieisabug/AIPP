@@ -657,3 +657,14 @@ describe("turn-stable render items", () => {
         expect(result.current.renderItems.find((item) => item.key === "merged-2")?.messageIds).toEqual([2, 3]);
     });
 });
+
+it.each([true, false])("should render Ask text directly with no bubble or bottom spacer (merge=%s)", merge => {
+    const props = makeHookProps([makeMessage({ id: 5, content: "第一段" }), makeMessage({ id: 6, content: "第二段" })]);
+    const { result } = renderHook(() => useMessageListElements({
+        ...props, answerOnly: true, mergeAssistantMessages: merge,
+    }));
+    const { container } = render(<>{result.current.renderItems.map(row => <div key={row.key}>{row.element}</div>)}</>);
+    expect(screen.getByText("第一段")).toHaveAttribute("data-merged-mode", "true");
+    expect(screen.getByText("第二段")).toHaveAttribute("data-merged-mode", "true");
+    expect(container.querySelector('[data-message-type="merged"], [data-aipp-slot="chat-bottom-spacer"]')).toBeNull();
+});

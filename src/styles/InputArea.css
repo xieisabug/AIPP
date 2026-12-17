@@ -5,8 +5,33 @@
 }
 
 .input-area.top {
-    z-index: 0;
-    flex: 0 0 54px;
+    order: -1;
+    z-index: 10;
+    flex: none;
+    min-height: 54px;
+    background: hsl(var(--background));
+}
+
+.input-area.top.has-footer {
+    padding-top: 30px;
+}
+
+.input-area.top .input-area-footer {
+    top: 6px;
+    left: 16px;
+}
+
+[data-aipp-window="ask"] [data-aipp-slot="chat-new-conversation"] {
+    height: auto;
+    min-height: min-content;
+    margin-block: auto;
+    padding: 8px 16px;
+}
+
+[data-aipp-window="ask"] [data-aipp-slot="chat-new-conversation-hint"] {
+    margin-bottom: 0;
+    order: 1;
+    margin-top: 12px;
 }
 
 .input-area.bottom {

@@ -1,3 +1,4 @@
+import { copyableResponseText } from "@/utils/exportFormatters";
 import React, { useEffect, useRef } from "react";
 
 import type { AgentActivityEvent, Message, StreamEvent } from "../../data/Conversation";
@@ -241,8 +242,8 @@ function mergedGroupActions(props: MergedAssistantGroupProps): MessageActionButt
         copyIconState: "copy",
         onCopy: () => {
             const preferred = collectPreferredRetryCopyContent(groupMessages);
-            const content = preferred || toolbarMessage.content;
-            navigator.clipboard.writeText(content);
+            const content = copyableResponseText(preferred || toolbarMessage.content);
+            if (content.trim()) void navigator.clipboard.writeText(content);
         },
         onRegenerate: lastResponse ? () => onMessageRegenerate(lastResponse.id) : undefined,
         onFork: lastResponse ? () => onMessageFork(lastResponse.id) : undefined,

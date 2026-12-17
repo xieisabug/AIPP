@@ -119,18 +119,20 @@ export interface McpToolCallHint {
     parameters?: string;
 }
 
-const MCP_TOOL_CALL_COMMENT_REGEX = /<!--\s*MCP_TOOL_CALL:[\s\S]*?-->/g;
+const MCP_TOOL_CALL_COMMENT_REGEX = /<!--\s*MCP_TOOL_CALL(?:_STREAMING)?:[\s\S]*?-->/g;
 const MCP_TOOL_CALL_XML_REGEX = /<mcp_tool_call>[\s\S]*?<\/mcp_tool_call>/gi;
 
 /**
  * 移除导出内容中的 MCP 工具调用标记
  */
 export function stripMcpToolCallMarkers(content: string): string {
-    if (!content) return "";
-    return content
-        .replace(MCP_TOOL_CALL_COMMENT_REGEX, "")
-        .replace(MCP_TOOL_CALL_XML_REGEX, "")
-        .replace(/\n{3,}/g, "\n\n");
+    return copyableResponseText(content).replace(/\n{3,}/g, "\n\n");
+}
+
+// 复制时保留代码和正文中的原始空行。
+export function copyableResponseText(content: string): string {
+    if (!content || !/mcp_tool_call/i.test(content)) return content || "";
+    return content.replace(MCP_TOOL_CALL_COMMENT_REGEX, "").replace(MCP_TOOL_CALL_XML_REGEX, "");
 }
 
 /**

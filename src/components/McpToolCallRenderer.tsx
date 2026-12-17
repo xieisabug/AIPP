@@ -1,3 +1,5 @@
+import { toolDecisionLabel } from "@/utils/toolOutcome";
+import { AskPresentationContext, isAskDelivery } from "./ask/AskPresentationContext";
 import ButlerInteractionResult from "./butler/ButlerInteractionResult";
 import React, { useContext } from "react";
 import { ButlerResultsOnlyContext, isButlerInteractionTool, isResultCardTool } from "./butler/ButlerPresentationContext";
@@ -97,6 +99,17 @@ const renderDefaultMcpToolCall = (props: McpToolComponentProps) => (
 
 const McpToolCallRenderer: React.FC<McpToolComponentProps> = (props) => {
     const resultsOnly = useContext(ButlerResultsOnlyContext);
+    const ask = useContext(AskPresentationContext);
+    if (ask) {
+        const state = resolveCurrentToolCall(props);
+        const name = state?.tool_name ?? props.toolName;
+        // 审批按会话中的真实调用独立展示，不能因正文标记的缺失或重复而丢失或重复审批。
+        if (state?.status === "pending") return null;
+        if (state?.status === "failed" && state.call_id) return null;
+        if (props.status === "failed" && !state?.call_id && !props.callId) return renderDefaultMcpToolCall(props);
+        if (!isAskDelivery(name)) return null;
+        if (isButlerInteractionTool(name)) return <ButlerInteractionResult {...props} toolName={name} />;
+    }
     if (resultsOnly && isButlerInteractionTool(props.toolName)) return <ButlerInteractionResult {...props} />;
     if (resultsOnly && !isResultCardTool(props.toolName)) return null;
     return <ExecutionToolCall {...props} resultsOnly={resultsOnly} />;
@@ -125,6 +138,7 @@ const ExecutionToolCall: React.FC<McpToolComponentProps & { resultsOnly: boolean
     const fallback = renderDefaultMcpToolCall(enhancedProps);
 
     // Specialized cards do not implement the review confirmation controls.
+    if (currentStatus === "failed" && toolDecisionLabel(enhancedProps.currentToolCall?.error ?? props.error)) return fallback;
     if (!resolvedComponent || heldForManualApproval || (currentStatus === "pending" && review)) {
         return fallback;
     }

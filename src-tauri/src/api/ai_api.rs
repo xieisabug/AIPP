@@ -517,6 +517,10 @@ fn build_turn_context(
     Ok(crate::utils::turn_context::wrap(sections))
 }
 
+fn queue_message_has_input(prompt: &str, attachments: Option<&[i64]>) -> bool {
+    !prompt.trim().is_empty() || attachments.is_some_and(|ids| ids.iter().any(|id| *id > 0))
+}
+
 fn normalize_queue_kind(queue_kind: &str) -> Result<&'static str, AppError> {
     match queue_kind {
         QUEUE_KIND_NORMAL => Ok(QUEUE_KIND_NORMAL),
@@ -883,7 +887,7 @@ pub async fn enqueue_conversation_message(
     override_model_config: Option<HashMap<String, serde_json::Value>>,
 ) -> Result<QueuedConversationMessage, AppError> {
     let queue_kind = normalize_queue_kind(&queue_kind)?;
-    if request.prompt.trim().is_empty() {
+    if !queue_message_has_input(&request.prompt, request.attachment_list.as_deref()) {
         return Err(AppError::UnknownError("排队消息不能为空".to_string()));
     }
     let conversation_id = request
@@ -4740,6 +4744,16 @@ mod tests {
     use crate::db::conversation_db::{AttachmentType, Message, MessageAttachment};
     use crate::db::system_db::FeatureConfig;
     use std::collections::HashMap;
+
+    #[test]
+    fn test_queue_message_has_input_accepts_attachment_only() {
+        use super::queue_message_has_input;
+        assert!(queue_message_has_input("", Some(&[37])));
+        assert!(queue_message_has_input("正文", None));
+        assert!(!queue_message_has_input("  ", None));
+        assert!(!queue_message_has_input("", Some(&[])));
+        assert!(!queue_message_has_input("", Some(&[-1])));
+    }
 
     fn sample_attachment(hash: &str) -> MessageAttachment {
         MessageAttachment {

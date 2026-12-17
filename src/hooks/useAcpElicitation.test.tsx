@@ -63,3 +63,16 @@ it("should keep a new execution free of errors from an earlier pending submissio
     expect(result.current.decisionError).toBeNull();
     expect(result.current.questionRequest?.request_id).toBe("new");
 });
+
+it("should display the question and omit redundant option labels for a single field", async () => {
+    const request = form("format");
+    mocks.invoke.mockResolvedValueOnce([{ ...request, schema: {
+        properties: { choice: { type: "string", title: "方案", enum: ["PDF", "Markdown"] } },
+    } }]);
+    const { result } = renderHook(() => useAcpElicitation({ conversationId: 200 }));
+    await waitFor(() => expect(result.current.questionRequest?.questions[0]).toMatchObject({
+        header: "方案", question: "选择方案", options: [
+            { label: "PDF", description: "" }, { label: "Markdown", description: "" },
+        ],
+    }));
+});

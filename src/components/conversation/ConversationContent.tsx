@@ -13,6 +13,7 @@ export interface ConversationContentProps {
     resetHistory?: Message[];
     butlerBubbleMotion?: boolean;
     isMobile?: boolean;
+    quickChat?: boolean;
     // MessageList props
     allDisplayMessages: Message[];
     streamingMessages: Map<number, StreamEvent>;
@@ -64,6 +65,7 @@ const ConversationContent: React.FC<ConversationContentProps> = memo(({
     resetHistory,
     butlerBubbleMotion = false,
     isMobile = false,
+    quickChat = false,
     // MessageList props
     allDisplayMessages,
     streamingMessages,
@@ -110,6 +112,7 @@ const ConversationContent: React.FC<ConversationContentProps> = memo(({
 }) => {
     const sharedMessageListProps = {
         isMobile,
+        answerOnly: quickChat,
         allDisplayMessages,
         streamingMessages,
         shiningMessageIds,
@@ -168,6 +171,7 @@ const ConversationContent: React.FC<ConversationContentProps> = memo(({
 
     return (
         <NewChatComponent
+            quickChat={quickChat}
             selectedText={selectedText}
             selectedAssistant={selectedAssistant}
             assistants={assistants}

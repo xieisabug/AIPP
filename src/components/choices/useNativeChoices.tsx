@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { InlineInteractionItem } from "@/components/ConversationUI";
 import InlineChoicesCard from "./InlineChoicesCard";
-export function useNativeChoices(conversationId: number, enabled: boolean) {
-    const [items, setItems] = useState<{ cid: number; items: InlineInteractionItem[] }>();
+export function useNativeChoices(conversationId: number, enabled: boolean, questionId?: number) {
+    const ended = useRef(new Set<string>());
+    const [items, setItems] = useState<{ cid: number; questionId?: number; items: InlineInteractionItem[] }>();
     useEffect(() => {
         if (!conversationId || !enabled) return;
         let live = true,
@@ -12,10 +13,27 @@ export function useNativeChoices(conversationId: number, enabled: boolean) {
         async function refresh() {
             const ticket = ++revision;
             const rows = await invoke<[string, number | null][]>("list_native_choices", { conversationId });
+            // 历史比选不应计作本轮交付。跨轮未决请求仍须能作答。
+            const visible = questionId == null ? rows : await Promise.all(rows.map(async row => {
+                const [requestId, anchor] = row;
+                if (anchor != null && anchor >= questionId) return row;
+                if (ended.current.has(requestId)) return null;
+                try {
+                    const result = await invoke<{ decision?: unknown; error?: string } | null>(
+                        "get_present_choices", { conversationId, requestId });
+                    if (result?.decision || result?.error) {
+                        ended.current.add(requestId);
+                        return null;
+                    }
+                } catch {
+                    // 保留卡片，由原组件显示读取错误并允许重试。
+                }
+                return row;
+            }));
             if (live && ticket === revision)
                 setItems({
-                    cid: conversationId,
-                    items: rows.map(([id, messageId]) => ({
+                    cid: conversationId, questionId,
+                    items: visible.filter(row => row !== null).map(([id, messageId]) => ({
                         key: id,
                         requestId: id,
                         messageId,
@@ -31,6 +49,6 @@ export function useNativeChoices(conversationId: number, enabled: boolean) {
             live = false;
             void off.then((fn) => fn()).catch(console.error);
         };
-    }, [conversationId, enabled]);
-    return enabled && items?.cid === conversationId ? items.items : undefined;
+    }, [conversationId, enabled, questionId]);
+    return enabled && items?.cid === conversationId && items.questionId === questionId ? items.items : undefined;
 }

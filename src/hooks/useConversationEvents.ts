@@ -49,6 +49,8 @@ export interface UseConversationEventsOptions {
     ) => void;
     onAiResponseStart?: () => void;
     onAiResponseComplete?: () => void;
+    onEmptyResponse?: () => void;
+    onStreamEnd?: () => void;
     onError?: (errorMessage: string) => void;
     onQueuedMessageAdd?: (message: QueuedConversationMessage) => void;
     onQueuedMessageUpdate?: (message: QueuedConversationMessage) => void;
@@ -1090,6 +1092,11 @@ export function useConversationEvents(options: UseConversationEventsOptions) {
                 syncRuntimeState(completionData.conversation_id);
                 syncShineState(completionData.conversation_id);
 
+                if (!hasActiveMcpCall && !completionData.has_plan
+                    && completionData.has_response === false && completionData.has_reasoning === false) {
+                    callbacksRef.current.onEmptyResponse?.();
+                }
+                callbacksRef.current.onStreamEnd?.();
                 // 通知外部响应已完成（即便没有 response chunk）
                 callbacksRef.current.onAiResponseComplete?.();
             } else if (conversationEvent.type === "shine_state_snapshot") {

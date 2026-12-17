@@ -64,8 +64,9 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 群聊用户插话绑定发送时正在执行的每位成员。文本优先走活动回合的原生插话接口。Claude Code 按输入 UUID 确认回放，Cursor 按 SDK 回执处理，OpenCode 在同一会话追加 prompt，Kiro 和通用 ACP 使用握手声明的扩展，Antigravity CLI 1.5 起支持并发 prompt，Pi 和 Codex 沿用 steer。接口不可用、追加失败或需要携带附件时立即请求取消，确认原回合结束后在同一成员会话接续。普通模型正在生成时取消请求，已开始的工具在结果返回后带上插话继续。公开答复与检查待处理插话共用事务。排队成员开工时读取最新群消息，按已确认读取位置跳过重复回复。实现见 `db/butler_group/interjection.rs` 和 `api/butler_group_runtime/interjection.rs`。
 
-**聊天界面只有一套**（Ask 是单轮弹窗，只共用输入框）：
-- 输入框：ChatUI、管家私聊/总管家（经 `ConversationUI`）、Ask、管家群聊都直接用 `src/components/conversation/InputArea.tsx`，输入相关新功能加在这里即全部生效；各场景差异用能力 props 表达（不传 `handleChooseFile` = 不支持附件；`mentionCandidates` 替换 @ 候选，群聊传本群成员与“所有人”；`topChip` 引用条），不要再为某个场景手写输入框。发送语义各场景自理，但发送键约定一致：有内容即发送（回复中可插话/排队），空输入且在回复时为停止，空闲时点击空输入框的发送按钮会发送「继续你的工作」。
+**聊天界面只有一套**：
+- Ask 是普通聊天的精简窗口，复用 `ConversationUI` 和 `useChatInteractions`，保留顶部输入框、快速使用助手默认值与底部操作。Ask 仅展示本轮回答，正文直接铺满内容区，不显示用户消息或消息气泡。思考与执行详情放在 AskWorkspace 的过程页，成果保留在正文。AskTasks 按请求复用审批卡和问答表单，一次仅一项可操作。完整会话仍保留在普通聊天。跨窗口草稿经 `askHandoff.ts` 确认接收后清理，不能覆盖目标草稿。
+- 输入框：ChatUI、管家私聊/总管家（经 `ConversationUI`）、Ask、管家群聊都直接用 `src/components/conversation/InputArea.tsx`，输入相关新功能加在这里即全部生效；各场景差异用能力 props 表达（不传 `handleChooseFile` = 不支持附件；`mentionCandidates` 替换 @ 候选，群聊传本群成员与“所有人”；`topChip` 引用条），不要再为某个场景手写输入框。发送语义各场景自理，但发送键约定一致：有内容即发送（含纯附件，回复中可插话/排队），空输入且在回复时为停止，空闲时点击空输入框的发送按钮会发送「继续你的工作」。
 - 会话命令共用输入框的菜单和发送处理。普通聊天与管家支持 `/compact`，管家另有 `/reload`。普通模型复用摘要检查点，Agent 走原生压缩；群聊按成员执行会话处理。提示词构建与普通回合共用，入口在 `api/ai_api/context_commands.rs`。
 - 消息列表：私聊与群聊共用 `VirtuosoMessageList` + `useMessageListElements`（虚拟化、打开贴底与晚到布局跟随、发送滑动、跳转高亮、最后一轮布局）与 `useScrollManagement`、`ConversationTurnRail`；气泡统一是 `MessageItem`。群聊（`ButlerGroupTranscript.tsx`）通过 `transcriptKey`（消息分属多个成员执行会话）、`mergeAssistantMessages={false}`（不同成员不并气泡）、`renderMessageRow`（发言人/时间分隔/系统提示）、`inlineInteractionItems`（正在输入/成员提问）接入；列表层改进直接作用于两者，不要再为某个场景手写列表或滚动逻辑。发送时上一轮不得重挂载（按轮稳定包裹、合并气泡按首条 id 作 key、重拉复用未变消息对象），发送动画期间的会话事件与发送回执经 `sendMotion.ts` 的 `afterSendMotion` 延到动画结束，保留节点的长会话尾部优先挂载，细节与回归方法见 [滚动性能手册](./docs/chat-scroll-perf-playbook.md)。
 
