@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentActivityEvent } from "@/data/Conversation";
-import { AgentActivityList } from "../AgentActivityList";
+import { AgentActivityList, isExecutionDetailOnly } from "../AgentActivityList";
 
 vi.mock("@/components/magicui/shine-border", () => ({
   ShineBorder: () => <div data-testid="shine-border" />,
@@ -39,6 +39,28 @@ const buildActivity = (
 describe("AgentActivityList", () => {
   beforeEach(() => {
     commandShouldThrow = false;
+  });
+
+  it("keeps optional MCP failures in execution details and shows a collapsed AIPP warning", async () => {
+    const external = buildActivity({
+      kind: "mcpStartupWarning", status: "warning", title: "MCP 服务 jianying-mcp 启动失败",
+      metadata: { bridge: false }, output: "系统找不到指定的路径",
+    });
+    const bridge = { ...external, item_id: "bridge", metadata: { bridge: true }, title: "AIPP 工具暂不可用，仍可继续聊天" };
+    const activities = [external, bridge, buildActivity({ item_id: "command", title: "cargo check" })];
+    const { container, rerender } = render(
+      <AgentActivityList activities={activities.filter(activity => !isExecutionDetailOnly(activity))} />,
+    );
+    expect(screen.queryByText(external.title!)).not.toBeInTheDocument();
+    expect(screen.getByText("cargo check")).toBeInTheDocument();
+    expect(container.querySelector("details")).not.toHaveAttribute("open");
+    screen.getByText(bridge.title).click();
+    expect(container.querySelector("details")).toHaveAttribute("open");
+    expect(screen.getByText("系统找不到指定的路径")).toBeInTheDocument();
+    rerender(<AgentActivityList activities={JSON.parse(JSON.stringify(activities))} />);
+    expect(screen.getByText(external.title!)).toBeInTheDocument();
+    expect(container.querySelectorAll("details")).toHaveLength(2);
+    expect(screen.queryByTestId("shine-border")).not.toBeInTheDocument();
   });
 
   it("should dispatch activities to dedicated cards by kind", () => {

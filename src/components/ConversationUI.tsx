@@ -107,6 +107,7 @@ import ConversationHeader from "./conversation/ConversationHeader";
 import { FloatingWindowControls, WINDOW_HEADER_HEIGHT, dragRegionProps, useFramelessTitleBar } from "./window/WindowTitleBar";
 import ConversationExportDialog from "./conversation/ConversationExportDialog";
 import ConversationContent from "./conversation/ConversationContent";
+import { isExecutionDetailOnly } from "./conversation/AgentActivityList";
 import ConversationTurnRail, { makeTurnPreview } from "./conversation/ConversationTurnRail";
 import { visibleText } from "../utils/turnContext";
 import MobileTurnScrubber from "./conversation/MobileTurnScrubber";
@@ -1381,8 +1382,10 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         });
         const displayAgentActivities = useMemo(() => {
             const combined = new Map<string, AgentActivityEvent>();
+            const includeDetails = isAsk || showExecutionDetails;
             for (const message of allDisplayMessages) {
                 for (const activity of readPersistedAgentActivities(message)) {
+                    if (!includeDetails && isExecutionDetailOnly(activity)) continue;
                     const key = `${activity.agent_kind}:${activity.session_id ?? ""}:${activity.item_id}`;
                     const existing = combined.get(key);
                     if (!existing || existing.sequence < activity.sequence) {
@@ -1391,13 +1394,14 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 }
             }
             for (const [key, activity] of agentActivities) {
+                if (!includeDetails && isExecutionDetailOnly(activity)) continue;
                 const existing = combined.get(key);
                 if (!existing || existing.sequence < activity.sequence) {
                     combined.set(key, activity);
                 }
             }
             return combined;
-        }, [agentActivities, allDisplayMessages]);
+        }, [agentActivities, allDisplayMessages, isAsk, showExecutionDetails]);
         const transcriptActivities = useMemo(() => resultOnly
             ? new Map<string, AgentActivityEvent>()
             : displayAgentActivities, [resultOnly, displayAgentActivities]);

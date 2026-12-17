@@ -50,6 +50,9 @@ pub(crate) struct CodexComposerDefaults {
 #[path = "codex_app_server_elicitation.rs"]
 mod elicitation;
 
+#[path = "codex_app_server_mcp.rs"]
+mod mcp_startup;
+
 #[derive(Debug, Clone)]
 pub struct CodexAppServerConfig {
     /// Provider-row identity captured when this native runtime is prepared.
@@ -597,6 +600,8 @@ async fn codex_mcp_bridge_overrides(
     let mcp_db_path = MCPDatabase::db_path(app_handle)?;
     let mut proxy = ensure_proxy_server(app_handle.clone()).await?;
     proxy.token = mcp_scope.token().to_string();
+    // Only register the approval catalog once all fallible bridge preparation has succeeded.
+    let answer_window = crate::acp_mcp_bridge::native_answer_window(app_handle, payload)?;
     let selected_tools_file = mcp_scope.attach_selected_tools_file(&config.selected_mcp_tools_payload)?;
     let mut overrides = build_codex_mcp_config_overrides_with_env(
         &bridge_command,
@@ -606,7 +611,7 @@ async fn codex_mcp_bridge_overrides(
         ACP_MCP_SELECTED_TOOLS_FILE_ENV,
         &selected_tools_file.display().to_string(),
     );
-    if let Some(seconds) = crate::acp_mcp_bridge::native_answer_window(app_handle, payload)? {
+    if let Some(seconds) = answer_window {
         overrides.insert("mcp_servers.aipp.tool_timeout_sec".into(), json!(seconds));
     }
     Ok(Some(overrides))
@@ -1932,6 +1937,7 @@ fn item_identity(item: &Value) -> (String, String, Option<String>, Option<Value>
         ),
         "fileChange" => (item_id, "patch".to_string(), Some("文件变更".to_string()), Some(item.clone())),
         "contextCompaction" => (item_id, "status".to_string(), Some("压缩上下文".to_string()), None),
+        "mcpStartupWarning" => (item_id, kind, item["title"].as_str().map(str::to_owned), None),
         "mcpToolCall" | "dynamicToolCall" => (
             item_id,
             "tool".to_string(),
@@ -2391,7 +2397,8 @@ async fn spawn_process(
             match lines.next_line().await {
                 Ok(Some(line)) => {
                     // 缓冲只保留清洗后的关键行；被过滤的噪音行降级到 debug 日志，原文仍可查
-                    if record_codex_stderr(&stderr_buffer, diagnostic_redactions.sanitize(&line)) {
+                    let line = diagnostic_redactions.sanitize(&line);
+                    if record_codex_stderr(&stderr_buffer, line.clone()) {
                         error!(target = "codex_app_server", "{line}");
                     } else {
                         debug!(target = "codex_app_server", "{line}");
@@ -2554,15 +2561,15 @@ async fn run_session(
     let mut request_id = 2_u64;
     *failure_stage = AgentFailureStage::Mcp;
     let mcp_scope = crate::acp_mcp_bridge::provenance::NativeMcpScope::new(conversation_id)?;
-    let mcp_config_overrides = codex_mcp_bridge_overrides(&app_handle, conversation_id, &config, &mcp_scope)
-        .await
-        .map_err(|error| format!("Codex MCP bridge 初始化失败：{error}"))?;
+    let mut startup = mcp_startup::McpStartup::new(conversation_id, &config.env_vars);
+    let bridge = codex_mcp_bridge_overrides(&app_handle, conversation_id, &config, &mcp_scope).await;
+    let mcp_config_overrides = startup.prepare_bridge(bridge);
     *failure_stage = if stored_thread.is_some() { AgentFailureStage::Resume } else { AgentFailureStage::Initialize };
     let thread_result = open_codex_thread(
         &requests, conversation_id, &config, stored_thread.as_deref(), mcp_config_overrides,
         &mut request_id, &mut stdin, &mut lines, &mut pending_notifications,
     ).await?;
-    let application_context = codex_application_context(config.developer_instructions.as_deref().unwrap_or_default());
+    let mut application_context = codex_application_context(config.developer_instructions.as_deref().unwrap_or_default());
     let restored_session_method = stored_thread.as_ref().map(|_| "resume".to_string());
     let connection_event_id = restored_session_method
         .as_ref()
@@ -2726,6 +2733,7 @@ async fn run_session(
                         write_frame(&mut stdin, &json!({"jsonrpc":"2.0","id":frame["id"],"error":{"code":-32600,"message":"No active AIPP turn for this request"}})).await?;
                         continue;
                     }
+                    if startup.consume_status(&frame, &thread_id, None) { continue; }
                     let Some(id) = codex_background_turn(&frame, &thread_id) else { continue };
                     if finished_turns.contains(id) { continue; }
                     if *generation != *request_cancellation.signal.borrow()
@@ -2789,6 +2797,9 @@ async fn run_session(
                 request_cancellation.generation = cancellation_generation;
                 request_cancellation.source_message_id = Some(message_id);
                 request_cancellation.mcp_prompt = mcp_scope.current_prompt()?;
+                // Startup notifications often arrive while waiting for thread/start or model/list.
+                pending_notifications.retain(|frame| !startup.consume_status(frame, &thread_id, None));
+                startup.update_context(&mut application_context);
                 let turn_start_time = chrono::Utc::now();
                 // 手动压缩：改发 thread/compact/start（立即返回 {}，压缩作为一轮 turn 以通知推进）
                 let manual_compact = input.as_ref().is_some_and(|(prompt, images)| images.is_empty() && super::agent_driver::manual_compact::is_manual_compact_prompt(prompt));
@@ -2854,6 +2865,12 @@ async fn run_session(
                 let mut item_content_offsets = HashMap::<String, u64>::new();
                 let mut item_orders = HashMap::<String, u64>::new();
                 while !turn_completed || !restore.pending.is_empty() {
+                    for item in startup.take_warnings(message_id) {
+                        sequence += 1;
+                        let order = activity_order(&mut item_orders, &item);
+                        emit_activity(event_identity, &window, conversation_id, message_id, Some(&thread_id),
+                            sequence, &item, "warning", None, order);
+                    }
                     let frame = if let Some(frame) = pending_notifications.pop_front() {
                         frame
                     } else {
@@ -2960,6 +2977,10 @@ async fn run_session(
                             continue;
                         }
                         restore.acknowledge(&thread_id, &frame)?;
+                        continue;
+                    }
+                    if startup.consume_status(&frame, &thread_id, turn_id.as_deref()) {
+                        startup.update_context(&mut application_context);
                         continue;
                     }
                     if !codex_notification_matches_turn(&frame, &thread_id, turn_id.as_deref()) {
@@ -3142,20 +3163,6 @@ async fn run_session(
                                     completed_normally = turn.get("status").and_then(Value::as_str) == Some("completed");
                                     turn_completed = true;
                                 },
-                                "mcpServer/startupStatus/updated" => {
-                                    let server_name = params.get("name").and_then(Value::as_str).unwrap_or("unknown");
-                                    let status = params.get("status").and_then(Value::as_str).unwrap_or("unknown");
-                                    if status == "failed" {
-                                        let reason = params
-                                            .get("error")
-                                            .or_else(|| params.get("failureReason"))
-                                            .map(Value::to_string)
-                                            .unwrap_or_else(|| "未知错误".to_string());
-                                        return Err(format!("Codex MCP server {server_name} 启动失败：{reason}"));
-                                    } else {
-                                        debug!(conversation_id, server = server_name, status, "Codex MCP server startup status");
-                                    }
-                                }
                                 "error" => {
                                     let message = params.get("message").and_then(Value::as_str).unwrap_or("Codex app-server error");
                                     return Err(message.to_string());

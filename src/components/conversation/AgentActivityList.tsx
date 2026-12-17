@@ -8,9 +8,22 @@ import { FileActivityCard } from "./agent-activity/FileActivityCard";
 import { normalizePiActivity } from "./agent-activity/piActivity";
 import { orderAgentActivities } from "./agent-activity/activityOrder";
 
+/** Third-party startup diagnostics belong in the execution record and Ask process view. */
+export function isExecutionDetailOnly(activity: AgentActivityEvent): boolean {
+    return activity.kind === "mcpStartupWarning"
+        && (activity.metadata as { bridge?: boolean } | null)?.bridge !== true;
+}
+
 /** 按活动类型分发到专用卡片组件，与 McpToolCallRenderer 的分发模式一致 */
 const renderActivityCard = (activity: AgentActivityEvent): React.ReactNode => {
     switch (activity.kind) {
+        case "mcpStartupWarning":
+            return (
+                <details className="min-w-0 text-xs text-muted-foreground">
+                    <summary className="cursor-pointer break-words">{activity.title}</summary>
+                    <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all">{activity.output}</pre>
+                </details>
+            );
         case "file_read":
         case "file_search":
         case "file_write":
