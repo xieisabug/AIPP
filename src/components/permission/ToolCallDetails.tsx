@@ -1,13 +1,23 @@
 import type { ReactNode } from "react";
+import { ChevronDown, CodeXml, FileText, Folder, Info, Shield, Terminal } from "lucide-react";
+import { FileChangeDetails } from "./FileChangeDetails";
 import { argumentLabel, isCodeArgument, type ToolCallView } from "./toolCallView";
 
+export function PendingMcpDetails({ view, parameters }: { view: ToolCallView; parameters: string }) {
+    return <ToolCallDetails view={view}>
+        <RawRequestDetails>
+            <RawText text={parameters} />
+        </RawRequestDetails>
+    </ToolCallDetails>;
+}
+
 const codeBlockClassName =
-    "max-h-56 w-full max-w-full overflow-auto rounded-md bg-background px-2 py-1.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all";
+    "max-h-56 w-full max-w-full overflow-auto rounded-md bg-muted/50 px-3 py-2 font-mono text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]";
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
     return <div className="contents">
-        <dt className="whitespace-nowrap pt-px text-muted-foreground">{label}</dt>
-        <dd className="min-w-0 break-words text-foreground">{children}</dd>
+        <dt className="pt-px text-muted-foreground [overflow-wrap:anywhere]">{label}</dt>
+        <dd className="min-w-0 text-foreground [overflow-wrap:anywhere]">{children}</dd>
     </div>;
 }
 
@@ -15,6 +25,7 @@ function ArgumentValue({ name, value }: { name: string; value: unknown }) {
     if (typeof value === "boolean") return <>{value ? "是" : "否"}</>;
     if (typeof value === "number") return <>{value}</>;
     if (typeof value === "string") {
+        if (!value) return <code>""</code>;
         return isCodeArgument(name, value)
             ? <pre className={codeBlockClassName}>{value}</pre>
             : <span className="whitespace-pre-wrap">{value}</span>;
@@ -22,7 +33,25 @@ function ArgumentValue({ name, value }: { name: string; value: unknown }) {
     return <pre className={codeBlockClassName}>{JSON.stringify(value, null, 2)}</pre>;
 }
 
-/** 审批卡的工具调用信息：工具在最上，然后是用途和逐项参数。 */
+function toolIcon(kind: string) {
+    if (kind === "list_directory") return Folder;
+    if (kind.endsWith("_file")) return FileText;
+    if (kind === "superadmin_execute") return Shield;
+    if (["Bash", "bash", "execute_bash", "run_command", "执行命令"].includes(kind)) return Terminal;
+    return CodeXml;
+}
+
+export function ToolPanel({ title, kind, children }: { title: ReactNode; kind: string; children: ReactNode }) {
+    const Icon = toolIcon(kind);
+    return <div className="@container min-w-0 overflow-hidden rounded-lg border text-foreground">
+        <div className="flex items-center gap-2 border-b bg-muted/45 px-3.5 py-2.5 text-sm">
+            <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <div className="min-w-0 font-semibold [overflow-wrap:anywhere]">{title}</div>
+        </div>
+        {children}
+    </div>;
+}
+
 export function ToolCallDetails({ view, labels, children }: {
     view: ToolCallView;
     /** 工具自带的参数显示名，优先于内置译名。 */
@@ -31,25 +60,42 @@ export function ToolCallDetails({ view, labels, children }: {
     children?: ReactNode;
 }) {
     const aside = [view.server, view.label ? view.name : undefined].filter(Boolean).join(" · ");
-    return <div className="min-w-0 space-y-2 overflow-hidden rounded-md bg-muted p-3 text-sm">
-        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-2">
-            <Row label="工具">
-                <span className="font-medium">{view.label || view.name || "未提供工具名"}</span>
-                {aside && <span className="ml-2 break-all text-xs text-muted-foreground">{aside}</span>}
-            </Row>
-            {view.purpose && <Row label="用途">{view.purpose}</Row>}
-            {view.args.map(([key, value]) => <Row key={key} label={argumentLabel(key, labels)}>
-                <ArgumentValue name={key} value={value} />
-            </Row>)}
-        </dl>
+    const title = <>
+        <span>{view.label || view.name || "未提供工具名"}</span>
+        {aside && <span className="ml-2 text-xs font-normal text-muted-foreground">{aside}</span>}
+    </>;
+    return <div className="min-w-0 space-y-2 text-[13px] text-foreground">
+        {view.changes ? <>
+            {view.server && <p>{view.server} · {view.name}</p>}
+            {view.purpose && <p className="whitespace-pre-wrap">{view.purpose}</p>}
+            <FileChangeDetails changes={view.changes} />
+        </> : <ToolPanel kind={view.name} title={title}>
+            {(view.purpose || view.args.length > 0) && <dl className="grid grid-cols-1 items-baseline gap-x-4 gap-y-2.5 p-3.5 @xs:grid-cols-[fit-content(35%)_minmax(0,1fr)]">
+                {view.purpose && <Row label="用途">{view.purpose}</Row>}
+                {view.args.map(([key, value]) => key === "command" || key === "CommandLine"
+                    ? <div key={key} className="col-span-full min-w-0">
+                        <dt className="sr-only">命令</dt>
+                        <dd><ArgumentValue name={key} value={value} /></dd>
+                    </div>
+                    : <Row key={key} label={argumentLabel(key, labels)}>
+                        <ArgumentValue name={key} value={value} />
+                    </Row>)}
+            </dl>}
+        </ToolPanel>}
         {children}
     </div>;
 }
 
-export function RawRequestDetails({ summary = "请求详情", open, children }: { summary?: string; open?: boolean; children: ReactNode }) {
-    return <details open={open} className="text-xs text-muted-foreground">
-        <summary className="cursor-pointer select-none">{summary}</summary>
-        <div className="mt-1 space-y-1">{children}</div>
+export function RawRequestDetails({ summary = "请求详情", open, notice, children }: {
+    summary?: string; open?: boolean; notice?: ReactNode; children: ReactNode;
+}) {
+    return <details open={open} className="group/raw text-xs text-muted-foreground">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1.5 select-none hover:text-foreground pointer-coarse:min-h-11">
+            {notice && <><Info className="size-4 shrink-0" aria-hidden />{notice}</>}
+            <span className="ml-auto shrink-0">{summary}</span>
+            <ChevronDown className="size-3.5 shrink-0 group-open/raw:rotate-180" aria-hidden />
+        </summary>
+        <div className="mt-1 space-y-1.5 [overflow-wrap:anywhere]">{children}</div>
     </details>;
 }
 

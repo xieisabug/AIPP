@@ -1,3 +1,5 @@
+import { fileChanges, type FileChanges } from "./fileChanges";
+
 /** 把各通道权限请求里的工具调用整理成「工具 / 用途 / 参数」三段，供审批卡展示。 */
 export interface ToolCallView {
     /** 实际执行的工具名（已去掉 MCP 前缀与动态调用包装）。 */
@@ -8,6 +10,7 @@ export interface ToolCallView {
     server?: string;
     /** 助手说明的本次调用目的。 */
     purpose?: string;
+    changes?: FileChanges;
     args: [string, unknown][];
 }
 
@@ -30,6 +33,7 @@ const toolLabels = new Map(Object.entries({
     butler_memory: "管家长期记忆", superadmin_execute: "执行管家管理操作", superadmin_batch: "批量执行管家管理操作",
     // Claude Code 内置工具
     Bash: "运行命令", Read: "读取文件", Write: "写入文件", Edit: "编辑文件", MultiEdit: "编辑文件",
+    bash: "运行命令", run_command: "运行命令",
     Glob: "查找文件", Grep: "搜索文件内容", WebFetch: "抓取网页", WebSearch: "网络搜索", NotebookEdit: "编辑笔记本",
 }));
 
@@ -37,6 +41,10 @@ const argumentLabels = new Map(Object.entries({
     command: "命令", CommandLine: "命令", description: "说明", timeout: "超时（毫秒）", run_in_background: "后台运行",
     cwd: "工作目录", Cwd: "工作目录", file_path: "路径", path: "路径", content: "内容",
     old_string: "原内容", new_string: "新内容", replace_all: "全部替换", pattern: "匹配模式", recursive: "包含子目录",
+    Path: "路径", Target: "原内容", Replacement: "替换内容", parameters: "参数",
+    grantRoot: "写入范围", permissions: "申请权限", networkApprovalContext: "网络访问",
+    additionalPermissions: "附加权限", serverName: "服务",
+    repo: "仓库", owner: "所有者", title: "标题", body: "正文", labels: "标签",
     offset: "起始行", limit: "数量上限", bash_id: "命令编号", filter: "过滤", url: "网址", prompt: "要求",
     query: "搜索词", bot_id: "助手编号", before_message_id: "早于消息编号", assistant_id: "助手编号",
     message_id: "消息编号", group_id: "群编号", action: "操作", message: "消息",
@@ -45,7 +53,7 @@ const argumentLabels = new Map(Object.entries({
 
 /** 这些参数按代码展示（等宽、保留换行）。 */
 const codeArguments = new Set(["command", "CommandLine", "content", "old_string", "new_string", "code", "script"]);
-const commandTools = new Set(["execute_bash", "Bash"]);
+const commandTools = new Set(["execute_bash", "Bash", "bash", "run_command"]);
 
 export function argumentLabel(key: string, overrides?: Map<string, string>) {
     return overrides?.get(key) || argumentLabels.get(key) || key;
@@ -67,7 +75,7 @@ export function splitToolName(raw: string): { name: string; server?: string; reg
 
 export function describeToolCall(rawName: string, input: unknown, server?: string): ToolCallView {
     let { name, server: parsedServer } = splitToolName(rawName.trim().replace(/^Run (?=[\w.-]+$)/, ""));
-    let args: Record<string, unknown> = isRecord(input) ? { ...input } : {};
+    let args: Record<string, unknown> = isRecord(input) ? { ...input } : input === undefined ? {} : { parameters: input };
     let toolServer = server ?? parsedServer;
     // 动态 MCP 入口只是包装，展示里面真正要调用的工具和参数。
     if (name === "call_mcp_tool" && typeof args.tool_name === "string" && args.tool_name.trim()) {
@@ -86,10 +94,31 @@ export function describeToolCall(rawName: string, input: unknown, server?: strin
     };
     take("toolSummary");
     if (commandTools.has(name)) take("description");
-    const entries = Object.entries(args).filter(([, value]) => value !== undefined && value !== null && value !== "");
+    const changes = fileChanges(name, args);
+    // Antigravity 的标题也可能只是「File 路径」，不能据此推断读写方向。
+    if (!changes && name.startsWith("File ") && typeof args.Path === "string"
+        && name.slice(5).replaceAll("\\", "/") === args.Path.replaceAll("\\", "/")) {
+        name = "File";
+    }
+    const entries = Object.entries(args).filter(([, value]) => value !== undefined);
     // 代码类参数（命令、内容）放在最前，其余保持原顺序。
     entries.sort(([a], [b]) => Number(codeArguments.has(b)) - Number(codeArguments.has(a)));
-    return { name, label: toolLabels.get(name), server: toolServer, purpose, args: entries };
+    return { name, label: toolLabels.get(name), server: toolServer, purpose, changes, args: entries };
+}
+
+export function permissionQuestion(view: ToolCallView) {
+    if (view.changes) {
+        const count = view.changes.paths.size;
+        return count > 1 ? `允许修改 ${count} 个文件吗？` : "允许修改文件吗？";
+    }
+    if (view.name === "create_issue" && view.server?.toLowerCase() === "github") return "允许创建 GitHub 议题吗？";
+    if (view.label && view.label.length <= 12) return `允许${view.label}吗？`;
+    return "允许调用此工具吗？";
+}
+
+export function batchApprovalLabel(changes?: FileChanges) {
+    if (!changes || changes.blocks.length < 2) return;
+    return changes.replaceAll ? "允许全部替换" : `允许全部 ${changes.blocks.length} 处`;
 }
 
 export function parseJson(text: string | undefined): unknown {

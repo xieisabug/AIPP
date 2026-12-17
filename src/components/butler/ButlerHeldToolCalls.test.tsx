@@ -110,14 +110,17 @@ describe("ButlerHeldToolCalls", () => {
         expect(screen.getByText("允许一次").closest("button")!.disabled).toBe(false);
     });
 
-    it("should summarize parameters when collapsed and show full JSON when expanded", () => {
+    it("should summarize parameters when collapsed and show labeled fields with the original request when expanded", () => {
         render(<ButlerHeldToolCalls conversationId={7}
             mcpToolCallStates={states(call(1, "pending", 7, '{"path":"/tmp/a","recursive":true}'))} />);
         settle();
         expect(screen.getByText("path: /tmp/a · recursive: true")).toBeTruthy();
         fireEvent.click(screen.getByText("参数"));
         expect(screen.getByText("收起参数")).toBeTruthy();
-        expect(screen.getByText(/"recursive": true/)).toBeTruthy();
+        expect(screen.getByText("包含子目录")).toBeVisible();
+        expect(screen.getByText("是")).toBeVisible();
+        fireEvent.click(screen.getByText("请求详情"));
+        expect(screen.getByText(/"recursive":true/)).toBeVisible();
     });
 
     it("should mask tool name and parameters when anti-leakage is enabled", () => {

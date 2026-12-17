@@ -2,6 +2,8 @@ import React, { createContext, useState, useCallback, useMemo, useEffect, useRef
 import { Play, Loader2, CheckCircle, XCircle, Blocks, ChevronDown, ChevronUp, RotateCcw, Square, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ApprovalActions } from "./permission/ApprovalActions";
+import { PendingMcpDetails } from "./permission/ToolCallDetails";
+import { batchApprovalLabel, describeToolCall, parseJson } from "./permission/toolCallView";
 import { Badge } from "@/components/ui/badge";
 import { ShineBorder } from "@/components/magicui/shine-border";
 import { MotionMetaRow, MotionStatusSlot, MotionToolCard } from "@/components/mcp-tool-components/McpToolMotion";
@@ -269,6 +271,9 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
     const isProtocolFailureWithoutCall = !effectiveCallId && isFailed && (status === "failed" || Boolean(error));
     const shouldHideFailedActions = isFailed && continueOnToolErrorEnabled;
     const pendingApproval = executionState === "pending";
+    const approvalView = useMemo(() => pendingApproval
+        ? describeToolCall(displayToolName, parseJson(displayParameters), displayServerName)
+        : null, [pendingApproval, displayToolName, displayParameters, displayServerName]);
     const canShowExecutionActions = !pendingApproval && canExecute && !shouldHideFailedActions && !isProtocolFailureWithoutCall;
     const canReject = pendingApproval && Boolean(effectiveCallId);
     const canContinueWithError = isFailed && !shouldHideFailedActions && Boolean(effectiveCallId);
@@ -667,10 +672,10 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                 {shouldRenderDetails ? (
                     <div ref={innerContentRef} className="mt-2 space-y-2 max-w-full overflow-hidden">
                         <ToolReviewNotice callId={effectiveCallId} />
-                        <div className="max-w-full overflow-hidden">
+                        {approvalView ? <PendingMcpDetails view={approvalView} parameters={displayParameters} /> : <div className="max-w-full overflow-hidden">
                             <span className="text-xs font-medium mb-1 text-muted-foreground">参数:</span>
                             <JsonDisplay content={displayParameters} maxHeight="120px" className="mt-1" />
-                        </div>
+                        </div>}
                         {canShowExecutionActions && !showMobileActionRow && (
                             <div className="flex items-center gap-2">
                                 {isExecuting ? (
@@ -724,7 +729,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
                 <div className="mt-2">
                     <ApprovalActions source={effectiveCallId && !isReviewing ? { call_id: effectiveCallId } : undefined} disabled={isRejecting} actions={[
                         canReject && { role: "deny", onClick: handleReject },
-                        { role: "allow", onClick: handleExecute },
+                        { role: "allow", label: batchApprovalLabel(approvalView?.changes), onClick: handleExecute },
                     ]} />
                 </div>
             )}

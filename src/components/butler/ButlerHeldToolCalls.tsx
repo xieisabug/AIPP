@@ -6,7 +6,8 @@ import { ChevronRight, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 
 import { ApprovalActions } from "../permission/ApprovalActions";
-import { JsonDisplay } from "@/components/McpToolCall";
+import { PendingMcpDetails } from "../permission/ToolCallDetails";
+import { batchApprovalLabel, describeToolCall, parseJson } from "../permission/toolCallView";
 import { useAntiLeakage } from "@/contexts/AntiLeakageContext";
 import type { MCPToolCallUpdateEvent } from "@/data/Conversation";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
@@ -155,6 +156,8 @@ function HeldToolCallCard({ call, review }: { call: MCPToolCallUpdateEvent; revi
         : raw;
     const summary = useMemo(() => summarizeParameters(display.parameters), [display.parameters]);
     const hold = describeHold(review);
+    const view = useMemo(() => describeToolCall(display.toolName, parseJson(display.parameters), display.serverName),
+        [display.toolName, display.parameters, display.serverName]);
 
     const decide = useCallback(async (decision: Decision) => {
         if (decidingRef.current) return;
@@ -200,13 +203,13 @@ function HeldToolCallCard({ call, review }: { call: MCPToolCallUpdateEvent; revi
                 <span className="shrink-0">{expanded ? "收起参数" : "参数"}</span>
                 {!expanded && summary ? <span className="min-w-0 truncate font-mono" title={summary}>{summary}</span> : null}
             </button>
-            {expanded ? <JsonDisplay content={display.parameters} maxHeight="160px" className="mt-1" /> : null}
+            {expanded && <div className="mt-1"><PendingMcpDetails view={view} parameters={display.parameters} /></div>}
 
             {review?.phase === "done" && review.verdict === "manual" && <ReviewModelHint />}
             <div className="mt-2">
                 <ApprovalActions source={{ call_id: call.call_id }} disabled={deciding !== null} actions={[
                     { role: "deny", busy: deciding === "reject", onClick: () => void decide("reject") },
-                    { role: "allow", busy: deciding === "execute", onClick: () => void decide("execute") },
+                    { role: "allow", label: batchApprovalLabel(view.changes), busy: deciding === "execute", onClick: () => void decide("execute") },
                 ]} />
             </div>
         </div>

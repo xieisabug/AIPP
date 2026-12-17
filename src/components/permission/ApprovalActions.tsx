@@ -41,16 +41,18 @@ export function ApprovalActions({ actions, disabled = false, source }: {
                 {action.role === "scope" || action.role === "abort" ? action.label : action.label ?? defaultLabels[action.role]}
             </Button>
         )));
-    const negative = buttons(["cancel", "deny"]);
+    const cancel = buttons(["cancel"]);
+    const negative = buttons(["deny"]);
     const allow = available.find(a => a.role === "allow")?.onClick;
     const positive = buttons(["session", "allow"]);
     const additional = buttons(["scope", "abort"]);
     return (
         <div role="group" aria-label="审批操作" className="grid w-full min-w-0 gap-2">
-            {(negative.length > 0 || positive.length > 0) && (
+            {(cancel.length > 0 || negative.length > 0 || positive.length > 0) && (
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    {negative.length > 0 && <div className="flex max-w-full flex-wrap gap-2">{negative}</div>}
-                    {positive.length > 0 && <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
+                    {cancel.length > 0 && <div className="mr-auto flex max-w-full flex-wrap gap-2">{cancel}</div>}
+                    {negative}
+                    {positive.length > 0 && <div className={`flex max-w-full flex-wrap justify-end gap-2 ${cancel.length ? "" : "ml-auto"}`}>
                         {positive}
                         {source && allow && <GrantApproval key={source.request_id ?? source.call_id} source={source} allow={allow} disabled={disabled} />}
                     </div>}
