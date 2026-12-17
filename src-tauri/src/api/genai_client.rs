@@ -137,32 +137,9 @@ fn resolve_api_endpoint(api_type: &str, raw: Option<&str>) -> Result<ProviderEnd
     if !api_type.eq_ignore_ascii_case("vertex") {
         return resolve_provider_endpoint(raw);
     }
-    static VERTEX_URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^https://(?:([a-z0-9-]+)-)?aiplatform\.googleapis\.com/v1/projects/[a-z0-9][a-z0-9-]*/locations/([a-z0-9][a-z0-9-]*)/?$").unwrap()
-    });
-    let url = raw.unwrap_or_default().trim();
-    if url.trim_end_matches('/') == vertex::EXPRESS.trim_end_matches('/') {
-        return Ok(ProviderEndpointResolution::Custom(vertex::EXPRESS.into()));
-    }
-    let valid = VERTEX_URL.captures(url).is_some_and(|parts| {
-        let location = &parts[2];
-        let region = parts.get(1).map(|m| m.as_str());
-        if location == "global" { region.is_none() } else { region == Some(location) }
-    });
-    if !valid {
-        return Err(AppError::ProviderError("Vertex AI 需要有效的 Google Cloud 项目 ID 和匹配的区域，请在提供商设置中检查这两项。".into()));
-    }
-    resolve_provider_endpoint(Some(url))
-}
-
-pub(super) fn validate_vertex_model(code: &str) -> Result<(), String> {
-    if (code.starts_with("gemini-") || code.starts_with("claude-"))
-        && code.len() > 7
-        && code.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.@".contains(&b))
-    {
-        return Ok(());
-    }
-    Err("Vertex AI 仅支持以 gemini- 或 claude- 开头的模型 ID，请勿填写完整路径。".into())
+    genai::adapter::vertex::normalize_endpoint(raw.unwrap_or_default())
+        .map(ProviderEndpointResolution::Custom)
+        .map_err(|_| AppError::ProviderError("Vertex AI 需要有效的 Google Cloud 项目 ID 和匹配的区域，请在提供商设置中检查这两项。".into()))
 }
 
 /// 获取默认端点
@@ -271,19 +248,20 @@ pub fn create_client_with_config(
         std::collections::HashMap<String, crate::db::system_db::FeatureConfig>,
     >,
 ) -> Result<Client, AppError> {
-    let service = if api_type.eq_ignore_ascii_case("vertex")
-        && vertex::Auth::from_configs(configs).map_err(AppError::ProviderError)? == vertex::Auth::ServiceAccount
-    {
+    let vertex_auth = if api_type.eq_ignore_ascii_case("vertex") {
         let proxy = if proxy_enabled { network_proxy } else { None };
-        Some(vertex::ServiceAccount::from_configs(configs, proxy).map_err(AppError::ProviderError)?)
+        Some(vertex::configured_auth(configs, model_name, proxy).map_err(AppError::ProviderError)?)
     } else { None };
-    // The signing document never enters the transport. request_target redacts the actual bearer.
-    let redactor_configs = if service.is_some() { &[][..] } else { configs };
+    // The vault document is never a request credential. Redact the effective key
+    // from the resolved target for each Vertex request, including stream errors.
+    let redactor_configs = if vertex_auth.as_ref().is_some_and(|v| v.mode == vertex::Auth::ServiceAccount) {
+        &[][..]
+    } else { configs };
     let redactor = std::sync::Arc::new(crate::vault::config_ref::provider_redactor(redactor_configs)
         .map_err(AppError::ProviderError)?);
     create_raw_client_with_config(conversation, configs, model_name, api_type, request_mode,
         network_proxy, proxy_enabled, request_timeout, is_stream, config_feature_map)
-        .map(|inner| Client::new(inner, redactor.clone()).with_vertex_service(service))
+        .map(|inner| Client::new(inner, redactor.clone()).with_vertex_auth(vertex_auth))
         .map_err(|error| match error {
             AppError::ProviderError(detail) => AppError::ProviderError(redactor.clean(&detail)),
             other => {
@@ -321,7 +299,7 @@ fn create_raw_client_with_config(
 
     for config in configs {
         match config.name.as_str() {
-            "api_key" => {
+            "api_key" if adapter_kind != AdapterKind::Vertex => {
                 api_key = config.value.clone();
             }
             "endpoint" => {
@@ -333,23 +311,6 @@ fn create_raw_client_with_config(
 
     // 在发起任何网络请求前 fail-closed：非空但非法的 Endpoint 不得静默回退到默认外网地址
     let resolved_endpoint = resolve_api_endpoint(api_type, endpoint_raw.as_deref())?;
-    if adapter_kind == AdapterKind::Vertex {
-        let auth = vertex::Auth::from_configs(configs).map_err(AppError::ProviderError)?;
-        auth.check_endpoint(&effective_endpoint_url(&resolved_endpoint, adapter_kind)).map_err(AppError::ProviderError)?;
-        if !model_name.is_empty() {
-            auth.check_model(model_name).map_err(AppError::ProviderError)?;
-        }
-        if auth == vertex::Auth::ServiceAccount {
-            // The outer client supplies a short-lived token for each chat request.
-            api_key.clear();
-        } else if api_key.is_empty() || api_key.starts_with('{') || !api_key.bytes().all(|b| b.is_ascii_graphic()) {
-            let label = if auth == vertex::Auth::ApiKey { "Vertex AI API Key" } else { "Google Cloud OAuth 访问令牌" };
-            return Err(AppError::ProviderError(format!("请填写有效的 {label}，不含 Bearer 前缀或空白。")));
-        } else if auth == vertex::Auth::ApiKey {
-            // Express uses the Gemini wire format and x-goog-api-key at the Google publisher base.
-            adapter_kind = AdapterKind::Gemini;
-        }
-    }
     let mut skip_proxy = false;
     let mut magpie_gateway = None;
     let (resolved_endpoint, session) = if api_type == opencode_go::PROVIDER {
@@ -485,18 +446,19 @@ fn build_client(adapter_kind: AdapterKind, endpoint_url: String, api_key: String
         info!("custom headers configured");
     }
 
+    // VertexAuth supplies a complete ServiceTarget per call. A second resolver
+    // would replace its credential and break request-local redaction.
+    if adapter_kind == AdapterKind::Vertex {
+        return RawClient::builder().with_web_config(web_config).build()
+            .map_err(|error| AppError::ProviderError(format!("Failed to build genai client: {error}")));
+    }
+
     // 使用 ServiceTargetResolver 来配置端点和认证
     let target_resolver = ServiceTargetResolver::from_resolver_fn(
         move |service_target: ServiceTarget| -> Result<ServiceTarget, genai::resolver::Error> {
-            let ServiceTarget { model, auth, .. } = service_target;
+            let ServiceTarget { model, .. } = service_target;
             let endpoint = Endpoint::from_owned(endpoint_url.clone());
-            // rust-genai re-runs this resolver for a fully resolved ModelSpec::Target.
-            // Only service accounts supply their short-lived bearer at request time.
-            let auth = if adapter_kind == AdapterKind::Vertex && api_key.is_empty() {
-                auth
-            } else {
-                AuthData::from_single(api_key.clone())
-            };
+            let auth = AuthData::from_single(api_key.clone());
             let model = match &go_model {
                 Some(code) => ModelIden::new(adapter_kind, code.clone()),
                 None => ModelIden::new(adapter_kind, model.model_name),

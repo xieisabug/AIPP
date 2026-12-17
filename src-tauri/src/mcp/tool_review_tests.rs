@@ -164,7 +164,7 @@ fn model_response(text: &str) -> ChatResponse {
         provider_model_iden: genai::ModelIden::new(AdapterKind::OpenAI, "review-model"),
         stop_reason: Some(StopReason::Completed("stop".into())),
         usage: Default::default(),
-        captured_raw_body: None,
+        response_headers: None, captured_raw_body: None,
         response_id: None,
     }
 }

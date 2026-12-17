@@ -2345,9 +2345,8 @@ pub async fn ask_ai(
             stream,
             chat_options: chat_options
                 .with_normalize_reasoning_content(true)
-                .with_capture_content(capture_content)
-                .with_capture_reasoning_content(capture_reasoning_content)
-                .with_capture_tool_calls(has_available_tools), // 动态设置
+                .with_include_reasoning(capture_reasoning_content)
+                .with_stream_accumulation(capture_content || has_available_tools), // 动态设置
             client,
         };
 
@@ -2916,9 +2915,8 @@ pub(crate) async fn tool_result_continue_ask_ai_impl(
         stream,
         chat_options: chat_options
             .with_normalize_reasoning_content(true)
-            .with_capture_content(capture_content)
-            .with_capture_reasoning_content(capture_reasoning_content)
-            .with_capture_tool_calls(has_available_tools), // 动态设置
+            .with_include_reasoning(capture_reasoning_content)
+            .with_stream_accumulation(capture_content || has_available_tools), // 动态设置
         client,
     };
 
@@ -3346,9 +3344,8 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         stream,
         chat_options: chat_options
             .with_normalize_reasoning_content(true)
-            .with_capture_content(capture_content)
-            .with_capture_reasoning_content(capture_reasoning_content)
-            .with_capture_tool_calls(has_available_tools),
+            .with_include_reasoning(capture_reasoning_content)
+            .with_stream_accumulation(capture_content || has_available_tools),
         client,
     };
 
@@ -3946,9 +3943,8 @@ pub async fn regenerate_ai(
             stream,
             chat_options: chat_options
                 .with_normalize_reasoning_content(true)
-                .with_capture_content(capture_content)
-                .with_capture_reasoning_content(capture_reasoning_content)
-                .with_capture_tool_calls(has_available_tools), // 动态设置
+                .with_include_reasoning(capture_reasoning_content)
+                .with_stream_accumulation(capture_content || has_available_tools), // 动态设置
             client,
         };
 

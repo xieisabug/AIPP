@@ -72,7 +72,11 @@ pub fn configure(enabled: bool, search_servers: &[String], flash: bool, request:
         options.temperature = None;
         options.top_p = None;
     }
-    options.capture_reasoning_content = Some(!matches!(options.reasoning_effort, Some(ReasoningEffort::Zero)));
+    let include_reasoning = !matches!(options.reasoning_effort, Some(ReasoningEffort::Zero));
+    options.include_reasoning = Some(include_reasoning);
+    if include_reasoning {
+        options.stream_accumulation = Some(true.into());
+    }
 }
 
 #[cfg(test)]

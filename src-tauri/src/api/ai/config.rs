@@ -71,7 +71,7 @@ impl ConfigBuilder {
         openai_cache_context: Option<&OpenAiCacheContext>,
     ) -> ChatOptions {
         // OpenAI-compatible gateways may report usage only in the final stream frame.
-        let mut chat_options = ChatOptions::default().with_capture_usage(true);
+        let mut chat_options = ChatOptions::default().with_include_usage(true);
         if let Some(temp_str) = config_map.get("temperature") {
             if let Ok(temp) = temp_str.parse::<f64>() {
                 chat_options = chat_options.with_temperature(temp);

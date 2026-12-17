@@ -149,7 +149,7 @@ impl LightClient {
     }
 
     pub(crate) async fn complete(&self, request: ChatRequest) -> Result<Reply, String> {
-        let options = ChatOptions::default().with_capture_usage(true);
+        let options = ChatOptions::default().with_include_usage(true);
         self.complete_with_options(request, Some(&options)).await
     }
 
@@ -160,7 +160,7 @@ impl LightClient {
     ) -> Result<Reply, String> {
         match &self.channel {
             Channel::Api(client) => {
-                let default_options = ChatOptions::default().with_capture_usage(true);
+                let default_options = ChatOptions::default().with_include_usage(true);
                 let effective = options.unwrap_or(&default_options);
                 let response = client
                     .exec_chat(&self.model, request, Some(effective))

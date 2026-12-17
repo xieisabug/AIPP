@@ -57,7 +57,6 @@ sha2 = "0.10.8"
 hex = "0.4.3"
 anyhow = "1.0"
 base64 = "0.22"
-aws-lc-rs = { version = "1.16", default-features = false, features = ["aws-lc-sys", "alloc"] }
 tempfile = "3.8"
 mime_guess = "2.0"
 http-range = "0.1"
@@ -80,7 +79,7 @@ tauri-plugin-dialog = "2.7"
 tauri-plugin-clipboard-manager = { git = "https://github.com/tauri-apps/plugins-workspace", branch = "v2" }
 tauri-plugin-fs = "2.5"
 tauri-plugin-opener = { git = "https://github.com/tauri-apps/plugins-workspace", branch = "v2" }
-genai = { git = "https://github.com/xieisabug/rust-genai.git", rev = "1197cb4a0e1413e1dc24a18ceaa5c23ca8f71565" }
+genai = { git = "https://github.com/xieisabug/rust-genai.git", rev = "f2c8cdfe7ea2cc317529c4836d49dad8e6a5264e" }
 rmcp = { version = "0.16", features = [
 	"client",
 	"transport-io",

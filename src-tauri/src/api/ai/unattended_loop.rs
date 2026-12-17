@@ -678,7 +678,7 @@ async fn run_soft_wrap_up(
         Vec::new(),
     ));
     let request = build_chat_request_from_messages(&wrap_messages, ToolCallStrategy::NonNative, None).chat_request;
-    let wrap_options = ctx.chat_options.clone().with_capture_tool_calls(false);
+    let wrap_options = ctx.chat_options.clone().with_stream_accumulation(false);
     let wrap_deadline = std::cmp::min(deadline, now + Duration::from_secs(WRAP_UP_MAX_CALL_SECS));
     match ctx.quota_notice(None) {
         Ok(None) => {}

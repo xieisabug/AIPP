@@ -301,8 +301,8 @@ async fn execute_llm_loop_with_selection(
     let capture_reasoning = is_openai_like && has_tools && config_map.contains_key("reasoning_effort");
     let chat_options = ConfigBuilder::build_chat_options(&config_map, None, None)
         .with_normalize_reasoning_content(true)
-        .with_capture_reasoning_content(capture_reasoning)
-        .with_capture_tool_calls(has_tools);
+        .with_include_reasoning(capture_reasoning)
+        .with_stream_accumulation(has_tools);
     let tool_call_strategy = if has_tools { ToolCallStrategy::Native } else { ToolCallStrategy::NonNative };
     let tool_config = build_tool_config_for_mcp(&mcp_info, has_tools);
     let tool_name_mapping = tool_config.as_ref().map(|c| c.tool_name_mapping.clone()).unwrap_or_default();

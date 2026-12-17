@@ -2,6 +2,7 @@
 //! client through Deref: doing so would let a new request path bypass credential redaction.
 use crate::vault::config_ref::ProviderErrorRedactor;
 use futures::{Stream, StreamExt};
+use crate::api::vertex::{Auth, ConfiguredAuth};
 use genai::chat::{ChatOptions, ChatRequest, ChatResponse, ChatStreamEvent};
 use std::{pin::Pin, sync::Arc};
 
@@ -9,7 +10,7 @@ use std::{pin::Pin, sync::Arc};
 pub struct Client {
     inner: genai::Client,
     redactor: Arc<ProviderErrorRedactor>,
-    vertex_service: Option<Arc<crate::api::vertex::ServiceAccount>>,
+    vertex_auth: Option<Arc<ConfiguredAuth>>,
 }
 
 impl std::fmt::Debug for Client {
@@ -25,35 +26,37 @@ pub struct ChatStreamResponse {
 
 impl Client {
     pub(crate) fn new(inner: genai::Client, redactor: Arc<ProviderErrorRedactor>) -> Self {
-        Self { inner, redactor, vertex_service: None }
+        Self { inner, redactor, vertex_auth: None }
     }
 
-    pub(super) fn with_vertex_service(mut self, service: Option<crate::api::vertex::ServiceAccount>) -> Self {
-        self.vertex_service = service.map(Arc::new);
+    pub(super) fn with_vertex_auth(mut self, auth: Option<ConfiguredAuth>) -> Self {
+        self.vertex_auth = auth.map(Arc::new);
         self
     }
 
-    // Long-running tool loops can outlive an access token. Use the token actually sent
-    // for error redaction, including stream errors delivered after another refresh.
+    // Pin error redaction to the exact credential rust-genai resolved for this
+    // request, including errors delivered later by the stream.
     async fn request_target(&self, model: genai::ModelSpec) -> genai::Result<(genai::ModelSpec, Arc<ProviderErrorRedactor>)> {
-        let Some(service) = &self.vertex_service else { return Ok((model, self.redactor.clone())) };
-        let mut target = self.inner.resolve_service_target(model).await?;
-        if target.endpoint.base_url() != service.endpoint || target.model.adapter_kind != genai::adapter::AdapterKind::Vertex {
-            return Err(genai::Error::Internal("Vertex AI 服务账号请求目标与配置不匹配".into()));
+        let Some(auth) = &self.vertex_auth else { return Ok((model, self.redactor.clone())) };
+        let target = auth.credentials.target(model).await.map_err(genai::Error::Internal)?;
+        if auth.mode != Auth::ServiceAccount {
+            return Ok((target.into(), self.redactor.clone()));
         }
-        super::validate_vertex_model(&target.model.model_name.to_string()).map_err(genai::Error::Internal)?;
-        let token = service.token().await.map_err(genai::Error::Internal)?;
-        let redactor = crate::vault::config_ref::provider_redactor_with_secrets(&[], [token.as_str()])
+        let credential = target.auth.single_key_value().map_err(|_| genai::Error::Internal("无法读取请求凭据".into()))?;
+        let redactor = crate::vault::config_ref::provider_redactor_with_secrets(&[], [credential.as_str()])
             .map_err(genai::Error::Internal)?;
-        target.auth = genai::resolver::AuthData::from_single(token);
         Ok((target.into(), Arc::new(redactor)))
     }
 
     pub async fn exec_chat(&self, model: impl Into<genai::ModelSpec>, request: ChatRequest,
         options: Option<&ChatOptions>) -> genai::Result<ChatResponse> {
         let (model, redactor) = self.request_target(model.into()).await?;
-        self.inner.exec_chat(model, request, options).await
-            .map_err(|error| clean_error(error, &redactor))
+        let mut response = self.inner.exec_chat(model, request, options).await
+            .map_err(|error| clean_error(error, &redactor))?;
+        // genai 0.8 captures all HTTP response headers. Keep cookies and echoed
+        // credentials out of serializable chat results.
+        response.response_headers = None;
+        Ok(response)
     }
 
     pub async fn exec_chat_stream(&self, model: impl Into<genai::ModelSpec>, request: ChatRequest,
@@ -63,12 +66,22 @@ impl Client {
             .map_err(|error| clean_error(error, &redactor))?;
         Ok(ChatStreamResponse {
             model_iden: response.model_iden,
-            stream: Box::pin(response.stream.map(move |event| event.map_err(|error| clean_error(error, &redactor)))),
+            stream: Box::pin(response.stream.map(move |event| {
+                let mut event = event.map_err(|error| clean_error(error, &redactor))?;
+                if let ChatStreamEvent::End(end) = &mut event {
+                    end.captured_response_headers = None;
+                }
+                Ok(event)
+            })),
         })
     }
 
     pub async fn all_models(&self, adapter: genai::adapter::AdapterKind,
         config: impl Into<genai::resolver::ProviderConfig>) -> genai::Result<Vec<genai::Model>> {
+        let config = match &self.vertex_auth {
+            Some(auth) => auth.credentials.catalog(),
+            None => config.into(),
+        };
         self.inner.all_models(adapter, config).await.map_err(|error| clean_error(error, &self.redactor))
     }
 }

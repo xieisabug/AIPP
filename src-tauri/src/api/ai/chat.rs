@@ -4025,8 +4025,8 @@ pub async fn handle_non_stream_chat(
 
     // 非流式：强制捕获工具调用，便于将工具以 UI 注释形式插入
     let non_stream_options = chat_options.clone()
-        .with_capture_tool_calls(true)
-        .with_capture_reasoning_content(true)
+        .with_stream_accumulation(true)
+        .with_include_reasoning(true)
         .with_capture_raw_body(true);
 
     debug!("non_stream chat_request messages");

@@ -67,6 +67,31 @@ async fn mock_client(stream: bool) -> (Client, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
+async fn test_vertex_configured_client_uses_library_target_and_redacts_credentials() {
+    for (mode, endpoint) in [
+        ("api_key", genai::adapter::vertex::EXPRESS),
+        ("oauth", "https://aiplatform.googleapis.com/v1/projects/demo/locations/global/"),
+    ] {
+        let row = |name: &str, value: &str| LLMProviderConfig {
+            id: 1, name: name.into(), value: value.into(), llm_provider_id: 1,
+            append_location: String::new(), is_addition: false,
+        };
+        let configs = [row("endpoint", endpoint), row("api_key", SECRET), row("vertex_auth", mode)];
+        let client = create_client_with_config(None, &configs, "gemini-test", "vertex", None,
+            None, false, Some(3), false, &HashMap::new()).unwrap();
+        let (model, redactor) = client.request_target("gemini-test".into()).await.unwrap();
+        let resolved = client.inner.resolve_service_target(model).await.unwrap();
+        assert_eq!(resolved.model.adapter_kind, genai::adapter::AdapterKind::Vertex);
+        assert_eq!(resolved.endpoint.base_url(), endpoint);
+        assert_eq!(resolved.auth.single_key_value().unwrap(), SECRET);
+        assert!(!redactor.clean(SECRET).contains(SECRET));
+        if mode == "api_key" {
+            assert!(client.request_target("claude-test".into()).await.is_err());
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_provider_errors_redact_non_stream_and_model_list() {
     for models in [false, true] {
         let (client, server) = mock_client(false).await;

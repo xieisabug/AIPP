@@ -14,7 +14,7 @@ fn dsml_failure_preserves_original_text_in_message_metadata() {
     let response = ChatResponse {
         content: MessageContent::from_parts(vec![ContentPart::Text(intro.into()), ContentPart::Text(block.into())]),
         reasoning_content: None, usage: Default::default(), model_iden: model.clone(),
-        provider_model_iden: model, stop_reason: None, captured_raw_body: None, response_id: None,
+        provider_model_iden: model, stop_reason: None, response_headers: None, captured_raw_body: None, response_id: None,
     };
     let mapping = [("test__query".into(), ("test".into(), "query".into()))].into();
     let error = save_round_response(&db, conversation_id, &response, 9, "model", "group", &mapping)
@@ -134,7 +134,7 @@ fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
         content: text.to_owned().into(), reasoning_content: None, usage: Default::default(),
         model_iden: genai::ModelIden::new(genai::adapter::AdapterKind::OpenAI, "model"),
         provider_model_iden: genai::ModelIden::new(genai::adapter::AdapterKind::OpenAI, "model"),
-        stop_reason: Some(genai::chat::StopReason::Completed("stop".into())), captured_raw_body: None, response_id: None,
+        stop_reason: Some(genai::chat::StopReason::Completed("stop".into())), response_headers: None, captured_raw_body: None, response_id: None,
     };
     let call = response("<mcp_tool_call><server_name>test</server_name><tool_name>query</tool_name><parameters>{}</parameters></mcp_tool_call>");
     let broken = "准备查询。\r\n<mcp_tool_call><server_name>test</server_name><tool_name>query</tool_name><parameters>{bad}</parameters></mcp_tool_call>";

@@ -386,7 +386,7 @@ fn sync_preset_models(db: &LLMDatabase, provider_id: i64, catalog: impl FnOnce()
 fn vertex_catalog(db: &LLMDatabase, provider_id: i64, presets: Vec<genai::Model>) -> rusqlite::Result<Vec<LlmModel>> {
     let mut rows = db.get_llm_models(provider_id.to_string())?;
     let configs = db.get_llm_provider_config(provider_id)?;
-    let auth = vertex::Auth::from_configs(&configs).map_err(rusqlite::Error::InvalidParameterName)?;
+    let auth = vertex::auth_mode(&configs).map_err(rusqlite::Error::InvalidParameterName)?;
     for model in presets {
         if auth.check_model(&model.id).is_err() { continue; }
         if !rows.iter().any(|row| row.3 == model.id.as_str()) {
@@ -526,7 +526,7 @@ pub async fn add_llm_model(
     let llm_provider = db.get_llm_provider(llm_provider_id).map_err(|e| e.to_string())?;
     if llm_provider.api_type == "vertex" {
         let configs = db.get_llm_provider_config(llm_provider_id).map_err(|e| e.to_string())?;
-        vertex::Auth::from_configs(&configs)?.check_model(&code)?;
+        vertex::auth_mode(&configs)?.check_model(&code)?;
     }
     let code_str = code.clone();
     let saved = db.get_model_request_mode(llm_provider_id, &code).map_err(|e| e.to_string())?;
@@ -991,7 +991,7 @@ pub async fn update_selected_models(
 
     if llm_provider.api_type == "vertex" {
         let configs = db.get_llm_provider_config(llm_provider_id).map_err(|e| e.to_string())?;
-        let auth = vertex::Auth::from_configs(&configs)?;
+        let auth = vertex::auth_mode(&configs)?;
         let existing = db.get_llm_models(llm_provider_id.to_string()).map_err(|e| e.to_string())?;
         for model in selected_models.iter().filter(|m| m.is_selected) {
             // Keep saved Claude rows when temporarily switching to Express, but reject new ones.
@@ -1072,7 +1072,7 @@ pub async fn export_llm_provider(
     let configs = db.get_llm_provider_config(provider_id).map_err(|e| e.to_string())?;
 
     // Extract endpoint and api_key from configs
-    if provider.api_type == "vertex" && vertex::Auth::from_configs(&configs)? == vertex::Auth::ServiceAccount {
+    if provider.api_type == "vertex" && vertex::auth_mode(&configs)? == vertex::Auth::ServiceAccount {
         return Err("服务账号私钥不能通过提供商分享码导出，请在目标设备上配置凭据保险箱。".into());
     }
     let mut endpoint = None;

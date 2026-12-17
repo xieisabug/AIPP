@@ -448,7 +448,7 @@ async fn test_live_peer_review_history() {
             .exec_chat(
                 &model,
                 ChatRequest::from_user(prompt).with_tools(vec![tool]),
-                Some(&ChatOptions::default().with_max_tokens(1500).with_capture_tool_calls(true)),
+                Some(&ChatOptions::default().with_max_tokens(1500).with_stream_accumulation(true)),
             )
             .await
             .unwrap();

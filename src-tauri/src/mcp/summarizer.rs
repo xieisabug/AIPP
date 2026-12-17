@@ -1197,7 +1197,7 @@ impl<'a> BatchContext<'a> {
         .chat_request;
 
         let options = ChatOptions::default()
-            .with_capture_usage(true)
+            .with_include_usage(true)
             .with_max_tokens(max_tokens.min(self.budget.max_output_tokens));
 
         let mut attempts = 0u32;

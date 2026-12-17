@@ -28,7 +28,7 @@ fn test_vertex_preserves_custom_models_when_refreshing_presets() {
     connection.validate().unwrap();
     save_vertex_connection(&db, id, &connection).unwrap();
     let configs = db.get_llm_provider_config(id).unwrap();
-    assert_eq!(vertex::Auth::from_configs(&configs).unwrap().name(), "api_key");
+    assert_eq!(vertex::auth_mode(&configs).unwrap().name(), "api_key");
     assert!(configs.iter().any(|c| c.name == "api_key" && c.value == "fixture-key"));
     let models = vertex_catalog(&db, id, vec![
         genai::Model::from_capabilities(genai::adapter::AdapterKind::Vertex, "claude-new")

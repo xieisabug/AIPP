@@ -788,8 +788,8 @@ async fn run_api_loop(input: ApiLoop<'_>) -> Result<AgenticLoopResult, String> {
     let capture_reasoning_content = is_openai_like && has_available_tools && config_map.contains_key("reasoning_effort");
     let chat_options = ConfigBuilder::build_chat_options(&config_map, None, None)
         .with_normalize_reasoning_content(true)
-        .with_capture_reasoning_content(capture_reasoning_content)
-        .with_capture_tool_calls(has_available_tools);
+        .with_include_reasoning(capture_reasoning_content)
+        .with_stream_accumulation(has_available_tools);
     let tool_call_strategy = if has_available_tools { ToolCallStrategy::Native } else { ToolCallStrategy::NonNative };
     let tool_config = build_tool_config_for_mcp(mcp_info, has_available_tools);
     let tool_name_mapping = tool_config.as_ref().map(|c| c.tool_name_mapping.clone()).unwrap_or_default();
