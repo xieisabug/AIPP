@@ -152,3 +152,18 @@ fn test_butler_peer_timeline_keeps_direct_reply_out_of_requester_view() {
     assert_eq!(receiver[0]["task_reply"],true);
     assert_eq!(receiver[0]["outgoing"],true);
 }
+
+#[test]
+fn test_reset_history_main_dispatch_and_late_delivery_do_not_repeat() {
+    let conn = task_fixture();
+    conn.execute_batch("INSERT INTO conversation VALUES (50,1,'butler_main',NULL,NULL,NULL,'2026-11-05 01:00:04');
+        UPDATE butler_task_definition SET butler_conversation_id=50;
+        UPDATE conversation SET butler_task_status='succeeded' WHERE id=30;
+        INSERT INTO butler_task_result VALUES(30,'2026-11-05 01:00:11',NULL,'完成',NULL,NULL);").unwrap();
+    let old = task_posts_in_segment(&conn, 10, &HashMap::new(), Some((50,50))).unwrap();
+    assert_eq!(old.len(), 1);
+    assert!(!old[0].task_reply);
+    let current = posts(&conn, 50);
+    assert_eq!(current.as_array().unwrap().len(), 1);
+    assert_eq!(current[0]["task_reply"], true);
+}

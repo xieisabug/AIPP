@@ -1,5 +1,6 @@
 pub mod butler_approval;
 pub(crate) mod butler_contact;
+pub(crate) mod butler_reset_history;
 pub mod butler_group;
 pub mod butler_group_reactions;
 pub mod group_apps;

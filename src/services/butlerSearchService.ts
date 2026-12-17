@@ -3,6 +3,7 @@ import type { ButlerMessageSearchHit } from "../data/Conversation";
 
 interface RawButlerSearchHit {
     message_id: number;
+    current_conversation_id?: number;
     conversation_id: number;
     conversation_kind: ButlerMessageSearchHit["conversation_kind"];
     conversation_name: string;
@@ -33,6 +34,7 @@ export async function searchButlerMessages(
     const rows = await invoke<RawButlerSearchHit[]>("search_butler_messages", { query: trimmed, limit, offset });
     return rows.map(row => ({
         conversation_id: row.conversation_id,
+        current_conversation_id: row.current_conversation_id,
         conversation_name: butlerGroupName(row.conversation_kind, row.conversation_name, mainConversationId, row.conversation_id),
         assistant_name: row.bot_name,
         message_id: row.message_id,

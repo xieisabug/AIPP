@@ -787,7 +787,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                 title="管家能力熔断开关"
                                 description="发生异常时可单独暂停某类新执行，保留已有记录与停止操作；重新开启后未过期排队工作可继续。"
                             >
-                                {renderToggleRow("butler_task_dispatch_enabled", "新建独立任务", "允许总管家派发需要独立上下文的后台任务。")}
                                 {renderToggleRow("butler_peer_collaboration_enabled", "发起成员协作", "关闭后不启动新的助手间协作请求；已有答复与回执仍正常返回。")}
                                 {renderToggleRow("butler_work_continuation_enabled", "继续执行已有工作", "关闭后保留排队的续接要求，不再启动后续执行。")}
                             </SettingsGroup>

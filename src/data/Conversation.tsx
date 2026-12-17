@@ -41,6 +41,8 @@ export interface Message {
     butler_live_item_key?: string;
     butler_report_request_id?: string;
     butler_published_reports?: PublishedButlerReport[];
+    /** Display-only row in the history preceding a context reset. */
+    butler_archive?: boolean;
     butler_posts?: import("../components/butler/butlerTimeline").PeerPost[];
     /** Native agents can store commentary and the final answer in the same response. */
     butler_final_text?: string | null;
@@ -626,7 +628,8 @@ export interface ConversationSearchHit {
 
 /** 管家窗口搜索命中：在通用命中基础上携带跳转所需的会话类型与助手 */
 export interface ButlerMessageSearchHit extends ConversationSearchHit {
-    /** butler_contact_archive：用户重开私聊时归档的旧私聊（只读查看） */
+    /** 归档属于一条可验证的重置历史时，定位到对应的当前私聊。 */
+    current_conversation_id?: number;
     conversation_kind: "butler_main" | "butler_contact" | "butler_contact_archive" | "butler_task" | "butler_group";
     assistant_id: number | null;
 }

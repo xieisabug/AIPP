@@ -5,7 +5,7 @@ fn fixture() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("
         CREATE TABLE conversation(id INTEGER PRIMARY KEY,assistant_id INTEGER,name TEXT,conversation_kind TEXT,updated_time TEXT,
-            butler_task_status TEXT,butler_task_finalized_at TEXT,butler_task_summary TEXT,created_time TEXT);
+            butler_task_status TEXT,butler_task_finalized_at TEXT,butler_task_summary TEXT,created_time TEXT,reset_from_uuid TEXT);
         CREATE TABLE message(id INTEGER PRIMARY KEY,conversation_id INTEGER,message_type TEXT,content TEXT,metadata_json TEXT,
             created_time TEXT DEFAULT CURRENT_TIMESTAMP,finish_time TEXT,tool_calls_json TEXT);
         CREATE TABLE butler_task_definition(id INTEGER PRIMARY KEY,task_conversation_id INTEGER,butler_conversation_id INTEGER,
@@ -31,7 +31,7 @@ fn test_quote_context_carries_identity_and_safe_continuation_rules() {
     let context = turn_context_with(&conn, 20, Some(&quote)).unwrap();
     let prefix = context.prefix.unwrap();
     assert!(prefix.contains("ref=\"task:41\"") && prefix.contains("周报正文"));
-    assert!(prefix.contains("不要重新执行") && prefix.contains("continue_work") && prefix.contains("不会恢复原工作的临时授权"));
+    assert!(prefix.contains("不要重新执行") && !prefix.contains("continue_work") && prefix.contains("不会恢复原工作的临时授权"));
     assert!(!prefix.contains("月报"), "只带入被引用工作的上下文");
     assert_eq!(context.metadata.unwrap()["quote"]["ref"], "task:41");
 }
@@ -233,4 +233,23 @@ fn test_reply_quote_is_in_system_prompt_and_only_falls_back_once_for_legacy_sess
         ("user", "上一句\n<aipp_turn_context>\n<reply_quote>...</reply_quote>\n</aipp_turn_context>"),
     ];
     assert_eq!(legacy_reply_quote_reminder("butler_contact", &already_reminded, false), None);
+}
+
+#[test]
+fn test_reset_history_automatic_task_context_only_for_new_deliveries() {
+    let conn = fixture();
+    conn.execute_batch("UPDATE conversation SET reset_from_uuid='previous', created_time='2026-11-07 01:00:00' WHERE id IN (10,20);
+        UPDATE butler_task_definition SET created_time='2026-11-07 00:10:00';
+        UPDATE butler_task_result SET created_time='2026-11-07 00:30:00'").unwrap();
+    for id in [10, 20] {
+        assert!(turn_context_with(&conn, id, None).unwrap().prefix.is_none());
+        let quote = WorkQuote { kind: "task".into(), id: 41 };
+        let quoted = turn_context_with(&conn, id, Some(&quote)).unwrap().prefix.unwrap();
+        assert!(quoted.contains("周报正文") && !quoted.contains("continue_work"));
+    }
+    conn.execute("UPDATE butler_task_result SET created_time='2026-11-07 01:10:00'", []).unwrap();
+    for id in [10, 20] {
+        let prefix = turn_context_with(&conn, id, None).unwrap().prefix.unwrap();
+        assert!(prefix.contains("周报正文") && !prefix.contains("月报"));
+    }
 }

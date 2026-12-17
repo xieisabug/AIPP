@@ -1,3 +1,4 @@
+import { readPersistedAgentActivities, useResetHistory } from "./butler/useResetHistory";
 import { CLAUDE_PERMISSION_MODES, SESSION_PERMISSION_OPTIONS, isRiskyPermission } from "@/data/agentPermissions";
 import { useClaudeComposerPermissions } from "@/hooks/useClaudeComposerPermissions";
 import { useCodexComposerSettings } from "@/hooks/useCodexComposerSettings";
@@ -332,6 +333,7 @@ interface ConversationUIProps {
     allowFeishuDebugResend?: boolean;
     windowLabel?: string;
     showExecutionDetails?: boolean;
+    butlerThreadKey?: string;
     busySendBehavior?: "queue" | "interrupt";
     /** 只读查看（如管家搜索打开的归档会话）：隐藏输入框，禁止重新生成/编辑等会改写会话的操作 */
     readOnly?: boolean;
@@ -341,30 +343,7 @@ interface ConversationUIProps {
 const EMPTY_GENERATION_GROUPS = new Map<string, any>();
 const EMPTY_GROUP_ROOT_MESSAGE_IDS = new Map<string, number>();
 const showAllMessageVersions = () => ({ shouldShow: true });
-const persistedAgentActivitiesCache = new WeakMap<Message, AgentActivityEvent[]>();
 const MAX_PLUGIN_MESSAGE_ACTION_CACHE_ENTRIES = 500;
-
-function readPersistedAgentActivities(message: Message): AgentActivityEvent[] {
-    const cached = persistedAgentActivitiesCache.get(message);
-    if (cached) {
-        return cached;
-    }
-    let activities: AgentActivityEvent[] = [];
-    if (message.metadata_json) {
-        try {
-            const metadata = JSON.parse(message.metadata_json) as {
-                agent_activities?: AgentActivityEvent[];
-            };
-            activities = (metadata.agent_activities ?? []).filter(
-                (activity) => activity?.item_id && activity.agent_kind,
-            );
-        } catch {
-            activities = [];
-        }
-    }
-    persistedAgentActivitiesCache.set(message, activities);
-    return activities;
-}
 
 const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
     (
@@ -388,6 +367,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             allowFeishuDebugResend = false,
             windowLabel = "chat_ui",
             showExecutionDetails = false,
+            butlerThreadKey,
             busySendBehavior = "queue",
             readOnly: externalReadOnly = false,
             onPreviewFileContextClick,
@@ -1422,6 +1402,9 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             return restoreTranscriptPosition(container, saved.fraction, syncScrollState);
         }, [conversationId, resultOnly, scrollContainerRef, syncScrollState]);
         const [pendingScrollMessageId, setPendingScrollMessageId] = useState<number | null>(null);
+        const historyThread = resultOnly && !readOnly ? butlerThreadKey : undefined;
+        const resetHistory = useResetHistory(historyThread, Number(conversationId || 0), transcript, scrollContainerRef,
+            pendingScrollMessageId, !isLoadingShow && String(conversation?.id) === conversationId);
         const [pendingScrollAlign, setPendingScrollAlign] = useState<MessageScrollAlign>("center");
         // 点击引用标签：滚到被引用的那条消息并闪烁提示（与消息定位共用同一条滚动链路）。
         const jumpToQuotedMessage = useCallback((messageId: number) => {
@@ -1742,7 +1725,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // 纯附件（只有图片/文件、没有正文）也是一次提问，必须有刻度。
         const userTurns = useMemo(
             () =>
-                transcript
+                [...resetHistory.rows, ...transcript]
                     .filter(
                         (m) =>
                             m.message_type === "user" &&
@@ -1751,9 +1734,9 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     )
                     .map((m) => ({
                         id: m.id,
-                        preview: makeTurnPreview(m.content ?? ""),
+                        preview: makeTurnPreview(visibleText(m.content ?? "")),
                     })),
-            [transcript],
+            [resetHistory.rows, transcript],
         );
 
         // 智能聚焦逻辑 - 无延迟版本
@@ -1902,6 +1885,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 const accepted = acceptPersistedSnapshot(result, snapshotRevision);
                 if (!accepted) return;
                 setConversation(result.conversation);
+                resetHistory.invalidate();
                 // The local run has finished: the persisted snapshot is authoritative,
                 // including remote edits that shorten content or delete messages.
                 clearStreamingMessages();
@@ -2480,7 +2464,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         // 按消息缓存管家引用按钮，保持历史消息的 messageActions 引用稳定。
         const quoteActionCacheRef = useRef(new Map<number, { plugin: React.ReactNode; content: string; rendered: React.ReactNode }>());
         const renderMessageActionsWithQuote = useCallback((message: Message) => {
-            const plugin = renderPluginMessageActions(message);
+            const plugin = message.butler_archive ? null : renderPluginMessageActions(message);
             if (!butlerQuoteAvailable || readOnly || !isQuotableMessage(message)) return plugin;
             const cache = quoteActionCacheRef.current;
             const cached = cache.get(message.id);
@@ -2885,6 +2869,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 conversationId={viewConversationId}
                                 // MessageList props
                                 allDisplayMessages={transcript}
+                                resetHistory={resetHistory.rows}
                                 streamingMessages={resultOnly ? EMPTY_STREAMS : streamingMessages}
                                 shiningMessageIds={shiningMessageIds}
                                 shiningMcpCallId={shiningMcpCallId}
@@ -2911,7 +2896,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 onContinueAgentPlan={readOnly ? undefined : handleContinueAgentPlan}
                                 onApproveAgentPlan={readOnly ? undefined : handleApproveAgentPlan}
                                 scrollContainerRef={scrollContainerRef}
-                                pendingScrollMessageId={pendingScrollMessageId}
+                                pendingScrollMessageId={resetHistory.searching ? null : pendingScrollMessageId}
                                 pendingScrollAlign={pendingScrollAlign}
                                 clearPendingScrollMessageId={setPendingScrollMessageId}
                                 setShiningMessageIds={setShiningMessageIds}

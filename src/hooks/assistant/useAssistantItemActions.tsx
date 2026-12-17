@@ -51,17 +51,17 @@ export function useAssistantItemActions({ onEdit, onCopied, onReset }: {
                 await onReset(assistant);
             } else await invoke("delete_assistant", { assistantId: assistant.id });
             setConfirmation(null);
-            toast.success(action === "reset" ? "旧私聊已归档，已开始新会话" : "删除助手成功");
-        } catch (error) { toast.error(`${action === "reset" ? "重开新会话" : "删除助手"}失败（助手 ${assistant.id}）：${String(error)}`); }
+            toast.success(action === "reset" ? "已清空上下文" : "删除助手成功");
+        } catch (error) { toast.error(`${action === "reset" ? "重置上下文" : "删除助手"}失败（助手 ${assistant.id}）：${String(error)}`); }
         finally { busy.current = false; }
     };
     const dialogs = <>
         <EditAssistantDialog isOpen={!!editing} currentAssistant={editing} onClose={() => setEditing(null)}
             onSave={detail => invoke("save_assistant", { assistantDetail: detail })} onAssistantUpdated={setEditing} />
         <ShareDialog title="助手配置" shareCode={shareCode ?? ""} isOpen={shareCode !== null} onClose={() => setShareCode(null)} />
-        <ConfirmDialog isOpen={!!confirmation} title={confirmation?.action === "reset" ? "重开新会话" : "删除助手"}
+        <ConfirmDialog isOpen={!!confirmation} title={confirmation?.action === "reset" ? "重置上下文" : "删除助手"}
             confirmText={confirmation?.action === "reset"
-                ? `确认重开与「${confirmation.assistant.name}」的私聊？旧私聊会归档：仍可在管家搜索中只读查看，助手检索历史时也能找到并知道它已归档。正在进行的回复和协作会停止，长期记忆不受影响。`
+                ? `确认重置「${confirmation.assistant.name}」的上下文？正在进行的回复和协作会停止，聊天记录和长期记忆保留。`
                 : `确认删除「${confirmation?.assistant.name}」？助手配置将被删除，已有对话转移到快速使用助手，此操作不可恢复。`}
             onConfirm={() => { void confirm(); }} onCancel={() => { if (!busy.current) setConfirmation(null); }} />
     </>;

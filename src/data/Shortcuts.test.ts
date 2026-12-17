@@ -12,7 +12,7 @@ describe("shortcut registry", () => {
         expect(getActionsByWindow("butler")).toEqual([
             expect.objectContaining({
                 id: "butler.new",
-                label: "重开新会话",
+                label: "重置上下文",
                 defaultShortcut: "Mod+N",
             }),
             expect.objectContaining({

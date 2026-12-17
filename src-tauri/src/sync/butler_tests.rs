@@ -186,6 +186,27 @@ impl Device {
 }
 
 #[test]
+fn test_reset_history_sync_resolves_uuid_after_local_id_remap() {
+    let source = Device::new();
+    let target = Device::new();
+    for device in [&source, &target] {
+        crate::db::conversation_identity::initialize(&device.db, None).unwrap();
+        crate::db::butler_contact::initialize(&device.db).unwrap();
+    }
+    source.db.execute_batch("INSERT INTO assistant VALUES(1,'写作');
+        INSERT INTO conversation(id,name,assistant_id,conversation_kind,created_time) VALUES
+        (1,'旧',1,'butler_contact_archive','2026-12-01'),(2,'当前',1,'butler_contact','2026-12-07');").unwrap();
+    crate::db::butler_reset_history::link(&source.db, 2, 1).unwrap();
+    target.db.execute("INSERT INTO conversation(id,name,conversation_kind) VALUES(55,'其他','normal')", []).unwrap();
+    let mut changes = source.changes();
+    changes.reverse();
+    target.receive(&changes);
+    let id = |name: &str| target.db.query_row("SELECT id FROM conversation WHERE name=?1", [name], |r| r.get::<_,i64>(0)).unwrap();
+    assert_ne!(id("旧"), 1);
+    assert!(crate::db::butler_reset_history::contains(&target.db, id("当前"), id("旧")).unwrap());
+}
+
+#[test]
 fn test_contact_recovery_sync_uses_uuid_for_ties_and_preserves_unread_source() {
     let source = Device::new();
     let target = Device::new();

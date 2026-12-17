@@ -74,7 +74,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
         id: "butler-controls",
         title: "管家协作与任务熔断开关",
         section: "总管家",
-        description: "独立启停新建独立任务、发起成员协作与继续已有工作",
+        description: "独立启停成员协作与继续已有工作",
         keywords: ["dispatch", "peer", "collaboration", "continuation", "任务", "协作", "续接", "熔断"],
         menu: "butler-config",
         subNav: "advanced#butler-controls",

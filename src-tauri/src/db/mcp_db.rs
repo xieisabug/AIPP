@@ -1644,13 +1644,20 @@ impl MCPDatabase {
         &self,
         conversation_id: i64,
     ) -> Result<Vec<MCPToolCall>> {
+        self.get_mcp_tool_calls_for_page(conversation_id, None)
+    }
+
+    pub(crate) fn get_mcp_tool_calls_for_page(
+        &self, conversation_id: i64, ids: Option<&[i64]>,
+    ) -> Result<Vec<MCPToolCall>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, conversation_id, message_id, server_id, server_name, tool_name, 
              parameters, status, result, error, created_time, started_time, finished_time, llm_call_id, assistant_message_id, subtask_id
-             FROM mcp_tool_call WHERE conversation_id = ? ORDER BY created_time DESC"
+             FROM mcp_tool_call WHERE conversation_id = ?1
+             AND (?2 IS NULL OR coalesce(assistant_message_id,message_id) IN (SELECT value FROM json_each(?2))) ORDER BY created_time DESC"
         )?;
 
-        let calls = stmt.query_map([conversation_id], |row| {
+        let calls = stmt.query_map(rusqlite::params![conversation_id, ids.map(|ids| serde_json::json!(ids).to_string())], |row| {
             Ok(MCPToolCall {
                 id: row.get(0)?,
                 conversation_id: row.get(1)?,

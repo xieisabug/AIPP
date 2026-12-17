@@ -4,7 +4,6 @@ use tauri::AppHandle;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ButlerCapability {
-    TaskDispatch,
     PeerCollaboration,
     WorkContinuation,
 }
@@ -12,7 +11,6 @@ pub(crate) enum ButlerCapability {
 impl ButlerCapability {
     pub(crate) fn key(self) -> &'static str {
         match self {
-            Self::TaskDispatch => "butler_task_dispatch_enabled",
             Self::PeerCollaboration => "butler_peer_collaboration_enabled",
             Self::WorkContinuation => "butler_work_continuation_enabled",
         }
@@ -20,7 +18,6 @@ impl ButlerCapability {
 
     fn label(self) -> &'static str {
         match self {
-            Self::TaskDispatch => "新建独立任务",
             Self::PeerCollaboration => "发起成员协作",
             Self::WorkContinuation => "继续执行已有工作",
         }

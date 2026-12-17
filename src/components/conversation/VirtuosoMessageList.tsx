@@ -1,3 +1,5 @@
+import { ResetHistoryPrefix } from "./ResetHistoryPrefix";
+import type { Message } from "@/data/Conversation";
 import { rowIdentity } from "@/utils/composerMessage";
 import { useButlerReplyEntry } from "./useButlerReplyEntry";
 import { useOpeningMessage } from "./useOpeningMessage";
@@ -47,6 +49,7 @@ interface VirtuosoMessageListProps extends UseMessageListElementsProps {
     openingMessageId?: number;
     openingSpacer?: React.RefObject<HTMLDivElement | null>;
     pagedAtOpen?: boolean;
+    resetHistory?: Message[];
     butlerBubbleMotion?: boolean;
     /** A persisted sync snapshot can add user turns from another device. */
     syncedHistory?: boolean;
@@ -401,13 +404,14 @@ function scheduleHighlightAttempt({
     return () => cancelAnimationFrame(frame);
 }
 
-const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
+const ActiveMessageList: React.FC<VirtuosoMessageListProps> = ({
     conversationId,
     transcriptKey,
     historyLoaded = false,
     openingMessageId, openingSpacer, pagedAtOpen = false,
     butlerBubbleMotion = false,
     syncedHistory = false,
+    resetHistory,
     scrollContainerRef,
     pendingScrollMessageId,
     navigationRequest = 0,
@@ -1319,12 +1323,15 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         const targetIsLive = liveItems.some((item) =>
             itemMatchesMessageId(item, pendingScrollMessageId),
         );
-        if (targetIsLive || retainHistory) {
+        const archived = resetHistory?.some(row => row.id === pendingScrollMessageId);
+        if (targetIsLive || retainHistory || archived) {
             const existingTarget = container.querySelector(
                 `[data-message-id='${pendingScrollMessageId}']`,
             ) as HTMLElement | null;
             if (existingTarget) {
-                scrollMessageIntoView(existingTarget, pendingScrollAlign, container);
+                // A distant virtualized destination must be reached before its
+                // temporary search range is released by the highlight callback.
+                scrollMessageIntoView(existingTarget, pendingScrollAlign, container, archived ? "instant" : "smooth");
             } else {
                 container.scrollTo({
                     top: Math.max(0, container.scrollHeight - container.clientHeight),
@@ -1371,6 +1378,7 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         liveItems,
         pendingScrollMessageId,
         pendingScrollAlign,
+        resetHistory,
         effectiveScrollParent,
         setShiningMessageIds,
         retainHistory,
@@ -1458,5 +1466,17 @@ const VirtuosoMessageList: React.FC<VirtuosoMessageListProps> = ({
         </SendLayoutSnapshot>
     );
 };
+
+function VirtuosoMessageList(props: VirtuosoMessageListProps) {
+    const { resetHistory, conversationId, scrollContainerRef, pendingScrollMessageId } = props;
+    return <>
+        {!!resetHistory?.length && (
+            <ResetHistoryPrefix key={conversationId} rows={resetHistory} container={scrollContainerRef.current}
+                highlight={props.shiningMessageIds} target={pendingScrollMessageId} actions={props.renderMessageActions}
+                empty={!props.allDisplayMessages.length} />
+        )}
+        <ActiveMessageList {...props} />
+    </>;
+}
 
 export default React.memo(VirtuosoMessageList);

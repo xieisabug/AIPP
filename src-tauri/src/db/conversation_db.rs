@@ -77,10 +77,6 @@ where
     }
 }
 
-fn serialize_string_array(value: &[String]) -> Result<String> {
-    serde_json::to_string(value).map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
-}
-
 fn deserialize_string_array(index: usize, raw: String, column_name: &str) -> Result<Vec<String>> {
     serde_json::from_str::<Vec<String>>(&raw).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(
@@ -698,12 +694,10 @@ impl ConversationRepository {
             Ok(())
         })
     }
-}
 
-impl Repository<Conversation> for ConversationRepository {
-    #[instrument(level = "debug", skip(self, conversation), fields(name = conversation.name))]
-    fn create(&self, conversation: &Conversation) -> Result<Conversation> {
+    pub(crate) fn create_with_previous(&self, conversation: &Conversation, previous: Option<i64>) -> Result<Conversation> {
         self.with_serialized_write(|conn| {
+            let uuid = previous.map(|id| super::conversation_identity::get(conn, id)).transpose()?;
             conn.execute(
                 "INSERT INTO conversation (
                     name,
@@ -717,8 +711,8 @@ impl Repository<Conversation> for ConversationRepository {
                     channel_source,
                     butler_task_status,
                     butler_task_summary,
-                    butler_task_finalized_at, assistant_type_revision
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                    butler_task_finalized_at, reset_from_uuid, assistant_type_revision
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
                     coalesce((SELECT revision FROM assistant_chat_revision WHERE assistant_id=?2),0))",
                 (
                     &conversation.name,
@@ -733,6 +727,7 @@ impl Repository<Conversation> for ConversationRepository {
                     &conversation.butler_task_status,
                     &conversation.butler_task_summary,
                     &conversation.butler_task_finalized_at,
+                    uuid,
                 ),
             )?;
             let id = conn.last_insert_rowid();
@@ -753,6 +748,13 @@ impl Repository<Conversation> for ConversationRepository {
                 butler_task_finalized_at: conversation.butler_task_finalized_at,
             })
         })
+    }
+}
+
+impl Repository<Conversation> for ConversationRepository {
+    #[instrument(level = "debug", skip(self, conversation), fields(name = conversation.name))]
+    fn create(&self, conversation: &Conversation) -> Result<Conversation> {
+        self.create_with_previous(conversation, None)
     }
 
     #[instrument(level = "debug", skip(self), fields(id = id))]
@@ -844,6 +846,9 @@ pub fn archive_butler_contact_conversation(
 ) -> Result<(Vec<i64>, i64)> {
     let tx = conn.unchecked_transaction()?;
     let result = archive_contact_in_transaction(&tx, assistant_id, name, archived_name)?;
+    if let [previous] = result.0.as_slice() {
+        super::butler_reset_history::link(&tx, result.1, *previous)?;
+    }
     tx.commit()?;
     Ok(result)
 }
@@ -926,16 +931,29 @@ impl MessageRepository {
     pub fn query_conversation_messages(
         &self, conversation_id: i64, message_id: Option<i64>,
     ) -> Result<Vec<(Message, Option<MessageAttachment>)>> {
-        let predicate = if message_id.is_some() {
+        Self::query_selected_messages(&self.conn, conversation_id, message_id, None)
+    }
+
+    pub(crate) fn query_selected_messages(
+        conn: &Connection, conversation_id: i64, message_id: Option<i64>, page: Option<&[i64]>,
+    ) -> Result<Vec<(Message, Option<MessageAttachment>)>> {
+        let predicate = if page.is_some() {
+            "message.conversation_id = ?1 AND message.id IN (SELECT value FROM json_each(?2))"
+        } else if message_id.is_some() {
             "message.conversation_id = ?1 AND message.id = ?2"
         } else { "message.conversation_id = ?1" };
         let sql = format!("SELECT message.id, message.parent_id, message.conversation_id, message.message_type, message.content, message.llm_model_id, message.llm_model_name, message.created_time, message.start_time, message.finish_time, message.token_count, message.input_token_count, message.output_token_count, message.generation_group_id, message.parent_group_id, message.tool_calls_json, message.metadata_json, message.first_token_time, message.ttft_ms, ma.attachment_type, ma.attachment_url, ma.attachment_content, ma.use_vector as attachment_use_vector, ma.token_count as attachment_token_count, ma.id as attachment_id
                                           FROM message
                                           LEFT JOIN message_attachment ma ON message.id = ma.message_id
                                           WHERE {predicate}
-                                          ORDER BY message.created_time ASC");
-        let mut stmt = self.conn.prepare(&sql)?;
-        let parameters = std::iter::once(conversation_id).chain(message_id);
+                                          ORDER BY message.created_time ASC, message.id ASC");
+        let mut stmt = conn.prepare(&sql)?;
+        let mut parameters = vec![rusqlite::types::Value::Integer(conversation_id)];
+        if let Some(ids) = page {
+            parameters.push(serde_json::json!(ids).to_string().into());
+        } else if let Some(id) = message_id {
+            parameters.push(id.into());
+        }
         let rows = stmt.query_map(rusqlite::params_from_iter(parameters), |row| {
             let attachment_type_int: Option<i64> = row.get(19).ok();
             let attachment_type = attachment_type_int.map(AttachmentType::try_from).transpose()?;
@@ -978,21 +996,21 @@ impl MessageRepository {
             Ok((message, attachment))
         })?;
         let mut messages=rows.collect::<Result<Vec<_>>>()?;
-        let has_goal:bool=self.conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='butler_goal')",[],|r|r.get(0))?;
+        let has_goal:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='butler_goal')",[],|r|r.get(0))?;
         if has_goal {
-            let snapshot=crate::db::butler_goal::prompt(&self.conn,conversation_id).map_err(|e|rusqlite::Error::InvalidParameterName(e.to_string()))?;
+            let snapshot=crate::db::butler_goal::prompt(conn,conversation_id).map_err(|e|rusqlite::Error::InvalidParameterName(e.to_string()))?;
             messages.retain(|(m,_)| m.message_type != "system" || !(m.content.starts_with("<!-- compacted_ids:") || m.content.starts_with("<!-- compacted_range:")) || crate::db::butler_goal::checkpoint_is_current(&m.content,snapshot.as_deref()));
             if !messages.is_empty() {
                 // Single batch query instead of N+1 per-message EXISTS queries.
                 let stale_ids: std::collections::HashSet<i64> = if let Some(mid) = message_id {
-                    let is_stale: bool = self.conn.query_row(
+                    let is_stale: bool = conn.query_row(
                         "SELECT EXISTS(SELECT 1 FROM butler_goal_stale_message WHERE message_id=?1)",
                         [mid],
                         |r| r.get(0),
                     )?;
                     if is_stale { std::iter::once(mid).collect() } else { std::collections::HashSet::new() }
                 } else {
-                    let mut stale_stmt = self.conn.prepare(
+                    let mut stale_stmt = conn.prepare(
                         "SELECT s.message_id FROM butler_goal_stale_message s
                          JOIN message m ON m.id = s.message_id
                          WHERE m.conversation_id = ?1",
@@ -2057,6 +2075,7 @@ pub(crate) fn ensure_conversation_table(conn: &Connection) -> rusqlite::Result<(
         )?;
     }
     create_assistant_revision_schema(conn)?;
+    ensure_column_exists(conn, "conversation", "reset_from_uuid", "TEXT")?;
     conn.execute(
         "UPDATE conversation
          SET conversation_kind = 'butler_main'
@@ -2239,6 +2258,7 @@ impl ConversationDatabase {
             super::conversation_identity::initialize(&conn, legacy.as_ref())?;
         }
         super::butler_contact::initialize(&conn)?;
+        super::butler_reset_history::initialize(&conn)?;
         conn.execute(
             "CREATE TABLE IF NOT EXISTS message (
                 id              INTEGER
@@ -3175,67 +3195,6 @@ impl ButlerRepository {
                 params![now, slot],
             )?;
             Ok(())
-        })
-    }
-
-    #[instrument(level = "debug", skip(self, definition), fields(task_conversation_id = definition.task_conversation_id))]
-    pub fn create_task_definition(
-        &self,
-        definition: &ButlerTaskDefinition,
-    ) -> Result<ButlerTaskDefinition> {
-        self.with_serialized_write(|conn| {
-            let temporary_trusted_paths_json =
-                serialize_string_array(&definition.temporary_trusted_paths)?;
-            let temporary_skill_identifiers_json =
-                serialize_string_array(&definition.temporary_skill_identifiers)?;
-            conn.execute(
-                "INSERT INTO butler_task_definition (
-                    butler_conversation_id,
-                    task_conversation_id,
-                    title,
-                    goal,
-                    executor_assistant_id,
-                    executor_assistant_source,
-                    permission_template_source,
-                    handoff_contract_json,
-                    result_handling_mode,
-                    notification_policy,
-                    temporary_trusted_paths_json,
-                    temporary_skill_identifiers_json,
-                    created_time
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                params![
-                    definition.butler_conversation_id,
-                    definition.task_conversation_id,
-                    &definition.title,
-                    &definition.goal,
-                    definition.executor_assistant_id,
-                    &definition.executor_assistant_source,
-                    &definition.permission_template_source,
-                    &definition.handoff_contract_json,
-                    &definition.result_handling_mode,
-                    &definition.notification_policy,
-                    temporary_trusted_paths_json,
-                    temporary_skill_identifiers_json,
-                    definition.created_time,
-                ],
-            )?;
-            Ok(ButlerTaskDefinition {
-                id: conn.last_insert_rowid(),
-                butler_conversation_id: definition.butler_conversation_id,
-                task_conversation_id: definition.task_conversation_id,
-                title: definition.title.clone(),
-                goal: definition.goal.clone(),
-                executor_assistant_id: definition.executor_assistant_id,
-                executor_assistant_source: definition.executor_assistant_source.clone(),
-                permission_template_source: definition.permission_template_source.clone(),
-                handoff_contract_json: definition.handoff_contract_json.clone(),
-                result_handling_mode: definition.result_handling_mode.clone(),
-                notification_policy: definition.notification_policy.clone(),
-                temporary_trusted_paths: definition.temporary_trusted_paths.clone(),
-                temporary_skill_identifiers: definition.temporary_skill_identifiers.clone(),
-                created_time: definition.created_time,
-            })
         })
     }
 

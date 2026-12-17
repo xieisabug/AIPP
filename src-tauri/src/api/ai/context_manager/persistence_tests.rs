@@ -79,6 +79,8 @@ fn test_butler_contact_checkpoint_retry_and_history_scope() {
 fn archive_database() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     ensure_conversation_table(&conn).unwrap();
+    crate::db::conversation_identity::initialize(&conn, None).unwrap();
+    crate::db::butler_contact::initialize(&conn).unwrap();
     conn.execute_batch("CREATE TABLE message(id INTEGER PRIMARY KEY, conversation_id INTEGER, message_type TEXT, content TEXT);
         CREATE TABLE queued_conversation_message(id INTEGER PRIMARY KEY, conversation_id INTEGER, status TEXT);
         CREATE TABLE butler_main_state(butler_conversation_id INTEGER);").unwrap();

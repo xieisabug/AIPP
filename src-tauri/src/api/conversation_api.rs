@@ -476,7 +476,7 @@ pub fn conversation_exists(app_handle: tauri::AppHandle, conversation_id: i64) -
         .map(|row| row.is_some()).map_err(|e| e.to_string())
 }
 
-fn build_message_details(messages: Vec<(Message, Option<MessageAttachment>)>, butler: bool) -> Vec<MessageDetail> {
+pub(crate) fn build_message_details(messages: Vec<(Message, Option<MessageAttachment>)>, butler: bool) -> Vec<MessageDetail> {
     let mut grouped: HashMap<i64, (Message, Vec<MessageAttachment>)> = HashMap::with_capacity(messages.len());
     for (message, attachment) in messages {
         let (_, attachments) = grouped.entry(message.id).or_insert_with(|| (message, Vec::new()));

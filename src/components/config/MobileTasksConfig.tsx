@@ -4,9 +4,6 @@ import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { useMobileResume } from "@/hooks/useMobileResume";
 import { ApprovalActions } from "../permission/ApprovalActions";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SettingsLoading } from "./SettingsLoading";
 import {
     butlerTaskStatusLabel,
@@ -23,7 +20,6 @@ interface Overview {
 interface Schedule { id: number; name: string; enabled: boolean; scheduleText: string; upcomingText: string[]; prompt: string; pausedReason?: string | null }
 export interface MobileTaskRun { runId: string; status: string; statusText?: string; localRunning: boolean; summary?: string | null; reason?: string | null }
 interface FeishuStatus { running: boolean; connected: boolean; configured: boolean; status_text: string; last_error?: string; last_event_at?: string; status_detail?: string }
-interface Assistant { id: number; name: string; assistant_type?: number }
 
 export function mobileRunLabel(run: MobileTaskRun): string {
     if (run.status === "running" && run.localRunning) return "本机执行中";
@@ -35,28 +31,11 @@ export function mobileRunLabel(run: MobileTaskRun): string {
 export default function MobileTasksConfig() {
     const [overview, setOverview] = useState<Overview>();
     const [schedules, setSchedules] = useState<Schedule[]>([]);
-    const [assistants, setAssistants] = useState<Assistant[]>([]);
     const [feishu, setFeishu] = useState<FeishuStatus>();
     const [errors, setErrors] = useState<string[]>([]);
     const [actionError, setActionError] = useState<string>();
     const [busy, setBusy] = useState(false);
     const activeActions = useRef(new Set<string>());
-    const [title, setTitle] = useState("");
-    const [goal, setGoal] = useState("");
-    const [assistantId, setAssistantId] = useState("");
-    const [capability, setCapability] = useState<{ id: string; available: boolean; reason: string }>();
-    useDataRefresh({
-        initial: true,
-        identity: assistantId,
-        events: ["assistant_list_changed", "mcp_state_changed"],
-        onInvalidate: () => setCapability(undefined),
-        refresh: async isCurrent => {
-            if (!assistantId) return;
-            const result = await invoke<{ available: boolean; issues: { reason: string }[] }>("get_assistant_execution_capability", { assistantId: Number(assistantId) });
-            if (isCurrent()) setCapability({ id: assistantId, available: result.available, reason: result.issues.map(issue => issue.reason).join("；") });
-        },
-        onError: error => setCapability({ id: assistantId, available: false, reason: `助手 ${assistantId} 执行能力检查失败：${String(error)}` }),
-    });
     const [detail, setDetail] = useState<{ taskId: number; data: ButlerTaskDetailResponse }>();
     const [selectedSchedule, setSelectedSchedule] = useState<number>();
     const [runs, setRuns] = useState<MobileTaskRun[]>([]);
@@ -76,19 +55,18 @@ export default function MobileTasksConfig() {
     };
     const refresh = useDataRefresh({
         initial: true,
-        events: ["assistant_list_changed", "assistant_order_changed", "butler_task_created", "butler_task_updated", "butler_task_permission_state_changed", "operation-permission-request", "operation-permission-resolved", "scheduled_task_run_updated", "scheduled_task_run_created", "scheduled_task_changed", "butler_feishu_status_changed"],
+        events: ["butler_task_created", "butler_task_updated", "butler_task_permission_state_changed", "operation-permission-request", "operation-permission-resolved", "scheduled_task_run_updated", "scheduled_task_run_created", "scheduled_task_changed", "butler_feishu_status_changed"],
         refresh: async isCurrent => {
             const results = await Promise.allSettled([
                 invoke<Overview>("get_mobile_butler_overview"), invoke<Schedule[]>("list_scheduled_tasks"),
-                invoke<FeishuStatus>("get_butler_feishu_runtime_status"), invoke<Assistant[]>("get_assistants"),
+                invoke<FeishuStatus>("get_butler_feishu_runtime_status"),
             ]);
             if (!isCurrent()) return;
-            const [butler, schedule, connection, available] = results;
+            const [butler, schedule, connection] = results;
             if (butler.status === "fulfilled") setOverview(butler.value); else setOverview(undefined);
             if (schedule.status === "fulfilled") setSchedules(schedule.value); else setSchedules([]);
             if (connection.status === "fulfilled") setFeishu(connection.value); else setFeishu(undefined);
-            if (available.status === "fulfilled") setAssistants(available.value); else setAssistants([]);
-            setErrors(results.flatMap((result, index) => result.status === "rejected" ? [`${["Butler", "定时任务", "飞书", "助手"][index]}读取失败：${String(result.reason)}`] : []));
+            setErrors(results.flatMap((result, index) => result.status === "rejected" ? [`${["Butler", "定时任务", "飞书"][index]}读取失败：${String(result.reason)}`] : []));
             setLoaded(true);
             if (selectedScheduleRef.current !== undefined) await readRuns(selectedScheduleRef.current, isCurrent);
         },
@@ -109,17 +87,8 @@ export default function MobileTasksConfig() {
         {!loaded ? <SettingsLoading /> : <>
         {errors.map(error => <p role="alert" className="break-all text-sm" key={error}>{error}</p>)}
         {actionError && <p role="alert" className="break-all text-sm">{actionError}</p>}
-        <section className="space-y-3"><h2 className="text-sm font-medium">Butler 任务</h2>
-            {overview?.main_conversation_id == null ? <Button disabled={busy || !overview} className="min-h-11" onClick={() => void act("初始化 Butler", () => invoke("load_butler_main_conversation", { reconcile: false }))}>初始化本机任务入口</Button> : <>
-                <label className="block">执行助手<Select value={assistantId} onValueChange={setAssistantId}><SelectTrigger aria-label="执行助手" className="w-full min-h-11 bg-background"><SelectValue placeholder="请选择助手" /></SelectTrigger><SelectContent>{assistants.map(a => <SelectItem key={a.id} value={String(a.id)}>{a.name}</SelectItem>)}</SelectContent></Select></label>
-                {assistantId && (capability?.id !== assistantId ? <p role="status" className="text-sm">正在检查本机执行能力…</p> : !capability.available ? <p role="status" className="text-sm break-words">此助手无法在本机执行：{capability.reason}</p> : null)}
-                <Input aria-label="任务标题" value={title} onChange={event => setTitle(event.target.value)} placeholder="任务标题" />
-                <Textarea aria-label="任务目标" value={goal} onChange={event => setGoal(event.target.value)} placeholder="任务目标" />
-                <Button className="min-h-11" disabled={busy || !title.trim() || !goal.trim() || capability?.id !== assistantId || !capability?.available} onClick={() => void act("派发任务", async () => {
-                    await invoke("spawn_butler_task_conversation", { request: { butler_conversation_id: overview.main_conversation_id, title, goal, executor_assistant_id: Number(assistantId) } });
-                    setTitle(""); setGoal("");
-                })}>在本机派发</Button>
-            </>}
+        <section className="space-y-3">
+            {!!overview?.tasks.length && <h2 className="text-sm font-medium">Butler 任务</h2>}
             {overview?.tasks.map(task => <article key={task.task_conversation_id} className="border rounded p-3 space-y-2">
                 <h3>{task.title}</h3><p className="text-sm">{task.is_running ? "本机执行中" : `历史记录：${butlerTaskStatusLabel(task.status)}；本机未运行`}</p>
                 <Button className="min-h-11" variant="outline" disabled={busy} onClick={() => void act("读取任务", async () => setDetail({ taskId: task.task_conversation_id, data: await invoke<ButlerTaskDetailResponse>("get_butler_task_detail", { taskConversationId: task.task_conversation_id }) }))}>查看详情</Button>
@@ -127,7 +96,6 @@ export default function MobileTasksConfig() {
                 {/* 详情紧跟所点任务展示，避免长列表时出现在页面底部 */}
                 {detail?.taskId === task.task_conversation_id && <div className="space-y-2 border-t pt-2"><h4 className="text-sm font-medium">{detail.data.task.title}</h4><p className="whitespace-pre-wrap break-words">{detail.data.definition.goal}</p><p className="whitespace-pre-wrap break-words">{detail.data.result?.summary ?? "暂无完成结果"}</p><Button className="min-h-11" variant="ghost" onClick={() => setDetail(undefined)}>关闭详情</Button></div>}
             </article>)}
-            {overview && overview.main_conversation_id != null && overview.tasks.length === 0 && <p className="text-sm text-muted-foreground">暂无 Butler 任务</p>}
             {overview?.local_permissions.map(({ event }) => {
                 const decide = (decision: "allow" | "deny") => act("提交本机审批", () =>
                     invoke("confirm_operation_permission", { requestId: event.request_id, decision }), true);

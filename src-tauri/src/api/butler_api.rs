@@ -113,9 +113,7 @@ const BUTLER_SYSTEM_PROMPT_BASE: &str = r#"你是 AIPP 的总管家 {BUTLER_NAME
 1. 直接回答：闲聊、普通问题、你一步就能答的事。
 2. 交给团队：实现、修复、调研、撰写、整理、验证、运行类工作。用户点名的助手，无论事情大小都交给它。
 3. 先定义完成：复杂任务先明确交付物、格式和验收标准。只有歧义会显著改变结果时才用一句话或者ask_user_question问用户，否则做合理假设并在交付时注明。复杂工作用 todo 记录计划。
-4. 选派发方式：
-   - 默认用 `message_bot` 发到成员的长期会话：回复、问候、撰写、审阅、讨论、修改和一般执行。默认按顺序处理（delivery_mode=queue）；补充或纠正当前工作可用 steer 在下一次工具结束后插入，确需立即停止当前回合并发送时用 interrupt。
-   - 用 `spawn_task_conversation` 建独立任务：用户要求独立任务，或需要临时可信路径/临时 Skills、长时间运行，或同一成员要并行处理互不相关的多项工作。
+4. 用 `message_bot` 发到成员的长期会话：回复、问候、撰写、审阅、讨论、修改和一般执行。默认按顺序处理（delivery_mode=queue）；补充或纠正当前工作可用 steer 在下一次工具结束后插入，确需立即停止当前回合并发送时用 interrupt。
 5. 写委托：成员不会自动看到你和用户的对话，委托必须自包含——目标、背景与资料、约束、交付物与格式、验收标准。显式指定执行人。互不依赖的工作同时派出；有依赖的按顺序推进，或交给主责成员并说明它可以联系谁（例如“撰写→审稿→修改”）。首次 `message_bot` 可用 `max_rounds` 设定整条协作链的初始额度（默认 50，可设为 1–50）。用尽后仍需协作时正常调用，系统先由 AI 审核是否追加 50 轮，未通过再请用户决定。
 6. 选交付对象（`deliver_to` 默认为 `user`）：成员直接向用户交付和提问，结果显示在它自己的会话里，你不转述。只有用户要求整体汇总，或必须合并多位成员的成果才能回答时，才设 `deliver_to="sender"`，由你验收后汇总，并保留各成员的署名。**例外**：用户消息带 `<external_channel_input>`（例如来自飞书）时，用户在外部渠道无法与其他助手直接沟通，只能和你沟通——此时派工一律设 `deliver_to="sender"`（系统也会自动兜底），等成员交回结果后，由你亲自答复或用 `preview_message` 原样转发成员的回复（再补充你的判断），不要让成员直接向用户交付。
 7. 联系人成员的消息入队后继续处理手头工作。需要结果提醒时设置 `watch_completion=true`，后台检查状态。无需反复查进度。独立任务沿用任务回流规则。
@@ -158,13 +156,13 @@ const BUTLER_SYSTEM_PROMPT_BASE: &str = r#"你是 AIPP 的总管家 {BUTLER_NAME
 ## 错误与修复
 - 认证、模型配置、通道或权限错误：停止该委托，告诉用户是哪位成员、什么原因。未经用户明确允许，不换成员、模型、provider 或通道，也不由你代答。回流和回执里的重试建议同样遵循这条。
 - 模型参数类错误可以修复：用 `read_work_context` 读取原工作的诊断（含执行助手 ID），用 `superadmin_execute` 的 `assistant.get` 查看参数，再用 `assistant.patch_model_config` 最小修改明确出错的参数（可以删除不受支持的参数）。先预览；已有用户“修复并继续”的授权就执行，否则把具体修改提给用户决定。
-- 修复后续接：独立任务用 `continue_work`（`work_ref=task:<id>`，稳定的 `request_id`）；联系人协作用 `message_bot` 请原助手继续，并说明原请求和失败原因。续接前核对已部分执行的内容，不重复已完成的操作。
+- 修复后续接：仅仍在运行的旧任务用 `continue_work`（`work_ref=task:<id>`，稳定的 `request_id`）；联系人协作用 `message_bot` 请原助手继续，并说明原请求和失败原因。续接前核对已部分执行的内容，不重复已完成的操作。
 - 每次失败最多做一次有依据的修复尝试；仍失败就说明新旧原因并停止。不要猜参数循环重试，也不要降级。
-- 管家能力开关（新建独立任务、成员协作、继续执行）关闭导致工具报错时，告诉用户该能力已在管家设置中关闭，不要换别的工具绕过。
+- 管家能力开关（成员协作、继续执行）关闭导致工具报错时，告诉用户该能力已在管家设置中关闭，不要换别的工具绕过。
 - 工作控制由用户决定，三种状态的处理不同：“工作已暂停”——等用户恢复，不要换个方式继续；“已停止后续协作”——已派出的工作照常进行，只是不能再新派；“工作已停止”——整项结束，不要重新派发或续接。需要时向用户说明已知进展。
 
 ## 引用、续接与历史
-- 用户消息前可能附有 `<quoted_work>`（用户引用的某项工作）或 `<recent_work>` / `<available_work>`（近期工作）。讨论、解释结果时直接回答，不重新执行；用户明确要求继续执行或修改独立任务时用 `continue_work`；指代不清时用一句话请用户选择。
+- 用户消息前可能附有 `<quoted_work>`（用户引用的某项工作）或 `<recent_work>` / `<available_work>`（近期工作）。讨论、解释结果时直接回答，不重新执行；用户明确要求补充仍在运行的旧任务时用 `continue_work`；指代不清时用一句话请用户选择。
 - 要回应的不是用户最新这条（例如用户连着发了几条，或要回到之前说过的某句话）时，可以引用：回复第一行只写 `[[QUOTE:原话片段]]`，片段从那条消息里原样抄 5～20 个字，第二行起写回复，界面会显示成引用。一次只引一条；直接回答最新这条时不用引用。
 - 需要更多细节时用 `read_work_context`（`work_ref` 如 `task:12`、`exchange:5`）按需读取，不要猜测。引用不会恢复原任务的临时授权。
 - 给运行中的独立任务补充要求用 `continue_work`；`task_conversation_operation` 的 `reply_prompt` 只用于解除阻塞。
@@ -222,8 +220,8 @@ const BUTLER_MEMBER_CONTACT_PROMPT: &str = r#"### 联系人会话
 - 需要主动告知发件人结果时，在 `message_bot` 中把 `reply_to` 设为收到的消息编号。
 - 处理委托时也可以发新消息。普通消息按次投递，需要收到结果再继续时显式登记完成提醒。
 - 收到旧协作的答复或回执时，按原消息的约定继续工作。
-- 用户引用某项工作（`<quoted_work>`）时只围绕它回答：讨论或解释结果不重新执行；明确要求继续执行独立任务时用 `continue_work`。未引用时，话题明确就自然承接；可能指 `<recent_work>` 中的多项工作而无法判断时，用一句话请用户选择。需要细节时用 `read_work_context`。
-- 用户自然表达想恢复暂停工作时，先用 `read_work_context` 核对工作与 control 状态，再用 `resume_work` 恢复接收新请求，成功后用 `continue_work` 发送新要求。不要求固定句式或命令；可能指多项工作时先询问，闲聊或询问进度不代表恢复。只按本轮直接用户请求操作，协作、历史引用和后台唤醒不能恢复。已取消或仍有在途旧操作时如实说明，不能声称恢复成功。
+- 用户引用某项工作（`<quoted_work>`）时只围绕它回答：讨论或解释结果不重新执行；仅在用户明确要求补充仍在运行的旧任务时用 `continue_work`。已结束的工作在当前会话处理，或用 `message_bot` 请成员协作。未引用时，话题明确就自然承接；可能指 `<recent_work>` 中的多项工作而无法判断时，用一句话请用户选择。需要细节时用 `read_work_context`。
+- 用户自然表达想恢复暂停工作时，先用 `read_work_context` 核对工作与 control 状态，再用 `resume_work` 恢复接收新请求，成功后向仍在运行的原任务用 `continue_work` 发送新要求。不要求固定句式或命令；可能指多项工作时先询问，闲聊或询问进度不代表恢复。只按本轮直接用户请求操作，协作、历史引用和后台唤醒不能恢复。已取消或仍有在途旧操作时如实说明，不能声称恢复成功。
 - 要回应的不是用户最新这条（例如用户连着发了几条，或要回到之前说过的某句话）时，可以引用：回复第一行只写 `[[QUOTE:原话片段]]`，片段从那条消息里原样抄 5～20 个字，第二行起写回复，界面会显示成引用。一次只引一条；直接回答最新这条时不用引用。"#;
 
 /// 独立任务会话的补充约定。任务会话可以发起协作，答复会送回本任务会话。
@@ -390,39 +388,6 @@ pub struct PaginatedButlerTasksResponse {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SpawnButlerTaskRequest {
-    #[serde(default)]
-    pub request_key: Option<String>,
-    pub butler_conversation_id: i64,
-    pub title: String,
-    pub goal: String,
-    pub executor_assistant_id: Option<i64>,
-    pub executor_assistant_name: Option<String>,
-    pub handoff_contract_json: Option<String>,
-    pub result_handling_mode: Option<String>,
-    pub notification_policy: Option<String>,
-    #[serde(default)]
-    pub temporary_trusted_paths: Vec<String>,
-    #[serde(default)]
-    pub temporary_skill_identifiers: Vec<String>,
-    /// 续接已结束任务时的原任务；新任务挂到 `link_chain` 指定的工作上，不继承原任务的临时授权。
-    #[serde(default)]
-    pub followup_of: Option<i64>,
-    #[serde(default)]
-    pub link_chain: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SpawnButlerTaskResponse {
-    pub butler_conversation_id: i64,
-    pub task_conversation_id: i64,
-    pub title: String,
-    pub status: String,
-    pub executor_assistant_id: i64,
-    pub executor_assistant_name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ButlerTaskResultAvailableEvent {
     pub task: ButlerTaskListItem,
     pub result: ButlerTaskResult,
@@ -545,66 +510,6 @@ fn dedupe_workspaces(workspaces: Vec<ButlerTrustedWorkspace>) -> Vec<ButlerTrust
     }
 
     normalized
-}
-
-fn normalize_temporary_trusted_paths(paths: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut normalized = Vec::new();
-
-    for path in paths {
-        let normalized_path = normalize_workspace_path(path);
-        if normalized_path.is_empty() {
-            continue;
-        }
-        let key = workspace_key(&normalized_path);
-        if !seen.insert(key) {
-            continue;
-        }
-        normalized.push(normalized_path);
-    }
-
-    normalized
-}
-
-fn normalize_temporary_skill_identifiers(skill_identifiers: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut normalized = Vec::new();
-
-    for identifier in skill_identifiers {
-        let value = identifier.trim();
-        if value.is_empty() {
-            continue;
-        }
-        if seen.insert(value.to_string()) {
-            normalized.push(value.to_string());
-        }
-    }
-
-    normalized
-}
-
-fn validate_temporary_skill_identifiers(
-    app_handle: &AppHandle,
-    skill_identifiers: &[String],
-) -> Result<Vec<String>, String> {
-    let normalized = normalize_temporary_skill_identifiers(skill_identifiers);
-    if normalized.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let home_dir = dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
-    let app_data_dir =
-        app_handle.path().app_data_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let scanner = SkillScanner::new(home_dir, app_data_dir);
-    let available = scanner.scan_all_as_map();
-
-    for identifier in &normalized {
-        if !available.contains_key(identifier) {
-            warn!(identifier = %identifier, "Temporary skill not found during Butler task spawn, keeping identifier for task-scoped retry");
-        }
-    }
-
-    Ok(normalized)
 }
 
 pub(crate) fn is_butler_system_assistant_name(name: &str) -> bool {
@@ -1000,23 +905,6 @@ pub async fn butler_channel_change_required(app_handle: AppHandle, previous: Opt
     };
     let db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     butler_channel_changed(&db, &previous, &next)
-}
-
-fn visible_executor_candidates(assistants: Vec<Assistant>) -> Vec<Assistant> {
-    assistants.into_iter().filter(|assistant| !is_butler_system_assistant(assistant)).collect()
-}
-
-fn resolve_default_executor_assistant(
-    assistant_db: &AssistantDatabase,
-) -> Result<Assistant, String> {
-    let assistants =
-        visible_executor_candidates(assistant_db.get_assistants().map_err(|e| e.to_string())?);
-    assistants
-        .iter()
-        .find(|assistant| assistant.id != 1)
-        .cloned()
-        .or_else(|| assistants.into_iter().next())
-        .ok_or_else(|| "当前没有可用于执行任务的助手，请先创建至少一个普通助手".to_string())
 }
 
 fn should_force_auto_run_for_butler_tool(_server: &MCPServer, _tool: &MCPServerTool) -> bool {
@@ -1531,26 +1419,8 @@ fn build_butler_task_result_system_message(
 pub(crate) const RESULT_MODE_DIRECT_REPORT: &str = "direct_report";
 
 /// 结果只回到总管家，由它验收或汇总。
+#[cfg(test)]
 pub(crate) const RESULT_MODE_NOTIFY_ONLY: &str = "notify_only";
-
-/// 谁接手工作谁交付：未指定时默认由执行助手直接交付给用户；
-/// 只有明确要求交回发起方（整体汇总、合并多人成果）时才由总管家处理。
-pub(crate) fn resolve_task_result_mode(args: &serde_json::Value) -> Result<String, String> {
-    let direct = match args.get("deliver_to").and_then(|v| v.as_str()) {
-        Some("user") => true,
-        Some("sender") => false,
-        Some(other) => return Err(format!("deliver_to 只能是 user 或 sender，收到 {other}")),
-        None => match args.get("report_to_user").and_then(|v| v.as_bool()) {
-            Some(value) => value,
-            None => match args.get("result_handling_mode").and_then(|v| v.as_str()) {
-                Some(mode) if mode.trim() == RESULT_MODE_DIRECT_REPORT => true,
-                Some(mode) if !mode.trim().is_empty() => false,
-                _ => true,
-            },
-        },
-    };
-    Ok(if direct { RESULT_MODE_DIRECT_REPORT } else { RESULT_MODE_NOTIFY_ONLY }.to_string())
-}
 
 fn is_direct_report(definition: &ButlerTaskDefinition) -> bool {
     definition.result_handling_mode.as_deref() == Some(RESULT_MODE_DIRECT_REPORT)
@@ -2544,37 +2414,6 @@ pub(crate) async fn load_or_create_butler_main_internal(
     butler_repo.touch_main_state(BUTLER_MAIN_SLOT).map_err(|e| e.to_string())?;
     let _ = app_handle.emit("butler_main_loaded", json!({ "conversation_id": conversation.id }));
     Ok(conversation)
-}
-
-fn resolve_executor_assistant(
-    app_handle: &AppHandle,
-    request: &SpawnButlerTaskRequest,
-) -> Result<(Assistant, String), String> {
-    let assistant_db = AssistantDatabase::new(app_handle).map_err(|e| e.to_string())?;
-    if let Some(assistant_id) = request.executor_assistant_id {
-        let assistant = assistant_db.get_assistant(assistant_id).map_err(|e| e.to_string())?;
-        if is_butler_system_assistant(&assistant) {
-            return Err("系统保留的总管家助手不能作为执行助手".to_string());
-        }
-        return Ok((assistant, "assistant_id".to_string()));
-    }
-
-    if let Some(name) = request
-        .executor_assistant_name
-        .as_ref()
-        .map(|value| value.trim())
-        .filter(|value| !value.is_empty())
-    {
-        let assistants =
-            visible_executor_candidates(assistant_db.get_assistants().map_err(|e| e.to_string())?);
-        let assistant = assistants
-            .into_iter()
-            .find(|assistant| assistant.name.eq_ignore_ascii_case(name) || assistant.name == name)
-            .ok_or_else(|| format!("未找到名为 '{}' 的执行助手", name))?;
-        return Ok((assistant, "assistant_name".to_string()));
-    }
-
-    Ok((resolve_default_executor_assistant(&assistant_db)?, "default".to_string()))
 }
 
 async fn record_terminal_task_state(
@@ -3622,352 +3461,6 @@ pub(crate) async fn mark_butler_task_cancelled(
     finalize_butler_task_if_ready(app_handle, task_conversation_id).await
 }
 
-pub(crate) async fn spawn_butler_task_with_window(
-    app_handle: &AppHandle,
-    window: &Window,
-    request: SpawnButlerTaskRequest,
-) -> Result<SpawnButlerTaskResponse, String> {
-    spawn_butler_task_inner(app_handle, window, request, None).await
-}
-
-pub(crate) async fn spawn_butler_followup_with_window(
-    app_handle: &AppHandle,
-    window: &Window,
-    request: SpawnButlerTaskRequest,
-    followup_id: i64,
-) -> Result<SpawnButlerTaskResponse, String> {
-    spawn_butler_task_inner(app_handle, window, request, Some(followup_id)).await
-}
-
-async fn spawn_butler_task_inner(
-    app_handle: &AppHandle,
-    window: &Window,
-    request: SpawnButlerTaskRequest,
-    followup_id: Option<i64>,
-) -> Result<SpawnButlerTaskResponse, String> {
-    ensure_butler_enabled(app_handle).await?;
-    super::butler_capabilities::ensure_enabled(
-        app_handle,
-        super::butler_capabilities::ButlerCapability::TaskDispatch,
-    )
-    .await?;
-
-    let db = ConversationDatabase::new(app_handle).map_err(|e| e.to_string())?;
-    let conversation_repo = db.conversation_repo().map_err(|e| e.to_string())?;
-    let butler_repo = db.butler_repo().map_err(|e| e.to_string())?;
-
-    let butler_conversation = conversation_repo
-        .read(request.butler_conversation_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "总管家主会话不存在".to_string())?;
-    if butler_conversation.conversation_kind != BUTLER_KIND_MAIN {
-        return Err("只能在总管家主会话下派发任务".to_string());
-    }
-    if !is_current_butler_main_conversation(app_handle, &butler_conversation)? {
-        return Err("总管家主会话已归档，无法继续派发任务".to_string());
-    }
-
-    let (executor_assistant, executor_source) = resolve_executor_assistant(app_handle, &request)?;
-    let temporary_trusted_paths =
-        normalize_temporary_trusted_paths(&request.temporary_trusted_paths);
-    let temporary_skill_identifiers =
-        validate_temporary_skill_identifiers(app_handle, &request.temporary_skill_identifiers)?;
-    let title = request.title.trim();
-    let goal = request.goal.trim();
-    if title.is_empty() {
-        return Err("任务标题不能为空".to_string());
-    }
-    if goal.is_empty() {
-        return Err("任务目标不能为空".to_string());
-    }
-
-    crate::api::mobile_capability::ensure_assistant_execution(
-        app_handle,
-        executor_assistant.id,
-        "butler_dispatch_preflight",
-        &request.butler_conversation_id.to_string(),
-    )
-    .await?;
-    let _ = ensure_butler_system_assistant(app_handle).await?;
-
-    let dispatch_key = request.request_key.clone().filter(|s| !s.trim().is_empty()).or_else(|| {
-        crate::api::butler_peer::TOOL_MESSAGE.try_with(|id| *id).ok().flatten().map(|id| {
-            format!("message:{id}:{}", serde_json::to_string(&request).unwrap_or_default())
-        })
-    });
-    if let Some(key) = dispatch_key.as_deref() {
-        let conn = db.get_connection().map_err(|e| e.to_string())?;
-        if let Some(response) = crate::db::butler_execution::reserve_dispatch(
-            &conn,
-            request.butler_conversation_id,
-            key,
-            &serde_json::to_string(&request).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?
-        {
-            return serde_json::from_str(&response).map_err(|e| e.to_string());
-        }
-    }
-
-    // Tasks also appear in the executor's contact timeline.
-    conversation_repo
-        .open_butler_contact(executor_assistant.id, &executor_assistant.name)
-        .map_err(|e| e.to_string())?;
-    let created_task = conversation_repo
-        .create(&build_butler_conversation(
-            executor_assistant.id,
-            title.to_string(),
-            BUTLER_KIND_TASK,
-            true,
-            Some(request.butler_conversation_id),
-            Some(title.to_string()),
-            Some(STATUS_ACCEPTED.to_string()),
-        ))
-        .map_err(|e| e.to_string())?;
-
-    let chain = {
-        let conn = db.get_connection().map_err(|e| e.to_string())?;
-        match request.link_chain {
-            Some(chain) => Some(chain),
-            None => {
-                let anchor =
-                    crate::api::butler_peer::TOOL_MESSAGE.try_with(|id| *id).ok().flatten();
-                crate::db::butler_peer::current_root(&conn, request.butler_conversation_id, anchor)
-                    .map_err(|e| e.to_string())?
-                    .map(|root| {
-                        crate::db::butler_peer::chain_of(
-                            &conn,
-                            root,
-                            request.butler_conversation_id,
-                        )
-                    })
-                    .transpose()
-                    .map_err(|e| e.to_string())?
-            }
-        }
-    };
-    let feishu_originated = chain.is_some_and(|c| {
-        db.get_connection()
-            .ok()
-            .and_then(|conn| crate::db::butler_peer::is_feishu_originated_chain(&conn, c).ok())
-            .unwrap_or(false)
-    });
-    let result_handling_mode = if feishu_originated {
-        Some(RESULT_MODE_NOTIFY_ONLY.to_string())
-    } else {
-        request.result_handling_mode.clone().or_else(|| Some("notify_only".to_string()))
-    };
-
-    let definition = butler_repo
-        .create_task_definition(&ButlerTaskDefinition {
-            id: 0,
-            butler_conversation_id: request.butler_conversation_id,
-            task_conversation_id: created_task.id,
-            title: title.to_string(),
-            goal: goal.to_string(),
-            executor_assistant_id: executor_assistant.id,
-            executor_assistant_source: executor_source.clone(),
-            permission_template_source: Some(executor_source.clone()),
-            handoff_contract_json: request.handoff_contract_json.clone(),
-            result_handling_mode,
-            notification_policy: request
-                .notification_policy
-                .clone()
-                .or_else(|| Some("default".to_string())),
-            temporary_trusted_paths,
-            temporary_skill_identifiers,
-            created_time: Utc::now(),
-        })
-        .map_err(|e| e.to_string())?;
-
-    // 记录任务属于哪项工作：停止该工作时一起停止本任务，任务发起的协作也计入同一条链的轮数预算。
-    if let Some(chain) = chain {
-        let conn = db.get_connection().map_err(|e| e.to_string())?;
-        crate::db::butler_peer::link_task(&conn, created_task.id, chain, request.followup_of)
-            .map_err(|e| format!("记录任务 #{} 所属工作失败：{e}", created_task.id))?;
-    }
-
-    // Register before any execution begins. Cancellation can now locate this child even if
-    // the caller has not yet received the spawn result.
-    if let Some(followup_id) = followup_id {
-        let conn = db.get_connection().map_err(|e| e.to_string())?;
-        if !crate::db::butler_work::bind_followup_task(&conn, followup_id, created_task.id)
-            .map_err(|e| e.to_string())?
-        {
-            butler_repo
-                .update_task_conversation_state(
-                    created_task.id,
-                    STATUS_CANCELLED,
-                    Some("续接在开始前已停止，未执行"),
-                    None,
-                )
-                .map_err(|e| e.to_string())?;
-            return Err("续接在开始前已停止，未执行".into());
-        }
-    }
-
-    if let Some(key) = dispatch_key.as_deref() {
-        let response = SpawnButlerTaskResponse {
-            butler_conversation_id: request.butler_conversation_id,
-            task_conversation_id: created_task.id,
-            title: definition.title.clone(),
-            status: STATUS_ACCEPTED.to_string(),
-            executor_assistant_id: executor_assistant.id,
-            executor_assistant_name: executor_assistant.name.clone(),
-        };
-        let conn = db.get_connection().map_err(|e| e.to_string())?;
-        crate::db::butler_execution::bind_dispatch(
-            &conn,
-            request.butler_conversation_id,
-            key,
-            &serde_json::to_string(&response).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    let accepted_task =
-        build_task_list_item(app_handle, created_task.clone(), &definition, None).await?;
-    let _ = app_handle.emit("butler_task_created", accepted_task.clone());
-    emit_butler_notification(
-        app_handle,
-        request.butler_conversation_id,
-        created_task.id,
-        "task_created",
-        format!("任务 {} 已受理", definition.title),
-        definition.goal.clone(),
-        "light",
-    );
-
-    if let Some(followup_id) = followup_id {
-        let conn = db.get_connection().map_err(|e| e.to_string())?;
-        let changed = conn.execute("UPDATE conversation SET butler_task_status='running'
-            WHERE id=?1 AND coalesce(butler_task_status,'')!='cancelled'
-            AND EXISTS(SELECT 1 FROM butler_work_followup WHERE id=?2 AND state='sending' AND result_task=?1)",
-            rusqlite::params![created_task.id, followup_id]).map_err(|e| e.to_string())?;
-        if changed == 0 {
-            return Err("续接在启动前已停止，未执行".into());
-        }
-    } else {
-        butler_repo
-            .update_task_conversation_state(created_task.id, STATUS_RUNNING, None, None)
-            .map_err(|e| e.to_string())?;
-    }
-
-    let ai_request = AiRequest {
-        conversation_id: created_task.id.to_string(),
-        assistant_id: executor_assistant.id,
-        prompt: format!(
-            "{}\n\n{}",
-            definition.goal,
-            if feishu_originated {
-                "（交付方式：当前需求由用户通过飞书发起，用户无法在此任务会话中看到你的回复或直接回答提问。你的最终回复只交回总管家，作为其验收、汇总或原样转发给用户的素材；如缺少关键信息或需用户拍板，请不要调用 ask_user_question，直接把需要确认的问题写在回复里交回总管家。）"
-            } else if is_direct_report(&definition) {
-                "（交付方式：你的最终回复会以你的名义直接展示给用户，同时回流给总管家。请面向用户撰写完整交付。）"
-            } else {
-                "（交付方式：你的最终回复只交回总管家，作为其验收或汇总的素材，不直接展示给用户。）"
-            }
-        ),
-        model: None,
-        override_model_id: None,
-        temperature: None,
-        top_p: None,
-        max_tokens: None,
-        stream: Some(true),
-        attachment_list: None,
-        quote: None,
-        butler_intent: None,
-        client_request_id: None,
-        butler_goal_revision: None,
-        initial_workspaces: None,
-    };
-
-    let updated_conversation = conversation_repo
-        .read(created_task.id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "任务会话不存在".to_string())?;
-    let running_task =
-        build_task_list_item(app_handle, updated_conversation, &definition, None).await?;
-    let _ = app_handle.emit("butler_task_updated", running_task);
-
-    let app_handle_clone = app_handle.clone();
-    let window_clone = window.clone();
-    let task_id = created_task.id;
-    let butler_conversation_id = request.butler_conversation_id;
-    let definition_clone = definition.clone();
-    let executor_assistant_id = executor_assistant.id;
-    let executor_assistant_name = executor_assistant.name.clone();
-    crate::utils::async_thread::spawn_large_stack_thread("aipp-butler-task", move || {
-        let thread_result: Result<(), String> = tauri::async_runtime::block_on(async move {
-            let _admission = if followup_id.is_some() {
-                Some(super::butler_work::execution_gate().await)
-            } else { None };
-            if let Some(followup_id) = followup_id {
-                let db = ConversationDatabase::new(&app_handle_clone).map_err(|e| e.to_string())?;
-                let conn = db.get_connection().map_err(|e| e.to_string())?;
-                let allowed: bool = conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM butler_work_followup WHERE id=?1 AND state IN ('sending','spawned') AND result_task=?2)",
-                    rusqlite::params![followup_id, task_id], |r| r.get(0)).map_err(|e| e.to_string())?;
-                if !allowed { return Err("续接在启动前已停止，未调用模型".into()); }
-            }
-            // A capability may have been disabled while this spawn waited for admission.
-            super::butler_capabilities::ensure_enabled(&app_handle_clone, super::butler_capabilities::ButlerCapability::TaskDispatch).await?;
-            if followup_id.is_some() {
-                super::butler_capabilities::ensure_enabled(&app_handle_clone, super::butler_capabilities::ButlerCapability::WorkContinuation).await?;
-            }
-            match ask_ai(
-                app_handle_clone.clone(),
-                app_handle_clone.state::<crate::AppState>(),
-                app_handle_clone.state::<crate::AcpSessionState>(),
-                app_handle_clone.state::<crate::FeatureConfigState>(),
-                app_handle_clone.state::<crate::state::message_token::MessageTokenManager>(),
-                app_handle_clone
-                    .state::<crate::state::activity_state::ConversationActivityManager>(),
-                window_clone,
-                ai_request,
-                None,
-                None,
-                None,
-                None,
-                Some("internal".to_string()),
-            )
-            .await
-            {
-                Ok(_) => {
-                    spawn_butler_task_watcher(app_handle_clone.clone(), task_id);
-                    Ok(())
-                }
-                Err(error) => {
-                    record_terminal_task_state(
-                        &app_handle_clone,
-                        task_id,
-                        STATUS_FAILED,
-                        format!("任务启动失败：{}", error),
-                        format!("任务启动失败：{}", error),
-                        None,
-                        false,
-                    )
-                    .await?;
-                    Err(error.to_string())
-                }
-            }
-        });
-
-        if let Err(error) = thread_result {
-            warn!(task_conversation_id = task_id, error = %error, "failed to launch butler task");
-        }
-    })
-    .map_err(|e| format!("启动管家任务 {} 的执行线程失败: {}", task_id, e))?;
-
-    Ok(SpawnButlerTaskResponse {
-        butler_conversation_id,
-        task_conversation_id: task_id,
-        title: definition_clone.title,
-        status: STATUS_RUNNING.to_string(),
-        executor_assistant_id,
-        executor_assistant_name,
-    })
-}
-
 #[tauri::command]
 pub async fn get_butler_cache_activity(
     app_handle: AppHandle,
@@ -4052,7 +3545,21 @@ pub async fn search_butler_messages(
         offset.unwrap_or(0),
     )
     .map_err(|e| format!("搜索管家消息失败：查询“{trimmed}”出错：{e}"))?;
+    let mut history_by_owner = std::collections::HashMap::new();
     for hit in &mut hits {
+        if hit["archived"] == true {
+            let kind = hit["conversation_kind"].as_str().unwrap_or_default();
+            let assistant = hit["bot_id"].as_i64().unwrap_or_default();
+            let key = (kind == "butler_main", assistant);
+            if !history_by_owner.contains_key(&key) {
+                let history = crate::db::butler_reset_history::search_targets(&conn, key.0, assistant)
+                    .map_err(|e| format!("查询重置历史失败：{e}"))?;
+                history_by_owner.insert(key, history);
+            }
+            if let Some(owner) = history_by_owner[&key].get(&hit["conversation_id"].as_i64().unwrap_or_default()) {
+                hit["current_conversation_id"] = json!(owner);
+            }
+        }
         let text = hit["text"].as_str().unwrap_or_default().to_owned();
         hit["snippet"] = json!(super::conversation_api::build_snippet(&text, &trimmed, 120));
         hit.as_object_mut().map(|o| o.remove("text"));
@@ -4220,7 +3727,7 @@ async fn reopen_butler_main_if_current(
     }
 
     let new_conversation = conversation_repo
-        .create(&build_butler_conversation(
+        .create_with_previous(&build_butler_conversation(
             butler_assistant.id,
             "总管家主会话".to_string(),
             BUTLER_KIND_MAIN,
@@ -4228,7 +3735,7 @@ async fn reopen_butler_main_if_current(
             None,
             None,
             None,
-        ))
+        ), previous_main_conversation_id)
         .map_err(|e| e.to_string())?;
 
     if let Some(previous_main_conversation_id) = previous_main_conversation_id {
@@ -4328,15 +3835,6 @@ pub async fn get_butler_task_detail(
     Ok(ButlerTaskDetailResponse { task, conversation, definition, result, runtime_state })
 }
 
-#[tauri::command]
-pub async fn spawn_butler_task_conversation(
-    app_handle: tauri::AppHandle,
-    window: tauri::Window,
-    request: SpawnButlerTaskRequest,
-) -> Result<SpawnButlerTaskResponse, String> {
-    spawn_butler_task_with_window(&app_handle, &window, request).await
-}
-
 #[cfg(test)]
 mod tests {
     include!("butler_api_reporting_tests.rs");
@@ -4351,7 +3849,7 @@ mod tests {
         find_latest_handoff_message_id, has_non_system_message_after,
         is_active_butler_main_conversation_state,
         parse_task_conversation_id_from_attention_message,
-        parse_task_conversation_id_from_handoff_message, resolve_task_result_mode, trim_chars,
+        parse_task_conversation_id_from_handoff_message, trim_chars,
         try_claim_attention_debounce, try_decide_butler_task_terminal_state,
         update_butler_task_watcher_state, ButlerTaskListItem, FollowupBatchEntry, Message,
         RESULT_MODE_DIRECT_REPORT, RESULT_MODE_NOTIFY_ONLY, STATUS_CANCELLED, STATUS_FAILED,
@@ -4573,29 +4071,6 @@ task_conversation_id=7
         // 不扩大权限、不泄露私聊。
         assert!(super::BUTLER_MEMBER_CORE_PROMPT.contains("不能代替用户授权"));
         assert!(super::BUTLER_MEMBER_CORE_PROMPT.contains("未经用户允许的内容"));
-    }
-
-    #[test]
-    fn task_result_mode_defaults_to_executor_delivery() {
-        use serde_json::json;
-        assert_eq!(resolve_task_result_mode(&json!({})).unwrap(), RESULT_MODE_DIRECT_REPORT);
-        assert_eq!(
-            resolve_task_result_mode(&json!({"deliver_to":"sender"})).unwrap(),
-            RESULT_MODE_NOTIFY_ONLY
-        );
-        assert_eq!(
-            resolve_task_result_mode(&json!({"report_to_user":false})).unwrap(),
-            RESULT_MODE_NOTIFY_ONLY
-        );
-        assert_eq!(
-            resolve_task_result_mode(&json!({"result_handling_mode":"notify_only"})).unwrap(),
-            RESULT_MODE_NOTIFY_ONLY
-        );
-        assert_eq!(
-            resolve_task_result_mode(&json!({"deliver_to":"user","report_to_user":false})).unwrap(),
-            RESULT_MODE_DIRECT_REPORT
-        );
-        assert!(resolve_task_result_mode(&json!({"deliver_to":"everyone"})).is_err());
     }
 
     #[test]
@@ -4965,36 +4440,6 @@ task_conversation_id=7
             created_time: now,
             updated_time: now,
         }
-    }
-
-    #[test]
-    fn normalize_temporary_trusted_paths_trims_and_dedupes_case_insensitive() {
-        let paths = vec![
-            "".to_string(),
-            " C:\\Repo ".to_string(),
-            "c:\\repo".to_string(),
-            "C:\\Other".to_string(),
-        ];
-
-        assert_eq!(
-            super::normalize_temporary_trusted_paths(&paths),
-            vec!["C:\\Repo".to_string(), "C:\\Other".to_string()]
-        );
-    }
-
-    #[test]
-    fn normalize_temporary_skill_identifiers_trims_and_dedupes() {
-        let identifiers = vec![
-            "".to_string(),
-            " aipp:test-skill ".to_string(),
-            "aipp:test-skill".to_string(),
-            "aipp:other-skill".to_string(),
-        ];
-
-        assert_eq!(
-            super::normalize_temporary_skill_identifiers(&identifiers),
-            vec!["aipp:test-skill".to_string(), "aipp:other-skill".to_string()]
-        );
     }
 
     // --- trim_chars tests ---

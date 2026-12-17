@@ -1,5 +1,5 @@
 //! 管家“工作”的引用与续接：把用户引用的结果、或助手提到的工作，用真实记录身份关联回原工作，
-//! 并按原工作状态有序续接（运行中排队送达，已结束则建立关联的后续任务）。
+//! 并按原工作状态有序续接（运行中排队送达，已结束则保留结果供引用）。
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::Serialize;
 
@@ -201,7 +201,32 @@ fn resolve_message(conn: &Connection, conversation: i64, id: i64) -> anyhow::Res
         })
         .optional()?
         .ok_or_else(|| anyhow::anyhow!("引用的消息 #{id} 已删除"))?;
-    anyhow::ensure!(owner == conversation, "引用的消息 #{id} 不在当前会话，无权访问");
+    if owner != conversation {
+        // Explicit quotes only carry the visible text. They cannot resume an archived job.
+        anyhow::ensure!(super::butler_reset_history::contains(conn, conversation, owner)?,
+            "引用的消息 #{id} 不在当前会话，无权访问");
+        let text = if kind == "user" {
+            let meta = metadata.as_deref().and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+            anyhow::ensure!(!matches!(meta.as_ref().and_then(|m| m["origin"].as_str()),
+                Some("internal" | "scheduled_task" | "butler_peer" | "butler_proactive" | "assistant_prompt_update")),
+                "只能引用公开的聊天发言");
+            crate::utils::turn_context::visible(&content).to_owned()
+        } else {
+            let public = super::butler_contact::public_reply_sql(conn)?;
+            let body = super::butler_contact::reply_body_sql("r");
+            let visible: String = conn.query_row(&format!(
+                "SELECT {body} FROM message r WHERE r.id=?1 AND r.conversation_id=?2 AND {public}"),
+                params![id, owner], |r| r.get(0)).optional()?
+                .ok_or_else(|| anyhow::anyhow!("只能引用公开的聊天发言"))?;
+            quoted_reply_body(visible, None)
+        };
+        return Ok(WorkView {
+            work_ref: format!("message:{id}"), kind: "message".into(), id,
+            label: "重置前的消息".into(), title: "用户明确引用的历史发言".into(),
+            status: "已归档，仅供参考".into(), requester: None, result: None,
+            excerpt: Some(text), task_conversation_id: None, finished: true,
+        });
+    }
     if kind == "user" {
         let meta = metadata.as_deref().and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
         anyhow::ensure!(!matches!(meta.as_ref().and_then(|m| m["origin"].as_str()), Some("internal" | "scheduled_task" | "butler_peer")), "只能引用公开的聊天发言");
@@ -227,8 +252,13 @@ fn resolve_message(conn: &Connection, conversation: i64, id: i64) -> anyhow::Res
         // follow client-supplied message IDs or trust the persisted label/content.
         anyhow::ensure!(quote.get("unavailable").is_none(), "原引用已不可用，请重新选择工作");
         let work_ref = quote["ref"].as_str().ok_or_else(|| anyhow::anyhow!("原引用缺少有效工作身份，请重新选择工作"))?;
-        let (kind, work_id) = parse_ref(work_ref)?;
-        resolve(conn, conversation, kind, work_id)?
+        if work_ref.starts_with("message:") {
+            // An archived quote is text only. A later reply belongs to the new turn.
+            resolve_turn(conn, conversation, user)?
+        } else {
+            let (kind, work_id) = parse_ref(work_ref)?;
+            resolve(conn, conversation, kind, work_id)?
+        }
     } else if meta["origin"] == "butler_peer" {
         let via = meta["exchange_id"].as_i64().ok_or_else(|| anyhow::anyhow!("协作消息缺少 exchange_id"))?;
         let work = if meta["leg"] == "request" {
@@ -278,8 +308,16 @@ pub fn recent(conn: &Connection, conversation: i64, limit: usize) -> anyhow::Res
         ("d.butler_conversation_id=?1", conversation)
     };
     let tasks: Vec<i64> = conn
-        .prepare(&format!("SELECT d.task_conversation_id FROM butler_task_definition d WHERE {filter} ORDER BY d.id DESC LIMIT ?2"))?
-        .query_map(params![key, limit as i64], |r| r.get(0))?
+        // A reset preserves delivery for existing tasks. Only events in the new
+        // conversation may be included automatically. Explicit quotes use resolve.
+        .prepare(&format!("SELECT d.task_conversation_id FROM butler_task_definition d
+            JOIN conversation c ON c.id=?3
+            LEFT JOIN butler_task_result r ON r.task_conversation_id=d.task_conversation_id
+            WHERE {filter} AND (c.reset_from_uuid IS NULL
+                OR julianday(d.created_time)>=julianday(c.created_time)
+                OR julianday(r.created_time)>=julianday(c.created_time))
+            ORDER BY d.id DESC LIMIT ?2"))?
+        .query_map(params![key, limit as i64, conversation], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     // 按发生先后排序：任务看其首条消息 ID，协作看投递消息 ID（两者同属全局递增的消息 ID）。
     for task in tasks {

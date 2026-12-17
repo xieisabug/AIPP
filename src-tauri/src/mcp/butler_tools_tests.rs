@@ -81,7 +81,8 @@ fn test_onboarding_aux_native_chief_scoped_tools_include_main_capabilities() {
     let native: serde_json::Value = serde_json::from_str(&payload).unwrap();
     let names: Vec<_> = native.as_array().unwrap().iter().flat_map(|s| s["tools"].as_array().unwrap())
         .map(|tool| tool["tool_name"].as_str().unwrap()).collect();
-    for expected in ["spawn_task_conversation", "task_conversation_operation", "report_progress",
+    assert!(!names.contains(&"spawn_task_conversation"));
+    for expected in ["task_conversation_operation", "report_progress",
         "preview_message", "superadmin_execute", "schedule_task"] {
         assert!(names.contains(&expected), "原生管家缺少 {expected}");
     }

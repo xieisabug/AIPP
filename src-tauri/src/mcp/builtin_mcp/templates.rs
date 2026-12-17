@@ -79,7 +79,7 @@ pub fn is_butler_only_builtin_command(command: &str) -> bool {
 
 /// Butler-only tool names within the `aipp:agent` command.
 /// 定时任务不在其中：普通聊天的助手启用 Agent 工具后也能用，管家会话则总是直接提供。
-const BUTLER_ONLY_AGENT_TOOLS: &[&str] = &["spawn_task_conversation", "task_conversation_operation"];
+const BUTLER_ONLY_AGENT_TOOLS: &[&str] = &["task_conversation_operation"];
 
 /// Returns true if the given tool from `aipp:agent` is proactive-run-only.
 pub fn is_proactive_only_agent_tool(tool_name: &str) -> bool {
@@ -98,7 +98,7 @@ pub fn is_butler_only_agent_tool(tool_name: &str) -> bool {
     requires_butler_chat(tool_name) || is_proactive_only_agent_tool(tool_name)
 }
 
-/// 只在总管家主会话可用的工具：派发/操作独立任务。独立任务的结果回流、卡住提醒与代批都以总管家主会话为中心，
+/// 只在总管家主会话可用的工具：操作历史独立任务。独立任务的结果回流、卡住提醒与代批都以总管家主会话为中心，
 /// 其他助手委托工作用协作工具（结果回到自己）。
 pub fn is_butler_main_only_agent_tool(tool_name: &str) -> bool {
     BUTLER_ONLY_AGENT_TOOLS.contains(&tool_name)
@@ -113,6 +113,7 @@ pub fn is_group_member_tool(tool: &str) -> bool {
 /// 管家会话中某个 `aipp:agent` 工具是否可见：管家模式下所有助手与总管家权限一致，
 /// 只有以总管家主会话为中心的独立任务工具留在主会话。主动整理专用工具仅在主动整理会话可见。
 pub fn is_agent_tool_visible_in_butler(kind: &str, tool_name: &str) -> bool {
+    if tool_name == "spawn_task_conversation" { return false; }
     if is_proactive_only_agent_tool(tool_name) {
         return kind == crate::proactive::tools::PROACTIVE_RUN_KIND;
     }
@@ -136,7 +137,7 @@ pub fn is_dynamic_catalog_excluded_command(command: Option<&str>) -> bool {
 /// Other tools are discovered through load results and invoked via `call_mcp_tool`.
 pub fn is_dynamic_loading_fixed_tool(command: Option<&str>, tool_name: &str, is_butler: bool) -> bool {
     match command {
-        Some("aipp:agent") => is_butler || !is_butler_only_agent_tool(tool_name),
+        Some("aipp:agent") => tool_name != "spawn_task_conversation" && (is_butler || !is_butler_only_agent_tool(tool_name)),
         Some("aipp:superadmin") => is_butler,
         Some("aipp:ui_interaction") => {
             matches!(tool_name, "ask_user_question" | "preview_file" | "preview_code" | "present_choices")
@@ -545,7 +546,7 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
             },
             BuiltinToolInfo {
                 name: "continue_work".into(),
-                description: "Continue an independent task the user referred to, when the user explicitly asks to keep executing, revise it, or repair its configuration and continue (not for discussing its result). Existing authorization to repair and continue does not require asking again. Check the failure and partial effects before resuming. If the original task is still running the instruction is delivered to the same execution in order; if it has ended a linked follow-up task is created by the same assistant without restoring the original temporary permissions. Retries with the same request_id never run twice. End this turn afterwards; the result is delivered under the executing assistant's name.".into(),
+                description: "Continue an independent task the user referred to, when the user explicitly asks to keep executing, revise it, or repair its configuration and continue (not for discussing its result). Existing authorization to repair and continue does not require asking again. Check the failure and partial effects before resuming. If the original task is still running the instruction is delivered to the same execution in order; if it has ended, continue in the current chat or delegate via message_bot. No new task will be created. Retries with the same request_id never run twice. End this turn afterwards; the result is delivered under the executing assistant's name.".into(),
                 input_schema: serde_json::json!({"type":"object","required":["work_ref","instruction","request_id"],"properties":{
                     "work_ref":{"type":"string","description":"task:<task conversation id> from <quoted_work> or <recent_work>"},
                     "instruction":{"type":"string","description":"The user's new requirement, self-contained"},
@@ -769,72 +770,6 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                         }
                     },
                     "required": ["names"]
-                }),
-            },
-            BuiltinToolInfo {
-                name: "spawn_task_conversation".into(),
-                description: "Create and start an independent Butler task: the executor runs the goal in a separate task conversation with its own materials, permissions, questions, cancellation and result, asynchronously. Prefer message_bot for ordinary work in a member's long-lived conversation; use this tool only when the user asks for an independent task, when the work needs temporary trusted paths or temporary skills, runs for a long time, or the same member must handle unrelated work in parallel. The member cannot see your conversation, so the goal must be self-contained. End your turn afterwards; the result flows back automatically. Only available in the Butler main conversation.".into(),
-                input_schema: serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "title": {
-                            "type": "string",
-                            "description": "A short task title shown in the butler task list."
-                        },
-                        "goal": {
-                            "type": "string",
-                            "description": "Self-contained instruction sent to the executor as the task's first message: goal, background and materials, constraints, deliverable and format, acceptance criteria."
-                        },
-                        "executor_assistant_id": {
-                            "type": "integer",
-                            "description": "Optional. Explicit assistant id to execute the task."
-                        },
-                        "executor_assistant_name": {
-                            "type": "string",
-                            "description": "Optional. Assistant name to execute the task when id is not provided."
-                        },
-                        "butler_conversation_id": {
-                            "type": "integer",
-                            "description": "Optional. Butler main conversation id. If omitted, the current conversation context is used."
-                        },
-                        "handoff_contract_json": {
-                            "type": "string",
-                            "description": "Optional JSON string recorded with the task definition for later inspection. It is NOT sent to the executor; put deliverables and acceptance criteria in goal."
-                        },
-                        "deliver_to": {
-                            "type": "string",
-                            "enum": ["user", "sender"],
-                            "description": "Who receives the final result. user (default): the executing assistant delivers to the user under its own name and you must not restate it. sender: the result only comes back to you, use it when the user asked for an overall summary, you must merge several members' results, or the user message carries <external_channel_input> (e.g. Feishu, where the user can only talk to the chief Butler — deliver or forward via preview_message yourself)."
-                        },
-                        "result_handling_mode": {
-                            "type": "string",
-                            "description": "Optional low-level mode: direct_report (same as deliver_to=user) or notify_only (same as deliver_to=sender)."
-                        },
-                        "report_to_user": {
-                            "type": "boolean",
-                            "description": "Deprecated alias: true equals deliver_to=user, false equals deliver_to=sender."
-                        },
-                        "notification_policy": {
-                            "type": "string",
-                            "enum": ["quiet", "important_only"],
-                            "description": "Optional. quiet / important_only suppress light progress notifications for this task; questions, permission requests, failures and the final result are still notified. Omit for the default."
-                        },
-                        "temporary_trusted_paths": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            },
-                            "description": "Optional additive trusted paths for this task only. They are merged with the assistant's existing trusted workspace paths and do not persist back to the assistant."
-                        },
-                        "temporary_skill_identifiers": {
-                            "type": "array",
-                            "items": {
-                                "type": "string"
-                            },
-                            "description": "Optional additive skill identifiers for this task only. They are merged with the assistant's existing configured skills and do not persist back to the assistant."
-                        }
-                    },
-                    "required": ["title", "goal"]
                 }),
             },
             BuiltinToolInfo {
@@ -1842,12 +1777,12 @@ mod tests {
         assert!(is_dynamic_loading_fixed_tool(Some("aipp:agent"), "load_mcp_tool", false));
         assert!(!is_dynamic_loading_fixed_tool(
             Some("aipp:agent"),
-            "spawn_task_conversation",
+            "task_conversation_operation",
             false
         ));
         assert!(is_dynamic_loading_fixed_tool(
             Some("aipp:agent"),
-            "spawn_task_conversation",
+            "task_conversation_operation",
             true
         ));
         assert!(is_dynamic_loading_fixed_tool(
@@ -1938,7 +1873,7 @@ mod tests {
 
     #[test]
     fn test_butler_main_only_tools_hidden_from_member_conversations() {
-        for tool in ["spawn_task_conversation", "task_conversation_operation"] {
+        for tool in ["task_conversation_operation"] {
             assert!(is_agent_tool_visible_in_butler("butler_main", tool));
             assert!(!is_agent_tool_visible_in_butler("butler_contact", tool), "{tool} 只能在主会话使用");
             assert!(!is_agent_tool_visible_in_butler("butler_task", tool), "{tool} 只能在主会话使用");

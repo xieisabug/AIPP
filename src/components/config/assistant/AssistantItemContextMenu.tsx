@@ -14,7 +14,7 @@ export default function AssistantItemContextMenu({ assistant, children, onAction
         <ContextMenuContent>
             <ContextMenuItem onSelect={() => onAction(assistant, "edit")}>编辑</ContextMenuItem>
             <ContextMenuItem disabled={assistant.id === 1} onSelect={() => onAction(assistant, "copy")}>复制</ContextMenuItem>
-            {canReset && <ContextMenuItem onSelect={() => onAction(assistant, "reset")}>重开新会话</ContextMenuItem>}
+            {canReset && <ContextMenuItem onSelect={() => onAction(assistant, "reset")}>重置上下文</ContextMenuItem>}
             <ContextMenuItem variant="destructive" disabled={assistant.id === 1} onSelect={() => onAction(assistant, "delete")}>删除</ContextMenuItem>
             <ContextMenuItem onSelect={() => onAction(assistant, "share")}>分享</ContextMenuItem>
         </ContextMenuContent>

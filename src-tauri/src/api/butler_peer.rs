@@ -78,7 +78,7 @@ pub fn is_peer_tool(name: &str) -> bool {
     )
 }
 
-pub(super) async fn bot_names(app: &AppHandle) -> anyhow::Result<HashMap<i64, String>> {
+pub(crate) async fn bot_names(app: &AppHandle) -> anyhow::Result<HashMap<i64, String>> {
     let label = super::butler_api::get_experimental_config_value(app, "butler_display_name")
         .await
         .filter(|s| !s.trim().is_empty())

@@ -1915,9 +1915,7 @@ pub async fn execute_aipp_builtin_tool(
         "agent" => {
             use crate::api::ai::types::AiRequest;
             use crate::api::ai_api::ask_ai;
-            use crate::api::butler_api::{
-                spawn_butler_task_watcher, spawn_butler_task_with_window, SpawnButlerTaskRequest,
-            };
+            use crate::api::butler_api::spawn_butler_task_watcher;
             use crate::api::operation_api::{confirm_acp_permission, confirm_operation_permission};
             use crate::mcp::builtin_mcp::templates::{
                 is_butler_conversation_kind, requires_butler_chat,
@@ -2150,73 +2148,10 @@ pub async fn execute_aipp_builtin_tool(
                         "isError": true
                     })
                 }
-                "spawn_task_conversation" => {
-                    let butler_conversation_id = args
-                        .get("butler_conversation_id")
-                        .and_then(value_as_i64)
-                        .or(conversation_id)
-                        .ok_or_else(|| {
-                            "spawn_task_conversation requires butler conversation context"
-                                .to_string()
-                        })?;
-                    let title = args
-                        .get("title")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| "Missing required parameter: title".to_string())?;
-                    let goal = args
-                        .get("goal")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| "Missing required parameter: goal".to_string())?;
-
-                    let request = SpawnButlerTaskRequest {
-                        request_key: None,
-                        butler_conversation_id,
-                        title: title.to_string(),
-                        goal: goal.to_string(),
-                        executor_assistant_id: argument_i64(&args, "executor_assistant_id"),
-                        executor_assistant_name: args
-                            .get("executor_assistant_name")
-                            .and_then(|v| v.as_str())
-                            .map(|v| v.to_string()),
-                        handoff_contract_json: args
-                            .get("handoff_contract_json")
-                            .and_then(|v| v.as_str())
-                            .map(|v| v.to_string()),
-                        result_handling_mode: Some(
-                            crate::api::butler_api::resolve_task_result_mode(&args)
-                                .map_err(|e| format!("spawn_task_conversation: {e}"))?,
-                        ),
-                        notification_policy: args
-                            .get("notification_policy")
-                            .and_then(|v| v.as_str())
-                            .map(|v| v.to_string()),
-                        temporary_trusted_paths: argument_string_array(
-                            &args,
-                            "temporary_trusted_paths",
-                        )?,
-                        temporary_skill_identifiers: argument_string_array(
-                            &args,
-                            "temporary_skill_identifiers",
-                        )?,
-                        followup_of: None,
-                        link_chain: None,
-                    };
-
-                    let window = resolve_butler_spawn_window(&app_handle)?;
-                    match spawn_butler_task_with_window(&app_handle, &window, request).await {
-                        Ok(response) => serde_json::json!({
-                            "content": [{"type": "json", "json": response}],
-                            "isError": false
-                        }),
-                        Err(e) => {
-                            error!(error = %e, "spawn_task_conversation tool execution failed");
-                            serde_json::json!({
-                                "content": [{"type": "text", "text": e}],
-                                "isError": true
-                            })
-                        }
-                    }
-                }
+                "spawn_task_conversation" => serde_json::json!({
+                    "content": [{"type": "text", "text": "已移除新建独立任务功能，请使用 message_bot 与成员协作"}],
+                    "isError": true
+                }),
                 "task_conversation_operation" => {
                     let task_conversation_id =
                         args.get("task_conversation_id").and_then(value_as_i64).ok_or_else(

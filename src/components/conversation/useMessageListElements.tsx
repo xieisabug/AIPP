@@ -90,7 +90,7 @@ export interface MessageElementEntry {
     groupControl: any;
 }
 
-function exchangeEntry(message: Message): MessageElementEntry {
+export function exchangeEntry(message: Message): MessageElementEntry {
     if (message.message_type === "butler_report") return {
         messageId: message.id, groupControl: null,
         messageElement: <ReportBubble text={message.content} />,

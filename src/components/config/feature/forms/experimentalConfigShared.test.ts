@@ -17,16 +17,16 @@ describe("butler capability rollout settings", () => {
             ["experimental", new Map([["butler_peer_collaboration_enabled", "false"]])],
         ]));
         expect(values.butler_peer_collaboration_enabled).toBe("false");
-        expect(values.butler_task_dispatch_enabled).toBe("true");
+        expect(values).not.toHaveProperty("butler_task_dispatch_enabled");
         expect(values.butler_work_continuation_enabled).toBe("true");
     });
     it("should persist disabled capabilities without changing unrelated configuration", async () => {
-        const save = vi.fn(async () => undefined);
+        const save = vi.fn();
         const values = buildExperimentalConfigFormValues(new Map());
-        await saveExperimentalConfigValues(save, { ...values, butler_task_dispatch_enabled: false });
+        await saveExperimentalConfigValues(save, { ...values, butler_peer_collaboration_enabled: false });
+        expect(save.mock.calls[0][1]).not.toHaveProperty("butler_task_dispatch_enabled");
         expect(save).toHaveBeenCalledWith("experimental", expect.objectContaining({
-            butler_task_dispatch_enabled: "false",
-            butler_peer_collaboration_enabled: "true",
+            butler_peer_collaboration_enabled: "false",
             butler_work_continuation_enabled: "true",
         }), true);
     });

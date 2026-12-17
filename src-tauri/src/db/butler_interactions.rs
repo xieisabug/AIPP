@@ -68,7 +68,7 @@ pub fn finish_code(conn: &Connection, cid: i64, request: &str, status: &str) -> 
 
 #[derive(Serialize)]
 pub struct InteractionRow {
-    id: i64, kind: String, request_id: String, anchor: Option<i64>, occurred_ms: f64,
+    id: i64, kind: String, request_id: String, pub(super) anchor: Option<i64>, pub(super) occurred_ms: f64,
     request: Value, answers: Option<Value>,
 }
 
@@ -105,7 +105,7 @@ fn query_list(conn: &Connection, cid: i64) -> Result<Vec<InteractionRow>> {
     Ok(result)
 }
 
-fn list(conn: &Connection, cid: i64) -> Result<Vec<InteractionRow>> {
+pub(super) fn list(conn: &Connection, cid: i64) -> Result<Vec<InteractionRow>> {
     // Avoid executing DDL on every read; lazily initialize missing tables (e.g. minimal test DBs).
     match query_list(conn, cid) {
         Ok(rows) => Ok(rows),

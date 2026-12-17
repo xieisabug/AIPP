@@ -168,6 +168,7 @@ pub(crate) fn public_reply_sql(conn: &Connection) -> Result<String> {
 
 pub(crate) fn initialize(conn: &Connection) -> Result<()> {
     ensure_column_exists(conn, "conversation", "recovered_contact", "INTEGER")?;
+    ensure_column_exists(conn, "conversation", "reset_from_uuid", "TEXT")?;
     let tx = conn.unchecked_transaction()?;
     let duplicates = tx.prepare(
         "SELECT assistant_id FROM conversation WHERE conversation_kind='butler_contact'

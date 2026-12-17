@@ -11,7 +11,6 @@ export const EXPERIMENTAL_CONFIG_DEFAULT_VALUES = {
     conversation_summary_enabled: "false",
     conversation_summary_model: "",
     butler_experiment_enabled: "false",
-    butler_task_dispatch_enabled: "true",
     butler_peer_collaboration_enabled: "true",
     butler_work_continuation_enabled: "true",
 
@@ -88,7 +87,6 @@ export function buildExperimentalConfigFormValues(
         conversation_summary_model: parseModelValue(selection).provider_id ? selection : "",
         butler_experiment_enabled:
             experimentalConfig?.get("butler_experiment_enabled") || "false",
-        butler_task_dispatch_enabled: experimentalConfig?.get("butler_task_dispatch_enabled") ?? "true",
         butler_peer_collaboration_enabled: experimentalConfig?.get("butler_peer_collaboration_enabled") ?? "true",
         butler_work_continuation_enabled: experimentalConfig?.get("butler_work_continuation_enabled") ?? "true",
         butler_display_name: experimentalConfig?.get("butler_display_name") || "总管家",
@@ -144,7 +142,6 @@ export async function saveExperimentalConfigValues(
 
     const butler = {
         butler_experiment_enabled: String(values.butler_experiment_enabled),
-        butler_task_dispatch_enabled: String(values.butler_task_dispatch_enabled),
         butler_peer_collaboration_enabled: String(values.butler_peer_collaboration_enabled),
         butler_work_continuation_enabled: String(values.butler_work_continuation_enabled),
         butler_display_name: String(values.butler_display_name || "总管家"),

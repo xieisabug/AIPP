@@ -78,18 +78,29 @@ fn reporting_batches_distinguish_delivered_results_from_pending_delivery() {
 #[test]
 fn reporting_member_prompts_share_core_and_keep_user_intervention_exception() {
     let core = super::BUTLER_MEMBER_CORE_PROMPT;
-    assert!(core.contains("还有其他协作未返回且无需用户介入时"));
-    assert!(core.contains("无法自行解决的错误与阻塞时应及时说明"));
+    assert!(core.contains("watch_completion=true") && core.contains("没有需要说明的内容时只写 `[[NO_REPLY]]`"));
+    assert!(core.contains("需要用户拍板、授权") && core.contains("ask_user_question"));
+    assert!(core.contains("如实说明错误并停止"));
     assert!(core.contains("不能代替用户授权") && core.contains("未经用户允许的内容"));
     assert!(core.contains("配置修复由总管家或用户决定"), "成员不自行修复配置");
     assert!(core.contains("「交付与展示」"), "成员直接交付，也要遵守交付格式");
     assert!(core.contains("`preview_message`") && core.contains("不要转述"), "原样展示其他成员的答复");
     assert!(core.contains("assistant.reset_conversation") && core.contains("conversation.group_reset_member"), "成员提示词说明可通过 SuperAdmin 重开助手或群成员上下文");
     assert!(super::BUTLER_GROUP_MEMBER_PROMPT.contains("assistant.reset_conversation") && super::BUTLER_GROUP_MEMBER_PROMPT.contains("conversation.group_reset_member"), "群成员提示词说明可通过 SuperAdmin 重开上下文");
-    assert!(super::BUTLER_MEMBER_TASK_PROMPT.contains("等待答复时最终回复只写"));
-    assert!(super::BUTLER_MEMBER_TASK_PROMPT.contains("默认是内部协作"));
+    let legacy_task = super::BUTLER_MEMBER_TASK_PROMPT;
+    assert!(legacy_task.contains("确需等待时最终回复只写 `[[NO_REPLY]]`"));
+    assert!(legacy_task.contains("watch_completion=true") && legacy_task.contains("答复会送回本任务会话"));
     for specific in [super::BUTLER_MEMBER_CONTACT_PROMPT, super::BUTLER_MEMBER_TASK_PROMPT] {
         assert!(!specific.contains("不能代替用户授权"), "通用约定只写在共享部分");
+    }
+}
+
+#[test]
+fn test_butler_prompts_only_continue_running_tasks() {
+    for prompt in [super::BUTLER_SYSTEM_PROMPT_BASE, super::BUTLER_MEMBER_CONTACT_PROMPT] {
+        assert!(!prompt.contains("spawn_task_conversation"));
+        assert!(prompt.contains("补充仍在运行的旧任务时用 `continue_work`"));
+        assert!(prompt.contains("`message_bot`"));
     }
 }
 

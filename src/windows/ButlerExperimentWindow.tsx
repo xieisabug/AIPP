@@ -513,12 +513,15 @@ function ButlerExperimentWindow() {
             if (hit.message_id) setPendingScroll({ conversationId, messageId: hit.message_id });
             return;
         }
-        const assistant = hit.conversation_kind === "butler_contact"
+        const current = String(hit.current_conversation_id ?? hit.conversation_id);
+        const linkedContact = hit.conversation_kind === "butler_contact_archive" &&
+            hit.current_conversation_id && knownContactConversationsRef.current.get(hit.assistant_id ?? -1) === hit.current_conversation_id;
+        const assistant = hit.conversation_kind === "butler_contact" || linkedContact
             ? assistants.find(item => item.id === hit.assistant_id)
             : undefined;
-        if (assistant || conversationId === mainConversationId) {
-            // 当前主会话与联系人私聊在管家窗口内打开，切换完成后再定位消息
-            if (hit.message_id) setPendingScroll({ conversationId, messageId: hit.message_id });
+        if (assistant || current === mainConversationId) {
+            if (hit.current_conversation_id) setDetailsConversation(null);
+            if (hit.message_id) setPendingScroll({ conversationId: current, messageId: hit.message_id });
             void selectContact(assistant);
             return;
         }
@@ -776,7 +779,7 @@ function ButlerExperimentWindow() {
         }
     }, []);
 
-    // 重开联系人私聊（与总管家「重开新会话」一致）：旧私聊归档，仍停留在该助手时切到新私聊。
+    // 重置联系人上下文（与总管家一致）：旧私聊归档，仍停留在该助手时切到新私聊。
     const [resettingContactId, setResettingContactId] = useState<number | null>(null);
     const showResetContact = useCallback((assistantId: number, result: Omit<ButlerContactResetResult, "stopNotes">) => {
         result.archivedConversationIds.forEach(id => {
@@ -811,9 +814,8 @@ function ButlerExperimentWindow() {
     const handleResetContactConversation = useCallback(async (assistantId: number) => {
         try {
             await resetContactConversation(assistantId);
-            toast.success("旧私聊已归档，已开始新会话");
         } catch (error) {
-            toast.error(`重开新会话失败（助手 ${assistantId}）：${error instanceof Error ? error.message : String(error)}`);
+            toast.error(`重置上下文失败（助手 ${assistantId}）：${error instanceof Error ? error.message : String(error)}`);
         }
     }, [resetContactConversation]);
 
@@ -1094,11 +1096,10 @@ function ButlerExperimentWindow() {
                 "reset_butler_main_conversation"
             );
             applyMainConversationResult(result);
-            toast.success("已重开新的总管家主会话");
         } catch (error) {
             console.error("[ButlerExperimentWindow] Failed to reset main conversation:", error);
             toast.error(
-                error instanceof Error ? error.message : "重开总管家主会话失败"
+                error instanceof Error ? error.message : "重置总管家上下文失败"
             );
         } finally {
             resettingMainConversationRef.current = false;
@@ -1300,7 +1301,7 @@ function ButlerExperimentWindow() {
                                             : handleResetMainConversation())}
                                         disabled={!mainConversationId || resettingMainConversation || resettingContactId !== null}
                                         ghost
-                                        title={contact ? "重开新会话（旧私聊归档，可搜索查看）" : "重开新会话"}
+                                        title="重置上下文"
                                         dataAippSlot="butler-main-reset-conversation"
                                     />
                                     {showWindowControls && <WindowControls className="ml-2" />}
@@ -1405,6 +1406,7 @@ function ButlerExperimentWindow() {
                                 <ButlerLiveCardsContext.Provider value={historyView ? {} : { file: managedPreviewFileCallId, question: askUserCallId }}>
                                 <ButlerQuoteContext.Provider value={historyView ? null : quoteState}>
                                 <ConversationUI
+                                    butlerThreadKey={historyView ? undefined : contact ? "contact:" + contact.assistantId : "butler-main"}
                                     assistantRoster={assistants}
                                     ref={conversationUIRef}
                                     conversationId={activeConversationId}

@@ -94,7 +94,7 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
     // 总管家窗口
     {
         id: "butler.new",
-        label: "重开新会话",
+        label: "重置上下文",
         window: "butler",
         defaultShortcut: "Mod+N",
     },

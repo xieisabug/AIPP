@@ -10,6 +10,7 @@ import type { InlineInteractionItem } from "../ConversationUI";
 export interface ConversationContentProps {
     conversationId: string;
     historyLoaded?: boolean;
+    resetHistory?: Message[];
     butlerBubbleMotion?: boolean;
     isMobile?: boolean;
     // MessageList props
@@ -60,6 +61,7 @@ export interface ConversationContentProps {
 const ConversationContent: React.FC<ConversationContentProps> = memo(({
     conversationId,
     historyLoaded = false,
+    resetHistory,
     butlerBubbleMotion = false,
     isMobile = false,
     // MessageList props
@@ -146,6 +148,7 @@ const ConversationContent: React.FC<ConversationContentProps> = memo(({
                     <VirtuosoMessageList
                         {...sharedMessageListProps}
                         conversationId={conversationId}
+                        resetHistory={resetHistory}
                         historyLoaded={historyLoaded}
                         butlerBubbleMotion={butlerBubbleMotion}
                         scrollContainerRef={scrollContainerRef}

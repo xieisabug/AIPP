@@ -17,9 +17,9 @@ fn test_capability_disabled_or_invalid_values_fail_closed() {
 #[test]
 fn test_capability_keys_are_independent_and_scoped_to_butler() {
     let keys: std::collections::HashSet<_> = [
-        ButlerCapability::TaskDispatch, ButlerCapability::PeerCollaboration,
+        ButlerCapability::PeerCollaboration,
         ButlerCapability::WorkContinuation,
     ].into_iter().map(ButlerCapability::key).collect();
-    assert_eq!(keys.len(), 3);
+    assert_eq!(keys.len(), 2);
     assert!(keys.iter().all(|key| key.starts_with("butler_")));
 }

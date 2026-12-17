@@ -48,6 +48,7 @@ pub fn create_test_db() -> Connection {
     .unwrap();
 
     crate::db::conversation_db::create_assistant_revision_schema(&conn).unwrap();
+    crate::db::butler_contact::initialize(&conn).unwrap();
 
     // 创建消息表
     conn.execute(

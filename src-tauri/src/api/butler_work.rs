@@ -1,15 +1,11 @@
 //! 管家工作引用、续接与任务提问：
 //! - 用户引用某份结果时，按真实记录身份关联原工作，带入必要上下文（不恢复执行、不恢复授权）；
 //! - 未引用时给出近期工作清单，指代不明时由助手一句话请用户选择；
-//! - `continue_work` 按原任务状态有序续接（运行中排队送达，已结束则建立关联的后续任务，不继承临时授权）；
+//! - `continue_work` 按原任务状态有序续接（运行中排队送达，已结束则在聊天中处理）；
 //! - 独立任务里的提问显示在执行助手自己的联系人窗口，答案回到原问题与原执行。
 use super::ai::types::{AiRequest, WorkQuote};
 use super::ai_api::ask_ai;
-use super::butler_api::{
-    is_current_butler_main_conversation, load_or_create_butler_main_internal,
-    resolve_or_create_butler_execution_window, SpawnButlerTaskRequest,
-    RESULT_MODE_DIRECT_REPORT, RESULT_MODE_NOTIFY_ONLY,
-};
+use super::butler_api::resolve_or_create_butler_execution_window;
 use crate::db::{
     butler_peer as peer,
     butler_work::{self as work, clip, Followup, WorkView},
@@ -107,6 +103,10 @@ where
 }
 
 pub(crate) fn quote_prompt(view: &WorkView) -> String {
+    if view.kind == "message" {
+        return format!("<quoted_message>\n{}\n</quoted_message>\n这是用户明确引用的重置前的发言，仅供参考，不恢复原工作和授权。",
+            view.excerpt.as_deref().unwrap_or_default());
+    }
     let mut text = format!(
         "<quoted_work ref=\"{}\">\n类型：{}｜状态：{}\n",
         view.work_ref,
@@ -130,9 +130,9 @@ pub(crate) fn quote_prompt(view: &WorkView) -> String {
     }
     text.push_str("</quoted_work>\n");
     text.push_str("用户这条消息引用了上面这项工作。只是讨论、解释或评价结果时，直接在当前聊天回答，不要重新执行。");
-    if view.kind == "task" {
+    if view.kind == "task" && !view.finished {
         text.push_str(&format!(
-            "用户明确要求继续执行或修改时，调用 `continue_work`（work_ref=\"{}\"）续接：原任务仍在运行会按顺序送达，已结束会建立关联的后续任务。",
+            "用户明确要求继续执行或修改时，调用 `continue_work`（work_ref=\"{}\"）续接：原任务仍在运行会按顺序送达，已结束请在当前会话处理或用 message_bot 协作。",
             view.work_ref
         ));
     } else {
@@ -148,8 +148,8 @@ pub(crate) fn recent_prompt(views: &[WorkView]) -> Option<String> {
     }
     if views.len() == 1 {
         let view = &views[0];
-        let continuation = if view.kind == "task" {
-            "只有用户明确要求继续这项独立任务时才调用 `continue_work`"
+        let continuation = if view.kind == "task" && !view.finished {
+            "只有用户明确要求补充仍在运行的任务时才调用 `continue_work`"
         } else {
             "用户要求修改时在当前会话继续，不要为普通对话创建独立任务"
         };
@@ -169,7 +169,7 @@ pub(crate) fn recent_prompt(views: &[WorkView]) -> Option<String> {
         .map(|v| format!("- {} {}：{}（{}）", v.work_ref, v.label, clip(&v.title, 60), v.status))
         .collect();
     Some(format!(
-        "<recent_work>\n{}\n</recent_work>\n用户没有引用具体工作。当前话题明确时自然承接；如果可能指上面的多项工作而无法判断，用一句话请用户选择，不要猜测，也不要要求用户提供任务编号。需要续接独立任务时用 `continue_work`。",
+        "<recent_work>\n{}\n</recent_work>\n用户没有引用具体工作。当前话题明确时自然承接；如果可能指上面的多项工作而无法判断，用一句话请用户选择，不要猜测，也不要要求用户提供任务编号。仅在补充仍在运行的任务时用 `continue_work`。",
         lines.join("\n")
     ))
 }
@@ -392,38 +392,22 @@ pub async fn tool(app: &AppHandle, current: i64, name: &str, args: &Value) -> an
                 .context("需要 1 至 128 字节的稳定 request_id")?;
             let mut conn = connection(app)?;
             let view = work::resolve(&conn, current, kind, id)?;
+            ensure!(!view.finished, "任务已结束，请在当前会话继续处理或用 message_bot 协作");
             let chain = match peer::turn_work(&conn, current)? {
                 Some(turn) => Some(peer::chain_of(&conn, turn.root, current)?),
                 None => None,
             };
-            let feishu_originated = chain.is_some_and(|c| peer::is_feishu_originated_chain(&conn, c).unwrap_or(false));
             let (followup, created) = work::enqueue_followup(&mut conn, current, id, key, instruction, chain)?;
             drop(conn);
             super::butler_peer::wake();
             Ok(json!({
                 "followup_id": followup.id, "state": followup.state, "deduplicated": !created,
                 "result_task_conversation_id": followup.result_task,
-                "instruction": if view.finished {
-                    if feishu_originated {
-                        "原任务已结束：将建立关联的后续任务继续执行（不恢复原任务的临时授权，需要的权限会重新请求）。当前需求来自飞书，结果将交回给你，由你回复用户或用 preview_message 原样转发，本轮无需等待或轮询。"
-                    } else {
-                        "原任务已结束：将建立关联的后续任务继续执行（不恢复原任务的临时授权，需要的权限会重新请求）。结果会以执行助手的名义交付，本轮无需等待或轮询。"
-                    }
-                } else {
-                    "原任务仍在进行：续接要求会在它空闲时按顺序送达同一执行，不会同时启动第二个执行。本轮无需等待或轮询。"
-                },
+                "instruction": "补充要求会在任务空闲时按顺序送达原执行。若任务已经结束，不会另建任务。",
             }))
         }
         _ => Err(anyhow!("未知工作工具 {name}")),
     }
-}
-
-fn followup_goal(original_title: &str, goal: &str, result: Option<&str>, instruction: &str) -> String {
-    format!(
-        "这是任务《{original_title}》的后续执行。\n原目标：\n{}\n\n原结果（摘录）：\n{}\n\n用户的新要求：\n{instruction}\n\n请在原结果的基础上完成新要求。原任务的临时授权不会自动恢复，需要的权限按运行时审批重新申请。",
-        clip(goal, 4000),
-        result.map(|r| clip(r, 3000)).unwrap_or_else(|| "（原任务没有记录结果正文）".into()),
-    )
 }
 
 /// 把用户的新要求送进仍在执行的任务会话（与任务内其他回合串行）。
@@ -476,80 +460,23 @@ async fn process_followup(app: &AppHandle, followup: &Followup) -> anyhow::Resul
         .conversation_repo()?
         .read(target)?
         .ok_or_else(|| anyhow!("原任务 #{} 已删除，无法续接", followup.task_conversation_id))?;
-    let definition = db
-        .butler_repo()?
-        .get_task_definition_by_task_conversation_id(task.id)?
+    db.butler_repo()?.get_task_definition_by_task_conversation_id(task.id)?
         .ok_or_else(|| anyhow!("原任务 #{} 缺少任务定义，无法续接", task.id))?;
     let terminal = task.butler_task_finalized_at.is_some()
         || matches!(task.butler_task_status.as_deref(), Some("succeeded" | "failed" | "cancelled" | "interrupted"));
-    if !terminal {
-        let assistant = task.assistant_id.context("任务会话缺少执行助手")?;
-        let _admission = execution_gate().await;
-        anyhow::ensure!(work::followup_is_sending(&connection(app)?, followup.id)?, "续接已停止，未开始执行");
-        send_to_task(
-            app,
-            task.id,
-            assistant,
-            format!(
-                "[用户补充要求 · 来自执行助手会话]\n{}\n\n这是用户对本任务的后续要求，请在当前任务中继续完成；仍遵循原任务的权限与审批约束。",
-                followup.instruction
-            ),
-            followup.id,
-        )
-        .await?;
-        return Ok(("delivered".into(), None));
-    }
-    let result: Option<String> = connection(app)?
-        .query_row(
-            "SELECT coalesce(nullif(m.content,''),r.summary) FROM butler_task_result r LEFT JOIN message m ON m.id=r.final_message_id
-             WHERE r.task_conversation_id=?1",
-            [task.id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    let owner = db.conversation_repo()?.read(definition.butler_conversation_id)?;
-    let butler_conversation_id = match owner {
-        Some(owner) if is_current_butler_main_conversation(app, &owner).map_err(anyhow::Error::msg)? => owner.id,
-        _ => load_or_create_butler_main_internal(app).await.map_err(anyhow::Error::msg)?.id,
-    };
-    let feishu_originated = {
-        let conn = connection(app)?;
-        followup
-            .chain
-            .is_some_and(|c| peer::is_feishu_originated_chain(&conn, c).unwrap_or(false))
-            || peer::is_task_feishu_originated(&conn, task.id).unwrap_or(false)
-    };
-    let window = resolve_or_create_butler_execution_window(app).map_err(anyhow::Error::msg)?;
-    let spawned = super::butler_api::spawn_butler_followup_with_window(
-        app,
-        &window,
-        SpawnButlerTaskRequest {
-                        request_key: None,
-            butler_conversation_id,
-            title: format!("续：{}", definition.title),
-            goal: followup_goal(&definition.title, &definition.goal, result.as_deref(), &followup.instruction),
-            executor_assistant_id: Some(definition.executor_assistant_id),
-            executor_assistant_name: None,
-            handoff_contract_json: None,
-            result_handling_mode: Some(
-                if feishu_originated { RESULT_MODE_NOTIFY_ONLY } else { RESULT_MODE_DIRECT_REPORT }.into(),
-            ),
-            notification_policy: definition.notification_policy.clone(),
-            // 不恢复原任务的临时授权。
-            temporary_trusted_paths: Vec::new(),
-            temporary_skill_identifiers: Vec::new(),
-            followup_of: Some(task.id),
-            link_chain: followup.chain,
-        },
+    ensure!(!terminal, "任务已结束，未派发补充要求，请在当前会话继续处理或用 message_bot 协作");
+    let assistant = task.assistant_id.context("任务会话缺少执行助手")?;
+    let _admission = execution_gate().await;
+    ensure!(work::followup_is_sending(&connection(app)?, followup.id)?, "续接已停止，未开始执行");
+    send_to_task(
+        app, task.id, assistant,
+        format!("[用户补充要求 · 来自执行助手会话]\n{}\n\n这是用户对本任务的后续要求，请在当前任务中继续完成；仍遵循原任务的权限与审批约束。", followup.instruction),
         followup.id,
-    )
-    .await
-    .map_err(anyhow::Error::msg)?;
-    Ok(("spawned".into(), Some(spawned.task_conversation_id)))
+    ).await?;
+    Ok(("delivered".into(), None))
 }
 
-/// 送达排队的续接：同一任务严格按序；运行中的任务等空闲再送；已结束的建立关联后续任务。
+/// 送达排队的续接：同一任务严格按序；运行中的任务等空闲再送；已结束的记录失败。
 pub(crate) async fn tick(app: &AppHandle, recovering: bool) -> anyhow::Result<bool> {
     let conn = connection(app)?;
     if recovering {
@@ -706,7 +633,7 @@ async fn stale_question_reply_guard() -> tokio::sync::MutexGuard<'static, ()> {
     GATE.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
 }
 
-/// 回答原执行已中断的任务提问：关闭原提问调用，并把答案作为续接要求送回这项任务（运行中按序送达，已结束则建立关联后续任务）。
+/// 回答原执行已中断的任务提问：关闭原提问调用，并把答案作为续接要求送回这项任务（运行中按序送达，已结束则记录未送达）。
 #[tauri::command]
 pub async fn answer_butler_task_question(
     app_handle: AppHandle,

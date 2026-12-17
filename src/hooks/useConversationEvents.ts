@@ -1,3 +1,4 @@
+import { savedCallEvent } from "@/utils/savedCallEvent";
 import { useCallback, useEffect, useMemo, useRef, useState, startTransition } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -25,7 +26,6 @@ import {
     QueuedConversationMessage,
 } from "../data/Conversation";
 import { MCPToolCall } from "@/data/MCPToolCall";
-import { parseDatabaseTime } from "@/utils/messageOrdering";
 import { messageContainsPreviewCode } from "@/utils/previewCodeDetection";
 import { noteToolReview } from "@/hooks/toolReviewStore";
 import { invalidateMcpToolCall } from "@/services/conversationResourceCache";
@@ -513,20 +513,7 @@ export function useConversationEvents(options: UseConversationEventsOptions) {
         const activeSet = new Set<number>();
 
         calls.forEach((call) => {
-            const update: MCPToolCallUpdateEvent = {
-                call_id: call.id,
-                conversation_id: call.conversation_id,
-                message_id: call.assistant_message_id ?? call.message_id,
-                status: call.status,
-                llm_call_id: call.llm_call_id,
-                server_name: call.server_name,
-                tool_name: call.tool_name,
-                parameters: call.parameters,
-                result: call.result,
-                error: call.error,
-                started_time: call.started_time || call.created_time ? parseDatabaseTime(call.started_time || call.created_time) : undefined,
-                finished_time: call.finished_time ? parseDatabaseTime(call.finished_time) : undefined,
-            };
+            const update = savedCallEvent(call);
             stateMap.set(call.id, update);
             if (call.status === "executing" || call.status === "pending") {
                 activeSet.add(call.id);

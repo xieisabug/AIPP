@@ -602,7 +602,7 @@ fn specs() -> Vec<SyncTableSpec> {
             db_name: "conversation.db",
             table: "conversation",
             object_type: "conversation",
-            columns: &["id", "name", "assistant_id", "created_time", "updated_time", "conversation_kind", "parent_butler_conversation_id", "source_task_title", "is_hidden_from_normal_chat_list", "channel_source", "butler_task_status", "butler_task_summary", "butler_task_finalized_at", "assistant_type_revision", "recovered_contact"],
+            columns: &["id", "name", "assistant_id", "created_time", "updated_time", "conversation_kind", "parent_butler_conversation_id", "source_task_title", "is_hidden_from_normal_chat_list", "channel_source", "butler_task_status", "butler_task_summary", "butler_task_finalized_at", "assistant_type_revision", "recovered_contact", "reset_from_uuid"],
             natural_key_columns: &[],
             unique_key_columns: &[],
             seed_official_ids: &[],
@@ -2567,8 +2567,12 @@ fn read_snapshot_rows(
 
         let local_id = local_id.ok_or_else(|| format!("{} row missing id", spec.table))?;
         // 不改变普通会话的同步快照，避免升级后全量重推。
-        if spec.object_type == "conversation" && fields.get("recovered_contact").is_some_and(JsonValue::is_null) {
-            fields.remove("recovered_contact");
+        if spec.object_type == "conversation" {
+            for key in ["recovered_contact", "reset_from_uuid"] {
+                if fields.get(key).is_some_and(JsonValue::is_null) {
+                    fields.remove(key);
+                }
+            }
         }
         let scoped;
         let spec = if spec.object_type == "conversation.butler_memory" {

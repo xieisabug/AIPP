@@ -489,7 +489,7 @@ fn test_review_exempt_tools_require_builtin_identity() {
     for (command, tool) in [
         ("aipp:agent", "load_skill"), ("aipp:agent", "load_mcp_tool"),
         ("aipp:agent", "load_mcp_server"), ("aipp:agent", "todo_write"),
-        ("aipp:agent", "spawn_task_conversation"), ("aipp:agent", "preview_message"),
+        ("aipp:agent", "preview_message"),
         ("aipp:agent", "search_own_history"), ("aipp:agent", "search_bot_history"),
         ("aipp:agent", "read_bot_message_context"), ("aipp:agent", "read_group_history"),
         ("aipp:agent", "react_to_group_message"), ("aipp:agent", "list_group_emojis"),

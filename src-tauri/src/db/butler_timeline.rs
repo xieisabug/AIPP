@@ -86,6 +86,15 @@ pub fn task_posts(
     conversation: i64,
     names: &HashMap<i64, String>,
 ) -> rusqlite::Result<Vec<Post>> {
+    task_posts_in_segment(conn, conversation, names, None)
+}
+
+/// After a main reset, task ownership moves to the active main. Show the actual
+/// dispatch and delivery in their respective segments using the linked successor.
+pub(super) fn task_posts_in_segment(
+    conn: &Connection, conversation: i64, names: &HashMap<i64, String>,
+    reset: Option<(i64, i64)>,
+) -> rusqlite::Result<Vec<Post>> {
     let mut stmt = conn.prepare(
         "SELECT d.task_conversation_id,d.butler_conversation_id,d.executor_assistant_id,
                 parent.assistant_id,d.goal,d.created_time,t.butler_task_status,
@@ -93,15 +102,17 @@ pub fn task_posts(
                 coalesce(nullif(final.content,''),CASE WHEN json_valid(r.structured_output_json)
                     THEN json_extract(r.structured_output_json,'$.content') END,r.summary,t.butler_task_summary),
                 coalesce(r.handoff_message_id,0),
-                CASE WHEN current.id=d.butler_conversation_id THEN 1 ELSE 0 END,
+                CASE WHEN current.id=d.butler_conversation_id OR
+                    (current.conversation_kind='butler_main' AND ?2=d.butler_conversation_id) THEN 1 ELSE 0 END,
                 coalesce((SELECT max(id) FROM message WHERE conversation_id=current.id
                     AND julianday(created_time)<=julianday(d.created_time)),0),
                 coalesce(d.result_handling_mode,'')='direct_report',
                 current.created_time,
-                (SELECT next.created_time FROM conversation next
+                CASE WHEN ?3 IS NOT NULL THEN (SELECT created_time FROM conversation WHERE id=?3)
+                ELSE (SELECT next.created_time FROM conversation next
                  WHERE current.conversation_kind='butler_contact_archive' AND next.assistant_id=current.assistant_id
                    AND next.conversation_kind IN ('butler_contact', 'butler_contact_archive') AND next.id>current.id
-                 ORDER BY next.id LIMIT 1),
+                 ORDER BY next.id LIMIT 1) END,
                 CASE WHEN nullif(final.content,'') IS NOT NULL THEN final.metadata_json END
          FROM butler_task_definition d
          JOIN conversation t ON t.id=d.task_conversation_id
@@ -110,10 +121,12 @@ pub fn task_posts(
          LEFT JOIN butler_task_result r ON r.task_conversation_id=t.id
          LEFT JOIN message final ON final.id=r.final_message_id
          WHERE current.id=d.butler_conversation_id OR
+             (current.conversation_kind='butler_main' AND ?2=d.butler_conversation_id) OR
              (current.conversation_kind IN ('butler_contact','butler_contact_archive') AND current.assistant_id=d.executor_assistant_id)
          ORDER BY d.created_time,d.id"
     )?;
-    let rows = stmt.query_map([conversation], |row| {
+    let (owner, successor) = reset.unzip();
+    let rows = stmt.query_map(params![conversation, owner, successor], |row| {
         let task: i64 = row.get(0)?;
         let owner: i64 = row.get(1)?;
         let executor: i64 = row.get(2)?;

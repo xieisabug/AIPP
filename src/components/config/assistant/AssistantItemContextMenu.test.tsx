@@ -8,7 +8,7 @@ describe("AssistantItemContextMenu", () => {
         const action = vi.fn();
         render(<AssistantItemContextMenu assistant={assistant} onAction={action}><button>目标助手</button></AssistantItemContextMenu>);
         fireEvent.contextMenu(screen.getByRole("button", { name: "目标助手" }));
-        expect(screen.queryByRole("menuitem", { name: "重开新会话" })).toBeNull();
+        expect(screen.queryByRole("menuitem", { name: "重置上下文" })).toBeNull();
         fireEvent.click(screen.getByRole("menuitem", { name: "编辑" }));
         expect(action).toHaveBeenCalledWith(assistant, "edit");
     });
@@ -18,7 +18,7 @@ describe("AssistantItemContextMenu", () => {
         fireEvent.contextMenu(screen.getByRole("button", { name: "快速助手" }));
         expect(screen.getByRole("menuitem", { name: "复制" })).toHaveAttribute("data-disabled");
         expect(screen.getByRole("menuitem", { name: "删除" })).toHaveAttribute("data-disabled");
-        fireEvent.click(screen.getByRole("menuitem", { name: "重开新会话" }));
+        fireEvent.click(screen.getByRole("menuitem", { name: "重置上下文" }));
         expect(action).toHaveBeenCalledWith({ ...assistant, id: 1 }, "reset");
     });
 });

@@ -30,7 +30,7 @@ fn fixture() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("
         CREATE TABLE conversation(id INTEGER PRIMARY KEY,assistant_id INTEGER,name TEXT,conversation_kind TEXT,updated_time TEXT,
-            butler_task_status TEXT,butler_task_finalized_at TEXT,butler_task_summary TEXT,created_time TEXT);
+            butler_task_status TEXT,butler_task_finalized_at TEXT,butler_task_summary TEXT,created_time TEXT,reset_from_uuid TEXT);
         CREATE TABLE message(id INTEGER PRIMARY KEY,conversation_id INTEGER,message_type TEXT,content TEXT,metadata_json TEXT,
             created_time TEXT DEFAULT CURRENT_TIMESTAMP,llm_model_id INTEGER,llm_model_name TEXT,token_count INTEGER,
             input_token_count INTEGER,output_token_count INTEGER,finish_time TEXT,tool_calls_json TEXT);
