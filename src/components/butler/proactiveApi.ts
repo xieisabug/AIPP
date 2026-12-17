@@ -55,6 +55,7 @@ export interface Center {
 export interface Delivery {
     origin: "butler_proactive"; role: "result"; uuid: string; item: number; delivery: number; source: number;
     position: number; revision: number; kind: string; brief?: number; stage: string; cards?: Delivery[];
+    includes_reason?: boolean;
 }
 export function deliveryMetadata(raw?: string | null): Delivery | null {
     try {

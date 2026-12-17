@@ -245,6 +245,11 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "maxLength": 1000,
                         "description": "本轮成功核查该对象后的结论，包括已核实无变化。未查询或查询失败时省略快照和摘要，失败原因写入 proactive_note。"
                     },
+                    "keep_notice_ids": {
+                        "type": "array",
+                        "items": {"type": "integer", "minimum": 1},
+                        "description": "update 或 upsert 核实进展后，逐条复核 pending_notices，只传原文仍完全成立且需要发送的 notice_id。快照或摘要变化时，其余旧提醒和建议会取消。"
+                    },
                     "source_conversation_id": {
                         "type": "integer",
                         "minimum": 1,
@@ -517,7 +522,7 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                     "summary": {
                         "type": "string",
                         "maxLength": 400,
-                        "description": "必填：直接展示给用户的精炼提醒文案（1-2 句，自然克制）"
+                        "description": "用户可直接读懂的提醒：交代原目标、最新变化和影响，区分核实时间与当前状态。同一件事已提建议则不再单发提醒。"
                     },
                     "brief": {
                         "type": "string",
@@ -556,12 +561,12 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
             description: "仅当「后台巡检/持续关注发现新变化或阻塞、需要后续外部写入动作（如发表 PR 评论、修改并推送代码、合并 PR、发外部消息）」，或「用户在对话中明确要求助手代办但因需用户拍板或被安全审核拒绝而尚未执行」时，生成一张「主动建议」卡片交由用户拍板。用户点击「采纳并执行」后会以普通对话形式派发给对应助手执行。严禁对用户的“怎么做（How-to）”咨询或用户可能已在聊天外自行处理的一次性本地/运维操作（如下载文件、拷贝备份、运行命令）擅自提议代劳，也不要越界指派职责不符的助手。".into(),
             input_schema: json!({
                 "type": "object",
-                "required": ["title", "instruction"],
+                "required": ["title", "reason", "instruction"],
                 "properties": {
                     "title": {
                         "type": "string",
                         "maxLength": 300,
-                        "description": "建议卡片标题"
+                        "description": "写明事情和建议动作，不能只写代号、路径或版本号"
                     },
                     "instruction": {
                         "type": "string",
@@ -571,7 +576,8 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                     "reason": {
                         "type": "string",
                         "maxLength": 1000,
-                        "description": "为什么建议执行此事的简短说明（含核查到的风险或依据）"
+                        "minLength": 1,
+                        "description": "直接给用户看的两三句话。回顾原目标，交代何时查到什么、为什么现在需要处理，采纳后得到什么及重要影响。不要堆执行参数。"
                     },
                     "owner_assistant_id": {
                         "type": "integer",
@@ -713,6 +719,7 @@ fn verify_source_from_args(conn: &Connection, cfg: &Config, args: &Value) -> Res
 enum ResolvedEvidence {
     Conversation(delta::Source),
     Watch {
+        watch: Box<watch::Watch>,
         conversation_id: i64,
         owner_assistant_id: Option<i64>,
         evidence_key: String,
@@ -725,6 +732,17 @@ enum ResolvedEvidence {
 }
 
 impl ResolvedEvidence {
+    fn bind_watch_notice(&self, tx: &rusqlite::Transaction<'_>, queue: i64, args: &Value) -> Result<()> {
+        if let Self::Watch { watch, .. } = self {
+            watch::bind_notice(tx, queue, watch)?;
+        } else if let Some(id) = args["watch_id"].as_i64() {
+            // 同时引用原话时仍保留关注对象，原话只用于消息定位。
+            let watch = watch::get(tx, id)?.context("关注对象不存在")?;
+            watch::bind_notice(tx, queue, &watch)?;
+        }
+        Ok(())
+    }
+
     fn conversation_id(&self) -> i64 {
         match self {
             Self::Conversation(s) => s.conversation,
@@ -803,6 +821,7 @@ fn resolve_evidence(
         return Ok(ResolvedEvidence::Watch {
             conversation_id,
             owner_assistant_id: w.owner_assistant_id,
+            watch: Box::new(w),
             evidence_key,
         });
     }
@@ -1478,7 +1497,10 @@ async fn handle_list_assistants(app: &AppHandle) -> Result<Value> {
     }))
 }
 
-fn record_checked_watch(tx: &rusqlite::Transaction<'_>, session: i64, w: &watch::Watch) -> Result<()> {
+fn record_checked_watch(tx: &rusqlite::Transaction<'_>, session: i64, w: &watch::Watch, args: &Value) -> Result<()> {
+    if let Some(ids) = args["keep_notice_ids"].as_array().filter(|ids| !ids.is_empty()) {
+        watch::confirm_notices(tx, w, ids)?;
+    }
     tx.execute(
         "UPDATE butler_proactive_run SET scanned=scanned+1,
              trace_json=json_set(trace_json,'$.checked_watches',
@@ -1536,7 +1558,7 @@ fn handle_watch(conn: &mut Connection, session: i64, now_ts: i64, args: &Value) 
                 },
             )?;
             if result.reported() {
-                record_checked_watch(&tx, session, &w)?;
+                record_checked_watch(&tx, session, &w, args)?;
             }
             json!({ "watch": w, "created": created })
         }
@@ -1558,7 +1580,7 @@ fn handle_watch(conn: &mut Connection, session: i64, now_ts: i64, args: &Value) 
                 },
             )?;
             if result.reported() {
-                record_checked_watch(&tx, session, &updated)?;
+                record_checked_watch(&tx, session, &updated, args)?;
             }
             if action == "resolve" {
                 json!({ "id": id, "action": action, "ok": true })
@@ -1985,7 +2007,7 @@ fn handle_track(
             ) = tx
                 .query_row(
                     "SELECT revision,title,detail,tracking_summary,event_date,yearly,calendar_type,lead_days,high_priority
-                     FROM butler_proactive_item WHERE id=?1 AND status='active'",
+                     FROM butler_proactive_item WHERE id=?1 AND status='active' AND kind!='proposal'",
                     [id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
                 )
@@ -2150,12 +2172,12 @@ fn handle_notify(
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let item_uuid: String = tx
             .query_row(
-                "SELECT uuid FROM butler_proactive_item WHERE id=?1 AND status='active'",
+                "SELECT uuid FROM butler_proactive_item WHERE id=?1 AND status='active' AND kind!='proposal'",
                 [existing_id],
                 |r| r.get(0),
             )
             .optional()?
-            .with_context(|| format!("事项 #{existing_id} 不存在或已关闭"))?;
+            .with_context(|| format!("事项 #{existing_id} 不存在、已关闭或是已单独投递的建议"))?;
         if !brief.is_empty() {
             tx.execute(
                 "UPDATE butler_proactive_item SET detail=?2,updated_at=unixepoch() WHERE id=?1",
@@ -2169,13 +2191,21 @@ fn handle_notify(
             tx.execute("UPDATE butler_proactive_item SET owner_assistant_id=NULL WHERE id=?1", [existing_id])?;
         }
         // 优先更新该事项已存在且未送达的队列行，避免重复投递
-        if !delivery::update_pending_reminder(&tx, existing_id, occurrence_key, today, summary, deliver_after, morning)? {
-            let occ_key = format!("{item_uuid}/{}/notify-{}", today, uuid::Uuid::new_v4());
-            tx.execute(
-                "INSERT INTO butler_proactive_delivery_queue(item_id,occurrence,stage,status,deliver_after,morning,researched,summary,occurrence_key)
-                 VALUES(?1,?2,'due','queued',?3,?4,1,?5,?6)",
-                params![existing_id, today.to_string(), deliver_after, morning, summary, occ_key],
-            )?;
+        let queue = match delivery::update_pending_reminder(&tx, existing_id, occurrence_key, today, summary, deliver_after, morning)? {
+            Some(id) => id,
+            None => {
+                let occ_key = format!("{item_uuid}/{}/notify-{}", today, uuid::Uuid::new_v4());
+                tx.execute(
+                    "INSERT INTO butler_proactive_delivery_queue(item_id,occurrence,stage,status,deliver_after,morning,researched,summary,occurrence_key)
+                     VALUES(?1,?2,'due','queued',?3,?4,1,?5,?6)",
+                    params![existing_id, today.to_string(), deliver_after, morning, summary, occ_key],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+        if let Some(id) = args["watch_id"].as_i64() {
+            let watch = watch::get(&tx, id)?.context("关注对象不存在")?;
+            watch::bind_notice(&tx, queue, &watch)?;
         }
         tx.commit()?;
         existing_id
@@ -2232,6 +2262,7 @@ fn handle_notify(
              VALUES(?1,?2,'due','queued',?3,?4,1,?5,?6)",
             params![new_id, today.to_string(), deliver_after, morning, summary, occ_key],
         )?;
+        evidence.bind_watch_notice(&tx, tx.last_insert_rowid(), args)?;
         tx.commit()?;
         new_id
     };
@@ -2252,9 +2283,11 @@ fn handle_propose(
     chief: i64,
     args: &Value,
 ) -> Result<Value> {
+    ensure!(cfg.allow_notifications, "用户已关闭主动提醒与推送（静默模式），本次不能发送建议");
     let title = args["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).context("缺少 title")?;
     let instruction = args["instruction"].as_str().map(str::trim).filter(|s| !s.is_empty()).context("缺少 instruction")?;
-    let reason = args["reason"].as_str().unwrap_or("").trim();
+    let reason = args["reason"].as_str().map(str::trim).filter(|s| !s.is_empty())
+        .context("缺少 reason，请说明原目标、最新核查依据、建议原因和采纳后的结果")?;
     ensure!(title.chars().count() <= 300, "建议标题过长");
     ensure!(instruction.chars().count() <= 4000, "执行指令超过 4000 字上限");
     ensure!(reason.chars().count() <= 1000, "理由过长");
@@ -2306,8 +2339,13 @@ fn handle_propose(
     if let Some(conv_source) = evidence.conversation_source() {
         topics::link(&tx, item_id, conv_source, &conv_source.text)?;
     }
-    if cfg.allow_notifications {
-        delivery::schedule(&tx, Local::now(), cfg)?;
+    delivery::schedule(&tx, Local::now(), cfg)?;
+    if args["watch_id"].is_i64() {
+        let queue = tx.query_row(
+            "SELECT id FROM butler_proactive_delivery_queue WHERE item_id=?1 AND status='queued'",
+            [item_id], |r| r.get(0),
+        ).context("建议尚未入队，请稍后重试")?;
+        evidence.bind_watch_notice(&tx, queue, args)?;
     }
     tx.commit()?;
     crate::sync::schedule_sync_after_local_change(app);

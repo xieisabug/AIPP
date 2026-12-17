@@ -167,10 +167,12 @@ pub async fn get_butler_proactive_card(
 ) -> Result<Value, String> {
     (||->Result<Value>{use rusqlite::OptionalExtension;
         let conn=connection(&app)?;
-        let row=conn.query_row("SELECT i.id,i.revision,i.status,q.id,q.status,i.title FROM butler_proactive_item i
+        let row=conn.query_row("SELECT i.id,i.revision,i.status,q.id,q.status,i.title,
+            CASE WHEN i.kind='proposal' AND q.fallback_reason IS NULL THEN i.detail END FROM butler_proactive_item i
             JOIN butler_proactive_delivery_queue q ON q.item_id=i.id AND q.message_id=?2 AND q.conversation_id=?3
             WHERE i.uuid=?1",params![uuid,message,conversation],|r|Ok(json!({"item":r.get::<_,i64>(0)?,"revision":r.get::<_,i64>(1)?,
-                "state":r.get::<_,String>(2)?,"delivery":r.get::<_,Option<i64>>(3)?,"status":r.get::<_,Option<String>>(4)?,"title":r.get::<_,String>(5)?}))).optional()?;
+                "state":r.get::<_,String>(2)?,"delivery":r.get::<_,Option<i64>>(3)?,"status":r.get::<_,Option<String>>(4)?,
+                "title":r.get::<_,String>(5)?,"reason":r.get::<_,Option<String>>(6)?}))).optional()?;
         Ok(row.unwrap_or(Value::Null))
     })().map_err(error)
 }

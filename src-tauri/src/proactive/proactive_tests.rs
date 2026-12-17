@@ -79,6 +79,12 @@ fn test_proactive_prompt_injects_custom_instructions_and_quiet_mode() {
         .find(|t| t.name == tools::TOOL_PROPOSE)
         .expect("proactive_propose tool should exist");
     assert!(propose_tool.description.contains("How-to"));
+    assert!(propose_tool.input_schema["required"].as_array().unwrap().iter().any(|key| key == "reason"));
+    for prompt in [sys, triage] {
+        assert!(prompt.contains("pending_notices"));
+        assert!(prompt.contains("不把未查到说成未完成"));
+        assert!(prompt.contains("同一件事只发一条"));
+    }
 }
 
 pub(super) fn db() -> Connection {

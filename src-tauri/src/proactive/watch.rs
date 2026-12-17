@@ -7,6 +7,7 @@ use super::delta;
 use anyhow::{bail, ensure, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 pub const VALID_KINDS: &[&str] = &["pr_mr", "repo", "project", "external_thread", "custom"];
 pub const VALID_STATUSES: &[&str] = &["active", "paused", "resolved"];
@@ -35,6 +36,8 @@ pub struct Watch {
     pub revision: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending_notices: Vec<serde_json::Value>,
 }
 
 fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Watch> {
@@ -58,6 +61,8 @@ fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Watch> {
         created_at: r.get(16)?,
         updated_at: r.get(17)?,
         check_status: r.get(18)?,
+        pending_notices: serde_json::from_str(&r.get::<_, String>(19)?)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(19, rusqlite::types::Type::Text, Box::new(e)))?,
     })
 }
 
@@ -66,7 +71,46 @@ const SELECT_COLS: &str = "id,uuid,watch_kind,title,target_ref,check_instruction
     source_conversation_id,source_message_id,owner_assistant_id,revision,created_at,updated_at,
     CASE WHEN pending_check_run IS NULL THEN NULL
          WHEN EXISTS(SELECT 1 FROM butler_proactive_run WHERE id=pending_check_run AND status='running')
-         THEN 'checking' ELSE 'retry' END";
+         THEN 'checking' ELSE 'retry' END,
+    (SELECT json_group_array(json_object('notice_id',q.id,'title',i.title,
+        'summary',coalesce(nullif(q.summary,''),i.detail)))
+     FROM butler_proactive_watch_notice n JOIN butler_proactive_delivery_queue q ON q.id=n.queue_id
+     JOIN butler_proactive_item i ON i.id=q.item_id
+     WHERE n.watch_uuid=butler_proactive_watch.uuid AND i.status='active'
+       AND q.status='queued' AND q.delivered_at IS NULL)";
+
+// 调整巡检间隔或原样刷新快照也会增加 revision，不应因此丢弃仍有效的提醒。
+pub(super) fn snapshot_hash(status: &str, state: &str, summary: &str) -> Vec<u8> {
+    Sha256::new().chain_update(status).chain_update([0]).chain_update(state)
+        .chain_update([0]).chain_update(summary).finalize().to_vec()
+}
+
+pub(super) fn bind_notice(tx: &Transaction<'_>, queue: i64, watch: &Watch) -> Result<()> {
+    let inserted = tx.execute(
+        "INSERT INTO butler_proactive_watch_notice(queue_id,watch_uuid,snapshot_hash)
+         SELECT ?1,uuid,?2 FROM butler_proactive_watch WHERE uuid=?3 AND revision=?4 AND status!='paused'
+         ON CONFLICT(queue_id) DO UPDATE SET snapshot_hash=excluded.snapshot_hash
+         WHERE watch_uuid=excluded.watch_uuid",
+        params![queue, snapshot_hash(&watch.status, &watch.last_state_json, &watch.last_summary), watch.uuid, watch.revision],
+    )?;
+    ensure!(inserted == 1, "关注对象已变化，请重新核查");
+    Ok(())
+}
+
+pub(super) fn confirm_notices(tx: &Transaction<'_>, watch: &Watch, ids: &[serde_json::Value]) -> Result<()> {
+    // 旧编号或另一对象的编号不能保留，也不能让刚核实的新进展随事务回滚。
+    if watch.status != "active" {
+        return Ok(());
+    }
+    let hash = snapshot_hash(&watch.status, &watch.last_state_json, &watch.last_summary);
+    for notice in &watch.pending_notices {
+        if ids.contains(&notice["notice_id"]) {
+            tx.execute("UPDATE butler_proactive_watch_notice SET snapshot_hash=?1 WHERE watch_uuid=?2 AND queue_id=?3",
+                params![hash, watch.uuid, notice["notice_id"].as_i64()])?;
+        }
+    }
+    Ok(())
+}
 
 pub fn list(conn: &Connection, include_closed: bool) -> Result<Vec<Watch>> {
     let where_clause = if include_closed { "" } else { "WHERE status='active'" };

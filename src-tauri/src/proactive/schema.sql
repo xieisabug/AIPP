@@ -152,3 +152,11 @@ CREATE TABLE IF NOT EXISTS butler_proactive_watch (
     UNIQUE(watch_kind, target_ref)
 );
 CREATE INDEX IF NOT EXISTS idx_proactive_watch_due ON butler_proactive_watch(status, next_check_at);
+
+-- 与定时任务提醒一样，只在核查设备保存依据。删除关注对象后仍需识别并撤销旧队列。
+CREATE TABLE IF NOT EXISTS butler_proactive_watch_notice (
+    queue_id INTEGER PRIMARY KEY REFERENCES butler_proactive_delivery_queue(id) ON DELETE CASCADE,
+    watch_uuid TEXT NOT NULL,
+    snapshot_hash BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_watch_notice ON butler_proactive_watch_notice(watch_uuid);

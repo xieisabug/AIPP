@@ -18,15 +18,16 @@ it("keeps the editor separate from confirmation and requires a fresh review befo
         return { status: "confirm", assistant: 8, revision: 2, name: "教练", instruction };
     });
     render(<ProactiveCard data={data} conversation={10} message={12} />);
-    await screen.findByText(/教练.*提醒复诊/);
+    await screen.findByText("提醒复诊");
     fireEvent.click(screen.getByRole("button", { name: "改一下再发" }));
     expect(screen.getByText(/教练/)).toBeInTheDocument();
     expect(screen.getAllByRole("button")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "改一下再发" })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("待执行指令"), { target: { value: "改到周六提醒" } });
     fireEvent.click(screen.getByRole("button", { name: "保存并核对" }));
-    expect(await screen.findByText(/教练.*改到周六提醒/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "采纳并执行" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "采纳并执行" })).toBeEnabled();
+    expect(screen.queryByLabelText("待执行指令")).toBeNull();
+    expect(screen.getByText("改到周六提醒")).toBeInTheDocument();
     expect(invoke).not.toHaveBeenCalledWith("accept_butler_proactive_proposal",
         expect.objectContaining({ confirmedAssistant: 8 }));
 });
@@ -41,7 +42,8 @@ it("should show the confirmed target and instruction before dispatching and open
     window.addEventListener("butler-proactive-open",open);
     try {
         render(<ProactiveCard data={data} conversation={10} message={12}/>);
-        expect(await screen.findByText(/健身教练.*安排周五复查/)).toBeInTheDocument();
+        expect(await screen.findByText("安排周五复查")).toBeInTheDocument();
+        expect(screen.getByText(/健身教练/)).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button",{name:"采纳并执行"}));
         await waitFor(()=>expect(open).toHaveBeenCalledOnce());
         expect((open.mock.calls[0][0] as CustomEvent).detail).toEqual({conversation:42,position:90});
@@ -79,6 +81,25 @@ it("should hide local controls when a synced message has no matching delivery",a
     expect(screen.queryByRole("button",{name:"采纳并执行"})).not.toBeInTheDocument();
 });
 
+it("should open the quoted conversation and keep a revised plan visible when reopening a suggestion", async () => {
+    invoke.mockImplementation(async cmd => cmd === "get_butler_proactive_card"
+        ? { item: 5, delivery: 4, revision: 3, state: "active", status: "delivered", reason: "之前计划周五复查。" }
+        : { status: "confirm", assistant: 8, revision: 3, name: "教练", instruction: "改到周六提醒" });
+    const open = vi.fn();
+    window.addEventListener("butler-proactive-open", open);
+    try {
+        render(<ProactiveCard data={data} conversation={10} message={12} />);
+        expect(await screen.findByText("改到周六提醒")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "查看相关对话" }));
+        expect((open.mock.calls[0][0] as CustomEvent).detail).toEqual({ conversation: 10, position: 11 });
+        fireEvent.click(screen.getByRole("button", { name: "暂不需要" }));
+        expect(await screen.findByText("已停止跟进")).toBeInTheDocument();
+        expect(screen.queryByText("改到周六提醒")).toBeNull();
+    } finally {
+        window.removeEventListener("butler-proactive-open", open);
+    }
+});
+
 it("should display a replaced instruction and wait for a second confirmation", async () => {
     const confirmed: string[] = [];
     invoke.mockImplementation(async (cmd, args) => {
@@ -87,10 +108,43 @@ it("should display a replaced instruction and wait for a second confirmation", a
         return {status:"confirm", assistant:8, revision:2, name:"教练", instruction:confirmed.length ? "预约复诊" : "提醒复诊"};
     });
     render(<ProactiveCard data={data} conversation={10} message={12}/>);
-    expect(await screen.findByText(/教练.*提醒复诊/)).toBeInTheDocument();
+    expect(await screen.findByText("提醒复诊")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button",{name:"采纳并执行"}));
-    expect(await screen.findByText(/教练.*预约复诊/)).toBeInTheDocument();
+    expect(await screen.findByText("预约复诊")).toBeInTheDocument();
     expect(confirmed).toEqual(["提醒复诊"]);
     fireEvent.click(screen.getByRole("button",{name:"采纳并执行"}));
     await waitFor(() => expect(confirmed).toEqual(["提醒复诊","预约复诊"]));
+});
+
+it.each([true, false])("should show the reason once and require review before dispatch when includes_reason=%s", async includes_reason => {
+    const reason = "上次导出中断，昨晚复核时仍缺少修订版。";
+    const instruction = "复查后导出到 out/revised.mp4";
+    invoke.mockImplementation(async (cmd, args) => {
+        if (cmd === "get_butler_proactive_card") {
+            return { item: 5, delivery: 4, revision: 2, state: "active", status: "delivered", reason };
+        }
+        if (args.confirmedAssistant) return { status: "sent" };
+        return { status: "confirm", assistant: 8, revision: 2, name: "编辑", instruction };
+    });
+    render(<>
+        {includes_reason && <p>{reason}</p>}
+        <ProactiveCard data={{ ...data, includes_reason }} conversation={10} message={12} />
+    </>);
+    await screen.findByText(/交给 编辑 执行/);
+    expect(screen.getAllByText(reason)).toHaveLength(1);
+    expect(screen.queryByText(instruction)).toBeNull();
+    expect(screen.queryByRole("button", { name: "采纳并执行" })).toBeNull();
+    const preview = screen.getByRole("button", { name: "查看执行方案" });
+    preview.focus();
+    fireEvent.click(preview);
+    expect(screen.getByRole("button", { name: "采纳并执行" })).not.toHaveFocus();
+    expect(screen.getByText(instruction)).toBeInTheDocument();
+    expect(invoke).not.toHaveBeenCalledWith("accept_butler_proactive_proposal", expect.objectContaining({ confirmedAssistant: 8 }));
+    fireEvent.click(screen.getByRole("button", { name: "收起执行方案" }));
+    expect(screen.queryByText(instruction)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "查看执行方案" }));
+    fireEvent.click(screen.getByRole("button", { name: "采纳并执行" }));
+    expect(await screen.findByText("已派发")).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledWith("accept_butler_proactive_proposal",
+        { id: 5, revision: 2, confirmedAssistant: 8, confirmedInstruction: instruction });
 });

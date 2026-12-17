@@ -1,5 +1,84 @@
 use super::*;
 use crate::proactive::tests::db;
+use crate::proactive::watch;
+
+#[test]
+fn test_proactive_overnight_watch_rechecks_both_proposal_and_notice_before_delivery() {
+    let mut db = db();
+    db.execute_batch(
+        "INSERT INTO butler_proactive_watch(uuid,watch_kind,title,target_ref,next_check_at,last_summary,created_at,updated_at)
+            VALUES('watch','project','视频返工','project',unixepoch()+3600,'旧成片 104.4 秒',0,0);
+         INSERT INTO butler_proactive_item(id,uuid,kind,title,detail,source_conversation_id,updated_at)
+            VALUES(1,'a','proposal','重新导出','昨晚导出中断，仍需修订。',10,0),
+                  (2,'b','prep_topic','尚未导出','',10,0),
+                  (3,'c','open_loop','发布前核对封面','',10,0);
+         INSERT INTO butler_proactive_delivery_queue(item_id,occurrence_key,stage,occurrence,morning,deliver_after,researched)
+            SELECT id,uuid,'due','2026-12-16',1,1,1 FROM butler_proactive_item;"
+    ).unwrap();
+    let tx = db.transaction().unwrap();
+    let original = watch::get(&tx, 1).unwrap().unwrap();
+    for queue in 1..=3 {
+        watch::bind_notice(&tx, queue, &original).unwrap();
+    }
+    tx.commit().unwrap();
+    db.execute("UPDATE butler_proactive_watch SET revision=revision+1,check_interval_hours=2", []).unwrap();
+    cancel_stale_notices(&db).unwrap();
+    let batch = due(&db, 2).unwrap();
+    assert_eq!(batch.len(), 3);
+    assert!(direct_summary(&batch).contains("昨晚导出中断"));
+    assert_eq!(batch[0].card(false)["includes_reason"], true);
+    assert_eq!(batch[0].card(true)["includes_reason"], false);
+
+    // 投递选中后才收到更新，也不能写入旧建议。持续关注的项目本身仍然活跃。
+    let tx = db.transaction().unwrap();
+    tx.execute("UPDATE butler_proactive_watch SET last_summary='横竖屏均已交付，91.904 秒'", []).unwrap();
+    let updated = watch::get(&tx, 1).unwrap().unwrap();
+    assert_eq!(updated.pending_notices.len(), 3);
+    watch::confirm_notices(&tx, &updated, &[serde_json::json!(999), serde_json::json!(3)]).unwrap();
+    tx.commit().unwrap();
+    let cfg = Config { quiet_start: "00:00".into(), quiet_end: "00:00".into(), ..Config::default() };
+    assert!(publish(&mut db, 10, &batch, "旧建议", None, &cfg, Local::now().date_naive()).is_err());
+    cancel_stale_notices(&db).unwrap();
+    let current = due(&db, 2).unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].item, 3);
+    assert_eq!(db.query_row("SELECT count(*) FROM butler_proactive_item WHERE status='active'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    db.execute("DELETE FROM butler_proactive_watch", []).unwrap();
+    cancel_stale_notices(&db).unwrap();
+    assert!(due(&db, 2).unwrap().is_empty());
+}
+
+#[test]
+fn test_proactive_due_watch_waits_for_recheck_without_blocking_another_occurrence() {
+    let mut db = db();
+    let now = Local::now();
+    let cfg = Config { quiet_start: "00:00".into(), quiet_end: "00:00".into(), ..Config::default() };
+    db.execute_batch(
+        "INSERT INTO butler_proactive_watch(uuid,watch_kind,title,target_ref,next_check_at,created_at,updated_at)
+             VALUES('w','project','项目','project',unixepoch()+3600,0,0);
+         INSERT INTO butler_proactive_item(id,uuid,kind,title,source_conversation_id,updated_at)
+             VALUES(5,'trip','prep_topic','出差',10,0);
+         INSERT INTO butler_proactive_delivery_queue(id,item_id,occurrence_key,stage,occurrence,deliver_after,researched)
+             VALUES(21,5,'first','prepare','2026-12-17',0,1),(22,5,'second','due','2026-12-17',0,1);"
+    ).unwrap();
+    let tx = db.transaction().unwrap();
+    let w = watch::get(&tx, 1).unwrap().unwrap();
+    watch::bind_notice(&tx, 21, &w).unwrap();
+    tx.commit().unwrap();
+    let batch = due(&db, now.timestamp()).unwrap();
+    assert_eq!(batch.len(), 2);
+    db.execute("UPDATE butler_proactive_watch SET next_check_at=0", []).unwrap();
+    assert!(publish(&mut db, 10, &batch, "复核前生成的内容", None, &cfg, now.date_naive()).is_err());
+    let ready = |db: &Connection| due(db, now.timestamp()).unwrap().iter().map(|r| r.queue).collect::<Vec<_>>();
+    assert_eq!(ready(&db), [22]);
+    db.execute("UPDATE butler_proactive_watch SET next_check_at=unixepoch()+900,pending_check_run='retry'", []).unwrap();
+    assert_eq!(ready(&db), [22]);
+    db.execute("UPDATE butler_proactive_watch SET pending_check_run=NULL", []).unwrap();
+    assert_eq!(ready(&db), [21,22]);
+    db.execute("UPDATE butler_proactive_watch SET last_summary='准备工作已完成'", []).unwrap();
+    cancel_stale_notices(&db).unwrap();
+    assert_eq!(ready(&db), [22]);
+}
 
 #[test]
 fn test_proactive_last_supported_lunar_year_still_delivers() {
@@ -91,7 +170,7 @@ fn test_proactive_overnight_brief_is_available_at_its_first_delivery_window() {
     ).unwrap();
     let item = db.last_insert_rowid();
     schedule(&db, night - Duration::hours(5), &cfg).unwrap();
-    assert!(update_pending_reminder(&db, item, None, night.date_naive(), "准备完成", release.timestamp(), true).unwrap());
+    assert!(update_pending_reminder(&db, item, None, night.date_naive(), "准备完成", release.timestamp(), true).unwrap().is_some());
 
     cancel_expired(&db, release.date_naive()).unwrap();
     assert!(due(&db, release.timestamp() - 1).unwrap().is_empty());
@@ -211,7 +290,7 @@ fn test_proactive_quiet_preparation_does_not_consume_due_notification() {
         assert_eq!(items[0]["stage"], "due");
         let key = items[0]["occurrence_key"].as_str().unwrap();
         assert!(update_pending_reminder(&db, id, Some(&prepare), today, "过期", 1, false).is_err());
-        assert!(update_pending_reminder(&db, id, explicit.then_some(key), today, "航班延误", 1, false).unwrap());
+        assert!(update_pending_reminder(&db, id, explicit.then_some(key), today, "航班延误", 1, false).unwrap().is_some());
         topics::finalize_woken(&db, &stages).unwrap();
         cancel_expired(&db, today).unwrap();
         let rows = due(&db, now.timestamp()).unwrap();

@@ -144,7 +144,7 @@ pub(super) fn schedule(conn: &Connection, now: chrono::DateTime<Local>, cfg: &Co
     Ok(())
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Reminder {
     queue: i64,
     item: i64,
@@ -162,6 +162,7 @@ struct Reminder {
     high_priority: bool,
     morning: bool,
     summary: String,
+    proposal_reason: String,
 }
 
 impl Reminder {
@@ -169,6 +170,9 @@ impl Reminder {
         self.kind == "milestone" && self.stage == "due" && self.date == today.to_string()
     }
     fn summary(&self) -> String {
+        if !self.proposal_reason.is_empty() {
+            return format!("{}\n\n{}", self.title, self.proposal_reason);
+        }
         if !self.summary.is_empty() {return self.summary.clone();}
         if self.kind == "milestone" {
             let mut note = String::new();
@@ -192,7 +196,8 @@ impl Reminder {
     fn card(&self, fallback: bool) -> serde_json::Value {
         serde_json::json!({"origin":"butler_proactive","role":"result","item":self.item,"uuid":self.uuid,"delivery":self.queue,
             "kind":self.kind,"revision":self.revision,"brief":self.brief,"source":self.source,"position":self.position,
-            "stage":self.stage,"occurrence":self.date,"fallback":fallback})
+            "stage":self.stage,"occurrence":self.date,"fallback":fallback,
+            "includes_reason":!fallback && !self.proposal_reason.is_empty()})
     }
 }
 
@@ -224,9 +229,14 @@ pub(super) fn backoff(conn: &Connection) -> Result<bool> {
 fn due(conn: &Connection, now: i64) -> Result<Vec<Reminder>> {
     let mut stmt=conn.prepare("SELECT q.id,i.id,i.owner_assistant_id,i.title,i.kind,i.revision,i.prep_message_id,i.source_conversation_id,
         coalesce(i.source_message_id,(SELECT seq FROM butler_chat_group_message WHERE id=i.source_group_post_id),i.source_position),
-        q.stage,q.occurrence,i.uuid,CASE WHEN i.calendar_type='lunar' THEN i.event_date END,i.high_priority,q.morning,q.summary
+        q.stage,q.occurrence,i.uuid,CASE WHEN i.calendar_type='lunar' THEN i.event_date END,i.high_priority,q.morning,q.summary,
+        CASE WHEN i.kind='proposal' THEN trim(i.detail) ELSE '' END
         FROM butler_proactive_delivery_queue q JOIN butler_proactive_item i ON i.id=q.item_id
         WHERE q.status='queued' AND q.deliver_after<=?1 AND i.status='active'
+        AND NOT EXISTS (
+            SELECT 1 FROM butler_proactive_watch_notice n JOIN butler_proactive_watch w ON w.uuid=n.watch_uuid
+            WHERE n.queue_id=q.id AND w.status='active'
+              AND (w.next_check_at<=?1 OR w.pending_check_run IS NOT NULL))
         AND (q.researched=1 OR q.delivered_at IS NOT NULL OR
              (q.stage!='prepare' AND (i.kind!='prep_topic' OR (i.event_date IS NULL AND i.tracking_summary=''))))
         ORDER BY q.deliver_after,q.id LIMIT 64")?;
@@ -248,6 +258,7 @@ fn due(conn: &Connection, now: i64) -> Result<Vec<Reminder>> {
             high_priority: r.get(13)?,
             morning: r.get(14)?,
             summary: r.get(15)?,
+            proposal_reason: r.get(16)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -268,7 +279,10 @@ fn publish(
     ensure!(current, "目标管家会话 #{target} 已归档或删除");
     let stamp = chrono::Utc::now();
     ensure!(can_publish(cfg, today, Local::now()), "当前不在投递时段，提醒保留在队列中");
-    cancel_stale_task_notices(&tx)?;
+    cancel_stale_notices(&tx)?;
+    // 等待联系人生成文案期间，可能开始新的巡检，或同一条排队提醒已被改写。
+    let current_rows = due(&tx, stamp.timestamp())?;
+    ensure!(rows.iter().all(|row| current_rows.contains(row)), "提醒已更新或正在复核，暂缓投递");
     let mut cards = Vec::new();
     for row in rows {
         let mut card = row.card(reason.is_some());
@@ -345,7 +359,8 @@ fn fallback_summary(conn: &Connection, rows: &[Reminder]) -> Result<String> {
 }
 
 fn direct_summary(rows: &[Reminder]) -> String {
-    rows.iter().map(Reminder::summary).collect::<Vec<_>>().join("\n")
+    let separator = if rows.iter().any(|row| row.kind == "proposal") { "\n\n" } else { "\n" };
+    rows.iter().map(Reminder::summary).collect::<Vec<_>>().join(separator)
 }
 
 async fn api_wording_selection(
@@ -405,7 +420,7 @@ async fn contact_wording(
             app,
             session,
             &selection,
-            "用联系人的口吻自然提醒用户，限一两句，纪念日当天可送祝福。只使用摘要里的事实，不声称已执行任何建议。直接输出正文。",
+            "用联系人的口吻自然提醒用户，交代事情背景、核查时间、变化与影响，保留不确定性，不能把过去的状态说成现在仍然如此。只使用摘要里的事实，纪念日当天可送祝福。直接输出正文，不超过400字。",
             &input,
         ),
     )
@@ -425,6 +440,10 @@ async fn resolve_contact_wording(
     name: &str,
     rows: &[Reminder],
 ) -> String {
+    // 建议的原因、核查时间和执行边界不能被二次润色压缩掉。
+    if rows.iter().any(|row| row.kind == "proposal") {
+        return direct_summary(rows);
+    }
     match contact_wording(app, session, cfg, owner, name, rows).await {
         Ok(Some(wording)) => wording,
         Ok(None) => direct_summary(rows),
@@ -449,19 +468,52 @@ pub(super) fn update_pending_reminder(
     summary: &str,
     deliver_after: i64,
     morning: bool,
-) -> Result<bool> {
-    let updated = conn.execute(
+) -> Result<Option<i64>> {
+    use rusqlite::OptionalExtension;
+    let updated = conn.query_row(
         "UPDATE butler_proactive_delivery_queue SET summary=?2, researched=1, status='queued',
              deliver_after=?3, morning=(morning OR ?4)
          WHERE id=(SELECT id FROM butler_proactive_delivery_queue WHERE item_id=?1
              AND status IN ('queued','quiet') AND delivered_at IS NULL
              AND (?5 IS NULL OR occurrence_key=?5)
              AND ((stage='due' AND occurrence=?6) OR (stage='prepare' AND occurrence>?6))
-             ORDER BY (status='queued') DESC, occurrence, id LIMIT 1)",
+             ORDER BY (status='queued') DESC, occurrence, id LIMIT 1) RETURNING id",
         params![item_id, summary, deliver_after, morning, occurrence_key, today.to_string()],
+        |r| r.get(0),
+    ).optional()?;
+    anyhow::ensure!(occurrence_key.is_none() || updated.is_some(), "提醒已改期、取消或送达，请重新核对当前事项");
+    Ok(updated)
+}
+
+fn cancel_stale_notices(conn: &Connection) -> Result<()> {
+    cancel_stale_task_notices(conn)?;
+    let mut stmt = conn.prepare(
+        "SELECT q.id,n.snapshot_hash,w.status,w.last_state_json,w.last_summary,q.item_id
+         FROM butler_proactive_watch_notice n
+         JOIN butler_proactive_delivery_queue q ON q.id=n.queue_id
+         LEFT JOIN butler_proactive_watch w ON w.uuid=n.watch_uuid
+         WHERE q.status='queued' AND q.delivered_at IS NULL"
     )?;
-    anyhow::ensure!(occurrence_key.is_none() || updated == 1, "提醒已改期、取消或送达，请重新核对当前事项");
-    Ok(updated == 1)
+    let stale = stmt.query_map([], |r| {
+        let hash: Vec<u8> = r.get(1)?;
+        if let Some(status) = r.get::<_, Option<String>>(2)? {
+            let state: String = r.get(3)?;
+            let summary: String = r.get(4)?;
+            if hash == super::watch::snapshot_hash(&status, &state, &summary) {
+                return Ok(None);
+            }
+        }
+        Ok(Some((r.get::<_, i64>(0)?, r.get::<_, i64>(5)?)))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for (queue, item) in stale.into_iter().flatten() {
+        conn.execute("UPDATE butler_proactive_delivery_queue SET status='cancelled'
+            WHERE id=?1 AND status='queued' AND delivered_at IS NULL", [queue])?;
+        conn.execute("UPDATE butler_proactive_item SET status='dismissed',revision=revision+1,updated_at=unixepoch()
+            WHERE id=?1 AND status='active' AND next_check_at IS NULL AND event_date IS NULL
+            AND NOT EXISTS(SELECT 1 FROM butler_proactive_delivery_queue
+                WHERE item_id=?1 AND (status!='cancelled' OR delivered_at IS NOT NULL))", [item])?;
+    }
+    Ok(())
 }
 
 fn cancel_stale_task_notices(conn: &Connection) -> Result<()> {
@@ -510,7 +562,7 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         schedule(&tx, now, cfg)?;
         cancel_expired(&tx, today)?;
-        cancel_stale_task_notices(&tx)?;
+        cancel_stale_notices(&tx)?;
         tx.commit()?;
     }
     let time = now.format("%H:%M").to_string();
