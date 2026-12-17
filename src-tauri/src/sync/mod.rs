@@ -345,6 +345,11 @@ struct RemoteStatus {
     max_client_schema_version: i64,
 }
 
+// Only the Vertex mode identifier is public. The key or vault reference still
+// travels through llm.provider_secret and the signing document stays in the vault.
+const PUBLIC_PROVIDER_CONFIG_SQL: &str = "(LOWER(name) IN ('endpoint', 'base_url', 'acp_cli_command', 'acp_working_directory', 'acp_additional_args', 'acp_claude_auth_mode')
+    OR (name = 'vertex_auth' AND value IN ('oauth', 'api_key', 'service_account')))";
+
 fn specs() -> Vec<SyncTableSpec> {
     let mut specs = vec![
         SyncTableSpec {
@@ -375,7 +380,7 @@ fn specs() -> Vec<SyncTableSpec> {
             // 白名单：只以明文同步已知不含密钥的配置名。api_key 与 env 类配置（acp_env_vars /
             // acp_claude_env_vars / acp_env_* 等）走下方 llm.provider_secret 端到端加密同步；
             // 新增配置名时须评估敏感性后再加入。
-            where_clause: Some("LOWER(name) IN ('endpoint', 'base_url', 'acp_cli_command', 'acp_working_directory', 'acp_additional_args', 'acp_claude_auth_mode')"),
+            where_clause: Some(PUBLIC_PROVIDER_CONFIG_SQL),
             order_by: "id",
         },
         SyncTableSpec {

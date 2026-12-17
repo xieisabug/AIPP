@@ -1,7 +1,7 @@
 import { Box } from "lucide-react";
 
 const providerMarks = new Map(Object.entries({
-    openai: "openai", openai_api: "openai", anthropic: "anthropic", gemini: "gemini",
+    openai: "openai", openai_api: "openai", anthropic: "anthropic", gemini: "gemini", vertex: "vertexai",
     typesafe_jev: "typesafeai", deepseek: "deepseek", ollama: "ollama", cohere: "cohere",
     opencode_go: "opencode", magpie: "magpie", github_copilot: "githubcopilot", acp: "acp",
     codex_app_server: "codex", claude_sdk: "claudecode", pi: "pi", cursor: "cursor",

@@ -430,6 +430,7 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
     const content = useMemo(() => selectedProvider ? (
         <div className="space-y-6">
             <LLMProviderConfigForm
+                key={selectedProvider.api_type === "vertex" ? selectedProvider.id : undefined}
                 id={selectedProvider.id}
                 index={LLMProviders.findIndex(p => p.id === selectedProvider.id)}
                 apiType={selectedProvider.api_type}

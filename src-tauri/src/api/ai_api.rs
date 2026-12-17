@@ -594,7 +594,7 @@ fn select_tool_call_strategy(has_available_tools: bool) -> ToolCallStrategy {
 
 fn supports_pdf_input(model: &str, provider: &str, mode: &str) -> bool {
     use genai::adapter::AdapterKind;
-    matches!(genai_client::infer_adapter_kind(model, provider, Some(mode)), AdapterKind::Anthropic | AdapterKind::Gemini | AdapterKind::OpenAIResp)
+    matches!(genai_client::infer_adapter_kind(model, provider, Some(mode)), AdapterKind::Anthropic | AdapterKind::Gemini | AdapterKind::Vertex | AdapterKind::OpenAIResp)
 }
 
 fn validate_request_documents(messages: &[(String, String, Vec<MessageAttachment>)], model: &str, provider: &str, mode: &str) -> Result<(), AppError> {

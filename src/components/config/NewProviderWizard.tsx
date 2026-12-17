@@ -1,4 +1,4 @@
-import { checkAgent, loginAgent, type Provider } from "@/components/onboarding/onboardingService";
+import { checkAgent, loginAgent, role, type Provider } from "@/components/onboarding/onboardingService";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -9,6 +9,8 @@ import { Input } from "../ui/input";
 import { PasswordInput } from "../ui/password-input";
 import { ProviderProxySwitch, useProviderProxyConfigured } from "./ProviderProxySwitch";
 import { ProviderLogo } from "./BrandLogo";
+import { ModelTestField } from "../onboarding/ModelTestField";
+import { VertexFields, emptyVertex, vertexConnectionError, vertexCatalogHint } from "./VertexFields";
 import { Checkbox } from "../ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../ui/collapsible";
 import VaultRefField from "./vault/VaultRefField";
@@ -102,6 +104,8 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
     const [nameError, setNameError] = useState<string | null>(null);
     const [endpoint, setEndpoint] = useState("");
     const [apiKey, setApiKey] = useState("");
+    const [vertex, setVertex] = useState(emptyVertex);
+    const [showVertexErrors, setShowVertexErrors] = useState(false);
     const [proxyEnabled, setProxyEnabled] = useState(false);
     const proxyConfigured = useProviderProxyConfigured();
     const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -143,6 +147,8 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
     }, []);
 
     const isHttp = apiType?.kind === "http";
+    const isVertex = apiType?.value === "vertex";
+    const credentialLabel = "API Key";
     const totalSteps = embedded === "lie_flat" || (apiType && !isHttp) ? 2 : 3;
     const stepLabel = step === 1
         ? "选择 API 类型"
@@ -197,7 +203,13 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
             setName(suggested);
             auto.name = suggested;
         }
-        if (!endpoint.trim() || endpoint === auto.endpoint) {
+        const switchingVertex = isVertex !== (type.value === "vertex");
+        if (switchingVertex) {
+            setVertex(emptyVertex);
+            setApiKey("");
+            setShowVertexErrors(false);
+        }
+        if (switchingVertex || !endpoint.trim() || endpoint === auto.endpoint) {
             const suggested = type.defaultEndpoint ?? "";
             setEndpoint(suggested);
             auto.endpoint = suggested;
@@ -223,7 +235,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                     setDefaultsByType((prev) => ({ ...prev, [type.value]: { status: "error", message: String(error) } }));
                 });
         }
-    }, [busy, deleteDraft, name, endpoint, otherNames, defaultsByType]);
+    }, [busy, deleteDraft, name, endpoint, otherNames, defaultsByType, isVertex]);
 
     // ACP 默认选中第一个已安装的 CLI
     useEffect(() => {
@@ -264,15 +276,16 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
         const write = (key: string, value: string) =>
             invoke("update_llm_provider_config", { llmProviderId: id, name: key, value });
         // 接口地址先于 API Key 写入：保险箱引用按当前地址确认去向
-        if (type.kind === "http" && !type.noEndpoint) await write("endpoint", endpoint.trim());
+        if (type.value === "vertex") await write("vertex_connection", JSON.stringify(vertex));
+        else if (type.kind === "http" && !type.noEndpoint) await write("endpoint", endpoint.trim());
         await write("proxy_enabled", proxyConfigured && proxyEnabled ? "true" : "false");
-        if (type.kind === "http") await write("api_key", apiKey.trim());
+        if (type.kind === "http" && type.value !== "vertex") await write("api_key", apiKey.trim());
         for (const key of LOCAL_SETTING_KEYS[type.value] ?? []) {
             const value = localValues[key]?.trim();
             if (value || (embedded && key in localValues)) await write(key, value ?? "");
         }
         return id;
-    }, [endpoint, apiKey, proxyConfigured, proxyEnabled, localValues, embedded]);
+    }, [endpoint, apiKey, vertex, proxyConfigured, proxyEnabled, localValues, embedded]);
 
     const enableProvider = useCallback(async (id: number, type: ProviderApiTypeOption, trimmedName: string, close = true) => {
         if (embedded !== "lie_flat") {
@@ -317,7 +330,11 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
             setNameError(error);
             return;
         }
-        if (isHttp && !apiType.noEndpoint && endpointStatus.kind === "invalid") return;
+        if (isVertex && vertexConnectionError(vertex)) {
+            setShowVertexErrors(true);
+            return;
+        }
+        if (isHttp && !isVertex && !apiType.noEndpoint && endpointStatus.kind === "invalid") return;
         const trimmedName = name.trim();
         setBusy(true);
         try {
@@ -343,14 +360,16 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
             void loadModels(id, keep);
         } catch (e) {
             const detail = e && typeof e === "object" && "message" in e ? String(e.message) : String(e);
-            const safe = apiKey.trim() ? detail.split(apiKey.trim()).join("[已隐藏]") : detail;
+            const credential = isVertex ? vertex.api_key : apiKey.trim();
+            const safe = credential ? detail.split(credential).join("[已隐藏]") : detail;
             toast.error(`保存提供商失败: ${safe}`);
         } finally {
             setBusy(false);
         }
-    }, [apiType, busy, name, otherNames, isHttp, embedded, endpointStatus.kind, saveConnection, enableProvider, models, loadModels, apiKey]);
+    }, [apiType, busy, name, otherNames, isHttp, embedded, endpointStatus.kind, saveConnection, enableProvider, models, loadModels, apiKey, isVertex, vertex]);
 
     const selectedCount = models.filter((model) => model.is_selected).length + customCodes.length;
+    const testCode = isVertex && selectedCount === 1 ? customCodes[0] ?? models.find(model => model.is_selected)?.code : undefined;
     const finishDisabled = busy || fetchState.status === "loading" || (!finishedRef.current && selectedCount === 0);
 
     const finish = useCallback(async () => {
@@ -382,6 +401,14 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
     const addCustomModel = useCallback(() => {
         const code = customInput.trim();
         if (!code) return;
+        if (isVertex && !/^(gemini|claude)-[\w.@-]+$/.test(code)) {
+            toast.error("请输入以 gemini- 或 claude- 开头的模型 ID");
+            return;
+        }
+        if (isVertex && vertex.auth === "api_key" && !code.startsWith("gemini-")) {
+            toast.error("Vertex AI API Key 仅支持 Gemini");
+            return;
+        }
         const fetched = models.find((model) => model.code === code);
         if (fetched) {
             if (fetched.request_mode === "unsupported") {
@@ -393,7 +420,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
             setCustomCodes((prev) => [...prev, code]);
         }
         setCustomInput("");
-    }, [customInput, models, customCodes]);
+    }, [customInput, models, customCodes, isVertex, vertex.auth]);
 
     const toggleModel = useCallback((code: string, checked: boolean) => {
         setModels((prev) => prev.map((model) =>
@@ -472,7 +499,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                                         >
                                             <span className="flex w-full items-center gap-2 text-sm font-medium text-foreground">
                                                 <ProviderLogo apiType={type.value} />
-                                                <span className="min-w-0 truncate">{type.label}</span>
+                                                <span className="min-w-0 truncate">{type.value === "vertex" ? <><span className="max-sm:sr-only">Google </span>Vertex AI</> : type.label}</span>
                                             </span>
                                             <span className="w-full truncate text-xs text-muted-foreground">{type.description}</span>
                                             <TypeBadges installed={detection.statuses[type.value]} added={addedCounts.get(type.value) ?? 0} />
@@ -523,7 +550,17 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                             )}
                         </div>
 
-                        {isHttp && !apiType.noEndpoint && (
+                        {isVertex && <VertexFields value={vertex} vault={vault} name={name} showErrors={showVertexErrors}
+                            onChange={next => {
+                                if (vertex.auth !== next.auth) {
+                                    setShowVertexErrors(false);
+                                    setModels([]);
+                                    setCustomCodes([]);
+                                    setCustomInput("");
+                                }
+                                setVertex(next);
+                            }} />}
+                        {isHttp && !isVertex && !apiType.noEndpoint && (
                             <div className="space-y-1.5">
                                 <label htmlFor="new-provider-endpoint" className="text-sm font-medium text-foreground">接口地址</label>
                                 <Input autoComplete="off"
@@ -546,9 +583,9 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                             </div>
                         )}
 
-                        {isHttp && (
+                        {isHttp && !isVertex && (
                             <div className="space-y-1.5">
-                                <label htmlFor="new-provider-api-key" className="text-sm font-medium text-foreground">API Key</label>
+                                <label htmlFor="new-provider-api-key" className="text-sm font-medium text-foreground">{credentialLabel}</label>
                                 {apiType.value === "magpie" ? (
                                     <PasswordInput
                                         id="new-provider-api-key"
@@ -560,11 +597,11 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                                     <VaultRefField
                                         vault={vault}
                                         id="new-provider-api-key"
-                                        ariaLabel="API Key"
+                                        ariaLabel={credentialLabel}
                                         placeholder={apiType.value === "ollama" ? "本机 Ollama 通常无需填写" : undefined}
                                         value={apiKey}
                                         onChange={setApiKey}
-                                        suggestedName={`${name.trim() || apiType.label} · API Key`}
+                                        suggestedName={`${name.trim() || apiType.label} · ${credentialLabel}`}
                                         targetHint={vaultTarget}
                                     />
                                 )}
@@ -639,6 +676,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
 
                 {step === 3 && (
                     <div className="flex min-h-0 flex-1 flex-col gap-3">
+                        {isVertex && <p className="text-xs text-muted-foreground">{vertexCatalogHint}单选一个模型可测试，试调用可能产生费用。</p>}
                         <div className="flex gap-2">
                             <Input autoComplete="off"
                                 aria-label="自定义模型"
@@ -691,7 +729,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                                     获取模型列表失败
                                 </div>
                                 <p className="break-all text-xs text-muted-foreground">{fetchState.message}</p>
-                                <p className="text-xs text-muted-foreground">可返回上一步检查接口地址、API Key 或代理设置，也可以直接添加自定义模型。</p>
+                                <p className="text-xs text-muted-foreground">{isVertex ? "请返回上一步检查认证方式和连接配置。" : "可返回上一步检查接口地址、API Key 或代理设置，也可以直接添加自定义模型。"}</p>
                                 <Button
                                     type="button"
                                     variant="outline"
@@ -764,6 +802,12 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                             )
                         )}
 
+                        {testCode && draftRef.current && apiType && (
+                            <ModelTestField label={testCode} selected={role(draftRef.current.id, testCode)}
+                                provider={{ id: draftRef.current.id, api_type: apiType.value, name, is_enabled: false }}>
+                                <span className="self-center truncate text-sm" title={testCode}>试调用 {testCode}</span>
+                            </ModelTestField>
+                        )}
                         {isDeepSeek && (
                             <DeepSeekSuiteOptions
                                 checked={suiteSearch}

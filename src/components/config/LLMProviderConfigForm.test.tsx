@@ -26,9 +26,13 @@ vi.mock("../ConfigForm", async () => {
     const { Controller } = await import("react-hook-form");
     return { default: ({ useFormReturn, config }: { useFormReturn: any; config: any[] }) => {
         const apiKey = config.find(item => item.key === "api_key")?.config;
+        const endpoint = config.find(item => item.key === "endpoint")?.config;
         const quota = config.find(item => item.key === "subscription_quota")?.config;
         return <div data-testid="mock-config-form" data-field-keys={config.map(item => item.key).join(",")}>
-            <input aria-label="endpoint" {...useFormReturn.register("endpoint")} />
+            {config.find(item => item.key === "vertex_connection")?.config.customRender()}
+            {endpoint?.customRender
+                ? <Controller control={useFormReturn.control} name="endpoint" render={({ field }) => endpoint.customRender(field)} />
+                : <input aria-label="endpoint" {...useFormReturn.register("endpoint")} />}
             {/* API Key 走真实的 customRender（保险箱引用字段），与 ConfigForm 的 custom 类型一致 */}
             <Controller control={useFormReturn.control} name="api_key" render={({ field }) => apiKey?.customRender(field)} />
             {config.find(item => item.key === "deepseek_capabilities")?.config.customRender()}
@@ -66,6 +70,45 @@ describe("LLM provider field autosave", () => {
             expect(keys.indexOf("subscription_quota")).toBeLessThan(keys.indexOf("advanced_config"));
         }
     });
+    it("should restore and update the Google Cloud project and region when editing Vertex", async () => {
+        mocks.invoke.mockImplementation(async command => command === "get_llm_provider_config" ? [
+            { name: "endpoint", value: "https://us-east5-aiplatform.googleapis.com/v1/projects/demo-project/locations/us-east5/" },
+            { name: "api_key", value: "fixture" },
+        ] : []);
+        render(<LLMProviderConfigForm id={9} index={0} apiType="vertex" name="Vertex" description=""
+            isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
+        await refresh();
+        expect(screen.getByLabelText("Google Cloud 项目 ID")).toHaveValue("demo-project");
+        expect(screen.getByLabelText("OAuth 访问令牌")).toHaveValue("fixture");
+        expect(screen.getByLabelText("区域")).toHaveValue("us-east5");
+        fireEvent.change(screen.getByLabelText("区域"), { target: { value: "global" } });
+        fireEvent.click(screen.getByRole("button", { name: "保存连接" }));
+        await waitDebounce();
+        expect(mocks.invoke).toHaveBeenCalledWith("update_llm_provider_config", {
+            llmProviderId: 9, name: "vertex_connection", value: JSON.stringify({
+                auth: "oauth", endpoint: "https://aiplatform.googleapis.com/v1/projects/demo-project/locations/global/", api_key: "fixture",
+            }),
+        });
+    });
+    it("should keep the saved Express key when an authentication change is cancelled", async () => {
+        mocks.invoke.mockImplementation(async command => command === "get_llm_provider_config" ? [
+            { name: "vertex_auth", value: "api_key" },
+            { name: "endpoint", value: "https://aiplatform.googleapis.com/v1/publishers/google/" },
+            { name: "api_key", value: "fixture-key" },
+        ] : []);
+        render(<LLMProviderConfigForm id={9} index={0} apiType="vertex" name="Vertex" description=""
+            isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
+        await refresh();
+        expect(screen.getByLabelText("API Key")).toHaveValue("fixture-key");
+        expect(screen.queryByLabelText("区域")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "OAuth" }));
+        expect(screen.getByLabelText("OAuth 访问令牌")).toHaveValue("");
+        expect(screen.getByRole("button", { name: "保存连接" })).toBeDisabled();
+        fireEvent.click(screen.getByRole("button", { name: "取消" }));
+        expect(screen.getByLabelText("API Key")).toHaveValue("fixture-key");
+        expect(mocks.invoke).not.toHaveBeenCalledWith("update_llm_provider_config", expect.anything());
+    });
+
     it("persists the subscription quota show-in-chat switch", async () => {
         mocks.invoke.mockImplementation((command: string) => {
             if (command === "get_llm_provider_config") {

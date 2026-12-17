@@ -58,6 +58,16 @@ fn ids(refs: &[Reference]) -> Vec<String> {
     refs.iter().map(|r| r.id.clone()).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
+pub(crate) fn service_account_reference(raw: &str) -> Result<Reference, String> {
+    let refs = parse(raw).map_err(|e| e.message)?;
+    if let [reference] = refs.as_slice() {
+        if raw == format!("{MARKER}{}", reference.id) {
+            return Ok(reference.clone());
+        }
+    }
+    Err("服务账号 JSON 必须使用单个凭据保险箱条目".into())
+}
+
 /// Where a configuration sends its values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -377,6 +387,12 @@ fn provider_rows_with(conn: &rusqlite::Connection, filter: Option<i64>, needle: 
     rows
 }
 
+/// Vertex saves a validated new endpoint together with the credential in one transaction.
+pub(crate) fn validate_vertex_key(app: &AppHandle, value: &str) -> Result<(), String> {
+    if !contains(value) { return Ok(()); }
+    validate(app, &parse(value).map_err(|e| e.message)?)
+}
+
 /// Before saving a referenced API key: the provider type must support it and the credential must exist.
 pub fn validate_provider_key(app: &AppHandle, provider_id: i64, value: &str) -> Result<(), String> {
     let db = crate::db::llm_db::LLMDatabase::new(app).map_err(|e| e.to_string())?;
@@ -414,18 +430,36 @@ struct ProviderGuard { sites: Vec<String>, context: String, credentials: Vec<Str
 /// Resolve a provider's API key reference before the client is built. The confirmed sites travel in an
 /// in-memory guard row; `check_provider_destination` enforces them against the final endpoint.
 pub(crate) async fn prepare_provider_configs(app: &AppHandle, configs: Vec<LLMProviderConfig>) -> Result<Vec<LLMProviderConfig>, String> {
+    let service_account = configs.iter().any(|c| c.name == "vertex_auth" && c.value == "service_account");
+    if service_account {
+        let key = configs.iter().find(|c| c.name == "api_key").ok_or("请先导入服务账号 JSON")?;
+        service_account_reference(&key.value)?;
+    }
     let Some(index) = configs.iter().position(|c| c.name == "api_key" && contains(&c.value)) else { return Ok(configs) };
     let provider_id = configs[index].llm_provider_id;
     let raw = configs[index].value.clone();
     let app = app.clone();
     let (value, guard) = tokio::task::spawn_blocking(move || -> Result<(String, ProviderGuard), String> {
-        let name = crate::db::llm_db::LLMDatabase::new(&app).ok()
-            .and_then(|db| db.get_llm_provider(provider_id).ok()).map(|p| p.name).unwrap_or_default();
-        let context = provider_context(&name);
+        let provider = crate::db::llm_db::LLMDatabase::new(&app).map_err(|e| e.to_string())?
+            .get_llm_provider(provider_id).map_err(|e| e.to_string())?;
+        if service_account && provider.api_type != "vertex" {
+            return Err("服务账号 JSON 只能用于 Vertex AI".into());
+        }
+        let context = provider_context(&provider.name);
         let refs = parse(&raw).map_err(|e| e.message)?;
         let items = personal_vault::resolve_ids(&app, &ids(&refs)).map_err(|e| format!("{context}：{}", e.message))?;
         let mut secrets = Vec::new();
-        let value = substitute(&raw, &items, &context, None, &mut secrets).map_err(|e| e.message)?;
+        let value = if service_account {
+            // A whole JSON document can contain newlines. It is a local signing key,
+            // never a header. Keep the normal newline rejection for all other keys.
+            let item = items.get(&refs[0].id).ok_or("服务账号凭据不存在，请重新选择")?;
+            // Keep the original reference in api_key. Even a consumer that reads that
+            // field directly must never see a signing document as a transport key.
+            secrets.push(item.value.clone());
+            raw.clone()
+        } else {
+            substitute(&raw, &items, &context, None, &mut secrets).map_err(|e| e.message)?
+        };
         // A site is allowed only if every referenced credential was confirmed for it.
         let mut sites: Option<BTreeSet<String>> = None;
         for item in items.values() {
@@ -442,6 +476,24 @@ pub(crate) async fn prepare_provider_configs(app: &AppHandle, configs: Vec<LLMPr
         value: serde_json::to_string(&guard).map_err(|e| e.to_string())?, append_location: String::new(), is_addition: false,
     });
     Ok(configs)
+}
+
+/// Only the local Vertex signer can use the service account document. Check the
+/// runtime guard and destination before exposing the document to the signer.
+pub(crate) fn vertex_signer_json(configs: &[LLMProviderConfig], endpoint: &str) -> Result<String, String> {
+    let key = configs.iter().find(|c| c.name == "api_key").ok_or("请先导入服务账号 JSON")?;
+    service_account_reference(&key.value)?;
+    let mut rows = configs.iter().filter(|c| c.name == PROVIDER_GUARD);
+    let row = rows.next().filter(|c| c.id == 0 && c.llm_provider_id == key.llm_provider_id)
+        .ok_or("服务账号 JSON 必须通过凭据保险箱导入")?;
+    if rows.next().is_some() {
+        return Err("服务账号凭据校验信息重复，已停止发送".into());
+    }
+    check_provider_destination(configs, "", endpoint)?;
+    let guard: ProviderGuard = serde_json::from_str(&row.value).map_err(|_| "服务账号凭据校验信息损坏")?;
+    let [document]: [String; 1] = guard.secrets.try_into()
+        .map_err(|_| "请从凭据保险箱选择一个服务账号 JSON 条目")?;
+    Ok(document)
 }
 
 /// Error-only policy: a JSON credential can be normalized or decomposed by an upstream parser.

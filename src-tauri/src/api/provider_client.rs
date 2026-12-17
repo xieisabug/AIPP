@@ -9,6 +9,7 @@ use std::{pin::Pin, sync::Arc};
 pub struct Client {
     inner: genai::Client,
     redactor: Arc<ProviderErrorRedactor>,
+    vertex_service: Option<Arc<crate::api::vertex::ServiceAccount>>,
 }
 
 impl std::fmt::Debug for Client {
@@ -24,20 +25,42 @@ pub struct ChatStreamResponse {
 
 impl Client {
     pub(crate) fn new(inner: genai::Client, redactor: Arc<ProviderErrorRedactor>) -> Self {
-        Self { inner, redactor }
+        Self { inner, redactor, vertex_service: None }
+    }
+
+    pub(super) fn with_vertex_service(mut self, service: Option<crate::api::vertex::ServiceAccount>) -> Self {
+        self.vertex_service = service.map(Arc::new);
+        self
+    }
+
+    // Long-running tool loops can outlive an access token. Use the token actually sent
+    // for error redaction, including stream errors delivered after another refresh.
+    async fn request_target(&self, model: genai::ModelSpec) -> genai::Result<(genai::ModelSpec, Arc<ProviderErrorRedactor>)> {
+        let Some(service) = &self.vertex_service else { return Ok((model, self.redactor.clone())) };
+        let mut target = self.inner.resolve_service_target(model).await?;
+        if target.endpoint.base_url() != service.endpoint || target.model.adapter_kind != genai::adapter::AdapterKind::Vertex {
+            return Err(genai::Error::Internal("Vertex AI 服务账号请求目标与配置不匹配".into()));
+        }
+        super::validate_vertex_model(&target.model.model_name.to_string()).map_err(genai::Error::Internal)?;
+        let token = service.token().await.map_err(genai::Error::Internal)?;
+        let redactor = crate::vault::config_ref::provider_redactor_with_secrets(&[], [token.as_str()])
+            .map_err(genai::Error::Internal)?;
+        target.auth = genai::resolver::AuthData::from_single(token);
+        Ok((target.into(), Arc::new(redactor)))
     }
 
     pub async fn exec_chat(&self, model: impl Into<genai::ModelSpec>, request: ChatRequest,
         options: Option<&ChatOptions>) -> genai::Result<ChatResponse> {
+        let (model, redactor) = self.request_target(model.into()).await?;
         self.inner.exec_chat(model, request, options).await
-            .map_err(|error| clean_error(error, &self.redactor))
+            .map_err(|error| clean_error(error, &redactor))
     }
 
     pub async fn exec_chat_stream(&self, model: impl Into<genai::ModelSpec>, request: ChatRequest,
         options: Option<&ChatOptions>) -> genai::Result<ChatStreamResponse> {
+        let (model, redactor) = self.request_target(model.into()).await?;
         let response = self.inner.exec_chat_stream(model, request, options).await
-            .map_err(|error| clean_error(error, &self.redactor))?;
-        let redactor = self.redactor.clone();
+            .map_err(|error| clean_error(error, &redactor))?;
         Ok(ChatStreamResponse {
             model_iden: response.model_iden,
             stream: Box::pin(response.stream.map(move |event| event.map_err(|error| clean_error(error, &redactor)))),

@@ -233,6 +233,28 @@ fn test_secret_envelope_is_deterministic_bound_and_tamper_evident() {
 }
 
 #[test]
+fn test_vertex_sync_restores_auth_mode_without_plaintext_credentials() {
+    let mut server = MiniServer::default();
+    let (a, b) = (KDev::new("device-a"), KDev::new("device-b"));
+    a.data.execute_batch("INSERT INTO llm_provider(id, name, api_type) VALUES (2,'Vertex','vertex');
+        INSERT INTO llm_provider_config(llm_provider_id, name, value) VALUES
+        (2, 'vertex_auth', 'api_key'), (2, 'api_key', 'fixture-private-key');").unwrap();
+    a.passphrase("shared passphrase", false).unwrap();
+    let (mut ca, mut cb) = (0, 0);
+    server.round(&a, &mut ca);
+    assert!(server.received.iter().all(|payload| !payload.contains("fixture-private-key")));
+    server.round(&b, &mut cb);
+    let (id, mode): (i64, String) = b.data.query_row(
+        "SELECT llm_provider_id, value FROM llm_provider_config WHERE name='vertex_auth'",
+        [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(mode, "api_key");
+    assert_eq!(b.key_of(id), None);
+    b.passphrase("shared passphrase", false).unwrap();
+    server.round(&b, &mut cb);
+    assert_eq!(b.key_of(id).as_deref(), Some("fixture-private-key"));
+}
+
+#[test]
 fn test_secret_sync_two_devices_roundtrip_edit_and_no_plaintext_on_server() {
     let mut server = MiniServer::default();
     let (a, b) = (KDev::new("device-a"), KDev::new("device-b"));

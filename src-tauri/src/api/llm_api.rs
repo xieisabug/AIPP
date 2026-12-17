@@ -1,5 +1,6 @@
 use crate::api::ai::config::get_network_proxy_from_config;
 use crate::api::genai_client;
+use crate::api::vertex;
 use crate::db::llm_db::{http_provider_modes, is_openai_http, resolve_request_mode_or_default, LLMDatabase};
 use crate::utils::share_utils::{decrypt_provider_data, encrypt_provider_data, ProviderShareData};
 use crate::utils::consent::{self, Consent};
@@ -249,12 +250,20 @@ pub async fn update_llm_provider_config(
     value: String,
 ) -> Result<(), String> {
     let db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-    if name == "api_key" && crate::vault::config_ref::contains(&value) {
-        crate::vault::config_ref::validate_provider_key(&app_handle, llm_provider_id, &value)?;
+    if name == "vertex_connection" {
+        let connection: vertex::Connection = serde_json::from_str(&value)
+            .map_err(|_| "Vertex AI 连接配置格式有误")?;
+        connection.validate()?;
+        crate::vault::config_ref::validate_vertex_key(&app_handle, &connection.api_key)?;
+        save_vertex_connection(&db, llm_provider_id, &connection)?;
+    } else {
+        if name == "api_key" && crate::vault::config_ref::contains(&value) {
+            crate::vault::config_ref::validate_provider_key(&app_handle, llm_provider_id, &value)?;
+        }
+        db.update_llm_provider_config(llm_provider_id, &*name, &*value).map_err(|e| e.to_string())?;
     }
-    db.update_llm_provider_config(llm_provider_id, &*name, &*value).map_err(|e| e.to_string())?;
     match name.as_str() {
-        "api_key" => crate::vault::config_ref::confirm_provider(&app_handle, llm_provider_id)?,
+        "api_key" | "vertex_connection" => crate::vault::config_ref::confirm_provider(&app_handle, llm_provider_id)?,
         "endpoint" => confirm_vault_key(&app_handle, llm_provider_id),
         _ => {}
     }
@@ -263,6 +272,19 @@ pub async fn update_llm_provider_config(
     }
     emit_llm_provider_changed(&app_handle);
     Ok(())
+}
+
+// Never pair the previous credential with a newly selected auth scheme or region.
+fn save_vertex_connection(db: &LLMDatabase, id: i64, connection: &vertex::Connection) -> Result<(), String> {
+    let tx = rusqlite::Transaction::new_unchecked(&db.conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    if db.get_llm_provider(id).map_err(|e| e.to_string())?.api_type != "vertex" {
+        return Err("当前提供商不是 Vertex AI".into());
+    }
+    for (key, value) in [("vertex_auth", connection.auth.name()), ("endpoint", &connection.endpoint), ("api_key", &connection.api_key)] {
+        db.update_llm_provider_config(id, key, value).map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 /// Saving the provider in Settings confirms its current site for a vault-referenced API key. The
@@ -343,8 +365,12 @@ fn typesafe_catalog(db: &LLMDatabase, provider_id: i64) -> rusqlite::Result<Vec<
 }
 
 fn sync_typesafe_models(db: &LLMDatabase, provider_id: i64) -> rusqlite::Result<Vec<LlmModel>> {
+    sync_preset_models(db, provider_id, || typesafe_catalog(db, provider_id))
+}
+
+fn sync_preset_models(db: &LLMDatabase, provider_id: i64, catalog: impl FnOnce() -> rusqlite::Result<Vec<LlmModel>>) -> rusqlite::Result<Vec<LlmModel>> {
     let tx = rusqlite::Transaction::new_unchecked(&db.conn, rusqlite::TransactionBehavior::Immediate)?;
-    let mut models = typesafe_catalog(db, provider_id)?;
+    let mut models = catalog()?;
     for model in models.iter_mut().filter(|model| model.id == 0) {
         db.add_llm_model(&model.name, provider_id, &model.code, &model.description,
             model.vision_support, model.audio_support, model.video_support)?;
@@ -353,6 +379,27 @@ fn sync_typesafe_models(db: &LLMDatabase, provider_id: i64) -> rusqlite::Result<
     }
     tx.commit()?;
     Ok(models)
+}
+
+// The library lists examples, not the project's inventory. A refresh must never treat
+// a manually configured model missing from those examples as a remote deletion.
+fn vertex_catalog(db: &LLMDatabase, provider_id: i64, presets: Vec<genai::Model>) -> rusqlite::Result<Vec<LlmModel>> {
+    let mut rows = db.get_llm_models(provider_id.to_string())?;
+    let configs = db.get_llm_provider_config(provider_id)?;
+    let auth = vertex::Auth::from_configs(&configs).map_err(rusqlite::Error::InvalidParameterName)?;
+    for model in presets {
+        if auth.check_model(&model.id).is_err() { continue; }
+        if !rows.iter().any(|row| row.3 == model.id.as_str()) {
+            rows.push((0, model.name.to_string(), provider_id, model.id.to_string(), format!("Model: {}", model.name),
+                model.supports_input_modality(&Modality::Image), model.supports_input_modality(&Modality::Audio),
+                model.supports_input_modality(&Modality::Video)));
+        }
+    }
+    Ok(rows.into_iter().map(|(id, name, llm_provider_id, code, description, vision_support, audio_support, video_support)| {
+        let mode = crate::db::llm_db::default_request_mode_for_model("vertex", &code);
+        LlmModel { id, name, llm_provider_id, code, description, vision_support, audio_support, video_support,
+            request_mode: mode.into(), available_modes: None }
+    }).collect())
 }
 
 #[tauri::command]
@@ -426,6 +473,13 @@ pub async fn fetch_model_list(
     let adapter_kind = genai_client::infer_adapter_kind_simple(&llm_provider.api_type);
 
     match client.all_models(adapter_kind, ()).await {
+        Ok(models) if adapter_kind == genai::adapter::AdapterKind::Vertex => {
+            let result = sync_preset_models(&db, llm_provider_id, || vertex_catalog(&db, llm_provider_id, models))
+                .map_err(|e| e.to_string())?;
+            crate::sync::schedule_sync_after_local_change(&app_handle);
+            emit_llm_provider_changed(&app_handle);
+            Ok(result)
+        }
         Ok(models) => {
             let mut result = Vec::new();
             for model in &models {
@@ -470,6 +524,10 @@ pub async fn add_llm_model(
 ) -> Result<LlmModel, String> {
     let db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
     let llm_provider = db.get_llm_provider(llm_provider_id).map_err(|e| e.to_string())?;
+    if llm_provider.api_type == "vertex" {
+        let configs = db.get_llm_provider_config(llm_provider_id).map_err(|e| e.to_string())?;
+        vertex::Auth::from_configs(&configs)?.check_model(&code)?;
+    }
     let code_str = code.clone();
     let saved = db.get_model_request_mode(llm_provider_id, &code).map_err(|e| e.to_string())?;
     let (available_modes, request_mode) = protocol_choice(&db, &llm_provider.api_type, llm_provider_id, &code, saved.as_ref())?;
@@ -695,6 +753,15 @@ pub async fn probe_chat_model(app: tauri::AppHandle, provider_id: i64, model_cod
     }
 }
 
+fn preset_selection(models: Vec<LlmModel>) -> ModelSelectionResponse {
+    let available_models = models.into_iter().map(|m| ModelForSelection {
+        is_selected: m.id != 0, code: m.code, name: m.name, description: m.description,
+        vision_support: m.vision_support, audio_support: m.audio_support, video_support: m.video_support,
+        request_mode: m.request_mode, available_modes: m.available_modes,
+    }).collect();
+    ModelSelectionResponse { available_models, missing_models: Vec::new() }
+}
+
 #[tauri::command]
 pub async fn preview_model_list(
     app_handle: tauri::AppHandle,
@@ -704,12 +771,7 @@ pub async fn preview_model_list(
     let llm_provider = db.get_llm_provider(llm_provider_id).map_err(|e| e.to_string())?;
     if llm_provider.api_type.eq_ignore_ascii_case(crate::decision::PROVIDER_TYPESAFE_JEV) {
         let models = typesafe_catalog(&db, llm_provider_id).map_err(|e| e.to_string())?;
-        let available_models = models.into_iter().map(|m| ModelForSelection {
-            is_selected: m.id != 0, code: m.code, name: m.name, description: m.description,
-            vision_support: m.vision_support, audio_support: m.audio_support, video_support: m.video_support,
-            request_mode: m.request_mode, available_modes: m.available_modes,
-        }).collect();
-        return Ok(ModelSelectionResponse { available_models, missing_models: Vec::new() });
+        return Ok(preset_selection(models));
     }
     let llm_provider_config =
         db.get_llm_provider_config(llm_provider_id).map_err(|e| e.to_string())?;
@@ -785,6 +847,9 @@ pub async fn preview_model_list(
     tracing::info!(llm_provider_id, "preview_model_list with adapter_kind: {:?}", adapter_kind);
 
     match client.all_models(adapter_kind, ()).await {
+        Ok(models) if adapter_kind == genai::adapter::AdapterKind::Vertex => {
+            Ok(preset_selection(vertex_catalog(&db, llm_provider_id, models).map_err(|e| e.to_string())?))
+        }
         Ok(models) => {
             let mut available_models = Vec::new();
             let remote_model_codes: HashSet<String> =
@@ -924,6 +989,18 @@ pub async fn update_selected_models(
     let llm_provider = db.get_llm_provider(llm_provider_id).map_err(|e| e.to_string())?;
     let supports_request_mode = genai_client::supports_model_request_mode(&llm_provider.api_type);
 
+    if llm_provider.api_type == "vertex" {
+        let configs = db.get_llm_provider_config(llm_provider_id).map_err(|e| e.to_string())?;
+        let auth = vertex::Auth::from_configs(&configs)?;
+        let existing = db.get_llm_models(llm_provider_id.to_string()).map_err(|e| e.to_string())?;
+        for model in selected_models.iter().filter(|m| m.is_selected) {
+            // Keep saved Claude rows when temporarily switching to Express, but reject new ones.
+            if !existing.iter().any(|row| row.3 == model.code) {
+                auth.check_model(&model.code)?;
+            }
+        }
+    }
+
     if supports_request_mode {
         for model in selected_models.iter().filter(|m| m.is_selected) {
             validate_request_mode(&db, &llm_provider, &model.code, &model.request_mode)?;
@@ -995,6 +1072,9 @@ pub async fn export_llm_provider(
     let configs = db.get_llm_provider_config(provider_id).map_err(|e| e.to_string())?;
 
     // Extract endpoint and api_key from configs
+    if provider.api_type == "vertex" && vertex::Auth::from_configs(&configs)? == vertex::Auth::ServiceAccount {
+        return Err("服务账号私钥不能通过提供商分享码导出，请在目标设备上配置凭据保险箱。".into());
+    }
     let mut endpoint = None;
     let mut api_key = String::new();
 
@@ -1046,6 +1126,9 @@ fn import_provider_record(db: &LLMDatabase, data: ProviderShareData, new_name: O
     let tx = rusqlite::Transaction::new_unchecked(&db.conn, rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
     let incoming_endpoint = data.endpoint.as_deref().unwrap_or("").trim().trim_end_matches('/');
     let incoming_key = data.api_key.trim();
+    if data.api_type == "vertex" && incoming_key.starts_with('{') {
+        return Err("请在 Vertex AI 设置中将服务账号 JSON 导入凭据保险箱".into());
+    }
     for (id, name, api_type, description, is_official, is_enabled) in db.get_llm_providers().map_err(|e| e.to_string())? {
         if api_type != data.api_type { continue; }
         let configs = db.get_llm_provider_config(id).map_err(|e| e.to_string())?;
@@ -1065,6 +1148,9 @@ fn import_provider_record(db: &LLMDatabase, data: ProviderShareData, new_name: O
     let name = new_name.unwrap_or_else(|| format!("{} (导入)", data.name));
     let description = "Imported provider";
     let id = db.add_llm_provider(&name, &data.api_type, description, false, !draft).map_err(|e| e.to_string())?;
+    if data.api_type == "vertex" && incoming_endpoint == vertex::EXPRESS.trim_end_matches('/') {
+        db.update_llm_provider_config(id, "vertex_auth", "api_key").map_err(|e| e.to_string())?;
+    }
     if let Some(endpoint) = data.endpoint {
         db.add_llm_provider_config(id, "endpoint", endpoint.trim(), "header", false).map_err(|e| e.to_string())?;
     }

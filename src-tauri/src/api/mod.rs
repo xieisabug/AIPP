@@ -32,6 +32,7 @@ pub mod copilot_token_manager;
 pub mod export_api;
 pub mod deepseek_api;
 pub mod genai_client;
+pub(crate) mod vertex;
 #[cfg(test)]
 pub(crate) mod live_test_client;
 pub mod highlight_api;

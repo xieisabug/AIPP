@@ -339,8 +339,7 @@ fn redirect_feature_configs(db: &Connection, from: i64, to: i64) -> Result<(), S
 /// Identities of removed rows become aliases, so no tombstone is published.
 pub(super) fn dedupe_provider_configs(sync: &Connection, llm: &Connection) -> Result<usize, String> {
     if existing_columns(llm, "llm_provider_config", &["id", "llm_provider_id", "name"])?.len() < 3 { return Ok(0); }
-    let synced = format!("(LOWER(name) IN ('endpoint', 'base_url', 'acp_cli_command', 'acp_working_directory', 'acp_additional_args', 'acp_claude_auth_mode') OR {})",
-        secrets::SECRET_NAME_SQL);
+    let synced = format!("({} OR {})", super::PUBLIC_PROVIDER_CONFIG_SQL, secrets::SECRET_NAME_SQL);
     let dups: Vec<(i64, i64)> = llm.prepare(&format!(
         "SELECT d.id, (SELECT MAX(k.id) FROM llm_provider_config k WHERE k.llm_provider_id=d.llm_provider_id AND k.name=d.name)
          FROM llm_provider_config d WHERE {synced}

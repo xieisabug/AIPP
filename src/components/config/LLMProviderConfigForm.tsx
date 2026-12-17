@@ -35,6 +35,7 @@ import { getProviderEndpointStatus } from "@/utils/providerEndpoint";
 import { ACP_CLI_OPTIONS, CODEX_APPROVAL_OPTIONS, CODEX_SANDBOX_OPTIONS } from "./providerApiTypes";
 import { useVaultItems } from "@/hooks/useVaultItems";
 import VaultRefField from "./vault/VaultRefField";
+import { VertexFields, type VertexConnection, vertexConnectionError, vertexCatalogHint } from "./VertexFields";
 import DeepSeekCapabilities from "./DeepSeekCapabilities";
 import { ProviderQuota } from "./ProviderQuota";
 import EnvVarEditor from "./EnvVarEditor";
@@ -116,6 +117,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
         'openai_api': 'OpenAI API',
         'ollama': 'Ollama API',
         'anthropic': 'Anthropic API',
+        'vertex': 'Google Vertex AI',
         'cohere': 'Cohere API',
         'deepseek': 'DeepSeek API',
         'opencode_go': 'OpenCode Go',
@@ -160,6 +162,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
         () => ({
             endpoint: "",
             api_key: "",
+            vertex_auth: "oauth",
             deepseek_web_enabled: "false",
             deepseek_show_balance_in_chat: "false",
             show_quota_in_chat: "false",
@@ -201,6 +204,28 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
     const endpointStatus = useMemo(() => getProviderEndpointStatus(endpoint), [endpoint]);
     const vault = useVaultItems();
     const apiKeyValue = form.watch("api_key") ?? "";
+    const vertexAuth = form.watch("vertex_auth") as VertexConnection["auth"];
+    const [vertexDraft, setVertexDraft] = useState<VertexConnection | null>(null);
+    const [vertexSaving, setVertexSaving] = useState(false);
+    const saveVertex = useCallback(async () => {
+        if (!vertexDraft || vertexSaving || vertexConnectionError(vertexDraft)) return;
+        setVertexSaving(true);
+        try {
+            await invoke("update_llm_provider_config", {
+                llmProviderId: id, name: "vertex_connection", value: JSON.stringify(vertexDraft),
+            });
+            form.setValue("vertex_auth", vertexDraft.auth);
+            form.setValue("endpoint", vertexDraft.endpoint);
+            form.setValue("api_key", vertexDraft.api_key);
+            setHasApiKey(true);
+            setVertexDraft(null);
+            toast.success("Vertex AI 连接已保存");
+        } catch (error) {
+            toast.error("保存 Vertex AI 连接失败：" + String(error).split(vertexDraft.api_key).join("[已隐藏]"));
+        } finally {
+            setVertexSaving(false);
+        }
+    }, [id, form, vertexDraft, vertexSaving]);
     const apiKeyIsVaultRef = containsVaultRef(apiKeyValue);
     // DeepSeek：Key 存入保险箱后改显示引用（已由设置页保存命令写入，不再触发保存）
     const handleKeyShared = useCallback((value: string) => form.setValue("api_key", value), [form]);
@@ -372,6 +397,13 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                 isExpanded={isModelListExpanded}
                 onExpandedChange={setIsModelListExpanded}
                 beforeFetchModels={() => {
+                    if (apiType === "vertex") {
+                        if (vertexDraft) throw new Error("请先保存或取消连接修改");
+                        const error = vertexConnectionError({
+                            auth: vertexAuth, endpoint: form.getValues("endpoint"), api_key: form.getValues("api_key"),
+                        });
+                        if (error) throw new Error(error);
+                    }
                     const status = getProviderEndpointStatus(form.getValues("endpoint"));
                     if (status.kind === "invalid") throw new Error(status.message);
                 }}
@@ -381,7 +413,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                 }}
             />
         ),
-        [apiType, id, tags, onTagsChange, isModelListExpanded, form],
+        [apiType, id, tags, onTagsChange, isModelListExpanded, form, vertexDraft, vertexAuth],
     );
 
     const renderProxyAdvancedConfig = useCallback(
@@ -882,6 +914,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
         }
 
         // 其它提供商：保持原有表单
+        const credentialLabel = "API Key";
         return [
             {
                 key: "apiType",
@@ -891,7 +924,27 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                     value: apiTypeLabel,
                 },
             },
-            ...(apiType === "opencode_go" ? [] : [{
+            ...(apiType === "opencode_go" ? [] : apiType === "vertex" ? [{
+                key: "vertex_connection",
+                config: {
+                    type: "custom" as const,
+                    label: "",
+                    value: "",
+                    customRender: () => (
+                        <fieldset className="min-w-0 space-y-3" disabled={vertexSaving}>
+                            <VertexFields name={name} vault={vault} showErrors
+                                value={vertexDraft ?? { auth: vertexAuth, endpoint, api_key: apiKeyValue }}
+                                onChange={setVertexDraft} />
+                            {vertexDraft && <div className="flex justify-end gap-2">
+                                <Button type="button" size="sm" variant="ghost" onClick={() => setVertexDraft(null)}>取消</Button>
+                                <Button type="button" size="sm" onClick={saveVertex} disabled={!!vertexConnectionError(vertexDraft)}>
+                                    {vertexSaving ? "正在保存…" : "保存连接"}
+                                </Button>
+                            </div>}
+                        </fieldset>
+                    ),
+                },
+            }] : [{
                 key: "endpoint",
                 config: {
                     type: "input" as const,
@@ -905,7 +958,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                             : undefined,
                 },
             }]),
-            apiType === "magpie" ? {
+            ...(apiType === "vertex" ? [] : [apiType === "magpie" ? {
                 key: "api_key",
                 config: {
                     type: "password" as const,
@@ -917,7 +970,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                 key: "api_key",
                 config: {
                     type: "custom" as const,
-                    label: "API Key",
+                    label: credentialLabel,
                     hint: apiKeyIsVaultRef
                         ? <span>值保存在凭据保险箱中，只会发往已确认的网站{apiType === "anthropic" ? "；Claude Code 助手不能使用保险箱中的 Key" : ""}。</span>
                         : apiType === "opencode_go"
@@ -928,15 +981,15 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                         <VaultRefField
                             vault={vault}
                             id={field.name}
-                            ariaLabel="API Key"
+                            ariaLabel={credentialLabel}
                             value={field.value ?? ""}
                             onChange={field.onChange}
-                            suggestedName={`${name} · API Key`}
+                            suggestedName={`${name} · ${credentialLabel}`}
                             targetHint={vaultTarget}
                         />
                     ),
                 },
-            },
+            }]),
             ...(apiType === "deepseek" ? [{
                 key: "deepseek_capabilities",
                 config: {
@@ -979,6 +1032,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                 config: {
                     type: "custom" as const,
                     label: "模型列表",
+                    hint: apiType === "vertex" ? vertexCatalogHint : undefined,
                     value: "",
                     customRender: tagInputRender,
                 },
@@ -994,7 +1048,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                 },
             },
         ];
-    }, [legacyClaudePlan, nativeAgentFields, apiType, apiTypeLabel, isCopilotProvider, isAcpProvider, isCodexAppServerProvider, isClaudeSdkProvider, acpCliOptions, tagInputRender, renderProxyAdvancedConfig, hasApiKey, copilot.authInfo, copilot.isAuthorizing, copilot.scanConfigAuth, copilot.oauthFlowAuth, copilot.cancelAuthorization, id, tags, onTagsChange, acpCliCommand, claudeAuthMode, acpEnv, codexEnv, claudeEnv, endpointStatus, vault, apiKeyIsVaultRef, vaultTarget, name, apiKeyValue, endpoint, handleKeyShared, webEnabled, showBalanceInChat, form, updateField]);
+    }, [legacyClaudePlan, nativeAgentFields, apiType, apiTypeLabel, isCopilotProvider, isAcpProvider, isCodexAppServerProvider, isClaudeSdkProvider, acpCliOptions, tagInputRender, renderProxyAdvancedConfig, hasApiKey, copilot.authInfo, copilot.isAuthorizing, copilot.scanConfigAuth, copilot.oauthFlowAuth, copilot.cancelAuthorization, id, tags, onTagsChange, acpCliCommand, claudeAuthMode, acpEnv, codexEnv, claudeEnv, endpointStatus, vault, apiKeyIsVaultRef, vaultTarget, name, apiKeyValue, endpoint, vertexAuth, vertexDraft, vertexSaving, saveVertex, handleKeyShared, webEnabled, showBalanceInChat, form, updateField]);
 
     // 打开改名对话框
     const handleOpenRenameDialog = useCallback(() => {
@@ -1030,7 +1084,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                         <Edit className="h-3.5 w-3.5" />
                     </Button>
                 )}
-                {onShare && (
+                {onShare && !(apiType === "vertex" && vertexAuth === "service_account") && (
                     <div className="flex items-center gap-1">
                         <Button
                             iconLabel="分享提供商"
@@ -1055,7 +1109,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                 </Button>
             </div>
         ),
-        [enabled, onToggleEnabled, index, onDelete, onShare],
+        [enabled, onToggleEnabled, index, onDelete, onShare, apiType, vertexAuth],
     );
 
     const finalConfigFields = useMemo(() => {

@@ -143,6 +143,93 @@ describe("NewProviderWizard", () => {
         expect(screen.getByTestId("wizard-step")).toHaveTextContent("2/3 · 填写连接信息");
     });
 
+    it.each(["global", "us-central1"])("should save a project-scoped Vertex endpoint and test only on request when using %s", async region => {
+        const { onCreated } = setup();
+        const code = "claude-sonnet-4-6";
+        mockInvokeHandler("preview_model_list", () => ({
+            available_models: [model(code, { request_mode: "anthropic_messages" })], missing_models: [],
+        }));
+        mockInvokeHandler("probe_chat_model", () => ({ ok: false, message: "403 未开通模型" }));
+        fireEvent.click(screen.getByRole("button", { name: /Google Vertex AI/ }));
+        expect(await screen.findByLabelText("区域")).toHaveValue("global");
+        expect(screen.queryByLabelText("接口地址")).toBeNull();
+        const next = screen.getByRole("button", { name: "下一步" });
+        fireEvent.click(next);
+        expect(screen.getByText("请填写 Google Cloud 项目 ID")).toBeVisible();
+        expect(screen.getByText("请填写 OAuth 访问令牌")).toBeVisible();
+        fireEvent.change(screen.getByLabelText("Google Cloud 项目 ID"), { target: { value: "test-project" } });
+        fireEvent.change(screen.getByLabelText("区域"), { target: { value: region } });
+        fireEvent.change(screen.getByLabelText("OAuth 访问令牌"), { target: { value: "Bearer example" } });
+        fireEvent.click(next);
+        expect(invoke).not.toHaveBeenCalledWith("add_llm_provider", expect.anything());
+        fireEvent.change(screen.getByLabelText("OAuth 访问令牌"), { target: { value: "example" } });
+        fireEvent.click(next);
+        fireEvent.click(await screen.findByRole("checkbox", { name: code }));
+        const prefix = region === "global" ? "" : region + "-";
+        expect(configWrites()).toEqual([
+            ["vertex_connection", JSON.stringify({
+                auth: "oauth", endpoint: `https://${prefix}aiplatform.googleapis.com/v1/projects/test-project/locations/${region}/`, api_key: "example",
+            })],
+            ["proxy_enabled", "false"],
+        ]);
+        expect(invoke).not.toHaveBeenCalledWith("probe_chat_model", expect.anything());
+        fireEvent.click(screen.getByRole("button", { name: "测试" + code }));
+        expect(await screen.findByRole("alert")).toHaveTextContent("403 未开通模型");
+        expect(onCreated).not.toHaveBeenCalled();
+        mockInvokeHandler("probe_chat_model", () => ({ ok: true }));
+        fireEvent.click(screen.getByRole("button", { name: "测试" + code }));
+        expect(await screen.findByText("测试成功")).toBeVisible();
+        expect(invoke).toHaveBeenCalledWith("probe_chat_model", { providerId: DRAFT_ID, modelCode: code });
+        fireEvent.click(screen.getByRole("button", { name: "完成" }));
+        await waitFor(() => expect(onCreated).toHaveBeenCalledWith(DRAFT_ID));
+    });
+
+    it("should use Express without a project or the old token when switching to API Key", async () => {
+        setup();
+        fireEvent.click(screen.getByRole("button", { name: /Google Vertex AI/ }));
+        fireEvent.change(await screen.findByLabelText("OAuth 访问令牌"), { target: { value: "previous-token" } });
+        expect(screen.queryByRole("button", { name: "服务账号 JSON" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "API Key" }));
+        expect(screen.queryByLabelText("区域")).toBeNull();
+        expect(screen.getByLabelText("API Key")).toHaveValue("");
+        fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture-key" } });
+        fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+        await waitFor(() => expect(configWrites()).toContainEqual(["vertex_connection", JSON.stringify({
+            auth: "api_key", endpoint: "https://aiplatform.googleapis.com/v1/publishers/google/", api_key: "fixture-key",
+        })]));
+    });
+
+    it("should import a service account into the local vault and save only a reference when given a valid file", async () => {
+        setup({ vaultAvailable: true });
+        fireEvent.click(screen.getByRole("button", { name: /Google Vertex AI/ }));
+        fireEvent.click(await screen.findByRole("button", { name: "服务账号 JSON" }));
+        const file = screen.getByLabelText("服务账号密钥文件");
+        const upload = (data: object) => fireEvent.change(file, { target: { files: [{ size: 200, text: async () => JSON.stringify(data) }] } });
+        upload({ type: "authorized_user" });
+        expect(await screen.findByRole("alert")).toHaveTextContent("无法读取密钥");
+        expect(invoke).not.toHaveBeenCalledWith("vault_create", expect.anything());
+        upload({ type: "service_account", project_id: "demo", client_email: "demo@demo.iam.gserviceaccount.com",
+            private_key: "-----BEGIN PRIVATE KEY-----\nfixture-signer\n-----END PRIVATE KEY-----" });
+        await waitFor(() => expect(screen.getByLabelText("Google Cloud 项目 ID")).toHaveValue("demo"));
+        expect(invoke).toHaveBeenCalledWith("vault_create", { input: expect.objectContaining({ syncEnabled: false, value: expect.stringContaining("fixture-signer") }) });
+        fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+        await waitFor(() => expect(configWrites()).toContainEqual(["vertex_connection", JSON.stringify({
+            auth: "service_account", endpoint: "https://aiplatform.googleapis.com/v1/projects/demo/locations/global/", api_key: "vault://" + VAULT_ID,
+        })]));
+        expect(JSON.stringify(configWrites())).not.toContain("fixture-signer");
+    });
+
+    it("should clear Vertex credentials when switching to another API", async () => {
+        setup();
+        fireEvent.click(screen.getByRole("button", { name: /Google Vertex AI/ }));
+        fireEvent.change(await screen.findByLabelText("OAuth 访问令牌"), { target: { value: "fixture-token" } });
+        fireEvent.change(screen.getByLabelText("Google Cloud 项目 ID"), { target: { value: "test-project" } });
+        fireEvent.click(screen.getByRole("button", { name: "更换" }));
+        fireEvent.click(screen.getByRole("button", { name: /OpenAI API/ }));
+        expect(await screen.findByLabelText("API Key")).toHaveValue("");
+        expect(screen.getByLabelText("接口地址")).toHaveValue("https://api.openai.com/v1/");
+    });
+
     it("should not create a provider when the name is empty or duplicated", async () => {
         setup();
         fireEvent.click(screen.getByRole("button", { name: /OpenAI API/ }));

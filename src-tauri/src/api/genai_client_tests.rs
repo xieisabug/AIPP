@@ -16,6 +16,117 @@ fn endpoint_config(endpoint: &str) -> Vec<LLMProviderConfig> {
 }
 
 #[tokio::test]
+async fn test_vertex_configuration_and_catalog() {
+    let global = "https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/";
+    let regional = "https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/";
+    for endpoint in [global, regional] {
+        assert_eq!(super::provider_destination("vertex", Some(endpoint.trim_end_matches('/'))).unwrap(), endpoint);
+    }
+    for invalid in ["", "https://api.openai.com/v1/", &global.replace("my-project", ""),
+        &regional.replace("/us-central1/", "/global/"), &global.replace("global", "europe-west1")] {
+        assert!(super::provider_destination("vertex", Some(invalid)).is_err());
+    }
+    let mut configs = endpoint_config(global);
+    let build = |configs: &[LLMProviderConfig], code: &str| create_client_with_config(
+        None, configs, code, "vertex", None, None, false, Some(3), false, &HashMap::new());
+    assert!(build(&configs, "").is_err());
+    configs.push(LLMProviderConfig { name: "api_key".into(), value: "fixture-token".into(), ..configs[0].clone() });
+    let adapter = infer_adapter_kind_simple("vertex");
+    assert_eq!(adapter, AdapterKind::Vertex);
+    let models = build(&configs, "").unwrap().all_models(adapter, ()).await.unwrap();
+    assert!(models.iter().any(|m| m.id.starts_with("gemini-")));
+    assert!(models.iter().any(|m| m.id.starts_with("claude-")));
+    for code in ["gpt-4", "gemini-test/../other", "claude-test?key=bad"] {
+        assert!(build(&configs, code).is_err());
+    }
+    configs[1].value = "vault://00000000-0000-0000-0000-000000000001".into();
+    assert!(build(&configs, "gemini-test").unwrap_err().to_string().contains("保险箱"));
+    configs[0].value = crate::api::vertex::EXPRESS.into();
+    configs[1].value = "fixture-key".into();
+    assert!(build(&configs, "gemini-test").is_err());
+    configs.push(LLMProviderConfig { name: "vertex_auth".into(), value: "api_key".into(), ..configs[0].clone() });
+    assert!(build(&configs, "claude-test").is_err());
+    let client = super::create_raw_client_with_config(None, &configs, "gemini-test", "vertex", None,
+        None, false, None, false, &HashMap::new()).unwrap();
+    let target = client.resolve_service_target("gemini-test").await.unwrap();
+    assert_eq!(target.model.adapter_kind, AdapterKind::Gemini);
+    assert_eq!(target.endpoint.base_url(), crate::api::vertex::EXPRESS);
+    assert_eq!(target.auth.single_key_value().unwrap(), "fixture-key");
+}
+
+#[tokio::test]
+async fn test_vertex_publisher_paths_and_bearer_auth() {
+    for (code, mode, publisher, method, stream) in [
+        ("gemini-3.8-flash", "google_gemini", "google", "generateContent", false),
+        ("gemini-3.8-flash", "google_gemini", "google", "streamGenerateContent?alt=sse", true),
+        ("gemini-3.8-flash", "express", "google", "generateContent", false),
+        ("gemini-3.8-flash", "express", "google", "streamGenerateContent?alt=sse", true),
+        ("claude-sonnet-4-6", "anthropic_messages", "anthropic", "rawPredict", false),
+        ("claude-sonnet-4-6", "anthropic_messages", "anthropic", "streamRawPredict", true),
+    ] {
+        let express = mode == "express";
+        let adapter = if express { AdapterKind::Gemini } else { super::infer_adapter_kind(code, "vertex", Some(mode)) };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let prefix = if express { "/v1/publishers/google/" } else { "/v1/projects/demo/locations/global/" };
+        let endpoint = format!("http://{}{prefix}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = crate::utils::test_http::read_request(&mut socket).await;
+            let mime = if stream { "text/event-stream" } else { "application/json" };
+            let reply = match (publisher, stream) {
+                ("google", false) => r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP"}]}"#,
+                ("google", true) => concat!(
+                    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]}}]}\n\n",
+                    "data: {\"candidates\":[{\"finishReason\":\"STOP\"}]}\n\n"),
+                (_, false) => r#"{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"OK"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#,
+                (_, true) => concat!(
+                    "event: message_start\ndata: {\"message\":{\"id\":\"m\",\"usage\":{\"input_tokens\":1}}}\n\n",
+                    "event: content_block_start\ndata: {\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                    "event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n",
+                    "event: content_block_stop\ndata: {\"index\":0}\n\n",
+                    "event: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+                    "event: message_stop\ndata: {}\n\n"),
+            };
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
+            request
+        });
+        let key = if express { "fixture-key" } else { "" };
+        let client = super::build_client(adapter, endpoint, key.into(), None, None,
+            genai::WebConfig::default(), HashMap::new()).unwrap();
+        let mut target = client.resolve_service_target(code).await.unwrap();
+        if !express {
+            target.auth = genai::resolver::AuthData::from_single("fixture-token");
+        }
+        let request = genai::chat::ChatRequest::from_user("hi");
+        if stream {
+            use futures::StreamExt;
+            let mut events = client.exec_chat_stream(target, request, None).await.unwrap().stream;
+            let mut text = String::new();
+            while let Some(event) = events.next().await {
+                if let genai::chat::ChatStreamEvent::Chunk(chunk) = event.unwrap() {
+                    text.push_str(&chunk.content);
+                }
+            }
+            assert_eq!(text, "OK");
+        } else {
+            assert_eq!(client.exec_chat(target, request, None).await.unwrap().first_text(), Some("OK"));
+        }
+        let (head, body) = tokio::time::timeout(std::time::Duration::from_secs(5), server).await.unwrap().unwrap();
+        let path = if express { "/v1/".to_owned() } else { prefix.to_owned() };
+        assert!(head.starts_with(&format!("POST {path}publishers/{publisher}/models/{code}:{method} ")), "{head}");
+        assert_eq!(head.to_ascii_lowercase().contains("authorization: bearer fixture-token"), !express);
+        assert_eq!(head.to_ascii_lowercase().contains("x-goog-api-key: fixture-key"), express);
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        if publisher == "anthropic" {
+            assert_eq!(body["anthropic_version"], "vertex-2023-10-16");
+            assert!(body.get("model").is_none());
+        } else {
+            assert!(body["contents"].is_array());
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_gemini_openai_stream_keeps_cache_for_conversation_stats() {
     use crate::api::ai::{chat::merge_chat_response_metadata, config::ConfigBuilder};
     use crate::db::conversation_db::parse_persisted_usage_metadata;

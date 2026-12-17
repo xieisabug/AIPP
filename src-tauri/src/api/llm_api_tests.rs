@@ -1,5 +1,42 @@
 use super::*;
 
+#[test]
+fn test_vertex_preserves_custom_models_when_refreshing_presets() {
+    let db = LLMDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    crate::db::llm_db::validate_new_provider_type("vertex").unwrap();
+    let id = db.add_llm_provider("Vertex", "vertex", "", false, true).unwrap();
+    let code = "claude-haiku-4-5@20251001";
+    db.add_llm_model("Custom", id, code, "existing", true, false, false).unwrap();
+    let catalog = || vertex_catalog(&db, id, vec![
+        genai::Model::from_capabilities(genai::adapter::AdapterKind::Vertex, "gemini-3.8-flash")
+    ]);
+    let selection = preset_selection(catalog().unwrap());
+    assert!(selection.missing_models.is_empty());
+    let custom = selection.available_models.iter().find(|m| m.code == code).unwrap();
+    assert!(custom.is_selected && custom.vision_support);
+    assert_eq!(custom.request_mode, "anthropic_messages");
+    assert_eq!(selection.available_models.iter().filter(|m| !m.is_selected).count(), 1);
+    for _ in 0..2 {
+        assert_eq!(sync_preset_models(&db, id, catalog).unwrap().len(), 2);
+    }
+    assert_eq!(db.effective_model_mode("vertex", id, "gemini-3.8-flash").unwrap(), "google_gemini");
+    assert_eq!(db.effective_model_mode("vertex", id, code).unwrap(), "anthropic_messages");
+    let connection = vertex::Connection {
+        auth: vertex::Auth::ApiKey, endpoint: vertex::EXPRESS.into(), api_key: "fixture-key".into(),
+    };
+    connection.validate().unwrap();
+    save_vertex_connection(&db, id, &connection).unwrap();
+    let configs = db.get_llm_provider_config(id).unwrap();
+    assert_eq!(vertex::Auth::from_configs(&configs).unwrap().name(), "api_key");
+    assert!(configs.iter().any(|c| c.name == "api_key" && c.value == "fixture-key"));
+    let models = vertex_catalog(&db, id, vec![
+        genai::Model::from_capabilities(genai::adapter::AdapterKind::Vertex, "claude-new")
+    ]).unwrap();
+    assert!(!models.iter().any(|m| m.code == "claude-new"));
+    assert!(models.iter().any(|m| m.code == code));
+}
+
 #[tokio::test]
 async fn test_onboarding_probe_over_http_classifies_rejections_and_accepts_empty_content() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
