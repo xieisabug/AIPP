@@ -15,6 +15,7 @@ use crate::proactive::tools::PROACTIVE_RUN_KIND;
 pub(crate) enum UnattendedKind {
     Proactive,
     Scheduled,
+    Approval,
 }
 
 impl UnattendedKind {
@@ -22,6 +23,7 @@ impl UnattendedKind {
         match conversation_kind {
             PROACTIVE_RUN_KIND => Some(Self::Proactive),
             SCHEDULED_RUN_KIND => Some(Self::Scheduled),
+            crate::scheduler::escalation::APPROVAL_KIND => Some(Self::Approval),
             _ => None,
         }
     }

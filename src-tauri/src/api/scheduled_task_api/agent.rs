@@ -39,6 +39,43 @@ enum Ending {
     Timeout,
 }
 
+pub(super) async fn dispatch(
+    app: &tauri::AppHandle,
+    assistant: &AssistantDetail,
+    conversation_id: i64,
+    message_id: i64,
+    system_prompt: String,
+    task_prompt: String,
+    display_prompt: String,
+) -> Result<(), String> {
+    // ── 交给智能体 ──────────────────────────────────────────────────────
+    let window = crate::api::butler_api::resolve_or_create_butler_execution_window(app)
+        .map_err(|e| format!("获取智能体执行窗口失败：{e}"))?;
+    let mut feature_configs = app.state::<crate::FeatureConfigState>().config_feature_map.lock().await.clone();
+    suppress_completion_notification(&mut feature_configs);
+    let messages = vec![("user".to_string(), task_prompt.clone(), Vec::new())];
+    let overrides = None;
+    let request = crate::api::ai::agent_driver::AgentTurnRequest {
+        assistant,
+        conversation_id,
+        native_butler_role: Some(system_prompt),
+        source_message_id: Some(message_id),
+        prompt: task_prompt.clone(),
+        display_prompt,
+        override_model_id: None,
+        overrides: &overrides,
+        feature_configs: &feature_configs,
+        messages: &messages,
+    };
+    match crate::api::ai::agent_driver::send_turn(app.clone(), window, request).await {
+        Ok(response) => match response.error_message {
+            Some(error) => Err(format!("智能体启动失败：{error}")),
+            None => Ok(()),
+        },
+        Err(error) => Err(format!("智能体派发失败：{error}")),
+    }
+}
+
 pub(super) async fn execute(run: AgentRun<'_>, mut system_prompt: String, task_prompt: String) -> Result<ScheduledRunOutcome, RunError> {
     let app = run.app_handle;
     let failed = |e: String| RunError::Failed(e);
@@ -99,32 +136,10 @@ pub(super) async fn execute(run: AgentRun<'_>, mut system_prompt: String, task_p
     .map_err(|e| failed(format!("写入任务指令失败：{e}")))?;
     log_task_message(app, run.task.id, run.run_id, "assistant", format!("助手: {} / 智能体: {}", run.assistant_name, run.driver));
 
-    // ── 交给智能体 ──────────────────────────────────────────────────────
-    let window = crate::api::butler_api::resolve_or_create_butler_execution_window(app)
-        .map_err(|e| failed(format!("获取智能体执行窗口失败：{e}")))?;
-    let mut feature_configs = app.state::<crate::FeatureConfigState>().config_feature_map.lock().await.clone();
-    suppress_completion_notification(&mut feature_configs);
-    let messages = vec![("user".to_string(), task_prompt.clone(), Vec::new())];
-    let overrides = None;
-    let request = crate::api::ai::agent_driver::AgentTurnRequest {
-        assistant: run.assistant_detail,
-        conversation_id,
-        native_butler_role: Some(system_prompt),
-        source_message_id: Some(user_message.id),
-        prompt: task_prompt.clone(),
-        display_prompt: task_prompt,
-        override_model_id: None,
-        overrides: &overrides,
-        feature_configs: &feature_configs,
-        messages: &messages,
-    };
-    let dispatched = match crate::api::ai::agent_driver::send_turn(app.clone(), window, request).await {
-        Ok(response) => match response.error_message {
-            Some(error) => Err(format!("智能体启动失败：{error}")),
-            None => Ok(()),
-        },
-        Err(error) => Err(format!("智能体派发失败：{error}")),
-    };
+    let dispatched = dispatch(
+        app, run.assistant_detail, conversation_id, user_message.id,
+        system_prompt, task_prompt.clone(), task_prompt,
+    ).await;
     let ending = match dispatched {
         Ok(()) => wait_for_turn(app, conversation_id, user_message.id, &run.cancel_token).await,
         Err(error) => {
@@ -168,7 +183,7 @@ async fn wait_for_turn(app: &tauri::AppHandle, conversation_id: i64, user_messag
 }
 
 /// 这一轮最后一条已结束的回复（失败时智能体会把它改成 `error`）。
-fn finished_reply(app: &tauri::AppHandle, conversation_id: i64, user_message_id: i64) -> Option<(i64, String, String)> {
+pub(super) fn finished_reply(app: &tauri::AppHandle, conversation_id: i64, user_message_id: i64) -> Option<(i64, String, String)> {
     let conn = ConversationDatabase::new(app).ok()?.get_connection().ok()?;
     crate::api::ai::agent_driver::unattended::finished_reply(&conn, conversation_id, user_message_id)
         .ok().flatten()

@@ -193,7 +193,8 @@ pub(crate) fn caller(app: &AppHandle, conversation_id: Option<i64>) -> Caller {
         .and_then(|db| db.get_assistant(id).ok()).map(|a| a.name));
     // Scheduled runs (and calls without a conversation) have nobody to ask.
     let attended = conversation.as_ref().is_some_and(|c| !matches!(c.conversation_kind.as_str(),
-        crate::db::message_preview::SCHEDULED_RUN_KIND | crate::proactive::tools::PROACTIVE_RUN_KIND));
+        crate::db::message_preview::SCHEDULED_RUN_KIND | crate::proactive::tools::PROACTIVE_RUN_KIND
+        | crate::scheduler::escalation::APPROVAL_KIND));
     Caller { assistant_id, assistant_name, attended }
 }
 

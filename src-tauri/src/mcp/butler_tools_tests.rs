@@ -1,5 +1,23 @@
 use super::*;
 
+#[test]
+fn test_scheduled_approval_exposes_only_decide_to_both_channels() {
+    let db = MCPDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    let id = db.upsert_mcp_server_with_builtin("Agent", None, "stdio", Some("aipp:agent"),
+        None, None, None, None, false, true, true, false, false).unwrap();
+    register_builtin_tools(&db, id, &get_builtin_tools_for_command("aipp:agent")).unwrap();
+    let servers = approval_tools_from_db(&db).unwrap();
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].tools.len(), 1);
+    let tool = &servers[0].tools[0];
+    assert_eq!(tool.name, "schedule_task");
+    let schema: serde_json::Value = serde_json::from_str(&tool.parameters).unwrap();
+    assert_eq!(schema["properties"]["action"]["enum"], serde_json::json!(["decide"]));
+    let payload = crate::api::ai::acp::selected_tools_payload(servers).unwrap();
+    assert!(payload.contains("decide") && !payload.contains("message_bot") && !payload.contains("run_now"));
+}
+
 #[cfg(desktop)]
 #[test]
 fn test_builtin_upgrade_repairs_missing_tool_during_butler_send() {

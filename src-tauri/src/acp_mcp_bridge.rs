@@ -268,6 +268,12 @@ async fn execute_proxy_tool(
         exempt_prompt.check_exempt_target(server_id, tool_name, &arguments, &target)?;
         use crate::api::ai::agent_driver::unattended::UnattendedKind;
         let audited_call_id = match unattended {
+            Some(UnattendedKind::Approval) => {
+                crate::api::scheduled_task_api::approval::check_tool(
+                    &target.server, &target.tool_name, &target.parameters,
+                )?;
+                None
+            }
             Some(UnattendedKind::Proactive) => crate::proactive::gate::admit_proxy_tool(
                 app_handle,
                 conversation_id,

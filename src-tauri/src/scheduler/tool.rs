@@ -149,6 +149,9 @@ pub async fn handle(app: &tauri::AppHandle, conversation_id: Option<i64>, args: 
 async fn handle_inner(app: &tauri::AppHandle, conversation_id: Option<i64>, args: &Value) -> Result<Value, String> {
     let caller = caller(app, conversation_id)?;
     let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    if caller.kind == super::escalation::APPROVAL_KIND && action != "decide" {
+        return Err("裁决会话只能答复本次请求".into());
+    }
     match action {
         "create" => {
             if caller.kind == SCHEDULED_RUN_KIND {
@@ -248,9 +251,10 @@ async fn handle_inner(app: &tauri::AppHandle, conversation_id: Option<i64>, args
             Ok(json!({ "deleted": true, "task_id": id, "name": view.name }))
         }
         "decide" => {
-            if !is_butler_conversation_kind(&caller.kind) {
-                return Err("只有管家会话可以裁决定时任务的操作".to_string());
+            if caller.kind != super::escalation::APPROVAL_KIND {
+                return Err("只有本次总管家裁决会话可以答复请求".into());
             }
+            let conversation_id = caller.conversation_id.ok_or("缺少裁决会话")?;
             let request_id = string_arg(args, &["request_id"]).ok_or("缺少 request_id")?;
             let allow = match args.get("decision").and_then(Value::as_str) {
                 Some("allow") => true,
@@ -258,7 +262,7 @@ async fn handle_inner(app: &tauri::AppHandle, conversation_id: Option<i64>, args
                 other => return Err(format!("decision 只能是 allow 或 deny，收到 {other:?}")),
             };
             let reason = string_arg(args, &["reason"]).unwrap_or_default();
-            Ok(json!({ "result": crate::scheduler::escalation::decide(&request_id, allow, &reason)? }))
+            Ok(json!({ "result": super::escalation::decide(conversation_id, &request_id, allow, &reason)? }))
         }
         "" => Err("缺少 action".to_string()),
         other => Err(format!("未知的 action「{other}」，可用：create、list、get、runs、update、pause、resume、run_now、delete、decide")),

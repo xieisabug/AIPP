@@ -2517,7 +2517,7 @@ fn read_snapshot_rows(
         return Ok((Vec::new(), HashSet::new()));
     }
     let mut filters: Vec<String> = spec.where_clause.map(|filter| format!("({filter})")).into_iter().collect();
-    const LOCAL_ONLY_CONVERSATION_KINDS: &str = "'butler_proactive_run','butler_proactive_brief','onboarding_probe','mcp_summary'";
+    const LOCAL_ONLY_CONVERSATION_KINDS: &str = "'butler_proactive_run','butler_proactive_brief','onboarding_probe','mcp_summary','scheduled_approval'";
     if spec.object_type=="conversation" && columns.iter().any(|c|c=="conversation_kind") {
         filters.push(format!("coalesce(conversation_kind,'normal') NOT IN ({LOCAL_ONLY_CONVERSATION_KINDS})"));
     }

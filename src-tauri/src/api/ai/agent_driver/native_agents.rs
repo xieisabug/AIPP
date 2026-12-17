@@ -1100,6 +1100,10 @@ pub(crate) async fn review_unattended_permission(
     let state = app.state::<AcpPermissionState>();
     if state.get_request(&event.request_id).await.is_none() { return; }
     let decision = match super::unattended::conversation_unattended_kind(&app, conversation_id) {
+        Some(super::unattended::UnattendedKind::Approval) => Err((
+            crate::proactive::gate::select_reject_option(&event.options),
+            "定时任务裁决只允许提交本次结论".to_string(),
+        )),
         Some(super::unattended::UnattendedKind::Scheduled) => crate::scheduler::agent_run::review_native_permission(
             &app, conversation_id, turn, agent, &event, &working_directory,
         ).await,

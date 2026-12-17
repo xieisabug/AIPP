@@ -170,16 +170,14 @@ fn test_attachment_agent_can_reopen_the_original_zip_and_reports_a_later_move() 
 
 #[test]
 fn test_scheduled_approval_reaches_codex_with_details_in_the_same_turn() {
-    use crate::scheduler::escalation::{request_message, request_prompt, Request};
+    use crate::scheduler::escalation::{approval_input, Request};
     let request = Request {
         task_id: 14, task_name: "每日汇总".into(), task_prompt: "检索公开新闻".into(),
         assistant_name: "助手".into(), run_id: "run".into(), server_name: "搜索".into(),
         tool_name: "search_web".into(), parameters: r#"{"query":"今日要闻"}"#.into(),
         review_reason: "需要复核".into(), progress: String::new(),
     };
-    let display = request_prompt("sched-example", &request.task_name);
-    let context = crate::utils::turn_context::wrap([request_message("sched-example", &request)]);
-    let runtime = crate::utils::turn_context::append(&display, context.as_deref());
+    let (display, runtime) = approval_input("sched-example", &request);
     let messages = vec![("user".into(), runtime.clone(), vec![])];
     let assistant = assistant();
     let turn = AgentTurnRequest {

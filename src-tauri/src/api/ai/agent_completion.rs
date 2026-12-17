@@ -82,6 +82,9 @@ pub(super) fn notify_completion(app: &tauri::AppHandle, conversation_id: i64, me
     };
     let Ok(Some(conversation)) = repo.read(conversation_id) else { return };
     let kind = conversation.conversation_kind.as_str();
+    if kind == crate::scheduler::escalation::APPROVAL_KIND {
+        return;
+    }
     if kind == crate::db::butler_group::MEMBER_KIND {
         return; // 群成员只有在回复正式公开后才通知。
     }
@@ -155,10 +158,14 @@ pub(crate) fn notify_interruption(
     if !force_when_foreground && crate::utils::window_utils::is_chat_or_ask_window_focused(app) {
         return false;
     }
-    let assistant_name = ConversationDatabase::new(app)
+    let conversation = ConversationDatabase::new(app)
         .ok()
         .and_then(|db| db.conversation_repo().ok())
-        .and_then(|repo| repo.read(conversation_id).ok().flatten())
+        .and_then(|repo| repo.read(conversation_id).ok().flatten());
+    if conversation.as_ref().is_some_and(|c| c.conversation_kind == crate::scheduler::escalation::APPROVAL_KIND) {
+        return false;
+    }
+    let assistant_name = conversation
         .and_then(|c| c.assistant_id)
         .and_then(|id| AssistantDatabase::new(app).ok()?.get_assistant(id).ok())
         .map(|a| a.name);

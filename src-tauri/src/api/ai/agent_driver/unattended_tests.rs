@@ -4,6 +4,7 @@ use super::*;
 fn unattended_kind_covers_only_background_runs() {
     assert_eq!(UnattendedKind::of("butler_proactive_run"), Some(UnattendedKind::Proactive));
     assert_eq!(UnattendedKind::of("scheduled_run"), Some(UnattendedKind::Scheduled));
+    assert_eq!(UnattendedKind::of("scheduled_approval"), Some(UnattendedKind::Approval));
     for kind in ["", "normal", "butler_main", "butler_task", "butler_contact", "butler_group_member"] {
         assert_eq!(UnattendedKind::of(kind), None, "{kind}");
     }

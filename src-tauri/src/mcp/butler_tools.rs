@@ -13,6 +13,9 @@ pub fn conversation_kind(app: &tauri::AppHandle, id: Option<i64>) -> Result<Stri
 }
 
 pub fn is_direct_tool(kind: &str, command: Option<&str>, tool: &str) -> bool {
+    if kind == crate::scheduler::escalation::APPROVAL_KIND {
+        return command == Some("aipp:agent") && tool == "schedule_task";
+    }
     cfg!(desktop) && is_butler_conversation_kind(kind) && match command {
         Some("aipp:superadmin") => is_superadmin_tool(tool),
         // 管家模式下所有助手（含群成员）与总管家一致：长期记忆、成员协作与定时任务都直接提供。
@@ -130,11 +133,37 @@ fn add_baseline(servers: &mut Vec<MCPServerWithTools>, baseline: Vec<MCPServerWi
     }
 }
 
+pub(crate) fn approval_tools(app: &tauri::AppHandle) -> Result<Vec<MCPServerWithTools>, AppError> {
+    approval_tools_from_db(&MCPDatabase::new(app)?)
+}
+
+fn approval_tools_from_db(db: &MCPDatabase) -> Result<Vec<MCPServerWithTools>, AppError> {
+    let mut servers = direct_servers(db, crate::scheduler::escalation::APPROVAL_KIND)?;
+    // 保留注册工具的真实编号，模型只看到本轮可用的参数。执行时另行核对会话与请求编号。
+    for tool in servers.iter_mut().flat_map(|server| &mut server.tools) {
+        tool.description = "提交本次定时任务裁决，request_id 必须来自当前 scheduled_task_approval。".into();
+        tool.parameters = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["decide"]},
+                "request_id": {"type": "string"},
+                "decision": {"type": "string", "enum": ["allow", "deny"]},
+                "reason": {"type": "string"}
+            },
+            "required": ["action", "request_id", "decision", "reason"]
+        }).to_string();
+    }
+    Ok(servers)
+}
+
 fn direct_servers(db: &MCPDatabase, kind: &str) -> Result<Vec<MCPServerWithTools>, AppError> {
     let mut required = Vec::new();
     let mut repaired = false;
     let stored = db.get_mcp_servers()?;
     for command in ["aipp:agent", "aipp:superadmin", "aipp:ui_interaction"] {
+        if kind == crate::scheduler::escalation::APPROVAL_KIND && command != "aipp:agent" {
+            continue;
+        }
         let server = stored.iter().filter(|s| s.is_builtin && s.command.as_deref() == Some(command))
             .min_by_key(|s| (s.is_deletable, s.id))
             .ok_or_else(|| AppError::UnknownError(format!("管家工具注入失败：内置工具集 {command} 未初始化")))?;

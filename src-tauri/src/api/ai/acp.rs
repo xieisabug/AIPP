@@ -240,6 +240,11 @@ pub fn build_selected_mcp_tools_with_catalog(
     driver: Option<&str>,
 ) -> Result<(String, Vec<(String, String)>), String> {
     use crate::api::assistant_api::{MCPServerWithTools, MCPToolInfo};
+    let kind = crate::mcp::butler_tools::conversation_kind(app_handle, conversation_id).map_err(|e| e.to_string())?;
+    if kind == crate::scheduler::escalation::APPROVAL_KIND {
+        let tools = crate::mcp::butler_tools::approval_tools(app_handle).map_err(|e| e.to_string())?;
+        return Ok((selected_tools_payload(tools)?, Vec::new()));
+    }
     let db = AssistantDatabase::new(app_handle).map_err(|e| e.to_string())?;
     let global_experiment = app_handle
         .try_state::<crate::FeatureConfigState>()
@@ -264,7 +269,6 @@ pub fn build_selected_mcp_tools_with_catalog(
                     id,name,description,is_enabled,is_auto_run,parameters,
                 }).collect(),
         }).collect();
-    let kind = crate::mcp::butler_tools::conversation_kind(app_handle, conversation_id).map_err(|e| e.to_string())?;
     let is_proactive = kind == crate::proactive::tools::PROACTIVE_RUN_KIND;
     if kind == crate::db::message_preview::SCHEDULED_RUN_KIND {
         // 与普通模型的定时任务同一份工具（不使用动态加载）；工具调用经桥接走定时任务准入。
@@ -6260,7 +6264,7 @@ pub async fn set_acp_session_config_option(
             return Err(format!("{kind} 当前会话没有提供权限选项 {config_id}={value}"));
         }
         let conversation_kind = crate::mcp::butler_tools::conversation_kind(&app_handle, Some(conversation_id)).map_err(|e| e.to_string())?;
-        if matches!(conversation_kind.as_str(), "scheduled_run" | crate::proactive::tools::PROACTIVE_RUN_KIND) {
+        if super::agent_driver::unattended::UnattendedKind::of(&conversation_kind).is_some() {
             return Err("后台运行的权限由无人值守审核控制".into());
         }
         let provider = session.binding.as_ref().ok_or("权限选择缺少提供商实例")?.provider_id;

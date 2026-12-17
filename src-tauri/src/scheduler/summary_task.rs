@@ -206,7 +206,7 @@ fn eligible_conversations(conn: &rusqlite::Connection, summarizing_ids: &[i64]) 
         LEFT JOIN conversation_summary cs ON cs.conversation_id = c.id
         WHERE cs.id IS NULL
           AND NOT EXISTS (SELECT 1 FROM conversation_summary_retry r WHERE r.conversation_id=c.id AND r.retry_after>unixepoch())
-          AND COALESCE(c.conversation_kind, 'normal') NOT IN ('butler_main', 'scheduled_run')
+          AND COALESCE(c.conversation_kind, 'normal') NOT IN ('butler_main', 'scheduled_run', 'scheduled_approval')
           AND (
               SELECT MAX(m2.created_time)
               FROM message m2

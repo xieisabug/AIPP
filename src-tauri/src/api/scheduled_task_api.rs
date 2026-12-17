@@ -723,6 +723,102 @@ enum Executor {
 }
 
 mod agent;
+pub(crate) mod approval;
+
+/// 执行任务与总管家裁决共用模型配置和无人值守循环，各自提供工具、准入规则和记录方式。
+struct ApiLoop<'a> {
+    app_handle: &'a tauri::AppHandle,
+    conversation_db: &'a ConversationDatabase,
+    conversation_id: i64,
+    run_id: &'a str,
+    assistant_detail: &'a crate::api::assistant_api::AssistantDetail,
+    model_detail: &'a crate::db::llm_db::ModelDetail,
+    mcp_info: &'a crate::mcp::MCPInfoForAssistant,
+    cancel_token: &'a CancellationToken,
+    gate: &'a dyn UnattendedToolGate,
+    observer: &'a dyn UnattendedLoopObserver,
+}
+
+async fn run_api_loop(input: ApiLoop<'_>) -> Result<AgenticLoopResult, String> {
+    let ApiLoop {
+        app_handle, conversation_db, conversation_id, run_id, assistant_detail,
+        model_detail, mcp_info, cancel_token, gate, observer,
+    } = input;
+    let feature_config_state = app_handle.state::<FeatureConfigState>();
+    let mut config_feature_map = feature_config_state.config_feature_map.lock().await.clone();
+    suppress_completion_notification(&mut config_feature_map);
+    let network_proxy = get_network_proxy_from_config(&config_feature_map);
+    let request_timeout = get_request_timeout_from_config(&config_feature_map);
+    let proxy_enabled = model_detail
+        .configs
+        .iter()
+        .find(|config| config.name == "proxy_enabled")
+        .and_then(|config| config.value.parse::<bool>().ok())
+        .unwrap_or(false);
+    let client = create_client_with_config(
+        Some((app_handle, conversation_id)),
+        &crate::api::copilot_token_manager::prepare_provider_configs(
+            app_handle,
+            &model_detail.provider.api_type,
+            &model_detail.configs,
+            network_proxy.as_deref(),
+        )
+        .await
+        .map_err(|e| format!("准备模型提供商配置失败: {}", e))?,
+        &model_detail.model.code,
+        &model_detail.provider.api_type,
+        Some(&model_detail.model.request_mode),
+        network_proxy.as_deref(),
+        proxy_enabled,
+        Some(request_timeout),
+        false,
+        &config_feature_map,
+    )
+    .map_err(|e| format!("创建模型客户端失败: {}", e))?;
+
+    let model_config_clone = ConfigBuilder::merge_model_configs(assistant_detail.model_configs.clone(), model_detail, None);
+    let config_map: HashMap<String, String> = model_config_clone
+        .iter()
+        .filter_map(|config| config.value.as_ref().map(|value| (config.name.clone(), value.clone())))
+        .collect();
+    let model_name = config_map.get("model").cloned().unwrap_or_else(|| model_detail.model.code.clone());
+    let provider_api_type_lc = model_detail.provider.api_type.to_lowercase();
+    let is_openai_like = provider_api_type_lc == "openai" || provider_api_type_lc == "openai_api";
+    let has_available_tools = mcp_info.use_native_toolcall && !mcp_info.enabled_servers.is_empty();
+    let capture_reasoning_content = is_openai_like && has_available_tools && config_map.contains_key("reasoning_effort");
+    let chat_options = ConfigBuilder::build_chat_options(&config_map, None, None)
+        .with_normalize_reasoning_content(true)
+        .with_capture_reasoning_content(capture_reasoning_content)
+        .with_capture_tool_calls(has_available_tools);
+    let tool_call_strategy = if has_available_tools { ToolCallStrategy::Native } else { ToolCallStrategy::NonNative };
+    let tool_config = build_tool_config_for_mcp(mcp_info, has_available_tools);
+    let tool_name_mapping = tool_config.as_ref().map(|c| c.tool_name_mapping.clone()).unwrap_or_default();
+    let loop_ctx = UnattendedLoopContext {
+        app_handle,
+        client: &client,
+        model_name: &model_name,
+        chat_options: &chat_options,
+        conversation_id,
+        conversation_db,
+        tool_name_mapping: &tool_name_mapping,
+        tool_config,
+        tool_call_strategy,
+        provider_id: model_detail.provider.id,
+        llm_model_id: model_detail.model.id,
+        llm_model_code: model_detail.model.code.clone(),
+        run_label: run_id,
+        limits: LoopLimits {
+            max_rounds: AGENTIC_LOOP_MAX_ROUNDS,
+            per_tool_timeout_secs: AGENTIC_LOOP_PER_TOOL_TIMEOUT_SECS,
+            total_timeout_secs: AGENTIC_LOOP_TOTAL_TIMEOUT_SECS,
+            retry_delays_secs: &LLM_RETRY_DELAYS_SECS,
+        },
+        cancel_token: cancel_token.clone(),
+        gate,
+        observer,
+    };
+    Ok(run_unattended_loop(&loop_ctx).await)
+}
 
 async fn execute_run_inner(
     app_handle: &tauri::AppHandle,
@@ -881,59 +977,9 @@ async fn execute_run_inner(
         .and_then(|db| db.set_run_conversation(run_id, conversation_id))
         .map_err(|e| RunError::Failed(format!("关联运行 {run_id} 与会话 {conversation_id} 失败：{e}")))?;
 
-    // ── 5. 模型客户端 ─────────────────────────────────────────────────
-    let feature_config_state = app_handle.state::<FeatureConfigState>();
-    let mut config_feature_map = feature_config_state.config_feature_map.lock().await.clone();
-    suppress_completion_notification(&mut config_feature_map);
-    let network_proxy = get_network_proxy_from_config(&config_feature_map);
-    let request_timeout = get_request_timeout_from_config(&config_feature_map);
-    let proxy_enabled = model_detail
-        .configs
-        .iter()
-        .find(|config| config.name == "proxy_enabled")
-        .and_then(|config| config.value.parse::<bool>().ok())
-        .unwrap_or(false);
-    let client = create_client_with_config(
-        Some((app_handle, conversation_id)),
-        &crate::api::copilot_token_manager::prepare_provider_configs(
-            app_handle,
-            &model_detail.provider.api_type,
-            &model_detail.configs,
-            network_proxy.as_deref(),
-        )
-        .await
-        .map_err(|e| RunError::Failed(format!("准备模型提供商配置失败: {}", e)))?,
-        &model_detail.model.code,
-        &model_detail.provider.api_type,
-        Some(&model_detail.model.request_mode),
-        network_proxy.as_deref(),
-        proxy_enabled,
-        Some(request_timeout),
-        false,
-        &config_feature_map,
-    )
-    .map_err(|e| RunError::Failed(format!("创建模型客户端失败: {}", e)))?;
     log_task_message(app_handle, task.id, run_id, "assistant", format!("助手: {} / 模型: {}", assistant_name, model_detail.model.code));
 
-    let model_config_clone = ConfigBuilder::merge_model_configs(assistant_detail.model_configs.clone(), &model_detail, None);
-    let config_map: HashMap<String, String> = model_config_clone
-        .iter()
-        .filter_map(|config| config.value.as_ref().map(|value| (config.name.clone(), value.clone())))
-        .collect();
-    let model_name = config_map.get("model").cloned().unwrap_or_else(|| model_detail.model.code.clone());
-    let provider_api_type_lc = model_detail.provider.api_type.to_lowercase();
-    let is_openai_like = provider_api_type_lc == "openai" || provider_api_type_lc == "openai_api";
-    let has_available_tools = mcp_info.use_native_toolcall && !mcp_info.enabled_servers.is_empty();
-    let capture_reasoning_content = is_openai_like && has_available_tools && config_map.contains_key("reasoning_effort");
-    let chat_options = ConfigBuilder::build_chat_options(&config_map, None, None)
-        .with_normalize_reasoning_content(true)
-        .with_capture_reasoning_content(capture_reasoning_content)
-        .with_capture_tool_calls(has_available_tools);
-    let tool_call_strategy = if has_available_tools { ToolCallStrategy::Native } else { ToolCallStrategy::NonNative };
-    let tool_config = build_tool_config_for_mcp(&mcp_info, has_available_tools);
-    let tool_name_mapping = tool_config.as_ref().map(|c| c.tool_name_mapping.clone()).unwrap_or_default();
-
-    // ── 6. 执行 ───────────────────────────────────────────────────────
+    // ── 5. 执行 ───────────────────────────────────────────────────────
     let gate_adapter = ScheduledToolGate {
         ctx: GateContext {
             app: app_handle,
@@ -945,31 +991,11 @@ async fn execute_run_inner(
         },
     };
     let observer = ScheduledLoopObserver { app_handle, task_id: task.id, run_id, has_lookup: AtomicBool::new(false) };
-    let loop_ctx = UnattendedLoopContext {
-        app_handle,
-        client: &client,
-        model_name: &model_name,
-        chat_options: &chat_options,
-        conversation_id,
-        conversation_db: &conversation_db,
-        tool_name_mapping: &tool_name_mapping,
-        tool_config,
-        tool_call_strategy,
-        provider_id: model_detail.provider.id,
-        llm_model_id: model_detail.model.id,
-        llm_model_code: model_detail.model.code.clone(),
-        run_label: run_id,
-        limits: LoopLimits {
-            max_rounds: AGENTIC_LOOP_MAX_ROUNDS,
-            per_tool_timeout_secs: AGENTIC_LOOP_PER_TOOL_TIMEOUT_SECS,
-            total_timeout_secs: AGENTIC_LOOP_TOTAL_TIMEOUT_SECS,
-            retry_delays_secs: &LLM_RETRY_DELAYS_SECS,
-        },
-        cancel_token: cancel_token.clone(),
-        gate: &gate_adapter,
-        observer: &observer,
-    };
-    let loop_result = run_unattended_loop(&loop_ctx).await;
+    let loop_result = run_api_loop(ApiLoop {
+        app_handle, conversation_db: &conversation_db, conversation_id, run_id,
+        assistant_detail: &assistant_detail, model_detail: &model_detail, mcp_info: &mcp_info,
+        cancel_token: &cancel_token, gate: &gate_adapter, observer: &observer,
+    }).await.map_err(RunError::Failed)?;
     log_task_message(
         app_handle,
         task.id,
@@ -1137,6 +1163,9 @@ fn recover_scheduled_outcome_journals(app_handle: &tauri::AppHandle) -> Result<V
 
 /// 启动时核对上一个进程已启动但未结束的运行：如实标记为中断（结果未知，不自动重跑）。
 pub async fn recover_interrupted_scheduled_runs(app_handle: &tauri::AppHandle) -> Result<usize, String> {
+    if let Err(error) = approval::cleanup_interrupted(app_handle) {
+        warn!(%error, "查询上次中断的裁决会话失败");
+    }
     let mut local_run_ids: Vec<String> = scheduled_run_cancel_registry()
         .lock()
         .unwrap_or_else(|e| e.into_inner())

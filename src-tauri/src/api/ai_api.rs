@@ -1747,8 +1747,7 @@ pub async fn ask_ai(
         .map(|s| s.parse::<i64>().map_err(|e| AppError::UnknownError(format!("群聊回复来源无效：{s}；{e}"))))
         .transpose()?;
     let confirmed_proposal = crate::proactive::proposal::ACCEPTANCE.try_with(|_| ()).is_ok();
-    let approval = crate::scheduler::escalation::APPROVAL_CONTEXT.try_with(Clone::clone).ok();
-    let fixed_input = confirmed_proposal || remote_chat || approval.is_some();
+    let fixed_input = confirmed_proposal || remote_chat;
     let (actual_assistant_id, cleaned_prompt) = if peer_turn || group_turn.is_some() || fixed_input {
         (request.assistant_id, request.prompt.clone())
     } else {
@@ -1851,7 +1850,7 @@ pub async fn ask_ai(
     let turn_context_block = build_turn_context(
         &app_handle,
         processed_request.conversation_id.parse::<i64>().ok(),
-        approval.as_deref().or(runtime_user_prompt_prefix.as_deref()),
+        runtime_user_prompt_prefix.as_deref(),
         &artifact_reference_sections,
         group_turn,
         butler_goal_conversation,

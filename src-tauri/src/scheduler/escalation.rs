@@ -1,33 +1,16 @@
-//! 无人值守运行中自动审核没通过的操作：不挂起等用户，转交总管家裁决。
-//!
-//! 总管家在主会话里收到一条裁决请求（附任务指令、待执行操作、审核意见和运行进展），
-//! 结合它掌握的上下文用 `schedule_task` 的 `decide` 给出允许或拒绝。等待有上限；
-//! 没有总管家、总管家迟迟不处理或运行被停止时按拒绝处理，并把原因交给运行中的模型。
+//! 每项待裁决操作使用独立的隐藏会话。只读取当前总管家身份，不占用主会话。
+use crate::api::scheduled_task_api::approval;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use tauri::Manager;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
 
-use crate::api::ai::types::AiRequest;
-use crate::api::ai_api::ask_ai;
-use crate::api::butler_api::{
-    active_butler_main_conversation_id, get_butler_main_continuation_lock, is_butler_main_busy_error,
-    resolve_or_create_butler_execution_window, wait_for_butler_main_to_be_idle, ButlerMainBusy,
-};
-use crate::db::conversation_db::{ConversationDatabase, Repository};
-
-// 详情只在这次内部回合构造附加上下文时读取，避免通过插件钩子传递或改写审批参数。
-tokio::task_local! {
-    pub(crate) static APPROVAL_CONTEXT: String;
-}
+pub(crate) const APPROVAL_KIND: &str = "scheduled_approval";
 
 /// 等待总管家裁决的上限。
 pub const DECISION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-const BUSY_RETRY: Duration = Duration::from_secs(5);
 const PROMPT_LIMIT: usize = 2000;
 const PARAMS_LIMIT: usize = 3000;
 const PROGRESS_LIMIT: usize = 1500;
@@ -39,6 +22,7 @@ pub enum Decision {
 }
 
 struct Pending {
+    conversation_id: i64,
     sender: oneshot::Sender<Decision>,
     task_name: String,
 }
@@ -96,12 +80,16 @@ pub(crate) fn request_prompt(id: &str, task_name: &str) -> String {
 }
 
 /// 总管家调用 `schedule_task.decide` 时交付裁决。
-pub fn decide(id: &str, allow: bool, reason: &str) -> Result<String, String> {
-    let entry = pending()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(id)
-        .ok_or_else(|| format!("裁决请求 {id} 不存在或已结束（可能已超时或运行已停止）"))?;
+pub(super) fn decide(conversation_id: i64, id: &str, allow: bool, reason: &str) -> Result<String, String> {
+    let mut requests = pending().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(entry) = requests.get(id) else {
+        return Err(format!("裁决请求 {id} 不存在或已结束（可能已超时或运行已停止）"));
+    };
+    if entry.conversation_id != conversation_id {
+        return Err("只能答复本次裁决会话的请求".into());
+    }
+    let entry = requests.remove(id).expect("已在同一把锁下核对请求");
+    drop(requests);
     let reason = if reason.trim().is_empty() { "总管家未说明理由".to_string() } else { reason.trim().to_string() };
     let decision = if allow { Decision::Allow(reason) } else { Decision::Deny(reason) };
     entry
@@ -119,108 +107,56 @@ impl Drop for PendingGuard {
     }
 }
 
-/// 转交总管家裁决并等待结果。没有总管家主会话时立即拒绝。
-pub async fn escalate(app: &tauri::AppHandle, request: Request, cancel: &CancellationToken) -> Decision {
-    let main_id = match active_butler_main_conversation_id(app) {
-        Ok(Some(id)) => id,
-        Ok(None) => return Decision::Deny("自动审核未通过，且当前没有总管家主会话可以转交裁决".to_string()),
-        Err(error) => return Decision::Deny(format!("自动审核未通过，读取总管家主会话失败：{error}")),
-    };
-    let id = format!("sched-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
-    let (sender, receiver) = oneshot::channel();
-    pending()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id.clone(), Pending { sender, task_name: request.task_name.clone() });
-    let _guard = PendingGuard(id.clone());
-
-    let wake = {
-        let app = app.clone();
-        let id = id.clone();
-        let request = request.clone();
-        let cancel = cancel.clone();
-        tauri::async_runtime::spawn(async move {
-            loop {
-                if cancel.is_cancelled() {
-                    return;
-                }
-                match wake_butler(&app, main_id, &id, &request).await {
-                    Ok(()) => return,
-                    Err(error) if is_butler_main_busy_error(&error) => tokio::time::sleep(BUSY_RETRY).await,
-                    Err(error) => {
-                        warn!(request_id = %id, error = %error, "failed to hand scheduled approval to butler");
-                        if let Some(entry) = pending().lock().unwrap_or_else(|e| e.into_inner()).remove(&id) {
-                            let _ = entry.sender.send(Decision::Deny(format!("自动审核未通过，转交总管家失败：{error}")));
-                        }
-                        return;
-                    }
-                }
-            }
-        })
-    };
-
-    let decision = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => Decision::Deny("运行已停止，未执行该操作".to_string()),
-        result = tokio::time::timeout(DECISION_TIMEOUT, receiver) => match result {
-            Ok(Ok(decision)) => decision,
-            Ok(Err(_)) => Decision::Deny("裁决请求已失效，未执行该操作".to_string()),
-            Err(_) => Decision::Deny(format!("总管家未在 {} 分钟内裁决，按拒绝处理", DECISION_TIMEOUT.as_secs() / 60)),
-        },
-    };
-    wake.abort();
-    decision
+pub(crate) fn approval_input(id: &str, request: &Request) -> (String, String) {
+    let display = request_prompt(id, &request.task_name);
+    let context = crate::utils::turn_context::wrap([request_message(id, request)]);
+    let runtime = crate::utils::turn_context::append(&display, context.as_deref());
+    (display, runtime)
 }
 
-/// 在总管家主会话里注入裁决请求并开始一轮内部回合（与用户回合互斥，主会话忙时返回忙碌错误）。
-async fn wake_butler(app: &tauri::AppHandle, main_id: i64, id: &str, request: &Request) -> Result<(), String> {
-    let lock = get_butler_main_continuation_lock(main_id).await;
-    let _guard = lock.lock().await;
-    wait_for_butler_main_to_be_idle(app, main_id).await.map_err(ButlerMainBusy::into_error_string)?;
-    let db = ConversationDatabase::new(app).map_err(|e| e.to_string())?;
-    let conversation = db
-        .conversation_repo()
-        .map_err(|e| e.to_string())?
-        .read(main_id)
-        .map_err(|e| e.to_string())?
-        .ok_or("总管家主会话不存在")?;
-    let assistant_id = conversation.assistant_id.ok_or("总管家主会话缺少助手")?;
-    let window = resolve_or_create_butler_execution_window(app)?;
-    let ai_request = AiRequest {
-        conversation_id: main_id.to_string(),
-        assistant_id,
-        prompt: request_prompt(id, &request.task_name),
-        model: None,
-        override_model_id: None,
-        temperature: None,
-        top_p: None,
-        max_tokens: None,
-        stream: Some(true),
-        attachment_list: None,
-        quote: None,
-        butler_intent: None,
-        client_request_id: None,
-        butler_goal_revision: None,
-        initial_workspaces: None,
+pub async fn escalate(app: &tauri::AppHandle, request: Request, cancel: &CancellationToken) -> Decision {
+    if cancel.is_cancelled() {
+        return stopped();
+    }
+    let session = match approval::Session::open(app) {
+        Ok(session) => session,
+        Err(error) => return Decision::Deny(format!("自动审核未通过，转交总管家失败：{error}")),
     };
-    let turn = ask_ai(
-        app.clone(),
-        app.state::<crate::AppState>(),
-        app.state::<crate::AcpSessionState>(),
-        app.state::<crate::FeatureConfigState>(),
-        app.state::<crate::state::message_token::MessageTokenManager>(),
-        app.state::<crate::state::activity_state::ConversationActivityManager>(),
-        window,
-        ai_request,
-        None,
-        None,
-        None,
-        None,
-        Some("internal".to_string()),
-    );
-    APPROVAL_CONTEXT.scope(request_message(id, request), turn).await
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let id = format!("sched-{}", uuid::Uuid::new_v4().simple());
+    let (sender, receiver) = oneshot::channel();
+    pending().lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), Pending {
+        conversation_id: session.id,
+        sender,
+        task_name: request.task_name.clone(),
+    });
+    let _guard = PendingGuard(id.clone());
+    let (display, runtime) = approval_input(&id, &request);
+    wait_for_decision(cancel, receiver, session.run(&id, display, runtime), DECISION_TIMEOUT).await
+}
+
+fn stopped() -> Decision {
+    Decision::Deny("运行已停止，未执行该操作".into())
+}
+
+async fn wait_for_decision(
+    cancel: &CancellationToken,
+    mut receiver: oneshot::Receiver<Decision>,
+    run: impl std::future::Future<Output = Result<(), String>>,
+    timeout: Duration,
+) -> Decision {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => stopped(),
+        result = &mut receiver => result.unwrap_or_else(|_| Decision::Deny("裁决请求已失效，未执行该操作".into())),
+        _ = tokio::time::sleep(timeout) => Decision::Deny(format!("总管家未在 {} 分钟内裁决，按拒绝处理", timeout.as_secs() / 60)),
+        result = run => {
+            // 同一次轮询内可能先提交裁决再结束回合。
+            receiver.try_recv().unwrap_or_else(|_| match result {
+                Ok(()) => Decision::Deny("总管家已结束本轮，未提交裁决".into()),
+                Err(error) => Decision::Deny(format!("自动审核未通过，总管家裁决失败：{error}")),
+            })
+        }
+    }
 }
 
 #[cfg(test)]
