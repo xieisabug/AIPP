@@ -61,6 +61,7 @@ export interface ButlerGroupSummary {
     members: ButlerGroupMember[];
     unread?: boolean;
     last_reply_seq?: number | null;
+    waiting_answer?: boolean;
     last_message: ButlerGroupMessage | null;
     updated_at: string;
     /** 正在回复的成员 id。 */

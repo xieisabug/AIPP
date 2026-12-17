@@ -132,7 +132,7 @@ pub async fn tool(
         "此工具仅在桌面管家联系人会话中可用，conversation={current}"
     );
     if super::butler_assistant_tools::is_tool(name) {
-        return super::butler_assistant_tools::tool(app,current,name,args).await;
+        return super::butler_assistant_tools::tool(app, current, owner.assistant_id, name, args).await;
     }
     if name == "report_progress" {
         return super::butler_progress::report(app, current, args).await;
@@ -274,6 +274,7 @@ pub async fn tool(
                 .transpose()?.unwrap_or(report_to_user == Some(false));
             let anchor = TOOL_MESSAGE.try_with(|id| *id).ok().flatten();
             if let Some(reply_to) = args.get("reply_to") {
+                ensure!(args.get("folder").is_none(), "回信按原消息定位发件人，请省略 folder");
                 let id = reply_to.as_i64().filter(|id| *id > 0).context("reply_to 须为原消息编号")?;
                 ensure!(!watch && report_to_user.is_none(), "主动回信不能设置完成提醒或交付对象");
                 let exchange = peer::notify_sender(&mut db.get_connection()?, id, current, target_id, key, text, anchor, mode)?;
@@ -283,6 +284,8 @@ pub async fn tool(
                 return Ok(json!({"exchange_id":id,"delivery_mode":exchange.reply_mode,"state":exchange.state,"instruction":"该消息的结果已登记投递，无需再发。继续处理手头工作。"}));
             }
             let assistant = AssistantDatabase::new(app)?.get_assistant(target_id)?;
+            // 先核对分组再打开联系人，避免过期的查询结果创建会话或把消息发到组外。
+            super::butler_assistant_tools::verify_recipient(app, args, &assistant).await?;
             let target = if is_butler_system_assistant(&assistant) {
                 load_or_create_butler_main_internal(app).await.map_err(anyhow::Error::msg)?.id
             } else {
@@ -309,6 +312,7 @@ pub async fn tool(
                         return Err(error);
                     };
                     approve_round_extension(app, current, request, boundary).await?;
+                    super::butler_assistant_tools::verify_recipient(app, args, &assistant).await?;
                     peer::enqueue_reviewed(&mut db.get_connection()?, request, Some(boundary))?
                 }
             };

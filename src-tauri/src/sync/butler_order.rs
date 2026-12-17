@@ -1,6 +1,9 @@
-//! The contact rail is one mixed list. Its setting travels as a single existing
-//! system.feature_config object, so a pull cannot expose half of a reorder.
+//! Both contact tabs and assistant settings share one stable order. Folder
+//! membership is independent, so settings can reorder without moving contacts.
 use super::*;
+
+#[path = "butler_folders.rs"]
+pub(crate) mod folders;
 
 fn setting(db: &Connection) -> Result<Option<Vec<String>>, String> {
     let raw: Option<String> = db

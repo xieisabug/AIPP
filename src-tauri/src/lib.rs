@@ -1326,6 +1326,8 @@ pub fn run() {
             crate::api::butler_group::mark_butler_replies_read,
             crate::sync::butler_order::get_butler_contact_order,
             crate::sync::butler_order::save_butler_contact_order,
+            crate::sync::butler_order::folders::get_butler_contact_folders,
+            crate::sync::butler_order::folders::save_butler_contact_folders,
             crate::api::butler_group::list_butler_groups,
             crate::api::butler_group::get_butler_group,
             crate::api::butler_group::list_butler_group_messages,

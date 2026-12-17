@@ -232,6 +232,10 @@ const BUTLER_MEMBER_TASK_PROMPT: &str = r#"### 独立任务
 - 本任务发出的普通消息可以独立送达。后续步骤依赖对方结果时，登记 `watch_completion=true`，答复会送回本任务会话。在此期间继续其他步骤；确需等待时最终回复只写 `[[NO_REPLY]]`。
 - 不要把任务之外的私聊内容提供给其他助手。"#;
 
+const BUTLER_FOLDER_COLLABORATION: &str = r#"### 按助手分组找人
+用户指定助手分组时，用 `list_assistants` 的 folder 填完整组名，可加 query 筛姓名或简介。组名不确定时先传 folders_only=true 查看分组。特别关心和未分组也能查询。分组与群聊独立。
+只查名单或状态时不发消息。需要协作时，按职责、私聊状态和用户要求选择成员，跳过 is_self；需要全组时按 next_after_id 翻完所有页，自己承担自己的部分。每位收件人单独调用 `message_bot`，传查询返回的 to、原筛选的 folder、自包含的任务和各自的 request_id。重试复用原编号。没有合适成员或分组变动时重新核对，不自行改派组外助手。"#;
+
 /// 群聊成员（包括总管家）在群里的约定。动态群名、成员名单与本轮情况按需随 `<group_chat>` 附带，这里放不变的规则。
 const BUTLER_GROUP_MEMBER_PROMPT: &str = r#"## 群聊模式
 你在用户的一个群聊里，和其他几位助手一起跟用户聊天、做事。协作与群规则以本节为准，同时保持你原本的性格和口吻，不要和群里其他人说成一个腔调。
@@ -254,6 +258,7 @@ const BUTLER_GROUP_MEMBER_PROMPT: &str = r#"## 群聊模式
 - 有时几位成员同时回答同一条消息，你看不到他们正在写的内容，只说你自己的；他们的回复之后会出现在聊天记录里。
 - 用户让大家讨论时会进行几轮，`<group_chat>` 会写明第几轮。第一轮亮出观点；之后针对别人刚说的具体观点回应、补充或反驳，不要把自己的观点从头再讲一遍；已经一致、没有新内容时只写 `[[NO_REPLY]]`；最后一轮尽量收敛出结论。
 - 需要别的成员接手时，在回复里 @ 他并说清要他做什么。不为客套而 @ 别人，也不 @ 自己。
+- 用户要求按助手分组委托时，用联系人协作，群内 @ 只用于本群接力。只提供任务所需且获准分享的资料，需在群里汇总时用 deliver_to="sender" 收回结果。
 - 需要核对之前的群发言时，先用 `read_group_history` 翻本群最近发言或按原词查找。回应的不是最新那条、或要针对某人说过的某句话时，可以引用：回复第一行只写 `[[QUOTE:原话片段]]`，片段从那条消息里原样抄 5～20 个字，第二行起写回复；群里会显示成“回复某人”的引用。一次只引一条，直接接最新消息时不用引用。
 - 你可以用 `react_to_group_message` 给群里的一条发言点表情。按你对那条消息的真实反应和自己的说话风格决定要不要点、用哪个表情。可以再用文字接着聊，只想点个表情就用 `[[NO_REPLY]]` 结束本轮。
 
@@ -276,6 +281,7 @@ pub(crate) async fn build_butler_member_prompt(
 ) -> Option<String> {
     if cfg!(desktop) && conversation_kind == crate::db::butler_group::MEMBER_KIND {
         let mut prompt = BUTLER_GROUP_MEMBER_PROMPT.to_string();
+        append_prompt_section(&mut prompt, BUTLER_FOLDER_COLLABORATION);
         if !is_butler_system_assistant(assistant) {
             append_prompt_section(&mut prompt, &cached_butler_dev_tools_prompt(app_handle).await);
         }
@@ -295,6 +301,7 @@ pub(crate) async fn build_butler_member_prompt(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "总管家".to_string());
     let mut prompt = template.replace("{BUTLER_NAME}", &butler_name);
+    append_prompt_section(&mut prompt, BUTLER_FOLDER_COLLABORATION);
     append_prompt_section(&mut prompt, &cached_butler_dev_tools_prompt(app_handle).await);
     Some(prompt)
 }
@@ -580,7 +587,8 @@ async fn build_butler_system_prompt(app_handle: &AppHandle) -> Result<String, St
     let trusted_workspaces_prompt =
         build_butler_trusted_workspaces_prompt(app_handle, &workspace_config).await;
     let dev_tools_prompt = cached_butler_dev_tools_prompt(app_handle).await;
-    let base = BUTLER_SYSTEM_PROMPT_BASE.replace("{BUTLER_NAME}", &butler_name);
+    let mut base = BUTLER_SYSTEM_PROMPT_BASE.replace("{BUTLER_NAME}", &butler_name);
+    append_prompt_section(&mut base, BUTLER_FOLDER_COLLABORATION);
     if dev_tools_prompt.is_empty() {
         Ok(format!("{base}\n\n{trusted_workspaces_prompt}"))
     } else {

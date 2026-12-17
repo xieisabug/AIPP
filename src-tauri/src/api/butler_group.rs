@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::db::{assistant_db::AssistantDatabase, butler_group as group, conversation_db::ConversationDatabase};
 use crate::db::butler_group_reactions as reactions;
@@ -164,6 +164,7 @@ pub struct GroupSummary {
     pub last_message: Option<group::Message>,
     pub unread: bool,
     pub last_reply_seq: Option<i64>,
+    pub waiting_answer: bool,
     pub updated_at: String,
     /// 正在回复的成员。
     pub typing: Vec<i64>,
@@ -195,7 +196,20 @@ async fn summary(app: &AppHandle, group_id: i64, roster: &HashMap<i64, RosterEnt
         Ok((group::get(conn, group_id)?, group::members(conn, group_id)?, group::last_message(conn, group_id)?,
             conn.query_row("SELECT max(seq) FROM butler_chat_group_message WHERE group_id=?1 AND kind='message' AND sender_member IS NOT NULL", [group_id], |r| r.get(0))?, group::first_unread_reply(conn, group_id)?.is_some(), group::open_turns(conn, group_id)?))
     }).await?;
+    let questions = app.state::<crate::mcp::builtin_mcp::interaction::InteractionState>();
+    let forms = app.state::<crate::api::ai::acp::AcpElicitationState>();
+    let mut waiting_answer = false;
+    for member in members.iter().filter(|m| m.active) {
+        let id = member.conversation_id;
+        if !questions.list_requests_for_conversation(id).await.is_empty()
+            || forms.has_pending_request_for_conversation(id).await
+        {
+            waiting_answer = true;
+            break;
+        }
+    }
     Ok(GroupSummary {
+        waiting_answer,
         id: room.id, name: room.name, members: member_views(members, roster), last_message: last, last_reply_seq, unread, updated_at: room.updated_at,
         typing: turns.into_iter().filter(|t| t.state == "running").map(|t| t.member_id).collect(),
     })

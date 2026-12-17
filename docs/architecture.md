@@ -160,6 +160,10 @@ The application includes built-in MCP tools in `mcp/builtin_mcp/`:
 17. Self-Hosted Data Sync（server-wins 冲突、删除传播、死信重放）
 
 
+### 管家联系人分组
+
+桌面侧栏由 `ButlerContactList` 汇总两个标签的待处理、已完成和工作中会话，`ContactDirectory` 管理助手、群聊及特别关心。`ButlerSortableList` 沿用设置页共用的排序，组内移动只调整对应槽位。分组和特别关心单独保存在 `butler_contacts.folders`，由 `sync/butler_folders.rs` 在本机编号和同步身份之间转换，保存时核对上次读取的分组并保留尚未下载的成员。`list_assistants` 和 `message_bot` 复用同一份本机助手分组。带分组的协作按具体收件人校验归属，仍走原有协作队列，不改变群成员关系或会话权限。
+
 ### 管家会话的固定工具
 
 `mcp/butler_tools.rs` 统一按管家会话（`butler_main` / `butler_contact` / `butler_task` / `butler_group_member`）注入 SuperAdmin、助手协作工具、`butler_memory` 与 `schedule_task`，并补齐全局启用的 MCP 服务（与总管家一致）；定时任务运行的工具由 `prepare_scheduled_run_tools` 准备；覆盖助手 MCP 选择，但不持久化配置变更。标准 AI 首轮、工具续答、重新生成、XML 检测及 Codex/Claude Code/ACP 的选中工具桥接共用该策略。执行器对同一白名单免除动态加载门槛，内置分发仍校验管家会话，普通聊天和普通定时任务不获得权限。助手发现/详情与协作查询/停止定义在 `api/butler_assistant_tools.rs`，停止原因存于 `butler_peer_stop`；不把“停止协作”解释为进程取消。

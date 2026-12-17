@@ -162,9 +162,11 @@ it("从群聊切到联系人时保留群聊直到目标私聊就绪", async () =
     let openContact!: (id: number) => void;
     mockInvokeHandler("open_butler_contact", () => new Promise<number>(resolve => { openContact = resolve; }));
     render(<ButlerExperimentWindow />);
+    fireEvent.click(await screen.findByRole("button", { name: "群聊" }));
     fireEvent.click(await screen.findByRole("button", { name: /^测试小组/ }));
     const groupView = await screen.findByLabelText("群聊视图");
-    fireEvent.click(screen.getByRole("button", { name: /^测试联系人/ }));
+    fireEvent.click(screen.getByRole("button", { name: "助手" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^测试联系人/ }));
     expect(groupView).toBeInTheDocument();
     expect(screen.queryByLabelText("聊天视图")).toBeNull();
     await act(async () => openContact(20));

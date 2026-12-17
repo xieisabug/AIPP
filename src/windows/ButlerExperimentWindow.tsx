@@ -166,6 +166,7 @@ function ButlerExperimentWindow() {
     const [groupsLoaded, setGroupsLoaded] = useState(false);
     const [groupId, setGroupId] = useState<number | null>(null);
     const [createGroupOpen, setCreateGroupOpen] = useState(false);
+    const [initialGroupMembers, setInitialGroupMembers] = useState<number[]>();
     const [deleteGroupTarget, setDeleteGroupTarget] = useState<ButlerGroupSummary | null>(null);
     const groupsRequest = useRef(0);
     const loadGroups = useCallback(async () => {
@@ -469,11 +470,13 @@ function ButlerExperimentWindow() {
         const subscription = butlerGroups.onButlerGroupChanged(refresh);
         const sync = listen("conversation_data_changed", refresh);
         const read = listen("butler_read_changed", refresh);
+        const questions = ["ask-user-question-request", "ask-user-question-resolved", "acp-elicitation-request", "acp-elicitation-resolved"]
+            .map(name => listen(name, refresh));
         window.addEventListener("focus", loadGroups);
         return () => {
             clearTimeout(timer);
             window.removeEventListener("focus", loadGroups);
-            for (const listener of [subscription, sync, read]) void listener.then(stop => stop()).catch(console.warn);
+            for (const listener of [subscription, sync, read, ...questions]) void listener.then(stop => stop()).catch(console.warn);
         };
     }, [mainConversationId, loadGroups]);
     const [searchOpen, setSearchOpen] = useState(false);
@@ -1330,7 +1333,7 @@ function ButlerExperimentWindow() {
                         onOpenProactive={proactiveEnabled ? () => setProactiveCenterOpen(true) : undefined}
                         onAssistantAction={(assistant, action) => { void assistantItemActions.run(assistant, action); }}
                         groups={groups} selectedGroup={groupId ?? undefined} onSelectGroup={selectGroup}
-                        onCreateGroup={() => setCreateGroupOpen(true)} onDeleteGroup={setDeleteGroupTarget}/>
+                        onCreateGroup={ids => { setInitialGroupMembers(ids); setCreateGroupOpen(true); }} onDeleteGroup={setDeleteGroupTarget}/>
                     {titleBarLayout && (
                         // 桌面统一布局：侧栏标题栏行放列表操作，设置、更新与主动整理入口收在侧栏底部
                         <div className="flex shrink-0 items-center gap-0.5 border-t border-border px-2 py-1.5" data-aipp-slot="butler-rail-footer">
@@ -1481,6 +1484,7 @@ function ButlerExperimentWindow() {
             />
             {assistantItemActions.dialogs}
             <ButlerGroupMemberPicker open={createGroupOpen} onOpenChange={setCreateGroupOpen} mode="create"
+                initialAssistantIds={initialGroupMembers}
                 chiefName={butlerDisplayName} assistants={assistants}
                 onConfirm={async result => {
                     const created = await butlerGroups.createButlerGroup(result.name, result.assistantIds, result.includeChief);

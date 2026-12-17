@@ -28,12 +28,13 @@ interface Props {
     assistants: AssistantListItem[];
     /** 已在群里的助手不再出现在可选列表中。 */
     existingAssistantIds?: number[];
+    initialAssistantIds?: number[];
     chiefInGroup?: boolean;
     onConfirm: (result: GroupMemberPickerResult) => Promise<void>;
 }
 
 /** 发起群聊 / 邀请成员：像聊天软件一样勾选联系人即可。 */
-export default function ButlerGroupMemberPicker({ open, onOpenChange, mode, chiefName, assistants, existingAssistantIds = [], chiefInGroup = false, onConfirm }: Props) {
+export default function ButlerGroupMemberPicker({ open, onOpenChange, mode, chiefName, assistants, existingAssistantIds = [], initialAssistantIds, chiefInGroup = false, onConfirm }: Props) {
     const [name, setName] = useState("");
     const [selected, setSelected] = useState<number[]>([]);
     const [includeChief, setIncludeChief] = useState(false);
@@ -42,10 +43,10 @@ export default function ButlerGroupMemberPicker({ open, onOpenChange, mode, chie
     useEffect(() => {
         if (!open) return;
         setName("");
-        setSelected([]);
+        setSelected(initialAssistantIds ?? []);
         setIncludeChief(mode === "create");
         setError("");
-    }, [open, mode]);
+    }, [open, mode, initialAssistantIds]);
     const candidates = assistants.filter(assistant => !existingAssistantIds.includes(assistant.id));
     const showChief = !chiefInGroup;
     const count = selected.length + (includeChief && showChief ? 1 : 0);

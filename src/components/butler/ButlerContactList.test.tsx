@@ -9,6 +9,11 @@ import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 describe("ButlerContactList", () => {
     beforeEach(() => {
         __resetPlatformCacheForTests();
+        const storage = new Map<string, string>();
+        vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null,
+            setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) });
+        mockInvokeHandler("get_butler_contact_folders", () => ({ folders: [], stars: [] }));
+        mockInvokeHandler("list_pending_approval_conversations", () => []);
         // 平台未确认时保持单行顶栏（设置在左上角）；桌面统一布局见下方用例
         mockInvokeHandler("get_platform", () => "unknown");
         mockInvokeHandler("get_butler_contact_order", () => []);
@@ -106,7 +111,7 @@ describe("ButlerContactList", () => {
             chief="总管家"
             contacts={[{ id: 8, name: "写作助手", assistant_type: 0 }]}
             ready
-            previews={[]}
+            previews={[{ assistantId: 8, conversationId: 8, messageId: 9, replyId: 9, preview: "写完了" }]}
             plugins={[]}
             error=""
             onRefresh={() => {}}
@@ -142,21 +147,23 @@ describe("ButlerContactList", () => {
         expect(chiefAvatar).toHaveStyle({ width: "50px", height: "50px" });
         expect(chiefAvatar.querySelector("svg")).toHaveAttribute("viewBox", "-12 -12 534 534");
 
+        fireEvent.click(screen.getByRole("button", { name: "群聊" }));
         await waitFor(() => expect(container.querySelector('[data-aipp-slot="butler-group-avatar"]')).toBeTruthy());
         const groupAvatar = container.querySelector('[data-aipp-slot="butler-group-avatar"]') as HTMLElement;
         expect(groupAvatar).toHaveStyle({ width: "36px", height: "36px" });
 
-        const contactButton = screen.getByRole("button", { name: /^写作助手/ });
+        fireEvent.click(screen.getByRole("button", { name: "助手" }));
+        const contactButton = await screen.findByRole("button", { name: /^写作助手/ });
         const contactAvatar = contactButton.querySelector('[data-avatar-shape="pebble"]') as HTMLElement;
         expect(contactButton.querySelectorAll('[aria-label="未读"]')).toHaveLength(1);
         expect(contactAvatar).toHaveAttribute("data-avatar-state", "alerting");
         expect(contactAvatar).toHaveStyle({ width: "36px", height: "36px" });
         expect(contactAvatar.querySelector("svg")).toHaveAttribute("viewBox", "-12 -12 534 534");
         const summary = container.querySelector('[data-aipp-slot="butler-active-summary"]');
-        expect(summary).toHaveTextContent("1 位有未读回复");
+        expect(summary).toHaveTextContent("1 已完成");
         expect(summary).not.toHaveTextContent("工作中");
-        expect(container.querySelector('[data-butler-active-id="assistant:8"]')).toContainElement(contactButton);
-        expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toBeNull();
+        expect(container.querySelector('[data-butler-active-id="assistant:8"]')).toHaveTextContent("已完成");
+        expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toContainElement(contactButton);
 
         fireEvent.click(contactButton);
         expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 8 }));
@@ -178,7 +185,7 @@ describe("ButlerContactList", () => {
         </ConversationDraftContext.Provider>);
         const chief = screen.getByText("总管家").closest("button")!;
         const contact = (await screen.findByText("写作助手")).closest("button")!;
-        const group = screen.getByText("协作群").closest("button")!;
+
         act(() => {
             drafts.set("1", "给总管家");
             drafts.set("3", "给联系人");
@@ -186,6 +193,8 @@ describe("ButlerContactList", () => {
         });
         expect(chief).toHaveTextContent("未发送草稿：给总管家");
         expect(contact).toHaveTextContent("未发送草稿：给联系人");
+        fireEvent.click(screen.getByRole("button", { name: "群聊" }));
+        const group = (await screen.findByText("协作群")).closest("button")!;
         expect(group).toHaveTextContent("未发送草稿：发到群里");
         act(() => {
             drafts.set("1", "");
@@ -193,95 +202,34 @@ describe("ButlerContactList", () => {
             drafts.set("butler-group-3", "");
         });
         expect(chief).not.toHaveTextContent("未发送草稿");
-        expect(contact).toHaveTextContent("上一条消息");
+        fireEvent.click(screen.getByRole("button", { name: "助手" }));
+        expect((await screen.findByText("写作助手")).closest("button")).toHaveTextContent("上一条消息");
         expect(group).toHaveTextContent("尚无消息");
     });
 
-    it("should pin active assistants and typing groups into the top summary and active section with quick jump", async () => {
-        const onSelect = vi.fn();
+    it("should keep approvals and final replies above working rows when collapsing and switching tabs", async () => {
         const onSelectGroup = vi.fn();
-        const contacts = [
-            { id: 8, name: "代码助手", assistant_type: 0 },
-            { id: 9, name: "翻译助手", assistant_type: 0 },
-        ];
-        const group = {
-            id: 3,
-            name: "研发群",
-            members: [
-                { id: 1, assistant_id: 0, name: "总管家", conversation_id: 10, is_chief: true },
-                { id: 2, assistant_id: 8, name: "代码助手", conversation_id: 11, is_chief: false },
-            ],
-            last_message: null,
-            updated_at: "2026-11-16T00:00:00Z",
-            typing: [2],
-        };
-        const list = (translationUnread: boolean) => <ButlerContactList
-            chief="总管家"
-            contacts={contacts}
-            ready
-            previews={[]}
-            plugins={[]}
-            error=""
-            onRefresh={() => {}}
-            onSelect={onSelect}
-            onSearch={() => {}}
-            onOpenSettings={() => {}}
-            onAssistantAction={() => {}}
-            groups={[group]}
-            onSelectGroup={onSelectGroup}
-            onCreateGroup={() => {}}
-            onDeleteGroup={() => {}}
-            activity={{
-                visuals: new Map([[8, { state: "coding", label: "编程中" }]]),
-                approvals: new Set(),
-                unread: new Set(translationUnread ? [8, 9] : [8]),
-                error: "",
-                acknowledge: undefined,
-            }}
-        />;
+        const list = (waiting: boolean) => <ButlerContactList chief="总管家" ready
+            contacts={["开发", "编导", "测试", "其他"].map((name, id) => ({ name, id: id + 1, assistant_type: 0 }))}
+            plugins={[]} error="" onRefresh={vi.fn()} onSelect={vi.fn()} onAssistantAction={vi.fn()}
+            onSearch={vi.fn()} onOpenSettings={vi.fn()} onSelectGroup={onSelectGroup} onCreateGroup={vi.fn()} onDeleteGroup={vi.fn()}
+            previews={[{ assistantId: 2, conversationId: 2, messageId: 4, replyId: 4, preview: "分镜" }]}
+            activity={{ visuals: new Map([[1, { state: "coding", label: "编程中" }]]), approvals: new Set([3]),
+                unread: new Set([2, 4]), error: "", acknowledge: undefined }}
+            groups={[{ id: 1, name: "研发群", members: [], typing: [], last_message: null, updated_at: "", waiting_answer: waiting }]}/>;
         const { container, rerender } = render(list(false));
-
-        const summary = container.querySelector('[data-aipp-slot="butler-active-summary"]') as HTMLElement;
-        expect(summary).toBeTruthy();
-        expect(summary).toHaveTextContent("2 位工作中");
-
-        const activeSection = container.querySelector('[data-aipp-slot="butler-active-section"]') as HTMLElement;
-        expect(activeSection).toBeTruthy();
-        expect(activeSection.querySelector('[data-butler-active-id="assistant:8"]')).toBeTruthy();
-        expect(activeSection.querySelector('[data-butler-active-id="group:3"]')).toBeTruthy();
-        expect(activeSection.querySelector(".butler-avatar-ring")).toBeNull();
-
-        // 活跃项只在顶部进行中区显示，不在下方排序区重复渲染；空闲项留在下方。
-        expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toBeNull();
-        expect(container.querySelector('[data-butler-sort-id="group:3"]')).toBeNull();
-        await waitFor(() => expect(container.querySelector('[data-butler-sort-id="assistant:9"]')).toBeTruthy());
-
-        // 干活且有未读时仍保留未读蓝点。
-        const activeAssistantRow = activeSection.querySelector('[data-butler-active-id="assistant:8"]') as HTMLElement;
-        expect(activeAssistantRow.querySelector('[aria-label="未读"]')).toBeTruthy();
-
-        // 群头像里正在输入的成员同步进入动画态。
-        const groupAvatar = activeSection.querySelector('[data-aipp-slot="butler-group-avatar"]') as HTMLElement;
-        expect(groupAvatar.querySelector('[data-avatar-state="streaming"]')).toBeTruthy();
-
-        // 点击顶部汇总条里的快速跳转小头像可直接切换。
-        fireEvent.click(screen.getByRole("button", { name: "切换到 代码助手" }));
-        expect(onSelect).toHaveBeenCalledWith(contacts[0]);
-        fireEvent.click(screen.getByRole("button", { name: "切换到 研发群" }));
-        expect(onSelectGroup).toHaveBeenCalledWith(group);
-
-        // 工作区已有联系人时，新未读行和快捷头像在计数更新的同一次渲染中可见。
+        const active = () => Array.from(container.querySelectorAll("[data-butler-active-id]"), el => el.getAttribute("data-butler-active-id"));
+        expect(active()).toEqual(["assistant:3", "assistant:2"]);
+        fireEvent.click(screen.getByTitle("展开工作中的会话"));
+        expect(active()).toEqual(["assistant:3", "assistant:2", "assistant:1"]);
+        fireEvent.click(screen.getByTitle("收起工作中的会话"));
+        expect(active()).toEqual(["assistant:3", "assistant:2"]);
+        await waitFor(() => expect(container.querySelector('[data-butler-sort-id="assistant:1"]')).toBeTruthy());
+        expect(container.querySelector('[data-butler-sort-id="assistant:4"] [aria-label="未读"]')).toBeTruthy();
         rerender(list(true));
-        expect(summary).toHaveTextContent("2 位工作中 · 1 位有未读回复");
-        const unreadRow = activeSection.querySelector<HTMLElement>('[data-butler-active-id="assistant:9"]');
-        expect(unreadRow).toBeVisible();
-        expect(unreadRow).toHaveTextContent("翻译助手");
-        const shortcut = screen.getByRole("button", { name: "切换到 翻译助手" });
-        expect(shortcut).toBeVisible();
-        fireEvent.click(shortcut);
-        expect(onSelect).toHaveBeenLastCalledWith(contacts[1]);
-        rerender(list(false));
-        expect(activeSection).not.toContainElement(unreadRow);
-        expect(summary).not.toHaveTextContent("未读回复");
+        fireEvent.click(screen.getByRole("button", { name: "切换到 研发群" }));
+        expect(onSelectGroup).toHaveBeenCalledOnce();
+        await waitFor(() => expect(screen.getByRole("button", { name: "群聊" })).toHaveAttribute("aria-pressed", "true"));
+        expect(active()).toContain("group:1");
     });
 });

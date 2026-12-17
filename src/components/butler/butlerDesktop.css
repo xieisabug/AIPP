@@ -23,8 +23,8 @@
 
 /* 联系人“进行中”顶部聚合区与活动脉冲点 */
 .butler-active-summary {
-    display:flex; align-items:center; justify-content:space-between; gap:.5rem;
-    padding:.375rem .625rem; border-radius:.65rem;
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.125rem;
+    padding:.375rem .375rem; border-radius:.65rem; white-space:nowrap;
     background:color-mix(in srgb, hsl(var(--primary)) 10%, transparent);
     color:hsl(var(--primary)); font-size:.75rem; font-weight:600;
 }

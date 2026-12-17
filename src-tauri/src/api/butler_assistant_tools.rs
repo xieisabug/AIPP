@@ -5,11 +5,23 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 use crate::db::{assistant_db::AssistantDatabase, conversation_db::ConversationDatabase};
 use crate::mcp::builtin_mcp::templates::BuiltinToolInfo;
+use crate::db::assistant_db::Assistant;
+use crate::sync::butler_order::folders::{get_butler_contact_folders, AssistantFolders};
+use std::collections::HashMap;
 
 pub fn definitions() -> Vec<BuiltinToolInfo> {
     vec![
-        BuiltinToolInfo { name:"list_assistants".into(), description:"列出管家模式所有助手（含总管家），按姓名或简介搜索。返回稳定 assistant_id、简介、联系人会话和当前工作状态；不创建会话。用 ID 消歧同名助手。".into(), input_schema:json!({"type":"object","properties":{
-            "query":{"type":"string","maxLength":512},"after_id":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}}}) },
+        BuiltinToolInfo {
+            name: "list_assistants".into(),
+            description: "查找管家助手。folders 返回助手分组和人数，folder 按组名精确筛选，可叠加姓名或简介关键词。返回职责、分组、特别关心、是否自己、私聊工作状态和收件人 to。按组协作时用 message_bot 逐人传 to 和 folder，跳过自己。查询不会创建会话。".into(),
+            input_schema: json!({"type":"object","properties":{
+                "folder": folder_schema(),
+                "folders_only":{"type":"boolean","description":"只列分组及人数，不读取各助手状态。"},
+                "query":{"type":"string","maxLength":512,"description":"在选定范围内按助手姓名或简介搜索。"},
+                "after_id":{"type":"integer","minimum":0,"description":"下一页填上次返回的 next_after_id，保留原筛选条件。"},
+                "limit":{"type":"integer","minimum":1,"maximum":50}
+            }}),
+        },
         BuiltinToolInfo { name:"get_assistant_details".into(), description:"按需查看助手详情。默认 profile/runtime；可选 tools、skills、prompt。工具状态区分直接注入和动态发现，不代表已验证外部服务可用。prompt 仅返回配置正文，非会话历史。".into(), input_schema:json!({"type":"object","required":["assistant_id"],"properties":{
             "assistant_id":{"type":"integer","minimum":1},"sections":{"type":"array","items":{"type":"string","enum":["profile","runtime","tools","skills","prompt"]}},
             "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50},
@@ -72,7 +84,112 @@ async fn runtime(app: &AppHandle, assistant_id: i64) -> anyhow::Result<Value> {
     Ok(json!({"conversation_id":id,"state":state,"runtime_phase":running.phase,"queued_requests":queued,"waiting_replies":waiting_reply,"observed_at":chrono::Utc::now()}))
 }
 
-pub async fn tool(app: &AppHandle, current: i64, name: &str, args: &Value) -> anyhow::Result<Value> {
+pub(crate) fn folder_schema() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":32,
+        "description":"助手分组全名，也可填「特别关心」或「未分组」。与群聊无关。"})
+}
+
+pub(super) async fn assistant_folders(app: &AppHandle) -> anyhow::Result<AssistantFolders> {
+    let local = get_butler_contact_folders(app.clone()).await.map_err(anyhow::Error::msg)?;
+    Ok(local.assistant_folders())
+}
+
+fn folder_filter<'a>(args: &'a Value, folders: &AssistantFolders) -> anyhow::Result<Option<&'a str>> {
+    let Some(raw) = args.get("folder") else { return Ok(None) };
+    let name = raw.as_str().context("folder 必须是助手分组名称")?.trim();
+    ensure!(!name.is_empty() && name.chars().count() <= 32, "folder 必须为 1 至 32 个字符");
+    ensure!(matches!(name, "特别关心" | "未分组") || folders.names.iter().any(|f| f == name),
+        "未找到助手分组「{name}」，请用 list_assistants(folders_only=true) 核对分组名称");
+    Ok(Some(name))
+}
+
+fn in_folder(folders: &AssistantFolders, assistant: &Assistant, name: &str) -> bool {
+    if super::butler_api::is_butler_system_assistant(assistant) {
+        return false;
+    }
+    match name {
+        "特别关心" => folders.starred.contains(&assistant.id),
+        "未分组" => !folders.membership.contains_key(&assistant.id),
+        _ => folders.membership.get(&assistant.id).is_some_and(|folder| folder == name),
+    }
+}
+
+pub(super) fn check_recipient_folder(args: &Value, folders: &AssistantFolders, assistant: &Assistant) -> anyhow::Result<()> {
+    if let Some(name) = folder_filter(args, folders)? {
+        ensure!(in_folder(folders, assistant, name),
+            "助手 #{} 不在「{name}」中，未发起协作。请重新查询该分组", assistant.id);
+    }
+    Ok(())
+}
+
+pub(super) async fn verify_recipient(app: &AppHandle, args: &Value, assistant: &Assistant) -> anyhow::Result<()> {
+    if args.get("folder").is_none() { return Ok(()); }
+    let folders = assistant_folders(app).await?;
+    check_recipient_folder(args, &folders, assistant)
+}
+
+fn search_assistants(
+    args: &Value,
+    mut assistants: Vec<Assistant>,
+    names: &HashMap<i64, String>,
+    folders: &AssistantFolders,
+    caller: Option<i64>,
+) -> anyhow::Result<Value> {
+    let filter = folder_filter(args, folders)?;
+    let only = args.get("folders_only").map(|v| v.as_bool().context("folders_only 必须为布尔值"))
+        .transpose()?.unwrap_or(false);
+    let query = args.get("query").map(|q| q.as_str().context("query 必须为字符串"))
+        .transpose()?.unwrap_or("").trim().to_lowercase();
+    ensure!(query.chars().count() <= 512, "query 最多 512 字符");
+    let after = number(args, "after_id", 0, i64::MAX as usize)? as i64;
+    let limit = limit(args)?;
+    // 先按本机实际存在的助手统计，已删除或尚未同步的成员不计入人数。
+    let mut counts = HashMap::<&str, usize>::new();
+    for assistant in &assistants {
+        if super::butler_api::is_butler_system_assistant(assistant) { continue; }
+        let folder = folders.membership.get(&assistant.id).map(String::as_str).unwrap_or("未分组");
+        *counts.entry(folder).or_default() += 1;
+        if folders.starred.contains(&assistant.id) {
+            *counts.entry("特别关心").or_default() += 1;
+        }
+    }
+    let catalog: Vec<_> = std::iter::once("特别关心")
+        .chain(folders.names.iter().map(String::as_str))
+        .chain(std::iter::once("未分组"))
+        .map(|name| json!({"name":name, "count":counts.get(name).copied().unwrap_or(0)}))
+        .collect();
+    if only {
+        return Ok(json!({"folders":catalog}));
+    }
+
+    assistants.sort_by_key(|a| a.id);
+    let mut items = Vec::new();
+    let mut next = None;
+    for assistant in assistants {
+        if assistant.id <= after || filter.is_some_and(|name| !in_folder(folders, &assistant, name)) {
+            continue;
+        }
+        let id = assistant.id;
+        let name = names.get(&id).unwrap_or(&assistant.name);
+        let description = assistant.description.as_deref().unwrap_or_default();
+        if !format!("{name}\n{description}").to_lowercase().contains(&query) { continue; }
+        if items.len() == limit {
+            next = items.last().map(|item: &Value| item["assistant_id"].clone());
+            break;
+        }
+        let is_self = caller == Some(id);
+        items.push(json!({
+            "assistant_id":id, "name":name, "description":clip(description, 300),
+            "assistant_type":assistant.assistant_type,
+            "is_chief":super::butler_api::is_butler_system_assistant(&assistant),
+            "is_self":is_self, "to":(!is_self).then(|| format!("#{id}")),
+            "folder":folders.membership.get(&id), "starred":folders.starred.contains(&id)
+        }));
+    }
+    Ok(json!({"folders":catalog,"assistants":items,"next_after_id":next}))
+}
+
+pub async fn tool(app: &AppHandle, current: i64, caller: Option<i64>, name: &str, args: &Value) -> anyhow::Result<Value> {
     // Called only after the shared Butler conversation guard in butler_peer::tool.
     if matches!(name,"get_assistant_exchange"|"stop_assistant_exchange") {
         let conn=ConversationDatabase::new(app)?.get_connection()?;
@@ -87,37 +204,18 @@ pub async fn tool(app: &AppHandle, current: i64, name: &str, args: &Value) -> an
         }
         return Ok(result);
     }
-    let db=AssistantDatabase::new(app)?;
-    let names=super::butler_peer::bot_names(app).await?;
-    if name=="list_assistants" {
-        let query=args.get("query").map(|q|q.as_str().context("query 必须为字符串")).transpose()?.unwrap_or("").trim().to_lowercase();
-        ensure!(query.chars().count()<=512,"query 最多 512 字符");
-        let after=number(args,"after_id",0,i64::MAX as usize)? as i64;
-        let limit=limit(args)?;
-        let mut assistants=db.get_assistants()?;
-        assistants.sort_by_key(|a|a.id);
-        let mut matches=Vec::new();
-        for assistant in assistants.into_iter().filter(|a|a.id>after) {
-            let is_chief=super::butler_api::is_butler_system_assistant(&assistant);
-            let name=names.get(&assistant.id).cloned().unwrap_or(assistant.name);
-            let description=assistant.description.unwrap_or_default();
-            if !format!("{name}\n{description}").to_lowercase().contains(&query) {
-                continue;
+    let names = super::butler_peer::bot_names(app).await?;
+    let db = AssistantDatabase::new(app)?;
+    if name == "list_assistants" {
+        let folders = assistant_folders(app).await?;
+        let mut result = search_assistants(args, db.get_assistants()?, &names, &folders, caller)?;
+        if let Some(items) = result.get_mut("assistants").and_then(Value::as_array_mut) {
+            for item in items {
+                let id = item["assistant_id"].as_i64().context("缺少助手编号")?;
+                item["runtime"] = runtime(app, id).await?;
             }
-            matches.push((assistant.id, json!({
-                "assistant_id": assistant.id,
-                "name": name,
-                "description": clip(&description, 300),
-                "assistant_type": assistant.assistant_type,
-                "is_chief": is_chief,
-            })));
-            if matches.len()>limit {break}
         }
-        let more=matches.len()>limit; matches.truncate(limit);
-        let next=if more {matches.last().map(|(id,_)|*id)} else {None};
-        let mut items=Vec::new();
-        for (id,mut item) in matches { item["runtime"]=runtime(app,id).await?; items.push(item); }
-        return Ok(json!({"assistants":items,"next_after_id":next}));
+        return Ok(result);
     }
     ensure!(name=="get_assistant_details","未知助手工具 {name}");
     let id=positive(args,"assistant_id")?;
@@ -128,8 +226,10 @@ pub async fn tool(app: &AppHandle, current: i64, name: &str, args: &Value) -> an
     for section in sections {
         match section.as_str() {
             "profile"=> {
+                let folders = assistant_folders(app).await?;
                 let models=db.get_assistant_model(id)?;
-                result["profile"]=json!({"description":assistant.description,"assistant_type":assistant.assistant_type,
+                result["profile"]=json!({"folder":folders.membership.get(&id),"starred":folders.starred.contains(&id),
+                    "description":assistant.description,"assistant_type":assistant.assistant_type,
                     "is_chief":super::butler_api::is_butler_system_assistant(&assistant),
                     "models":models.iter().map(|m|json!({"provider_id":m.provider_id,"model_code":m.model_code,"alias":m.alias})).collect::<Vec<_>>()});
             },

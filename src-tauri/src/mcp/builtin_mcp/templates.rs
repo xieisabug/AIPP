@@ -519,7 +519,8 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                 name: "message_bot".into(),
                 description: "Send a one-way message to a Butler contact and continue your work. Use this when the user names a contact or you need to coordinate. Set watch_completion when you need one notification of the outcome. The application checks in the background. To send the original sender your result, set reply_to to the original exchange_id. This also fulfills any completion watch. Decide whether the user needs a reply after reading a message. Use [[NO_REPLY]] for a silent turn.".into(),
                 input_schema: serde_json::json!({"type":"object","required":["to","message","request_id"],"properties":{
-                    "to":{"type":"string","description":"Exact contact name or #assistant_id"},
+                    "to":{"type":"string","description":"Exact contact name or #assistant_id. For a folder request, use the individual to returned by list_assistants, never a folder name."},
+                    "folder":crate::api::butler_assistant_tools::folder_schema(),
                     "message":{"type":"string","description":"Goal, relevant context and expected deliverable"},
                     "delivery_mode":{"type":"string","enum":["queue","steer","interrupt"],"default":"queue","description":"queue waits for the current work; steer inserts the message after the next tool result (or when idle); interrupt stops the current turn and delivers immediately. Also applies to an explicit reply_to."},
                     "request_id":{"type":"string","description":"Reuse on retry; use a new key for a new round"},
