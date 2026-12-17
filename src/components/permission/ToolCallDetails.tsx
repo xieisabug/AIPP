@@ -14,7 +14,13 @@ export function PendingMcpDetails({ view, parameters }: { view: ToolCallView; pa
 const codeBlockClassName =
     "max-h-56 w-full max-w-full overflow-auto rounded-md bg-muted/50 px-3 py-2 font-mono text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]";
 
-function Row({ label, children }: { label: string; children: ReactNode }) {
+export function ApprovalFields({ children }: { children: ReactNode }) {
+    return <dl className="grid grid-cols-1 items-baseline gap-x-4 gap-y-2.5 p-3.5 text-[13px] @xs:grid-cols-[fit-content(35%)_minmax(0,1fr)]">
+        {children}
+    </dl>;
+}
+
+export function Row({ label, children }: { label: string; children: ReactNode }) {
     return <div className="contents">
         <dt className="pt-px text-muted-foreground [overflow-wrap:anywhere]">{label}</dt>
         <dd className="min-w-0 text-foreground [overflow-wrap:anywhere]">{children}</dd>
@@ -64,13 +70,16 @@ export function ToolCallDetails({ view, labels, children }: {
         <span>{view.label || view.name || "未提供工具名"}</span>
         {aside && <span className="ml-2 text-xs font-normal text-muted-foreground">{aside}</span>}
     </>;
+    const context = view.context?.map(([label, value]) =>
+        <Row key={label} label={label}><span className="whitespace-pre-wrap">{value}</span></Row>);
     return <div className="min-w-0 space-y-2 text-[13px] text-foreground">
         {view.changes ? <>
             {view.server && <p>{view.server} · {view.name}</p>}
             {view.purpose && <p className="whitespace-pre-wrap">{view.purpose}</p>}
+            {!!context?.length && <div className="@container rounded-lg border"><ApprovalFields>{context}</ApprovalFields></div>}
             <FileChangeDetails changes={view.changes} />
         </> : <ToolPanel kind={view.name} title={title}>
-            {(view.purpose || view.args.length > 0) && <dl className="grid grid-cols-1 items-baseline gap-x-4 gap-y-2.5 p-3.5 @xs:grid-cols-[fit-content(35%)_minmax(0,1fr)]">
+            {(view.purpose || view.args.length > 0 || !!context?.length) && <ApprovalFields>
                 {view.purpose && <Row label="用途">{view.purpose}</Row>}
                 {view.args.map(([key, value]) => key === "command" || key === "CommandLine"
                     ? <div key={key} className="col-span-full min-w-0">
@@ -80,7 +89,8 @@ export function ToolCallDetails({ view, labels, children }: {
                     : <Row key={key} label={argumentLabel(key, labels)}>
                         <ArgumentValue name={key} value={value} />
                     </Row>)}
-            </dl>}
+                {context}
+            </ApprovalFields>}
         </ToolPanel>}
         {children}
     </div>;

@@ -17,6 +17,8 @@ import { Info, ShieldAlert } from "lucide-react";
 import { RawRequestDetails, RawText, ToolCallDetails, ToolPanel } from "./permission/ToolCallDetails";
 import { batchApprovalLabel, describeToolCall, isRecord, parseJson, permissionQuestion } from "./permission/toolCallView";
 import { approvalLabels } from "./permission/approvalLabels";
+import { describeManagementApproval } from "./permission/ManagementApproval";
+import { acpToolView, openCodeToolView } from "./permission/agentPermissionView";
 
 // Re-export types from InlineInteractionCards for backward compatibility
 export type {
@@ -193,6 +195,7 @@ export function OperationPermissionDialog({
 
     const operationLabel = operationLabels[request.operation] || request.operation;
     const oneTimeOnly = request.operation === "superadmin_execute";
+    const management = oneTimeOnly ? describeManagementApproval(request.path) : undefined;
 
     const decide = (decision: Parameters<OperationPermissionDialogProps["onDecision"]>[1]) =>
         onDecision(request.request_id, decision);
@@ -200,7 +203,7 @@ export function OperationPermissionDialog({
     return (
         <PermissionSurface key={request.request_id} conversationId={request.conversation_id} open={isOpen} inline={inline}
             assistant={request.assistant_name} channel={request.assistant_name?.trim() ? "" : "操作权限请求"}
-            question={oneTimeOnly ? "允许执行管理操作吗？" : operationLabels[request.operation] ? `允许${operationLabel}吗？` : "允许执行此操作吗？"}
+            question={oneTimeOnly ? management?.question ?? "允许执行管理操作吗？" : operationLabels[request.operation] ? `允许${operationLabel}吗？` : "允许执行此操作吗？"}
             actions={<ApprovalActions disabled={isSubmitting} actions={[
                 { role: "deny", onClick: () => decide("deny") },
                 { role: "allow", onClick: () => decide("allow") },
@@ -209,12 +212,12 @@ export function OperationPermissionDialog({
                 !oneTimeOnly && { role: "scope", id: "global", label: "加入全局白名单", onClick: () => decide("allow_and_save") },
             ]} />}>
             <div className="min-w-0 space-y-3">
-                <ToolPanel title={operationLabel} kind={request.operation}>
+                {management?.body ?? <ToolPanel title={operationLabel} kind={request.operation}>
                     <div className="whitespace-pre-wrap p-3.5 font-mono text-[13px] [overflow-wrap:anywhere]">{request.path}</div>
-                </ToolPanel>
+                </ToolPanel>}
                 <p className="flex gap-2 text-xs leading-relaxed text-muted-foreground">
                     <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-                    <span>{oneTimeOnly ? "批准只对上述具体参数和当前工作有效，5 分钟后失效。目标或参数变化时需重新批准。" : "选择「本会话允许」后，本会话可访问上述路径的上一级目录及其内容。"}</span>
+                    <span>{oneTimeOnly ? "仅批准本次操作。请求在发起 5 分钟后失效，目标或参数变化时需重新批准。" : "选择「本会话允许」后，本会话可访问上述路径的上一级目录及其内容。"}</span>
                 </p>
                 {errorMessage ? (
                     <p className="text-xs text-destructive">{errorMessage}</p>
@@ -282,6 +285,11 @@ function permissionContent(request: AcpPermissionRequest): PermissionContent {
     const parsed = parseJson(request.parameters);
     if (request.agent_kind === "claude_sdk" && isRecord(parsed) && typeof parsed.tool_name === "string") {
         return { view: describeToolCall(parsed.tool_name, parsed.input) };
+    }
+    if (isRecord(parsed) && (request.agent_kind === "acp" || request.agent_kind === "opencode")) {
+        const describe = request.agent_kind === "acp" ? acpToolView : openCodeToolView;
+        const view = describe(request.title ?? "", parsed);
+        if (view) return { view };
     }
     if (request.agent_kind !== "codex_app_server" || !isRecord(parsed)) {
         const title = request.title ?? "";

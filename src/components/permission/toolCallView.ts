@@ -11,6 +11,8 @@ export interface ToolCallView {
     /** 助手说明的本次调用目的。 */
     purpose?: string;
     changes?: FileChanges;
+    /** 通道补充的文件位置、授权范围等，独立于工具实参。 */
+    context?: [string, string][];
     args: [string, unknown][];
 }
 
@@ -33,7 +35,7 @@ const toolLabels = new Map(Object.entries({
     butler_memory: "管家长期记忆", superadmin_execute: "执行管家管理操作", superadmin_batch: "批量执行管家管理操作",
     // Claude Code 内置工具
     Bash: "运行命令", Read: "读取文件", Write: "写入文件", Edit: "编辑文件", MultiEdit: "编辑文件",
-    bash: "运行命令", run_command: "运行命令",
+    bash: "运行命令", run_command: "运行命令", edit: "编辑文件",
     Glob: "查找文件", Grep: "搜索文件内容", WebFetch: "抓取网页", WebSearch: "网络搜索", NotebookEdit: "编辑笔记本",
 }));
 
@@ -41,7 +43,8 @@ const argumentLabels = new Map(Object.entries({
     command: "命令", CommandLine: "命令", description: "说明", timeout: "超时（毫秒）", run_in_background: "后台运行",
     cwd: "工作目录", Cwd: "工作目录", file_path: "路径", path: "路径", content: "内容",
     old_string: "原内容", new_string: "新内容", replace_all: "全部替换", pattern: "匹配模式", recursive: "包含子目录",
-    Path: "路径", Target: "原内容", Replacement: "替换内容", parameters: "参数",
+    Path: "路径", filePath: "路径", Target: "原内容", Replacement: "替换内容", parameters: "参数",
+    oldText: "原内容", newText: "新内容", diff: "变更内容", rawInput: "工具参数", locations: "涉及位置",
     grantRoot: "写入范围", permissions: "申请权限", networkApprovalContext: "网络访问",
     additionalPermissions: "附加权限", serverName: "服务",
     repo: "仓库", owner: "所有者", title: "标题", body: "正文", labels: "标签",
