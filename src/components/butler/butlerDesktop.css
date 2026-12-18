@@ -33,6 +33,10 @@
     background:color-mix(in srgb, hsl(var(--muted)) 62%, transparent);
     border:1px solid color-mix(in srgb, hsl(var(--foreground)) 8%, transparent);
 }
+/* 换位时以侧栏同色的不透明底遮住下方经过的文字。 */
+.butler-active-done:not(:hover) {
+    background:color-mix(in srgb, hsl(var(--muted)) 30%, hsl(var(--background)));
+}
 .butler-busy-pulse {
     width:7px; height:7px; border-radius:9999px; flex-shrink:0;
     background:hsl(var(--primary));

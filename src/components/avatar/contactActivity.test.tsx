@@ -64,7 +64,8 @@ describe("contact activity priority", () => {
         expect(contactVisual([], { state: "failed", until: 100 }, true, 200)).toEqual({ state: "idle", label: "执行出错" });
     });
     it("should play celebration and interruption feedback once, then rest", () => {
-        expect(contactVisual([], { state: "celebrate", until: 100 }, false, 50)).toEqual({ state: "celebrate", label: "全部完成" });
+        expect(contactVisual([], { state: "celebrate", until: 100 }, false, 50)).toEqual({ state: "celebrate", label: "全部完成", completion: true });
+        expect(contactVisual([], { state: "finished", until: 100 }, false, 50).completion).toBe(true);
         expect(contactVisual([], { state: "blocked", until: 100 }, false, 50)).toEqual({ state: "blocked", label: "已中断" });
         expect(contactVisual([], { state: "blocked", until: 100 }, false, 200).state).toBe("idle");
     });

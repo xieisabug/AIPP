@@ -21,7 +21,12 @@ export interface ContactActivity {
     question: boolean;
     detail?: ContactDetail;
 }
-export interface ContactVisual { state: AvatarState; label: string }
+export interface ContactVisual {
+    state: AvatarState;
+    label: string;
+    /** celebrate 既可以是工作中的情绪插播，也可以是任务完成反馈。 */
+    completion?: true;
+}
 export interface ContactFeedback { state: "finished" | "failed" | "notifying" | "celebrate" | "blocked"; until: number }
 export const successful = (status: string | null) => status === "completed" || status === "succeeded";
 export const terminal = (status: string | null) => successful(status) || ["failed", "cancelled", "interrupted"].includes(status ?? "");
@@ -128,6 +133,11 @@ export function contactVisual(rows: ContactActivity[], feedback: ContactFeedback
     if (rows.some(r => r.waiting_peer)) return { state: "waiting", label: "待收协作答复" };
     if (rows.some(r => r.status === "running")) return { state: "working", label: "任务处理中" };
     if (rows.some(r => r.status === "accepted")) return { state: "receiving", label: "已接收任务" };
-    if (feedback && feedback.until > now) return { state: feedback.state, label: feedbackLabels[feedback.state] };
+    if (feedback && feedback.until > now) {
+        const { state } = feedback;
+        const label = feedbackLabels[state];
+        if (state === "finished" || state === "celebrate") return { state, label, completion: true };
+        return { state, label };
+    }
     return { state: "idle", label: "" };
 }

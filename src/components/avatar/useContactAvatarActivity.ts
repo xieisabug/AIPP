@@ -155,7 +155,10 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
                 shown.set(id, { visual, since: previous?.visual.state === visual.state ? previous.since : now });
                 return [id, visual];
             }));
-            setVisuals(old => old.size === next.size && [...next].every(([id, value]) => old.get(id)?.state === value.state && old.get(id)?.label === value.label) ? old : next);
+            setVisuals(old => old.size === next.size && [...next].every(([id, value]) => {
+                const prior = old.get(id);
+                return prior?.state === value.state && prior.label === value.label && prior.completion === value.completion;
+            }) ? old : next);
             const pending = new Set([...rows.values()].filter(row => row.permission).map(row => row.assistant_id));
             setApprovals(old => old.size === pending.size && [...pending].every(id => old.has(id)) ? old : pending);
         };

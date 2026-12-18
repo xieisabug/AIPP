@@ -1,6 +1,7 @@
 import AssistantItemContextMenu, { type AssistantItemAction } from "@/components/config/assistant/AssistantItemContextMenu";
 import { CalendarClock, CalendarHeart, ChevronDown, PackageOpen, Search, Settings, UsersRound } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { AssistantListItem } from "@/data/Assistant";
 import type { ButlerGroupSummary } from "@/data/ButlerGroup";
 import { IN_PROGRESS_STATES } from "@/components/avatar/contactActivity";
@@ -35,6 +36,13 @@ function BusyDot() {
 }
 
 type ButlerContactActivity = Omit<ReturnType<typeof useContactAvatarActivity>, "unread"> & { unread?: Set<number> };
+
+const LABEL_FADE = 0.15;
+interface ActivityOrder {
+    key: string;
+    since: number;
+    waitingForPreview?: ContactPreview[];
+}
 
 export interface RecoveredReply { conversationId: number; messageId: number; title: string; count: number }
 export interface ContactPreview {
@@ -142,12 +150,14 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
         onJump: () => void;
         chip: ReactNode;
         token?: number | null;
+        waitingForPreview?: ContactPreview[];
     }
 
     const activeEntries: ActiveEntry[] = [];
     const [expanded, setExpanded] = useState(() => localStorage.getItem("butler-work-expanded") === "true");
     const [jump, setJump] = useState<{ id: string }>();
-    const activityOrder = useRef(new Map<string, { key: string; since: number }>());
+    const activityOrder = useRef(new Map<string, ActivityOrder>());
+    const reducedMotion = useReducedMotion();
 
     const groupRows = groups.map(group => {
         const active = selectedGroup === group.id;
@@ -199,14 +209,21 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
 
     const assistantRows = contacts.map(assistant => {
         const preview = previews.find(p => p.assistantId === assistant.id);
-        const currentState = state(assistant.id);
+        const visual = visuals.get(assistant.id);
+        const currentState = visual?.state ?? "idle";
         const hasApproval = approvals.has(assistant.id);
-        const question = currentState === "waiting" && visuals.get(assistant.id)?.label === "等你回答";
-        const isWorking = !question && IN_PROGRESS_STATES.has(currentState);
+        const question = currentState === "waiting" && visual?.label === "等你回答";
+        const finishing = visual?.completion;
+        const isWorking = !question && !finishing && IN_PROGRESS_STATES.has(currentState);
         const hasUnread = unreadAssistants?.has(assistant.id) ?? (currentState === "alerting" && !hasApproval);
         // 只有已落库的最终答复进入完成区，普通未读和头像短暂的完成动画不单独产生交付。
         const completed = !!preview?.recovered || (hasUnread && !!preview?.replyId);
         const rowId = `assistant:${assistant.id}`;
+        // 完成反馈先于联系人摘要。只保留上一帧已在工作的行，直到下一份摘要或反馈结束。
+        // 已读、失败、切到当前会话以及从未工作过的助手都不能因此重新出现。
+        const previous = activityOrder.current.get(rowId);
+        const awaitingReply = finishing && !completed && !hasApproval && !(focused && selected === assistant.id)
+            && previous?.key === "working" && (!previous.waitingForPreview || previous.waitingForPreview === previews);
         const render = (actions: ReactNode) => <AssistantItemContextMenu contactActions={actions} assistant={assistant} onAction={onAssistantAction} canReset><button onClick={() => { acknowledge?.(assistant.id); onSelect(assistant); }} onPointerEnter={() => ready && onPrefetch?.(assistant)} onPointerDown={() => ready && onPrefetch?.(assistant)} disabled={!ready}
             aria-pressed={selected === assistant.id} className="butler-contact">
             <ButlerAvatar id={assistant.id} size={AVATAR_SIZE} compact figure animated={currentState !== "idle"} state={currentState} />
@@ -218,7 +235,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                             : isWorking ? "font-medium text-primary"
                                 : "text-muted-foreground")}>
                         {isWorking && !hasApproval && <span aria-hidden="true" className="butler-typing-dots shrink-0"><i/><i/><i/></span>}
-                        <span className="truncate">{visuals.get(assistant.id)?.label || preview?.preview || "尚未对话"}</span>
+                        <span className="truncate">{visual?.label || preview?.preview || "尚未对话"}</span>
                     </span>
                 </ConversationDraftPreview>
             </span>
@@ -226,7 +243,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 : hasUnread ? <UnreadDot/>
                     : isWorking ? <BusyDot/> : null}
         </button></AssistantItemContextMenu>;
-        if (hasApproval || question || completed || isWorking) {
+        if (hasApproval || question || completed || isWorking || awaitingReply) {
             activeEntries.push({
                 id: rowId,
                 label: assistant.name,
@@ -234,6 +251,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 onJump: () => { acknowledge?.(assistant.id); onSelect(assistant); },
                 chip: <ButlerAvatar id={assistant.id} size={24} compact figure animated={isWorking} state={currentState} />,
                 token: preview?.replyId,
+                waitingForPreview: awaitingReply ? previews : undefined,
             });
         }
         return { id: rowId, label: assistant.name, render, pending: hasApproval || question, unread: hasUnread };
@@ -241,16 +259,20 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
 
     const priority = { approval: 0, question: 0, done: 1, working: 2 };
     const labels = { approval: "待审批", question: "等你回答", done: "已完成", working: "工作中" };
-    const order = new Map<string, { key: string; since: number }>();
+    const order = new Map<string, ActivityOrder>();
     const now = Date.now();
     for (const entry of activeEntries) {
         const previous = activityOrder.current.get(entry.id);
         const key = entry.status === "done" ? "done:" + entry.token : entry.status;
-        order.set(entry.id, previous?.key === key ? previous : { key, since: now });
+        const since = previous?.key === key ? previous.since : now;
+        order.set(entry.id, { key, since, waitingForPreview: entry.waitingForPreview });
     }
-    activityOrder.current = order;
+    useLayoutEffect(() => { activityOrder.current = order; });
     activeEntries.sort((a, b) => priority[a.status] - priority[b.status] || order.get(b.id)!.since - order.get(a.id)!.since);
     const visibleEntries = activeEntries.filter(entry => expanded || entry.status !== "working");
+    const layoutOrder = visibleEntries.map(entry => entry.id).join(",");
+    const completing = expanded && visibleEntries.some(entry =>
+        entry.status === "done" && activityOrder.current.get(entry.id)?.key === "working");
     const chiefState = state(0);
     const chiefApproval = approvals.has(0);
     const chiefWorking = IN_PROGRESS_STATES.has(chiefState);
@@ -294,7 +316,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 </ConversationDraftPreview>
             </button>
         </div>
-        <nav aria-label="助手联系人" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3 thin-scrollbar [scrollbar-gutter:stable]">
+        <motion.nav layoutScroll aria-label="助手联系人" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3 thin-scrollbar [scrollbar-gutter:stable]">
             {error && <button onClick={onRefresh} className="px-2 py-1 text-xs text-destructive">刷新联系人</button>}
             {activeEntries.length > 0 && <div data-aipp-slot="butler-active-summary" className="mb-2 shrink-0">
                 {workingCount > 0
@@ -307,16 +329,28 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                         {summary}<ChevronDown className={cn("size-3.5", !expanded && "-rotate-90")}/>
                     </button>
                     : <div className="butler-active-summary">{summary}</div>}
-                {visibleEntries.length > 0 && <div data-aipp-slot="butler-active-section" className="mt-1">
-                    {visibleEntries.map(entry => <button key={entry.id} type="button" disabled={!ready}
-                        className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[13px] hover:bg-muted [@media(hover:none)]:min-h-11"
+                {visibleEntries.length > 0 && <div data-aipp-slot="butler-active-section" className="isolate mt-1">
+                    {visibleEntries.map((entry, index) => <motion.button key={entry.id} type="button" disabled={!ready}
+                        layout={reducedMotion ? false : "position"} layoutDependency={layoutOrder}
+                        transition={{ layout: { duration: 0.22, delay: completing ? LABEL_FADE : 0, ease: [0.22, 0.7, 0.25, 1] } }}
+                        className={cn("relative flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[13px] hover:bg-muted [@media(hover:none)]:min-h-11",
+                            entry.status === "done" && "butler-active-done")}
+                        style={entry.status === "done" ? { zIndex: visibleEntries.length - index } : undefined}
                         data-butler-active-id={entry.id} aria-label={`切换到 ${entry.label}`}
                         onClick={() => { setJump({ id: entry.id }); entry.onJump(); }}>
                         {entry.chip}
                         <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                        <span className={cn("shrink-0 text-xs", entry.status === "done" ? "text-emerald-700 dark:text-emerald-400"
-                            : entry.status === "working" ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400")}>{labels[entry.status]}</span>
-                    </button>)}
+                        <span className="grid shrink-0 text-xs">
+                            <AnimatePresence initial={false}>
+                                <motion.span key={entry.status} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                                    transition={{ duration: reducedMotion ? 0 : LABEL_FADE }}
+                                    className={cn("col-start-1 row-start-1 text-right", entry.status === "done" ? "text-emerald-700 dark:text-emerald-400"
+                                        : entry.status === "working" ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400")}>
+                                    {labels[entry.status]}
+                                </motion.span>
+                            </AnimatePresence>
+                        </span>
+                    </motion.button>)}
                 </div>}
             </div>}
             <ContactDirectory rows={[...groupRows, ...assistantRows]} jump={jump} onCreateGroup={onCreateGroup}
@@ -324,6 +358,6 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 renderAddAssistant={(onAdded, close) => <AddAssistantDialog open assistantTypes={assistantTypes} pluginList={plugins}
                     onOpenChange={open => { if (!open) close(); }}
                     onAssistantAdded={detail => { onAdded(detail.assistant.id); onRefresh(); }}/>}/>
-        </nav>
+        </motion.nav>
     </>;
 }

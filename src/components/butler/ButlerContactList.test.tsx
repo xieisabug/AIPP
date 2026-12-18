@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ButlerContactList, { ButlerAppActions } from "./ButlerContactList";
+import type { ContactVisual } from "@/components/avatar/contactActivity";
 import { __resetPlatformCacheForTests } from "@/hooks/use-platform";
 import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
 
@@ -219,6 +220,57 @@ describe("ButlerContactList", () => {
         fireEvent.click(screen.getByRole("button", { name: "助手" }));
         expect((await screen.findByText("写作助手")).closest("button")).toHaveTextContent("上一条消息");
         expect(group).toHaveTextContent("尚无消息");
+    });
+
+    function workList(visual: ContactVisual, previews: React.ComponentProps<typeof ButlerContactList>["previews"], selected?: number) {
+        const unread = previews.some(row => row.unread) ? new Set([2]) : new Set<number>();
+        return <ButlerContactList chief="总管家" ready focused selected={selected}
+            contacts={["开发", "写作", "运维"].map((name, index) => ({ name, id: index + 1, assistant_type: 0 }))}
+            groups={[]} plugins={[]} previews={previews} error="" onRefresh={vi.fn()} onSelect={vi.fn()}
+            onSearch={vi.fn()} onOpenSettings={vi.fn()} onAssistantAction={vi.fn()}
+            onSelectGroup={vi.fn()} onCreateGroup={vi.fn()} onDeleteGroup={vi.fn()}
+            activity={{ visuals: new Map<number, ContactVisual>([[1, { state: "coding", label: "编程中" }], [2, visual]]),
+                approvals: new Set([3]), unread, error: "", acknowledge: undefined }}/>;
+    }
+
+    it("should keep the working row mounted until the final reply arrives and move it below approvals", async () => {
+        localStorage.setItem("butler-work-expanded", "true");
+        const previews = [{ assistantId: 2, conversationId: 12, messageId: 4, replyId: 4, unread: false, preview: "旧回复" }];
+        const finished = { state: "finished", label: "已完成", completion: true } as const;
+        const { container, rerender } = render(workList({ state: "streaming", label: "回复中" }, previews));
+        const rows = () => Array.from(container.querySelectorAll("[data-butler-active-id]"));
+        const [approval, coding, writing] = rows();
+        expect(writing).toHaveTextContent("写作工作中");
+        rerender(workList(finished, previews));
+        expect(rows()[2]).toBe(writing);
+        expect(writing).not.toHaveTextContent("已完成");
+        rerender(workList(finished, [{ ...previews[0], unread: true, replyId: 5, messageId: 5 }]));
+        expect(rows()[0]).toBe(approval);
+        expect(rows()[1]).toBe(writing);
+        expect(rows()[2]).toBe(coding);
+        await waitFor(() => expect(writing).toHaveTextContent(/^写作已完成$/));
+        rerender(workList(finished, [{ ...previews[0], replyId: 5, messageId: 5 }], 2));
+        expect(writing).not.toBeInTheDocument();
+    });
+
+    it("should release a held row if refreshed previews have no unread final reply", () => {
+        localStorage.setItem("butler-work-expanded", "true");
+        const previews = [{ assistantId: 2, conversationId: 12, messageId: 4, preview: "进度" }];
+        const finished = { state: "celebrate", label: "全部完成", completion: true } as const;
+        const { rerender } = render(workList({ state: "celebrate", label: "正在做最后检查" }, previews));
+        const row = screen.getByRole("button", { name: "切换到 写作" });
+        rerender(workList(finished, previews));
+        expect(row).toHaveTextContent("工作中");
+        rerender(workList(finished, [{ ...previews[0], unread: true }]));
+        expect(row).not.toBeInTheDocument();
+    });
+
+    it.each(["failed", "blocked", "idle"] as const)("should not retain a working row after %s", state => {
+        localStorage.setItem("butler-work-expanded", "true");
+        const { rerender } = render(workList({ state: "working", label: "执行中" }, []));
+        const row = screen.getByRole("button", { name: "切换到 写作" });
+        rerender(workList({ state, label: "" }, []));
+        expect(row).not.toBeInTheDocument();
     });
 
     it("should keep approvals and final replies above working rows when collapsing and switching tabs", async () => {
