@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import VirtuosoMessageList, { getVirtuosoRowMinHeight, retainedReleaseSliceStart, retainedSliceStart, retainedTailStart } from "./VirtuosoMessageList";
 import * as sendSlide from "./sendScrollSequence";
 import * as sentBubble from "./sentBubbleAnimation";
+import { LAST_REPLY_CONTAINER_MIN_HEIGHT } from "./layoutConstants";
 import type { Message } from "@/data/Conversation";
 
 const virtuosoMockState = vi.hoisted(() => ({
@@ -126,6 +127,26 @@ describe("VirtuosoMessageList row height reservation", () => {
         expect(
             getVirtuosoRowMinHeight(0, { estimatedHeight: 240 }),
         ).toBe(240);
+    });
+
+    it("should reserve the last turn for only the newest reset until the first message is sent", () => {
+        const props = makeProps([]);
+        const resetHistory = [-1, -2].map(id => makeMessage({
+            id, message_type: "butler_reset", content: "已清空上下文",
+        }));
+        const view = render(<VirtuosoMessageList {...props} resetHistory={resetHistory} />);
+        const [older, latest] = view.container.querySelectorAll<HTMLElement>("[data-reset-row]");
+        expect(older.style.minHeight).toBe("");
+        expect(latest.style.minHeight).toBe(LAST_REPLY_CONTAINER_MIN_HEIGHT);
+        expect(latest.parentElement?.style.paddingBottom).toBe("0px");
+
+        view.rerender(<VirtuosoMessageList {...props} resetHistory={resetHistory}
+            allDisplayMessages={[makeMessage({ id: 3, message_type: "user" })]} />);
+        expect(latest.isConnected).toBe(true);
+        expect(latest.style.minHeight).toBe("");
+        const turn = document.getElementById("last-reply-container")!;
+        expect(turn.style.minHeight).toBe(LAST_REPLY_CONTAINER_MIN_HEIGHT);
+        expect(turn).toContainElement(screen.getByTestId("message-3"));
     });
 
     it("should not remount the previous turn when the next message is sent", () => {
@@ -1105,6 +1126,26 @@ describe("VirtuosoMessageList send ownership", () => {
         expect(fixture.container.scrollTop).toBe(1600);
         expect(bubble).not.toHaveBeenCalled();
         expect(fixture.container.querySelector('[data-aipp-initial-bottom-positioning="true"]')).toBeNull();
+        fixture.unmount();
+    });
+
+    it("should slide only a fresh reset and stop when the first new message arrives", () => {
+        const cancel = vi.fn();
+        const slide = vi.spyOn(sendSlide, "startResetScroll").mockReturnValue(cancel);
+        const old = makeMessage({ id: 42, message_type: "user" });
+        const notice = makeMessage({ id: -2, message_type: "butler_reset", conversation_id: 1 });
+        const fixture = setup([old]);
+        fixture.update([], { conversationId: "2", resetHistory: [old, notice] });
+        expect(slide).toHaveBeenCalledWith(fixture.container, notice.id, expect.objectContaining({ anchorId: "42" }));
+        fixture.update([], { conversationId: "2", resetHistory: [old, { ...notice }] });
+        expect(cancel).not.toHaveBeenCalled();
+        fixture.update([makeMessage({ id: 43, conversation_id: 2, message_type: "user" })],
+            { conversationId: "2", resetHistory: [old, notice] });
+        expect(cancel).toHaveBeenCalledOnce();
+        fixture.update([], { conversationId: "3" });
+        fixture.update([], { conversationId: "2" });
+        fixture.update([], { conversationId: "2", resetHistory: [old, notice] });
+        expect(slide).toHaveBeenCalledOnce();
         fixture.unmount();
     });
 

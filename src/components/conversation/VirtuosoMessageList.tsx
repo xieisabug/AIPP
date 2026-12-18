@@ -34,7 +34,7 @@ import {
     followScrollContainerBottom,
     pinScrollContainerToBottom,
 } from "./pinScrollToBottom";
-import { startSendScrollSequence } from "./sendScrollSequence";
+import { startResetScroll, startSendScrollSequence } from "./sendScrollSequence";
 import {
     findFirstLiveSuffixIndex,
     useMessageListElements,
@@ -613,6 +613,19 @@ const ActiveMessageList: React.FC<VirtuosoMessageListProps> = ({
     }, [navigationRequest, conversationId, stopSendScroll]);
 
     const effectiveScrollParent = scrollParent ?? scrollContainerRef.current;
+    const previousConversationId = useRef(conversationId);
+    const resetNotice = resetHistory?.at(-1);
+    const empty = messageListProps.allDisplayMessages.length === 0;
+    useLayoutEffect(() => {
+        const previous = previousConversationId.current;
+        previousConversationId.current = conversationId;
+        // Only a live reset immediately links the new conversation to the one
+        // just displayed. Opening a contact or fetching older pages must not replay it.
+        if (previous === conversationId || !empty || !effectiveScrollParent || pendingScrollMessageId !== null
+            || resetNotice?.message_type !== "butler_reset" || resetNotice.conversation_id !== Number(previous)) return;
+        return startResetScroll(effectiveScrollParent, resetNotice.id, sendLayoutSnapshotRef.current);
+    }, [conversationId, empty, effectiveScrollParent, pendingScrollMessageId, resetNotice?.id]);
+
     const mountOpening = useCallback((id: number) => {
         const index = historyItems.findIndex(item => itemMatchesMessageId(item, id));
         if (index >= 0) virtuosoRef.current?.scrollToIndex({ index, align: "start", behavior: "auto" });
@@ -1395,8 +1408,10 @@ const ActiveMessageList: React.FC<VirtuosoMessageListProps> = ({
     // 与 retainHistory 分支保持同一 DOM 结构（wrapper > footer）：首轮转入 history 时
     // 不会整棵重挂载所有消息（那一下的主线程卡顿正好落在发送动画上），发送滑动也需要 wrapper。
     if (historyItems.length === 0) {
+        // 重置提示已占据最后一屏，空的消息容器不能再和末尾锚点多隔一个 gap。
         return (
-            <SendLayoutSnapshot {...snapshotProps} style={initialBottomPositioningStyle}>
+            <SendLayoutSnapshot {...snapshotProps} style={initialBottomPositioningStyle}
+                className={resetHistory?.length ? "empty:hidden" : undefined}>
                 <VirtuosoLiveFooter context={{ liveItems }} />
             </SendLayoutSnapshot>
         );

@@ -4,7 +4,7 @@ import { isSendMotionRunning } from "./sendMotion";
 import MessageItem from "../MessageItem";
 import { ButlerQuoteContext } from "../butler/ButlerQuote";
 import { exchangeEntry } from "./useMessageListElements";
-import { LAST_REPLY_CONTAINER_BOTTOM_SPACER_PX } from "./layoutConstants";
+import { LAST_REPLY_CONTAINER_MIN_HEIGHT } from "./layoutConstants";
 import { findVisibleRange, VIRTUAL_ROW_GAP_PX as GAP } from "./virtualizedMessageListLayout";
 
 interface Props {
@@ -16,12 +16,14 @@ interface Props {
     actions?: (row: Message) => React.ReactNode;
 }
 
-const HistoryRow = memo(function HistoryRow({ row, highlighted, actions }: {
+const HistoryRow = memo(function HistoryRow({ row, highlighted, actions, latestReset }: {
     actions: Props["actions"];
     row: Message;
     highlighted: boolean;
+    latestReset: boolean;
 }) {
-    return <div className="flow-root shrink-0" data-reset-row={row.id}>
+    return <div className="flow-root shrink-0" data-reset-row={row.id}
+        style={latestReset ? { minHeight: LAST_REPLY_CONTAINER_MIN_HEIGHT } : undefined}>
         {row.message_type === "butler_reset" ? (
             <div className="flex items-center justify-center gap-3 py-1 text-xs text-muted-foreground"
                 data-aipp-slot="butler-context-reset">
@@ -47,6 +49,7 @@ export class ResetHistoryPrefix extends React.PureComponent<Props, Range> {
     private layout = { heights: [] as number[], tops: [0], totalHeight: 0 };
     private dirtyFrom = 0;
     private indexed?: Message[];
+    private expandedResetId?: number;
     private anchor?: Anchor;
     private resize = new ResizeObserver(() => {
         this.restore(this.anchor);
@@ -55,8 +58,17 @@ export class ResetHistoryPrefix extends React.PureComponent<Props, Range> {
     });
 
     private index() {
-        const rows = this.props.rows;
+        const { rows, empty } = this.props;
         const { heights, tops } = this.layout;
+        const last = rows.at(-1);
+        const expandedResetId = empty && last?.message_type === "butler_reset" ? last.id : undefined;
+        if (this.expandedResetId !== expandedResetId) {
+            // Sending while reading older history can leave the reset row unmounted.
+            // Drop its viewport-sized measurement before calculating the new padding.
+            if (this.expandedResetId !== undefined) this.heights.delete(this.expandedResetId);
+            this.expandedResetId = expandedResetId;
+            this.dirtyFrom = 0;
+        }
         if (this.indexed !== rows) {
             this.indexed = rows;
             this.dirtyFrom = 0;
@@ -133,13 +145,13 @@ export class ResetHistoryPrefix extends React.PureComponent<Props, Range> {
     }
 
     private onScroll = () => {
-        const { container, empty } = this.props;
+        const { container } = this.props;
         const root = this.root.current;
         if (!root || !container || !container.clientHeight) return;
         this.anchor = this.capture();
         if (container.dataset.sendPhase || isSendMotionRunning()) return;
         const viewport = container.getBoundingClientRect();
-        const bottom = root.getBoundingClientRect().bottom - (empty ? LAST_REPLY_CONTAINER_BOTTOM_SPACER_PX : 0);
+        const bottom = root.getBoundingClientRect().bottom;
         const { startIndex, endIndex } = findVisibleRange(
             this.index(), bottom - viewport.bottom, container.clientHeight, OVERSCAN,
         );
@@ -186,17 +198,18 @@ export class ResetHistoryPrefix extends React.PureComponent<Props, Range> {
     }
 
     render() {
-        const { rows, highlight, empty, actions } = this.props;
+        const { rows, highlight, actions } = this.props;
         const { tops, totalHeight } = this.index();
         const range = this.searchRange() ?? this.state;
         const skip = Math.min(range.skip, rows.length - 1);
         const end = Math.min(range.end, rows.length);
         return <div ref={this.root} className="flex flex-none flex-col" style={{
             gap: GAP, paddingTop: end === rows.length ? 0 : totalHeight + GAP - tops[end],
-            paddingBottom: tops[skip] + (empty ? LAST_REPLY_CONTAINER_BOTTOM_SPACER_PX : 0),
+            paddingBottom: tops[skip],
         }}>
             {rows.slice(rows.length - end, rows.length - skip).map(row => (
-                <HistoryRow key={row.id} row={row} actions={actions} highlighted={highlight.has(row.id)} />
+                <HistoryRow key={row.id} row={row} actions={actions} highlighted={highlight.has(row.id)}
+                    latestReset={row.id === this.expandedResetId} />
             ))}
         </div>;
     }

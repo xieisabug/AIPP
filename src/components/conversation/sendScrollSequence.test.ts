@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { startSendScrollSequence } from './sendScrollSequence';
+import { startResetScroll, startSendScrollSequence } from './sendScrollSequence';
 import { isSendMotionRunning } from './sendMotion';
 
 function setup(butlerBubbleMotion = false) {
@@ -24,6 +24,31 @@ beforeEach(() => {
 });
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();document.body.innerHTML='';});
 describe('send entry then native scroll',()=>{
+    it('should keep the old message in place and slide the reset notice to the same top offset as a send', () => {
+        const container = document.createElement('div');
+        const previous = document.createElement('div');
+        const notice = document.createElement('div');
+        previous.dataset.resetRow = '42';
+        notice.dataset.resetRow = '-2';
+        container.append(previous, notice);
+        Object.defineProperties(container, { scrollHeight: { value: 1000 }, clientHeight: { value: 400 } });
+        container.scrollTop = 600;
+        container.getBoundingClientRect = () => ({ top: 50 } as DOMRect);
+        previous.getBoundingClientRect = () => ({ top: 530 - container.scrollTop } as DOMRect);
+        notice.getBoundingClientRect = () => ({ top: 658 - container.scrollTop } as DOMRect);
+        startResetScroll(container, -2, {
+            height: 800, scrollHeight: 800, scrollTop: 400, viewportHeight: 400, anchorId: '42', anchorTop: 80,
+        });
+        expect(previous.getBoundingClientRect().top).toBe(130);
+        expect(container.dataset.sendPhase).toBe('scroll');
+        vi.advanceTimersByTime(140);
+        expect(container.scrollTop).toBeGreaterThan(400);
+        expect(container.scrollTop).toBeLessThan(600);
+        vi.advanceTimersByTime(400);
+        expect(notice.getBoundingClientRect().top).toBe(58);
+        expect(container.dataset.sendPhase).toBeUndefined();
+    });
+
     it('keeps the scrollbar still during entry then traverses intermediate positions',()=>{
         const {container,complete}=setup();
         vi.advanceTimersByTime(140); expect(container.scrollTop).toBe(0);

@@ -46,6 +46,25 @@ it("should keep a bounded DOM when reaching a search hit in thousands of archive
     expect(view.container.querySelectorAll("[data-reset-row]").length).toBeLessThan(20);
 });
 
+it("should release the reset height when sending from a distant history search hit", () => {
+    const container = document.createElement("div");
+    const rows = Array.from({ length: 30 }, (_, id) => ({
+        id, message_type: id === 29 ? "butler_reset" : "user", content: String(id),
+    }) as Message);
+    const tree = (empty: boolean, target: number | null) => <ResetHistoryPrefix
+        container={container} rows={rows} highlight={new Set()} target={target} empty={empty} />;
+    const view = render(tree(true, null));
+    const notice = view.getByText("29").parentElement!;
+    const root = notice.parentElement!;
+    notice.getBoundingClientRect = () => ({ height: 704 } as DOMRect);
+    view.rerender(tree(true, null));
+    view.rerender(tree(true, 1));
+    expect(notice.isConnected).toBe(false);
+    const before = parseFloat(root.style.paddingBottom);
+    view.rerender(tree(false, 1));
+    expect(before - parseFloat(root.style.paddingBottom)).toBe(704 - 24);
+});
+
 it("should hold the reading paragraph when an image above it loads inside the same bubble", () => {
     let resize!: () => void;
     vi.stubGlobal("ResizeObserver", class {

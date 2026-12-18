@@ -2,23 +2,41 @@ import { sendRowSelector } from "@/utils/composerMessage";
 import { BUTLER_BUBBLE_ENTRY_MS, playButlerSentBubble } from './butlerBubbleAnimation';
 import type { SendLayout } from './SendLayoutSnapshot';
 import { holdForSendMotion } from './sendMotion';
+import { LAST_REPLY_TOP_OFFSET_PX } from './layoutConstants';
 import { playSentBubbleAnimation, SENT_BUBBLE_ANIMATION_MS } from './sentBubbleAnimation';
 
 export const SEND_SCROLL_DURATION_MS = 260;
 const SETTLE_MS = 120;
 const ease = (t: number) => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 
+/** The reset prefix mounts at the bottom. Restore the previous visible row before
+ * the first paint, then use the same native slide without a message bubble entry. */
+export function startResetScroll(container: HTMLDivElement, resetId: number, layout: SendLayout | null) {
+    const resetRow = container.querySelector<HTMLElement>(`[data-reset-row="${resetId}"]`);
+    if (!resetRow || !container.clientHeight || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const anchor = layout?.anchorId
+        ? container.querySelector<HTMLElement>(`[data-reset-row="${layout.anchorId}"]`)
+        : null;
+    const viewportTop = container.getBoundingClientRect().top;
+    // When the old viewport was far above the mounted tail, limit the slide to one screen.
+    const distance = anchor && layout?.anchorTop !== undefined
+        ? layout.anchorTop - (anchor.getBoundingClientRect().top - viewportTop)
+        : container.clientHeight;
+    if (distance <= 0) return;
+    container.scrollTop -= Math.min(distance, container.clientHeight);
+    return startSendScrollSequence({ container, resetRow, onComplete: () => {}, onUserRelease: () => {} });
+}
+
 /** Keep native scroll position and content in the same coordinate system. */
-export function startSendScrollSequence({ container, content, previousLayout, messageId, butlerBubbleMotion = false, onComplete, onUserRelease, onScrollStateChange }: {
+export function startSendScrollSequence({ container, content, previousLayout, messageId, resetRow, butlerBubbleMotion = false, onComplete, onUserRelease, onScrollStateChange }: {
     container: HTMLDivElement;
     content?: HTMLDivElement | null;
     previousLayout?: SendLayout | null;
-    messageId: number | string;
     butlerBubbleMotion?: boolean;
     onComplete: () => void;
     onUserRelease: () => void;
     onScrollStateChange?: (container: HTMLDivElement) => void;
-}): () => void {
+} & ({ messageId: number | string; resetRow?: never } | { resetRow: HTMLElement; messageId?: never })): () => void {
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
     // Defer conversation re-renders (e.g. confirming the optimistic bubble) until the motion ends.
     const releaseMotion = holdForSendMotion();
@@ -80,11 +98,15 @@ export function startSendScrollSequence({ container, content, previousLayout, me
     let destination = from;
     let duration = SEND_SCROLL_DURATION_MS;
     let stableSince: number | null = null;
-    container.dataset.sendPhase = reduced ? 'scroll' : 'entry';
-    const entryDuration = butlerBubbleMotion ? BUTLER_BUBBLE_ENTRY_MS : SENT_BUBBLE_ANIMATION_MS;
-    const stopBubble = butlerBubbleMotion
-        ? playButlerSentBubble(container, messageId)
-        : playSentBubbleAnimation(container, messageId);
+    container.dataset.sendPhase = reduced || resetRow ? 'scroll' : 'entry';
+    let entryDuration = 0;
+    let stopBubble: (() => void) | undefined;
+    if (messageId !== undefined) {
+        entryDuration = butlerBubbleMotion ? BUTLER_BUBBLE_ENTRY_MS : SENT_BUBBLE_ANIMATION_MS;
+        stopBubble = butlerBubbleMotion
+            ? playButlerSentBubble(container, messageId)
+            : playSentBubbleAnimation(container, messageId);
+    }
     const synchronizeEntry = () => {
         if (!stopped && scrollStarted === null && !reduced) {
             container.scrollTop = from;
@@ -99,6 +121,7 @@ export function startSendScrollSequence({ container, content, previousLayout, me
     if (content) entryResize?.observe(content);
     entryResize?.observe(container);
     const bubbleReady = () => {
+        if (resetRow) return true;
         const bubble = container.querySelector<HTMLElement>(sendRowSelector(messageId))?.lastElementChild;
         if (!bubble) return true;
         if (butlerBubbleMotion && Array.from(bubble.children).some(child => Number.parseFloat(getComputedStyle(child).opacity) < .99)) return false;
@@ -106,10 +129,10 @@ export function startSendScrollSequence({ container, content, previousLayout, me
         return !Number.isFinite(opacity) || opacity >= .99;
     };
     const target = () => {
-        const row = container.querySelector<HTMLElement>(sendRowSelector(messageId));
+        const row = resetRow ?? container.querySelector<HTMLElement>(sendRowSelector(messageId));
         if (!row) return null;
         return Math.max(0, Math.min(container.scrollHeight - container.clientHeight + (animateHeight ? finalHeight - content!.getBoundingClientRect().height : 0),
-            container.scrollTop + row.getBoundingClientRect().top - container.getBoundingClientRect().top - 8 - displayedOffset));
+            container.scrollTop + row.getBoundingClientRect().top - container.getBoundingClientRect().top - LAST_REPLY_TOP_OFFSET_PX - displayedOffset));
     };
     const cleanup = () => {
         if (stopped) return;
@@ -117,7 +140,7 @@ export function startSendScrollSequence({ container, content, previousLayout, me
         cancelAnimationFrame(frame);
         entryMutation.disconnect();
         entryResize?.disconnect();
-        stopBubble();
+        stopBubble?.();
         if (animateHeight) {
             content!.style.height = savedHeight;
             content!.style.overflow = savedOverflow;

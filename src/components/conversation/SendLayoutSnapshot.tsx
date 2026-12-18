@@ -20,13 +20,15 @@ export class SendLayoutSnapshot extends React.Component<React.HTMLAttributes<HTM
         if (!wrapperRef.current || !container) return null;
         if (syncing && (isSendMotionRunning() || container.dataset.sendPhase)) return null;
         const viewport = container.getBoundingClientRect();
-        const anchor = [...container.querySelectorAll<HTMLElement>('[data-message-item]')].filter(row => {
+        // A second reset can follow before any new message. Measure the visible
+        // divider itself, not the viewport-sized space reserved below it.
+        const anchor = [...container.querySelectorAll<HTMLElement>('[data-message-item], [data-aipp-slot="butler-context-reset"]')].filter(row => {
             if (row.parentElement?.closest('[data-message-item]')) return false;
             const rect = row.getBoundingClientRect();
             return rect.bottom > viewport.top && rect.top < viewport.bottom;
         }).at(-1);
         const layout = {
-            anchorId: anchor?.dataset.messageId,
+            anchorId: anchor?.dataset.messageId ?? anchor?.parentElement?.dataset.resetRow,
             anchorTop: anchor ? anchor.getBoundingClientRect().top - viewport.top : undefined,
             height: wrapperRef.current.getBoundingClientRect().height,
             scrollTop: container.scrollTop,
