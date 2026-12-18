@@ -1,7 +1,7 @@
 {
   "name": "ai-assistant",
   "private": true,
-  "version": "1.9.2",
+  "version": "1.10.0",
   "type": "module",
   "packageManager": "pnpm@10.17.0",
   "scripts": {
