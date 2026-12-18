@@ -489,12 +489,12 @@ pub(super) fn native_turn_result(
     user_msg_id: i64,
 ) -> Result<Option<ExecutionOutput>> {
     let reply = ai::agent_driver::unattended::finished_reply(conn, session, user_msg_id)?;
-    let Some((_, kind, content)) = reply else { return Ok(None) };
-    ensure!(kind != "error", "原生 Agent 执行失败：{content}");
+    let Some(reply) = reply else { return Ok(None) };
+    ensure!(reply.message_type != "error", "原生 Agent 执行失败：{}", reply.content);
     let tool_calls_total = conn
         .query_row("SELECT count(*) FROM mcp_tool_call WHERE conversation_id=?1", [session], |r| r.get(0))
         .unwrap_or(0);
-    Ok(Some(ExecutionOutput { final_text: content, tool_calls_total }))
+    Ok(Some(ExecutionOutput { final_text: reply.content, tool_calls_total }))
 }
 
 async fn release_native_session(app: &AppHandle, conversation_id: i64) {

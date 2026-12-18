@@ -119,19 +119,31 @@ pub(crate) async fn stop_background_turn(app: &tauri::AppHandle, conversation_id
     }
 }
 
+pub(crate) struct FinishedReply {
+    pub message_id: i64,
+    pub message_type: String,
+    pub content: String,
+    pub metadata_json: Option<String>,
+}
+
 /// 同一轮可能先有中间回复再失败，必须按消息顺序一起查成功和失败终态。
 pub(crate) fn finished_reply(
     conn: &rusqlite::Connection,
     conversation_id: i64,
     user_message_id: i64,
-) -> rusqlite::Result<Option<(i64, String, String)>> {
+) -> rusqlite::Result<Option<FinishedReply>> {
     use rusqlite::OptionalExtension;
     conn.query_row(
-        "SELECT id, message_type, content FROM message
+        "SELECT id, message_type, content, metadata_json FROM message
          WHERE conversation_id = ?1 AND parent_id = ?2 AND message_type IN ('response', 'error') AND finish_time IS NOT NULL
          ORDER BY id DESC LIMIT 1",
         rusqlite::params![conversation_id, user_message_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok(FinishedReply {
+            message_id: row.get(0)?,
+            message_type: row.get(1)?,
+            content: row.get(2)?,
+            metadata_json: row.get(3)?,
+        }),
     )
     .optional()
 }

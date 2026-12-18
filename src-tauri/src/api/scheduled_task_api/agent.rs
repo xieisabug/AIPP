@@ -14,8 +14,12 @@ use super::{
     log_task_message, suppress_completion_notification, RunError, ScheduledRunOutcome,
     AGENTIC_LOOP_TOTAL_TIMEOUT_SECS,
 };
-use crate::api::ai::agent_driver::unattended::{release_background_session, stop_background_turn, OPERATION_FALLBACK_PROMPT};
+use crate::api::ai::agent_driver::unattended::{
+    release_background_session, stop_background_turn, FinishedReply, OPERATION_FALLBACK_PROMPT,
+};
 use crate::api::assistant_api::AssistantDetail;
+use crate::api::conversation_api::strip_mcp_tool_call_segments;
+use crate::db::butler_execution::agent_final_text;
 use crate::db::conversation_db::{Conversation, ConversationDatabase, Repository};
 use crate::db::scheduled_task_db::{ScheduledTask, ScheduledTaskDatabase, RUN_CANCELLED};
 use crate::scheduler::{agent_run, expr};
@@ -34,7 +38,7 @@ pub(super) struct AgentRun<'a> {
 }
 
 enum Ending {
-    Finished { message_id: i64, message_type: String, content: String },
+    Finished(FinishedReply),
     Cancelled,
     Timeout,
 }
@@ -152,7 +156,9 @@ pub(super) async fn execute(run: AgentRun<'_>, mut system_prompt: String, task_p
     }
     release_background_session(app, conversation_id).await;
 
-    let outcome = into_outcome(app, ending, conversation_id, run.driver, &run.task.deliver_policy);
+    let outcome = into_outcome(ending, conversation_id, run.driver, &run.task.deliver_policy, || {
+        partial_reply(app, conversation_id)
+    });
     log_task_message(app, run.task.id, run.run_id, "loop_done", format!("status={}, end_reason={}", outcome.status, outcome.end_reason));
     if let Some(text) = outcome.text.as_deref().filter(|t| !t.is_empty()) {
         log_task_message(app, run.task.id, run.run_id, "response", text);
@@ -170,9 +176,9 @@ async fn wait_for_turn(app: &tauri::AppHandle, conversation_id: i64, user_messag
         if Instant::now() >= deadline {
             return Ending::Timeout;
         }
-        if let Some((message_id, message_type, content)) = finished_reply(app, conversation_id, user_message_id) {
-            if !activity.get_runtime_state(conversation_id).await.is_running {
-                return Ending::Finished { message_id, message_type, content };
+        if !activity.get_runtime_state(conversation_id).await.is_running {
+            if let Some(reply) = finished_reply(app, conversation_id, user_message_id) {
+                return Ending::Finished(reply);
             }
         }
         tokio::select! {
@@ -183,7 +189,7 @@ async fn wait_for_turn(app: &tauri::AppHandle, conversation_id: i64, user_messag
 }
 
 /// 这一轮最后一条已结束的回复（失败时智能体会把它改成 `error`）。
-pub(super) fn finished_reply(app: &tauri::AppHandle, conversation_id: i64, user_message_id: i64) -> Option<(i64, String, String)> {
+pub(super) fn finished_reply(app: &tauri::AppHandle, conversation_id: i64, user_message_id: i64) -> Option<FinishedReply> {
     let conn = ConversationDatabase::new(app).ok()?.get_connection().ok()?;
     crate::api::ai::agent_driver::unattended::finished_reply(&conn, conversation_id, user_message_id)
         .ok().flatten()
@@ -199,35 +205,39 @@ fn partial_reply(app: &tauri::AppHandle, conversation_id: i64) -> Option<String>
             |row| row.get(0),
         )
         .ok()?;
-    let text = reply_text(&content);
+    let text = strip_mcp_tool_call_segments(&content);
     (!text.is_empty()).then_some(text)
 }
 
-fn reply_text(content: &str) -> String {
-    crate::api::conversation_api::strip_mcp_tool_call_segments(content).trim().to_string()
-}
-
-fn into_outcome(app: &tauri::AppHandle, ending: Ending, conversation_id: i64, driver: &str, policy: &str) -> ScheduledRunOutcome {
+fn into_outcome(
+    ending: Ending,
+    conversation_id: i64,
+    driver: &str,
+    policy: &str,
+    partial_reply: impl FnOnce() -> Option<String>,
+) -> ScheduledRunOutcome {
     let base = ScheduledRunOutcome {
         conversation_id: Some(conversation_id),
         llm_model_name: Some(driver.to_string()),
         ..ScheduledRunOutcome::failed("error", String::new(), None)
     };
     match ending {
-        Ending::Finished { message_id, message_type, content } if message_type == "error" => ScheduledRunOutcome {
-            final_message_id: Some(message_id),
-            error: Some(format!("智能体执行失败：{}", content.trim())),
+        Ending::Finished(reply) if reply.message_type == "error" => ScheduledRunOutcome {
+            final_message_id: Some(reply.message_id),
+            error: Some(format!("智能体执行失败：{}", reply.content.trim())),
             ..base
         },
-        Ending::Finished { message_id, content, .. } => {
-            let text = reply_text(&content);
-            ScheduledRunOutcome { final_message_id: Some(message_id), ..base }.finish_reply(&text, policy)
+        Ending::Finished(reply) => {
+            // 最终答复的字符偏移基于含进度和工具片段的原文。明确为空时不能回退到进度文字。
+            let answer = agent_final_text(&reply.content, reply.metadata_json.as_deref()).unwrap_or(reply.content);
+            let text = strip_mcp_tool_call_segments(&answer);
+            ScheduledRunOutcome { final_message_id: Some(reply.message_id), ..base }.finish_reply(&text, policy)
         }
         Ending::Cancelled => ScheduledRunOutcome {
             status: RUN_CANCELLED.to_string(),
             end_reason: "cancelled".to_string(),
             error: Some("任务已手动停止，已产生的外部操作无法撤回".to_string()),
-            text: partial_reply(app, conversation_id),
+            text: partial_reply(),
             ..base
         },
         Ending::Timeout => ScheduledRunOutcome {
@@ -235,8 +245,12 @@ fn into_outcome(app: &tauri::AppHandle, ending: Ending, conversation_id: i64, dr
             error: Some(format!(
                 "执行超时：超过总时限 {AGENTIC_LOOP_TOTAL_TIMEOUT_SECS}s，任务未完成，已产生的外部操作无法撤回"
             )),
-            text: partial_reply(app, conversation_id),
+            text: partial_reply(),
             ..base
         },
     }
 }
+
+#[cfg(test)]
+#[path = "agent_tests.rs"]
+mod tests;

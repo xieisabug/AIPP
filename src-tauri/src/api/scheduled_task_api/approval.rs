@@ -86,8 +86,8 @@ impl Session {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                 if !activity.get_runtime_state(self.id).await.is_running {
-                    if let Some((_, kind, text)) = agent::finished_reply(app, self.id, user.id) {
-                        return if kind == "error" { Err(text) } else { Ok(()) };
+                    if let Some(reply) = agent::finished_reply(app, self.id, user.id) {
+                        return if reply.message_type == "error" { Err(reply.content) } else { Ok(()) };
                     }
                 }
             }
