@@ -85,6 +85,7 @@ export default function ContactDirectory({ rows, selected, jump, onCreateGroup, 
                     {sections.filter(f => f !== current).map(f =>
                         <ContextMenuItem key={f.id} onSelect={() => model.move([id], f.id)}>{f.name}</ContextMenuItem>)}
                     {current && <ContextMenuItem onSelect={() => model.move([id], null)}>移出分组</ContextMenuItem>}
+                    {sections.length > 0 && <ContextMenuSeparator/>}
                     <ContextMenuItem onSelect={() => setEditor({ kind, selected: id })}>新建分组</ContextMenuItem>
                 </ContextMenuSubContent>
             </ContextMenuSub>

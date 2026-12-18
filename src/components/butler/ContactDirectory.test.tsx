@@ -141,12 +141,30 @@ it("should isolate the tabs, move across folders and restore favorite shortcuts 
     expect(screen.getAllByText("group:1")).toHaveLength(2);
 });
 
-it("should let the context menu receive clicks without starting a row drag", async () => {
+function renderContactMenu() {
     const contact = { ...rows[0], render: (menu: React.ReactNode) => <ContextMenu>
         <ContextMenuTrigger>开发</ContextMenuTrigger>
         <ContextMenuContent>{menu}</ContextMenuContent>
     </ContextMenu> };
     render(<nav><ContactDirectory rows={[contact]} onCreateGroup={vi.fn()} renderAddAssistant={() => null}/></nav>);
+}
+
+it.each([false, true])("separates new folder only when move options exist (has folders: %s)", async hasFolders => {
+    if (hasFolders) saved.folders.push({ id: "dev", kind: "assistant", name: "开发组", members: [] });
+    renderContactMenu();
+    fireEvent.contextMenu(await screen.findByText("开发"));
+    fireEvent.keyDown(await screen.findByText("移动到"), { key: "ArrowRight" });
+    const create = await screen.findByRole("menuitem", { name: "新建分组" });
+    if (hasFolders) {
+        expect(create.previousElementSibling).toHaveAttribute("role", "separator");
+        expect(create.previousElementSibling?.previousElementSibling).toHaveTextContent("开发组");
+    } else {
+        expect(create.previousElementSibling).toBeNull();
+    }
+});
+
+it("should let the context menu receive clicks without starting a row drag", async () => {
+    renderContactMenu();
     fireEvent.contextMenu(await screen.findByText("开发"));
     const star = await screen.findByText("设为特别关心");
     const capture = vi.fn();
