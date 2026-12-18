@@ -294,7 +294,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 </ConversationDraftPreview>
             </button>
         </div>
-        <nav aria-label="助手联系人" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3">
+        <nav aria-label="助手联系人" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3 thin-scrollbar [scrollbar-gutter:stable]">
             {error && <button onClick={onRefresh} className="px-2 py-1 text-xs text-destructive">刷新联系人</button>}
             {activeEntries.length > 0 && <div data-aipp-slot="butler-active-summary" className="mb-2 shrink-0">
                 {workingCount > 0

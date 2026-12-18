@@ -72,7 +72,20 @@ describe("ButlerContactList", () => {
         expect(screen.getByRole("button", { name: /管理/ })).toBeInTheDocument();
     });
 
-    it("should open settings and show a downloading update beside it in the contact list", async () => {
+    it("should show a downloading update beside settings in the desktop rail footer", async () => {
+        mockInvokeHandler("get_platform", () => "windows");
+        mockInvokeHandler("get_app_update_status", () => ({ revision: 1, version: "2.0", phase: "downloading" }));
+        const onOpenSettings = vi.fn();
+        render(<ButlerAppActions ready onOpenSettings={onOpenSettings} />);
+
+        const update = await screen.findByRole("button", { name: /正在下载/ });
+        const settings = screen.getByRole("button", { name: "总管家设置" });
+        expect(settings.nextElementSibling).toBe(update);
+        fireEvent.click(settings);
+        expect(onOpenSettings).toHaveBeenCalledOnce();
+    });
+
+    it("should keep settings before search and hide update progress when the platform is unknown", async () => {
         const onOpenSettings = vi.fn();
         mockInvokeHandler("get_app_update_status", () => ({ revision: 1, version: "2.0", phase: "downloading" }));
         render(<ButlerContactList
@@ -94,12 +107,13 @@ describe("ButlerContactList", () => {
             activity={{ visuals: new Map(), approvals: new Set(), error: "", acknowledge: undefined }}
         />);
 
+        // 等待平台查询和后续 effect 完成，避免只检查首帧。
+        await act(async () => {});
         const settings = screen.getByRole("button", { name: "总管家设置" });
-        const update = await screen.findByRole("button", { name: /正在下载/ });
-        expect(settings.nextElementSibling).toBe(update);
+        expect(settings).toBeEnabled();
+        expect(screen.queryByRole("button", { name: /正在下载/ })).toBeNull();
         const search = screen.getByRole("button", { name: "搜索管家消息" });
         expect(settings.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-        expect(settings).not.toBeDisabled();
 
         fireEvent.click(settings);
         expect(onOpenSettings).toHaveBeenCalledOnce();
