@@ -15,7 +15,6 @@ export interface ContactRow {
     render: (menu: ReactNode) => ReactNode;
     unread: boolean;
     pending: boolean;
-    working: boolean;
 }
 
 interface Props {
@@ -120,7 +119,6 @@ export default function ContactDirectory({ rows, selected, jump, onCreateGroup, 
     </>;
     function header(id: string, name: string, members: ContactRow[]) {
         const expanded = open.includes(id);
-        const working = members.filter(row => row.working).length;
         return <button type="button" aria-expanded={expanded} aria-label={name}
             className="flex min-h-9 w-full items-center gap-1.5 rounded-lg px-1.5 text-left text-sm hover:bg-muted [@media(hover:none)]:min-h-11"
             onClick={() => model.expand([id], !expanded)}>
@@ -128,9 +126,6 @@ export default function ContactDirectory({ rows, selected, jump, onCreateGroup, 
             {id === starKey && <Star className="size-3.5 shrink-0 fill-amber-500 text-amber-500"/>}
             <span className="truncate" title={name}>{name}</span>
             {!expanded && signals(members)}
-            <span className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground" title={`${working} 个工作中，共 ${members.length} 个`}>
-                {working}/{members.length}
-            </span>
         </button>;
     }
     const sortableSections = sections.map(folder => {

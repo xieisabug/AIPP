@@ -194,7 +194,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 token: group.last_reply_seq,
             });
         }
-        return { id: rowId, label: group.name, render, pending: hasApproval || !!group.waiting_answer, working: isWorking, unread };
+        return { id: rowId, label: group.name, render, pending: hasApproval || !!group.waiting_answer, unread };
     });
 
     const assistantRows = contacts.map(assistant => {
@@ -236,7 +236,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 token: preview?.replyId,
             });
         }
-        return { id: rowId, label: assistant.name, render, pending: hasApproval || question, working: isWorking, unread: hasUnread };
+        return { id: rowId, label: assistant.name, render, pending: hasApproval || question, unread: hasUnread };
     });
 
     const priority = { approval: 0, question: 0, done: 1, working: 2 };

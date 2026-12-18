@@ -73,7 +73,7 @@ export function useContactFolders() {
         });
         if (newFolder) next.unshift(newFolder);
         save({ folders: next, stars });
-        if (target) expand([target]);
+        if (target && !newFolder) expand([target]);
     }
     function sort(ordered: string[]) {
         const byId = new Map(folders.map(folder => [folder.id, folder]));
