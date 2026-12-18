@@ -33,12 +33,22 @@ pub(crate) fn scheduled_tool_restriction(command: Option<&str>, tool: &str, para
     if command == Some(crate::vault::tool::COMMAND) {
         return Some("定时任务不使用个人保险箱；需要凭据的步骤请在最终回复里告诉用户".to_string());
     }
+    if command==Some("aipp:superadmin"){
+        let args:serde_json::Value=serde_json::from_str(parameters).unwrap_or_default();
+        let changes_schedule=|action:&serde_json::Value|action["action_id"].as_str().is_some_and(|id|
+            id.starts_with("schedule.")&&!matches!(id,"schedule.list"|"schedule.get"));
+        if tool=="superadmin_undo" || changes_schedule(&args)
+            || args["actions"].as_array().is_some_and(|items|items.iter().any(changes_schedule)){
+            return Some("无人值守时不能通过管理操作更改定时任务或撤销授权；请用 schedule_task 管理当前任务".into());
+        }
+    }
     if command != Some("aipp:agent") || tool != "schedule_task" {
         return None;
     }
     let args: serde_json::Value = serde_json::from_str(parameters).unwrap_or_default();
     match args["action"].as_str() {
         Some("list" | "get" | "runs") => None,
+        Some("update") if args.get("operations").is_some()=>Some("无人值守时不能修改操作授权".into()),
         Some("pause" | "update") if args["task_id"].as_i64() == Some(own_task_id) => None,
         Some("pause" | "update") => Some("定时任务运行中只能暂停或修改正在运行的这个任务本身".to_string()),
         _ => Some("定时任务运行中不能创建、删除、恢复或立即运行定时任务，也不能裁决其他操作".to_string()),
@@ -73,6 +83,19 @@ fn log(ctx: &GateContext<'_>, kind: &str, content: String) {
 }
 
 pub async fn admit(ctx: &GateContext<'_>, call_id: i64, progress: &str) -> Admission {
+    let result = review_call(ctx, call_id, progress).await;
+    if matches!(&result, Admission::Run(_)) {
+        if ctx.cancel.is_cancelled() {
+            return Admission::Refuse("本轮已停止".into());
+        }
+        if let Err(reason) = super::automation::check_ai_run(ctx.app, ctx.task) {
+            return Admission::Refuse(reason);
+        }
+    }
+    result
+}
+
+async fn review_call(ctx: &GateContext<'_>, call_id: i64, progress: &str) -> Admission {
     let resolved = MCPDatabase::new(ctx.app)
         .map_err(|e| e.to_string())
         .and_then(|db| {
@@ -94,11 +117,12 @@ pub async fn admit(ctx: &GateContext<'_>, call_id: i64, progress: &str) -> Admis
             "该操作{reason}，必须由用户亲自处理，定时任务不会执行。请在最终回复里告诉用户需要他亲自完成哪一步。"
         ));
     }
-    if call.conversation_id==ctx.conversation_id {
-        if let Some(reason) = crate::mcp::tool_grants::admit_call(ctx.app,&call,&server,Some(ctx.task)) {
-            log(ctx,"tool_grant",format!("{} / {}：{reason}",call.server_name,call.tool_name));
-            return Admission::Run(reason);
-        }
+    if call.conversation_id != ctx.conversation_id {
+        return Admission::Refuse("调用与运行会话不匹配".into());
+    }
+    if let Some(reason) = crate::mcp::tool_grants::admit_call(ctx.app, &call, &server, Some(ctx.task)) {
+        log(ctx, "tool_grant", format!("{} / {}：{reason}", call.server_name, call.tool_name));
+        return Admission::Run(reason);
     }
     let reason = match tool_review::review_unattended(ctx.app, ctx.conversation_id, call_id).await {
         UnattendedReview::Exempt => return Admission::Run("免审核工具".to_string()),
@@ -144,6 +168,9 @@ mod tests {
         assert!(check(serde_json::json!({"action": "pause", "task_id": 6})).is_none());
         assert!(check(serde_json::json!({"action": "update", "task_id": 6, "schedule": "every 2h"})).is_none());
         assert!(check(serde_json::json!({"action": "pause", "task_id": 7})).is_some());
+        assert!(check(serde_json::json!({"action":"update","task_id":6,"operations":{}})).is_some());
+        let batch=r#"{"actions":[{"action_id":"schedule.create"}]}"#;
+        assert!(scheduled_tool_restriction(Some("aipp:superadmin"),"superadmin_batch",batch,6).is_some());
         for action in ["create", "delete", "resume", "run_now", "decide"] {
             assert!(check(serde_json::json!({"action": action, "task_id": 6})).is_some(), "{action}");
         }

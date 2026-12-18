@@ -1,3 +1,4 @@
+import { ScheduleResult } from "./schedule/ScheduleResult";
 import { toolDecisionLabel } from "@/utils/toolOutcome";
 import { AskPresentationContext, isAskDelivery } from "./ask/AskPresentationContext";
 import ButlerInteractionResult from "./butler/ButlerInteractionResult";
@@ -109,6 +110,14 @@ const McpToolCallRenderer: React.FC<McpToolComponentProps> = (props) => {
         if (props.status === "failed" && !state?.call_id && !props.callId) return renderDefaultMcpToolCall(props);
         if (!isAskDelivery(name)) return null;
         if (isButlerInteractionTool(name)) return <ButlerInteractionResult {...props} toolName={name} />;
+    }
+    const call = resolveCurrentToolCall(props);
+    const name = call?.tool_name ?? props.toolName;
+    const scheduleCard = name === "schedule_task"
+        || (name === "superadmin_execute" && /"schedule\.(create|update)"/.test(call?.parameters ?? ""));
+    if (scheduleCard && call && (call.status === "success" || call.status === "unknown")) {
+        const card = <ScheduleResult result={call.result} callId={call.call_id ?? call.id ?? props.callId} />;
+        return resultsOnly || ask ? card : <>{card}<ExecutionToolCall {...props} resultsOnly={false} /></>;
     }
     if (resultsOnly && isButlerInteractionTool(props.toolName)) return <ButlerInteractionResult {...props} />;
     if (resultsOnly && !isResultCardTool(props.toolName)) return null;

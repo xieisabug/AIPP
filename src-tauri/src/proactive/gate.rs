@@ -241,6 +241,12 @@ pub(crate) fn proactive_tool_restriction(
     if is_builtin && command == Some("aipp:search") && delta::sensitive(parameters) {
         return Some("外发搜索或抓取参数包含疑似敏感信息，禁止发送到外部服务".to_string());
     }
+    if is_builtin && command == Some("aipp:superadmin") {
+        return sched_gate::scheduled_tool_restriction(command, tool, parameters, 0);
+    }
+    if is_builtin && command == Some("aipp:agent") && tool == "run_authorized_operation" {
+        return Some("主动整理不能使用操作授权".into());
+    }
     if is_builtin && command == Some("aipp:agent") && tool == "schedule_task" {
         let args: serde_json::Value = serde_json::from_str(parameters).unwrap_or_default();
         if !matches!(args["action"].as_str(), Some("list" | "get" | "runs")) {
@@ -416,6 +422,9 @@ mod tests {
 
     #[test]
     fn proactive_tools_are_exempt_and_dangerous_ops_are_blocked() {
+        assert!(proactive_tool_restriction(true, Some("aipp:agent"), "run_authorized_operation", "{}").is_some());
+        assert!(proactive_tool_restriction(true, Some("aipp:superadmin"), "superadmin_batch",
+            r#"{"actions":[{"action_id":"schedule.run_now"}]}"#).is_some());
         assert!(proactive_tool_restriction(true, Some("aipp:agent"), "proactive_track", "{}").is_none());
         assert!(proactive_tool_restriction(true, Some("aipp:agent"), "proactive_note", "{}").is_none());
         assert!(proactive_tool_restriction(

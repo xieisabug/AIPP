@@ -22,6 +22,23 @@ describe("McpToolCallRenderer review controls", () => {
         resetToolReviewsForTests();
     });
 
+    it.each(["schedule_task", "superadmin_execute"])("resolves the saved draft from a completed %s call in compact chat", async (toolName) => {
+        mockInvokeHandler("scheduled_task_card_result", args => args?.callId === 812
+            ? JSON.stringify([{ json: { created: { task_id: 4 } } }]) : null);
+        mockInvokeHandler("get_scheduled_task", () => ({
+            id: 4, name: "待确认的行情同步", enabled: false, scheduleText: "每小时",
+            operations: { stamp: "new", draft: {plan: {ai: false, steps: [{}]}} },
+        }));
+        render(<ButlerResultsOnlyContext.Provider value={true}>
+            <McpToolCallRenderer callId={812} conversationId={8} toolName={toolName}
+                parameters={JSON.stringify({action_id: "schedule.create"})} status="success" />
+        </ButlerResultsOnlyContext.Provider>);
+        expect(await screen.findByText("待确认的行情同步")).toBeVisible();
+        expect(screen.getByText("核对授权")).toBeEnabled();
+        expect(screen.queryByText("立即运行")).toBeNull();
+        expect(screen.queryByText("完整审核操作卡片")).toBeNull();
+    });
+
     it("should never mount an execution card in compact Butler mode across tool states", () => {
         const draw = (status: "pending" | "executing" | "failed" | "success", resultsOnly = true) =>
             <ButlerResultsOnlyContext.Provider value={resultsOnly}>

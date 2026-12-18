@@ -113,7 +113,7 @@ pub async fn run_scheduled_tasks(app_handle: &tauri::AppHandle) -> Result<(), St
             skip_reason: None,
             now,
         };
-        match db.claim_occurrence(task.id, due, &claim) {
+        match db.claim_occurrence(&task, due, &claim) {
             Ok(ClaimResult::Execute) => {
                 spawn_execution(app_handle, task, run_id, plan.scheduled_for, ScheduledRunKind::Scheduled);
             }
@@ -127,17 +127,35 @@ pub async fn run_scheduled_tasks(app_handle: &tauri::AppHandle) -> Result<(), St
 
 /// 立即运行一次（不改变计划时间）。上一次还在运行时拒绝。
 pub async fn run_now(app_handle: &tauri::AppHandle, task_id: i64) -> Result<String, String> {
+    run_checked(app_handle, task_id, super::automation::Caller::Model, None)
+}
+
+pub(crate) fn run_checked(
+    app_handle: &tauri::AppHandle, task_id: i64, caller: super::automation::Caller<'_>, run_count: Option<i64>,
+) -> Result<String, String> {
+    use super::automation::{self, Caller};
     let mut db = ScheduledTaskDatabase::new(app_handle).map_err(|e| e.to_string())?;
     let task = db.read_task(task_id).map_err(|e| e.to_string())?.ok_or_else(|| format!("定时任务 #{task_id} 不存在"))?;
     let run_id = Uuid::new_v4().to_string();
     let now = Utc::now();
-    match db.claim_manual_run(task_id, &run_id, now).map_err(|e| e.to_string())? {
+    automation::check_control(app_handle, &db, task_id, caller)?;
+    let stamp = match caller {
+        Caller::User { stamp } => stamp,
+        Caller::Model => None,
+    };
+    if stamp.is_some() && run_count != Some(task.run_count) {
+        return Err("任务已运行或发生变化，请刷新记录后再试".into());
+    }
+    if let Some(rev) = automation::active(&db, &task)? {
+        super::automation::ensure_valid(app_handle,&task,&rev)?;
+    }
+    match db.claim_reviewed_run(&task, stamp, &run_id, now).map_err(|e| e.to_string())? {
         ClaimResult::Execute => {
             spawn_execution(app_handle, task, run_id.clone(), now, ScheduledRunKind::Manual);
             Ok(run_id)
         }
         ClaimResult::Skipped(reason) => Err(format!("{reason}，请等它结束或先停止")),
-        ClaimResult::Stale | ClaimResult::Missed => Err(format!("定时任务 #{task_id} 不存在")),
+        ClaimResult::Stale | ClaimResult::Missed => Err("任务已变化，请重新核对".into()),
     }
 }
 

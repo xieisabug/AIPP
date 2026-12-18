@@ -25,7 +25,7 @@ pub fn is_direct_tool(kind: &str, command: Option<&str>, tool: &str) -> bool {
             || crate::api::butler_memory::is_tool(tool)
             || crate::api::butler_peer::is_peer_tool(tool)
             || (kind == "butler_main" && super::builtin_mcp::templates::is_butler_main_only_agent_tool(tool))
-            || tool == "schedule_task",
+            || matches!(tool,"schedule_task"|"run_authorized_operation"),
         // 受托助手在自己的会话里向用户提问，问题绑定当前回合（即当前这项委托或任务）。
         Some("aipp:ui_interaction") => matches!(tool, "ask_user_question" | "present_choices"),
         _ => false,
@@ -218,7 +218,7 @@ pub fn prepare_scheduled_run_tools(app: &tauri::AppHandle, servers: &mut Vec<MCP
         add_baseline(servers, globally_enabled_servers(&db)?);
     }
     let stored = db.get_mcp_servers()?;
-    let mut wanted: Vec<(&str, Vec<&str>)> = vec![("aipp:agent", vec!["schedule_task"])];
+    let mut wanted: Vec<(&str, Vec<&str>)> = vec![("aipp:agent", vec!["schedule_task","run_authorized_operation"])];
     if butler_mode && cfg!(desktop) {
         wanted.push(("aipp:superadmin", vec!["superadmin_catalog", "superadmin_inspect", "superadmin_execute", "superadmin_batch", "superadmin_undo", "superadmin_audit_query"]));
     }

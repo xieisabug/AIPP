@@ -211,6 +211,19 @@ describe("Butler transcript", () => {
         expect(butlerTranscript([delivered, history[4]]).map(m => m.content)).toEqual([preview, history[4].content]);
     });
 
+    it("keeps creation and update cards but omits schedule queries and dry runs", () => {
+        const marker = (id: number) => `<!-- MCP_TOOL_CALL:{"call_id":${id}} -->`;
+        const calls = new Map([
+            [1, {tool_name: "schedule_task", parameters: '{"action":"create"}'}],
+            [2, {tool_name: "schedule_task", parameters: '{"action":"list"}'}],
+            [3, {tool_name: "superadmin_execute", parameters: '{"action_id":"schedule.update"}'}],
+            [4, {tool_name: "superadmin_execute", parameters: '{"action_id":"schedule.create","dry_run":true}'}],
+        ]);
+        const rows = [1,2,3,4].map(id => message(id, "response", marker(id)));
+        expect(butlerTranscript([...rows, history[4]], new Set(), new Set(), calls).map(row => row.content))
+            .toEqual([marker(1), marker(3), history[4].content]);
+    });
+
     it("should keep a preview_message card as a result but drop the narration around it", () => {
         const call = '<!-- MCP_TOOL_CALL:{"server_name":"Agent 工具","tool_name":"preview_message","parameters":"{\\"message_id\\":12}","call_id":9} -->';
         const shown = message(3, "response", `写作助手的初稿如下：${call}<!-- MCP_TOOL_CALL:{"tool_name":"read_file"} -->`);

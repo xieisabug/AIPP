@@ -1,3 +1,5 @@
+import {CommandRules} from "../schedule/CommandRules";
+import {useIsMobilePlatform} from "@/hooks/use-platform";
 import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ShieldCheck, X } from "lucide-react";
@@ -77,7 +79,7 @@ export function ToolGrantsButton(scope: Scope) {
     const [open, setOpen] = useState(false);
     return <>
         <Button type="button" variant="outline" size="sm" className="max-sm:min-h-11" onClick={() => setOpen(true)}>
-            <ShieldCheck />工具授权
+            <ShieldCheck />操作授权
         </Button>
         {open && <GrantDialog scope={scope} initial="manage" close={() => setOpen(false)} />}
     </>;
@@ -133,6 +135,8 @@ function GrantDialog({ scope, initial, close, pending }: {
     const [busy, setBusy] = useState(false);
     const [version, setVersion] = useState(0);
     const [mode, setMode] = useState(initial);
+    const [commands,setCommands]=useState(false);
+    const mobile=useIsMobilePlatform();
     const [edit, setEdit] = useState<Rule>();
     const [assistant, setAssistant] = useState(assistantId);
     const [server, setServer] = useState(serverId);
@@ -207,12 +211,17 @@ function GrantDialog({ scope, initial, close, pending }: {
     return <Dialog open onOpenChange={value => { if (!value && !busy) close(); }}>
         <DialogContent className="z-[200] grid max-h-[90dvh] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-xl">
             <DialogHeader>
-                <DialogTitle>{taskId ? "定时任务工具授权" : "工具授权"}</DialogTitle>
+                <DialogTitle>{taskId ? "定时任务操作授权" : "操作授权"}</DialogTitle>
                 <DialogDescription>{description}</DialogDescription>
             </DialogHeader>
             <div className="min-h-0 min-w-0 space-y-3 overflow-y-auto overscroll-contain pr-1 text-sm">
                 {!data && !error && <p role="status">正在读取授权…</p>}
-                {data && mode === "manage" && <>
+                {data && mode==="manage" && !serverId && !mobile && assistant && <div className="flex gap-2">
+                    <Button size="sm" variant={commands?"ghost":"secondary"} onClick={()=>setCommands(false)}>外部 MCP 工具</Button>
+                    <Button size="sm" variant={commands?"secondary":"ghost"} onClick={()=>setCommands(true)}>本地命令</Button>
+                </div>}
+                {commands&&assistant&&<CommandRules scope={{assistantId:assistant,taskId}}/>}
+                {data && mode === "manage" && !commands && <>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-medium">{assistantId || taskId ? data.assistants[0]?.name : serverId ? serverName(serverId) : "授权规则"}</span>
                         <Button type="button" size="sm" variant="outline" onClick={() => start()}>新增授权</Button>
@@ -294,7 +303,7 @@ function GrantDialog({ scope, initial, close, pending }: {
                         <Button type="button" variant="outline" disabled={busy} onClick={() => setConfirm([])}>取消</Button>
                         <Button type="button" variant="destructive" disabled={busy} onClick={() => void submit()}>确认撤销</Button>
                     </> : mode === "manage" ? <>
-                        {rules.length > 1 && <Button type="button" variant="ghost" onClick={() => setConfirm(rules.map(r => r.id))}>撤销全部授权</Button>}
+                        {!commands && rules.length > 1 && <Button type="button" variant="ghost" onClick={() => setConfirm(rules.map(r => r.id))}>撤销全部授权</Button>}
                         <Button type="button" onClick={close}>完成</Button>
                     </> : <>
                         <Button type="button" variant="outline" disabled={busy} onClick={pending ? close : refresh}>取消</Button>

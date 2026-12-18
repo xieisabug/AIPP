@@ -839,8 +839,13 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                 }),
             },
             BuiltinToolInfo {
+                name: "run_authorized_operation".into(),
+                description: "List available operations with {}. Execute one user-approved fixed operation with its id. Never supply arguments or substitute a shell command. Check actual outcome.".into(),
+                input_schema: serde_json::json!({"type":"object","properties":{"id":{"type":"string"}},"additionalProperties":false}),
+            },
+            BuiltinToolInfo {
                 name: "schedule_task".into(),
-                description: "Manage scheduled tasks (定时任务). Every run starts a FRESH unattended session for the executing assistant: it does not see this conversation and the user is not there to answer, so `prompt` must be self-contained — write down all context, user preferences, sources, the exact expected output, how to judge whether anything is worth telling the user, and when the task is done. The final reply of each run is posted to the user as a message from the executing assistant (Butler mode: that assistant's private chat with the user; normal chat: this conversation). `schedule` is ONE string in local time: one-shot ISO datetime (2026-11-13T16:00+08:00 or 2026-11-13 16:00) or relative (in 30m); fixed interval (every 30m, every 2h, every 1d at 09:00, every 1w at 16:00); or 5-field cron (minute hour day month weekday: 0 16 * * 4 = Thursdays 16:00, 0 9 * * 1-5 = weekdays 09:00, 0 9 1 * * = 1st of month 09:00). The result echoes schedule_text and next_runs: check them and tell the user. Tasks take effect immediately; there is no confirmation step. Actions: create, list, get, runs, update, pause, resume, run_now, delete; decide is only for answering a <scheduled_task_approval> request.".into(),
+                description: "Manage scheduled tasks (定时任务). Check for duplicate tasks and task-specific authorization before creating, editing, resuming or running. For fixed steps submit operations with ai=false. For AI tasks declare required fixed operations with ai=true. Every AI run starts a FRESH unattended session for the executing assistant: it does not see this conversation and the user is not there to answer, so `prompt` must be self-contained — write down all context, user preferences, sources, the exact expected output, how to judge whether anything is worth telling the user, and when the task is done. The final reply of each run is posted to the user as a message from the executing assistant (Butler mode: that assistant's private chat with the user; normal chat: this conversation). `schedule` is ONE string in local time: one-shot ISO datetime (2026-11-13T16:00+08:00 or 2026-11-13 16:00) or relative (in 30m); fixed interval (every 30m, every 2h, every 1d at 09:00, every 1w at 16:00); or 5-field cron (minute hour day month weekday: 0 16 * * 4 = Thursdays 16:00, 0 9 * * 1-5 = weekdays 09:00, 0 9 1 * * = 1st of month 09:00). The result echoes schedule_text and next_runs: check them and tell the user. Inspect authorization, pending_confirmation and enabled. A draft requires user approval in 定时任务 → 核对授权. Never promise activation before confirmation. Actions: create, list, get, runs, update, pause, resume, run_now, delete; decide is only for answering a <scheduled_task_approval> request.".into(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {
@@ -852,7 +857,8 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
                         "task_id": { "type": "integer", "description": "Required for get/runs/update/pause/resume/run_now/delete." },
                         "name": { "type": "string", "description": "Short task name shown to the user. Required for create." },
                         "schedule": { "type": "string", "description": "Required for create. One string, see tool description. Examples: '2026-11-13T16:00+08:00', 'in 2h', 'every 1d at 08:30', '0 21 * * 2,6'." },
-                        "prompt": { "type": "string", "description": "Required for create. Self-contained instructions for each unattended run (the run cannot see this conversation)." },
+                        "operations": crate::scheduler::automation::schema(),
+                        "prompt": { "type": "string", "description": "Required for AI tasks. Check task-specific permissions. Self-contained instructions for each unattended run (the run cannot see this conversation)." },
                         "assistant": { "type": "string", "description": "Executing assistant name or ID as a string, e.g. \"42\". Omit to run it yourself." },
                         "deliver": {
                             "type": "string",

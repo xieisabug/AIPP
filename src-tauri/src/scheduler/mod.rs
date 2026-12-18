@@ -3,6 +3,7 @@
 //! 每分钟扫描一次到期任务（见 [`scheduled_task`]），并定时执行对话总结。
 
 pub(crate) mod agent_run;
+pub(crate) mod automation;
 pub mod delivery;
 pub mod escalation;
 pub mod expr;
@@ -20,6 +21,7 @@ use tracing::{error, info};
 use crate::errors::AppError;
 
 pub use scheduled_task::run_now;
+pub(crate) use scheduled_task::run_checked;
 
 /// 一次运行的来源。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

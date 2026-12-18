@@ -110,9 +110,9 @@ fn test_claim_registers_run_and_advances_even_if_execution_later_fails() {
     let now = t0() + Duration::hours(1) + Duration::seconds(3);
     let plan = plan_occurrence(&task, &schedule, now, t0(), false).unwrap();
     let due = task.next_run_at.unwrap();
-    assert_eq!(db.claim_occurrence(task.id, due, &claim(&plan, "r1", now)).unwrap(), ClaimResult::Execute);
+    assert_eq!(db.claim_occurrence(&task, due, &claim(&plan, "r1", now)).unwrap(), ClaimResult::Execute);
     // 同一时点再次扫描：任务已推进，不会重复处理
-    assert_eq!(db.claim_occurrence(task.id, due, &claim(&plan, "r1b", now)).unwrap(), ClaimResult::Stale);
+    assert_eq!(db.claim_occurrence(&task, due, &claim(&plan, "r1b", now)).unwrap(), ClaimResult::Stale);
     let stored = db.read_task(task.id).unwrap().unwrap();
     assert_eq!(stored.next_run_at, Some(t0() + Duration::hours(2)));
     assert_eq!((stored.run_count, stored.last_run_at), (1, Some(now)));
@@ -140,11 +140,11 @@ fn test_claim_records_overlap_as_skipped_without_executing() {
     let schedule = task.schedule().unwrap();
     let first_now = t0() + Duration::hours(1);
     let plan = plan_occurrence(&task, &schedule, first_now, t0(), false).unwrap();
-    db.claim_occurrence(task.id, task.next_run_at.unwrap(), &claim(&plan, "r1", first_now)).unwrap();
+    db.claim_occurrence(&task, task.next_run_at.unwrap(), &claim(&plan, "r1", first_now)).unwrap();
     let task = db.read_task(task.id).unwrap().unwrap();
     let second_now = t0() + Duration::hours(2);
     let plan = plan_occurrence(&task, &schedule, second_now, t0(), false).unwrap();
-    let result = db.claim_occurrence(task.id, task.next_run_at.unwrap(), &claim(&plan, "r2", second_now)).unwrap();
+    let result = db.claim_occurrence(&task, task.next_run_at.unwrap(), &claim(&plan, "r2", second_now)).unwrap();
     assert_eq!(result, ClaimResult::Skipped(SKIP_OVERLAP.to_string()));
     let stored = db.read_task(task.id).unwrap().unwrap();
     assert_eq!(stored.run_count, 1, "跳过不计入运行次数");
@@ -161,7 +161,7 @@ fn test_claim_writes_missed_rows_and_once_task_finishes() {
     let schedule = task.schedule().unwrap();
     let now = t0() + Duration::hours(4) + Duration::minutes(10);
     let plan = plan_occurrence(&task, &schedule, now, t0(), false).unwrap();
-    db.claim_occurrence(task.id, task.next_run_at.unwrap(), &claim(&plan, "late", now)).unwrap();
+    db.claim_occurrence(&task, task.next_run_at.unwrap(), &claim(&plan, "late", now)).unwrap();
     let runs = db.list_runs_by_task(task.id, 10).unwrap();
     assert_eq!(runs.iter().filter(|r| r.status == RUN_MISSED).count(), 3);
 
@@ -171,7 +171,7 @@ fn test_claim_writes_missed_rows_and_once_task_finishes() {
     let now = t0() + Duration::minutes(31);
     let plan = plan_occurrence(&once, &once_schedule, now, t0(), false).unwrap();
     assert_eq!(plan.next_run_at, None);
-    db.claim_occurrence(once.id, once.next_run_at.unwrap(), &claim(&plan, "once", now)).unwrap();
+    db.claim_occurrence(&once, once.next_run_at.unwrap(), &claim(&plan, "once", now)).unwrap();
     let stored = db.read_task(once.id).unwrap().unwrap();
     assert!(!stored.is_enabled);
     assert_eq!(stored.paused_reason.as_deref(), Some("已完成"));

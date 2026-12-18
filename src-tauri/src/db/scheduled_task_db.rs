@@ -300,6 +300,7 @@ impl ScheduledTaskDatabase {
             )",
             [],
         )?;
+        crate::scheduler::automation::init(conn)?;
         let columns = table_columns(conn, "scheduled_task")?;
         for (column, definition) in [
             ("start_time", "TEXT"),
@@ -520,14 +521,16 @@ impl ScheduledTaskDatabase {
     }
 
     #[instrument(level = "debug", skip(self), fields(id))]
-    pub fn delete_approved_task(&self, id: i64, expected: &serde_json::Value) -> Result<()> {
+    pub fn delete_approved_task(&self, id: i64, expected: &serde_json::Value, stamp: Option<&str>) -> Result<()> {
         self.with_write_lock(|| {
             let tx = self.conn.unchecked_transaction()?;
             // Acquire the write reservation before reading the approval snapshot.
             tx.execute("UPDATE scheduled_task SET id=id WHERE id=?1", [id])?;
             let task = self.read_task(id)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?;
             let current = serde_json::to_value(task).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-            if &current != expected {
+            let version: Option<String> = tx.query_row("SELECT stamp FROM schedule_plan WHERE task=?",
+                [id], |r| r.get(0)).optional()?;
+            if &current != expected || version.as_deref() != stamp {
                 return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other("定时任务已变化，请重新批准"))));
             }
             super::cascade_delete::delete(&tx, "scheduled_task", id)?;
@@ -552,15 +555,14 @@ impl ScheduledTaskDatabase {
 
     /// 到点登记：在同一个事务里确认任务仍在这个时点到期、写入运行记录（含更早错过的时段）
     /// 并推进下一次时间。之后的任何检查失败都只会结束这条记录，不会让同一时段被反复处理。
-    pub fn claim_occurrence(&mut self, task_id: i64, expected_next: DateTime<Utc>, claim: &OccurrenceClaim) -> Result<ClaimResult> {
+    pub fn claim_occurrence(&mut self, expected: &ScheduledTask, expected_next: DateTime<Utc>, claim: &OccurrenceClaim) -> Result<ClaimResult> {
+        let task_id = expected.id;
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let current: Option<(bool, Option<DateTime<Utc>>)> = tx
-            .query_row("SELECT is_enabled, next_run_at FROM scheduled_task WHERE id = ?1", [task_id], |row| {
-                Ok((row.get(0)?, get_datetime_from_row(row, 1)?))
-            })
-            .optional()?;
-        if current != Some((true, Some(expected_next))) {
+        // An edit may keep the same next timestamp but change the executor or operation.
+        let current = tx.query_row(&format!("SELECT {TASK_COLUMNS} FROM scheduled_task WHERE id=?"),
+            [task_id], scheduled_task_from_row).optional()?;
+        if current.as_ref() != Some(expected) || !expected.is_enabled || expected.next_run_at != Some(expected_next) {
             return Ok(ClaimResult::Stale);
         }
         let overlapping: bool = tx.query_row(
@@ -609,11 +611,21 @@ impl ScheduledTaskDatabase {
     }
 
     /// 手动「立即运行」：登记运行但不改变计划时间。
+    #[cfg(test)]
     pub fn claim_manual_run(&mut self, task_id: i64, run_id: &str, now: DateTime<Utc>) -> Result<ClaimResult> {
+        let Some(expected) = self.read_task(task_id)? else { return Ok(ClaimResult::Stale) };
+        self.claim_reviewed_run(&expected, None, run_id, now)
+    }
+
+    pub fn claim_reviewed_run(&mut self, expected: &ScheduledTask, stamp: Option<&str>, run_id: &str, now: DateTime<Utc>) -> Result<ClaimResult> {
+        let task_id = expected.id;
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
         let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM scheduled_task WHERE id = ?1)", [task_id], |r| r.get(0))?;
-        if !exists {
+        let current = tx.query_row(&format!("SELECT {TASK_COLUMNS} FROM scheduled_task WHERE id=?"),
+            [task_id], scheduled_task_from_row).optional()?;
+        let version: Option<String> = tx.query_row("SELECT stamp FROM schedule_plan WHERE task=?",
+            [task_id], |r| r.get(0)).optional()?;
+        if current.as_ref() != Some(expected) || version.as_deref() != stamp {
             return Ok(ClaimResult::Stale);
         }
         let overlapping: bool = tx.query_row(

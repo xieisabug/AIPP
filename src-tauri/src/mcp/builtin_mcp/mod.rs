@@ -2535,6 +2535,12 @@ pub async fn execute_aipp_builtin_tool(
                         }),
                     }
                 }
+                "run_authorized_operation" => {
+                    let cid=conversation_id.ok_or("缺少当前会话")?;
+                    let token=crate::scheduler::agent_run::operation_cancel(cid);
+                    let result=crate::scheduler::automation::grants::dispatch(&app_handle,cid,&args,token).await?;
+                    serde_json::json!({"content":[{"type":"json","json":result}],"isError":false})
+                }
                 "schedule_task" => {
                     crate::scheduler::tool::handle(&app_handle, conversation_id, &args).await
                 }
@@ -2554,7 +2560,20 @@ pub async fn execute_aipp_builtin_tool(
                 .map(|kind| templates::is_butler_conversation_kind(&kind))
                 .unwrap_or(false)
                 || conversation_id.is_some_and(|cid| crate::scheduler::is_butler_mode_run(&app_handle, cid));
-            if !is_butler_conv {
+            let blocked = conversation_id.and_then(|cid| {
+                if !crate::scheduler::is_butler_mode_run(&app_handle, cid) {
+                    return None;
+                }
+                let Some(own) = crate::scheduler::agent_run::active_task_id(cid) else {
+                    return Some("任务运行已结束".into());
+                };
+                crate::scheduler::gate::scheduled_tool_restriction(
+                    Some("aipp:superadmin"), &tool_name, &args.to_string(), own,
+                )
+            });
+            if let Some(reason) = blocked {
+                serde_json::json!({"content":[{"type":"text","text":reason}],"isError":true})
+            } else if !is_butler_conv {
                 serde_json::json!({
                     "content": [{"type": "text", "text": format!("Tool '{}' is only available in Butler conversations", tool_name)}],
                     "isError": true

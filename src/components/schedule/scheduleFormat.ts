@@ -3,6 +3,8 @@ import type { DeliverPolicy, ScheduledRunStatus, ScheduledTask, ScheduledTaskLog
 
 export const logTypeLabels: Record<string, string> = {
     start: "开始",
+    automation: "自动化",
+    tool_grant: "操作授权",
     task_prompt: "任务指令",
     assistant: "助手信息",
     tool_round: "工具轮次",

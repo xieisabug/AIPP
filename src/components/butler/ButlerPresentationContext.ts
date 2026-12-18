@@ -10,7 +10,7 @@ export function isButlerInteractionTool(name?: string) {
 }
 
 /** 结果类工具：卡片就是交付给用户的内容（引用的回复、生成的文件、发布的 Artifact），简洁聊天也保留。 */
-const resultTools = new Set(["preview_message", "office_edit", "show_artifact"]);
+const resultTools = new Set(["preview_message", "office_edit", "show_artifact", "schedule_task"]);
 
 export function isResultCardTool(name?: string) {
     return resultTools.has(name ?? "");

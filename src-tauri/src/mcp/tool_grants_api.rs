@@ -43,9 +43,10 @@ pub(crate) fn tool_grant_catalog(
         let mut tools = Vec::new();
         if let Ok(connection) = connection_key(&db, &server) {
             for tool in db.get_mcp_server_tools(server.id).map_err(|e| e.to_string())? {
-                if tool.is_enabled && tool.tool_name != "call_mcp_tool" {
+                if tool.is_enabled && grantable_tool(&tool.tool_name) {
                     tools.push(json!({"name":tool.tool_name,"description":tool.tool_description,
-                        "fingerprint":tool_key(&connection,&tool,&task_hash),"fields":fields(&tool)}));
+                        "fingerprint":tool_key(&connection,&tool,&task_hash),"fields":fields(&tool),
+                        "schema":serde_json::from_str::<Value>(tool.parameters.as_deref().unwrap_or("{}")).unwrap_or_default()}));
                 }
             }
         }
@@ -55,7 +56,7 @@ pub(crate) fn tool_grant_catalog(
         .conn
         .prepare(
             "SELECT id,assistant,server,tool,conversation,fingerprint,conditions,expires,last_used
-        FROM tool_grant WHERE task=?1 AND (?2 IS NULL OR assistant=?2) AND (?3 IS NULL OR server=?3)
+        FROM tool_grant WHERE task=?1 AND (?1<>0 OR ?2 IS NULL OR assistant=?2) AND (?3 IS NULL OR server=?3)
         AND (session='' OR session=?4) ORDER BY last_used DESC,id DESC",
         )
         .map_err(|e| e.to_string())?;
@@ -67,7 +68,7 @@ pub(crate) fn tool_grant_catalog(
             "expires":row.get::<_,Option<i64>>(7)?,"last_used":row.get::<_,Option<i64>>(8)?}))
     }).map_err(|e|e.to_string())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|e|e.to_string())?;
     let mut stmt = db.conn.prepare("SELECT grant_id,assistant,server,tool,conversation,reason,used FROM tool_grant_use
-        WHERE task=?1 AND (?2 IS NULL OR assistant=?2) AND (?3 IS NULL OR server=?3) ORDER BY id DESC LIMIT 50").map_err(|e|e.to_string())?;
+        WHERE task=?1 AND (?1<>0 OR ?2 IS NULL OR assistant=?2) AND (?3 IS NULL OR server=?3) ORDER BY id DESC LIMIT 50").map_err(|e|e.to_string())?;
     let history = stmt.query_map(params![task_id.unwrap_or_default(),assistant_id,server_id],|r|Ok(json!({
         "id":r.get::<_,i64>(0)?,"assistant_id":r.get::<_,i64>(1)?,"server_id":r.get::<_,i64>(2)?,"tool":r.get::<_,String>(3)?,
         "conversation_id":r.get::<_,i64>(4)?,"reason":r.get::<_,String>(5)?,"used":r.get::<_,i64>(6)?
@@ -163,7 +164,8 @@ fn save(
             .iter()
             .find(|t| t.tool_name == selected.name && t.is_enabled)
             .ok_or("工具已禁用或移除")?;
-        if selected.name == "call_mcp_tool"
+        if !grantable_tool(&selected.name)
+            || all.iter().filter(|t| t.tool_name == selected.name).count() != 1
             || tool_key(&key, tool, task_hash) != selected.fingerprint
         {
             return Err("连接、工具或任务已变化，请重新打开授权设置".into());
@@ -196,7 +198,12 @@ fn save(
 mod tests;
 
 #[tauri::command]
-pub(crate) async fn save_tool_grants(app: AppHandle, mut change: Change) -> Result<(), String> {
+pub(crate) async fn save_tool_grants(window: tauri::WebviewWindow, app: AppHandle, mut change: Change) -> Result<(), String> {
+    if !matches!(window.label(), "config" | "schedule" | "chat_ui" | "ask" | "butler_experiment")
+        || (change.task_id.is_some() && window.label() != "schedule")
+    {
+        return Err("请在对应窗口核对授权".into());
+    }
     let pending = match change.source.take() {
         Some(source) => {
             Some(tool_grant_context(app.clone(), source).await.ok_or("审批已结束，请刷新")?)
@@ -215,7 +222,10 @@ pub(crate) async fn save_tool_grants(app: AppHandle, mut change: Change) -> Resu
 }
 
 #[tauri::command]
-pub(crate) fn revoke_tool_grants(app: AppHandle, ids: Vec<i64>) -> Result<(), String> {
+pub(crate) fn revoke_tool_grants(window: tauri::WebviewWindow, app: AppHandle, ids: Vec<i64>) -> Result<(), String> {
+    if !matches!(window.label(), "config" | "schedule" | "chat_ui" | "ask" | "butler_experiment") {
+        return Err("请在授权管理窗口操作".into());
+    }
     let db = MCPDatabase::new(&app).map_err(|e| e.to_string())?;
     let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
     for id in ids {

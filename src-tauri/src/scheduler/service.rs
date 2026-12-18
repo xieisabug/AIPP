@@ -2,6 +2,7 @@
 //! 校验、下一次时间计算与展示视图只在这里实现一份。
 use std::collections::HashMap;
 
+use super::automation;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +28,7 @@ const UPCOMING_COUNT: usize = 3;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskInput {
+    pub operations: Option<automation::Plan>,
     pub name: String,
     pub schedule: String,
     pub prompt: String,
@@ -41,9 +43,10 @@ pub struct TaskInput {
 }
 
 /// 修改任务：只改出现的字段。`ends_at`/`max_runs` 传空字符串或 0 表示清除。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskPatch {
+    pub operations: Option<automation::Plan>,
     pub name: Option<String>,
     pub schedule: Option<String>,
     pub prompt: Option<String>,
@@ -82,6 +85,8 @@ pub struct RunView {
     pub delivered_message_id: Option<i64>,
     pub delivery_conversation_id: Option<i64>,
     pub delivery_error: Option<String>,
+    #[serde(default)]
+    pub can_retry_notification: bool,
     /// 本进程持有这次运行的停止令牌。
     pub local_running: bool,
 }
@@ -89,6 +94,7 @@ pub struct RunView {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskView {
+    pub operations: Option<automation::State>,
     pub id: i64,
     pub name: String,
     pub enabled: bool,
@@ -198,13 +204,15 @@ pub fn preview_schedule(text: &str, now: DateTime<Utc>) -> Result<SchedulePrevie
 /// 校验输入并构造新任务（不写库）。
 pub fn build_task(input: &TaskInput, defaults: &TaskDefaults, now: DateTime<Utc>) -> Result<ScheduledTask, String> {
     let name = non_empty(&input.name, "任务名称", Some(NAME_LIMIT))?;
-    let prompt = non_empty(&input.prompt, "任务指令", None)?;
+    let prompt = if input.operations.as_ref().is_some_and(|p|!p.ai) {
+        "自动化任务".to_string()
+    } else { non_empty(&input.prompt, "任务指令", None)? };
     let (schedule_expr, schedule) = normalize_schedule(&input.schedule, now)?;
     if input.assistant_id <= 0 {
         return Err("缺少执行助手".to_string());
     }
     let deliver_policy = validate_choice(
-        input.deliver_policy.as_deref().unwrap_or(DELIVER_ALWAYS),
+        input.deliver_policy.as_deref().unwrap_or(if input.operations.as_ref().is_some_and(|p|!p.ai){DELIVER_IF_NEEDED}else{DELIVER_ALWAYS}),
         &[DELIVER_ALWAYS, DELIVER_IF_NEEDED, DELIVER_NEVER],
         "投递策略 deliver",
     )?;
@@ -219,7 +227,7 @@ pub fn build_task(input: &TaskInput, defaults: &TaskDefaults, now: DateTime<Utc>
         None
     };
     let missed_policy = validate_choice(
-        input.missed_policy.as_deref().unwrap_or(MISSED_RUN_ONCE),
+        input.missed_policy.as_deref().unwrap_or(if input.operations.is_some(){MISSED_SKIP}else{MISSED_RUN_ONCE}),
         &[MISSED_RUN_ONCE, MISSED_SKIP],
         "错过策略 missed",
     )?;
@@ -231,7 +239,7 @@ pub fn build_task(input: &TaskInput, defaults: &TaskDefaults, now: DateTime<Utc>
     let mut task = ScheduledTask {
         id: 0,
         name,
-        is_enabled: input.enabled.unwrap_or(true),
+        is_enabled: input.operations.is_none() && input.enabled.unwrap_or(true),
         schedule_expr,
         schedule_anchor: now,
         next_run_at: None,
@@ -264,7 +272,9 @@ pub fn apply_patch(mut task: ScheduledTask, patch: &TaskPatch, now: DateTime<Utc
     if let Some(name) = &patch.name {
         task.name = non_empty(name, "任务名称", Some(NAME_LIMIT))?;
     }
-    if let Some(prompt) = &patch.prompt {
+    if patch.operations.as_ref().is_some_and(|plan| !plan.ai) {
+        task.task_prompt = "自动化任务".into();
+    } else if let Some(prompt) = &patch.prompt {
         task.task_prompt = non_empty(prompt, "任务指令", None)?;
     }
     if let Some(assistant_id) = patch.assistant_id {
@@ -349,6 +359,12 @@ pub fn status_text(status: &str, notify: bool) -> &'static str {
 
 pub(crate) fn outcome_label(status: &str, notify: bool, end_reason: Option<&str>, delivery_failed: bool) -> &'static str {
     match (end_reason, delivery_failed, status) {
+        (Some("automation_partial"), true, _) => "部分完成，发送失败",
+        (Some("automation_partial"), _, _) => "部分完成",
+        (Some("automation_failed"), true, _) => "执行与发送均失败",
+        (Some("automation_failed"), _, RUN_SKIPPED) => "需要处理，已跳过",
+        (Some("automation_failed"), _, _) => "失败",
+        (Some("automation_ok"), _, RUN_QUIET) => "已完成，仅记录",
         (Some("partial"), true, _) => "部分完成，发送失败",
         (_, true, _) => "已完成，发送失败",
         (Some("partial"), _, RUN_DELIVERED) if notify => "部分完成，已发送",
@@ -379,6 +395,7 @@ pub fn run_view(run: ScheduledTaskRun, local_running: bool) -> RunView {
         final_message_id: run.final_message_id,
         delivered_message_id: run.delivered_message_id,
         delivery_conversation_id: run.delivery_conversation_id,
+        can_retry_notification: run.delivery_error.is_some() && run.end_reason.as_deref().is_some_and(|s| s.starts_with("automation_")),
         delivery_error: run.delivery_error,
     }
 }
@@ -433,6 +450,7 @@ pub fn task_view(task: ScheduledTask, last_run: Option<ScheduledTaskRun>, names:
     let needs_attention = task.consecutive_failures >= 2
         || (!task.is_enabled && task.paused_reason.as_deref().is_some_and(|r| r != "已完成" && r != "已手动暂停"));
     TaskView {
+        operations: None,
         id: task.id,
         assistant_name: names.assistants.get(&task.assistant_id).cloned().unwrap_or_else(|| format!("助手 #{}（已删除）", task.assistant_id)),
         name: task.name,
@@ -556,13 +574,13 @@ pub fn list(app: &tauri::AppHandle) -> Result<Vec<TaskView>, String> {
     let mut last_runs = db.latest_runs().map_err(|e| e.to_string())?;
     let names = view_names(app, &tasks)?;
     let now = Utc::now();
-    Ok(tasks
+    tasks
         .into_iter()
         .map(|task| {
             let last = last_runs.remove(&task.id);
-            task_view(task, last, &names, now, &local_running)
+            automation::decorate(&db, task_view(task, last, &names, now, &local_running))
         })
-        .collect())
+        .collect()
 }
 
 pub fn get(app: &tauri::AppHandle, id: i64) -> Result<TaskView, String> {
@@ -570,7 +588,7 @@ pub fn get(app: &tauri::AppHandle, id: i64) -> Result<TaskView, String> {
     let task = db.read_task(id).map_err(|e| e.to_string())?.ok_or_else(|| format!("定时任务 #{id} 不存在"))?;
     let last = db.list_runs_by_task(id, 1).map_err(|e| e.to_string())?.into_iter().next();
     let names = view_names(app, std::slice::from_ref(&task))?;
-    Ok(task_view(task, last, &names, Utc::now(), &local_running))
+    automation::decorate(&db, task_view(task, last, &names, Utc::now(), &local_running))
 }
 
 pub fn list_runs(app: &tauri::AppHandle, id: i64, limit: u32) -> Result<Vec<RunView>, String> {
@@ -586,7 +604,7 @@ pub fn list_runs(app: &tauri::AppHandle, id: i64, limit: u32) -> Result<Vec<RunV
         .collect())
 }
 
-fn emit_changed(app: &tauri::AppHandle, task_id: i64) {
+pub(crate) fn emit_changed(app: &tauri::AppHandle, task_id: i64) {
     use tauri::Emitter;
     let _ = app.emit(crate::api::scheduled_task_api::SCHEDULED_TASK_CHANGED_EVENT, serde_json::json!({ "taskId": task_id }));
 }
@@ -598,6 +616,9 @@ pub fn create(app: &tauri::AppHandle, input: &TaskInput, defaults: &TaskDefaults
         ensure_conversation_exists(app, id)?;
     }
     let task = build_task(input, defaults, Utc::now())?;
+    if let Some(plan)=&input.operations {
+        return automation::stage(app,None,task,plan.clone(),Some(&input.schedule));
+    }
     let created = ScheduledTaskDatabase::new(app)
         .map_err(|e| e.to_string())?
         .create_task(&task)
@@ -606,7 +627,7 @@ pub fn create(app: &tauri::AppHandle, input: &TaskInput, defaults: &TaskDefaults
     get(app, created.id)
 }
 
-fn ensure_conversation_exists(app: &tauri::AppHandle, id: i64) -> Result<(), String> {
+pub(crate) fn ensure_conversation_exists(app: &tauri::AppHandle, id: i64) -> Result<(), String> {
     let db = ConversationDatabase::new(app).map_err(|e| e.to_string())?;
     db.conversation_repo()
         .map_err(|e| e.to_string())?
@@ -617,6 +638,12 @@ fn ensure_conversation_exists(app: &tauri::AppHandle, id: i64) -> Result<(), Str
 }
 
 pub fn update(app: &tauri::AppHandle, id: i64, patch: &TaskPatch) -> Result<TaskView, String> {
+    update_checked(app, id, patch, automation::Caller::Model)
+}
+
+pub(crate) fn update_checked(
+    app: &tauri::AppHandle, id: i64, patch: &TaskPatch, caller: automation::Caller<'_>,
+) -> Result<TaskView, String> {
     let db = ScheduledTaskDatabase::new(app).map_err(|e| e.to_string())?;
     let task = db.read_task(id).map_err(|e| e.to_string())?.ok_or_else(|| format!("定时任务 #{id} 不存在"))?;
     if let Some(assistant_id) = patch.assistant_id {
@@ -625,11 +652,36 @@ pub fn update(app: &tauri::AppHandle, id: i64, patch: &TaskPatch) -> Result<Task
     if let Some(conversation_id) = patch.deliver_conversation_id {
         ensure_conversation_exists(app, conversation_id)?;
     }
-    let mut updated = apply_patch(task, patch, Utc::now())?;
+    let mut updated = apply_patch(task.clone(), patch, Utc::now())?;
+    if let Some(plan) = &patch.operations {
+        return automation::stage_checked(app, Some(&task), updated, plan.clone(), patch.schedule.as_deref(), caller);
+    }
+    let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    if db.read_task(id).map_err(|e| e.to_string())?.as_ref() != Some(&task) {
+        return Err("任务已变化，请刷新".into());
+    }
+    let pause_only = *patch == TaskPatch { enabled: Some(false), ..Default::default() };
+    if !pause_only || matches!(caller, automation::Caller::User { .. }) {
+        automation::check_control(app, &db, id, caller)?;
+    }
+    if let Some(row) = automation::state(&db, id)? {
+        let mut controls=patch.clone();
+        controls.enabled=None;
+        if controls!=TaskPatch::default() {return Err("请在操作方案中提交修改".into());}
+        if updated.is_enabled {
+            if let Some(rev)=automation::active(&db,&task)? {
+                if row.expires.is_some_and(|expires| updated.next_run_at.is_some_and(|t| t.timestamp() >= expires)) {
+                    return Err("授权会在下次运行前到期，请先续期".into());
+                }
+                automation::ensure_valid(app, &task, &rev)?;
+            }
+        }
+    }
     if patch.enabled == Some(false) && updated.paused_reason.is_none() {
         updated.paused_reason = Some("已手动暂停".to_string());
     }
     db.update_task(&updated).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
     emit_changed(app, id);
     get(app, id)
 }

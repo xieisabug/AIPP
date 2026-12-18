@@ -24,6 +24,7 @@ export interface ScheduledRun {
     deliveredMessageId?: number | null;
     deliveryConversationId?: number | null;
     deliveryError?: string | null;
+    canRetryNotification?: boolean;
     /** 本进程持有这次运行的停止令牌。 */
     localRunning: boolean;
 }
@@ -34,6 +35,7 @@ export type MissedPolicy = "run_once" | "skip";
 
 /** 与后端 `scheduler::service::TaskView` 保持一致。 */
 export interface ScheduledTask {
+    operations?: import("./automation").Operations;
     id: number;
     name: string;
     enabled: boolean;
@@ -73,6 +75,7 @@ export interface SchedulePreview {
 
 /** 创建任务的输入（`create_scheduled_task`）。 */
 export interface ScheduledTaskInput {
+    operations?: import("./automation").Plan;
     name: string;
     schedule: string;
     prompt: string;

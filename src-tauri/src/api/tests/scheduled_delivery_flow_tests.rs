@@ -61,6 +61,49 @@ fn test_scheduled_client_failure_preserves_registered_run_conversation() {
 }
 
 #[test]
+fn automation_delivery_failure_preserves_execution_result() {
+    use crate::db::scheduled_task_db::{ScheduledTaskRun, RUN_RUNNING, DELIVER_OWNER_CHAT};
+    let db = ScheduledTaskDatabase::from_connection(rusqlite::Connection::open_in_memory().unwrap());
+    db.create_tables().unwrap();
+    let now = Utc::now();
+    let input = TaskInput {
+        name: "统计".into(), schedule: "every 1h".into(), assistant_id: 40, prompt: "同步".into(),
+        deliver_to: Some(DELIVER_OWNER_CHAT.into()), ..Default::default()
+    };
+    let task = db.create_task(&service::build_task(&input, &TaskDefaults::default(), now).unwrap()).unwrap();
+    for (reason,status) in [("automation_partial",RUN_FAILED),("automation_ok",RUN_DELIVERED)] {
+        db.create_run(&ScheduledTaskRun::new(task.id, reason, RUN_RUNNING, now)).unwrap();
+        let mut outcome = ScheduledRunOutcome::failed(reason,"步骤 2 超时".into(),Some("运行摘要".into()));
+        outcome.notify = true;
+        outcome.status = status.into();
+        if status == RUN_DELIVERED { outcome.error = None; }
+        let expected = outcome.error.clone();
+        let journal = ScheduledOutcomeJournal {task_id:task.id,run_id:reason.into(),finished_time:now,outcome};
+        store_run_delivery(&db,&journal,|content|{
+            assert_eq!(content.text,"运行摘要");
+            Err("会话不可用".into())
+        }).unwrap();
+        let saved = db.read_run(reason).unwrap().unwrap();
+        assert_eq!(saved.status,status);
+        assert_eq!(saved.error_message,expected);
+        assert!(!saved.notify);
+        assert_eq!(saved.delivery_error.as_deref(),Some("会话不可用"));
+        assert!(service::run_status_text(&saved).contains("发送失败"));
+        let before = db.read_task(task.id).unwrap();
+        retry_notification(&db, task.id, reason, |_, content| {
+            assert_eq!(content.run_id, reason);
+            assert_eq!(content.text, "运行摘要");
+            Ok(delivery::Delivered { conversation_id: 4, message_id: 8 })
+        }).unwrap();
+        assert_eq!(before, db.read_task(task.id).unwrap());
+        let retried = db.read_run(reason).unwrap().unwrap();
+        assert_eq!(retried.status, status);
+        assert!(retried.notify && retried.delivery_error.is_none());
+        assert!(retry_notification(&db, task.id, reason, |_, _| panic!("不可重复发送")).is_err());
+    }
+}
+
+#[test]
 fn failed_news_run_keeps_explanation_and_skips_delivery() {
     use crate::db::scheduled_task_db::{ScheduledTaskRun, RUN_RUNNING};
 
@@ -119,7 +162,7 @@ fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
         run_id: run_id.into(), now, scheduled_for: now, next_run_at: Some(now + chrono::Duration::hours(1)),
         missed: Vec::new(), main_missed: false, skip_reason: None,
     };
-    assert_eq!(db.claim_occurrence(task.id, now, &claim).unwrap(), ClaimResult::Execute);
+    assert_eq!(db.claim_occurrence(&task, now, &claim).unwrap(), ClaimResult::Execute);
     db.conn.execute("INSERT INTO conversation(name,conversation_kind,is_hidden_from_normal_chat_list)
         VALUES('run','scheduled_run',1)", []).unwrap();
     let run_chat = db.conn.last_insert_rowid();

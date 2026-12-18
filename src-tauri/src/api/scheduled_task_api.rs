@@ -38,7 +38,7 @@ use crate::mcp::{collect_mcp_info_for_assistant, format_mcp_prompt};
 use crate::scheduler::delivery::{self, DeliveryContent};
 use crate::scheduler::gate::{self, Admission, GateContext};
 use crate::scheduler::service::{self, RunView, SchedulePreview, TaskDefaults, TaskInput, TaskPatch, TaskView};
-use crate::scheduler::{expr, ScheduledRunKind};
+use crate::scheduler::{automation, expr, ScheduledRunKind};
 use crate::skills::{
     build_active_skill_attachments, collect_skills_info_for_assistant,
     compose_user_message_with_active_skills, format_skills_prompt,
@@ -221,8 +221,8 @@ pub(crate) struct ScheduledRunOutcome {
     pub(crate) llm_model_id: Option<i64>,
     #[serde(default)]
     pub(crate) llm_model_name: Option<String>,
-    /// 旧版本结果日志的通知标记，用于把 success 映射为 delivered/quiet。
-    #[serde(default, skip_serializing)]
+    /// 自动化的投递意图，独立于步骤成败。兼容旧日志中的 success。
+    #[serde(default)]
     pub(crate) notify: bool,
 }
 
@@ -434,7 +434,7 @@ fn store_run_delivery(
         final_message_id: outcome.final_message_id,
         ..Default::default()
     };
-    if outcome.status == RUN_DELIVERED {
+    if outcome.status == RUN_DELIVERED || (outcome.notify && outcome.end_reason.starts_with("automation_")) {
         let scheduled_for = run.and_then(|r| r.scheduled_for);
         let content = DeliveryContent {
             run_id: &entry.run_id,
@@ -452,16 +452,99 @@ fn store_run_delivery(
                 finish.delivery_conversation_id = Some(delivered.conversation_id);
             }
             Err(error) => {
-                finish.status = RUN_FAILED.to_string();
-                let completion = if outcome.end_reason == "partial" { "部分完成" } else { "已完成" };
-                finish.error_message = Some(format!("{completion}，但发送给用户失败：{error}"));
+                if !outcome.end_reason.starts_with("automation_") {
+                    finish.status = RUN_FAILED.to_string();
+                    let completion = if outcome.end_reason == "partial" { "部分完成" } else { "已完成" };
+                    finish.error_message = Some(format!("{completion}，但发送给用户失败：{error}"));
+                }
                 finish.delivery_error = Some(error);
             }
         }
     }
-    let outcome_json = serde_json::to_string(&outcome).map_err(|e| e.to_string())?;
+    let mut stored = serde_json::to_value(&outcome).map_err(|e| e.to_string())?;
+    if finish.delivery_error.is_some() && outcome.end_reason.starts_with("automation_") {
+        if let Some(task) = db.read_task(entry.task_id).map_err(|e| e.to_string())? {
+            stored["deliveryScope"] = delivery_scope(&task);
+        }
+    }
+    let outcome_json = stored.to_string();
     let failures = db.save_run_outcome(&entry.run_id, &finish, &outcome_json).map_err(|e| e.to_string())?;
     Ok((failures, finish))
+}
+
+fn delivery_scope(task: &ScheduledTask) -> serde_json::Value {
+    serde_json::json!([task.id, task.created_time, task.assistant_id, task.deliver_to, task.deliver_conversation_id])
+}
+
+// Reuse the saved summary and delivery identity. Never claim a new occurrence
+// or update the run outcome and failure counters on a notification retry.
+fn retry_notification(
+    db: &ScheduledTaskDatabase,
+    task_id: i64,
+    run_id: &str,
+    deliver: impl FnOnce(&ScheduledTask, &DeliveryContent<'_>) -> Result<delivery::Delivered, String>,
+) -> Result<String, String> {
+    let run = db.read_run(run_id).map_err(|e| e.to_string())?
+        .filter(|r| r.task_id == task_id && r.delivery_error.is_some() && !r.notify)
+        .ok_or("该次运行没有待重发的通知")?;
+    let task = db.read_task(task_id).map_err(|e| e.to_string())?.ok_or("任务不存在")?;
+    let raw = db.read_run_outcome(run_id).map_err(|e| e.to_string())?.ok_or("没有已保存的结果")?;
+    let stored: serde_json::Value = serde_json::from_str(&raw).map_err(|_| "无法读取原通知")?;
+    if stored["deliveryScope"] != delivery_scope(&task) || task.deliver_to == DELIVER_RUN_CONVERSATION {
+        return Err("通知归属或目标已变化，不能重发".into());
+    }
+    let outcome: ScheduledRunOutcome = serde_json::from_value(stored).map_err(|_| "无法读取原通知")?;
+    if !outcome.notify || !outcome.end_reason.starts_with("automation_") {
+        return Err("仅支持重发自动化结果通知".into());
+    }
+    let sent = deliver(&task, &DeliveryContent {
+        run_id, scheduled_for: run.scheduled_for, run_conversation_id: run.conversation_id.unwrap_or_default(),
+        final_message_id: None, text: outcome.text.as_deref().ok_or("原通知为空")?,
+        llm_model_id: None, llm_model_name: None,
+    })?;
+    db.conn.execute(
+        "UPDATE scheduled_task_run SET notify=1, delivery_error=NULL, delivered_message_id=?1,
+         delivery_conversation_id=?2 WHERE run_id=?3 AND task_id=?4 AND notify=0",
+        rusqlite::params![sent.message_id, sent.conversation_id, run_id, task_id],
+    ).map_err(|e| e.to_string())?;
+    Ok(run.status)
+}
+
+/// Resolve cards from a completed built-in call. External tools can share its name.
+#[tauri::command]
+pub fn scheduled_task_card_result(app_handle: tauri::AppHandle, call_id: i64) -> Result<Option<String>, String> {
+    let db = crate::db::mcp_db::MCPDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    let call = db.get_mcp_tool_call(call_id).map_err(|e| e.to_string())?;
+    if call.status != "success" {
+        return Ok(None);
+    }
+    let server = db.get_mcp_server(call.server_id).map_err(|e| e.to_string())?;
+    let params: serde_json::Value = serde_json::from_str(&call.parameters).unwrap_or_default();
+    let eligible = match (server.command.as_deref(), call.tool_name.as_str()) {
+        (Some("aipp:agent"), "schedule_task") => matches!(params["action"].as_str(), Some("create" | "update")),
+        (Some("aipp:superadmin"), "superadmin_execute") => {
+            matches!(params["action_id"].as_str(), Some("schedule.create" | "schedule.update"))
+                && params["dry_run"] != true
+        }
+        _ => false,
+    };
+    Ok(if server.is_builtin && eligible { call.result } else { None })
+}
+
+#[tauri::command]
+pub async fn retry_automation_notification(
+    app: tauri::AppHandle, window: tauri::WebviewWindow, task_id: i64, run_id: String,
+) -> Result<(), String> {
+    if !cfg!(desktop) || window.label() != "schedule" {
+        return Err("请在桌面定时任务窗口重发".into());
+    }
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.try_lock().map_err(|_| "正在重发通知")?;
+    let db = ScheduledTaskDatabase::new(&app).map_err(|e| e.to_string())?;
+    let status = retry_notification(&db, task_id, &run_id, |task, content| delivery::deliver(&app, task, content))?;
+    log_task_message(&app, task_id, &run_id, "delivered", "已重发原通知，未重新执行任务");
+    let _ = app.emit(SCHEDULED_TASK_RUN_UPDATED_EVENT, ScheduledTaskRunUpdateEvent { task_id, run_id, status });
+    Ok(())
 }
 
 fn after_finish(app_handle: &tauri::AppHandle, task_id: i64, run_id: &str, failures: i64) {
@@ -490,6 +573,7 @@ fn after_finish(app_handle: &tauri::AppHandle, task_id: i64, run_id: &str, failu
     } else {
         None
     };
+    if run.end_reason.as_deref().is_some_and(|r|r.starts_with("automation_")) {return;}
     let Some(text) = notice else { return };
     // 修复提醒总是发到执行助手能接着处理的地方；单独会话模式没有固定会话，改投执行助手的私聊。
     let target = if task.deliver_to == DELIVER_RUN_CONVERSATION {
@@ -659,6 +743,7 @@ pub(crate) fn unattended_contract(
     let previous = previous.map(|p| format!("\n{p}")).unwrap_or_default();
     format!(
         "\n\n<scheduled_task_run>\n现在是定时任务《{name}》（task_id={id}）的第 {run_number} 次运行，{timing}。\n\
+- 执行前检查本任务操作授权。固定命令优先用 run_authorized_operation 查询并按编号执行。授权失效、缺失或被拒绝时不要换通道绕过，首行单独写 [TASK_FAILED]，下一行说明缺口。\n\
 - 用户此刻不在场，不能向用户提问或等待回答；需要用户决定的事写进最终回复。\n\
 - 任务完成后，{delivery}直接写给用户，不要复述这段说明。\n\
 - 最终答复必须是实际结果。需要联网检索或执行操作时先调用工具，不得将准备、正在执行或工具调用文本作为结果。仅完成部分要求且有可用成果时，首行单独写 {TASK_PARTIAL}，随后给出可用成果和缺口。工具曾出错但最终完成全部要求时正常回复。\n\
@@ -827,6 +912,9 @@ async fn execute_run_inner(
     scheduled_for: DateTime<Utc>,
     cancel_token: CancellationToken,
 ) -> Result<ScheduledRunOutcome, RunError> {
+    if let Some(outcome)=crate::scheduler::automation::execute(app_handle,task,run_id,&cancel_token).await {
+        return Ok(outcome);
+    }
     // ── 1. 开始前检查 ────────────────────────────────────────────────
     let assistant_detail = get_assistant(app_handle.clone(), task.assistant_id)
         .map_err(|e| RunError::Preflight(format!("执行助手 #{} 不存在或读取失败：{e}", task.assistant_id)))?;
@@ -980,6 +1068,9 @@ async fn execute_run_inner(
     log_task_message(app_handle, task.id, run_id, "assistant", format!("助手: {} / 模型: {}", assistant_name, model_detail.model.code));
 
     // ── 5. 执行 ───────────────────────────────────────────────────────
+    let _active = crate::scheduler::agent_run::register(conversation_id,crate::scheduler::agent_run::ActiveRun{
+        task:task.clone(),assistant_name:assistant_name.clone(),run_id:run_id.into(),cancel:cancel_token.clone(),
+    });
     let gate_adapter = ScheduledToolGate {
         ctx: GateContext {
             app: app_handle,
@@ -1207,7 +1298,8 @@ pub async fn preview_schedule(schedule: String) -> Result<SchedulePreview, Strin
 
 /// 界面创建：投递位置由用户选择，默认发到执行助手的管家私聊。
 #[tauri::command]
-pub async fn create_scheduled_task(app_handle: tauri::AppHandle, input: TaskInput) -> Result<TaskView, String> {
+pub async fn create_scheduled_task(app_handle: tauri::AppHandle, window: tauri::WebviewWindow, input: TaskInput) -> Result<TaskView, String> {
+    if window.label() != "schedule" { return Err("请在定时任务窗口创建任务".into()); }
     let deliver_to = input.deliver_to.clone().unwrap_or_else(|| crate::db::scheduled_task_db::DELIVER_OWNER_CHAT.to_string());
     let defaults = TaskDefaults {
         created_in_conversation_id: None,
@@ -1219,24 +1311,44 @@ pub async fn create_scheduled_task(app_handle: tauri::AppHandle, input: TaskInpu
 }
 
 #[tauri::command]
-pub async fn update_scheduled_task(app_handle: tauri::AppHandle, task_id: i64, patch: TaskPatch) -> Result<TaskView, String> {
-    service::update(&app_handle, task_id, &patch)
+pub async fn update_scheduled_task(
+    app_handle: tauri::AppHandle, window: tauri::WebviewWindow, task_id: i64, patch: TaskPatch, stamp: Option<String>,
+) -> Result<TaskView, String> {
+    if window.label() != "schedule" { return Err("请在定时任务窗口修改".into()); }
+    service::update_checked(&app_handle, task_id, &patch, automation::Caller::User { stamp: stamp.as_deref() })
 }
 
 #[tauri::command]
-pub async fn set_scheduled_task_enabled(app_handle: tauri::AppHandle, task_id: i64, enabled: bool) -> Result<TaskView, String> {
-    service::set_enabled(&app_handle, task_id, enabled)
+pub async fn set_scheduled_task_enabled(
+    app_handle: tauri::AppHandle, window: tauri::WebviewWindow, task_id: i64, enabled: bool, stamp: Option<String>,
+) -> Result<TaskView, String> {
+    if window.label() != "schedule" { return Err("请在定时任务窗口启停任务".into()); }
+    let patch = TaskPatch { enabled: Some(enabled), ..Default::default() };
+    service::update_checked(&app_handle, task_id, &patch, automation::Caller::User { stamp: stamp.as_deref() })
 }
 
 #[tauri::command]
-pub async fn delete_scheduled_task(app_handle: tauri::AppHandle, task_id: i64) -> Result<(), String> {
-    service::delete(&app_handle, task_id)
+pub async fn delete_scheduled_task(
+    app_handle: tauri::AppHandle, window: tauri::WebviewWindow, task_id: i64, stamp: Option<String>,
+) -> Result<(), String> {
+    if window.label() != "schedule" { return Err("请在定时任务窗口删除任务".into()); }
+    let db = ScheduledTaskDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    let task = db.read_task(task_id).map_err(|e| e.to_string())?.ok_or("任务不存在")?;
+    db.delete_approved_task(task_id, &serde_json::json!(task), stamp.as_deref()).map_err(|e| e.to_string())?;
+    service::emit_changed(&app_handle, task_id);
+    Ok(())
 }
 
 /// 立即开始一次运行（不改变计划时间），返回运行编号；结果按任务设置投递。
 #[tauri::command]
-pub async fn run_scheduled_task_now(app_handle: tauri::AppHandle, task_id: i64) -> Result<String, String> {
-    crate::scheduler::run_now(&app_handle, task_id).await
+pub async fn run_scheduled_task_now(
+    app_handle: tauri::AppHandle, window: tauri::WebviewWindow, task_id: i64,
+    stamp: Option<String>, run_count: Option<i64>,
+) -> Result<String, String> {
+    if !matches!(window.label(), "schedule" | "butler_experiment" | "chat_ui" | "ask" | "config") {
+        return Err("此窗口不能运行定时任务".into());
+    }
+    crate::scheduler::run_checked(&app_handle, task_id, automation::Caller::User { stamp: stamp.as_deref() }, run_count)
 }
 
 #[tauri::command]

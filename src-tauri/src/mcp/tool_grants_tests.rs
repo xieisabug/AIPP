@@ -58,6 +58,17 @@ fn fixture() -> (MCPDatabase, MCPServer, Context, Change) {
 }
 
 #[test]
+fn dispatchers_and_builtin_transports_cannot_use_external_grants() {
+    let (db, mut server, _, _) = fixture();
+    for name in ["call_mcp_tool", "RunShellCommand", "execute-bash", "run_authorized_operation"] {
+        db.upsert_mcp_server_tool(server.id, name, None, Some("{}")).unwrap();
+        assert!(Context::target(&db, 1, 1, &server, name, "{}", None).is_none());
+    }
+    server.transport_type = "builtin".into();
+    assert!(connection_key(&db, &server).is_err());
+}
+
+#[test]
 fn test_tool_grants_explicit_match_revoke_and_log() {
     let (db, server, mut ctx, change) = fixture();
     assert!(ctx.admit(&db, &server, 1).is_none());

@@ -140,6 +140,8 @@ pub fn is_review_exempt_tool(
             "load_skill" | "todo_write" | "load_mcp_server" | "load_mcp_tool" => true,
             // 只读展示已有的助手回复（范围在执行时校验），本身就是交给用户看的结果。
             "preview_message" | "report_progress" => true,
+            // Only the immutable user-approved target can execute. Dispatch rechecks scope and proof.
+            "run_authorized_operation" => true,
             // 助手间消息只发起内部协作；接收方后续工具调用仍独立审核。
             "message_bot" => true,
             name if crate::api::group_apps::tool_name(name) => true,

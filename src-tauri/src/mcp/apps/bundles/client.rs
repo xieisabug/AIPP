@@ -27,6 +27,10 @@ impl ClientHandler for PluginClient {
     async fn create_elicitation(&self, request: CreateElicitationRequestParams, _context: RequestContext<RoleClient>) -> Result<CreateElicitationResult,ErrorData> {
         let error = |message: String| ErrorData::internal_error(message,None);
         let conversation = self.conversation_id.ok_or_else(||error("连接检测不能发起交互表单，请在对话调用工具时完成".into()))?;
+        let kind = crate::mcp::butler_tools::conversation_kind(&self.app,Some(conversation)).map_err(|e|error(e.to_string()))?;
+        if crate::api::ai::agent_driver::unattended::UnattendedKind::of(&kind).is_some(){
+            return Err(error("无人值守任务不能填写交互表单".into()));
+        }
         let CreateElicitationRequestParams::FormElicitationParams { message, requested_schema, .. } = request else {
             return Err(error("此客户端仅声明 form elicitation，服务端请求了未声明的 URL 模式".into()));
         };

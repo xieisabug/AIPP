@@ -1,3 +1,4 @@
+import {RequestCommand} from "./schedule/CommandRules";
 import { useApprovalPrivacy } from "./permission/useApprovalPrivacy";
 import { AskPresentationContext } from "./ask/AskPresentationContext";
 import { ReviewModelHint } from "./mcp-tool-components/ReviewModelHint";
@@ -377,6 +378,7 @@ export function AcpPermissionDialog({
                 {errorMessage ? (
                     <p className="text-xs text-destructive">{errorMessage}</p>
                 ) : null}
+                <RequestCommand conversationId={request.conversation_id} parameters={request.parameters}/>
                 {request.review?.verdict === "manual" && <ReviewModelHint />}
             </div>
         </PermissionSurface>

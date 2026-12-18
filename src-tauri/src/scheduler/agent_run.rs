@@ -46,6 +46,17 @@ pub(crate) fn register(conversation_id: i64, run: ActiveRun) -> ActiveRunGuard {
     ActiveRunGuard { conversation_id }
 }
 
+pub(crate) fn active_task(conversation_id: i64) -> Option<ScheduledTask> {
+    active(conversation_id).filter(|run| !run.cancel.is_cancelled()).map(|run| run.task.clone())
+}
+
+pub(crate) fn active_task_id(conversation_id:i64)->Option<i64>{
+    active(conversation_id).filter(|run|!run.cancel.is_cancelled()).map(|run|run.task.id)
+}
+pub(crate) fn operation_cancel(conversation_id:i64)->CancellationToken {
+    active(conversation_id).map(|run|run.cancel.child_token()).unwrap_or_default()
+}
+
 fn active(conversation_id: i64) -> Option<Arc<ActiveRun>> {
     ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).get(&conversation_id).cloned()
 }
@@ -162,7 +173,14 @@ pub(crate) async fn review_native_permission(
     )
     .await;
     match review_outcome(&event.options, &draft.verdict, &draft.reason) {
-        ReviewOutcome::Allow(option_id) => Ok(option_id),
+        ReviewOutcome::Allow(option_id) => {
+            if run.cancel.is_cancelled() {
+                return Err((reject, "本轮已停止".into()));
+            }
+            super::automation::check_ai_run(app, &run.task)
+                .map(|_| option_id)
+                .map_err(|reason| (reject, reason))
+        }
         ReviewOutcome::Ask(reason) => {
             log(app, &run, "review_held", format!("{agent}：{title} 自动审核未通过（{reason}），已拒绝"));
             Err((reject, reason))

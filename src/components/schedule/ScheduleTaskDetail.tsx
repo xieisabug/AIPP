@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+import { PlanReview, PlanSummary } from "./PlanReview";
 import { ToolGrantsButton } from "@/components/permission/ToolGrants";
 import { memo, useMemo, useState } from "react";
 import { AlertCircle, ArrowRight, MoreHorizontal, Pencil, Play, RefreshCw, Send, Square, Trash2, User } from "lucide-react";
@@ -36,6 +38,8 @@ export interface ScheduleTaskDetailProps {
     onSelectRun: (runId: string) => void;
     onRefreshRuns: () => void;
     onToggleEnabled: (enabled: boolean) => void;
+    autoReview?: boolean;
+    onReviewed?: () => void;
     onEdit: () => void;
     onRunNow: () => void;
     onStop: (run: ScheduledRun) => void;
@@ -155,6 +159,27 @@ function LogLine({ log, onOpenToolLog }: { log: ScheduledTaskLog; onOpenToolLog:
     );
 }
 
+function RetryNotification({ taskId, runId }: { taskId: number; runId: string }) {
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+    async function retry() {
+        setBusy(true);
+        setError("");
+        try {
+            await invoke("retry_automation_notification", { taskId, runId });
+        } catch (e) {
+            setError(String(e));
+            setBusy(false);
+        }
+    }
+    return <>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void retry()}>
+            {busy ? "正在重发…" : "仅重发通知"}
+        </Button>
+        {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+    </>;
+}
+
 function ScheduleTaskDetail({
     task,
     runs,
@@ -167,7 +192,7 @@ function ScheduleTaskDetail({
     onSelectRun,
     onRefreshRuns,
     onToggleEnabled,
-    onEdit,
+    onEdit, autoReview, onReviewed,
     onRunNow,
     onStop,
     onDelete,
@@ -175,6 +200,10 @@ function ScheduleTaskDetail({
 }: ScheduleTaskDetailProps) {
     const selectedRun = runs.find((run) => run.runId === selectedRunId) ?? null;
     const runningRun = runs.find((run) => run.status === "running" && run.localRunning) ?? null;
+    const row=task.operations;
+    const locked=!!row&&!row.original&&!row.approved;
+    const active=row?.approved??(locked?row?.draft:null);
+    const auto=active&&!active.plan.ai;
     const group = taskGroup(task);
     const output = useMemo(() => runOutput(logs), [logs]);
     const endText = [
@@ -203,7 +232,9 @@ function ScheduleTaskDetail({
                         </div>
                         <div className="mt-1.5 flex flex-wrap items-center gap-2">
                             <p className="text-sm">{task.scheduleText}</p>
-                            <ToolGrantsButton key={task.id} taskId={task.id} />
+                            {row&&<PlanReview key={row.stamp} task={task} autoReview={autoReview} onReviewed={onReviewed} onEdit={onEdit}/>}
+                            {!auto&&<ToolGrantsButton key={task.id} taskId={task.id} />}
+                            {row?.draft&&!locked&&<span className="text-xs text-muted-foreground">有修改待确认 · 原计划{task.enabled?"已启用":"已暂停"}</span>}
                         </div>
                         {task.upcomingText.length > 0 && (
                             <p className="mt-1 text-xs text-muted-foreground" data-aipp-slot="schedule-detail-upcoming">
@@ -214,7 +245,7 @@ function ScheduleTaskDetail({
                     <div className="flex shrink-0 items-center gap-2">
                         <label className="flex items-center gap-2 text-xs text-muted-foreground">
                             启用
-                            <Switch checked={task.enabled} onCheckedChange={onToggleEnabled} aria-label="启用任务" />
+                            <Switch disabled={locked} checked={task.enabled} onCheckedChange={onToggleEnabled} aria-label="启用任务" />
                         </label>
                         {runningRun ? (
                             <Button variant="outline" size="sm" onClick={() => onStop(runningRun)} disabled={isStopping}>
@@ -222,7 +253,7 @@ function ScheduleTaskDetail({
                                 {isStopping ? "停止中…" : "停止"}
                             </Button>
                         ) : (
-                            <Button variant="outline" size="sm" onClick={onRunNow} disabled={isStarting}>
+                            <Button variant="outline" size="sm" onClick={onRunNow} disabled={isStarting||locked}>
                                 <Play className="h-3.5 w-3.5" />
                                 {isStarting ? "启动中…" : "立即运行"}
                             </Button>
@@ -259,13 +290,13 @@ function ScheduleTaskDetail({
                             {task.consecutiveFailures >= 2 && task.enabled
                                 ? `最近连续 ${task.consecutiveFailures} 次没有完成${task.lastRun?.reason ? `：${task.lastRun.reason}` : ""}`
                                 : task.pausedReason}
-                            {task.needsAttention && !task.enabled ? "。修好后打开「启用」即可恢复，暂停期间的时段不会补跑。" : ""}
+                            {task.needsAttention && !task.enabled && !locked ? "。修好后打开「启用」即可恢复，暂停期间的时段不会补跑。" : ""}
                         </span>
                     </div>
                 ) : null}
 
                 <dl className="grid grid-cols-2 gap-x-6 gap-y-3 md:grid-cols-4" data-aipp-slot="schedule-detail-meta">
-                    <MetaItem label="执行助手">
+                    <MetaItem label={auto?"自动化任务 · 通知归属":"执行助手"}>
                         <span className="flex items-start gap-1">
                             <User className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
                             <span className="min-w-0 wrap-anywhere">{task.assistantName}</span>
@@ -277,13 +308,14 @@ function ScheduleTaskDetail({
                             <span className="min-w-0 wrap-anywhere">{task.deliverTargetText}</span>
                         </span>
                     </MetaItem>
-                    <MetaItem label="什么时候发">{deliverPolicyLabels[task.deliverPolicy]?.label ?? task.deliverPolicy}</MetaItem>
+                    <MetaItem label="什么时候发">{auto&&task.deliverPolicy==="if_needed"?"仅失败时通知":deliverPolicyLabels[task.deliverPolicy]?.label ?? task.deliverPolicy}</MetaItem>
                     <MetaItem label="已运行">
                         {task.runCount} 次{endText ? `（${endText}）` : ""}
                     </MetaItem>
                 </dl>
 
-                <PromptBlock text={task.prompt} />
+                {!auto&&<PromptBlock text={task.prompt} />}
+                {active&&<div className="max-h-48 overflow-auto"><PlanSummary revision={active}/></div>}
             </section>
 
             <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(240px,2fr)_3fr]">
@@ -376,10 +408,19 @@ function ScheduleTaskDetail({
                                                 {selectedRun.reason}
                                             </p>
                                         )}
+                                        {selectedRun.deliveryError && (
+                                            <p className="break-words text-xs text-destructive">发送失败　{selectedRun.deliveryError}</p>
+                                        )}
+                                        {selectedRun.canRetryNotification && (
+                                            <RetryNotification key={selectedRun.runId} taskId={task.id} runId={selectedRun.runId} />
+                                        )}
+                                        {logs.some(line=>["review_held","needs_user"].includes(line.messageType)) && (
+                                            row ? <PlanReview key={row.stamp} task={task} onEdit={onEdit}/> : <ToolGrantsButton taskId={task.id}/>
+                                        )}
                                         {output && (
                                             <div className="space-y-1">
                                                 <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                                                    {selectedRun.status === "delivered" ? (
+                                                    {!selectedRun.deliveryError && (selectedRun.status === "delivered" || selectedRun.deliveredMessageId != null) ? (
                                                         <>
                                                             <ArrowRight className="h-3 w-3" />
                                                             已发送到{task.deliverTargetText}

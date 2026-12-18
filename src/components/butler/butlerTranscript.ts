@@ -10,11 +10,23 @@ import type { ProgressReport } from "./reportedProgress";
 // Kept in sync with BUTLER_SILENT_REPLY in src-tauri/src/api/butler_api.rs.
 export const BUTLER_SILENT_REPLY = "[[NO_REPLY]]";
 
+function scheduledChange(name?: string, parameters?: string) {
+    if (!parameters || (name !== "schedule_task" && name !== "superadmin_execute")) return false;
+    try {
+        const args = JSON.parse(parameters);
+        return name === "schedule_task"
+            ? ["create", "update"].includes(args.action)
+            : !args.dry_run && ["schedule.create", "schedule.update"].includes(args.action_id);
+    } catch {
+        return false;
+    }
+}
+
 const toolSegments = /(`+)[\s\S]*?\1|(~{3,})[\s\S]*?\2|<!--\s*MCP_TOOL_CALL(?:_STREAMING)?\s*:(?:"(?:\\.|[^"\\])*(?:"|\\?$)|[^"])*?(?:-->|$)|<mcp_tool_call(?:\s[^>]*)?>[\s\S]*?(?:<\/mcp_tool_call>|$)/gi;
 
 // Rendering only. Conversation history, runtime and export retain the original messages.
 export function butlerTranscript(messages: Message[], unpublished = new Set<number>(), questionIds = new Set<string>(),
-    calls?: ReadonlyMap<number, { tool_name?: string; status?: string }>, reports?: ReadonlyMap<number, ProgressReport[]>,
+    calls?: ReadonlyMap<number, { tool_name?: string; status?: string; parameters?: string }>, reports?: ReadonlyMap<number, ProgressReport[]>,
     interactionRows?: ReadonlyMap<number, Message[]>, positionedCalls?: ReadonlySet<number>, toolOwners?: ReadonlySet<number>): Message[] {
     const result: Message[] = [];
     const lastResponses = new Set<Message>();
@@ -96,7 +108,7 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
             for (const [segment, code, fence] of message.content.matchAll(toolSegments)) {
                 if (code || fence || body.includes(segment) || segment.startsWith("<!-- MCP_TOOL_CALL_STREAMING")) continue;
                 const { name, callId } = completeTool(segment, calls);
-                if ((name === "preview_message" || name === "show_artifact") && !(callId && positionedCalls?.has(callId))) shownPreviews.push(segment);
+                if ((name === "preview_message" || name === "show_artifact" || (callId && scheduledChange(name, calls?.get(callId)?.parameters))) && !(callId && positionedCalls?.has(callId))) shownPreviews.push(segment);
             }
         }
         const content = /MCP_TOOL_CALL/i.test(body) ? body.replace(
@@ -105,10 +117,12 @@ export function butlerTranscript(messages: Message[], unpublished = new Set<numb
                 if (backticks || tildes) return segment;
                 const { name, callId } = completeTool(segment, calls);
                 if (callId && positionedCalls?.has(callId)) return "";
+                const change = callId && scheduledChange(name, calls?.get(callId)?.parameters);
+                if (name === "schedule_task" && !change) return "";
                 // 失败的预览和问答没有可见卡片，保留标记只会产生空白气泡。方案比选会显示失败原因。
                 if (callId && calls?.get(callId)?.status === "failed"
                     && isButlerInteractionTool(name) && name !== "present_choices") return "";
-                if (isButlerInteractionTool(name) || (!pending && isResultCardTool(name) && !segment.startsWith("<!-- MCP_TOOL_CALL_STREAMING"))) {
+                if (isButlerInteractionTool(name) || (!pending && (isResultCardTool(name) || change) && !segment.startsWith("<!-- MCP_TOOL_CALL_STREAMING"))) {
                     if (delivery && !pending) return segment;
                     shownPreviews.push(segment);
                 }

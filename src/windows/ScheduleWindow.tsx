@@ -15,7 +15,7 @@ import { ConfigPageLayout, SidebarList, ListItemButton, EmptyState } from "@/com
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { AssistantListItem } from "@/data/Assistant";
 import { useAssistantListListener } from "@/hooks/useAssistantListListener";
-import { SCHEDULE_FOCUS_TASK_EVENT, consumePendingScheduleFocus, type ScheduleFocusTaskPayload } from "@/lib/scheduleTaskFocus";
+import { SCHEDULE_FOCUS_TASK_EVENT, consumePendingScheduleRequest, type ScheduleFocusTaskPayload } from "@/lib/scheduleTaskFocus";
 import ScheduleTaskDetail, { RunStatusDot } from "@/components/schedule/ScheduleTaskDetail";
 import ScheduleTaskEditor from "@/components/schedule/ScheduleTaskEditor";
 import { parseToolLogPayload, taskGroup, taskGroupLabels, type TaskGroup } from "@/components/schedule/scheduleFormat";
@@ -49,7 +49,7 @@ function TaskListRow({ task, selected, onSelect }: { task: ScheduledTask; select
         <ListItemButton isSelected={selected} onClick={onSelect}>
             {task.lastRun && <RunStatusDot status={task.lastRun.status} />}
             <span className="min-w-0 flex-1 truncate">{task.name}</span>
-            {!task.enabled && <span className="shrink-0 text-xs text-muted-foreground">已暂停</span>}
+            {!task.enabled && <span className="shrink-0 text-xs text-muted-foreground">{task.operations?.draft?"待授权":"已暂停"}</span>}
         </ListItemButton>
     );
 }
@@ -64,13 +64,14 @@ export default function ScheduleWindow() {
     const [search, setSearch] = useState("");
     const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
     // 其他窗口（如管家窗口）请求定位的任务；任务列表加载到它之后再选中
-    const [pendingFocusTaskId, setPendingFocusTaskId] = useState<number | null>(() => consumePendingScheduleFocus());
+    const [pendingFocus, setPendingFocus] = useState(consumePendingScheduleRequest);
     const [editor, setEditor] = useState<{ open: boolean; task: ScheduledTask | null }>({ open: false, task: null });
     const [isSaving, setIsSaving] = useState(false);
     const [isStarting, setIsStarting] = useState(false);
     const [isStopping, setIsStopping] = useState(false);
     const [isHelpOpen, setIsHelpOpen] = useState(false);
     const [runs, setRuns] = useState<ScheduledRun[]>([]);
+    const [reviewStamp, setReviewStamp] = useState<string>();
     const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
     const [logs, setLogs] = useState<ScheduledTaskLog[]>([]);
     const [isRunsLoading, setIsRunsLoading] = useState(false);
@@ -84,7 +85,7 @@ export default function ScheduleWindow() {
 
     const selectedTask = useMemo(() => tasks.find((task) => task.id === activeTaskId) ?? null, [tasks, activeTaskId]);
     const assistantOptions = useMemo(
-        () => assistants.filter((assistant) => assistant.assistant_type === 0).map((a) => ({ id: a.id, name: a.name })),
+        () => assistants.filter((assistant) => [0, 4].includes(assistant.assistant_type ?? 0)).map((a) => ({ id: a.id, name: a.name })),
         [assistants],
     );
 
@@ -114,8 +115,8 @@ export default function ScheduleWindow() {
     useEffect(() => {
         const unlisten = listen<ScheduleFocusTaskPayload>(SCHEDULE_FOCUS_TASK_EVENT, (event) => {
             // 事件已带上任务 id，清掉同一请求留在 localStorage 里的副本
-            consumePendingScheduleFocus();
-            setPendingFocusTaskId(event.payload.taskId);
+            consumePendingScheduleRequest();
+            setPendingFocus(event.payload);
             void loadTasks();
         });
         return () => {
@@ -124,12 +125,13 @@ export default function ScheduleWindow() {
     }, [loadTasks]);
 
     useEffect(() => {
-        if (pendingFocusTaskId === null || isLoading) return;
-        if (tasks.some((task) => task.id === pendingFocusTaskId)) {
-            setActiveTaskId(pendingFocusTaskId);
-            setPendingFocusTaskId(null);
+        if (!pendingFocus || isLoading) return;
+        if (tasks.some((task) => task.id === pendingFocus.taskId)) {
+            setActiveTaskId(pendingFocus.taskId);
+            setReviewStamp(pendingFocus.reviewStamp);
+            setPendingFocus(null);
         }
-    }, [pendingFocusTaskId, tasks, isLoading]);
+    }, [pendingFocus, tasks, isLoading]);
 
     const loadRuns = useCallback(async (taskId: number | null, silent = false) => {
         if (!taskId) {
@@ -204,11 +206,12 @@ export default function ScheduleWindow() {
             setIsSaving(true);
             try {
                 const saved = editor.task
-                    ? await invoke<ScheduledTask>("update_scheduled_task", { taskId: editor.task.id, patch: input })
+                    ? await invoke<ScheduledTask>("update_scheduled_task", { taskId: editor.task.id, patch: input, stamp: editor.task.operations?.stamp })
                     : await invoke<ScheduledTask>("create_scheduled_task", { input });
                 setActiveTaskId(saved.id);
                 setEditor({ open: false, task: null });
-                toast({ title: editor.task ? "已保存" : "已创建", description: `${saved.scheduleText}；${saved.upcomingText[0] ? `下次 ${saved.upcomingText[0]}` : "未安排运行"}` });
+                if (saved.operations?.draft) setReviewStamp(saved.operations.stamp);
+                else toast({ title: editor.task ? "已保存" : "已创建", description: `${saved.scheduleText}；${saved.upcomingText[0] ? `下次 ${saved.upcomingText[0]}` : "未安排运行"}` });
                 await loadTasks();
             } catch (error) {
                 toast({ title: "保存失败", description: errorText(error), variant: "destructive" });
@@ -222,7 +225,7 @@ export default function ScheduleWindow() {
     const handleToggleEnabled = useCallback(
         async (task: ScheduledTask, enabled: boolean) => {
             try {
-                const updated = await invoke<ScheduledTask>("set_scheduled_task_enabled", { taskId: task.id, enabled });
+                const updated = await invoke<ScheduledTask>("set_scheduled_task_enabled", { taskId: task.id, enabled, stamp: task.operations?.stamp });
                 setTasks((prev) => prev.map((item) => (item.id === task.id ? updated : item)));
             } catch (error) {
                 toast({ title: enabled ? "启用失败" : "暂停失败", description: errorText(error), variant: "destructive" });
@@ -235,7 +238,7 @@ export default function ScheduleWindow() {
         async (task: ScheduledTask) => {
             setIsStarting(true);
             try {
-                const runId = await invoke<string>("run_scheduled_task_now", { taskId: task.id });
+                const runId = await invoke<string>("run_scheduled_task_now", { taskId: task.id, stamp: task.operations?.stamp, runCount: task.runCount });
                 setSelectedRunId(runId);
                 toast({ title: "已开始运行", description: `结果会按设置发到${task.deliverTargetText}` });
                 await loadRuns(task.id, true);
@@ -329,6 +332,8 @@ export default function ScheduleWindow() {
 
     const content = selectedTask ? (
         <ScheduleTaskDetail
+            autoReview={selectedTask.operations?.stamp === reviewStamp && !!reviewStamp}
+            onReviewed={() => setReviewStamp(undefined)}
             task={selectedTask}
             runs={runs}
             selectedRunId={selectedRunId}
@@ -479,7 +484,7 @@ export default function ScheduleWindow() {
                 onConfirm={async () => {
                     if (!deleteTarget) return;
                     try {
-                        await invoke("delete_scheduled_task", { taskId: deleteTarget.id });
+                        await invoke("delete_scheduled_task", { taskId: deleteTarget.id, stamp: deleteTarget.operations?.stamp });
                         setDeleteTarget(null);
                         if (activeTaskId === deleteTarget.id) setActiveTaskId(null);
                         toast({ title: "已删除" });

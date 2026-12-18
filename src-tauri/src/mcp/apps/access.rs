@@ -40,6 +40,21 @@ fn validate(
     Ok(())
 }
 
+pub(crate) fn check_scheduled_access(db: &MCPDatabase, assistants: &Connection, owner:i64, butler:bool,
+    server:&MCPServer, tool:&crate::db::mcp_db::MCPServerTool) -> Result<(),String> {
+    if is_managed(&db.conn,server.id)? {
+        let scope = if butler {AppToolAccess::Butler} else {AppToolAccess::Assistant(assistants,owner)};
+        return validate(db,scope,server,&tool.tool_name);
+    }
+    if !butler {
+        let revoked:bool=assistants.query_row("SELECT EXISTS(SELECT 1 FROM assistant_mcp_config
+            WHERE assistant_id=?1 AND mcp_server_id=?2 AND is_enabled=0) OR EXISTS(SELECT 1 FROM assistant_mcp_tool_config
+            WHERE assistant_id=?1 AND mcp_tool_id=?3 AND is_enabled=0)",params![owner,server.id,tool.id],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if revoked {return Err("助手对该工具的访问已撤销".into());}
+    }
+    Ok(())
+}
+
 pub fn validate_execution(app: &tauri::AppHandle, server: &MCPServer, tool_name: &str, conversation_id: Option<i64>) -> Result<(), String> {
     let db = super::db(app)?;
     if !is_managed(&db.conn, server.id)? {

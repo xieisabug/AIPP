@@ -34,14 +34,38 @@ fn hash(data: Value) -> String {
     format!("{:x}", Sha256::digest(data.to_string().as_bytes()))
 }
 
-fn task_key(task: &ScheduledTask) -> String {
+pub(crate) fn task_key(task: &ScheduledTask) -> String {
     hash(json!([task.id, task.created_time, task.assistant_id, task.task_prompt, task.butler_mode]))
 }
 
-fn connection_key(db: &MCPDatabase, server: &MCPServer) -> Result<String, String> {
+/// External dispatchers and general-purpose execution tools must still go through review.
+pub(crate) fn grantable_tool(name: &str) -> bool {
+    let compact = name.trim().to_ascii_lowercase().replace(['_', '-', '.'], "");
+    !compact.is_empty() && !matches!(compact.as_str(),
+        "callmcptool" | "loadmcptool" | "loadmcpserver" | "runauthorizedoperation"
+        | "shell" | "exec" | "bash" | "powershell" | "command" | "terminal" | "eval"
+        | "executeshell" | "executecommand" | "executeshellcommand" | "executebash"
+        | "runshellcommand" | "runshell" | "runcommand" | "runbash" | "runterminalcommand"
+        | "executecode" | "runcode" | "executescript" | "runscript" | "runpython" | "executepython"
+    )
+}
+
+fn live_task(app: &AppHandle, cid: i64, id: i64) -> Option<ScheduledTask> {
+    let run = crate::scheduler::agent_run::active_task(cid)?;
+    let db = ScheduledTaskDatabase::new(app).ok()?;
+    let current = db.read_task(id).ok()??;
+    if run.id != id || task_key(&run) != task_key(&current) {
+        return None;
+    }
+    crate::scheduler::automation::active(&db, &current).ok()?;
+    Some(current)
+}
+
+pub(crate) fn connection_key(db: &MCPDatabase, server: &MCPServer) -> Result<String, String> {
     if server.is_builtin
+        || !matches!(server.transport_type.as_str(), "stdio" | "http" | "sse" | "http_api" | "managed_cli")
         || !server.is_enabled
-        || server.command.as_deref().is_some_and(|c| c.starts_with("aipp:"))
+        || server.command.as_deref().is_some_and(|c| c.trim().starts_with("aipp:"))
     {
         return Err("仅支持已启用的外部应用工具".into());
     }
@@ -67,7 +91,7 @@ fn connection_key(db: &MCPDatabase, server: &MCPServer) -> Result<String, String
     Ok(hash(identity))
 }
 
-fn tool_key(connection: &str, tool: &MCPServerTool, task: &str) -> String {
+pub(crate) fn tool_key(connection: &str, tool: &MCPServerTool, task: &str) -> String {
     hash(json!([connection, tool.id, tool.tool_name, tool.tool_description, tool.parameters, task]))
 }
 
@@ -95,7 +119,7 @@ impl Context {
     ) -> Option<Self> {
         let conv =
             ConversationDatabase::new(app).ok()?.conversation_repo().ok()?.read(cid).ok()??;
-        if UnattendedKind::of(&conv.conversation_kind).is_some() {
+        if conv.conversation_kind == "butler_contact_archive" || UnattendedKind::of(&conv.conversation_kind).is_some() {
             return None;
         }
         let assistant = conv.assistant_id?;
@@ -112,7 +136,7 @@ impl Context {
         parameters: &str,
         task: Option<&ScheduledTask>,
     ) -> Option<Self> {
-        if assistant <= 0 || cid <= 0 || name == "call_mcp_tool" {
+        if assistant <= 0 || cid <= 0 || !grantable_tool(name) {
             return None;
         }
         let args: Value = serde_json::from_str(parameters).ok()?;
@@ -229,7 +253,7 @@ pub(crate) fn admit_call(
     let db = MCPDatabase::new(app).ok()?;
     super::apps::access::validate_call(&db.conn, server.id, call.id).ok()?;
     let target = if let Some(task) = task {
-        let current = ScheduledTaskDatabase::new(app).ok()?.read_task(task.id).ok()??;
+        let current = live_task(app, call.conversation_id, task.id)?;
         if task_key(&current) != task_key(task) {
             return None;
         }
@@ -277,11 +301,7 @@ pub(crate) fn verify_call(
     let Some((id, task, signature)) = used else { return Ok(()) };
     let error = "授权、工具或参数已变化，请重新发起调用";
     let target = if task > 0 {
-        let task = ScheduledTaskDatabase::new(app)
-            .map_err(|e| e.to_string())?
-            .read_task(task)
-            .map_err(|e| e.to_string())?
-            .ok_or(error)?;
+        let task = live_task(app, call.conversation_id, task).ok_or(error)?;
         Context::target(
             db,
             task.assistant_id,

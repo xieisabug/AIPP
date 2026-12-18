@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { emitTo } from "@tauri-apps/api/event";
-import { consumePendingScheduleFocus, openScheduleTask, SCHEDULE_FOCUS_TASK_EVENT } from "./scheduleTaskFocus";
+import { consumePendingScheduleRequest, consumePendingScheduleFocus, openScheduleTask, SCHEDULE_FOCUS_TASK_EVENT } from "./scheduleTaskFocus";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve()) }));
 vi.mock("@tauri-apps/api/event", () => ({ emitTo: vi.fn(() => Promise.resolve()) }));
@@ -27,6 +27,13 @@ describe("scheduleTaskFocus", () => {
         expect(invoke).toHaveBeenCalledWith("open_schedule_window");
         expect(emitTo).toHaveBeenCalledWith("schedule", SCHEDULE_FOCUS_TASK_EVENT, { taskId: 7 });
         expect(consumePendingScheduleFocus()).toBe(7);
+    });
+
+    it("carries a draft revision to a new window without confirming it", async () => {
+        await openScheduleTask(8, "draft-1");
+        expect(consumePendingScheduleRequest()).toEqual({ taskId: 8, reviewStamp: "draft-1" });
+        expect(invoke).toHaveBeenCalledTimes(1);
+        expect(invoke).toHaveBeenCalledWith("open_schedule_window");
     });
 
     it("consumes the pending id only once", async () => {

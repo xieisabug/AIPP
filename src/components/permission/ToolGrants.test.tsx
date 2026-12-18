@@ -68,7 +68,7 @@ describe("ToolGrants", () => {
     it("should save exact parameters in task scope and reject unnamed parameters", async () => {
         const user = userEvent.setup();
         render(<ToolGrantsButton taskId={42} />);
-        await user.click(screen.getByText("工具授权"));
+        await user.click(screen.getByText("操作授权"));
         await user.click(await screen.findByText("新增授权"));
         await user.click(screen.getByText("generate_speech"));
         await user.click(screen.getByText("限制参数"));
@@ -88,7 +88,7 @@ describe("ToolGrants", () => {
         ] }));
         const user = userEvent.setup();
         render(<ToolGrantsButton serverId={2} />);
-        await user.click(screen.getByText("工具授权"));
+        await user.click(screen.getByText("操作授权"));
         await user.click(await screen.findByText("编辑"));
         expect(screen.getByDisplayValue("a")).toBeInTheDocument();
         await user.click(screen.getByText("保存授权"));
@@ -100,7 +100,7 @@ describe("ToolGrants", () => {
         mockInvokeHandler("tool_grant_catalog", () => ({ ...catalog, rules: [{ ...ctx, id: 9, conditions: {} }] }));
         const user = userEvent.setup();
         render(<ToolGrantsButton assistantId={1} />);
-        await user.click(screen.getByText("工具授权"));
+        await user.click(screen.getByText("操作授权"));
         await user.click(await screen.findByText("撤销"));
         expect(invoke).not.toHaveBeenCalledWith("revoke_tool_grants", expect.anything());
         await user.click(screen.getByText("确认撤销"));

@@ -1,3 +1,5 @@
+import {AutomationEditor} from "./AutomationEditor";
+import {editingTask, newStep, type Step} from "./automation";
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -69,6 +71,13 @@ interface FormState {
 
 const PREVIEW_DEBOUNCE_MS = 300;
 
+function localDate(value?: string | null) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return "";
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
+
 function initialState(task: ScheduledTask | null | undefined, assistants: AssistantOption[]): FormState {
     if (!task) {
         return {
@@ -91,7 +100,7 @@ function initialState(task: ScheduledTask | null | undefined, assistants: Assist
         prompt: task.prompt,
         deliverTo: task.deliverTo,
         deliverPolicy: task.deliverPolicy,
-        endsAt: task.endsAt ? task.endsAt.slice(0, 10) : "",
+        endsAt: localDate(task.endsAt),
         maxRuns: task.maxRuns ? String(task.maxRuns) : "",
         missedPolicy: task.missedPolicy,
         enabled: task.enabled,
@@ -221,14 +230,23 @@ function ScheduleFields({ draft, onChange }: { draft: ScheduleDraft; onChange: (
 
 export default function ScheduleTaskEditor({ open, task, assistants, saving, onOpenChange, onSubmit }: ScheduleTaskEditorProps) {
     const [form, setForm] = useState<FormState>(() => initialState(task, assistants));
+    const [auto,setAuto]=useState(false);
+    const [steps,setSteps]=useState<Step[]>([]);
+    const [invalid,setInvalid]=useState(false);
+    const needsReview=auto||steps.length>0||!!task?.operations;
     const [preview, setPreview] = useState<SchedulePreview | null>(null);
     const [previewError, setPreviewError] = useState<string | null>(null);
     const [showMore, setShowMore] = useState(false);
 
     useEffect(() => {
         if (open) {
-            setForm(initialState(task, assistants));
-            setShowMore(Boolean(task?.endsAt || task?.maxRuns || task?.missedPolicy === "skip"));
+            const plan=(task?.operations?.draft??task?.operations?.approved)?.plan;
+            setInvalid(false);
+            setAuto(!!plan&&!plan.ai);
+            setSteps(plan?.steps??[]);
+            const editing = task ? editingTask(task) : task;
+            setForm(initialState(editing, assistants));
+            setShowMore(Boolean(editing?.endsAt || editing?.maxRuns || editing?.missedPolicy === "skip"));
         }
         // 只在打开或切换任务时重置；助手列表刷新不覆盖正在编辑的内容
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -243,6 +261,8 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
             setPreviewError(null);
             return;
         }
+        setPreview(null);
+        setPreviewError(null);
         let cancelled = false;
         const timer = window.setTimeout(() => {
             invoke<SchedulePreview>("preview_schedule", { schedule })
@@ -264,23 +284,32 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
     }, [open, schedule]);
 
     const set = (patch: Partial<FormState>) => setForm((prev) => ({ ...prev, ...patch }));
-    const keepsConversation = task?.deliverTo === "conversation";
-    const canSubmit = Boolean(form.name.trim() && form.assistantId && form.prompt.trim() && schedule && preview && !saving);
+    const editing = task && editingTask(task);
+    const keepsConversation = editing?.deliverTo === "conversation";
+    const maxRuns = Number(form.maxRuns);
+    const invalidMax = !!form.maxRuns && (!Number.isSafeInteger(maxRuns) || maxRuns < 1);
+    const canSubmit = Boolean(form.name.trim() && form.assistantId && (auto||form.prompt.trim()) && schedule && preview && !invalidMax && !saving);
 
     const submit = () => {
         if (!canSubmit || !schedule) return;
-        const maxRuns = Number(form.maxRuns);
+        setInvalid(false);
+        if (document.querySelector("[data-steps] :invalid")) {setInvalid(true);return;}
+        const endsAt = editing?.endsAt && localDate(editing.endsAt) === form.endsAt
+            ? editing.endsAt
+            : form.endsAt ? `${form.endsAt} 23:59` : task ? "" : null;
         onSubmit({
             name: form.name.trim(),
             schedule,
-            prompt: form.prompt.trim(),
+            prompt: auto?"自动化任务":form.prompt.trim(),
+            operations:needsReview?{ai:!auto,steps}:undefined,
             assistantId: Number(form.assistantId),
             deliverPolicy: form.deliverPolicy,
             deliverTo: form.deliverTo,
-            endsAt: form.endsAt ? `${form.endsAt} 23:59` : task ? "" : null,
+            deliverConversationId: form.deliverTo === "conversation" ? editing?.deliverConversationId : undefined,
+            endsAt,
             maxRuns: Number.isInteger(maxRuns) && maxRuns > 0 ? maxRuns : task ? 0 : null,
             missedPolicy: form.missedPolicy,
-            enabled: form.enabled,
+            enabled: needsReview?false:form.enabled,
         });
     };
 
@@ -290,14 +319,23 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                 <CompactDialogHeader
                     title={task ? "编辑定时任务" : "新建定时任务"}
                     subtitle={task?.name}
-                    description="每次运行都是一个全新的会话，助手看不到之前的聊天；需要的背景和要求请都写进指令里。"
+                    description="选择执行方式，安排时间和结果通知。"
                     closeDisabled={saving}
                 />
 
                 <CompactDialogBody className="space-y-4">
-                    <p className="text-xs text-muted-foreground">
-                        每次运行都是一个全新的会话，助手看不到之前的聊天；需要的背景和要求请都写进指令里。
-                    </p>
+                    <div className="inline-flex gap-1 rounded-lg bg-muted p-1">
+                        {[false,true].map(mode=><Button type="button" key={String(mode)} variant={mode===auto?"outline":"ghost"} size="sm"
+                            aria-pressed={mode===auto} onClick={()=>{
+                                if(mode===auto)return;
+                                setAuto(mode);
+                                if(mode&&!steps.length)setSteps([newStep("command")]);
+                                if(!mode)setSteps(steps.filter(s=>s.kind!=="wait").map(s=>({...s,input:undefined})));
+                                set({deliverPolicy:mode?"if_needed":"always",missedPolicy:mode?"skip":"run_once",
+                                    deliverTo:mode&&form.deliverTo==="run_conversation"?"owner_chat":form.deliverTo});
+                            }}>{mode?"自动化任务":"AI 任务"}</Button>)}
+                    </div>
+                    <p className="text-xs text-muted-foreground">{auto?"按顺序执行已确认的步骤，无需模型。":"每次运行使用新会话，请写清背景、目标和完成条件。"}</p>
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                         <div className="space-y-1.5">
                             <FieldLabel>名称</FieldLabel>
@@ -310,10 +348,10 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                             />
                         </div>
                         <div className="space-y-1.5">
-                            <FieldLabel>执行助手</FieldLabel>
+                            <FieldLabel>{auto?"通知归属":"执行助手"}</FieldLabel>
                             <Select value={form.assistantId} onValueChange={(value) => set({ assistantId: value })}>
                                 <SelectTrigger className="h-8 text-sm" aria-label="执行助手">
-                                    <SelectValue placeholder="选择普通对话助手">
+                                    <SelectValue placeholder="选择助手">
                                         {task && form.assistantId === String(task.assistantId) ? task.assistantName : undefined}
                                     </SelectValue>
                                 </SelectTrigger>
@@ -345,7 +383,7 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                         </div>
                     </div>
 
-                    <div className="space-y-1.5">
+                    {!auto&&<div className="space-y-1.5">
                         <FieldLabel hint="运行时用户不在场">要做什么</FieldLabel>
                         <Textarea
                             value={form.prompt}
@@ -354,7 +392,12 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                             className="min-h-32 text-sm"
                             aria-label="任务指令"
                         />
-                    </div>
+                    </div>}
+                    {auto||steps.length?<AutomationEditor steps={steps} onChange={next=>{setInvalid(false);setSteps(next);}} ai={!auto}/>:
+                        <details><summary className="cursor-pointer text-xs">声明必需操作，检查任务授权</summary>
+                            <AutomationEditor steps={steps} onChange={next=>{setInvalid(false);setSteps(next);}} ai/>
+                        </details>}
+                    {invalid&&<p role="alert" className="text-destructive">请检查步骤中的时长、数值和 JSON 格式</p>}
 
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                         <div className="space-y-1.5">
@@ -365,8 +408,12 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                                 </SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="owner_chat">执行助手的管家私聊</SelectItem>
-                                    <SelectItem value="run_conversation">单独的会话（出现在聊天列表）</SelectItem>
-                                    {keepsConversation && <SelectItem value="conversation">{task?.deliverTargetText}</SelectItem>}
+                                    {!auto&&<SelectItem value="run_conversation">单独的会话（出现在聊天列表）</SelectItem>}
+                                    {keepsConversation && <SelectItem value="conversation">
+                                        {editing?.deliverConversationId === task?.deliverConversationId
+                                            ? task?.deliverTargetText
+                                            : `会话 #${editing?.deliverConversationId}`}
+                                    </SelectItem>}
                                 </SelectContent>
                             </Select>
                         </div>
@@ -379,12 +426,12 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                                 <SelectContent>
                                     {(Object.keys(deliverPolicyLabels) as DeliverPolicy[]).map((policy) => (
                                         <SelectItem key={policy} value={policy}>
-                                            {deliverPolicyLabels[policy].label}
+                                            {auto&&policy==="if_needed"?"仅失败时通知":deliverPolicyLabels[policy].label}
                                         </SelectItem>
                                     ))}
                                 </SelectContent>
                             </Select>
-                            <p className="text-[11px] text-muted-foreground">{deliverPolicyLabels[form.deliverPolicy].description}</p>
+                            <p className="text-[11px] text-muted-foreground">{auto&&form.deliverPolicy==="if_needed"?"成功只记录，失败时发送原因。":deliverPolicyLabels[form.deliverPolicy].description}</p>
                         </div>
                     </div>
 
@@ -415,6 +462,7 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                                         className="h-8 text-sm"
                                         aria-label="最多运行次数"
                                     />
+                                    {invalidMax && <p role="alert" className="text-xs text-destructive">请填写正整数，留空表示不限。</p>}
                                 </div>
                                 <div className="space-y-1.5">
                                     <FieldLabel>应用没开时</FieldLabel>
@@ -432,10 +480,10 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                         )}
                     </div>
 
-                    <label className="flex items-center gap-2 text-xs">
+                    {!needsReview&&<label className="flex items-center gap-2 text-xs">
                         <Switch checked={form.enabled} onCheckedChange={(enabled) => set({ enabled })} aria-label="启用任务" />
                         保存后立即启用
-                    </label>
+                    </label>}
                 </CompactDialogBody>
 
                 <CompactDialogFooter>
@@ -443,7 +491,7 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                         取消
                     </Button>
                     <Button type="button" className="min-h-11 px-5 sm:min-h-9" onClick={submit} disabled={!canSubmit}>
-                        {saving ? "保存中…" : "保存"}
+                        {saving ? "保存中…" : needsReview?"保存待核对方案":"保存"}
                     </Button>
                 </CompactDialogFooter>
             </CompactDialogContent>

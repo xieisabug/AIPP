@@ -1,4 +1,5 @@
 //! 模型使用的 `schedule_task` 工具。所有写操作都走 [`super::service`]，与界面规则一致。
+use super::automation;
 use serde_json::{json, Value};
 
 use crate::db::conversation_db::{ConversationDatabase, Repository};
@@ -35,7 +36,7 @@ fn caller(app: &tauri::AppHandle, conversation_id: Option<i64>) -> Result<Caller
         .map_err(|e| e.to_string())?;
     Ok(match conversation {
         Some(c) => Caller { conversation_id: Some(id), kind: c.conversation_kind, assistant_id: c.assistant_id },
-        None => Caller { conversation_id: Some(id), ..Default::default() },
+        None => return Err("发起会话已不存在".into()),
     })
 }
 
@@ -89,12 +90,15 @@ pub(crate) fn delete_refusal(caller_kind: &str, task_id: i64) -> Option<String> 
 pub(crate) fn task_card(view: &TaskView) -> Value {
     json!({
         "task_id": view.id,
+        "created_time": view.created_time,
         "name": view.name,
         "enabled": view.enabled,
         "assistant": view.assistant_name,
         "schedule": view.schedule,
         "schedule_text": view.schedule_text,
         "next_runs": view.upcoming_text,
+        "next_run_at":view.next_run_at,
+        "pending_confirmation":view.operations.as_ref().is_some_and(|r|r.draft.is_some()),
         "deliver": view.deliver_policy,
         "deliver_to": view.deliver_target_text,
         "ends_at": view.ends_at,
@@ -125,6 +129,7 @@ fn list_row(view: &TaskView) -> Value {
 
 fn patch_from(app: &tauri::AppHandle, args: &Value) -> Result<TaskPatch, String> {
     Ok(TaskPatch {
+        operations:automation::args_plan(args)?,
         name: string_arg(args, &["name"]),
         schedule: string_arg(args, &["schedule"]),
         prompt: string_arg(args, &["prompt", "task_prompt"]),
@@ -149,6 +154,18 @@ pub async fn handle(app: &tauri::AppHandle, conversation_id: Option<i64>, args: 
 async fn handle_inner(app: &tauri::AppHandle, conversation_id: Option<i64>, args: &Value) -> Result<Value, String> {
     let caller = caller(app, conversation_id)?;
     let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    if caller.kind == SCHEDULED_RUN_KIND {
+        let own = conversation_id.and_then(super::agent_run::active_task_id).ok_or("任务运行已结束")?;
+        if let Some(reason) = super::gate::scheduled_tool_restriction(
+            Some("aipp:agent"), "schedule_task", &args.to_string(), own,
+        ) {
+            return Err(reason);
+        }
+    } else if caller.kind == crate::proactive::tools::PROACTIVE_RUN_KIND
+        && !matches!(action, "list" | "get" | "runs")
+    {
+        return Err("主动整理只能查询任务".into());
+    }
     if caller.kind == super::escalation::APPROVAL_KIND && action != "decide" {
         return Err("裁决会话只能答复本次请求".into());
     }
@@ -166,6 +183,7 @@ async fn handle_inner(app: &tauri::AppHandle, conversation_id: Option<i64>, args
                 defaults.deliver_to = DELIVER_OWNER_CHAT.to_string();
             }
             let input = TaskInput {
+                operations:automation::args_plan(args)?,
                 name: string_arg(args, &["name"]).unwrap_or_default(),
                 schedule: string_arg(args, &["schedule"]).unwrap_or_default(),
                 prompt: string_arg(args, &["prompt", "task_prompt"]).unwrap_or_default(),
@@ -181,7 +199,8 @@ async fn handle_inner(app: &tauri::AppHandle, conversation_id: Option<i64>, args
             let view = service::create(app, &input, &defaults)?;
             Ok(json!({
                 "created": task_card(&view),
-                "note": "任务已生效。请把名称、执行时间（schedule_text 与 next_runs）和结果会发到哪里告诉用户。",
+                "authorization":automation::report(app,&view),
+                "note": if view.enabled {"已启用，告知实际执行时间及通知位置"} else {"已保存，尚未启用。请在定时任务窗口核对操作授权。"},
             }))
         }
         "list" => {
@@ -203,6 +222,7 @@ async fn handle_inner(app: &tauri::AppHandle, conversation_id: Option<i64>, args
             let view = service::get(app, id)?;
             let runs = service::list_runs(app, id, 5)?;
             let mut card = task_card(&view);
+            card["authorization"]=automation::report(app,&view);
             card["prompt"] = json!(view.prompt);
             card["recent_runs"] = json!(runs
                 .iter()
@@ -231,13 +251,18 @@ async fn handle_inner(app: &tauri::AppHandle, conversation_id: Option<i64>, args
                 patch.deliver_to = Some(defaults.deliver_to);
                 patch.deliver_conversation_id = defaults.deliver_conversation_id;
             }
+            if caller.kind==SCHEDULED_RUN_KIND && patch.operations.is_some(){return Err("运行中不能修改授权方案".into());}
             let view = service::update(app, id, &patch)?;
-            Ok(json!({ "updated": task_card(&view) }))
+            Ok(json!({ "updated": task_card(&view),"authorization":automation::report(app,&view) }))
         }
         "pause" => Ok(json!({ "paused": task_card(&service::set_enabled(app, task_id(args)?, false)?) })),
-        "resume" => Ok(json!({ "resumed": task_card(&service::set_enabled(app, task_id(args)?, true)?) })),
+        "resume" => {
+            automation::check_action(app,task_id(args)?)?;
+            Ok(json!({ "resumed": task_card(&service::set_enabled(app, task_id(args)?, true)?) }))
+        }
         "run_now" => {
             let id = task_id(args)?;
+            automation::check_action(app,id)?;
             let run_id = crate::scheduler::run_now(app, id).await?;
             Ok(json!({ "started": true, "task_id": id, "run_id": run_id, "note": "已开始运行，结果会按任务设置投递；可用 runs 查看。" }))
         }

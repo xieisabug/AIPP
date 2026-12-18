@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { invoke, mockInvokeHandler, clearAllMockHandlers } from "@/__tests__/mocks/tauri";
 import { fireEvent, render, screen } from "@testing-library/react";
 import ScheduleTaskDetail, { type ScheduleTaskDetailProps } from "./ScheduleTaskDetail";
 import type { ScheduledRun, ScheduledTask, ScheduledTaskLog } from "./scheduleTypes";
@@ -66,6 +67,41 @@ function renderDetail(overrides: Partial<ScheduleTaskDetailProps> = {}) {
 }
 
 describe("ScheduleTaskDetail", () => {
+    it("retries only the saved notification and never starts a second run", async () => {
+        mockInvokeHandler("retry_automation_notification", () => { throw new Error("目标已变化"); });
+        try {
+            const props = renderDetail({
+                runs: [run({ deliveryError: "发送失败", canRetryNotification: true })],
+                selectedRunId: "run-1",
+            });
+            fireEvent.click(screen.getByText("仅重发通知"));
+            expect(await screen.findByRole("alert")).toHaveTextContent("目标已变化");
+            expect(invoke).toHaveBeenCalledWith("retry_automation_notification", { taskId: 6, runId: "run-1" });
+            expect(props.onRunNow).not.toHaveBeenCalled();
+        } finally {
+            clearAllMockHandlers();
+        }
+    });
+    it("separates completion from delivery errors", () => {
+        renderDetail({
+            runs: [run({statusText:"已完成，发送失败",deliveryError:"会话已删除"})],
+            selectedRunId: "run-1",
+            logs: [log(1,"response","完成 1 项操作")],
+        });
+        expect(screen.getByText(/发送失败.*会话已删除/)).toBeVisible();
+        expect(screen.queryByText(/已发送到/)).toBeNull();
+    });
+
+    it("shows a delivered failure notice without changing the run result", () => {
+        renderDetail({
+            runs: [run({status:"failed",statusText:"失败",deliveredMessageId:6})],
+            selectedRunId: "run-1",
+            logs: [log(1,"response","完成 0 项操作")],
+        });
+        expect(screen.getByText(/已发送到与健身教练的私聊/)).toBeVisible();
+        expect(screen.getAllByText(/失败/).length).toBeGreaterThan(0);
+    });
+
     it("should show the readable schedule, upcoming times and delivery target when a task is selected", () => {
         renderDetail();
         expect(screen.getByText("每周四 16:00")).toBeTruthy();

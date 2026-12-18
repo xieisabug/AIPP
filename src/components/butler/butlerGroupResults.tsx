@@ -1,3 +1,4 @@
+import { ScheduleResult, taskFromResult } from "../schedule/ScheduleResult";
 import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -41,6 +42,7 @@ export interface GroupQuestion {
 const isGroupResultCard = (tool?: string) => tool === "show_artifact";
 
 function resultCard(conversation: number, owner: number, call: MCPToolCall): ReactNode {
+    if ((call.tool_name === "schedule_task" || call.tool_name === "superadmin_execute")) return <ScheduleResult result={call.result} callId={call.id}/>;
     if (isGroupResultCard(call.tool_name)) {
         return <ArtifactToolCall toolName={call.tool_name} status={call.status} conversationId={conversation} messageId={owner}
             currentToolCall={{ call_id: call.id, conversation_id: call.conversation_id, status: call.status,
@@ -90,7 +92,7 @@ function groupResults(conversation: number, calls: MCPToolCall[], rows: Interact
         if (call.tool_name === "report_progress") {
             try { report = JSON.parse(call.parameters)?.text; } catch { continue; }
             if (typeof report !== "string" || !report.trim()) continue;
-        } else if (!isButlerInteractionTool(call.tool_name) && !isGroupResultCard(call.tool_name)) continue;
+        } else if (!isButlerInteractionTool(call.tool_name) && !isGroupResultCard(call.tool_name) && !((call.tool_name === "schedule_task" || call.tool_name === "superadmin_execute") && taskFromResult(call.result))) continue;
         if (call.tool_name === "preview_file" && requests.has(parsePreviewFileRequestId(call.result) ?? "")) continue;
         let delivery: GroupDelivery | undefined;
         if (isGroupResultCard(call.tool_name)) {
