@@ -2,6 +2,7 @@
 //!
 //! 每轮支持 Native / NonNative 工具调用，工具调用记录完整落库（`message` + `mcp_tool_call`），
 //! 每个工具调用前必须通过调用方提供的 `UnattendedToolGate` 准入，绝不挂起等待人工审批。
+use super::reply_protocol::{redact_response, ReplyCheck, ReplyFailure, ReplyMode};
 use chrono::Utc;
 use genai::chat::{ChatOptions, ChatResponse, ToolCall};
 use std::fmt;
@@ -435,15 +436,22 @@ async fn exec_chat_with_retry(
     messages: &[(String, String, Vec<MessageAttachment>)],
     round: usize,
     deadline: Instant,
+    mode: ReplyMode,
 ) -> Result<ChatResponse, AgenticLoopStatus> {
     let mut attempt = 0usize;
     loop {
         if let Some(reason) = ctx.quota_notice(None).map_err(AgenticLoopStatus::Error)? {
             return Err(AgenticLoopStatus::Error(reason));
         }
-        let request = build_chat_request_from_messages(messages, ctx.tool_call_strategy, ctx.tool_config.clone()).chat_request;
+        let mut request = build_chat_request_from_messages(messages, ctx.tool_call_strategy, ctx.tool_config.clone()).chat_request;
+        if mode == ReplyMode::Correcting {
+            if let Some(prompt) = ReplyFailure::UnexpectedNative.correction_prompt() {
+                request.messages.push(genai::chat::ChatMessage::user(prompt));
+            }
+        }
+        let options = ctx.chat_options.clone().with_capture_raw_body(true);
         let result = match await_llm_or_stop(
-            ctx.client.exec_chat(ctx.model_name, request, Some(ctx.chat_options)),
+            ctx.client.exec_chat(ctx.model_name, request, Some(&options)),
             &ctx.cancel_token,
             deadline,
         )
@@ -530,22 +538,23 @@ pub(crate) fn save_round_response(
     model_name: &str,
     generation_group: &str,
     mapping: &ToolNameMapping,
-) -> Result<SavedRoundResponse, String> {
+    mode: ReplyMode,
+) -> Result<SavedRoundResponse, ReplyFailure> {
     let mut response_text = chat_response.texts().join("");
     let mut captured_tool_calls: Vec<ToolCall> = chat_response.tool_calls().into_iter().cloned().collect();
-    let mut failure = crate::mcp::dsml::recover(&mut response_text, &mut captured_tool_calls, mapping).err();
-    let mut metadata = None;
-    if let Some(reason) = &failure {
-        metadata = Some(serde_json::Value::Object(crate::mcp::dsml::failure_metadata(&response_text, reason)).to_string());
-        response_text = format!("工具调用未执行：{reason}");
-    } else if captured_tool_calls.is_empty() {
-        metadata = crate::mcp::detection::unattended_prompt_failure_metadata(&response_text);
-        if let Some(raw) = metadata.as_deref() {
+    let mut check = ReplyCheck::inspect(&mut response_text, &mut captured_tool_calls, mapping, mode, 0);
+    let empty = response_text.trim().is_empty() && captured_tool_calls.is_empty();
+    if check.needs_diagnostics(empty) {
+        let raw = chat_response.captured_raw_body.as_ref().map(redact_response).unwrap_or_default();
+        check.diagnose(chat_response.stop_reason.as_ref(), Some(&chat_response.usage), raw);
+    }
+    if check.failure.is_none() && captured_tool_calls.is_empty() {
+        if let Some(details) = crate::mcp::detection::prompt_failure_details(&response_text) {
             // 参数异常时整批不执行，不能把损坏的参数替换成 {} 后继续调用。
-            let details = serde_json::from_str::<serde_json::Value>(raw).unwrap_or_default();
             let reason = details["prompt_tool_errors"][0]["reason"].as_str().unwrap_or("工具参数无效");
             response_text = format!("工具调用未执行：{reason}");
-            failure = Some(reason.to_owned());
+            check.failure = Some(ReplyFailure::Other(reason.to_owned()));
+            check.metadata.extend(details);
         } else {
             let (prompt_tool_calls, sanitized_text) = extract_prompt_tool_calls(&response_text);
             if !prompt_tool_calls.is_empty() {
@@ -554,6 +563,8 @@ pub(crate) fn save_round_response(
             }
         }
     }
+    let failure = check.failure.take();
+    let metadata = check.into_metadata();
     let now = Utc::now();
     let message = crate::api::ai_api::save_message_with_metadata(
         db,
@@ -570,7 +581,7 @@ pub(crate) fn save_round_response(
         None,
         metadata,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| ReplyFailure::Other(e.to_string()))?;
     if let Some(reason) = failure { return Err(reason); }
     Ok(SavedRoundResponse { message, tool_calls: captured_tool_calls })
 }
@@ -708,6 +719,7 @@ async fn run_soft_wrap_up(
         &ctx.llm_model_code,
         generation_group_id,
         &ToolNameMapping::new(),
+        ReplyMode::Xml,
     ) {
         Ok(saved) => saved.message.content.trim().to_string(),
         Err(reason) => format!("收尾回复处理失败：{reason}"),
@@ -801,30 +813,28 @@ pub(crate) async fn run_unattended_loop(ctx: &UnattendedLoopContext<'_>) -> Agen
         round += 1;
         info!(run = ctx.run_label, round, "unattended loop round start");
 
-        let chat_response = match exec_chat_with_retry(ctx, &messages, round, deadline).await {
-            Ok(response) => response,
-            Err(status) => return result(String::new(), round, tool_calls_total, tool_calls_success, tool_calls_failed, status),
-        };
-
-        let saved = match save_round_response(
-            ctx.conversation_db,
-            ctx.conversation_id,
-            &chat_response,
-            ctx.llm_model_id,
-            &ctx.llm_model_code,
-            &generation_group_id,
-            ctx.tool_name_mapping,
-        ) {
-            Ok(saved) => saved,
-            Err(e) => {
-                return result(
-                    String::new(),
-                    round,
-                    tool_calls_total,
-                    tool_calls_success,
-                    tool_calls_failed,
-                    AgenticLoopStatus::Error(format!("运行 {} 会话 {} 第 {round} 轮回复处理失败：{e}", ctx.run_label, ctx.conversation_id)),
-                );
+        let native = ctx.tool_config.as_ref().is_some_and(|config| !config.tools.is_empty());
+        let mut mode = ReplyMode::new(native, false);
+        let saved = loop {
+            let response = match exec_chat_with_retry(ctx, &messages, round, deadline, mode).await {
+                Ok(response) => response,
+                Err(status) => return result(String::new(), round, tool_calls_total, tool_calls_success, tool_calls_failed, status),
+            };
+            match save_round_response(
+                ctx.conversation_db, ctx.conversation_id, &response, ctx.llm_model_id,
+                &ctx.llm_model_code, &generation_group_id, ctx.tool_name_mapping, mode,
+            ) {
+                Ok(saved) => break saved,
+                Err(e @ ReplyFailure::UnexpectedNative) if mode == ReplyMode::Xml => {
+                    ctx.observer.on_log("tool_format", format!("{e}，请求模型按 XML 格式重试一次"));
+                    mode = ReplyMode::Correcting;
+                }
+                Err(e) => {
+                    return result(
+                        String::new(), round, tool_calls_total, tool_calls_success, tool_calls_failed,
+                        AgenticLoopStatus::Error(format!("运行 {} 会话 {} 第 {round} 轮回复处理失败：{e}", ctx.run_label, ctx.conversation_id)),
+                    );
+                }
             }
         };
         debug!(run = ctx.run_label, round, text_len = saved.message.content.len(), tool_calls = saved.tool_calls.len(), "unattended loop response");

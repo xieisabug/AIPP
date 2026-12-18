@@ -133,7 +133,8 @@ describe("ConversationList remote invalidation", () => {
         expect(screen.queryByText("Chat 2")).not.toBeInTheDocument();
         expect(screen.getAllByText("Chat 100")).toHaveLength(1);
         expect(container.querySelectorAll('[data-aipp-slot="chat-conversation-list-item"]')).toHaveLength(200);
-        expect(invoke).toHaveBeenLastCalledWith("list_conversations", { page: 1, pageSize: 200 });
+        const listRequests = vi.mocked(invoke).mock.calls.filter(([command]) => command === "list_conversations");
+        expect(listRequests.at(-1)).toEqual(["list_conversations", { page: 1, pageSize: 200 }]);
     });
 });
 

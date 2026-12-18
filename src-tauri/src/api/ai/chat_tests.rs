@@ -1,17 +1,17 @@
 use super::{prepare_empty_model_reply, EMPTY_MODEL_REPLY_NOTICE, REASONING_ONLY_MODEL_REPLY_NOTICE};
 
 #[tokio::test]
-async fn dsml_correction_is_bounded_in_prompt_mode() {
-    use super::{can_correct_dsml, ChatRequest, ToolNameMapping, CORRECTING_DSML};
+async fn tool_format_correction_is_bounded_in_prompt_mode() {
+    use super::{can_correct_tool_format, ChatRequest, ToolNameMapping, CORRECTING_TOOL_FORMAT};
     let request = ChatRequest::new(Vec::new());
     let mapping: ToolNameMapping = [("admin__catalog".into(), ("SuperAdmin".into(), "superadmin_catalog".into()))].into();
-    assert!(!can_correct_dsml(&request, &ToolNameMapping::new()));
-    assert!(can_correct_dsml(&request, &mapping));
-    CORRECTING_DSML.scope((), async {
-        assert!(!can_correct_dsml(&request, &mapping));
+    assert!(!can_correct_tool_format(&request, &ToolNameMapping::new()));
+    assert!(can_correct_tool_format(&request, &mapping));
+    CORRECTING_TOOL_FORMAT.scope((), async {
+        assert!(!can_correct_tool_format(&request, &mapping));
     }).await;
-    assert!(can_correct_dsml(&request, &mapping));
-    assert!(!can_correct_dsml(&request.with_tools(vec![genai::chat::Tool::new("query")]), &mapping));
+    assert!(can_correct_tool_format(&request, &mapping));
+    assert!(!can_correct_tool_format(&request.with_tools(vec![genai::chat::Tool::new("query")]), &mapping));
 }
 
 #[test]

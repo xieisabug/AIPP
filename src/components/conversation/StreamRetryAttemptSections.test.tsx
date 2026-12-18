@@ -128,8 +128,9 @@ describe("StreamRetryAttemptSections", () => {
             />,
         );
 
-        // 标题摘要不再依赖 title 悬停
-        expect(document.querySelector(`[title]`)).toBeNull();
+        // 复制按钮可以有提示，错误详情不能依赖悬停阅读。
+        expect(screen.getByText("尝试 1").closest("[title]")).toBeNull();
+        expect(document.querySelector('[title*="upstream closed connection"]')).toBeNull();
 
         fireEvent.click(screen.getByText("尝试 1"));
         const diagnostic = document.querySelector("[data-stream-retry-error]");

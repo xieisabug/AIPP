@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::ai::reply_protocol::ReplyMode;
 
 #[test]
 fn dsml_failure_preserves_original_text_in_message_metadata() {
@@ -17,7 +18,7 @@ fn dsml_failure_preserves_original_text_in_message_metadata() {
         provider_model_iden: model, stop_reason: None, response_headers: None, captured_raw_body: None, response_id: None,
     };
     let mapping = [("test__query".into(), ("test".into(), "query".into()))].into();
-    let error = save_round_response(&db, conversation_id, &response, 9, "model", "group", &mapping)
+    let error = save_round_response(&db, conversation_id, &response, 9, "model", "group", &mapping, ReplyMode::Xml)
         .err().expect("DSML 中不合法的 JSON 应导致本轮失败");
     let (content, original, reason, calls): (String, String, String, Option<String>) = keeper.query_row(
         "SELECT content, json_extract(metadata_json,'$.dsml_error_response'),
@@ -27,7 +28,7 @@ fn dsml_failure_preserves_original_text_in_message_metadata() {
     ).unwrap();
     assert_eq!(content, format!("工具调用未执行：{error}"));
     assert_eq!(original, format!("{intro}{block}"));
-    assert_eq!(reason, error);
+    assert_eq!(reason, error.to_string());
     assert!(calls.is_none());
 }
 
@@ -181,7 +182,7 @@ fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
     };
     let call = response("<mcp_tool_call><server_name>test</server_name><tool_name>query</tool_name><parameters>{}</parameters></mcp_tool_call>");
     let broken = "准备查询。\r\n<mcp_tool_call><server_name>test</server_name><tool_name>query</tool_name><parameters>{bad}</parameters></mcp_tool_call>";
-    let reason = save_round_response(&chat_db, run_chat, &response(broken), 9, "model", "group", &Default::default())
+    let reason = save_round_response(&chat_db, run_chat, &response(broken), 9, "model", "group", &Default::default(), ReplyMode::Xml)
         .err().expect("不得用空对象替代格式错误的工具参数");
     let (raw, saved_reason): (String, String) = db.conn.query_row(
         "SELECT json_extract(metadata_json,'$.prompt_tool_error_response'),
@@ -190,8 +191,8 @@ fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
         [run_chat], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
     assert_eq!(raw, broken);
-    assert_eq!(saved_reason, reason);
-    let intermediate = save_round_response(&chat_db, run_chat, &call, 9, "model", "group", &Default::default()).unwrap();
+    assert_eq!(saved_reason, reason.to_string());
+    let intermediate = save_round_response(&chat_db, run_chat, &call, 9, "model", "group", &Default::default(), ReplyMode::Xml).unwrap();
     assert!(intermediate.next_step(&cancel, 1, 0, 0, 0).is_continue());
 
     // Some gateways split the progress text and the DSML invocation into separate text parts.
@@ -201,13 +202,13 @@ fn test_scheduled_delivery_from_due_run_through_persisted_reply_and_replay() {
         genai::chat::ContentPart::Text("<｜DSML｜calls><｜DSML｜invoke name='query'></｜DSML｜invoke></｜DSML｜calls>".into()),
     ]);
     let mapping = [("test__query".into(), ("test".into(), "query".into()))].into();
-    let progress = save_round_response(&chat_db, run_chat, &dsml, 9, "model", "group", &mapping).unwrap();
+    let progress = save_round_response(&chat_db, run_chat, &dsml, 9, "model", "group", &mapping, ReplyMode::Xml).unwrap();
     assert_eq!(progress.message.content, "正在查询。\n");
     assert_eq!(progress.tool_calls[0].fn_name, "test__query");
     assert!(progress.next_step(&cancel, 2, 1, 1, 0).is_continue());
 
     let text = "报告中提到 mcp_tool_call 和 MCP_TOOL_CALL，均为正文。";
-    let saved = save_round_response(&chat_db, run_chat, &response(text), 9, "model", "group", &Default::default()).unwrap();
+    let saved = save_round_response(&chat_db, run_chat, &response(text), 9, "model", "group", &Default::default(), ReplyMode::Xml).unwrap();
     let source = saved.message.id;
     let completed = saved.next_step(&cancel, 2, 1, 1, 0).break_value().expect("纯正文应结束执行");
     let outcome = completed.into_outcome(run_chat, 9, "model".into(), &task.deliver_policy);

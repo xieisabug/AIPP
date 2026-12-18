@@ -101,11 +101,19 @@ describe("ChatUIInfomation platform gating", () => {
         window.removeEventListener("aipp:mobile-navigate", listener);
     });
 
-    it("should show a ready update beside the desktop settings button", async () => {
-        mockInvokeHandler("get_app_update_status", () => ({ revision: 1, version: "2.0", phase: "ready" }));
+    it("opens the ready update beside desktop settings and only installs after confirmation", async () => {
+        mockInvokeHandler("get_app_update_status", () => ({
+            revision: 1, version: "2.0", phase: "ready", body: "更新了工具调用",
+        }));
+        mockInvokeHandler("install_app_update", () => undefined);
         render(<ChatUIInfomation />);
-        const update = await screen.findByRole("button", { name: /点击安装更新/ });
+        const update = await screen.findByRole("button", { name: /查看更新并安装/ });
         expect(slot("chat-info-open-config")?.nextElementSibling).toBe(update);
+        fireEvent.click(update);
+        expect(await screen.findByText("更新了工具调用")).toBeInTheDocument();
+        expect(vi.mocked(invoke)).not.toHaveBeenCalledWith("install_app_update", { version: "2.0" });
+        fireEvent.click(screen.getByRole("button", { name: "立即安装" }));
+        expect(vi.mocked(invoke)).toHaveBeenCalledWith("install_app_update", { version: "2.0" });
     });
 
     it("mobile: opens collections and config in the single WebView", async () => {

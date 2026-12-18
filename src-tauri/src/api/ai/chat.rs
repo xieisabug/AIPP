@@ -1,3 +1,4 @@
+use super::reply_protocol::{native_enabled, redact_response, FrameTail, ReplyCheck, ReplyFailure, ReplyMode};
 use crate::api::ai::config::{calculate_retry_delay, get_retry_attempts_from_config};
 use crate::api::ai::events::{
     ConversationEvent, ConversationListActivityEvent, MessageAddEvent, MessageUpdateEvent,
@@ -54,9 +55,9 @@ pub(crate) const EMPTY_MODEL_REPLY_NOTICE: &str = "模型返回了空内容";
 /// 只有推理、没有正文时的说明（与真正的空输出区分）。
 pub(crate) const REASONING_ONLY_MODEL_REPLY_NOTICE: &str = "模型只返回了思考过程，没有给出正文";
 
-/// 空回复说明是本地写入的系统说明，不是模型的回答：
+/// 空回复或格式错误产生的本地说明：
 /// 构建后续请求上下文时整条排除，避免把它当作助手说过的话发回给模型。
-pub(crate) fn is_empty_model_reply_notice(message: &Message) -> bool {
+pub(crate) fn is_local_reply_notice(message: &Message) -> bool {
     message.message_type == "response"
         && message.metadata_json.as_deref()
             .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
@@ -64,7 +65,7 @@ pub(crate) fn is_empty_model_reply_notice(message: &Message) -> bool {
             .is_some_and(|notice| {
                 notice.get("source").and_then(|v| v.as_str()) == Some("aipp")
                     && matches!(notice.get("kind").and_then(|v| v.as_str()),
-                        Some("empty_model_reply" | "reasoning_only_model_reply"))
+                        Some("empty_model_reply" | "reasoning_only_model_reply" | "unexpected_native_tool_call"))
             })
 }
 
@@ -1806,18 +1807,19 @@ async fn trigger_continuation_for_setup_error_results(
     Ok(())
 }
 
-tokio::task_local! { static CORRECTING_DSML: (); }
+tokio::task_local! { static CORRECTING_TOOL_FORMAT: (); }
 
-fn can_correct_dsml(request: &ChatRequest, mapping: &ToolNameMapping) -> bool {
-    request.tools.is_none() && !mapping.is_empty() && CORRECTING_DSML.try_with(|_| ()).is_err()
+fn can_correct_tool_format(request: &ChatRequest, mapping: &ToolNameMapping) -> bool {
+    !native_enabled(request) && !mapping.is_empty() && CORRECTING_TOOL_FORMAT.try_with(|_| ()).is_err()
 }
 
-async fn continue_after_dsml_error(
+async fn continue_after_tool_format_error(
     app: &tauri::AppHandle, db: &ConversationDatabase, window: &tauri::Window,
-    conversation: i64, message: i64, reason: &str,
+    conversation: i64, message: i64, failure: &ReplyFailure,
 ) -> anyhow::Result<()> {
-    CORRECTING_DSML.scope((), trigger_continuation_for_setup_error_results(
-        app, db, window, conversation, Some((message, reason)),
+    let prompt = failure.correction_prompt().context("本次工具调用不能重试")?;
+    CORRECTING_TOOL_FORMAT.scope((), trigger_continuation_for_setup_error_results(
+        app, db, window, conversation, Some((message, &prompt)),
     )).await
 }
 
@@ -2863,7 +2865,11 @@ async fn attempt_stream_chat(
     let stream_request_start_time = chrono::Utc::now();
 
     ensure_model_execution_current(conversation_db, conversation_id)?;
-    let (chat_options, billing_capture) = crate::api::opencode_go::capture_billing(chat_options.clone());
+    let native = native_enabled(chat_request);
+    // Accumulate even unsolicited calls for diagnosis. Only advertised native calls can run.
+    let (options, frames) = FrameTail::attach(chat_options.clone().with_stream_accumulation(true));
+    let (chat_options, billing_capture) = crate::api::opencode_go::capture_billing(options);
+    let mut native_chunks = 0;
     let chat_stream_response = match client
         .exec_chat_stream(model_name, chat_request.clone(), Some(&chat_options))
         .await
@@ -3021,7 +3027,7 @@ async fn attempt_stream_chat(
                                     &window,
                                     conversation_id,
                                     &app_handle,
-                                    false, // allow MCP detection
+                                    true, // reasoning is never executable
                                     mcp_override_config.as_ref(),
                                 )
                                 .await
@@ -3213,6 +3219,11 @@ async fn attempt_stream_chat(
                     }
                     ChatStreamEvent::ToolCallChunk(tool_call_chunk) => {
                         first_any_token_time.get_or_insert_with(chrono::Utc::now);
+                        native_chunks += 1;
+                        if !native {
+                            // Never render an executable-looking hint for a rejected call.
+                            continue;
+                        }
                         debug!(?tool_call_chunk, "tool call chunk");
 
                         // 累积流式工具调用数据
@@ -3310,8 +3321,6 @@ async fn attempt_stream_chat(
                         }
                     }
                     ChatStreamEvent::End(mut end_event) => {
-                        let mut dsml_error = None;
-                        let mut dsml_metadata = None;
                         let filtered = chat_options.deepseek_web == Some(true)
                             && matches!(end_event.captured_stop_reason, Some(genai::chat::StopReason::ContentFilter(_)));
                         let web = end_event.captured_content.as_ref().and_then(deepseek_web_data).cloned();
@@ -3329,25 +3338,26 @@ async fn attempt_stream_chat(
                             captured_tool_calls = tool_calls;
                             captured_binaries = binaries;
 
-                            if !captured_tool_calls.is_empty() {
-                                debug!(?captured_tool_calls, "captured tool calls");
-                            }
+                            debug!(count = captured_tool_calls.len(), "captured tool calls");
                             if !captured_binaries.is_empty() {
                                 debug!(binary_count = captured_binaries.len(), "captured binaries");
                             }
                         }
 
-                        if streaming_tool_calls.is_empty() {
-                            if let Err(reason) = crate::mcp::dsml::recover(
-                                &mut response_content, &mut captured_tool_calls, &tool_name_mapping,
-                            ) {
-                                dsml_metadata = Some(crate::mcp::dsml::failure_metadata(&response_content, &reason));
-                                response_content = format!("工具调用未执行：{reason}");
-                                dsml_error = Some(reason);
-                            }
+                        let mut check = ReplyCheck::inspect(
+                            &mut response_content, &mut captured_tool_calls, &tool_name_mapping,
+                            ReplyMode::new(native, CORRECTING_TOOL_FORMAT.try_with(|_| ()).is_ok()), native_chunks,
+                        );
+                        let empty = web.is_none() && should_announce_empty_model_reply(
+                            &response_content, captured_tool_calls.len(), captured_binaries.len(),
+                        );
+                        if check.needs_diagnostics(empty) {
+                            let raw = frames.lock().expect("response frames").diagnostic();
+                            check.diagnose(end_event.captured_stop_reason.as_ref(), usage, raw);
                         }
                         if response_message_id.is_none()
-                            && (!captured_tool_calls.is_empty() || !captured_binaries.is_empty() || web.is_some() || filtered)
+                            && (check.failure.is_some() || !captured_tool_calls.is_empty()
+                                || !captured_binaries.is_empty() || web.is_some() || filtered)
                         {
                             let actual_start_time = reasoning_end_time.unwrap_or_else(|| {
                                 let now = chrono::Utc::now();
@@ -3355,7 +3365,9 @@ async fn attempt_stream_chat(
                                 response_start_time.unwrap()
                             });
                             response_start_time = Some(actual_start_time);
-                            current_output_type = OutputType::Response;
+                            if current_output_type == OutputType::None {
+                                current_output_type = OutputType::Response;
+                            }
 
                             let ttft_ms = response_first_token_time.as_ref().map(|ft| {
                                 (ft.timestamp_millis() - actual_start_time.timestamp_millis())
@@ -3414,6 +3426,9 @@ async fn attempt_stream_chat(
                             }
                         }
 
+                        if let Some(id) = response_message_id.filter(|_| check.failure.is_some()) {
+                            conversation_db.message_repo()?.update_content(id, &response_content)?;
+                        }
                         // A fast client tool may start its continuation immediately. Commit the signed
                         // block before dispatch so that it belongs to this exact assistant message.
                         if let Some(id) = response_message_id.filter(|_| web.is_some() || filtered) {
@@ -3604,11 +3619,7 @@ async fn attempt_stream_chat(
 
 
                         // 正常 stop/DONE 且零正文：展示明确说明；保留原问题；不伪造回答、不自动切模型。
-                        if web.is_none() && should_announce_empty_model_reply(
-                            &response_content,
-                            captured_tool_calls.len(),
-                            captured_binary_count,
-                        ) {
+                        if empty {
                             let notice = empty_model_reply_notice(&reasoning_content);
                             response_content = notice.to_string();
                             if response_message_id.is_none() {
@@ -3681,9 +3692,7 @@ async fn attempt_stream_chat(
                             let tps = output.zip(generation_ms).map(|(n, ms)| f64::from(n) * 1000.0 / ms as f64);
                             let metadata = merge_chat_response_metadata(None, usage, captured_response_id.as_deref(), Some(&billing));
                             let mut patch = metadata_object_from_raw(metadata.as_deref());
-                            if let Some(diagnostic) = dsml_metadata {
-                                patch.extend(diagnostic);
-                            }
+                            patch.extend(check.metadata);
                             if let Some(ms) = generation_ms {
                                 patch.insert("generation_duration_ms".into(), ms.into());
                             }
@@ -3745,11 +3754,11 @@ async fn attempt_stream_chat(
                             }
                         }
 
-                        if let (Some(reason), Some(message)) = (dsml_error.as_deref(), response_message_id) {
-                            if can_correct_dsml(chat_request, &tool_name_mapping) {
-                                match continue_after_dsml_error(app_handle, conversation_db, window, conversation_id, message, reason).await {
+                        if let (Some(reason), Some(message)) = (check.failure.as_ref(), response_message_id) {
+                            if can_correct_tool_format(chat_request, &tool_name_mapping) {
+                                match continue_after_tool_format_error(app_handle, conversation_db, window, conversation_id, message, reason).await {
                                     Ok(()) => return Ok(()),
-                                    Err(error) => warn!(%error, conversation_id, "DSML correction could not continue"),
+                                    Err(error) => warn!(%error, conversation_id, "tool format correction could not continue"),
                                 }
                             }
                         }
@@ -4160,20 +4169,24 @@ pub async fn handle_non_stream_chat(
                 Some(genai::chat::StopReason::ContentFilter(_)));
             if filtered { content = FILTERED_WEB_REPLY.into(); }
             let mut tool_calls: Vec<_> = chat_response.tool_calls().into_iter().cloned().collect();
-            let dsml_error = crate::mcp::dsml::recover(&mut content, &mut tool_calls, &tool_name_mapping).err();
-            let dsml_metadata = dsml_error.as_ref().map(|reason| {
-                serde_json::Value::Object(crate::mcp::dsml::failure_metadata(&content, reason)).to_string()
-            });
-            if let Some(reason) = &dsml_error {
-                content = format!("工具调用未执行：{reason}");
+            let mut check = ReplyCheck::inspect(
+                &mut content, &mut tool_calls, &tool_name_mapping,
+                ReplyMode::new(native_enabled(chat_request), CORRECTING_TOOL_FORMAT.try_with(|_| ()).is_ok()), 0,
+            );
+            let empty = deepseek_web_data(&chat_response.content).is_none()
+                && should_announce_empty_model_reply(&content, tool_calls.len(), response_binaries.len());
+            if check.needs_diagnostics(empty) {
+                let raw = chat_response.captured_raw_body.as_ref().map(redact_response).unwrap_or_default();
+                check.diagnose(chat_response.stop_reason.as_ref(), Some(usage), raw);
             }
+            let format_error = check.failure.take();
             let response_metadata = prepare_empty_model_reply(
                 &mut content,
                 chat_response.reasoning_content.as_deref().unwrap_or(""),
                 tool_calls.len() + usize::from(deepseek_web_data(&chat_response.content).is_some()),
                 response_binaries.len(),
                 merge_chat_response_metadata(
-                    dsml_metadata.as_deref(),
+                    check.into_metadata().as_deref(),
                     Some(usage),
                     chat_response.response_id.as_deref(),
                     Some(&billing),
@@ -4426,11 +4439,11 @@ pub async fn handle_non_stream_chat(
                 update_event,
             );
 
-            if let Some(reason) = dsml_error.as_deref() {
-                if can_correct_dsml(chat_request, &tool_name_mapping) {
-                    match continue_after_dsml_error(app_handle, conversation_db, window, conversation_id, response_message_id, reason).await {
+            if let Some(reason) = format_error.as_ref() {
+                if can_correct_tool_format(chat_request, &tool_name_mapping) {
+                    match continue_after_tool_format_error(app_handle, conversation_db, window, conversation_id, response_message_id, reason).await {
                         Ok(()) => return Ok(()),
-                        Err(error) => warn!(%error, conversation_id, "DSML correction could not continue"),
+                        Err(error) => warn!(%error, conversation_id, "tool format correction could not continue"),
                     }
                 }
             }

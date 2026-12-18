@@ -131,19 +131,27 @@ fn parameter_error(block: &PromptToolBlock) -> Option<String> {
     }
 }
 
-fn prompt_failure_metadata(content: &str, blocks: &[PromptToolBlock]) -> Option<String> {
+fn prompt_failure_metadata(content: &str, blocks: &[PromptToolBlock]) -> Option<serde_json::Map<String, serde_json::Value>> {
     let errors: Vec<_> = blocks.iter().enumerate().filter_map(|(index, block)| {
         parameter_error(block).map(|reason| json!({"call_index": index + 1, "reason": reason}))
     }).collect();
     if errors.is_empty() { return None; }
-    Some(json!({"prompt_tool_error_response": content, "prompt_tool_errors": errors}).to_string())
+    let mut metadata = serde_json::Map::new();
+    metadata.insert("prompt_tool_error_response".into(), json!(content));
+    metadata.insert("prompt_tool_errors".into(), errors.into());
+    Some(metadata)
 }
 
 fn prompt_blocks(content: &str) -> Vec<PromptToolBlock> {
     PROMPT_TOOL_CALL.captures_iter(content).map(|cap| parse_prompt_tool_block(&cap[1])).collect()
 }
 
-pub(crate) fn unattended_prompt_failure_metadata(content: &str) -> Option<String> {
+pub(crate) fn has_valid_prompt_call(content: &str) -> bool {
+    PROMPT_TOOL_CALL.captures_iter(content)
+        .any(|cap| parameter_error(&parse_prompt_tool_block(&cap[1])).is_none())
+}
+
+pub(crate) fn prompt_failure_details(content: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
     prompt_failure_metadata(content, &prompt_blocks(content))
 }
 
@@ -261,7 +269,7 @@ pub async fn detect_and_process_mcp_calls(
         let blocks = prompt_blocks(content);
         if let Some(metadata) = prompt_failure_metadata(content, &blocks) {
             crate::db::conversation_db::ConversationDatabase::new(app_handle)?
-                .message_repo()?.merge_metadata(message_id, &metadata)?;
+                .message_repo()?.merge_metadata(message_id, &serde_json::Value::Object(metadata).to_string())?;
         }
         let mut updated_content: Option<String> = None;
         let mut temp_content = content.to_string();
@@ -519,7 +527,7 @@ mod prompt_tool_block_tests {
         let long = "原".repeat(MAX_RAW_PARAMETERS_CHARS + 1);
         let bad = inner(&format!("<parameters>{{\"value\":\"{long}\",}}</parameters>"));
         let original = format!("准备查询\r\n<mcp_tool_call>{good}</mcp_tool_call>\r\n<mcp_tool_call>{bad}</mcp_tool_call>  ");
-        let patch = unattended_prompt_failure_metadata(&original).unwrap();
+        let patch = serde_json::Value::Object(prompt_failure_details(&original).unwrap()).to_string();
         let (db, conn) = crate::db::conversation_db::ConversationDatabase::shared_in_memory();
         db.create_tables().unwrap();
         conn.execute("INSERT INTO conversation(name) VALUES ('test')", []).unwrap();

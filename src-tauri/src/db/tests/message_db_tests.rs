@@ -694,16 +694,16 @@ fn test_empty_reply_notice_persistence_and_context_provenance() {
 
 #[test]
 fn test_empty_reply_notice_does_not_guess_unmarked_or_invalid_provenance() {
-    use crate::api::ai::chat::{is_empty_model_reply_notice, EMPTY_MODEL_REPLY_NOTICE};
+    use crate::api::ai::chat::{is_local_reply_notice, EMPTY_MODEL_REPLY_NOTICE};
     let mut message = create_test_message(1, "response", EMPTY_MODEL_REPLY_NOTICE, None, None);
     for metadata in [None, Some("invalid"), Some(r#"{"local_reply_notice":{"source":"model","kind":"empty_model_reply"}}"#)] {
         message.metadata_json = metadata.map(str::to_string);
-        assert!(!is_empty_model_reply_notice(&message));
+        assert!(!is_local_reply_notice(&message));
     }
     message.metadata_json = Some(r#"{"local_reply_notice":{"source":"aipp","kind":"empty_model_reply"}}"#.into());
-    assert!(is_empty_model_reply_notice(&message));
+    assert!(is_local_reply_notice(&message));
     message.message_type = "user".into();
-    assert!(!is_empty_model_reply_notice(&message));
+    assert!(!is_local_reply_notice(&message));
 }
 
 fn butler_output_repository() -> MessageRepository {

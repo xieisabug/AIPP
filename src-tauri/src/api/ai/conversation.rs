@@ -892,9 +892,9 @@ pub fn build_message_list_with_metadata_from_db(
                 }
             }
             filter_tool_results_for_branch(conversation_id, "latest_branch", &mut latest_branch);
-            // 空回复说明只给用户看，不进入后续模型上下文（LeaderAI #161）。
+            // 本地生成的说明只给用户看，不进入后续模型上下文。
             latest_branch.retain(|message| {
-                !crate::api::ai::chat::is_empty_model_reply_notice(message)
+                !crate::api::ai::chat::is_local_reply_notice(message)
             });
             log_selected_messages(conversation_id, "latest_branch", &latest_branch);
             let metadata = MessageListMetadata {
@@ -1149,8 +1149,8 @@ pub async fn handle_message_type_end(
 
     conversation_db.message_repo()?.update_finish_time(message_id)?;
 
-    // 对 response 和 reasoning 类型的消息都启用 MCP 检测
-    if (message_type == "response" || message_type == "reasoning") && !skip_mcp_detection {
+    // 思考中的示例不能先于正文触发工具，只有正文可以提交 XML 调用。
+    if message_type == "response" && !skip_mcp_detection {
         match crate::mcp::detect_and_process_mcp_calls(
             app_handle,
             window,

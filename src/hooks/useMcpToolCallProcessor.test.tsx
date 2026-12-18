@@ -184,7 +184,8 @@ describe("useMcpToolCallProcessor MCP identity", () => {
 
         expect(await screen.findByText("待执行")).toBeInTheDocument();
         expect(await screen.findByText("执行中")).toBeInTheDocument();
-        expect(screen.getAllByText("demo-tool")).toHaveLength(2);
+        // Pending approvals repeat the tool name in their details. Count the card headers.
+        expect(screen.getAllByRole("button", { name: /demo-server - demo-tool/ })).toHaveLength(2);
         expect(screen.getAllByTestId("shine-border")).toHaveLength(1);
     });
 
@@ -380,7 +381,7 @@ describe("useMcpToolCallProcessor MCP identity", () => {
         // Streaming tool call should show "生成中"
         expect(screen.getByText("生成中")).toBeInTheDocument();
         // Both tool names should be present
-        expect(screen.getByText("real-tool")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: /real-server - real-tool/ })).toBeInTheDocument();
         expect(screen.getByText("streaming-tool")).toBeInTheDocument();
     });
 
@@ -449,8 +450,7 @@ describe("useMcpToolCallProcessor MCP identity", () => {
         expect(await screen.findByText("待执行")).toBeInTheDocument();
         // motion 13 下 AnimatePresence 退出动画会短暂保留旧 badge，等待其卸载
         await waitFor(() => expect(screen.queryByText("生成中")).not.toBeInTheDocument());
-        expect(screen.getByText("my-tool")).toBeInTheDocument();
-        expect(screen.getAllByText("my-tool")).toHaveLength(1);
+        expect(screen.getAllByRole("button", { name: /my-server - my-tool/ })).toHaveLength(1);
     });
 
     it("binds streaming markers to executing MCP state through llm_call_id before final marker arrives", async () => {

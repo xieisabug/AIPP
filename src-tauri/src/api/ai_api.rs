@@ -3110,7 +3110,7 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
     conversation_id: i64,
     assistant_id: i64,
     source_message_id: Option<i64>,
-    dsml_correction: Option<(i64, &str)>,
+    format_correction: Option<(i64, &str)>,
 ) -> Result<AiResponse, AppError> {
     info!("Batch tool result continuation start");
     let execution_cancel_token = app_handle.state::<MessageTokenManager>().get_cancel_token(conversation_id).await;
@@ -3163,7 +3163,7 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
 
     // 使用 get_latest_branch_messages 获取最新分支的消息（正确过滤掉废弃分支）
     let latest_branch = crate::api::ai::summary::get_latest_branch_messages(&all_messages);
-    if let Some((failed_message, _)) = dsml_correction {
+    if let Some((failed_message, _)) = format_correction {
         if latest_branch.last().map(|m| m.id) != Some(failed_message) {
             return Err(AppError::UnknownError("会话已有更新，已跳过旧回复的格式修正".into()));
         }
@@ -3215,7 +3215,7 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         .get_model_for_request(provider_id, model_code)
         .map_err(|e| AppError::ProviderError(e.to_string()))?;
 
-    if dsml_correction.is_some()
+    if format_correction.is_some()
         && (is_native_toolcall || latest_branch.last().and_then(|m| m.llm_model_id) != Some(model_detail.model.id))
     {
         return Err(AppError::UnknownError("模型或工具调用模式已变化，已跳过旧回复的格式修正".into()));
@@ -3447,8 +3447,8 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
     validate_request_documents(&request_message_list, &model_code, &provider_api_type, &model_request_mode)?;
     let ChatRequestBuildResult { mut chat_request, tool_name_mapping } =
         build_chat_request_from_messages(&request_message_list, tool_call_strategy, tool_config);
-    if let Some((_, reason)) = dsml_correction {
-        chat_request.messages.push(genai::chat::ChatMessage::user(crate::mcp::dsml::correction(reason)));
+    if let Some((_, prompt)) = format_correction {
+        chat_request.messages.push(genai::chat::ChatMessage::user(prompt));
     }
     deepseek_web::configure(web_enabled, &search_servers, provider_api_type == "deepseek" && model_code == "deepseek-flash", &mut chat_request, &mut chat_config.chat_options);
     apply_anthropic_prompt_cache_breakpoints(
