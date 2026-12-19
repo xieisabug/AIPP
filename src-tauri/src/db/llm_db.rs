@@ -65,11 +65,11 @@ fn copilot_prefers_responses_by_default(model_code: &str) -> bool {
 }
 
 pub fn default_request_mode_for_model(api_type: &str, model_code: &str) -> &'static str {
-    if api_type.eq_ignore_ascii_case("vertex") {
-        return if model_code.starts_with("claude-") { "anthropic_messages" } else { "google_gemini" };
-    }
     if let Some(decision_mode) = crate::decision::default_decision_mode_for_model(api_type, model_code) {
         return decision_mode;
+    }
+    if api_type.eq_ignore_ascii_case("vertex") {
+        return if model_code.starts_with("claude-") { "anthropic_messages" } else { "google_gemini" };
     }
     if api_type.eq_ignore_ascii_case("anthropic") { return "anthropic_messages"; }
     if api_type.eq_ignore_ascii_case("gemini") {
@@ -91,6 +91,10 @@ pub fn resolve_request_mode_or_default(
 ) -> &'static str {
     if api_type.eq_ignore_ascii_case("vertex") {
         let mode = default_request_mode_for_model(api_type, model_code);
+        // Older Vertex clients assigned all Gemini IDs the chat protocol.
+        if mode == crate::decision::MODE_GEMINI_DECISIONS && request_mode == Some("google_gemini") {
+            return mode;
+        }
         if request_mode.is_some_and(|saved| !saved.is_empty() && saved != mode) {
             return PROVIDER_MODE_MISMATCH;
         }

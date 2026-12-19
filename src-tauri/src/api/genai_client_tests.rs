@@ -36,7 +36,7 @@ async fn test_vertex_configuration_and_catalog() {
     let models = build(&configs, "").unwrap().all_models(adapter, ()).await.unwrap();
     assert!(models.iter().any(|m| m.id.starts_with("gemini-")));
     assert!(models.iter().any(|m| m.id.starts_with("claude-")));
-    for code in ["gpt-4", "gemini-test/../other", "claude-test?key=bad"] {
+    for code in ["gpt-4", "gemini-test/../other", "claude-test?key=bad", "gemini-decision-2"] {
         assert!(build(&configs, code).is_err());
     }
     configs[1].value = "vault://00000000-0000-0000-0000-000000000001".into();

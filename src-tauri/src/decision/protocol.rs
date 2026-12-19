@@ -38,7 +38,7 @@ impl DecisionProtocol {
         match self {
             Self::TypesafeSystemOne => "Jev System One (/v1/systemone)",
             Self::OpenAiDecisions => "OpenAI Decisions (/v1/decisions)",
-            Self::GeminiDecisions => "Gemini Decisions (/v1beta/decisions)",
+            Self::GeminiDecisions => "Gemini Decisions",
         }
     }
 

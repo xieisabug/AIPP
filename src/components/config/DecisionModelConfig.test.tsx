@@ -81,17 +81,21 @@ describe("Decision model UI configuration (#340)", () => {
         expect(selected).toBe("openai_decisions");
     });
 
-    it("shows decision threshold & probe button instead of JSON Schema mode when auto_review_model is a decision model", async () => {
+    it.each([
+        ["TypeSafe / Jev Latest", "jev-latest", "jev_systemone"],
+        ["OpenAI / GPT-6 Luna", "gpt-6-luna", "openai_decisions"],
+        ["Vertex AI / Gemini Decision 2", "gemini-decision-2", "gemini_decisions"],
+    ])("shows the review threshold and tests the selected decision model for %s", async (name, code, mode) => {
         const calls: Array<{ cmd: string; args: unknown }> = [];
         mockInvokeHandler("get_models_for_select", (args) => {
             calls.push({ cmd: "get_models_for_select", args });
             return [
                 {
                     id: 1,
-                    name: "TypeSafe / Jev Latest",
-                    code: "jev-latest",
+                    name,
+                    code,
                     llm_provider_id: 9,
-                    request_mode: "jev_systemone",
+                    request_mode: mode,
                     is_decision: true,
                 },
             ];
@@ -100,13 +104,12 @@ describe("Decision model UI configuration (#340)", () => {
             calls.push({ cmd: "test_decision_model", args });
             return {
                 ok: true,
-                protocol: "jev_systemone",
-                protocol_label: "Jev System One (/v1/systemone)",
-                endpoint_url: "https://api.typesafe.ai/v1/systemone",
+                protocol: mode,
+                protocol_label: name,
                 latency_ms: 42,
                 probability: 0.99,
                 input_tokens: 18,
-                message: "连接成功（Jev System One (/v1/systemone)，42ms，探针概率 99.0%）",
+                message: `连接成功（${name}，42ms，探针概率 99.0%）`,
             };
         });
 
@@ -120,7 +123,7 @@ describe("Decision model UI configuration (#340)", () => {
                     title_prompt: "",
                     form_autofill_enabled: false,
                     form_autofill_model: "",
-                    auto_review_model: "jev-latest%%9",
+                    auto_review_model: `${code}%%9`,
                     auto_review_output_mode: "auto",
                     auto_review_decision_threshold: "0.90",
                     context_compaction_enabled: false,
@@ -142,7 +145,7 @@ describe("Decision model UI configuration (#340)", () => {
         await waitFor(() => {
             expect(calls).toContainEqual({
                 cmd: "test_decision_model",
-                args: { providerId: 9, modelCode: "jev-latest" },
+                args: { providerId: 9, modelCode: code },
             });
         });
         expect(await screen.findByText(/连接成功.*99\.0%/)).toBeInTheDocument();

@@ -26,6 +26,7 @@ pub const DEFAULT_GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis
 pub const MODE_JEV_SYSTEMONE: &str = "jev_systemone";
 pub const MODE_OPENAI_DECISIONS: &str = "openai_decisions";
 pub const MODE_GEMINI_DECISIONS: &str = "gemini_decisions";
+pub const GEMINI_DECISION_2: &str = "gemini-decision-2";
 
 pub const DECISION_REQUEST_MODES: &[&str] = &[
     MODE_JEV_SYSTEMONE,
@@ -52,7 +53,7 @@ pub fn default_decision_mode_for_model(api_type: &str, model_code: &str) -> Opti
     if api_lower == PROVIDER_TYPESAFE_JEV {
         return Some(MODE_JEV_SYSTEMONE);
     }
-    if api_lower == "gemini" && code_lower.starts_with("gemini-decision") {
+    if matches!(api_lower.as_str(), "gemini" | "vertex") && code_lower.starts_with("gemini-decision") {
         return Some(MODE_GEMINI_DECISIONS);
     }
     None

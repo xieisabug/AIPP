@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn vertex_decision_catalog_and_selection_follow_project_auth() {
+    use crate::decision::{GEMINI_DECISION_2 as code, MODE_GEMINI_DECISIONS as mode};
+    let db = LLMDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    let id = db.add_llm_provider("Vertex", "vertex", "", false, true).unwrap();
+    let provider = db.get_llm_provider(id).unwrap();
+    let catalog = || vertex_catalog(&db, id, vec![]);
+    for auth in ["oauth", "service_account"] {
+        db.update_llm_provider_config(id, "vertex_auth", auth).unwrap();
+        db.update_llm_provider_config(id, "endpoint", "https://aiplatform.googleapis.com/v1/projects/demo/locations/global/").unwrap();
+        let candidates = preset_selection(catalog().unwrap()).available_models;
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].code, code);
+        assert_eq!(candidates[0].request_mode, mode);
+        assert!(!candidates[0].is_selected);
+    }
+    validate_request_mode(&db, &provider, code, mode).unwrap();
+    assert!(validate_request_mode(&db, &provider, code, "google_gemini").is_err());
+    assert!(validate_request_mode(&db, &provider, "gemini-3.8-flash", mode).is_err());
+    for _ in 0..2 {
+        assert_eq!(sync_preset_models(&db, id, catalog).unwrap().len(), 1);
+    }
+    db.upsert_model_request_mode(id, code, "google_gemini").unwrap();
+    assert_eq!(db.get_llm_model_detail(&id, code).unwrap().model.request_mode, mode);
+    assert!(db.get_models_for_select_with_mode(false).unwrap().is_empty());
+    assert!(db.get_filtered_models_for_select(1).unwrap().is_empty());
+    let models = db.get_models_for_select_with_mode(true).unwrap();
+    assert_eq!(models.len(), 1);
+    assert!(models[0].5);
+    db.update_llm_provider_config(id, "vertex_auth", "api_key").unwrap();
+    assert!(check_vertex_model(&db.get_llm_provider_config(id).unwrap(), code).is_err());
+    assert!(preset_selection(catalog().unwrap()).available_models[0].is_selected);
+}
+
+#[test]
+fn gemini_decision_preset_only_supplements_the_official_catalog() {
+    let models = with_gemini_decision("gemini", None, vec![]);
+    let models = with_gemini_decision("gemini", Some(crate::decision::DEFAULT_GEMINI_ENDPOINT), models);
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "gemini-decision-2");
+    assert!(with_gemini_decision("openai", None, vec![]).is_empty());
+    assert!(with_gemini_decision("gemini", Some("https://gateway.example/v1beta"), vec![]).is_empty());
+}
+
+#[test]
 fn test_vertex_preserves_custom_models_when_refreshing_presets() {
     let db = LLMDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
     db.create_tables().unwrap();

@@ -416,6 +416,79 @@ async fn test_decision_provider_redacts_echo_before_both_error_limits() {
 }
 
 #[tokio::test]
+async fn vertex_decision_uses_project_path_bearer_and_gemini_schema() {
+    use crate::db::llm_db::LLMProviderConfig;
+    let row = |name: &str, value: &str| LLMProviderConfig {
+        id: 1, llm_provider_id: 1, name: name.into(), value: value.into(),
+        append_location: String::new(), is_addition: false,
+    };
+    let path = "/v1/projects/test-project/locations/global/decisions";
+    let configs = [
+        row("endpoint", "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/"),
+        row("api_key", "fixture-token"),
+    ];
+    let headers = HashMap::from([
+        ("authorization".into(), "Bearer wrong".into()),
+        ("X-Goog-Api-Key".into(), "wrong".into()),
+        ("X-GOOG-USER-PROJECT".into(), "wrong".into()),
+    ]);
+    let mut cfg = super::client::vertex_decision_config(
+        &configs, DecisionProtocol::GeminiDecisions, GEMINI_DECISION_2, None, Some(5), headers,
+    ).await.unwrap();
+    assert_eq!(cfg.endpoint_url, format!("https://aiplatform.googleapis.com{path}"));
+    let req = DecisionRequest::new(GEMINI_DECISION_2, "ping", vec![DecisionQuestion::bool("ok", "ok?")]);
+    let (base, handle) = spawn_mock_server("200 OK", json!({
+        "answers": {"ok": {"type":"noul", "noul":0.04, "confidence":0.96}},
+        "usage": {"total_input_tokens":12, "total_output_tokens":0, "total_tokens":12}
+    })).await;
+    cfg.endpoint_url = format!("{base}{path}");
+    let resp = execute_decision(&cfg, &req).await.unwrap();
+    assert_eq!(resp.bool_probability("ok"), Some(0.04));
+    assert_eq!(resp.usage.input_tokens, Some(12));
+    assert_eq!(resp.usage.output_tokens, 0);
+    let (head, body) = handle.await.unwrap();
+    assert!(head.starts_with(&format!("POST {path} HTTP/1.1")));
+    let head = head.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer fixture-token"));
+    assert!(head.contains("x-goog-user-project: test-project"));
+    assert!(!head.contains("x-goog-api-key") && !head.contains("wrong"));
+    let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(payload["model"], GEMINI_DECISION_2);
+    assert_eq!(payload["questions"]["ok"]["type"], "noul");
+    let (base, handle) = spawn_mock_server("403 Forbidden", "denied fixture-token").await;
+    cfg.endpoint_url = format!("{base}{path}");
+    let err = execute_decision(&cfg, &req).await.unwrap_err();
+    assert!(err.contains("403") && !err.contains("fixture-token"));
+    handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn vertex_decision_probe_rejects_incompatible_or_unapproved_connections() {
+    use crate::db::llm_db::LLMProviderConfig;
+    use crate::vault::config_ref::PROVIDER_GUARD;
+    let global = "https://aiplatform.googleapis.com/v1/projects/demo/locations/global/";
+    let regional = "https://us-central1-aiplatform.googleapis.com/v1/projects/demo/locations/us-central1/";
+    for (auth, base, code, mode, reason) in [
+        ("api_key", genai::adapter::vertex::EXPRESS, GEMINI_DECISION_2, MODE_GEMINI_DECISIONS, "OAuth"),
+        ("oauth", regional, GEMINI_DECISION_2, MODE_GEMINI_DECISIONS, "global"),
+        ("oauth", global, "gemini-3.8-flash", MODE_GEMINI_DECISIONS, GEMINI_DECISION_2),
+        ("oauth", global, GEMINI_DECISION_2, MODE_OPENAI_DECISIONS, "Gemini Decisions"),
+        ("oauth", global, GEMINI_DECISION_2, MODE_GEMINI_DECISIONS, "没有被确认"),
+        ("service_account", global, GEMINI_DECISION_2, MODE_GEMINI_DECISIONS, "没有被确认"),
+    ] {
+        let key = if auth == "service_account" { "vault://00000000-0000-0000-0000-000000000001" } else { "fixture" };
+        let configs = [("vertex_auth", auth), ("endpoint", base), ("api_key", key),
+            (PROVIDER_GUARD, r#"{"sites":[],"context":"test","credentials":["test"],"secrets":["fixture"]}"#)]
+            .map(|(name, value)| LLMProviderConfig {
+                id: 0, llm_provider_id: 1, name: name.into(), value: value.into(),
+                append_location: String::new(), is_addition: false,
+            });
+        let err = probe_decision_model("vertex", &configs, mode, code, None, &HashMap::new()).await.unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
+}
+
+#[tokio::test]
 async fn test_execute_decision_http_contract_all_three_protocols() {
     // 1. OpenAI Decisions (Bearer auth + /v1/decisions)
     let (base, handle) = spawn_mock_server(

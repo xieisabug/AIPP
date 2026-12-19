@@ -98,6 +98,13 @@ fn provider_setting<'a>(configs: &'a [crate::db::llm_db::LLMProviderConfig], nam
 }
 
 pub(crate) fn validate_request_mode(db: &LLMDatabase, provider: &crate::db::llm_db::LLMProvider, code: &str, request_mode: &str) -> Result<(), String> {
+    if provider.api_type == "vertex" {
+        let expected = crate::db::llm_db::default_request_mode_for_model("vertex", code);
+        if request_mode != expected {
+            return Err(format!("Vertex AI 模型 {code} 仅支持协议 {expected}"));
+        }
+        return Ok(());
+    }
     if provider.api_type == "opencode_go" {
         let saved = db.get_model_request_mode(provider.id, code).map_err(|e| e.to_string())?;
         let modes = crate::api::opencode_go::available_modes(db, code, saved.as_deref()).map_err(|e| e.to_string())?;
@@ -381,19 +388,50 @@ fn sync_preset_models(db: &LLMDatabase, provider_id: i64, catalog: impl FnOnce()
     Ok(models)
 }
 
+// The official Gemini model list may omit models served only by /decisions.
+// A gateway's inventory must stay under its own control.
+fn with_gemini_decision(
+    api_type: &str, endpoint: Option<&str>, mut models: Vec<genai::Model>,
+) -> Vec<genai::Model> {
+    use crate::decision::{DEFAULT_GEMINI_ENDPOINT, GEMINI_DECISION_2};
+    let base = endpoint.unwrap_or_default().trim().trim_end_matches('/');
+    if api_type == "gemini"
+        && (base.is_empty() || base == DEFAULT_GEMINI_ENDPOINT.trim_end_matches('/'))
+        && !models.iter().any(|m| m.id == GEMINI_DECISION_2)
+    {
+        let mut model = genai::Model::from_capabilities(genai::adapter::AdapterKind::Gemini, GEMINI_DECISION_2);
+        model.name = "Gemini Decision 2".into();
+        models.push(model);
+    }
+    models
+}
+
+fn check_vertex_model(configs: &[crate::db::llm_db::LLMProviderConfig], code: &str) -> Result<(), String> {
+    vertex::auth_mode(configs)?.check_model(code)?;
+    if crate::decision::default_decision_mode_for_model("vertex", code).is_some() {
+        vertex::decision_base(configs, code)?;
+    }
+    Ok(())
+}
+
 // The library lists examples, not the project's inventory. A refresh must never treat
 // a manually configured model missing from those examples as a remote deletion.
 fn vertex_catalog(db: &LLMDatabase, provider_id: i64, presets: Vec<genai::Model>) -> rusqlite::Result<Vec<LlmModel>> {
     let mut rows = db.get_llm_models(provider_id.to_string())?;
     let configs = db.get_llm_provider_config(provider_id)?;
-    let auth = vertex::auth_mode(&configs).map_err(rusqlite::Error::InvalidParameterName)?;
+    vertex::auth_mode(&configs).map_err(rusqlite::Error::InvalidParameterName)?;
     for model in presets {
-        if auth.check_model(&model.id).is_err() { continue; }
+        if check_vertex_model(&configs, &model.id).is_err() { continue; }
         if !rows.iter().any(|row| row.3 == model.id.as_str()) {
             rows.push((0, model.name.to_string(), provider_id, model.id.to_string(), format!("Model: {}", model.name),
                 model.supports_input_modality(&Modality::Image), model.supports_input_modality(&Modality::Audio),
                 model.supports_input_modality(&Modality::Video)));
         }
+    }
+    let decision = crate::decision::GEMINI_DECISION_2;
+    if vertex::decision_base(&configs, decision).is_ok() && !rows.iter().any(|row| row.3 == decision) {
+        rows.push((0, "Gemini Decision 2".into(), provider_id, decision.into(),
+            "Gemini Decisions".into(), false, false, false));
     }
     Ok(rows.into_iter().map(|(id, name, llm_provider_id, code, description, vision_support, audio_support, video_support)| {
         let mode = crate::db::llm_db::default_request_mode_for_model("vertex", &code);
@@ -481,6 +519,7 @@ pub async fn fetch_model_list(
             Ok(result)
         }
         Ok(models) => {
+            let models = with_gemini_decision(&llm_provider.api_type, provider_setting(&llm_provider_config, "endpoint"), models);
             let mut result = Vec::new();
             for model in &models {
                 let code = model.id.to_string();
@@ -526,7 +565,7 @@ pub async fn add_llm_model(
     let llm_provider = db.get_llm_provider(llm_provider_id).map_err(|e| e.to_string())?;
     if llm_provider.api_type == "vertex" {
         let configs = db.get_llm_provider_config(llm_provider_id).map_err(|e| e.to_string())?;
-        vertex::auth_mode(&configs)?.check_model(&code)?;
+        check_vertex_model(&configs, &code)?;
     }
     let code_str = code.clone();
     let saved = db.get_model_request_mode(llm_provider_id, &code).map_err(|e| e.to_string())?;
@@ -851,6 +890,7 @@ pub async fn preview_model_list(
             Ok(preset_selection(vertex_catalog(&db, llm_provider_id, models).map_err(|e| e.to_string())?))
         }
         Ok(models) => {
+            let models = with_gemini_decision(&llm_provider.api_type, provider_setting(&llm_provider_config, "endpoint"), models);
             let mut available_models = Vec::new();
             let remote_model_codes: HashSet<String> =
                 models.iter().map(|model| model.id.to_string()).collect();
@@ -991,12 +1031,11 @@ pub async fn update_selected_models(
 
     if llm_provider.api_type == "vertex" {
         let configs = db.get_llm_provider_config(llm_provider_id).map_err(|e| e.to_string())?;
-        let auth = vertex::auth_mode(&configs)?;
         let existing = db.get_llm_models(llm_provider_id.to_string()).map_err(|e| e.to_string())?;
         for model in selected_models.iter().filter(|m| m.is_selected) {
             // Keep saved Claude rows when temporarily switching to Express, but reject new ones.
             if !existing.iter().any(|row| row.3 == model.code) {
-                auth.check_model(&model.code)?;
+                check_vertex_model(&configs, &model.code)?;
             }
         }
     }

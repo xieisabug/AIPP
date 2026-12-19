@@ -18,7 +18,7 @@ use super::protocol::{
 
 const DEFAULT_DECISION_TIMEOUT_SECS: u64 = 20;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DecisionClientConfig {
     pub protocol: DecisionProtocol,
     pub endpoint_url: String,
@@ -192,28 +192,29 @@ pub async fn execute_for_provider(
         format!("模型请求协议 `{request_mode}` 不是决策协议，无法发起决策请求")
     })?;
 
+    let mut provider_proxy_enabled = proxy_enabled;
+    for cfg in prepared_configs.iter().filter(|cfg| cfg.name == "proxy_enabled") {
+        if let Ok(enabled) = cfg.value.parse::<bool>() {
+            provider_proxy_enabled = enabled;
+        }
+    }
+    let effective_proxy = network_proxy.filter(|_| provider_proxy_enabled);
+    let custom_headers = get_custom_headers_from_config(config_feature_map);
+    if api_type.eq_ignore_ascii_case("vertex") {
+        let cfg = vertex_decision_config(
+            prepared_configs, protocol, &request.model, effective_proxy, timeout_secs, custom_headers,
+        ).await?;
+        let response = execute_decision(&cfg, request).await?;
+        return Ok((response, cfg.endpoint_url));
+    }
+
     let api_key = prepared_configs.iter().rev().find(|cfg| cfg.name == "api_key")
         .map(|cfg| cfg.value.as_str()).unwrap_or_default();
-    let custom_headers = get_custom_headers_from_config(config_feature_map);
     let redactor = decision_redactor(prepared_configs, api_key, &custom_headers)?;
 
     let result = async {
-        let mut endpoint_raw: Option<String> = None;
-        let mut provider_proxy_enabled = proxy_enabled;
-
-        for cfg in prepared_configs {
-            match cfg.name.as_str() {
-                "endpoint" => endpoint_raw = Some(cfg.value.clone()),
-                "proxy_enabled" => {
-                    if let Ok(enabled) = cfg.value.parse::<bool>() {
-                        provider_proxy_enabled = enabled;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let endpoint_url = decision_endpoint_url(api_type, endpoint_raw.as_deref(), protocol)?;
+        let endpoint_raw = prepared_configs.iter().rev().find(|cfg| cfg.name == "endpoint");
+        let endpoint_url = decision_endpoint_url(api_type, endpoint_raw.map(|c| c.value.as_str()), protocol)?;
 
         // 凭据保险箱红线：检查解析后的 API Key 是否获准发往目标站点
         crate::vault::config_ref::check_provider_destination(
@@ -222,17 +223,11 @@ pub async fn execute_for_provider(
             &endpoint_url,
         )?;
 
-        let effective_proxy = if provider_proxy_enabled {
-            network_proxy.map(str::to_string)
-        } else {
-            None
-        };
-
         let client_cfg = DecisionClientConfig {
             protocol,
             endpoint_url: endpoint_url.clone(),
             api_key: api_key.to_owned(),
-            network_proxy: effective_proxy,
+            network_proxy: effective_proxy.map(str::to_owned),
             timeout_secs: timeout_secs.unwrap_or(DEFAULT_DECISION_TIMEOUT_SECS),
             custom_headers,
         };
@@ -243,6 +238,35 @@ pub async fn execute_for_provider(
     .await;
 
     result.map_err(|err| redactor.clean(&err))
+}
+
+pub(super) async fn vertex_decision_config(
+    configs: &[LLMProviderConfig],
+    protocol: DecisionProtocol,
+    model: &str,
+    proxy: Option<&str>,
+    timeout_secs: Option<u64>,
+    mut headers: HashMap<String, String>,
+) -> Result<DecisionClientConfig, String> {
+    if protocol != DecisionProtocol::GeminiDecisions {
+        return Err("Vertex AI 仅支持 Gemini Decisions 决策协议".into());
+    }
+    let (endpoint_url, token, quota_project) = crate::api::vertex::decision_target(configs, model, proxy).await?;
+    headers.retain(|name, _| !matches!(name.to_ascii_lowercase().as_str(),
+        "authorization" | "x-goog-api-key" | "x-goog-user-project" | "host"));
+    headers.insert("Authorization".into(), format!("Bearer {token}"));
+    if let Some(project) = quota_project {
+        headers.insert("X-Goog-User-Project".into(), project);
+    }
+    Ok(DecisionClientConfig {
+        protocol,
+        endpoint_url,
+        // Keep the raw access token in the redactor even for an unprefixed echo.
+        api_key: token,
+        network_proxy: proxy.map(str::to_owned),
+        timeout_secs: timeout_secs.unwrap_or(DEFAULT_DECISION_TIMEOUT_SECS),
+        custom_headers: headers,
+    })
 }
 
 /// 轻量连通性探针：发一题最简 Bool 判定，验证端点、鉴权、协议解析与延迟。

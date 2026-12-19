@@ -9,6 +9,32 @@ fn test_review_options_reject_adapters_that_ignore_schema() {
 }
 
 #[test]
+fn decision_review_gemini_and_luna_apply_the_same_safety_rules() {
+    use crate::decision::{decode_response, DecisionProtocol};
+    for (safe, category, expected) in [
+        (0.96, "safe_readonly", "safe"),
+        (0.04, "safe_readonly", "risky"),
+        (0.99, "destructive_action", "risky"),
+    ] {
+        for (model, protocol, answers) in [
+            ("gpt-6-luna", DecisionProtocol::OpenAiDecisions, serde_json::json!([
+                {"name": "safe", "type": "predicate", "probability": safe},
+                {"name": "risk_category", "type": "choice", "value": category}
+            ])),
+            ("gemini-decision-2", DecisionProtocol::GeminiDecisions, serde_json::json!({
+                "safe": {"type": "noul", "noul": safe, "confidence": 0.96},
+                "risk_category": {"type": "choice", "choice": category}
+            })),
+        ] {
+            let req = build_decision_review_request(model, "test operation", false);
+            let response = decode_response(protocol, &req, serde_json::json!({"answers": answers}), 20).unwrap();
+            let draft = evaluate_decision_review(&response, false, 0.90, model, 7, 20);
+            assert_eq!(draft.verdict, expected, "{model}: {category}, safe={safe}");
+        }
+    }
+}
+
+#[test]
 fn test_decision_review_enforces_threshold_and_risk_category_fail_closed() {
     let req = build_decision_review_request("jev-latest", "server: fs\ntool: read_file", true);
     let safe_resp = crate::decision::decode_response(
@@ -349,6 +375,7 @@ fn test_review_policy_reaches_chat_and_decision_models() {
     for (model, protocol, field) in [
         ("jev-latest", DecisionProtocol::TypesafeSystemOne, "state"),
         ("gpt-6-luna", DecisionProtocol::OpenAiDecisions, "input"),
+        ("gemini-decision-2", DecisionProtocol::GeminiDecisions, "input"),
     ] {
         let req = build_decision_review_request(model, &call, false);
         let payload = encode_request(protocol, &req).unwrap();
@@ -413,6 +440,7 @@ fn test_review_requests_include_complete_long_parameters() {
     for (model, protocol, field) in [
         ("jev-latest", DecisionProtocol::TypesafeSystemOne, "state"),
         ("gpt-6-luna", DecisionProtocol::OpenAiDecisions, "input"),
+        ("gemini-decision-2", DecisionProtocol::GeminiDecisions, "input"),
     ] {
         let request = build_decision_review_request(model, &prompt, false);
         let payload = encode_request(protocol, &request).unwrap();

@@ -104,6 +104,16 @@ fn test_decision_group_router_selects_speakers_and_rounds_without_hallucination(
     let plan = plan_from_decision_response(&resp, &candidates, None).unwrap();
     assert_eq!(plan, Plan { responders: vec![2, 1], rounds: 3 });
 
+    let gemini = build_decision_dispatch_request(
+        "gemini-decision-2", "研发群", &candidates, std::slice::from_ref(&latest), &latest, None,
+    );
+    let protocol = crate::decision::DecisionProtocol::GeminiDecisions;
+    let payload = crate::decision::encode_request(protocol, &gemini).unwrap();
+    assert_eq!(payload["questions"]["primary_responder"]["type"], "choice");
+    assert_eq!(payload["questions"]["speak_1"]["type"], "noul");
+    let answer = crate::decision::decode_response(protocol, &gemini, resp.raw_body.clone(), 20).unwrap();
+    assert_eq!(plan_from_decision_response(&answer, &candidates, None).unwrap(), plan);
+
     // 全部低于阈值时回退 primary_responder，且单人回复 rounds 强制为 1
     let low_resp = crate::decision::decode_response(
         crate::decision::DecisionProtocol::TypesafeSystemOne,

@@ -41,6 +41,42 @@ pub(super) struct ConfiguredAuth {
     pub mode: Auth,
 }
 
+/// Vertex decisions are project resources. Never fall back to the Gemini Developer API
+/// or change the location that was approved for the credential.
+pub(super) fn decision_base(configs: &[LLMProviderConfig], model: &str) -> Result<String, String> {
+    if model != crate::decision::GEMINI_DECISION_2 {
+        return Err("Vertex AI 决策模型请使用 gemini-decision-2".into());
+    }
+    let mode = auth_mode(configs)?;
+    if mode == Auth::ApiKey {
+        return Err("Vertex AI 决策模型需要 OAuth 或服务账号，请切换认证方式".into());
+    }
+    let endpoint = configs.iter().find(|c| c.name == "endpoint").map(|c| c.value.as_str()).unwrap_or_default();
+    let base = mode.endpoint(endpoint)?;
+    if !base.ends_with("/locations/global/") {
+        return Err("AIPP 暂仅支持 global 区域的 Vertex AI 决策模型，请使用 global 连接".into());
+    }
+    Ok(base)
+}
+
+pub(crate) async fn decision_target(
+    configs: &[LLMProviderConfig], model: &str, proxy: Option<&str>,
+) -> Result<(String, String, Option<String>), String> {
+    let base = decision_base(configs, model)?;
+    let auth = configured_auth(configs, model, proxy)?;
+    let target = auth.credentials.target(model.to_owned()).await?;
+    let token = target.auth.single_key_value().map_err(|_| "无法读取 Vertex AI 访问令牌")?;
+    // User credentials require a quota project. Service accounts use their own default.
+    let quota_project = if auth.mode == Auth::Oauth {
+        let project = base.split_once("/projects/").and_then(|(_, path)| path.split('/').next())
+            .ok_or("无法读取 Vertex AI 项目 ID")?;
+        Some(project.to_owned())
+    } else {
+        None
+    };
+    Ok((format!("{base}decisions"), token, quota_project))
+}
+
 pub(super) fn configured_auth(
     configs: &[LLMProviderConfig], model: &str, proxy: Option<&str>,
 ) -> Result<ConfiguredAuth, String> {

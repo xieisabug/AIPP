@@ -280,14 +280,11 @@ fn create_raw_client_with_config(
     is_stream: bool,
     config_feature_map: &std::collections::HashMap<String, std::collections::HashMap<String, crate::db::system_db::FeatureConfig>>,
 ) -> Result<RawClient, AppError> {
-    if crate::db::llm_db::resolve_request_mode_or_default(api_type, model_name, request_mode)
-        == crate::db::llm_db::PROVIDER_MODE_MISMATCH
-    {
+    let resolved = crate::db::llm_db::resolve_request_mode_or_default(api_type, model_name, request_mode);
+    if resolved == crate::db::llm_db::PROVIDER_MODE_MISMATCH {
         return Err(AppError::ProviderError(format!("提供商 {api_type} 与模型 {model_name} 的请求协议不匹配，请在提供商设置中重选协议")));
     }
-    if api_type.eq_ignore_ascii_case(crate::decision::PROVIDER_TYPESAFE_JEV)
-        || request_mode.is_some_and(crate::decision::is_decision_mode)
-    {
+    if crate::decision::is_decision_mode(resolved) || request_mode.is_some_and(crate::decision::is_decision_mode) {
         return Err(AppError::ProviderError(format!(
             "模型 {model_name} 配置为决策协议（System One），不能用于对话生成，请用于自动审核或群聊调度"
         )));
