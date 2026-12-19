@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import { formatVaultRef, parseVaultValue } from "./vault/vaultRefs";
 
 const express = "https://aiplatform.googleapis.com/v1/publishers/google/";
 const methods = { oauth: "OAuth", api_key: "API Key", service_account: "服务账号 JSON" };
-export const vertexCatalogHint = "内置候选未验证访问权限。";
+export const vertexCatalogHint = "候选来自公开目录，未验证当前连接的访问权限。";
 
 export interface VertexConnection {
     auth: keyof typeof methods;
@@ -20,6 +20,11 @@ export interface VertexConnection {
 }
 
 export const emptyVertex: VertexConnection = { auth: "oauth", endpoint: "", api_key: "" };
+
+type Drafts = Partial<Record<VertexConnection["auth"], VertexConnection>>;
+export function useVertexDrafts() {
+    return useRef<Drafts>({});
+}
 
 function credentialError({ auth, api_key }: VertexConnection) {
     if (auth === "service_account") {
@@ -100,12 +105,14 @@ function ProjectFields({ value, onChange, showErrors }: {
     </div>;
 }
 
-export function VertexFields({ value, onChange, showErrors, vault, name }: {
+export function VertexFields({ value, onChange, showErrors, vault, name, drafts, disabled }: {
     value: VertexConnection;
     onChange: (value: VertexConnection) => void;
     showErrors: boolean;
     vault: ReturnType<typeof useVaultItems>;
     name: string;
+    drafts: RefObject<Drafts>;
+    disabled?: boolean;
 }) {
     const [importing, setImporting] = useState(false);
     const [picking, setPicking] = useState(false);
@@ -125,7 +132,9 @@ export function VertexFields({ value, onChange, showErrors, vault, name }: {
         }
         if (auth === next) return;
         setImportError("");
-        onChange({ auth: next, endpoint: next === "api_key" ? express : auth === "api_key" ? "" : endpoint, api_key: "" });
+        setPicking(false);
+        drafts.current[auth] = value;
+        onChange(drafts.current[next] ?? { auth: next, endpoint: next === "api_key" ? express : auth === "api_key" ? "" : endpoint, api_key: "" });
     }
 
     async function importAccount(file: File) {
@@ -162,7 +171,7 @@ export function VertexFields({ value, onChange, showErrors, vault, name }: {
         }
     }
 
-    return <fieldset disabled={importing} className="min-w-0 space-y-3">
+    return <fieldset disabled={disabled || importing} className="min-w-0 space-y-3">
         <legend className="mb-1.5 text-sm font-medium">认证方式</legend>
         <div className="flex flex-wrap gap-1 rounded-lg bg-muted p-1">
             {(Object.keys(methods) as VertexConnection["auth"][]).map(method =>
@@ -193,7 +202,11 @@ export function VertexFields({ value, onChange, showErrors, vault, name }: {
                         onChange({ ...value, api_key: formatVaultRef(ref) });
                     }} />
             </div> : <VaultRefField key={auth} vault={vault} id="vertex-credential" ariaLabel={label}
-                value={api_key} onChange={key => onChange({ ...value, api_key: key })}
+                value={api_key} onChange={key => {
+                    const ref = parseVaultValue(key);
+                    if (ref && !vault.items.some(item => item.id === ref.id)) void vault.reload();
+                    onChange({ ...value, api_key: key });
+                }}
                 suggestedName={suggestedName} targetHint={target} />}
             <p className="text-xs text-muted-foreground">
                 {service ? vault.available

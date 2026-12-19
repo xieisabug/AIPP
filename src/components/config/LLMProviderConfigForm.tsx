@@ -35,7 +35,7 @@ import { getProviderEndpointStatus } from "@/utils/providerEndpoint";
 import { ACP_CLI_OPTIONS, CODEX_APPROVAL_OPTIONS, CODEX_SANDBOX_OPTIONS } from "./providerApiTypes";
 import { useVaultItems } from "@/hooks/useVaultItems";
 import VaultRefField from "./vault/VaultRefField";
-import { VertexFields, type VertexConnection, vertexConnectionError, vertexCatalogHint } from "./VertexFields";
+import { VertexFields, type VertexConnection, vertexConnectionError, vertexCatalogHint, useVertexDrafts } from "./VertexFields";
 import DeepSeekCapabilities from "./DeepSeekCapabilities";
 import { ProviderQuota } from "./ProviderQuota";
 import EnvVarEditor from "./EnvVarEditor";
@@ -205,10 +205,16 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
     const vault = useVaultItems();
     const apiKeyValue = form.watch("api_key") ?? "";
     const vertexAuth = form.watch("vertex_auth") as VertexConnection["auth"];
+    const vertexDrafts = useVertexDrafts();
+    const [vertexErrors, setVertexErrors] = useState(false);
+    const [vertexError, setVertexError] = useState("");
     const [vertexDraft, setVertexDraft] = useState<VertexConnection | null>(null);
     const [vertexSaving, setVertexSaving] = useState(false);
     const saveVertex = useCallback(async () => {
-        if (!vertexDraft || vertexSaving || vertexConnectionError(vertexDraft)) return;
+        if (!vertexDraft || vertexSaving) return;
+        setVertexErrors(true);
+        setVertexError("");
+        if (vertexConnectionError(vertexDraft)) return;
         setVertexSaving(true);
         try {
             await invoke("update_llm_provider_config", {
@@ -218,14 +224,16 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             form.setValue("endpoint", vertexDraft.endpoint);
             form.setValue("api_key", vertexDraft.api_key);
             setHasApiKey(true);
+            vertexDrafts.current = {};
+            setVertexErrors(false);
             setVertexDraft(null);
             toast.success("Vertex AI 连接已保存");
         } catch (error) {
-            toast.error("保存 Vertex AI 连接失败：" + String(error).split(vertexDraft.api_key).join("[已隐藏]"));
+            setVertexError("保存 Vertex AI 连接失败：" + String(error).split(vertexDraft.api_key).join("[已隐藏]"));
         } finally {
             setVertexSaving(false);
         }
-    }, [id, form, vertexDraft, vertexSaving]);
+    }, [id, form, vertexDraft, vertexSaving, vertexDrafts]);
     const apiKeyIsVaultRef = containsVaultRef(apiKeyValue);
     // DeepSeek：Key 存入保险箱后改显示引用（已由设置页保存命令写入，不再触发保存）
     const handleKeyShared = useCallback((value: string) => form.setValue("api_key", value), [form]);
@@ -932,12 +940,26 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                     value: "",
                     customRender: () => (
                         <fieldset className="min-w-0 space-y-3" disabled={vertexSaving}>
-                            <VertexFields name={name} vault={vault} showErrors
+                            <VertexFields name={name} vault={vault} showErrors={vertexErrors} drafts={vertexDrafts}
                                 value={vertexDraft ?? { auth: vertexAuth, endpoint, api_key: apiKeyValue }}
-                                onChange={setVertexDraft} />
+                                onChange={next => {
+                                    setVertexError("");
+                                    if (next.auth !== vertexDraft?.auth) {
+                                        setVertexErrors(false);
+                                    }
+                                    const unchanged = next.auth === vertexAuth && next.api_key === apiKeyValue
+                                        && next.endpoint === endpoint;
+                                    setVertexDraft(unchanged ? null : next);
+                                }} />
+                            {vertexError && <p role="alert" className="text-xs text-destructive">{vertexError}</p>}
                             {vertexDraft && <div className="flex justify-end gap-2">
-                                <Button type="button" size="sm" variant="ghost" onClick={() => setVertexDraft(null)}>取消</Button>
-                                <Button type="button" size="sm" onClick={saveVertex} disabled={!!vertexConnectionError(vertexDraft)}>
+                                <Button type="button" size="sm" variant="ghost" onClick={() => {
+                                    vertexDrafts.current = {};
+                                    setVertexErrors(false);
+                                    setVertexError("");
+                                    setVertexDraft(null);
+                                }}>取消</Button>
+                                <Button type="button" size="sm" onClick={saveVertex}>
                                     {vertexSaving ? "正在保存…" : "保存连接"}
                                 </Button>
                             </div>}
@@ -1048,7 +1070,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                 },
             },
         ];
-    }, [legacyClaudePlan, nativeAgentFields, apiType, apiTypeLabel, isCopilotProvider, isAcpProvider, isCodexAppServerProvider, isClaudeSdkProvider, acpCliOptions, tagInputRender, renderProxyAdvancedConfig, hasApiKey, copilot.authInfo, copilot.isAuthorizing, copilot.scanConfigAuth, copilot.oauthFlowAuth, copilot.cancelAuthorization, id, tags, onTagsChange, acpCliCommand, claudeAuthMode, acpEnv, codexEnv, claudeEnv, endpointStatus, vault, apiKeyIsVaultRef, vaultTarget, name, apiKeyValue, endpoint, vertexAuth, vertexDraft, vertexSaving, saveVertex, handleKeyShared, webEnabled, showBalanceInChat, form, updateField]);
+    }, [legacyClaudePlan, nativeAgentFields, apiType, apiTypeLabel, isCopilotProvider, isAcpProvider, isCodexAppServerProvider, isClaudeSdkProvider, acpCliOptions, tagInputRender, renderProxyAdvancedConfig, hasApiKey, copilot.authInfo, copilot.isAuthorizing, copilot.scanConfigAuth, copilot.oauthFlowAuth, copilot.cancelAuthorization, id, tags, onTagsChange, acpCliCommand, claudeAuthMode, acpEnv, codexEnv, claudeEnv, endpointStatus, vault, apiKeyIsVaultRef, vaultTarget, name, apiKeyValue, endpoint, vertexAuth, vertexDraft, vertexSaving, vertexError, vertexErrors, vertexDrafts, saveVertex, handleKeyShared, webEnabled, showBalanceInChat, form, updateField]);
 
     // 打开改名对话框
     const handleOpenRenameDialog = useCallback(() => {

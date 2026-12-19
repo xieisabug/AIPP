@@ -5,6 +5,8 @@ use genai::adapter::vertex::VertexAuth;
 pub(super) use genai::adapter::vertex::{VertexAuthMode as Auth, EXPRESS};
 use serde::Deserialize;
 
+pub(super) mod catalog;
+
 #[cfg(test)]
 #[path = "vertex_tests.rs"]
 mod tests;

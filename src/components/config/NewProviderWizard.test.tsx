@@ -143,13 +143,12 @@ describe("NewProviderWizard", () => {
         expect(screen.getByTestId("wizard-step")).toHaveTextContent("2/3 · 填写连接信息");
     });
 
-    it.each(["global", "us-central1"])("should save a project-scoped Vertex endpoint and test only on request when using %s", async region => {
+    it.each(["global", "us-central1"])("should save a Vertex model without offering or running a probe when using %s", async region => {
         const { onCreated } = setup();
         const code = "claude-sonnet-4-6";
         mockInvokeHandler("preview_model_list", () => ({
             available_models: [model(code, { request_mode: "anthropic_messages" })], missing_models: [],
         }));
-        mockInvokeHandler("probe_chat_model", () => ({ ok: false, message: "403 未开通模型" }));
         fireEvent.click(screen.getByRole("button", { name: /Google Vertex AI/ }));
         expect(await screen.findByLabelText("区域")).toHaveValue("global");
         expect(screen.queryByLabelText("接口地址")).toBeNull();
@@ -172,16 +171,27 @@ describe("NewProviderWizard", () => {
             })],
             ["proxy_enabled", "false"],
         ]);
-        expect(invoke).not.toHaveBeenCalledWith("probe_chat_model", expect.anything());
-        fireEvent.click(screen.getByRole("button", { name: "测试" + code }));
-        expect(await screen.findByRole("alert")).toHaveTextContent("403 未开通模型");
-        expect(onCreated).not.toHaveBeenCalled();
-        mockInvokeHandler("probe_chat_model", () => ({ ok: true }));
-        fireEvent.click(screen.getByRole("button", { name: "测试" + code }));
-        expect(await screen.findByText("测试成功")).toBeVisible();
-        expect(invoke).toHaveBeenCalledWith("probe_chat_model", { providerId: DRAFT_ID, modelCode: code });
+        expect(screen.queryByRole("button", { name: /测试/ })).toBeNull();
+        expect(screen.queryByText(/试调用/)).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "完成" }));
         await waitFor(() => expect(onCreated).toHaveBeenCalledWith(DRAFT_ID));
+        expect(invoke).not.toHaveBeenCalledWith("probe_chat_model", expect.anything());
+    });
+
+    it("should allow a custom Vertex ID when the public helper catalog is unavailable", async () => {
+        const { onCreated } = setup();
+        mockInvokeHandler("preview_model_list", () => { throw new Error("Vertex AI 目录请求失败（HTTP 503）"); });
+        fireEvent.click(screen.getByRole("button", { name: /Google Vertex AI/ }));
+        fireEvent.click(await screen.findByRole("button", { name: "API Key" }));
+        fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture-key" } });
+        fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+        expect(await screen.findByRole("alert")).toHaveTextContent("HTTP 503");
+        expect(screen.getByText(/候选来自公开目录/)).toBeVisible();
+        fireEvent.change(screen.getByLabelText("自定义模型"), { target: { value: "gemini-custom" } });
+        fireEvent.keyDown(screen.getByLabelText("自定义模型"), { key: "Enter" });
+        fireEvent.click(screen.getByRole("button", { name: "完成" }));
+        await waitFor(() => expect(onCreated).toHaveBeenCalledWith(DRAFT_ID));
+        expect(invoke).toHaveBeenCalledWith("add_llm_model", { code: "gemini-custom", llmProviderId: DRAFT_ID });
     });
 
     it("should use Express without a project or the old token when switching to API Key", async () => {
@@ -197,6 +207,30 @@ describe("NewProviderWizard", () => {
         await waitFor(() => expect(configWrites()).toContainEqual(["vertex_connection", JSON.stringify({
             auth: "api_key", endpoint: "https://aiplatform.googleapis.com/v1/publishers/google/", api_key: "fixture-key",
         })]));
+    });
+
+    it("should save only the vault reference after storing an Express key and switching back from OAuth", async () => {
+        setup({ vaultAvailable: true });
+        const entry = { id: VAULT_ID, name: "Vertex Express Key", key: "express_key" };
+        const items: typeof entry[] = [];
+        mockInvokeHandler("vault_list", () => [...items]);
+        mockInvokeHandler("vault_create", () => { items.push(entry); return entry; });
+        fireEvent.click(screen.getByRole("button", { name: /Google Vertex AI/ }));
+        fireEvent.click(await screen.findByRole("button", { name: "API Key" }));
+        fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture-express" } });
+        fireEvent.click(await screen.findByRole("button", { name: "从凭据保险箱选择" }));
+        fireEvent.click(await screen.findByRole("button", { name: "确认" }));
+        await screen.findByText(entry.name);
+        fireEvent.click(screen.getByRole("button", { name: "OAuth" }));
+        expect(screen.queryByRole("alert")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "API Key" }));
+        expect(screen.getByText(entry.name)).toBeVisible();
+        expect(screen.getByRole("button", { name: "移除" })).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+        await waitFor(() => expect(configWrites()).toContainEqual(["vertex_connection", JSON.stringify({
+            auth: "api_key", endpoint: "https://aiplatform.googleapis.com/v1/publishers/google/", api_key: "vault://" + VAULT_ID,
+        })]));
+        expect(JSON.stringify(configWrites())).not.toContain("fixture-express");
     });
 
     it("should import a service account into the local vault and save only a reference when given a valid file", async () => {

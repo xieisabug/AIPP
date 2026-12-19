@@ -414,18 +414,18 @@ fn check_vertex_model(configs: &[crate::db::llm_db::LLMProviderConfig], code: &s
     Ok(())
 }
 
-// The library lists examples, not the project's inventory. A refresh must never treat
-// a manually configured model missing from those examples as a remote deletion.
-fn vertex_catalog(db: &LLMDatabase, provider_id: i64, presets: Vec<genai::Model>) -> rusqlite::Result<Vec<LlmModel>> {
+// A public catalog cannot establish project permissions or invalidate a saved model.
+fn vertex_catalog(db: &LLMDatabase, provider_id: i64, presets: Vec<vertex::catalog::Model>) -> rusqlite::Result<Vec<LlmModel>> {
     let mut rows = db.get_llm_models(provider_id.to_string())?;
     let configs = db.get_llm_provider_config(provider_id)?;
-    vertex::auth_mode(&configs).map_err(rusqlite::Error::InvalidParameterName)?;
+    let auth = vertex::auth_mode(&configs).map_err(rusqlite::Error::InvalidParameterName)?;
     for model in presets {
-        if check_vertex_model(&configs, &model.id).is_err() { continue; }
-        if !rows.iter().any(|row| row.3 == model.id.as_str()) {
-            rows.push((0, model.name.to_string(), provider_id, model.id.to_string(), format!("Model: {}", model.name),
-                model.supports_input_modality(&Modality::Image), model.supports_input_modality(&Modality::Audio),
-                model.supports_input_modality(&Modality::Video)));
+        if auth == vertex::Auth::ApiKey && !model.express { continue; }
+        if check_vertex_model(&configs, &model.code).is_err() { continue; }
+        if !rows.iter().any(|row| row.3 == model.code) {
+            let description = format!("Model: {}", model.name);
+            rows.push((0, model.name, provider_id, model.code, description,
+                model.vision_support, model.audio_support, model.video_support));
         }
     }
     let decision = crate::decision::GEMINI_DECISION_2;
@@ -467,6 +467,16 @@ pub async fn fetch_model_list(
         .and_then(|config| config.value.parse::<bool>().ok())
         .unwrap_or(false);
     let effective_network_proxy = proxy_enabled.then_some(network_proxy).flatten();
+
+    if llm_provider.api_type == "vertex" {
+        drop(config_feature_map);
+        let models = vertex::catalog::fetch(effective_network_proxy.as_deref()).await?;
+        let result = sync_preset_models(&db, llm_provider_id, || vertex_catalog(&db, llm_provider_id, models))
+            .map_err(|e| e.to_string())?;
+        crate::sync::schedule_sync_after_local_change(&app_handle);
+        emit_llm_provider_changed(&app_handle);
+        return Ok(result);
+    }
 
     if llm_provider.api_type == "opencode_go" || llm_provider.api_type == crate::api::magpie::PROVIDER {
         drop(config_feature_map);
@@ -511,13 +521,6 @@ pub async fn fetch_model_list(
     let adapter_kind = genai_client::infer_adapter_kind_simple(&llm_provider.api_type);
 
     match client.all_models(adapter_kind, ()).await {
-        Ok(models) if adapter_kind == genai::adapter::AdapterKind::Vertex => {
-            let result = sync_preset_models(&db, llm_provider_id, || vertex_catalog(&db, llm_provider_id, models))
-                .map_err(|e| e.to_string())?;
-            crate::sync::schedule_sync_after_local_change(&app_handle);
-            emit_llm_provider_changed(&app_handle);
-            Ok(result)
-        }
         Ok(models) => {
             let models = with_gemini_decision(&llm_provider.api_type, provider_setting(&llm_provider_config, "endpoint"), models);
             let mut result = Vec::new();
@@ -839,6 +842,11 @@ pub async fn preview_model_list(
         "preview_model_list proxy config"
     );
 
+    if llm_provider.api_type == "vertex" {
+        let models = vertex::catalog::fetch(effective_network_proxy.as_deref()).await?;
+        return Ok(preset_selection(vertex_catalog(&db, llm_provider_id, models).map_err(|e| e.to_string())?));
+    }
+
     if llm_provider.api_type == "opencode_go" || llm_provider.api_type == crate::api::magpie::PROVIDER {
         let models = if llm_provider.api_type == crate::api::magpie::PROVIDER {
             crate::api::magpie::catalog(&app_handle, llm_provider_id,
@@ -886,9 +894,6 @@ pub async fn preview_model_list(
     tracing::info!(llm_provider_id, "preview_model_list with adapter_kind: {:?}", adapter_kind);
 
     match client.all_models(adapter_kind, ()).await {
-        Ok(models) if adapter_kind == genai::adapter::AdapterKind::Vertex => {
-            Ok(preset_selection(vertex_catalog(&db, llm_provider_id, models).map_err(|e| e.to_string())?))
-        }
         Ok(models) => {
             let models = with_gemini_decision(&llm_provider.api_type, provider_setting(&llm_provider_config, "endpoint"), models);
             let mut available_models = Vec::new();

@@ -103,9 +103,38 @@ describe("LLM provider field autosave", () => {
         expect(screen.queryByLabelText("区域")).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "OAuth" }));
         expect(screen.getByLabelText("OAuth 访问令牌")).toHaveValue("");
-        expect(screen.getByRole("button", { name: "保存连接" })).toBeDisabled();
+        expect(screen.queryByRole("alert")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "保存连接" }));
+        expect(screen.getByText("请填写 Google Cloud 项目 ID")).toBeVisible();
+        expect(screen.getByText("请填写 OAuth 访问令牌")).toBeVisible();
         fireEvent.click(screen.getByRole("button", { name: "取消" }));
         expect(screen.getByLabelText("API Key")).toHaveValue("fixture-key");
+        expect(mocks.invoke).not.toHaveBeenCalledWith("update_llm_provider_config", expect.anything());
+    });
+
+    it("should restore the vault selection without writing or validating an untouched auth tab", async () => {
+        const ref = "11111111-1111-4111-8111-111111111111";
+        mocks.invoke.mockImplementation(async command => {
+            if (command === "get_llm_provider_config") return [
+                { name: "vertex_auth", value: "api_key" },
+                { name: "endpoint", value: "https://aiplatform.googleapis.com/v1/publishers/google/" },
+                { name: "api_key", value: "vault://" + ref },
+            ];
+            if (command === "vault_capability") return { available: true };
+            if (command === "vault_list") return [{ id: ref, name: "我的 Vertex Key", key: "vertex" }];
+            return [];
+        });
+        render(<LLMProviderConfigForm id={9} index={0} apiType="vertex" name="Vertex" description=""
+            isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
+        await refresh();
+        expect(await screen.findByText("我的 Vertex Key")).toBeVisible();
+        fireEvent.click(screen.getByRole("button", { name: "OAuth" }));
+        expect(screen.queryByRole("alert")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "服务账号 JSON" }));
+        expect(screen.queryByRole("alert")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "API Key" }));
+        expect(screen.getByText("我的 Vertex Key")).toBeVisible();
+        expect(screen.queryByRole("button", { name: "保存连接" })).toBeNull();
         expect(mocks.invoke).not.toHaveBeenCalledWith("update_llm_provider_config", expect.anything());
     });
 
