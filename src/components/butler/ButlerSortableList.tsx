@@ -37,6 +37,7 @@ function insertAtTarget(ids: string[], source: string, target: DropTarget) {
 
 interface Props {
     tab?: string;
+    movingFromShortcut?: boolean;
     sections?: ContactSection[];
     onMoveToSection?: (id: string, section: string | null) => void;
     onSortSections?: (ids: string[]) => void;
@@ -45,7 +46,7 @@ interface Props {
     onReorderAssistants?: (order: string[]) => void;
 }
 
-export default function ButlerSortableList({ rows, onReorderAssistants, sections, onMoveToSection, onSortSections, enabled = true, tab }: Props) {
+export default function ButlerSortableList({ rows, onReorderAssistants, sections, onMoveToSection, onSortSections, enabled = true, tab, movingFromShortcut }: Props) {
     // 纯助手列表的首屏已由 get_assistants 排序。混合列表还需等群聊位置，避免先画错再移动。
     const assistantsOnly = !!onReorderAssistants;
     const [saved, setSaved] = useState<string[] | null>(assistantsOnly ? [] : null);
@@ -186,8 +187,9 @@ export default function ButlerSortableList({ rows, onReorderAssistants, sections
         // 设置里的选择、搜索和编辑不需要逐行测量布局；拖动和键盘排序沿用同一套逻辑。
         if (assistantsOnly) return <div key={id} data-butler-sort-id={id} className={rowClass}>{children}</div>;
         const enter = header ? { opacity: 0, y: -6 } : { opacity: 0, height: 0, y: 6 };
-        return <ContactListRow key={id} data-butler-sort-id={id} layout={reduced || addingFolder ? false : "position"}
-            initial={reduced ? false : enter}
+        // 从已完成入口定位时由目录整体移动，分组内的目标行需要直接按完整高度测量。
+        return <ContactListRow key={id} data-butler-sort-id={id} layout={reduced || addingFolder || movingFromShortcut ? false : "position"}
+            initial={reduced || movingFromShortcut ? false : enter}
             animate={{ opacity: 1, height: "auto", y: 0 }}
             exit={{ opacity: 0, height: 0, y: -4 }}
             transition={header && addingFolder && !reduced ? FOLDER_TRANSITION : rowTransition}

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import ButlerContactList, { ButlerAppActions } from "./ButlerContactList";
 import type { ContactVisual } from "@/components/avatar/contactActivity";
@@ -185,6 +186,47 @@ describe("ButlerContactList", () => {
         rerender(list(false));
         await waitFor(() => expect(container.querySelector('[data-aipp-slot="butler-active-section"]')).toBeNull());
         expect(container.querySelector('[data-butler-sort-id="assistant:8"]')).toHaveTextContent("写作助手");
+    });
+
+    it("opens an unread reply immediately and moves the existing contact from the completed shortcut", async () => {
+        const acknowledge = vi.fn();
+        function List() {
+            const [selected, setSelected] = useState<number>();
+            return <ButlerContactList chief="总管家" ready selected={selected}
+                contacts={[{ id: 8, name: "写作助手", assistant_type: 0 }]}
+                previews={[{ assistantId: 8, conversationId: 11, messageId: 4, replyId: 4, preview: "完成稿" }]}
+                groups={[]} plugins={[]} error="" onRefresh={vi.fn()} onSelect={assistant => setSelected(assistant?.id)}
+                onSearch={vi.fn()} onOpenSettings={vi.fn()} onAssistantAction={vi.fn()}
+                onSelectGroup={vi.fn()} onCreateGroup={vi.fn()} onDeleteGroup={vi.fn()}
+                activity={{ visuals: new Map(), approvals: new Set(), unread: new Set(selected ? [] : [8]), error: "", acknowledge }}/>;
+        }
+        render(<List />);
+        const source = screen.getByRole("button", { name: "切换到 写作助手" });
+        const contact = await screen.findByRole("button", { name: /^写作助手/ });
+        const row = contact.closest<HTMLElement>("[data-butler-sort-id]")!;
+        const directory = row.closest<HTMLElement>("[data-contact-directory]")!;
+        source.getBoundingClientRect = () => new DOMRect(12, 202, 240, 36);
+        directory.getBoundingClientRect = () => new DOMRect(8, source.isConnected ? 248 : 170, 248, 500);
+        contact.getBoundingClientRect = () => new DOMRect(8, 355, 248, 50);
+        const move = { cancel: vi.fn(), onfinish: vi.fn() };
+        contact.animate = vi.fn(() => move as unknown as Animation);
+        directory.animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation);
+        for (const child of contact.querySelectorAll("span")) {
+            child.animate = vi.fn(() => ({ cancel: vi.fn() }) as unknown as Animation);
+        }
+
+        fireEvent.click(source);
+        expect(acknowledge).toHaveBeenCalledExactlyOnceWith(8);
+        expect(contact).toHaveAttribute("aria-pressed", "true");
+        expect(source).not.toBeInTheDocument();
+        expect(row).toHaveAttribute("data-contact-flight");
+        // 起点中心 220，目标中心 380，目录还要上移 78。
+        expect(contact.animate).toHaveBeenCalledWith([
+            expect.objectContaining({ transform: "translate(4px, -238px)" }),
+            expect.objectContaining({ transform: "translate(0, 0)" }),
+        ], expect.anything());
+        move.onfinish();
+        expect(row).not.toHaveAttribute("data-contact-flight");
     });
 
     it("should preview independent drafts for the chief, contact and group and restore their subtitles on clear", async () => {

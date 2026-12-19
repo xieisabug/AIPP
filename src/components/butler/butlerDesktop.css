@@ -4,6 +4,7 @@
 .butler-contact { display:flex; width:100%; align-items:center; gap:.6rem; text-align:left; padding:.45rem .55rem; border-radius:.65rem; }
 .butler-contact:hover { background:hsl(var(--muted)); }
 .butler-contact[aria-pressed="true"] { background:color-mix(in srgb, hsl(var(--foreground)) 9%, hsl(var(--background))); }
+[data-butler-sort-id][data-contact-flight] { overflow:visible; z-index:2; pointer-events:none; }
 .butler-exchange { width:100%; padding:.35rem 0; }
 .butler-peer-bubble { width:fit-content; max-width:min(80%, 48rem); padding:.65rem .85rem; border-radius:1rem; background:hsl(var(--muted)); font-size:.875rem; }
 [data-aipp-window="butler_experiment"] :is([data-message-type="response"],[data-message-type="assistant"],[data-message-type="merged"]) > .relative { background:hsl(var(--muted)); border-color:transparent; padding:.65rem .85rem; }

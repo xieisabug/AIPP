@@ -12,7 +12,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import AddAssistantDialog from "@/components/config/AddAssistantDialog";
 import { useAssistantTypePlugin } from "@/hooks/assistant/useAssistantTypePlugin";
 import { usePendingApprovalConversations } from "@/hooks/useApprovalAttention";
-import ContactDirectory from "./ContactDirectory";
+import ContactDirectory, { completedContactJump, type ContactJump } from "./ContactDirectory";
 import ButlerAvatar from "./ButlerAvatar";
 import ButlerGroupAvatar from "./ButlerGroupAvatar";
 import { ConversationDraftPreview } from "@/components/conversation/ConversationDraftPreview";
@@ -155,7 +155,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
 
     const activeEntries: ActiveEntry[] = [];
     const [expanded, setExpanded] = useState(() => localStorage.getItem("butler-work-expanded") === "true");
-    const [jump, setJump] = useState<{ id: string }>();
+    const [jump, setJump] = useState<ContactJump>();
     const activityOrder = useRef(new Map<string, ActivityOrder>());
     const reducedMotion = useReducedMotion();
 
@@ -228,7 +228,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
             aria-pressed={selected === assistant.id} className="butler-contact">
             <ButlerAvatar id={assistant.id} size={AVATAR_SIZE} compact figure animated={currentState !== "idle"} state={currentState} />
             <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium">{assistant.name}</span>
+                <span data-contact-name="" className="block truncate text-sm font-medium">{assistant.name}</span>
                 <ConversationDraftPreview draftKey={preview?.conversationId.toString()}>
                     <span className={cn("flex items-center gap-1 truncate text-xs",
                         hasApproval ? "font-medium text-amber-600 dark:text-amber-400"
@@ -337,7 +337,11 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                             entry.status === "done" && "butler-active-done")}
                         style={entry.status === "done" ? { zIndex: visibleEntries.length - index } : undefined}
                         data-butler-active-id={entry.id} aria-label={`切换到 ${entry.label}`}
-                        onClick={() => { setJump({ id: entry.id }); entry.onJump(); }}>
+                        onClick={event => {
+                            const move = !reducedMotion && entry.status === "done" && entry.id.startsWith("assistant:");
+                            setJump(move ? completedContactJump(entry.id, event.currentTarget) : { id: entry.id });
+                            entry.onJump();
+                        }}>
                         {entry.chip}
                         <span className="min-w-0 flex-1 truncate">{entry.label}</span>
                         <span className="grid shrink-0 text-xs">
