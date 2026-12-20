@@ -6,45 +6,16 @@ import type {
     ConversationListItemStatus,
 } from "@/data/Conversation";
 import { usePendingApprovalConversations } from "@/hooks/useApprovalAttention";
+import { useFocusedWindow } from "@/hooks/useFocusedWindow";
+import { usePlatform } from "@/hooks/use-platform";
+import { useTaskbarBadge } from "@/hooks/useTaskbarBadge";
 
-function setsEqual(a: Set<number>, b: Set<number>): boolean {
-    if (a.size !== b.size) {
-        return false;
-    }
-    for (const value of a) {
-        if (!b.has(value)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-function updateRunningIds(
-    prev: Set<number>,
-    conversationId: number,
-    isRunning: boolean,
-): Set<number> {
+function updateIds(prev: Set<number>, id: number, include: boolean): Set<number> {
+    if (prev.has(id) === include) return prev;
     const next = new Set(prev);
-    if (isRunning) {
-        next.add(conversationId);
-    } else {
-        next.delete(conversationId);
-    }
-    return setsEqual(prev, next) ? prev : next;
-}
-
-function updateUnreadIds(
-    prev: Set<number>,
-    conversationId: number,
-    shouldMarkUnread: boolean,
-): Set<number> {
-    const next = new Set(prev);
-    if (shouldMarkUnread) {
-        next.add(conversationId);
-    } else {
-        next.delete(conversationId);
-    }
-    return setsEqual(prev, next) ? prev : next;
+    if (include) next.add(id);
+    else next.delete(id);
+    return next;
 }
 
 export function useConversationListStatus(activeConversationId: string) {
@@ -52,6 +23,13 @@ export function useConversationListStatus(activeConversationId: string) {
     const [unreadIds, setUnreadIds] = useState<Set<number>>(() => new Set());
     const pendingApprovalIds = usePendingApprovalConversations();
     const activeConversationIdRef = useRef(activeConversationId);
+    const platform = usePlatform();
+    const windows = platform === "windows";
+    const focused = useFocusedWindow();
+    const markRead = useCallback((id: number) => {
+        setUnreadIds(prev => updateIds(prev, id, false));
+    }, []);
+    const askId = useTaskbarBadge(windows, unreadIds.size, markRead);
 
     useEffect(() => {
         activeConversationIdRef.current = activeConversationId;
@@ -59,90 +37,61 @@ export function useConversationListStatus(activeConversationId: string) {
 
     useEffect(() => {
         const activeId = Number(activeConversationId);
-        if (!Number.isFinite(activeId) || activeId <= 0) {
+        if (!Number.isFinite(activeId) || activeId <= 0 || (windows && !focused)) {
             return;
         }
 
-        setUnreadIds((prev) => updateUnreadIds(prev, activeId, false));
-    }, [activeConversationId]);
+        markRead(activeId);
+    }, [activeConversationId, windows, focused, markRead]);
 
     useEffect(() => {
-        let unlistenListActivity: (() => void) | undefined;
-        let unlistenDeleted: (() => void) | undefined;
+        if (!windows) return;
+        const subscription = listen<number>("normal_reply_received", ({ payload: id }) => {
+            if (id <= 0 || id === askId.current) return;
+            if (id === Number(activeConversationIdRef.current) && !document.hidden && document.hasFocus()) return;
+            setUnreadIds(prev => updateIds(prev, id, true));
+        }, { target: "chat_ui" });
+        return () => { void subscription.then(off => off()).catch(console.warn); };
+    }, [windows, askId]);
+
+    useEffect(() => {
+        if (!platform) return;
         let disposed = false;
 
-        const setupListeners = async () => {
-            try {
-                const runningConversationIds = await invoke<number[]>(
-                    "list_running_conversation_ids",
-                );
-                if (!disposed) {
-                    setRunningIds(new Set(runningConversationIds));
-                }
-            } catch (error) {
-                console.error(
-                    "useConversationListStatus: failed to sync running conversations",
-                    error,
-                );
-            }
-
-            unlistenListActivity = await listen<ConversationListActivityEvent>(
-                "conversation_list_activity",
-                (event) => {
-                    const payload = event.payload;
-                    if (!payload?.conversation_id) {
-                        return;
-                    }
-
-                    const conversationId = payload.conversation_id;
-
-                    if (payload.kind === "runtime_state") {
-                        const isRunning = payload.is_running === true;
-                        setRunningIds((prev) =>
-                            updateRunningIds(prev, conversationId, isRunning),
-                        );
-                        if (isRunning) {
-                            setUnreadIds((prev) =>
-                                updateUnreadIds(prev, conversationId, false),
-                            );
-                        }
-                        return;
-                    }
-
-                    if (payload.kind === "stream_complete") {
-                        const activeId = Number(activeConversationIdRef.current);
-                        const shouldMarkUnread =
-                            !Number.isFinite(activeId) ||
-                            activeId <= 0 ||
-                            conversationId !== activeId;
-                        if (shouldMarkUnread) {
-                            setUnreadIds((prev) =>
-                                updateUnreadIds(prev, conversationId, true),
-                            );
-                        }
-                    }
-                },
-            );
-
-            unlistenDeleted = await listen<number>("conversation_deleted", (event) => {
-                const deletedConversationId = event.payload;
-                if (!deletedConversationId) {
+        const unlistenListActivity = listen<ConversationListActivityEvent>(
+            "conversation_list_activity",
+            ({ payload }) => {
+                const id = payload?.conversation_id;
+                if (!id) return;
+                if (payload.kind === "runtime_state") {
+                    const running = payload.is_running === true;
+                    setRunningIds(prev => updateIds(prev, id, running));
+                    if (running && !windows) markRead(id);
                     return;
                 }
 
-                setRunningIds((prev) => updateRunningIds(prev, deletedConversationId, false));
-                setUnreadIds((prev) => updateUnreadIds(prev, deletedConversationId, false));
-            });
-        };
+                // Windows 用后端区分过来源的完成事件，通用流事件还包含群成员等隐藏执行。
+                if (!windows && payload.kind === "stream_complete" && id !== Number(activeConversationIdRef.current)) {
+                    setUnreadIds(prev => updateIds(prev, id, true));
+                }
+            },
+        );
+        const unlistenDeleted = listen<number>("conversation_deleted", ({ payload: id }) => {
+            if (!id) return;
+            setRunningIds(prev => updateIds(prev, id, false));
+            markRead(id);
+        });
 
-        void setupListeners();
+        void invoke<number[]>("list_running_conversation_ids").then(ids => {
+            if (!disposed) setRunningIds(new Set(ids));
+        }).catch(error => console.error("读取正在运行的会话失败", error));
 
         return () => {
             disposed = true;
-            unlistenListActivity?.();
-            unlistenDeleted?.();
+            void unlistenListActivity.then(off => off()).catch(console.warn);
+            void unlistenDeleted.then(off => off()).catch(console.warn);
         };
-    }, []);
+    }, [platform, windows, markRead]);
 
     const getItemStatus = useCallback(
         (conversationId: number): ConversationListItemStatus => {

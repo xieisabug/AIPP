@@ -14,6 +14,7 @@ import { AntiLeakageProvider, useAntiLeakage } from "@/contexts/AntiLeakageConte
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useChatInteractions, useChatWindowPlugins } from "@/hooks/useChatInteractions";
 import { useColdStartHold } from "@/hooks/useColdStartReveal";
+import { useTaskbarSource } from "@/hooks/useTaskbarBadge";
 import { ConversationDraftContext, createConversationDraftStore, useConversationDraftStore } from "@/hooks/useConversationDraft";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { useTheme } from "@/hooks/useTheme";
@@ -101,6 +102,7 @@ function AskFooter(props: AskFooterProps) {
 
 function AskSession({ plugins, onNew }: { plugins: ReturnType<typeof useChatWindowPlugins>; onNew: () => void }) {
     const [conversationId, setConversationId] = useState("");
+    useTaskbarSource("ask", Number(conversationId) || 0);
     const [drafts] = useState(createConversationDraftStore);
     const interactions = useChatInteractions(conversationId, true);
     const previews = useMemo(() => interactions.inlineInteractionItems.filter(item => item.key.startsWith("preview-file-")),

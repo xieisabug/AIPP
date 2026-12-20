@@ -70,6 +70,14 @@ pub(crate) fn notify_butler_reply(app: &tauri::AppHandle, conversation_id: i64, 
     crate::conversation_notification::show(app, Some(conversation_id), format!("{name} 回复了消息"), body, true);
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn is_normal_reply(kind: &str, hidden: bool, message_id: Option<i64>, content: &str) -> bool {
+    matches!(kind, "normal" | "normal_archive")
+        && !hidden
+        && message_id.is_some()
+        && !matches!(content.trim(), "" | "[[NO_REPLY]]")
+}
+
 pub(super) fn notify_completion(app: &tauri::AppHandle, conversation_id: i64, message_id: Option<i64>, content: &str, config: &ConfigMap, agent: Option<AgentKind>) {
     let lookup = ConversationDatabase::new(app).map_err(crate::errors::AppError::from)
         .and_then(|db| db.conversation_repo());
@@ -82,6 +90,14 @@ pub(super) fn notify_completion(app: &tauri::AppHandle, conversation_id: i64, me
     };
     let Ok(Some(conversation)) = repo.read(conversation_id) else { return };
     let kind = conversation.conversation_kind.as_str();
+    // 普通模型（含非流式）和原生 Agent 在这里汇合。未读独立于系统通知开关，
+    // 管家私聊和群聊则只认公开回复的已读记录。
+    #[cfg(target_os = "windows")]
+    if is_normal_reply(kind, conversation.is_hidden_from_normal_chat_list, message_id, content) {
+        if let Err(error) = app.emit_to("chat_ui", "normal_reply_received", conversation_id) {
+            warn!(conversation_id, %error, "failed to publish normal chat unread event");
+        }
+    }
     if kind == crate::scheduler::escalation::APPROVAL_KIND {
         return;
     }
@@ -214,6 +230,10 @@ pub async fn handle_agent_success(
 
     notify_completion(app_handle, conversation_id, Some(message_id), content, &config_feature_map, Some(agent_kind));
 }
+
+#[cfg(test)]
+#[path = "agent_completion_tests.rs"]
+mod unread_tests;
 
 #[cfg(test)]
 mod tests {

@@ -24,6 +24,7 @@ async function emitListActivity(payload: ConversationListActivityEvent) {
 
 describe("useConversationListStatus", () => {
     beforeEach(() => {
+        mockInvokeHandler("get_platform", () => "linux");
         mockInvokeHandler("list_running_conversation_ids", () => []);
     });
 

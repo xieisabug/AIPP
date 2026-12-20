@@ -1,0 +1,7 @@
+{
+  "identifier": "taskbar",
+  "description": "普通聊天窗口统一更新 Windows 任务栏未读角标",
+  "platforms": ["windows"],
+  "windows": ["chat_ui"],
+  "permissions": ["core:window:allow-set-overlay-icon"]
+}

@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFocusedWindow } from "@/hooks/useFocusedWindow";
+import { countButlerUnread, useTaskbarSource } from "@/hooks/useTaskbarBadge";
 import { ConversationDraftContext, createConversationDraftStore } from "@/hooks/useConversationDraft";
 import {
     invalidateConversationSnapshot,
@@ -1174,6 +1175,11 @@ function ButlerExperimentWindow() {
 
     // 顶部头像和联系人列表共用这一份状态，同一助手播同一套动作。
     const contactActivity = useContactAvatarActivity(mainConversationId, previews, readingConversation ? contact?.assistantId ?? 0 : -1);
+    const unreadCount = useMemo(
+        () => countButlerUnread(assistants, previews, groups, readingConversation),
+        [assistants, previews, groups, readingConversation],
+    );
+    useTaskbarSource("butler", butlerExperimentEnabled ? unreadCount : 0);
     const headerAssistantId = contact?.assistantId ?? 0;
     const headerState = contactActivity.visuals.get(headerAssistantId)?.state ?? "idle";
     const contactRail = useContactRailWidth();
