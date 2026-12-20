@@ -116,6 +116,31 @@ describe("ConversationUI instant switching & loading overlay", () => {
         console.log(`[PERF-TEST] Revisit cached ConversationUI switch time: ${switchBackMs.toFixed(2)}ms`);
     });
 
+    it("waits for the contact's messages before showing prefetched progress reports", async () => {
+        const target = makeConversationSnapshot(302, 8);
+        const last = target.messages.at(-1)!;
+        let finish!: (snapshot: ConversationWithMessages) => void;
+        const pending = new Promise<ConversationWithMessages>(resolve => { finish = resolve; });
+        mockInvokeHandler("get_conversation_with_messages", args =>
+            args?.conversationId === 302 ? pending : makeConversationSnapshot(301, 4));
+        mockInvokeHandler("list_butler_interactions", args => args?.conversationId === 302 ? [{
+            id: 1, kind: "report", anchor: last.id, request_id: "report-302",
+            occurred_ms: new Date(last.created_time).getTime(), request: { text: "正在核对附件" },
+        }] : []);
+        const contact = (id: number) => <ConversationUI windowLabel="butler_experiment"
+            conversationId={String(id)} onChangeConversationId={vi.fn()} pluginList={[]} hideHeader hideSidebar />;
+        const view = render(contact(301));
+        await screen.findByText("最新消息-301");
+        await act(async () => { prefetchConversation(302, { butler: true }); });
+        view.rerender(contact(302));
+        expect(screen.queryByText("最新消息-301")).toBeNull();
+        expect(screen.queryByText("正在核对附件")).toBeNull();
+
+        await act(async () => finish(target));
+        expect(screen.getByText("最新消息-302")).toBeInTheDocument();
+        expect(screen.getByText("正在核对附件")).toBeInTheDocument();
+    });
+
     it("does not flash loading overlay on fast cold miss, but shows it when slow (>120ms)", async () => {
         vi.useFakeTimers();
         try {

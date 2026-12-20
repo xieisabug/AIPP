@@ -78,7 +78,9 @@ interface VirtuosoMessageListContext {
 }
 
 const MAX_SCROLL_HIGHLIGHT_ATTEMPTS = 180;
-const INITIAL_BOTTOM_PIN_MIN_FRAME_COUNT = 2;
+// 首次同步定位也计一帧。Virtuoso 在挂载后第 4 个动画帧才执行初始滚动，
+// 至少等到下一帧再判断是否稳定，避免只量到末轮就提前显示。
+const INITIAL_BOTTOM_PIN_MIN_FRAME_COUNT = 6;
 const INITIAL_BOTTOM_PIN_MAX_FRAME_COUNT = 24;
 const INITIAL_BOTTOM_PIN_STABLE_FRAME_COUNT = 2;
 /** 硬超时：pin 被打断时也不能永久 visibility:hidden；长对话布局常超过 500ms */
@@ -858,6 +860,7 @@ const ActiveMessageList: React.FC<VirtuosoMessageListProps> = ({
 
         if (
             !container
+            || listWidth === null
             || !hasCurrentConversationMessages
             || initialBottomPinConversationRef.current === conversationId
         ) {
@@ -930,6 +933,7 @@ const ActiveMessageList: React.FC<VirtuosoMessageListProps> = ({
         openingMessageId,
         historyItems.length > 0,
         retainHistory,
+        listWidth === null,
         isSendScrollAnimating,
         onScrollStateChange,
         pendingScrollMessageId,

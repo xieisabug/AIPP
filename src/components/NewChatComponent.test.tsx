@@ -31,7 +31,7 @@ describe("NewChatComponent Agent Plan mode", () => {
         layout.isMobilePlatform = false;
     });
 
-    it("keeps workspaces collapsed behind the icon trigger until opened and retains explicit removals", async () => {
+    it("shows the primary workspace and extra count on the trigger until opened and retains explicit removals", async () => {
         const workspaces = ["app", "lib"].map((name, index) => ({
             slot_key: name, path: `E:/${name}`, repo_name: name, is_primary: index === 0,
             source: "assistant_workspace", exists: true, trusted: true,
@@ -42,10 +42,11 @@ describe("NewChatComponent Agent Plan mode", () => {
             return [];
         });
         const onChange = vi.fn();
-        render(<NewChatComponent selectedText="" selectedAssistant={1} setSelectedAssistant={vi.fn()}
+        render(<NewChatComponent selectedAssistant={1} setSelectedAssistant={vi.fn()}
             assistants={[{ id: 1, name: "Agent", assistant_type: 4 }]} selectedModel="" selectedEffort=""
             onAgentConfigChange={vi.fn()} onInitialWorkspacesChange={onChange} />);
         const trigger = await screen.findByRole("button", { name: "配置本次对话工作区" });
+        expect(trigger).toHaveTextContent("app+1");
         expect(trigger).toHaveAttribute("aria-expanded", "false");
         expect(trigger).toHaveAttribute("title", "本次对话工作区：app 等 2 个目录");
         expect(screen.queryByTitle("移除工作区")).not.toBeInTheDocument();
@@ -76,7 +77,7 @@ describe("NewChatComponent Agent Plan mode", () => {
         });
         const onChange = vi.fn();
         const user = userEvent.setup();
-        render(<NewChatComponent selectedText="" selectedAssistant={1} setSelectedAssistant={vi.fn()}
+        render(<NewChatComponent selectedAssistant={1} setSelectedAssistant={vi.fn()}
             assistants={[{ id: 1, name: "助手", assistant_type: 0 }]} selectedModel="" selectedEffort=""
             onAgentConfigChange={vi.fn()} onInitialWorkspacesChange={onChange} />);
         await user.click(await screen.findByRole("button", { name: "配置本次对话工作区" }));
@@ -99,16 +100,49 @@ describe("NewChatComponent Agent Plan mode", () => {
             return [];
         });
         const assistants = [{ id: 1, name: "助手一", assistant_type: 0 }, { id: 2, name: "助手二", assistant_type: 0 }];
-        const { rerender } = render(<NewChatComponent selectedText="" selectedAssistant={1} setSelectedAssistant={vi.fn()}
+        const { rerender } = render(<NewChatComponent selectedAssistant={1} setSelectedAssistant={vi.fn()}
             assistants={assistants} selectedModel="" selectedEffort="" onAgentConfigChange={vi.fn()} />);
         fireEvent.click(await screen.findByRole("button", { name: "配置本次对话工作区" }));
         expect(await screen.findByText("本次对话工作区")).toBeVisible();
 
-        rerender(<NewChatComponent selectedText="" selectedAssistant={2} setSelectedAssistant={vi.fn()}
+        rerender(<NewChatComponent selectedAssistant={2} setSelectedAssistant={vi.fn()}
             assistants={assistants} selectedModel="" selectedEffort="" onAgentConfigChange={vi.fn()} />);
         await waitFor(() => expect(screen.queryByText("本次对话工作区")).not.toBeInTheDocument());
         const trigger = await screen.findByRole("button", { name: "配置本次对话工作区" });
         expect(trigger).toHaveAttribute("title", "本次对话工作区（未添加）");
+    });
+
+    it("窄桌面保留模型和强度，切到没有强度的模型后清空该项，切回时恢复默认值", async () => {
+        layout.isNarrow = true;
+        const onChange = vi.fn();
+        invokeMock.mockImplementation(async command => {
+            if (command === "get_assistant") return { assistant: { assistant_type: 4 } };
+            if (command === "get_agent_model_options") return [
+                { code: "a%%3", name: "模型 A", efforts: ["low", "high"], default_effort: "high" },
+                { code: "b%%3", name: "模型 B", efforts: [] },
+            ];
+            if (command === "get_assistant_workspaces_preview") return { multi_workspace: true, workspaces: [] };
+            return [];
+        });
+        const user = userEvent.setup();
+        const view = (model: string, effort: string) => (
+            <NewChatComponent selectedAssistant={1} setSelectedAssistant={vi.fn()}
+                assistants={[{ id: 1, name: "Agent", assistant_type: 4 }]} selectedModel={model} selectedEffort={effort}
+                onAgentConfigChange={onChange} />
+        );
+        const { rerender } = render(view("a%%3", "high"));
+        expect(await screen.findByRole("button", { name: "选择强度" })).toHaveTextContent("high");
+        expect(screen.getByRole("button", { name: "配置本次对话工作区" })).toHaveTextContent("工作区");
+        await user.click(screen.getByRole("button", { name: "选择模型" }));
+        await user.click(screen.getByRole("button", { name: "模型 B" }));
+        expect(onChange).toHaveBeenLastCalledWith("b%%3", "");
+        rerender(view("b%%3", ""));
+        expect(screen.queryByRole("button", { name: "选择强度" })).toBeNull();
+        await user.click(screen.getByRole("button", { name: "选择模型" }));
+        await user.click(screen.getByRole("button", { name: "模型 A" }));
+        expect(onChange).toHaveBeenLastCalledWith("a%%3", "high");
+        rerender(view("a%%3", "high"));
+        expect(screen.getByRole("button", { name: "选择强度" })).toBeVisible();
     });
 
     it("updates the open Codex picker without resetting the chosen model or effort", async () => {
@@ -125,7 +159,7 @@ describe("NewChatComponent Agent Plan mode", () => {
             return [];
         });
         const user = userEvent.setup();
-        render(<NewChatComponent selectedText="" selectedAssistant={1} setSelectedAssistant={vi.fn()}
+        render(<NewChatComponent selectedAssistant={1} setSelectedAssistant={vi.fn()}
             assistants={[{ id: 1, name: "Agent", assistant_type: 4 }]} selectedModel="Beta%%3" selectedEffort="high"
             onAgentConfigChange={onChange} />);
         await waitFor(() => expect(onChange).toHaveBeenCalledWith("Alpha%%3", "low"));
@@ -157,7 +191,6 @@ describe("NewChatComponent Agent Plan mode", () => {
 
         render(
             <NewChatComponent
-                selectedText=""
                 selectedAssistant={1}
                 setSelectedAssistant={vi.fn()}
                 assistants={[{ id: 1, name: "Agent", assistant_type: 4 }]}
@@ -178,7 +211,7 @@ describe("NewChatComponent home hints", () => {
         { isNarrow: true, isMobilePlatform: false },
         { isNarrow: false, isMobilePlatform: true },
         { isNarrow: true, isMobilePlatform: true },
-    ])("should offer collapsible hints when layout is $isNarrow and platform is $isMobilePlatform", async (scenario) => {
+    ])("should offer platform hints when layout is $isNarrow and platform is $isMobilePlatform", async (scenario) => {
         Object.assign(layout, scenario);
         invokeMock.mockImplementation((command: string) => {
             if (command === "get_llm_providers") return Promise.resolve([{ id: 1 }]);
@@ -187,7 +220,6 @@ describe("NewChatComponent home hints", () => {
         });
         render(
             <NewChatComponent
-                selectedText=""
                 selectedAssistant={1}
                 setSelectedAssistant={vi.fn()}
                 assistants={[{ id: 1, name: "普通助手", assistant_type: 0 }]}
@@ -198,19 +230,36 @@ describe("NewChatComponent home hints", () => {
         );
         await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_llm_providers"));
         if (scenario.isMobilePlatform) {
-            const toggle = screen.getByRole("button", { name: /高级提示/ });
-            expect(toggle).toHaveAttribute("aria-expanded", "false");
-            expect(screen.queryByText("!s")).not.toBeInTheDocument();
-            fireEvent.click(toggle);
-            expect(toggle).toHaveAttribute("aria-expanded", "true");
-            expect(screen.getByText("!s")).toBeVisible();
-            fireEvent.click(toggle);
-            expect(screen.queryByText("!s")).not.toBeInTheDocument();
+            expect(screen.getByText(/添加文件或拍照/)).toBeVisible();
+            expect(screen.queryByText("快捷命令")).not.toBeInTheDocument();
         } else {
-            expect(screen.queryByRole("button", { name: /高级提示/ })).not.toBeInTheDocument();
-            expect(screen.queryByText("!s")).not.toBeInTheDocument();
-            fireEvent.click(screen.getByRole("button", { name: "快捷命令" }));
-            expect(screen.getByText("!s")).toBeVisible();
+            expect(screen.getByText("快捷命令")).toBeVisible();
+            expect(screen.queryByRole("button", { name: "快捷命令" })).not.toBeInTheDocument();
+        }
+    });
+
+    it("手机顶栏切换助手，不能选择本机 Agent，选完关闭底部面板", async () => {
+        layout.isMobilePlatform = true;
+        invokeMock.mockImplementation(async command => command === "get_assistant"
+            ? { assistant: { assistant_type: 0 } } : []);
+        const user = userEvent.setup();
+        const setSelectedAssistant = vi.fn();
+        const target = document.createElement("div");
+        document.body.appendChild(target);
+        try {
+            render(<NewChatComponent mobileAssistantTarget={target} selectedAssistant={1}
+                setSelectedAssistant={setSelectedAssistant}
+                assistants={[{ id: 1, name: "普通助手" }, { id: 2, name: "Codex", assistant_type: 4 }, { id: 3, name: "翻译" }]}
+                selectedModel="" selectedEffort="" onAgentConfigChange={vi.fn()} />);
+            const trigger = screen.getByRole("button", { name: "普通助手" });
+            expect(target).toContainElement(trigger);
+            await user.click(trigger);
+            expect(screen.getByRole("button", { name: /Codex/ })).toBeDisabled();
+            await user.click(screen.getByRole("button", { name: "翻译" }));
+            expect(setSelectedAssistant).toHaveBeenCalledWith(3);
+            expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        } finally {
+            target.remove();
         }
     });
 });
@@ -233,7 +282,6 @@ describe("NewChatComponent setup guide (#155)", () => {
         });
         render(
             <NewChatComponent
-                selectedText=""
                 selectedAssistant={hasAssistant ? 1 : -1}
                 setSelectedAssistant={vi.fn()}
                 assistants={hasAssistant ? [{ id: 1, name: "助手", assistant_type: 0 }] : []}
@@ -255,7 +303,7 @@ describe("NewChatComponent setup guide (#155)", () => {
         await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_models_for_select"));
         await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_assistant", { assistantId: 1 }));
         expect(document.querySelector('[data-aipp-slot="chat-new-conversation-setup-guide"]')).toBeNull();
-        expect(screen.getByText("输入内容后点击发送，开始与助手交流")).toBeInTheDocument();
+        expect(screen.getByText(/添加文件或拍照/)).toBeInTheDocument();
     });
 
     it("should retain the assistant destination when settings has not mounted at click time", async () => {
@@ -303,7 +351,6 @@ describe("NewChatComponent setup guide placement on desktop", () => {
         });
         render(
             <NewChatComponent
-                selectedText=""
                 selectedAssistant={1}
                 setSelectedAssistant={vi.fn()}
                 assistants={[{ id: 1, name: "快速使用助手", assistant_type: 0 }]}

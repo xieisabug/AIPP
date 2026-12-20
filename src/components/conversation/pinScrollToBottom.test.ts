@@ -213,6 +213,27 @@ describe("followScrollContainerBottom", () => {
         stop();
     });
 
+    it("corrects late layout growth before paint even when a frame is already queued", () => {
+        const frames: FrameRequestCallback[] = [];
+        vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+        const { container, setScrollHeight } = makeContainer(1000);
+        const stop = followScrollContainerBottom({ container, shouldContinue: () => true });
+        try {
+            // ResizeObserver runs after this frame's animation callbacks, just before paint.
+            setScrollHeight(1526);
+            triggerResize();
+            expect(container.scrollTop).toBe(1126);
+            container.dispatchEvent(new WheelEvent("wheel", { deltaY: -80 }));
+            container.scrollTop = 900;
+            setScrollHeight(1700);
+            triggerResize();
+            frames.splice(0).forEach(callback => callback(0));
+            expect(container.scrollTop).toBe(900);
+        } finally {
+            stop();
+        }
+    });
+
     it("should pause following when user wheels upward", () => {
         const { container, setScrollHeight } = makeContainer(1000);
 

@@ -49,7 +49,7 @@ export interface ConversationContentProps {
     onScrollStateChange?: (container?: HTMLDivElement | null) => void;
     smartScroll?: (forceScroll?: boolean, behaviorOverride?: ScrollBehavior) => void;
     // NewChatComponent props
-    selectedText: string;
+    mobileAssistantTarget?: HTMLElement | null;
     selectedAssistant: number;
     assistants: AssistantListItem[];
     setSelectedAssistant: (assistantId: number) => void;
@@ -101,7 +101,7 @@ const ConversationContent: React.FC<ConversationContentProps> = memo(({
     onScrollStateChange,
     smartScroll,
     // NewChatComponent props
-    selectedText,
+    mobileAssistantTarget,
     selectedAssistant,
     assistants,
     setSelectedAssistant,
@@ -172,7 +172,7 @@ const ConversationContent: React.FC<ConversationContentProps> = memo(({
     return (
         <NewChatComponent
             quickChat={quickChat}
-            selectedText={selectedText}
+            mobileAssistantTarget={mobileAssistantTarget}
             selectedAssistant={selectedAssistant}
             assistants={assistants}
             setSelectedAssistant={setSelectedAssistant}

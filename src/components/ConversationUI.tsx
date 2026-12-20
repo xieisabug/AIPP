@@ -86,7 +86,6 @@ import { useColdStartHold } from "@/hooks/useColdStartReveal";
 import { useDraftRecovery } from "@/hooks/useDraftRecovery";
 import { ConversationDraftContext, useConversationDraft, useConversationDraftStore } from "@/hooks/useConversationDraft";
 import { previewMobile } from "@/mobile/navigation";
-import { useTextSelection } from "@/hooks/useTextSelection";
 import { useAssistantRuntime } from "@/hooks/useAssistantRuntime";
 import { ButlerResultsOnlyContext } from "./butler/ButlerPresentationContext";
 import { useNativeChoices } from "./choices/useNativeChoices";
@@ -332,6 +331,7 @@ export interface ConversationFooterState {
 }
 
 interface ConversationUIProps {
+    mobileAssistantTarget?: HTMLElement | null;
     renderFooter?: (state: ConversationFooterState) => ReactNode;
     assistantRoster?: AssistantListItem[];
     conversationId: string;
@@ -377,6 +377,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         {
             conversationId,
             assistantRoster,
+            mobileAssistantTarget,
             onChangeConversationId,
             pluginList: loadedPlugins,
             isMobile = false,
@@ -597,9 +598,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
 
         // 插件管理
         const { assistantTypePluginMap, functionMap, setFunctionMapForMessage } = usePluginManagement(pluginList);
-
-        // 文本选择
-        const { selectedText } = useTextSelection();
 
         // 桌面附件与文字使用同一个会话键。Android 继续从本机草稿恢复。
         const isMobilePlatform = useIsMobilePlatform();
@@ -1405,7 +1403,10 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const transcriptActivities = useMemo(() => resultOnly
             ? new Map<string, AgentActivityEvent>()
             : displayAgentActivities, [resultOnly, displayAgentActivities]);
-        const savedInteractions = useButlerInteractions(Number(conversationId), resultOnly);
+        // 交互记录和协作消息可能比正文先到。等当前会话的快照就绪再一起排版，
+        // 避免先展示一屏历史进度，并把它当成已定位的聊天记录。实时卡片仍单独接入。
+        const interactionHistory = useButlerInteractions(Number(conversationId), resultOnly);
+        const savedInteractions = persistedMessages ? interactionHistory : undefined;
         const interactions = useMemo(() => {
             if (!resultOnly) return undefined;
             const rows: InteractionRow[] = [...(savedInteractions ?? [])];
@@ -1419,7 +1420,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const peerTimeline = useButlerPeerTimeline(Number(conversationId), resultOnly);
         const transcript = useButlerTranscript({
             conversationId: Number(conversationId), compact: resultOnly, running: windowLabel === "butler_experiment" && effectiveAiIsResponsing,
-            messages: allDisplayMessages, posts: peerTimeline?.posts, interactions, liveItems: inlineInteractionItems,
+            messages: allDisplayMessages, posts: persistedMessages ? peerTimeline?.posts : undefined,
+            interactions, liveItems: inlineInteractionItems,
             calls: mcpToolCallStates, activities: displayAgentActivities,
         });
         const askTurn = useMemo(() => isAsk ? getAskTurn(transcript) : undefined, [isAsk, transcript]);
@@ -2962,7 +2964,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 onScrollStateChange={syncScrollState}
                                 smartScroll={smartScroll}
                                 // NewChatComponent props
-                                selectedText={selectedText}
+                                mobileAssistantTarget={mobileAssistantTarget}
                                 selectedAssistant={selectedAssistant}
                                 assistants={assistants}
                                 setSelectedAssistant={setSelectedAssistant}

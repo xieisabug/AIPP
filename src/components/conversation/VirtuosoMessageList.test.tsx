@@ -1215,6 +1215,20 @@ describe("VirtuosoMessageList send ownership", () => {
         fixture.unmount();
     });
 
+    it("waits for Virtuoso's deferred initial scroll even when the footer height looks stable", () => {
+        const history = Array.from({ length: 110 }, (_, i) => makeMessage({
+            id: i + 1, message_type: i % 2 ? "response" : "user",
+        }));
+        const fixture = setup(history);
+        act(() => { vi.advanceTimersByTime(64); });
+        expect(screen.getByTestId("virtuoso")).not.toBeVisible();
+        fixture.setHeight(2600);
+        act(() => { vi.advanceTimersByTime(100); });
+        expect(screen.getByTestId("virtuoso")).toBeVisible();
+        expect(fixture.container.scrollTop).toBe(2200);
+        fixture.unmount();
+    });
+
     it("should animate a new turn in virtualized history but not replay the opened turn", () => {
         const bubble = vi.spyOn(sentBubble, "playSentBubbleAnimation");
         const history = Array.from({ length: 120 }, (_, index) => makeMessage({

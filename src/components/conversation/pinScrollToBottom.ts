@@ -668,9 +668,15 @@ export function followScrollContainerBottom({
             stop();
             return;
         }
-        if (!pausedByUser) {
-            noteHeightChange(container.scrollHeight);
+        if (pausedByUser) return;
+        // ResizeObserver 在本帧的动画回调之后执行。此时内容长高，等下一帧
+        // 再贴底会先画出上一屏。阅读位置已上移时仍让 scroll 事件先判断用户意图。
+        const height = container.scrollHeight;
+        if (height > lastScrollHeight && container.scrollTop >= lastScrollTop - 1) {
+            pinToBottom();
+            return;
         }
+        noteHeightChange(height);
         schedulePin();
     });
 

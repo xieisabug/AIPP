@@ -78,7 +78,6 @@ function makeProps(
         setShiningMessageIds: vi.fn(),
         onScrollStateChange: vi.fn(),
         smartScroll: vi.fn(),
-        selectedText: "",
         selectedAssistant: -1,
         assistants,
         setSelectedAssistant: vi.fn(),

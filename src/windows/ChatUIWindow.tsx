@@ -220,6 +220,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
     const isMobilePlatform = useIsMobilePlatform();
     // 移动平台一律走单 WebView 壳；桌面窄屏仅做布局响应（能力仍按平台判断）
     const isMobile = isMobilePlatform || isNarrow;
+    const [mobileAssistantTarget, setMobileAssistantTarget] = useState<HTMLDivElement | null>(null);
     const platform = usePlatform();
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [mobileList, setMobileList] = useState<"chat" | "butler">("chat");
@@ -920,7 +921,9 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                         </Sheet>
                         {/* 标题 + 助手名副标题；有会话时点击标题重命名，两侧空白和无会话标题可拖动窗口 */}
                         <div className="flex min-w-0 flex-1 items-center justify-start self-stretch" {...drag}>
-                            {selectedConversation && !mobileButler ? (
+                            {isMobilePlatform && !selectedConversation ? (
+                                <div ref={setMobileAssistantTarget} className="min-w-0 max-w-full" data-aipp-slot="chat-mobile-title" />
+                            ) : selectedConversation && !mobileButler ? (
                                 <button
                                     type="button"
                                     className="flex min-h-11 max-w-full flex-col items-start justify-center rounded-md px-2 text-left leading-tight active:bg-muted"
@@ -977,6 +980,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
                             conversationId={selectedConversation}
                             onChangeConversationId={setSelectedConversation}
                             isMobile={true}
+                            mobileAssistantTarget={mobileAssistantTarget}
                             windowLabel={mobileButler ? "butler_experiment" : "chat_ui"}
                             allowRename={!mobileButler}
                             allowDelete={!mobileButler}

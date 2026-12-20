@@ -1,27 +1,20 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import AskWindowPrepare from "./AskWindowPrepare";
 
-describe("AskWindowPrepare first-use guidance", () => {
-    it("should toggle bang hints when on mobile", () => {
-        render(<AskWindowPrepare selectedText="" isMobile />);
-        expect(screen.getByText(/点击发送/)).toBeInTheDocument();
-        expect(screen.queryByText("!s")).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole("button", { name: /高级提示/ }));
-        expect(screen.getByText("!s")).toBeInTheDocument();
-        fireEvent.click(screen.getByRole("button", { name: /高级提示/ }));
-        expect(screen.queryByText("!s")).not.toBeInTheDocument();
+describe("新会话操作提示", () => {
+    it("桌面直接显示三种输入快捷键及附件提示", () => {
+        render(<AskWindowPrepare isMobile={false} />);
+        for (const [key, action] of [["@", "选择助手"], ["/", "使用技能"], ["!", "快捷命令"]]) {
+            expect(screen.getByText(key).closest("span")).toHaveTextContent(action);
+        }
+        expect(screen.getByText("可直接拖入或粘贴文件和图片")).toBeVisible();
+        expect(screen.queryByRole("button")).not.toBeInTheDocument();
     });
 
-    it("should reveal commands and the current selection on demand on desktop", () => {
-        render(<AskWindowPrepare selectedText="选中的文字" />);
-        expect(screen.queryByText("!s")).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole("button", { name: /快捷命令/ }));
-        for (const bang of ["!s", "!cd", "!ct", "!w(url)", "!wm(url)", "!file(path)"]) {
-            expect(screen.getByText(bang)).toBeVisible();
-        }
-        expect(screen.getByText("选中的文字")).toBeVisible();
-        expect(screen.getByText("回车发送，Shift + 回车换行")).toBeVisible();
-        expect(screen.queryByText(/桌面端也可按回车发送/)).not.toBeInTheDocument();
+    it("手机只提示可用的附件操作", () => {
+        render(<AskWindowPrepare isMobile />);
+        expect(screen.getByText(/添加文件或拍照/)).toHaveTextContent("点 + 添加文件或拍照");
+        expect(screen.queryByText("快捷命令")).not.toBeInTheDocument();
     });
 });

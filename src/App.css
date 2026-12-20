@@ -702,6 +702,10 @@ html.aipp-mobile-platform[data-aipp-keyboard-open="true"] [data-aipp-slot="chat-
     box-shadow: 0 1px 0 hsl(var(--border));
 }
 
+html.aipp-mobile-platform[data-aipp-keyboard-open="true"] [data-aipp-slot="chat-new-conversation-hint"] {
+    display: none;
+}
+
 /* ===== 移动平台触控适配（仅 <html class="aipp-mobile-platform">，桌面不受影响） ===== */
 
 /*
