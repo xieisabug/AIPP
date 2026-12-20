@@ -724,6 +724,11 @@ pub(crate) struct ReportedChatError;
 #[error("写入流式消息失败（conversation_id={0}）")]
 struct StreamMessageWrite(i64);
 
+// 已开始登记本轮调用，重发模型请求可能重复创建工具。
+#[derive(Debug, thiserror::Error)]
+#[error("准备原生工具调用失败（conversation_id={0}）")]
+struct StreamToolSetup(i64);
+
 /// 创建并发出 message_add 事件，返回消息ID
 /// 同时设置活动状态以显示闪亮边框
 async fn ensure_stream_message(
@@ -1233,6 +1238,50 @@ fn build_streaming_tool_call_display(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn native_tool_calls_execute_independently_and_keep_round_order() {
+        use tokio::sync::Notify;
+        let slow_started = Notify::new();
+        let immediate_ran = Notify::new();
+        let fast_ran = Notify::new();
+        let run = run_native_tool_calls(
+            vec![1, 2, 3, 4],
+            |id| {
+                let slow_started = &slow_started;
+                let immediate_ran = &immediate_ran;
+                let fast_ran = &fast_ran;
+                async move {
+                    match id {
+                        1 => {
+                            slow_started.notify_one();
+                            immediate_ran.notified().await;
+                            fast_ran.notified().await;
+                            true
+                        }
+                        2 => true, // 免审
+                        3 => {
+                            slow_started.notified().await;
+                            true
+                        }
+                        _ => false, // 等待人工确认
+                    }
+                }
+            },
+            |id| {
+                match id {
+                    2 => immediate_ran.notify_one(),
+                    3 => fast_ran.notify_one(),
+                    1 => (),
+                    _ => panic!("未通过的调用不应执行"),
+                }
+                std::future::ready(())
+            },
+        );
+        let ids = tokio::time::timeout(Duration::from_secs(2), run).await
+            .expect("慢审核不能阻塞同轮免审工具、其他审核和已通过的执行");
+        assert_eq!(ids, [1, 2, 3]);
+    }
 
     #[test]
     fn test_merge_chat_usage_metadata_records_cache_and_reasoning() {
@@ -1823,10 +1872,7 @@ async fn continue_after_tool_format_error(
     )).await
 }
 
-/// 并发处理捕获到的工具调用
-/// 返回: (所有工具调用ID, 需要执行的工具调用ID)
-/// 仅创建 DB 记录、UI hints 并确定 auto-run ID 列表，不执行工具。
-/// 流式场景使用此函数后将工具执行放到后台任务，避免阻塞消息收尾。
+/// 先按模型顺序登记整轮调用，保证任一工具完成时都能查到同轮其他调用。
 async fn setup_captured_tool_calls(
     app_handle: &tauri::AppHandle,
     conversation_db: &ConversationDatabase,
@@ -1835,12 +1881,13 @@ async fn setup_captured_tool_calls(
     response_message_id: i64,
     captured_tool_calls: &[genai::chat::ToolCall],
     response_content: &mut String,
-    mcp_override_config: Option<&crate::api::ai::types::McpOverrideConfig>,
     tool_name_mapping: &ToolNameMapping,
-) -> anyhow::Result<(Vec<i64>, Vec<i64>, usize)> {
-    // 第一步：为所有工具调用创建 DB 记录和 UI hints（保持原有顺序）
+) -> anyhow::Result<(i64, Vec<i64>, usize)> {
+    let assistant_id = conversation_db.conversation_repo()?
+        .read(conversation_id)?
+        .and_then(|conversation| conversation.assistant_id)
+        .context("原生工具调用未找到关联助手")?;
     let mut all_tool_call_ids = Vec::new();
-    let mut tool_call_records: Vec<(i64, String, String, String)> = Vec::new(); // (id, server, tool, parameters)
     let mut setup_error_result_count = 0usize;
 
     for tool_call in captured_tool_calls {
@@ -1883,12 +1930,6 @@ async fn setup_captured_tool_calls(
         .await
         {
             Ok(tool_call_record) => {
-                tool_call_records.push((
-                    tool_call_record.id,
-                    record_server.clone(),
-                    record_tool.clone(),
-                    record_params.clone(),
-                ));
                 all_tool_call_ids.push(tool_call_record.id);
 
                 // 协议层保留 call_mcp_tool，展示层使用目标工具。
@@ -1947,171 +1988,69 @@ async fn setup_captured_tool_calls(
         }
     }
 
-    // 第二步：筛选出需要 auto_run 的工具调用 ID
-    let mut auto_run_ids = Vec::new();
-    if let Ok(conv) = conversation_db
-        .conversation_repo()
-        .context("failed to get conversation_repo")?
-        .read(conversation_id)
-    {
-        if let Some(assistant_id) = conv.and_then(|c| c.assistant_id) {
-            let mcp_info =
-                crate::mcp::collect_mcp_info_for_conversation(app_handle, assistant_id, None, None, Some(conversation_id))
-                    .await
-                    .ok();
-            let servers = mcp_info.as_ref().map(|info| info.enabled_servers.as_slice());
-            for (call_id, server_name, tool_name, parameters) in &tool_call_records {
-                let mut legacy_auto_run = false;
-                if let Some(servers) = servers {
-                    for s in servers {
-                        let name_matches = s.name == *server_name
-                            || crate::api::ai_api::sanitize_tool_name(&s.name) == *server_name;
-                        if name_matches && s.is_enabled {
-                            if let Some(t) =
-                                s.tools.iter().find(|t| t.name == *tool_name && t.is_enabled)
-                            {
-                                if crate::mcp::detection::should_auto_run_tool(
-                                    mcp_override_config,
-                                    server_name,
-                                    tool_name,
-                                    t.is_auto_run,
-                                    s.command.as_deref(),
-                                ) {
-                                    legacy_auto_run = true;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if crate::mcp::tool_review::should_auto_execute_after_review(
-                    app_handle,
-                    assistant_id,
-                    conversation_id,
-                    *call_id,
-                    server_name,
-                    tool_name,
-                    parameters,
-                    legacy_auto_run,
-                )
-                .await
-                {
-                    auto_run_ids.push(*call_id);
-                }
-            }
-        }
-    }
-
-    Ok((all_tool_call_ids, auto_run_ids, setup_error_result_count))
+    Ok((assistant_id, all_tool_call_ids, setup_error_result_count))
 }
 
-/// 并发执行指定的 auto-run 工具调用，并触发后续续写。
-/// 流式场景中在后台 tokio::spawn 中调用，非流式场景内联调用。
+/// 每个调用独立完成审核和执行。只有整轮续写才等待其他调用，返回值保持模型顺序。
+async fn run_native_tool_calls<Review, Execute>(
+    ids: Vec<i64>,
+    review: impl Fn(i64) -> Review,
+    execute: impl Fn(i64) -> Execute,
+) -> Vec<i64>
+where
+    Review: std::future::Future<Output = bool>,
+    Execute: std::future::Future<Output = ()>,
+{
+    let calls = ids.into_iter().map(|id| {
+        let decision = review(id);
+        let execute = &execute;
+        async move {
+            if !decision.await {
+                return None;
+            }
+            execute(id).await;
+            Some(id)
+        }
+    });
+    futures::future::join_all(calls).await.into_iter().flatten().collect()
+}
+
 async fn execute_and_continue_tool_calls(
     app_handle: tauri::AppHandle,
     window: tauri::Window,
     conversation_id: i64,
-    exec_ids: Vec<i64>,
+    assistant_id: i64,
+    call_ids: Vec<i64>,
 ) {
-    use futures::future::join_all;
-
-    let state = app_handle.state::<crate::AppState>();
-    let feature_config_state = app_handle.state::<crate::FeatureConfigState>();
-
-    let mut execute_futures = Vec::new();
-    for call_id in &exec_ids {
-        let future = crate::mcp::execution_api::execute_mcp_tool_call(
-            app_handle.clone(),
-            window.clone(),
-            *call_id,
-            false, // 不触发续写（由批量续写统一处理）
-            Some(true),
-        );
-        execute_futures.push(future);
-    }
-
-    let results = join_all(execute_futures).await;
-
-    for (idx, result) in results.iter().enumerate() {
-        if let Err(e) = result {
-            warn!(
-                call_id = exec_ids[idx],
-                error = %e,
-                "Concurrent tool execution failed"
-            );
-        }
-    }
-
-    // 批量续写
-    if let Err(e) = crate::mcp::execution_api::trigger_conversation_continuation_batch(
-        &app_handle,
-        state,
-        feature_config_state,
-        window,
-        conversation_id,
-        exec_ids,
-    )
-    .await
-    {
-        warn!(error = %e, "batch continuation failed after concurrent tool execution");
-    }
-}
-
-/// 同步版本：创建 DB 记录 + UI hints + 执行（非流式场景使用）
-/// 不包含续写——续写由调用方负责。
-async fn handle_captured_tool_calls_concurrent(
-    app_handle: &tauri::AppHandle,
-    conversation_db: &ConversationDatabase,
-    window: &tauri::Window,
-    conversation_id: i64,
-    response_message_id: i64,
-    captured_tool_calls: &[genai::chat::ToolCall],
-    response_content: &mut String,
-    mcp_override_config: Option<&crate::api::ai::types::McpOverrideConfig>,
-    tool_name_mapping: &ToolNameMapping,
-) -> anyhow::Result<(Vec<i64>, Vec<i64>, usize)> {
-    use futures::future::join_all;
-
-    let (all_ids, auto_run_ids, setup_error_result_count) = setup_captured_tool_calls(
-        app_handle,
-        conversation_db,
-        window,
-        conversation_id,
-        response_message_id,
-        captured_tool_calls,
-        response_content,
-        mcp_override_config,
-        tool_name_mapping,
-    )
-    .await?;
-
-    // 非流式场景：内联执行（不含续写，由调用方处理）
-    if !auto_run_ids.is_empty() {
-        let mut execute_futures = Vec::new();
-        for call_id in &auto_run_ids {
-            let future = crate::mcp::execution_api::execute_mcp_tool_call(
-                app_handle.clone(),
-                window.clone(),
-                *call_id,
-                false,
-                Some(true),
-            );
-            execute_futures.push(future);
-        }
-
-        let results = join_all(execute_futures).await;
-        for (idx, result) in results.iter().enumerate() {
-            if let Err(e) = result {
-                warn!(
-                    call_id = auto_run_ids[idx],
-                    error = %e,
-                    "Concurrent tool execution failed"
-                );
+    let app = &app_handle;
+    let chat_window = &window;
+    let executed = run_native_tool_calls(
+        call_ids,
+        |id| crate::mcp::tool_review::should_auto_execute_after_review(
+            app, assistant_id, conversation_id, id,
+        ),
+        |id| async move {
+            if let Err(error) = crate::mcp::execution_api::execute_mcp_tool_call(
+                app.clone(), chat_window.clone(), id, false, Some(true),
+            ).await {
+                warn!(call_id = id, error = %error, "native tool execution failed");
             }
-        }
+        },
+    ).await;
+    // 全部转人工或已被取消时，由对应的处理入口负责后续动作。
+    if executed.is_empty() {
+        return;
     }
-
-    Ok((all_ids, auto_run_ids, setup_error_result_count))
+    if let Err(error) = crate::mcp::execution_api::trigger_conversation_continuation_batch(
+        app,
+        app.state::<crate::AppState>(),
+        app.state::<crate::FeatureConfigState>(),
+        window,
+        conversation_id,
+        executed,
+    ).await {
+        warn!(error = %error, "batch continuation failed after native tool execution");
+    }
 }
 
 /// 助手提及信息
@@ -2670,7 +2609,12 @@ pub async fn handle_stream_chat(
 
                 // 认证/权限错误重试不会成功，直接按最终失败处理
                 let http_details = extract_http_details_from_anyhow(&e);
-                if main_attempts >= max_retry_attempts || http_details.status_code == Some(400) || is_non_retryable_auth_error(&e) || e.is::<StreamMessageWrite>() {
+                if main_attempts >= max_retry_attempts
+                    || http_details.status_code == Some(400)
+                    || is_non_retryable_auth_error(&e)
+                    || e.is::<StreamMessageWrite>()
+                    || e.is::<StreamToolSetup>()
+                {
                     // 最终失败，提取 HTTP 错误详情并构建结构化错误
                     let user_friendly = friendly_http_error(&http_details, &e);
 
@@ -3538,80 +3482,53 @@ async fn attempt_stream_chat(
                                 }
                             }
                             if let Some(msg_id) = response_message_id {
-                                // Setup only: create DB records + UI hints + determine auto-run IDs (fast)
-                                if let Ok((_all_ids, exec_ids, setup_error_result_count)) =
+                                let (assistant_id, call_ids, setup_error_result_count) =
                                     setup_captured_tool_calls(
-                                    &app_handle,
-                                    &conversation_db,
-                                    &window,
-                                    conversation_id,
-                                    msg_id,
-                                    &captured_tool_calls,
-                                    &mut response_content,
-                                    mcp_override_config.as_ref(),
-                                    &tool_name_mapping,
-                                )
-                                .await
-                                {
-                                    let _ = persist_and_emit_update(
+                                        &app_handle,
                                         &conversation_db,
                                         &window,
                                         conversation_id,
                                         msg_id,
-                                        "response",
-                                        &response_content,
-                                        false,
-                                    );
+                                        &captured_tool_calls,
+                                        &mut response_content,
+                                        &tool_name_mapping,
+                                    ).await.context(StreamToolSetup(conversation_id))?;
+                                let _ = persist_and_emit_update(
+                                    &conversation_db,
+                                    &window,
+                                    conversation_id,
+                                    msg_id,
+                                    "response",
+                                    &response_content,
+                                    false,
+                                );
 
-                                    // Spawn tool execution in background (non-blocking)
-                                    // Use a dedicated thread + block_on to avoid Send
-                                    // requirement (execute_mcp_tool_call uses non-Send types).
-                                    if !exec_ids.is_empty() {
-                                        debug!(
-                                            exec_ids = ?exec_ids,
-                                            "spawning background tool execution after stream end"
-                                        );
-                                        let app_bg = app_handle.clone();
-                                        let window_bg = window.clone();
-                                        let spawn_ids = exec_ids.clone();
-                                        if let Err(error) = crate::utils::async_thread::spawn_async_thread(
-                                            "aipp-tool-exec",
-                                            move || async move {
-                                                execute_and_continue_tool_calls(
-                                                    app_bg,
-                                                    window_bg,
-                                                    conversation_id,
-                                                    exec_ids,
-                                                )
-                                                .await;
-                                            },
-                                        ) {
-                                            error!(
-                                                conversation_id,
-                                                exec_ids = ?spawn_ids,
-                                                error = %error,
-                                                "failed to spawn background tool execution thread"
-                                            );
-                                        }
-                                    } else if setup_error_result_count > 0 && _all_ids.is_empty() {
-                                        debug!(
-                                            setup_error_result_count,
-                                            "triggering continuation after native tool setup errors"
-                                        );
-                                        if let Err(e) =
-                                            trigger_continuation_for_setup_error_results(
-                                                &app_handle,
-                                                &conversation_db,
-                                                &window,
-                                                conversation_id,
-                                                None,
-                                            )
-                                            .await
-                                        {
-                                            warn!(error = %e, "failed to continue after native tool setup errors");
-                                        }
-                                    } else {
-                                        debug!("no exec_ids, skipping batch continuation");
+                                if !call_ids.is_empty() {
+                                    let app_bg = app_handle.clone();
+                                    let window_bg = window.clone();
+                                    crate::utils::async_thread::spawn_async_thread(
+                                        "aipp-tool-exec",
+                                        move || execute_and_continue_tool_calls(
+                                            app_bg, window_bg, conversation_id, assistant_id, call_ids,
+                                        ),
+                                    ).context("启动原生工具审核和执行线程失败")
+                                        .context(StreamToolSetup(conversation_id))?;
+                                } else if setup_error_result_count > 0 {
+                                    debug!(
+                                        setup_error_result_count,
+                                        "triggering continuation after native tool setup errors"
+                                    );
+                                    if let Err(e) =
+                                        trigger_continuation_for_setup_error_results(
+                                            &app_handle,
+                                            &conversation_db,
+                                            &window,
+                                            conversation_id,
+                                            None,
+                                        )
+                                        .await
+                                    {
+                                        warn!(error = %e, "failed to continue after native tool setup errors");
                                     }
                                 }
                             }
@@ -4334,9 +4251,7 @@ pub async fn handle_non_stream_chat(
             if !tool_calls.is_empty() {
                 debug!(tool_calls_count = tool_calls.len(), "non stream captured tool calls count");
 
-                // 使用并发处理函数，返回 (所有工具ID, 需要执行的工具ID)
-                if let Ok((_all_ids, exec_ids, setup_error_result_count)) =
-                    handle_captured_tool_calls_concurrent(
+                let (assistant_id, call_ids, setup_error_result_count) = setup_captured_tool_calls(
                     app_handle,
                     conversation_db,
                     window,
@@ -4344,50 +4259,17 @@ pub async fn handle_non_stream_chat(
                     response_message_id,
                     &tool_calls,
                     &mut content,
-                    mcp_override_config.as_ref(),
                     &tool_name_mapping,
-                )
-                .await
-                {
-                    // 批量续写：所有工具执行完成后统一触发
-                    if !exec_ids.is_empty() {
-                        debug!(
-                            exec_ids = ?exec_ids,
-                            "triggering batch continuation after non-stream concurrent tool execution"
-                        );
-                        let state = app_handle.state::<crate::AppState>();
-                        let feature_config_state = app_handle.state::<crate::FeatureConfigState>();
-                        if let Err(e) =
-                            crate::mcp::execution_api::trigger_conversation_continuation_batch(
-                                app_handle,
-                                state,
-                                feature_config_state,
-                                window.clone(),
-                                conversation_id,
-                                exec_ids,
-                            )
-                            .await
-                        {
-                            warn!(error = %e, "batch continuation failed after non-stream concurrent tool execution");
-                        }
-                    } else if setup_error_result_count > 0 && _all_ids.is_empty() {
-                        debug!(
-                            setup_error_result_count,
-                            "triggering batch continuation after non-stream native tool setup errors"
-                        );
-                        if let Err(e) = trigger_continuation_for_setup_error_results(
-                            app_handle,
-                            conversation_db,
-                            window,
-                            conversation_id,
-                            None,
-                        )
-                        .await
-                        {
-                            warn!(error = %e, "failed to continue after non-stream native tool setup errors");
-                        }
-                    } else {
-                        debug!("no exec_ids in non-stream, skipping batch continuation");
+                ).await?;
+                if !call_ids.is_empty() {
+                    execute_and_continue_tool_calls(
+                        app_handle.clone(), window.clone(), conversation_id, assistant_id, call_ids,
+                    ).await;
+                } else if setup_error_result_count > 0 {
+                    if let Err(e) = trigger_continuation_for_setup_error_results(
+                        app_handle, conversation_db, window, conversation_id, None,
+                    ).await {
+                        warn!(error = %e, "failed to continue after non-stream native tool setup errors");
                     }
                 }
             } else {

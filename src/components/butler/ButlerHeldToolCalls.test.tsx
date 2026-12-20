@@ -5,7 +5,7 @@ import { toast } from "sonner";
 
 import type { MCPToolCallUpdateEvent } from "@/data/Conversation";
 import { noteToolReview, resetToolReviewsForTests } from "@/hooks/toolReviewStore";
-import { HELD_TOOL_CALL_DELAY_MS } from "@/hooks/toolReviewStore";
+import { emit } from "@tauri-apps/api/event";
 import ButlerHeldToolCalls, { describeHold, summarizeParameters } from "./ButlerHeldToolCalls";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(() => Promise.resolve(null)) }));
@@ -19,75 +19,87 @@ const call = (call_id: number, status: MCPToolCallUpdateEvent["status"], convers
 });
 const states = (...calls: MCPToolCallUpdateEvent[]) => new Map(calls.map((c) => [c.call_id, c]));
 const heldNames = () => screen.queryAllByRole("group", { name: /^待确认的工具调用/ }).map((el) => el.getAttribute("aria-label"));
-const settle = () => act(() => { vi.advanceTimersByTime(HELD_TOOL_CALL_DELAY_MS); });
+let held: number[];
+const refresh = async (ids: number[]) => {
+    held = ids;
+    await act(async () => { await emit("approval_attention_changed", { conversation_id: 7 }); });
+};
 
 describe("ButlerHeldToolCalls", () => {
     beforeEach(() => {
         vi.useFakeTimers();
         resetToolReviewsForTests();
-        vi.mocked(invoke).mockReset().mockImplementation(() => Promise.resolve(null));
+        held = [];
+        vi.mocked(invoke).mockReset().mockImplementation(async (command, args) =>
+            command === "list_held_tool_call_ids" && args && "conversationId" in args && args.conversationId === 7 ? held : null);
         vi.mocked(toast.error).mockReset();
         antiLeakage.enabled = false;
     });
     afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
-    it("should show calls that need confirmation but hide reviewing, auto-approved, or settled ones", () => {
+    it("shows only explicit holds in a slow mixed native batch, even when events arrive separately", async () => {
         noteToolReview(2, { phase: "reviewing", callId: 2 });
         noteToolReview(3, { phase: "done", callId: 3, verdict: "safe", reason: "" });
         noteToolReview(4, { phase: "done", callId: 4, verdict: "risky", reason: "删除文件" });
+        held = [4, 5, 6];
         render(<ButlerHeldToolCalls conversationId={7}
             mcpToolCallStates={states(call(1, "pending"), call(2, "pending"), call(3, "pending"), call(4, "pending"),
                 call(5, "executing"), call(6, "pending", 8))} />);
-        // 审核结论已出（有风险）立即显示；审核中不显示；未知状态等满延迟才当作人工确认。
+        await act(async () => { vi.advanceTimersByTime(30000); });
         expect(heldNames()).toEqual(["待确认的工具调用 tool_4"]);
-        settle();
-        expect(heldNames()).toEqual(["待确认的工具调用 tool_1", "待确认的工具调用 tool_4"]);
-        expect(screen.queryByText("正在自动审核")).toBeNull();
         expect(screen.getByText("自动审核认为有风险")).toBeTruthy();
         expect(screen.getByText("：删除文件")).toBeTruthy();
-        expect(screen.getByText("需要你确认后执行")).toBeTruthy();
+        expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_held_tool_call_ids")).toHaveLength(1);
+        act(() => noteToolReview(2, { phase: "done", callId: 2, verdict: "error", reason: "超时" }));
+        expect(heldNames()).toEqual(["待确认的工具调用 tool_4"]);
+        await refresh([2]);
+        expect(heldNames()).toEqual(["待确认的工具调用 tool_2"]);
+        expect(screen.getByText("自动审核失败，需要你确认")).toBeTruthy();
+        await refresh([]);
+        expect(heldNames()).toEqual([]);
     });
 
-    it("should stay hidden while auto-review runs and appear only when review does not pass", () => {
-        noteToolReview(1, { phase: "reviewing", callId: 1 });
+    it("restores a manual approval without a review log and drops it on execution", async () => {
+        held = [1];
         const { rerender } = render(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "pending"))} />);
-        expect(heldNames()).toEqual([]);
-        settle();
-        expect(heldNames()).toEqual([]);
-        expect(screen.queryByText("正在自动审核")).toBeNull();
-        expect(screen.queryByText("跳过审核执行")).toBeNull();
-        act(() => { noteToolReview(1, { phase: "done", callId: 1, verdict: "error", reason: "超时" }); });
-        expect(heldNames()).toEqual(["待确认的工具调用 tool_1"]);
-        expect(screen.getByText("自动审核失败，需要你确认")).toBeTruthy();
-        expect(screen.getByText("参数")).toBeTruthy();
-        expect(screen.getByText("允许一次")).toBeTruthy();
+        await act(async () => {});
+        expect(screen.getByText("需要你确认后执行")).toBeTruthy();
         rerender(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "executing"))} />);
         expect(heldNames()).toEqual([]);
     });
 
-    it("should keep the card hidden when auto-review approves the call", () => {
-        noteToolReview(1, { phase: "reviewing", callId: 1 });
+    it("ignores a late held snapshot after a newer release", async () => {
+        let resolve!: (ids: number[]) => void;
+        const first = new Promise<number[]>(done => { resolve = done; });
+        let requested = false;
+        vi.mocked(invoke).mockImplementation(command => {
+            if (command !== "list_held_tool_call_ids") return Promise.resolve(null);
+            if (requested) return Promise.resolve([]);
+            requested = true;
+            return first;
+        });
         render(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "pending"))} />);
-        settle();
-        expect(heldNames()).toEqual([]);
-        act(() => { noteToolReview(1, { phase: "done", callId: 1, verdict: "safe", reason: "" }); });
+        await act(async () => {});
+        await refresh([]);
+        await act(async () => resolve([1]));
         expect(heldNames()).toEqual([]);
     });
 
-    it("should hide a manual confirmation card once auto-review starts", () => {
-        render(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "pending"))} />);
-        settle();
-        expect(heldNames()).toEqual(["待确认的工具调用 tool_1"]);
-        act(() => { noteToolReview(1, { phase: "reviewing", callId: 1 }); });
+    it("keeps auto-approved calls hidden and isolates conversation switches", async () => {
+        const { rerender } = render(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "pending"))} />);
+        await act(async () => { vi.advanceTimersByTime(6000); });
         expect(heldNames()).toEqual([]);
-        act(() => { noteToolReview(1, { phase: "done", callId: 1, verdict: "risky", reason: "会改文件" }); });
-        expect(heldNames()).toEqual(["待确认的工具调用 tool_1"]);
-        expect(screen.getByText("自动审核认为有风险")).toBeTruthy();
+        act(() => noteToolReview(1, { phase: "done", callId: 1, verdict: "safe", reason: "" }));
+        expect(heldNames()).toEqual([]);
+        await refresh([2]);
+        rerender(<ButlerHeldToolCalls conversationId={8} mcpToolCallStates={states(call(2, "pending", 8))} />);
+        await act(async () => {});
+        expect(heldNames()).toEqual([]);
     });
 
     it("should execute or reject the call when the user clicks the action buttons", async () => {
         render(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "pending"), call(2, "pending"))} />);
-        settle();
+        await refresh([1, 2]);
         await act(async () => { fireEvent.click(screen.getAllByText("允许一次")[0]); });
         expect(invoke).toHaveBeenCalledWith("execute_mcp_tool_call", { callId: 1, triggerContinuation: true, pendingOnly: true });
         await act(async () => { fireEvent.click(screen.getAllByText("拒绝")[1]); });
@@ -96,24 +108,24 @@ describe("ButlerHeldToolCalls", () => {
 
     it("should disable actions while a decision is in flight and toast the concrete error on failure", async () => {
         let fail: (reason: unknown) => void = () => undefined;
-        vi.mocked(invoke).mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
         render(<ButlerHeldToolCalls conversationId={7} mcpToolCallStates={states(call(1, "pending"))} />);
-        settle();
+        await refresh([1]);
+        vi.mocked(invoke).mockImplementation(() => new Promise((_, reject) => { fail = reject; }));
         fireEvent.click(screen.getByText("允许一次"));
         const buttons = screen.getByRole("group", { name: "审批操作" }).querySelectorAll<HTMLButtonElement>("button:disabled");
         expect(buttons.length).toBe(2);
         fireEvent.click(screen.getByText("拒绝"));
-        const decisions = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd !== "get_tool_review" && cmd !== "tool_grant_context");
+        const decisions = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "execute_mcp_tool_call" || cmd === "reject_mcp_tool_call");
         expect(decisions.map(([cmd]) => cmd)).toEqual(["execute_mcp_tool_call"]);
         await act(async () => { fail("MCP 服务未连接"); });
         expect(toast.error).toHaveBeenCalledWith("执行工具 tool_1 失败（调用 #1）：MCP 服务未连接");
         expect(screen.getByText("允许一次").closest("button")!.disabled).toBe(false);
     });
 
-    it("should summarize parameters when collapsed and show labeled fields with the original request when expanded", () => {
+    it("should summarize parameters when collapsed and show labeled fields with the original request when expanded", async () => {
         render(<ButlerHeldToolCalls conversationId={7}
             mcpToolCallStates={states(call(1, "pending", 7, '{"path":"/tmp/a","recursive":true}'))} />);
-        settle();
+        await refresh([1]);
         expect(screen.getByText("path: /tmp/a · recursive: true")).toBeTruthy();
         fireEvent.click(screen.getByText("参数"));
         expect(screen.getByText("收起参数")).toBeTruthy();
@@ -123,16 +135,16 @@ describe("ButlerHeldToolCalls", () => {
         expect(screen.getByText(/"recursive":true/)).toBeVisible();
     });
 
-    it("should mask tool name and parameters when anti-leakage is enabled", () => {
+    it("should mask tool name and parameters when anti-leakage is enabled", async () => {
         antiLeakage.enabled = true;
         render(<ButlerHeldToolCalls conversationId={7}
             mcpToolCallStates={states(call(1, "pending", 7, '{"secret":"abc"}'))} />);
-        settle();
+        await refresh([1]);
         expect(screen.queryByText(/abc/)).toBeNull();
         expect(screen.queryByText("tool_1")).toBeNull();
     });
 
-    it("should dock above the floating desktop input capsule instead of sitting under it", () => {
+    it("should dock above the floating desktop input capsule instead of sitting under it", async () => {
         vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
         const rect = (left: number, top: number, right: number, bottom: number) =>
             ({ left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
@@ -151,7 +163,7 @@ describe("ButlerHeldToolCalls", () => {
         expect(panel.style.left).toBe("100px");
         expect(panel.style.right).toBe("170px");
         expect(panel.style.bottom).toBe("108px");
-        settle();
+        await refresh([1]);
         expect(panel.querySelector('[data-aipp-slot="butler-held-tool-call"]')).toBeTruthy();
     });
 });

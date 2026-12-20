@@ -269,7 +269,7 @@ export function useWebToolCall(props: McpToolComponentProps, logTag: string) {
     const isRunning = Boolean(effectiveCallId && props.shiningMcpCallId === effectiveCallId);
     const isExecuting = state === "executing";
     const isFailed = state === "failed";
-    const canExecute = state === "idle" || state === "pending" || state === "failed";
+    const canExecute = (state === "idle" && !effectiveCallId) || state === "failed";
     const continueOnToolErrorEnabled = useToolErrorContinueEnabled();
     const isProtocolFailureWithoutCall = !effectiveCallId
         && isFailed

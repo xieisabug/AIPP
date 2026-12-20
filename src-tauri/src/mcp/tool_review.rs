@@ -1831,10 +1831,6 @@ pub async fn should_auto_execute_after_review(
     assistant_id: i64,
     conversation_id: i64,
     call_id: i64,
-    _server_name: &str,
-    _tool_name: &str,
-    _parameters: &str,
-    _legacy_auto_run: bool,
 ) -> bool {
     match review_decision(app_handle, assistant_id, conversation_id, call_id).await {
         ReviewDecision::Run => true,

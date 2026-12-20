@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -7,6 +7,61 @@ export const APPROVAL_ATTENTION_EVENT = "approval_attention_changed";
 
 function sameIds(a: Set<number>, b: Set<number>) {
     return a.size === b.size && [...a].every((id) => b.has(id));
+}
+
+// 同一会话的输入区、工具详情和专用卡片共用一次订阅。pending 也可能是排队、免审或自动审核。
+function watchHeldCalls(conversationId: number) {
+    let ids = new Set<number>();
+    const listeners = new Set<() => void>();
+    let request = 0;
+    const refresh = async () => {
+        const current = ++request;
+        try {
+            const list = await invoke<number[]>("list_held_tool_call_ids", { conversationId });
+            if (request !== current || !Array.isArray(list)) return;
+            const next = new Set(list);
+            if (sameIds(ids, next)) return;
+            ids = next;
+            listeners.forEach(listener => listener());
+        } catch (error) {
+            console.warn("[approval attention] 读取待确认工具失败", error);
+        }
+    };
+    const subscription = listen<{ conversation_id: number }>(APPROVAL_ATTENTION_EVENT, event => {
+        if (event.payload.conversation_id === conversationId) void refresh();
+    });
+    // 先注册监听再取快照，避免进入会话时错过已经转人工的调用。
+    void subscription.catch(error => console.warn("[approval attention] 订阅失败", error))
+        .then(() => { if (listeners.size) void refresh(); });
+    window.addEventListener("focus", refresh);
+    return {
+        has: (id: number) => ids.has(id),
+        subscribe(listener: () => void) {
+            listeners.add(listener);
+            return () => {
+                listeners.delete(listener);
+                if (listeners.size) return;
+                ++request;
+                heldCalls.delete(conversationId);
+                window.removeEventListener("focus", refresh);
+                void subscription.then(off => off()).catch(() => {});
+            };
+        },
+    };
+}
+
+const heldCalls = new Map<number, ReturnType<typeof watchHeldCalls>>();
+
+export function useIsToolCallHeld(conversationId?: number, callId?: number | null) {
+    const owner = callId ? conversationId : undefined;
+    const subscribe = useCallback((listener: () => void) => {
+        if (!owner) return () => {};
+        const store = heldCalls.get(owner) ?? watchHeldCalls(owner);
+        heldCalls.set(owner, store);
+        return store.subscribe(listener);
+    }, [owner]);
+    const snapshot = () => Boolean(owner && callId && heldCalls.get(owner)?.has(callId));
+    return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 const validIds = (ids: readonly number[]) => ids.filter((id) => Number.isFinite(id) && id > 0);

@@ -6,8 +6,7 @@ import React, { useContext } from "react";
 import { ButlerResultsOnlyContext, isButlerInteractionTool, isResultCardTool } from "./butler/ButlerPresentationContext";
 import McpToolCall from "@/components/McpToolCall";
 import { ToolReviewNotice } from "@/components/mcp-tool-components/ToolReviewNotice";
-import { useSettledFlag } from "@/hooks/useStablePresence";
-import { HELD_TOOL_CALL_DELAY_MS, useToolReview } from "@/hooks/toolReviewStore";
+import { useIsToolCallHeld } from "@/hooks/useApprovalAttention";
 import { useDisplayConfig } from "@/hooks/useDisplayConfig";
 import { ensureBuiltinMcpToolComponentsRegistered } from "@/services/builtinMcpToolComponents";
 import {
@@ -137,24 +136,23 @@ const ExecutionToolCall: React.FC<McpToolComponentProps & { resultsOnly: boolean
     };
     const effectiveCallId = enhancedProps.currentToolCall?.call_id
         ?? enhancedProps.currentToolCall?.id ?? enhancedProps.callId;
-    const review = useToolReview(effectiveCallId);
     const currentStatus = enhancedProps.currentToolCall?.status ?? props.status;
     const resolvedComponent = mcpToolComponentRegistry.resolve(enhancedProps, selectedComponentId);
-    const heldForManualApproval = useSettledFlag(
-        !resultsOnly && Boolean(resolvedComponent) && currentStatus === "pending" && !review,
-        HELD_TOOL_CALL_DELAY_MS,
+    const heldForManualApproval = useIsToolCallHeld(
+        enhancedProps.currentToolCall?.conversation_id ?? props.conversationId,
+        !resultsOnly && resolvedComponent && currentStatus === "pending" ? effectiveCallId : null,
     );
     const fallback = renderDefaultMcpToolCall(enhancedProps);
 
     // Specialized cards do not implement the review confirmation controls.
     if (currentStatus === "failed" && toolDecisionLabel(enhancedProps.currentToolCall?.error ?? props.error)) return fallback;
-    if (!resolvedComponent || heldForManualApproval || (currentStatus === "pending" && review)) {
+    if (!resolvedComponent || heldForManualApproval) {
         return fallback;
     }
 
     return (
         <div className="space-y-2">
-            <ToolReviewNotice callId={enhancedProps.callId} />
+            <ToolReviewNotice callId={effectiveCallId} />
             <McpToolComponentErrorBoundary
                 key={resolvedComponent.id}
                 fallback={fallback}

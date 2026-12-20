@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { noteToolReview, resetToolReviewsForTests } from "@/hooks/toolReviewStore";
+import { emit } from "@tauri-apps/api/event";
 import { AskWorkspace } from "./AskWorkspace";
 import type { ComponentProps } from "react";
 import type { MCPToolCallUpdateEvent, Message } from "@/data/Conversation";
@@ -25,6 +26,7 @@ function call(id: number): MCPToolCallUpdateEvent {
 beforeEach(() => {
     vi.useFakeTimers();
     display.isShowThinking = true;
+    mockInvokeHandler("list_held_tool_call_ids", () => []);
     resetToolReviewsForTests();
     vi.mocked(invoke).mockClear();
     for (const name of ["stop_mcp_tool_call", "get_tool_review", "tool_grant_context", "reject_mcp_tool_call", "continue_with_error"]) {
@@ -35,6 +37,7 @@ afterEach(() => { vi.useRealTimers(); });
 
 it("should keep one actionable request and preserve a form when an unanchored tool waits for approval", async () => {
     const state = props();
+    mockInvokeHandler("list_held_tool_call_ids", () => [1]);
     state.tasks = [{ key: "form", label: "需要你回答", content: <input aria-label="选项" /> }];
     state.calls.set(1, call(1));
     state.calls.set(2, { ...call(2), conversation_id: 84 });
@@ -67,9 +70,25 @@ it("should distinguish auto review from a held call and remove resolved approval
     expect(screen.getByText("正在审核工具")).toBeVisible();
     expect(screen.queryByText("允许一次")).toBeNull();
     act(() => noteToolReview(3, { callId: 3, phase: "done", verdict: "risky", reason: "写入外部目录" }));
+    expect(screen.queryByText("允许一次")).toBeNull();
+    mockInvokeHandler("list_held_tool_call_ids", () => [3]);
+    await act(async () => { await emit("approval_attention_changed", { conversation_id: 83 }); });
     expect(screen.getByText(/写入外部目录/)).toBeVisible();
     rerender(<AskWorkspace {...state} calls={new Map([[3, { ...call(3), status: "executing" }]])} />);
     expect(screen.queryByText("允许一次")).toBeNull();
+});
+
+it("only opens an in-flight review when the user explicitly takes over in the process view", async () => {
+    const state = props();
+    state.calls.set(6, call(6));
+    noteToolReview(6, { callId: 6, phase: "reviewing" });
+    render(<AskWorkspace {...state} />);
+    fireEvent.click(screen.getByText("正在审核工具"));
+    expect(screen.queryByText("允许一次")).toBeNull();
+    fireEvent.click(screen.getByText("手动处理"));
+    expect(screen.getByRole("button", { name: "允许一次" })).toBeVisible();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "拒绝" })); });
+    expect(invoke).toHaveBeenCalledWith("reject_mcp_tool_call", { callId: 6 });
 });
 
 it("should stop only the executing tool selected in the process view", async () => {

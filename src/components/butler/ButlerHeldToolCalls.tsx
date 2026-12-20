@@ -11,8 +11,8 @@ import { batchApprovalLabel, describeToolCall, parseJson } from "../permission/t
 import { useAntiLeakage } from "@/contexts/AntiLeakageContext";
 import type { MCPToolCallUpdateEvent } from "@/data/Conversation";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
-import { HELD_TOOL_CALL_DELAY_MS, useToolReview, type ToolReviewView } from "@/hooks/toolReviewStore";
-import { useSettledFlag } from "@/hooks/useStablePresence";
+import { useToolReview, type ToolReviewView } from "@/hooks/toolReviewStore";
+import { useIsToolCallHeld } from "@/hooks/useApprovalAttention";
 import { maskToolCall } from "@/utils/antiLeakage";
 import { getErrorMessage } from "@/utils/error";
 
@@ -91,24 +91,9 @@ function FloatingDock({ children }: { children: ReactNode }) {
     );
 }
 
-export function useHeldToolCall(callId: number) {
-    const review = useToolReview(callId);
-    const reviewing = review?.phase === "reviewing";
-    const verdict = review?.phase === "done" ? review.verdict : null;
-    // 还没有审核事件：免审核调用会很快转为 executing，稍等再判断是否真的需要人工确认。
-    const unknownSettled = useSettledFlag(review === null, HELD_TOOL_CALL_DELAY_MS);
-
-    // 自动审核进行中、审核通过、或用户已手动处理：不弹卡片。
-    // 审核结论已出（有风险/失败）立即请用户确认；一直没有审核事件则等延迟后再当作人工确认。
-    const visible = !reviewing
-        && verdict !== "safe" && verdict !== "granted"
-        && verdict !== "cancelled"
-        && (review !== null || unknownSettled);
-    return { visible, review };
-}
-
 function HeldToolCall({ call }: { call: MCPToolCallUpdateEvent }) {
-    const { visible, review } = useHeldToolCall(call.call_id);
+    const visible = useIsToolCallHeld(call.conversation_id, call.call_id);
+    const review = useToolReview(call.call_id);
     if (!visible) return null;
     return <HeldToolCallCard call={call} review={review} />;
 }

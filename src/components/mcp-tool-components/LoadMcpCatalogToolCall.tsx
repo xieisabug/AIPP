@@ -174,7 +174,7 @@ const LoadMcpCatalogToolCall: React.FC<LoadMcpCatalogToolCallProps> = (props) =>
         && state === "failed"
         && (props.status === "failed" || Boolean(props.error));
     const shouldHideFailedActions = state === "failed" && continueOnToolErrorEnabled;
-    const canExecute = state === "idle" || state === "pending" || state === "failed";
+    const canExecute = (state === "idle" && !effectiveCallId) || state === "failed";
     const isExecuting = state === "executing";
     const canShowExecute = canExecute
         && !isStreamingPlaceholder

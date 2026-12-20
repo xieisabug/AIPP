@@ -1,3 +1,4 @@
+import { emit } from "@tauri-apps/api/event";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import McpToolCallRenderer from "./McpToolCallRenderer";
@@ -5,6 +6,7 @@ import { ButlerResultsOnlyContext } from "./butler/ButlerPresentationContext";
 import { noteToolReview, resetToolReviewsForTests } from "@/hooks/toolReviewStore";
 import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 
+vi.mock("@/contexts/AntiLeakageContext", () => ({ useAntiLeakage: () => ({ enabled: false }) }));
 vi.mock("@/hooks/useDisplayConfig", () => ({ useDisplayConfig: () => ({ config: {} }) }));
 vi.mock("@/services/builtinMcpToolComponents", () => ({ ensureBuiltinMcpToolComponentsRegistered: () => {} }));
 vi.mock("@/services/mcpToolComponentRegistry", () => ({
@@ -83,7 +85,8 @@ describe("McpToolCallRenderer review controls", () => {
         expect(screen.getByText("专用工具卡片")).toBeInTheDocument();
     });
 
-    it("should show approval controls when a specialized call stays pending without a review", async () => {
+    it("should show approval controls for an explicitly held specialized call without a review", async () => {
+        mockInvokeHandler("list_held_tool_call_ids", () => [97]);
         mockInvokeHandler("get_tool_review", () => null);
         const view = render(<McpToolCallRenderer callId={97} conversationId={8} status="pending" toolName="fetch_url" />);
         expect(await screen.findByText("完整审核操作卡片", {}, { timeout: 3000 })).toBeVisible();
@@ -91,20 +94,25 @@ describe("McpToolCallRenderer review controls", () => {
         expect(screen.getByText("专用工具卡片")).toBeVisible();
     });
 
-    it("should use confirmation controls when a specialized tool receives a live review", async () => {
+    it("should keep the specialized tool until the backend requests confirmation", async () => {
+        mockInvokeHandler("list_held_tool_call_ids", () => []);
         mockInvokeHandler("get_tool_review", () => null);
         render(<McpToolCallRenderer callId={91} conversationId={8} status="pending" toolName="fetch_url" />);
         expect(screen.getByText("专用工具卡片")).toBeInTheDocument();
         await act(async () => { noteToolReview(91, { phase: "reviewing", callId: 91 }); });
-        expect(screen.getByText("完整审核操作卡片")).toBeInTheDocument();
+        expect(screen.getByText("专用工具卡片")).toBeInTheDocument();
+        expect(screen.getByText("自动审核中")).toBeInTheDocument();
         await act(async () => {
             noteToolReview(91, { phase: "done", callId: 91, verdict: "error", reason: "格式错误" });
+            mockInvokeHandler("list_held_tool_call_ids", () => [91]);
+            await emit("approval_attention_changed", { conversation_id: 8 });
         });
         expect(screen.getByText("完整审核操作卡片")).toBeInTheDocument();
         expect(screen.queryByText("专用工具卡片")).not.toBeInTheDocument();
     });
 
     it("should load historical review controls when the call id is resolved through llm_call_id", async () => {
+        mockInvokeHandler("list_held_tool_call_ids", () => [92]);
         mockInvokeHandler("get_tool_review", () => ({ verdict: "risky", reason: "目标不明" }));
         render(<McpToolCallRenderer conversationId={8} llmCallId="call-92" toolName="search_web"
             mcpToolCallStates={new Map([[92, {

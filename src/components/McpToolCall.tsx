@@ -17,10 +17,13 @@ import { useAntiLeakage } from "@/contexts/AntiLeakageContext";
 import { maskToolCall } from "@/utils/antiLeakage";
 import { getErrorMessage } from "@/utils/error";
 import { ToolReviewNotice } from "@/components/mcp-tool-components/ToolReviewNotice";
+import { useIsToolCallHeld } from "@/hooks/useApprovalAttention";
 import { noteToolReview, useToolReview } from "@/hooks/toolReviewStore";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 
 interface McpToolCallProps {
+    /** Ask 过程页中用户主动选择了“手动处理”。 */
+    manualReview?: boolean;
     onFailureContinued?: (callId: number) => void;
     serverName?: string;
     toolName?: string;
@@ -124,6 +127,7 @@ export const StatusIndicator: React.FC<{ state: ExecutionState }> = ({ state }) 
 };
 
 const McpToolCall: React.FC<McpToolCallProps> = ({
+    manualReview = false,
     onFailureContinued,
     serverName = "未知服务器",
     toolName = "未知工具",
@@ -274,11 +278,15 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
     // 检查执行状态
     const isFailed = executionState === "failed";
     const isExecuting = executionState === "executing";
-    const canExecute = executionState === "idle" || executionState === "pending" || executionState === "failed"; // idle/pending/failed 状态都可以执行
+    const canExecute = (executionState === "idle" && !effectiveCallId) || isFailed;
     const isProtocolFailureWithoutCall = !effectiveCallId && isFailed && (status === "failed" || Boolean(error));
     const decision = isFailed ? toolDecisionLabel(metaOverride?.error ?? executionError ?? error) : undefined;
     const shouldHideFailedActions = isFailed && (continueOnToolErrorEnabled || Boolean(decision));
-    const pendingApproval = executionState === "pending";
+    const held = useIsToolCallHeld(
+        metaOverride?.conversation_id ?? conversationId,
+        executionState === "pending" ? effectiveCallId : null,
+    );
+    const pendingApproval = executionState === "pending" && (held || (manualReview && isReviewing));
     const approvalView = useMemo(() => pendingApproval
         ? describeToolCall(displayToolName, parseJson(displayParameters), displayServerName)
         : null, [pendingApproval, displayToolName, displayParameters, displayServerName]);

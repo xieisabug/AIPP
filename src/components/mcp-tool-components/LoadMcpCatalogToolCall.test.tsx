@@ -25,6 +25,11 @@ describe("LoadMcpCatalogToolCall", () => {
         vi.clearAllMocks();
     });
 
+    it("does not offer direct execution for a pending exempt tool", () => {
+        render(<LoadMcpCatalogToolCall kind="tool" callId={20} conversationId={1} status="pending" />);
+        expect(screen.queryByTitle("执行")).toBeNull();
+    });
+
     it("renders executing state with shine border and stop action", () => {
         const states = new Map([
             [20, {

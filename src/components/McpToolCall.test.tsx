@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { emit } from "@tauri-apps/api/event";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import McpToolCall, { ToolErrorContinueProvider } from "@/components/McpToolCall";
 import type { MCPToolCallUpdateEvent } from "@/data/Conversation";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
@@ -45,6 +46,10 @@ describe("McpToolCall call_id binding", () => {
 
     afterAll(() => {
         globalThis.ResizeObserver = originalResizeObserver;
+    });
+
+    beforeEach(() => {
+        mockInvokeHandler("list_held_tool_call_ids", () => []);
     });
 
     afterEach(() => {
@@ -147,11 +152,14 @@ describe("McpToolCall call_id binding", () => {
         await flushEffects();
 
         expect(screen.getByText("待执行")).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "允许一次" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "拒绝" })).toBeNull();
         expect(screen.queryByTestId("shine-border")).not.toBeInTheDocument();
     });
 
     it("should request a round completion check when a non-last tool is executed", async () => {
         const user = userEvent.setup();
+        mockInvokeHandler("list_held_tool_call_ids", () => [52]);
         mockInvokeHandler("get_mcp_tool_call", () => ({ id: 52, status: "pending" }));
         mockInvokeHandler("execute_mcp_tool_call", () => ({ id: 52, status: "success", result: "ok" }));
         render(<McpToolCall conversationId={8} messageId={12} callId={52}
@@ -558,6 +566,7 @@ describe("McpToolCall call_id binding", () => {
 
     it("should show the review reason and reject button when the review is risky", async () => {
         const user = userEvent.setup();
+        mockInvokeHandler("list_held_tool_call_ids", () => [52]);
         mockInvokeHandler("get_tool_review", () => ({
             id: 1,
             conversation_id: 8,
@@ -597,6 +606,7 @@ describe("McpToolCall call_id binding", () => {
     });
 
     it("should show the failure reason when automatic review errors", async () => {
+        mockInvokeHandler("list_held_tool_call_ids", () => [53]);
         mockInvokeHandler("get_tool_review", () => ({
             id: 2,
             conversation_id: 8,
@@ -672,7 +682,7 @@ describe("McpToolCall call_id binding", () => {
         expect(screen.getByText(/只读查询/)).toBeInTheDocument();
     });
 
-    it("should show that automatic review is in progress while still allowing manual confirm or reject", async () => {
+    it("should show automatic review progress without approval controls", async () => {
         noteToolReview(55, { phase: "reviewing", callId: 55 });
 
         render(
@@ -698,15 +708,17 @@ describe("McpToolCall call_id binding", () => {
         );
 
         expect(await screen.findByText("自动审核中")).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
-        expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "允许一次" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "拒绝" })).toBeNull();
+        act(() => noteToolReview(55, { phase: "done", callId: 55, verdict: "safe", reason: "" }));
+        expect(screen.queryByRole("button", { name: "允许一次" })).toBeNull();
     });
 
     it("should cancel the in-flight auto-review notice when the user manually executes", async () => {
         mockInvokeHandler("execute_mcp_tool_call", () => ({ id: 55, status: "success", result: "ok" }));
         noteToolReview(55, { phase: "reviewing", callId: 55 });
         render(
-            <McpToolCall
+            <McpToolCall manualReview
                 conversationId={8}
                 messageId={12}
                 callId={55}
@@ -745,6 +757,8 @@ describe("McpToolCall call_id binding", () => {
         expect(screen.getByText("自动审核中")).toBeInTheDocument();
         await act(async () => {
             noteToolReview(56, { phase: "done", callId: 56, verdict, reason: "需要人工判断" });
+            mockInvokeHandler("list_held_tool_call_ids", () => [56]);
+            await emit("approval_attention_changed", { conversation_id: 8 });
         });
         expect(screen.getByRole("button", { name: "允许一次" })).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
@@ -759,6 +773,7 @@ describe("McpToolCall call_id binding", () => {
     it("should preserve a live decision when the earlier history request returns no review", async () => {
         let resolveHistory!: (value: null) => void;
         mockInvokeHandler("get_tool_review", () => new Promise((resolve) => { resolveHistory = resolve; }));
+        mockInvokeHandler("list_held_tool_call_ids", () => [57]);
         render(<McpToolCall callId={57} conversationId={8} status="pending" />);
         await flushEffects();
         await act(async () => {
@@ -775,6 +790,7 @@ describe("McpToolCall call_id binding", () => {
         platformState.mobile = true;
         try {
             mockInvokeHandler("get_tool_review", () => null);
+            mockInvokeHandler("list_held_tool_call_ids", () => [59]);
             render(<McpToolCall callId={59} conversationId={8} status="pending" />);
             const deny = await screen.findByRole("button", { name: "拒绝" });
             expect(screen.getByRole("group", { name: "审批操作" })).toContainElement(deny);
@@ -789,7 +805,9 @@ describe("McpToolCall call_id binding", () => {
 
     it("should allow rejection when a pending manual call has no review record", async () => {
         mockInvokeHandler("get_tool_review", () => null);
+        mockInvokeHandler("list_held_tool_call_ids", () => [58]);
         render(<McpToolCall callId={58} conversationId={8} status="pending" />);
+        await flushEffects();
         expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();
         await userEvent.setup().click(screen.getByTitle("展开详情"));
         expect(screen.getByRole("button", { name: "拒绝" })).toBeInTheDocument();

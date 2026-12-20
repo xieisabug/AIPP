@@ -5,9 +5,10 @@ import { useAntiLeakage } from "@/contexts/AntiLeakageContext";
 import type { MCPToolCallUpdateEvent, QueuedConversationMessage } from "@/data/Conversation";
 import { useDisplayConfig } from "@/hooks/useDisplayConfig";
 import { extractMcpToolCalls } from "@/hooks/useMcpToolCallProcessor";
-import type { ToolReviewView } from "@/hooks/toolReviewStore";
+import { useIsToolCallHeld } from "@/hooks/useApprovalAttention";
+import { useToolReview, type ToolReviewView } from "@/hooks/toolReviewStore";
 import type { ConversationFooterState, InlineInteractionItem } from "../ConversationUI";
-import { HeldToolCallCard, useHeldToolCall } from "../butler/ButlerHeldToolCalls";
+import { HeldToolCallCard } from "../butler/ButlerHeldToolCalls";
 import { isHiddenAgentActivity } from "../conversation/AgentActivityList";
 import { isAskDelivery } from "./AskPresentationContext";
 import McpToolCall, { useToolErrorContinueEnabled } from "../McpToolCall";
@@ -24,8 +25,10 @@ interface Props extends ConversationFooterState {
 
 type PendingReview = { visible: boolean; review: ToolReviewView | null };
 
-function WatchCall({ id, report }: { id: number; report: (id: number, value?: PendingReview) => void }) {
-    const { visible, review } = useHeldToolCall(id);
+function WatchCall({ call, report }: { call: MCPToolCallUpdateEvent; report: (id: number, value?: PendingReview) => void }) {
+    const id = call.call_id;
+    const visible = useIsToolCallHeld(call.conversation_id, id);
+    const review = useToolReview(id);
     useLayoutEffect(() => {
         report(id, { visible, review });
         return () => report(id);
@@ -121,7 +124,7 @@ export function AskWorkspace(props: Props) {
     const requests = [...tasks];
     const toolCard = (call: MCPToolCallUpdateEvent) =>
         <McpToolCall callId={call.call_id} conversationId={call.conversation_id} messageId={call.message_id}
-            mcpToolCallStates={calls} status={call.status}
+            mcpToolCallStates={calls} status={call.status} manualReview={manual === call.call_id}
             onFailureContinued={call.status === "failed"
                 ? id => setContinued(previous => new Set(previous).add(id)) : undefined} />;
     for (const call of pending) {
@@ -206,7 +209,7 @@ export function AskWorkspace(props: Props) {
     const first = !content && !waiting && busy && !page;
     const empty = !content && !waiting && !busy && !queue.length && outcome && turn?.questionId;
     return <>
-        {pending.map(call => <WatchCall key={call.call_id} id={call.call_id} report={report} />)}
+        {pending.map(call => <WatchCall key={call.call_id} call={call} report={report} />)}
         {page ? <section className="ask-pane">
             <div className="sticky top-0 z-10 flex items-center justify-between bg-background py-2 font-medium">
                 {page === "queue" ? "排队中的追问" : "本轮过程"}

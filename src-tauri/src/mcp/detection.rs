@@ -393,10 +393,6 @@ pub async fn detect_and_process_mcp_calls(
                                                 assistant_id,
                                                 conversation_id,
                                                 tool_call.id,
-                                                &record_server,
-                                                &record_tool,
-                                                &record_params,
-                                                legacy_auto_run,
                                             )
                                             .await
                                             {
@@ -412,10 +408,6 @@ pub async fn detect_and_process_mcp_calls(
                                                 assistant_id,
                                                 conversation_id,
                                                 tool_call.id,
-                                                &record_server,
-                                                &record_tool,
-                                                &record_params,
-                                                false,
                                             )
                                             .await
                                             {

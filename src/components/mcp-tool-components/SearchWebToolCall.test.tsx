@@ -49,6 +49,11 @@ describe("SearchWebToolCall", () => {
         expect(screen.getByText("网络搜索")).toBeInTheDocument();
     });
 
+    it("does not offer direct execution while a search is pending review", () => {
+        render(<SearchWebToolCall {...baseProps} callId={10} status="pending" />);
+        expect(screen.queryByTitle("执行")).toBeNull();
+    });
+
     it("renders executing state with loading indicator and stop button", () => {
         const states = new Map([
             [10, {
