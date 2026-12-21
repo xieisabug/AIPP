@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { AlertTriangle, Check, ChevronDown, ChevronLeft, Eye, Loader2, Mic, Plus, RefreshCw, Search, Video, X } from "lucide-react";
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
+import { CompactDialogBody, Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { PasswordInput } from "../ui/password-input";
@@ -480,7 +480,10 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                 />
             </div>
 
-            <div className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5", step === 3 && "flex min-h-[min(60dvh,26rem)] flex-col")}>
+            <CompactDialogBody className={cn(
+                embedded && "flex-1",
+                step === 3 && "flex min-h-[min(60dvh,26rem)] flex-col",
+            )}>
                 {step === 1 && (
                     <div className="space-y-4">
                         {apiGroups.map((group) => (
@@ -825,7 +828,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                         )}
                     </div>
                 )}
-            </div>
+            </CompactDialogBody>
 
             {step > 1 && (
                 // 底部内边距 = 顶部 + 安全区；不用 .safe-bottom（未分层 CSS 会把 pb 覆盖成 0）

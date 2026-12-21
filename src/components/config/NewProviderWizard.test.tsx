@@ -130,6 +130,7 @@ describe("NewProviderWizard", () => {
         }
         expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
         expect(screen.getByTestId("wizard-step")).toHaveTextContent("1/3 · 选择 API 类型");
+        expect(screen.getByRole("dialog").querySelector('[data-slot="compact-dialog-body"]')).toHaveClass("flex-auto");
         for (const label of ["OpenAI API", "Anthropic API", "Codex", "GitHub Copilot"]) {
             expect(screen.getByRole("button", { name: new RegExp(label) })).toBeInTheDocument();
         }
@@ -421,6 +422,7 @@ describe("NewProviderWizard", () => {
 
     it("should enable the local provider only after a successful model check in expert onboarding", async () => {
         const { onCreated } = setup({ embedded: "expert" });
+        expect(document.querySelector('[data-slot="compact-dialog-body"]')).toHaveClass("flex-1");
         mockInvokeHandler("get_llm_provider_config", () => []);
         mockInvokeHandler("check_onboarding_agent", () => { throw new Error("Codex 需要登录"); });
         fireEvent.click(screen.getByRole("button", { name: /Codex/ }));

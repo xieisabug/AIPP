@@ -1,6 +1,7 @@
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
+    CompactDialogBody,
     CompactDialogContent,
     CompactDialogHeader,
     Dialog,
@@ -61,6 +62,21 @@ describe("Dialog centering without subpixel percentage translate", () => {
         expect(content).toHaveClass("inset-x-0", "mx-auto", "bottom-auto", "my-0", "sm:top-0", "sm:bottom-0", "sm:my-auto");
         expect(content?.className).not.toContain("translate-x-[-50%]");
         expect(content?.className).not.toContain("translate-y-[-50%]");
+    });
+
+    it("should size the scrollable body from content when a compact dialog has no explicit height", () => {
+        render(
+            <Dialog open>
+                <CompactDialogContent aria-describedby={undefined}>
+                    <CompactDialogHeader title="更新亮点" />
+                    <CompactDialogBody>正文</CompactDialogBody>
+                </CompactDialogContent>
+            </Dialog>,
+        );
+
+        const body = document.querySelector("[data-slot='compact-dialog-body']");
+        expect(body).toHaveClass("flex-auto", "min-h-0", "overflow-y-auto");
+        expect(body).not.toHaveClass("flex-1");
     });
 
     it("centers AlertDialogContent with inset + auto margins instead of translate(-50%)", () => {

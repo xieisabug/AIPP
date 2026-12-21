@@ -218,11 +218,12 @@ function CompactDialogHeader({
 }
 
 function CompactDialogBody({ className, ...props }: React.ComponentProps<"div">) {
+    // 外层按内容定高时，WebKit 18.2 会把 flex-1 的 0% 基准高度算成 0，只剩内边距。
     return (
         <div
             data-slot="compact-dialog-body"
             className={cn(
-                "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5",
+                "min-h-0 flex-auto overflow-y-auto overscroll-contain px-4 py-4 sm:px-5",
                 className,
             )}
             {...props}
