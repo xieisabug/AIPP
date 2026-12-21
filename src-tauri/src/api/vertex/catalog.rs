@@ -17,7 +17,6 @@ struct Catalog {
 pub(crate) struct Model {
     pub code: String,
     pub name: String,
-    pub express: bool,
     pub vision_support: bool,
     pub audio_support: bool,
     pub video_support: bool,
@@ -52,7 +51,6 @@ async fn download(request: reqwest::RequestBuilder) -> Result<Vec<Model>, String
     for model in &catalog.models {
         if model.name.trim().is_empty() || model.name.len() > 256 || model.name.chars().any(char::is_control)
             || model.code.len() > 128 || super::Auth::Oauth.check_model(&model.code).is_err()
-            || (model.express && !model.code.starts_with("gemini-"))
         {
             return Err("Vertex AI 目录包含无效的模型信息".into());
         }

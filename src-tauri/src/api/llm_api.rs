@@ -418,9 +418,9 @@ fn check_vertex_model(configs: &[crate::db::llm_db::LLMProviderConfig], code: &s
 fn vertex_catalog(db: &LLMDatabase, provider_id: i64, presets: Vec<vertex::catalog::Model>) -> rusqlite::Result<Vec<LlmModel>> {
     let mut rows = db.get_llm_models(provider_id.to_string())?;
     let configs = db.get_llm_provider_config(provider_id)?;
-    let auth = vertex::auth_mode(&configs).map_err(rusqlite::Error::InvalidParameterName)?;
+    // Report invalid connection settings before skipping incompatible candidates.
+    vertex::auth_mode(&configs).map_err(rusqlite::Error::InvalidParameterName)?;
     for model in presets {
-        if auth == vertex::Auth::ApiKey && !model.express { continue; }
         if check_vertex_model(&configs, &model.code).is_err() { continue; }
         if !rows.iter().any(|row| row.3 == model.code) {
             let description = format!("Model: {}", model.name);

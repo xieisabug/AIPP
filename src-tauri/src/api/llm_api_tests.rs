@@ -53,12 +53,12 @@ fn test_vertex_preserves_custom_models_when_refreshing_presets() {
     let id = db.add_llm_provider("Vertex", "vertex", "", false, true).unwrap();
     let code = "claude-haiku-4-5@20251001";
     db.add_llm_model("Custom", id, code, "existing", true, false, false).unwrap();
-    let candidate = |code: &str, express| vertex::catalog::Model {
-        code: code.into(), name: format!("Public {code}"), express,
+    let candidate = |code: &str| vertex::catalog::Model {
+        code: code.into(), name: format!("Public {code}"),
         vision_support: true, audio_support: true, video_support: false,
     };
     let catalog = || vertex_catalog(&db, id, vec![
-        candidate("gemini-3.8-flash", false), candidate("gemini-3.8-flash", false), candidate(code, false),
+        candidate("gemini-3.8-flash"), candidate("gemini-3.8-flash"), candidate(code),
     ]);
     let selection = preset_selection(catalog().unwrap());
     assert!(selection.missing_models.is_empty());
@@ -81,11 +81,13 @@ fn test_vertex_preserves_custom_models_when_refreshing_presets() {
     assert_eq!(vertex::auth_mode(&configs).unwrap().name(), "api_key");
     assert!(configs.iter().any(|c| c.name == "api_key" && c.value == "fixture-key"));
     let models = vertex_catalog(&db, id, vec![
-        candidate("claude-new", false), candidate("gemini-standard", false), candidate("gemini-express", true),
+        candidate("claude-new"), candidate("gemini-4-hydrogen"), candidate("gemini-3-flash-preview"),
     ]).unwrap();
-    assert_eq!(models.len(), 3);
+    assert_eq!(models.len(), 4);
     assert!(models.iter().any(|m| m.code == "gemini-3.8-flash" && m.id != 0));
-    assert!(models.iter().any(|m| m.code == "gemini-express" && m.id == 0 && m.audio_support));
+    assert!(models.iter().any(|m| m.code == "gemini-4-hydrogen" && m.id == 0 && m.audio_support));
+    assert!(models.iter().any(|m| m.code == "gemini-3-flash-preview" && m.id == 0));
+    assert!(!models.iter().any(|m| m.code == "claude-new"));
     assert!(models.iter().any(|m| m.code == code));
 }
 
