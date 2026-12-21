@@ -58,7 +58,7 @@ import {
     useConfigSectionDetailTitle,
 } from "@/lib/configSectionNav";
 import {
-    resolveConfigNavigation,
+    resolveAvailableNavigation,
     SETTINGS_GROUP_LABELS,
     type SettingsGroupId,
     type SettingsMenuId,
@@ -71,6 +71,7 @@ const loadAssistantPage = () => import("../components/config/AssistantConfig");
 const AssistantConfig = React.lazy(loadAssistantPage);
 const prepareAssistantPage = () => { void loadAssistantPage().catch(() => undefined); };
 const ButlerPageConfig = React.lazy(() => import("../components/config/pages/ButlerPageConfig"));
+const CapabilitiesConfig = React.lazy(() => import("../components/config/capabilities/CapabilitiesConfig"));
 const MCPConfig = React.lazy(() => import("../components/config/ConnectedAppsConfig"));
 const SkillsConfig = React.lazy(() => import("../components/config/SkillsConfig"));
 const PluginCenterConfig = React.lazy(() => import("../components/config/PluginCenterConfig"));
@@ -96,6 +97,7 @@ const contentMap: Record<SettingsMenuId, React.ComponentType<any>> = {
     "llm-provider-config": LLMProviderConfig,
     "assistant-config": AssistantConfig,
     "butler-config": ButlerPageConfig,
+    "capabilities-config": CapabilitiesConfig,
     "mcp-config": MCPConfig,
     "skills-config": SkillsConfig,
     "plugins-config": PluginCenterConfig,
@@ -150,11 +152,16 @@ function ConfigWindow() {
             { id: "llm-provider-config", name: "模型与提供商", icon: Cloud, group: "core" },
             { id: "assistant-config", name: "助手", icon: Bot, group: "core" },
             { id: "butler-config", name: "总管家", icon: Cpu, group: "core" },
-            // 能力与扩展
-            { id: "mcp-config", name: "应用与工具", icon: LayoutGrid, group: "capabilities" },
         ];
-        if (skillsAvailable) {
-            items.push({ id: "skills-config", name: "Skills", icon: Sparkles, group: "capabilities" });
+        // 能力与扩展：桌面端「应用与工具」「Skills」合并为「能力」（需求 306），旧入口由
+        // resolveAvailableNavigation 映射过去；移动端暂时保持两个旧菜单。
+        if (isMobilePlatform) {
+            items.push({ id: "mcp-config", name: "应用与工具", icon: LayoutGrid, group: "capabilities" });
+            if (skillsAvailable) {
+                items.push({ id: "skills-config", name: "Skills", icon: Sparkles, group: "capabilities" });
+            }
+        } else {
+            items.push({ id: "capabilities-config", name: "能力", icon: LayoutGrid, group: "capabilities" });
         }
         items.push(
             { id: "plugins-config", name: "插件", icon: Puzzle, group: "capabilities" },
@@ -252,9 +259,8 @@ function ConfigWindow() {
 
     const navigateResolved = useCallback(
         (rawMenu: string, rawSubNav?: string, requestId?: string) => {
-            const resolved = resolveConfigNavigation(rawMenu, rawSubNav);
+            const resolved = resolveAvailableNavigation(rawMenu, rawSubNav, availableMenuSet);
             if (!resolved || !contentMap[resolved.menu]) return;
-            if (!availableMenuSet.has(resolved.menu)) return;
             const navigate = () => {
                 setSubNav(resolved.subNav);
                 goToSection(resolved.menu);

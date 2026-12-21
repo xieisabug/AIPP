@@ -1,5 +1,5 @@
 import { PinyinFilter } from "@/utils/pinyinFilter";
-import type { SettingsMenuId } from "./settingsNavigation";
+import { resolveAvailableNavigation, type SettingsMenuId } from "./settingsNavigation";
 
 export interface SettingsSearchItem {
     id: string;
@@ -366,10 +366,16 @@ export function searchSettings(
     if (!trimmed) return [];
 
     const scored: Array<{ item: SettingsSearchItem; score: number }> = [];
-    for (const item of SETTINGS_SEARCH_INDEX) {
-        if (options.isMobilePlatform && item.desktopOnly) continue;
-        if (!options.isMobilePlatform && item.mobileOnly) continue;
-        if (options.availableMenus && !options.availableMenus.has(item.menu)) continue;
+    for (const entry of SETTINGS_SEARCH_INDEX) {
+        if (options.isMobilePlatform && entry.desktopOnly) continue;
+        if (!options.isMobilePlatform && entry.mobileOnly) continue;
+        let item = entry;
+        if (options.availableMenus) {
+            // Merged pages (e.g. desktop 能力) keep the old entries searchable at their new location.
+            const route = resolveAvailableNavigation(entry.menu, entry.subNav, options.availableMenus);
+            if (!route) continue;
+            if (route.menu !== entry.menu) item = { ...entry, menu: route.menu, subNav: route.subNav };
+        }
 
         let score = 0;
         const titleLower = item.title.toLowerCase();

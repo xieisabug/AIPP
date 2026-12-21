@@ -51,6 +51,8 @@ Skills 系统用于给助手追加“可复用的任务说明书”。它不是�
 
 ## Skills 管理界面
 
+桌面端在「设置 → 能力」里安装和管理技能：官方技能在「发现」直接安装，已装的技能在「已安装 → 技能」，详情里选择给哪些助手用，见 [能力页](./24-能力页.md)。下面的 `SkillsConfig` 是移动端仍在用的 Skills 页。
+
 ### 技能列表与内容预览
 - `SkillsConfig.tsx` 按来源分组展示所有扫描到的 Skill：顺序为 Agents、Claude Code Skills、Codex、Copilot，之后是插件包与自定义来源；GitHub 插件包每个包单独一组（「插件 · 包名」）
 - 分组标题显示来源名和条目数，滚动时吸顶，始终能看到当前所在分组；有多个分组时点标题弹出全部分组，选中即跳到该组
@@ -128,7 +130,7 @@ Skills 系统用于给助手追加“可复用的任务说明书”。它不是�
 - `src-tauri/src/api/skill_api.rs` - Skills API
 - `src-tauri/src/skills/types.rs` - Skill 类型与技能源定义
 - `src-tauri/src/skills/parser.rs` - `SKILL.md` 解析器
-- `src/components/config/SkillsConfig.tsx` - Skills 管理界面
+- `src/components/config/SkillsConfig.tsx` - Skills 管理界面（移动端；桌面见 `src/components/config/capabilities/`）
 - `src/hooks/useSkillsMcpValidation.ts` - Skills 与 Agent/MCP 联动校验
 
 

@@ -37,7 +37,7 @@ const safeOrigin = (url: string) => { try { return new URL(url).origin; } catch 
 
 export const sourceMatches = (a?: PluginSource | null, b?: PluginSource | null) => !!a && !!b && a.repo.toLowerCase() === b.repo.toLowerCase() && a.path === b.path;
 
-interface Props {
+export interface AppDetailProps {
     directoryCards?: {id:string; source?: PluginSource | null}[];
     checks?: ConnectionCheck[];
     selection?: Selection;
@@ -52,6 +52,8 @@ interface Props {
     onOpenPluginManager: (source?: PluginSource) => void;
 }
 
+export interface MenuAction { key: string; label: string; onSelect: () => void; danger?: boolean; disabled?: boolean }
+
 function Panel({ title, description, children, danger = false }: { title: string; description?: ReactNode; children: ReactNode; danger?: boolean }) {
     return <section className={cn('space-y-4 rounded-lg border p-4', danger && 'border-destructive/30')}>
         <div className="space-y-1">
@@ -62,7 +64,8 @@ function Panel({ title, description, children, danger = false }: { title: string
     </section>;
 }
 
-export default function AppDetailSheet({ directoryCards, checks, selection, onSelect, apps, servers, connections, tools, pluginCatalog, mobile, refresh, onOpenPluginManager }: Props) {
+/** Detail state, actions and content pieces; rendered by the mobile sheet and the desktop capability page. */
+export function useAppDetail({ directoryCards, checks, selection, onSelect, apps, servers, connections, tools, pluginCatalog, mobile, refresh, onOpenPluginManager }: AppDetailProps) {
     const { refreshConnection, refreshDialog } = useConnectionRefresh();
     const [tab, setTab] = useState('overview');
     // Connect view replaces the tabs: `connection` set = re-login/reconfigure of that instance.
@@ -218,38 +221,44 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
         return null;
     })();
 
-    const headerActions = (() => {
-        if (connectView) return null;
-        const menu: ReactNode[] = [];
-        if (server && !server.is_builtin) menu.push(<DropdownMenuItem key="share" onSelect={() => void run('正在复制…', async () => {
+    /** Secondary actions as data: the sheet renders a dropdown, the desktop page the 管理 card. */
+    const menuActions: MenuAction[] = [];
+    if (!connectView) {
+        if (server && !server.is_builtin) menuActions.push({ key: 'share', label: '复制分享配置', onSelect: () => void run('正在复制…', async () => {
             const publicUrl = !connection && server.transport_type === 'http' ? await invoke<string|null>('public_connection_endpoint',{serverId:server.id}) : undefined;
             const directoryId = directoryCards?.find(card => sourceMatches(card.source, connection?.definition.plugin_source))?.id;
             const config = shareConfig(server, connection, publicUrl, directoryId);
             await writeText(JSON.stringify(config, null, 2));
             return config.app ? '已复制应用配置，对方可从 JSON 导入后连接自己的账号' : '已复制配置模板，对方导入时填写服务地址或本地命令';
-        })}>复制分享配置</DropdownMenuItem>);
-        if (connection && connection.definition.connection.transport !== 'stdio') menu.push(<DropdownMenuItem key="reconfigure" onSelect={() => startConnect(connection)}>重新配置</DropdownMenuItem>);
+        }) });
+        if (connection && connection.definition.connection.transport !== 'stdio') menuActions.push({ key: 'reconfigure', label: '重新配置', onSelect: () => startConnect(connection) });
         if (connection?.definition.connection.transport === 'http_api') {
-            menu.push(<DropdownMenuItem key="update-definition" onSelect={() => void run('正在读取接口定义…', async () => {
+            menuActions.push({ key: 'update-definition', label: '更新接口定义', onSelect: () => void run('正在读取接口定义…', async () => {
                 const latest = await invoke<AppDefinition>('get_app_directory_detail', { id: connection.app_id });
                 if (latest.version === connection.definition.version) return '已安装最新接口定义';
                 setConnectView(old => ({ connection, update: latest, generation: (old?.generation ?? 0) + 1 }));
-            })}>更新接口定义</DropdownMenuItem>);
+            }) });
         }
-        if (app && connection && appSupported(app) && app.connection.transport !== 'stdio') menu.push(<DropdownMenuItem key="another" onSelect={() => startConnect()}>添加另一个连接</DropdownMenuItem>);
-        if (server?.is_deletable) {
-            if (menu.length) menu.push(<DropdownMenuSeparator key="sep" />);
-            menu.push(<DropdownMenuItem key="delete" className="text-destructive" disabled={!!busy} onSelect={() => setRemoving(server)}>删除连接</DropdownMenuItem>);
-        }
-        const primary = !server && app
-            ? app.connection.transport === 'stdio'
-                ? <Button size="sm" variant="outline" onClick={() => void openPluginConnection(app)}>管理能力包本地连接</Button>
-                : <Button size="sm" disabled={!appSupported(app)} onClick={() => startConnect()}><Plug className="h-4 w-4" />{matching.length ? '添加连接' : '连接'}</Button>
-            : connection && server?.is_enabled && !status?.attention && connection.status !== 'disconnected' && connection.credential_on_device !== false
-                ? <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void verify(server.id)}>{busyIcon('正在测试连接…') ?? <RefreshCw className="h-4 w-4" />}测试连接</Button>
-                : null;
+        if (app && connection && appSupported(app) && app.connection.transport !== 'stdio') menuActions.push({ key: 'another', label: '添加另一个连接', onSelect: () => startConnect() });
+        if (server?.is_deletable) menuActions.push({ key: 'delete', label: '删除连接', danger: true, disabled: !!busy, onSelect: () => setRemoving(server) });
+    }
+
+    const primaryAction = connectView ? null : !server && app
+        ? app.connection.transport === 'stdio'
+            ? <Button size="sm" variant="outline" onClick={() => void openPluginConnection(app)}>管理能力包本地连接</Button>
+            : <Button size="sm" disabled={!appSupported(app)} onClick={() => startConnect()}><Plug className="h-4 w-4" />{matching.length ? '添加连接' : '连接'}</Button>
+        : connection && server?.is_enabled && !status?.attention && connection.status !== 'disconnected' && connection.credential_on_device !== false
+            ? <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void verify(server.id)}>{busyIcon('正在测试连接…') ?? <RefreshCw className="h-4 w-4" />}测试连接</Button>
+            : null;
+
+    const headerActions = (() => {
+        if (connectView) return null;
+        const menu: ReactNode[] = menuActions.flatMap(action => [
+            ...(action.danger && menuActions.some(other => !other.danger) ? [<DropdownMenuSeparator key={`${action.key}-sep`} />] : []),
+            <DropdownMenuItem key={action.key} className={action.danger ? 'text-destructive' : undefined} disabled={action.disabled} onSelect={action.onSelect}>{action.label}</DropdownMenuItem>,
+        ]);
         return <div className="flex shrink-0 items-center gap-1">
-            {primary}
+            {primaryAction}
             {menu.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8" aria-label="更多连接操作"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
                 <DropdownMenuContent align="end">{menu}</DropdownMenuContent></DropdownMenu>}
         </div>;
@@ -274,11 +283,10 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
     ];
 
     const description = app ? app.notice || app.description : server?.description;
-    const overview = <div className="space-y-8">
-        {description && <p className="text-sm leading-7">{description}</p>}
-        {server?.is_builtin && <p className="text-sm leading-6 text-muted-foreground">内置工具由 AIPP 提供。工具适用场景、平台限制和系统保护继续生效；总管家专用能力不会向普通助手开放。</p>}
-        {!server && app && !appSupported(app) && <Notice icon={<CircleSlash />} title="当前设备暂不支持">此应用尚未支持当前设备的安全凭据存储，暂不能在此设备建立认证连接。</Notice>}
-        {!server && matching.length > 1 && <section className="space-y-3">
+    const descriptionNode = description && <p className="text-sm leading-7">{description}</p>;
+    const builtinNote = server?.is_builtin && <p className="text-sm leading-6 text-muted-foreground">内置工具由 AIPP 提供。工具适用场景、平台限制和系统保护继续生效；总管家专用能力不会向普通助手开放。</p>;
+    const unsupportedNotice = !server && app && !appSupported(app) && <Notice icon={<CircleSlash />} title="当前设备暂不支持">此应用尚未支持当前设备的安全凭据存储，暂不能在此设备建立认证连接。</Notice>;
+    const connectionsList = !server && matching.length > 1 && <section className="space-y-3">
             <h4 className="text-sm font-medium">我的连接 <span className="font-normal text-muted-foreground">{matching.length}</span></h4>
             <div className="divide-y rounded-lg border">{matching.map(item => {
                 const itemServer = servers.find(s => s.id === item.server_id);
@@ -287,9 +295,9 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
                     <AppStatusBadge status={displayStatus(itemServer, item)} />
                 </button>;
             })}</div>
-        </section>}
-        {app && <CatalogEndpoints entries={[{ name: app.name, description: ['stdio','managed_cli','local_mcp'].includes(app.connection.transport) ? '本地程序' : app.connection.url }]} />}
-        {localMcp && app && server && !mobile && <div className="flex flex-wrap gap-2">
+        </section>;
+    const endpoints = app && <CatalogEndpoints entries={[{ name: app.name, description: ['stdio','managed_cli','local_mcp'].includes(app.connection.transport) ? '本地程序' : app.connection.url }]} />;
+    const localActions = localMcp && app && server && !mobile && <div className="flex flex-wrap gap-2">
             {app.id === 'jianying' && server.is_enabled && !status?.attention && <Button size="sm" variant="outline" disabled={!!busy}
                 onClick={() => void run('正在查询草稿…', () => invoke<string>('check_jianying_drafts', { serverId: server.id }))}>
                 {busyIcon('正在查询草稿…')}验证草稿查询
@@ -299,10 +307,19 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
                 onClick={() => void run('正在安装配套技能…', async () => { await installCompanion(app); setInstalledCompanion(companion.path); return '配套技能已安装'; })}>
                 {busyIcon('正在安装配套技能…')}安装配套技能
             </Button>}
-        </div>}
-        {pluginOverview && <AgentPluginsConfig key={JSON.stringify(pluginSource)} embedded directoryCatalog={pluginCatalog} hasConnection={!!connection || matching.length > 0} initialSource={pluginSource!} app={app}
-            onChanged={() => void refresh().catch(() => {})} />}
-        {!pluginOverview && app?.skill_ids && app.skill_ids.length > 0 && <AppRelatedSkills key={app.id} ids={app.skill_ids} />}
+        </div>;
+    const includesContent = pluginOverview && <AgentPluginsConfig key={JSON.stringify(pluginSource)} embedded directoryCatalog={pluginCatalog} hasConnection={!!connection || matching.length > 0} initialSource={pluginSource!} app={app}
+        onChanged={() => void refresh().catch(() => {})} />;
+    const relatedSkills = !pluginOverview && app?.skill_ids && app.skill_ids.length > 0 && <AppRelatedSkills key={app.id} ids={app.skill_ids} />;
+    const overview = <div className="space-y-8">
+        {descriptionNode}
+        {builtinNote}
+        {unsupportedNotice}
+        {connectionsList}
+        {endpoints}
+        {localActions}
+        {includesContent}
+        {relatedSkills}
         {app && <InfoList rows={appInfo(app)} />}
         {isCustom && server && <InfoList rows={serverInfo(server)} />}
     </div>;
@@ -324,6 +341,71 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
             : <p className="text-sm text-muted-foreground">当前平台不支持此应用的认证连接。</p>}
     </div>;
 
+    const accessContent = server && !server.is_builtin && <div className="space-y-3">
+        <ToolGrantsButton serverId={server.id} />
+        <AppAssistantAccess serverId={server.id} />
+    </div>;
+
+    const toolsContent = server && <>
+        {!server.is_builtin && !!serverTools?.length && <div className="mb-4 flex flex-wrap justify-end gap-2">
+            {[true, false].map(enabled => <Button key={String(enabled)} size="sm" variant="outline"
+                disabled={!!busy || !deviceSupported || serverTools.every(tool => tool.is_enabled === enabled)}
+                onClick={() => void run('正在更新工具开关…', () => invoke('set_connection_tools_enabled', { serverId: server.id, isEnabled: enabled }))}>
+                {enabled ? '全部开启' : '全部关闭'}
+            </Button>)}
+        </div>}
+        <MCPConfig key={server.id} initialServerId={server.id} detailOnly compact
+            onEditManaged={connection ? () => connection.definition.connection.transport === 'stdio' ? void openPluginConnection(connection.definition) : startConnect(connection) : undefined}
+            onRefreshManaged={!server.is_builtin ? () => verify(server.id) : undefined} />
+    </>;
+
+    const connectionSettings = connection && server && <>
+        <Panel title={localMcp || localCli ? '本地工具' : '账号与凭据'} description={localMcp ? '重新配置时会检测本机环境并确认安装版本。' : localCli ? '工具使用本机 CLI 内置资料。' : connection.definition.connection.transport === 'managed_cli' ? '登录凭据由本机 CLI 管理。' : connection.credential_status}>
+            <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+                <div className="space-y-0.5"><p>{connection.label}</p><p className="text-xs text-muted-foreground">{localCli ? '无需登录' : connection.definition.connection.transport === 'managed_cli' ? 'CLI 用户授权' : authLabel(connection.definition.connection.auth)}</p></div>
+                {connection.definition.connection.transport !== 'stdio'
+                    ? <Button size="sm" variant="outline" onClick={() => startConnect(connection)}>重新配置</Button>
+                    : <Button size="sm" variant="outline" onClick={() => void openPluginConnection(connection.definition)}>管理能力包本地连接</Button>}
+            </div>
+        </Panel>
+        {['http', 'http_api'].includes(server.transport_type) && <Panel title="网络" description="调整超时和代理不需要重新授权。">
+            <AppTransportSettings key={`${server.id}-${server.timeout}-${server.proxy_enabled}`} server={server} onSaved={() => { toast.success('网络设置已保存'); void refresh().catch(() => {}); }} />
+        </Panel>}
+    </>;
+
+    const disconnectDescription = !connection ? '' : localMcp ? '断开后，助手将无法调用此连接。已安装的技能和本地文件会保留。' : localCli ? '断开后，助手将停用此连接的工具。已安装的 CLI 和 Skills 会保留。' : connection.definition.connection.transport === 'managed_cli'
+        ? '断开会停用这个账号在 AIPP 中的工具。CLI 和 Skills 保留在本机，终端账号可继续使用。'
+        : connection.credential_on_device === false
+        ? '这台设备没有此连接的凭据，无法撤销服务商授权；断开会停用连接并同步到其他设备。建议在保存凭据的设备上断开。'
+        : '断开会停用连接、删除本机凭据，并尝试撤销服务商支持的 OAuth 授权；已执行的操作不会回滚。启用同步时，断开和凭据删除会同步到其他设备。';
+    const disconnectPanel = connection && <Panel danger title="断开连接" description={disconnectDescription}>
+        {connection.status === 'disconnected'
+            ? <p className="text-sm text-muted-foreground">{connection.error ? '上次断开未完成，请在页面顶部重试或选择不撤销授权。' : '此连接已断开。'}</p>
+            : <div className="flex justify-end"><Button size="sm" variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/5 hover:text-destructive" disabled={!!busy} onClick={() => void disconnect(connection.server_id)}>{busyIcon('正在断开连接…') ?? <Unplug className="h-4 w-4" />}断开连接</Button></div>}
+    </Panel>;
+
+    const removeDialog = <ConfirmDialog isOpen={!!removing} title="删除连接" confirmText={`删除「${removing ? connections.find(c => c.server_id === removing.id)?.label ?? removing.name : ''}」的连接、工具配置和凭据。聊天历史、服务商账号、共享技能和其他连接会保留。`}
+        onCancel={() => { if (!busy) setRemoving(undefined); }}
+        onConfirm={() => {
+            if (!removing || busy) return;
+            const id = removing.id;
+            setBusy('正在删除…');
+            void invoke('delete_mcp_server', { id }).then(async () => { setRemoving(undefined); close(); await refresh(); toast.success('连接已删除'); })
+                .catch(e => { setRemoving(undefined); toast.error(String(e)); })
+                .finally(() => setBusy(''));
+        }} />;
+
+    return { tab, setTab, connectView, setConnectView, busy, setBusy, removing, setRemoving, justConnected, setJustConnected, catalogApp, matching, serverId, server, connection, app, localCli, pluginSource, official, pluginOverview, deviceSupported, check, status, serverTools, summary, isCustom, appSupported, quickConnect, cancelConnect, reset, go, close, run, startConnect, openPluginConnection, reconnect, continueAuthorization, verify, disconnect, enable, onConnected, title, subtitle, busyIcon, notice, menuActions, headerActions, appInfo, serverInfo, description, overview, connectViewContent, refreshDialog,
+        primaryAction, descriptionNode, builtinNote, unsupportedNotice, connectionsList, endpoints, localActions, includesContent, relatedSkills,
+        toolsContent, accessContent, connectionSettings, disconnectDescription, disconnectPanel, removeDialog };
+}
+
+export type AppDetail = ReturnType<typeof useAppDetail>;
+
+export default function AppDetailSheet(props: AppDetailProps) {
+    const { selection, apps } = props;
+    const { tab, setTab, setJustConnected, server, connection, app, official, pluginOverview, status, summary, connectView, close, title, subtitle, notice, headerActions, overview, connectViewContent, refreshDialog,
+        toolsContent, accessContent, connectionSettings, disconnectPanel, removeDialog } = useAppDetail(props);
     return <>
         <Sheet open={!!selection} onOpenChange={open => { if (!open) close(); }}>
             <SheetContent className="w-full gap-0 overflow-hidden p-0 wrap-anywhere sm:max-w-2xl">
@@ -352,56 +434,16 @@ export default function AppDetailSheet({ directoryCards, checks, selection, onSe
                     <div className="px-6 py-6">
                         {connectView ? connectViewContent : server ? <Tabs value={tab} onValueChange={setTab}>
                             <TabsContent value="overview" className="mt-0">{overview}</TabsContent>
-                            <TabsContent value="tools" className="mt-0">
-                                {!server.is_builtin && !!serverTools?.length && <div className="mb-4 flex flex-wrap justify-end gap-2">
-                                    {[true, false].map(enabled => <Button key={String(enabled)} size="sm" variant="outline"
-                                        disabled={!!busy || !deviceSupported || serverTools.every(tool => tool.is_enabled === enabled)}
-                                        onClick={() => void run('正在更新工具开关…', () => invoke('set_connection_tools_enabled', { serverId: server.id, isEnabled: enabled }))}>
-                                        {enabled ? '全部开启' : '全部关闭'}
-                                    </Button>)}
-                                </div>}
-                                <MCPConfig key={server.id} initialServerId={server.id} detailOnly compact
-                                onEditManaged={connection ? () => connection.definition.connection.transport === 'stdio' ? void openPluginConnection(connection.definition) : startConnect(connection) : undefined}
-                                onRefreshManaged={!server.is_builtin ? () => verify(server.id) : undefined} /></TabsContent>
-                            {!server.is_builtin && <TabsContent value="access" className="mt-0 space-y-3"><ToolGrantsButton serverId={server.id} /><AppAssistantAccess serverId={server.id} /></TabsContent>}
-                            {connection && <TabsContent value="settings" className="mt-0 space-y-4">
-                                <Panel title={localMcp || localCli ? '本地工具' : '账号与凭据'} description={localMcp ? '重新配置时会检测本机环境并确认安装版本。' : localCli ? '工具使用本机 CLI 内置资料。' : connection.definition.connection.transport === 'managed_cli' ? '登录凭据由本机 CLI 管理。' : connection.credential_status}>
-                                    <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-                                        <div className="space-y-0.5"><p>{connection.label}</p><p className="text-xs text-muted-foreground">{localCli ? '无需登录' : connection.definition.connection.transport === 'managed_cli' ? 'CLI 用户授权' : authLabel(connection.definition.connection.auth)}</p></div>
-                                        {connection.definition.connection.transport !== 'stdio'
-                                            ? <Button size="sm" variant="outline" onClick={() => startConnect(connection)}>重新配置</Button>
-                                            : <Button size="sm" variant="outline" onClick={() => void openPluginConnection(connection.definition)}>管理能力包本地连接</Button>}
-                                    </div>
-                                </Panel>
-                                {['http', 'http_api'].includes(server.transport_type) && <Panel title="网络" description="调整超时和代理不需要重新授权。">
-                                    <AppTransportSettings key={`${server.id}-${server.timeout}-${server.proxy_enabled}`} server={server} onSaved={() => { toast.success('网络设置已保存'); void refresh().catch(() => {}); }} />
-                                </Panel>}
-                                <Panel danger title="断开连接" description={localMcp ? '断开后，助手将无法调用此连接。已安装的技能和本地文件会保留。' : localCli ? '断开后，助手将停用此连接的工具。已安装的 CLI 和 Skills 会保留。' : connection.definition.connection.transport === 'managed_cli'
-                                    ? '断开会停用这个账号在 AIPP 中的工具。CLI 和 Skills 保留在本机，终端账号可继续使用。'
-                                    : connection.credential_on_device === false
-                                    ? '这台设备没有此连接的凭据，无法撤销服务商授权；断开会停用连接并同步到其他设备。建议在保存凭据的设备上断开。'
-                                    : '断开会停用连接、删除本机凭据，并尝试撤销服务商支持的 OAuth 授权；已执行的操作不会回滚。启用同步时，断开和凭据删除会同步到其他设备。'}>
-                                    {connection.status === 'disconnected'
-                                        ? <p className="text-sm text-muted-foreground">{connection.error ? '上次断开未完成，请在页面顶部重试或选择不撤销授权。' : '此连接已断开。'}</p>
-                                        : <div className="flex justify-end"><Button size="sm" variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/5 hover:text-destructive" disabled={!!busy} onClick={() => void disconnect(connection.server_id)}>{busyIcon('正在断开连接…') ?? <Unplug className="h-4 w-4" />}断开连接</Button></div>}
-                                </Panel>
-                            </TabsContent>}
+                            <TabsContent value="tools" className="mt-0">{toolsContent}</TabsContent>
+                            {accessContent && <TabsContent value="access" className="mt-0">{accessContent}</TabsContent>}
+                            {connection && <TabsContent value="settings" className="mt-0 space-y-4">{connectionSettings}{disconnectPanel}</TabsContent>}
                         </Tabs> : overview}
                         {!server && !connectView && !app && !pluginOverview && <p className="flex items-center gap-2 text-sm text-muted-foreground"><Info className="h-4 w-4" />连接配置已移除。</p>}
                     </div>
                 </ConfigSheetBody>
             </SheetContent>
         </Sheet>
-        <ConfirmDialog isOpen={!!removing} title="删除连接" confirmText={`删除「${removing ? connections.find(c => c.server_id === removing.id)?.label ?? removing.name : ''}」的连接、工具配置和凭据。聊天历史、服务商账号、共享技能和其他连接会保留。`}
-            onCancel={() => { if (!busy) setRemoving(undefined); }}
-            onConfirm={() => {
-                if (!removing || busy) return;
-                const id = removing.id;
-                setBusy('正在删除…');
-                void invoke('delete_mcp_server', { id }).then(async () => { setRemoving(undefined); close(); await refresh(); toast.success('连接已删除'); })
-                    .catch(e => { setRemoving(undefined); toast.error(String(e)); })
-                    .finally(() => setBusy(''));
-            }} />
+        {removeDialog}
         {refreshDialog}
     </>;
 }

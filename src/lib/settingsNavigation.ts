@@ -6,6 +6,7 @@ export type SettingsMenuId =
     | "llm-provider-config"
     | "assistant-config"
     | "butler-config"
+    | "capabilities-config"
     | "mcp-config"
     | "skills-config"
     | "plugins-config"
@@ -42,6 +43,7 @@ const CANONICAL_MENUS = new Set<string>([
     "llm-provider-config",
     "assistant-config",
     "butler-config",
+    "capabilities-config",
     "mcp-config",
     "skills-config",
     "plugins-config",
@@ -61,6 +63,7 @@ const SHORT_MENU_ALIASES: Record<string, SettingsMenuId> = {
     providers: "llm-provider-config",
     assistants: "assistant-config",
     butler: "butler-config",
+    capabilities: "capabilities-config",
     apps: "mcp-config",
     skills: "skills-config",
     plugins: "plugins-config",
@@ -128,6 +131,31 @@ export function resolveConfigNavigation(
     const alias = SHORT_MENU_ALIASES[menu];
     if (alias) {
         return { menu: alias, subNav };
+    }
+    return null;
+}
+
+/**
+ * 能力页合并（需求 306）：桌面端没有「应用与工具」「Skills」菜单，旧入口和深链接落到能力页的
+ * 对应位置（设计稿 §2）。移动端仍保留两个旧菜单，原样打开。
+ */
+const CAPABILITY_LEGACY_ROUTES: Partial<Record<SettingsMenuId, string>> = {
+    "mcp-config": "discover-apps",
+    "skills-config": "installed-skills",
+};
+
+/** Resolve a route and land it on a menu that exists in this window, or null. */
+export function resolveAvailableNavigation(
+    menu: string,
+    subNav: string | undefined,
+    availableMenus: ReadonlySet<string>
+): SettingsNavResolution | null {
+    const resolved = resolveConfigNavigation(menu, subNav);
+    if (!resolved) return null;
+    if (availableMenus.has(resolved.menu)) return resolved;
+    const capability = CAPABILITY_LEGACY_ROUTES[resolved.menu];
+    if (capability && availableMenus.has("capabilities-config")) {
+        return { menu: "capabilities-config", subNav: capability };
     }
     return null;
 }

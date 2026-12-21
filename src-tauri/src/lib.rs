@@ -123,7 +123,7 @@ use crate::api::skill_api::{
     inspect_skill_archive_source, inspect_skill_install_recipe, inspect_skill_install_recipe_file,
     install_official_skill, install_skill_archive_source, install_skill_install_recipe,
     install_skill_install_recipe_file, load_skill_install_recipe_file, open_skill_parent_folder,
-    open_skills_folder, open_source_url, remove_assistant_skill, scan_skills, skill_exists,
+    open_skills_folder, open_source_url, remove_assistant_skill, scan_skills, list_skills, skill_exists,
     toggle_assistant_skill, update_assistant_skill_config,
 };
 use crate::api::system_api::{
@@ -1614,6 +1614,7 @@ pub fn run() {
             list_syntect_themes,
             // Skill commands
             scan_skills,
+            list_skills,
             get_skill_sources,
             get_skill_content,
             get_skills_for_slash_completion,
@@ -1637,6 +1638,11 @@ pub fn run() {
             crate::mcp::apps::directory::get_app_directory_detail,
             crate::mcp::apps::local_mcp::inspect_local_mcp,
             crate::mcp::apps::local_mcp::check_jianying_drafts,
+            crate::mcp::apps::capability::fetch_store_home,
+            crate::mcp::apps::capability::fetch_store_page,
+            crate::mcp::apps::capability::get_skill_bindings,
+            crate::mcp::apps::capability::set_skill_bindings,
+            crate::mcp::apps::capability::get_capability_usage,
             crate::mcp::apps::managed_cli::inspect_managed_cli,
             crate::mcp::apps::managed_cli::install_managed_cli,
             crate::mcp::apps::managed_cli::resume_managed_cli,

@@ -19,12 +19,30 @@ vi.mock("@/hooks/use-platform", () => ({ usePlatform: () => "linux", useIsMobile
 vi.mock("@/services/PluginRuntime", () => ({ pluginRuntime: { loadPlugins: async () => [] } }));
 vi.mock("@/components/config/SettingsSearch", () => ({ default: () => null }));
 vi.mock("@/components/config/LLMProviderConfig", () => ({ default: () => null }));
+vi.mock("@/components/config/capabilities/CapabilitiesConfig", () => ({
+    default: ({ subNav }: { subNav?: string }) => <div>{subNav}</div>,
+}));
 vi.mock("@/components/config/AssistantConfig", () => ({
     default: ({ subNav, onSubNavConsumed }: { subNav?: string; onSubNavConsumed: () => void }) =>
         <button onClick={onSubNavConsumed}>{subNav ?? "助手列表"}</button>,
 }));
 
 afterEach(clearAllMockHandlers);
+
+it("should route legacy desktop settings requests to the matching capability tabs", async () => {
+    let pending: { menu: string } | null = { menu: "skills-config" };
+    mockInvokeHandler("take_config_navigation", () => {
+        const target = pending;
+        pending = null;
+        return target;
+    });
+    render(<ConfigWindow />);
+    expect(await screen.findByText("installed-skills")).toBeVisible();
+    expect(screen.getByRole("button", { name: "能力" })).toHaveAttribute("aria-current", "page");
+    pending = { menu: "mcp-config" };
+    await act(() => emit("config-navigation-pending"));
+    expect(await screen.findByText("discover-apps")).toBeVisible();
+});
 
 it.each([true, false])("selects the Butler menu when settings navigation arrives before mount: %s", async beforeMount => {
     const destination = { menu: "butler-config", showRequestId: "first" };

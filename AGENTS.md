@@ -12,7 +12,9 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 **升级后弹窗**：仅在升级且本机上次版本与当前版本的主版本号或次版本号变化时，自动展示一次目标系列亮点。必须比较前后两版的 `X.Y`，不能只看目标的第三段是否为 0。例：`1.9.2 → 1.10.3` 弹，`1.10.2 → 1.10.3` 不弹。首次安装、重复打开、降级均不弹。关于页可手动重看系列亮点。
 
-**应用与工具**：`ConnectedAppsConfig` 合并内置工具、本地 MCP 与 aipp-helper `/api/apps` 声明目录。目录连接复用 `mcp_server.id`；元数据在 `mcp/apps`，秘密在系统钥匙串，HTTP 传输在 Rust 解析凭据引用。不得将引用当认证头发送、把秘密回填普通配置，或绕过已断开连接的启用约束。现有助手/工具权限继续生效，本期不做账号权限矩阵。协议与边界见 [应用目录协议](./docs/connected-apps-protocol.md)。
+**能力页**（需求 306）：桌面端 `config/capabilities/CapabilitiesConfig` 把应用与技能合并成一个「能力」入口，发现页走 helper `/api/v2`，旧菜单 `mcp-config` / `skills-config` 及其深链接由 `settingsNavigation` 映射过来；移动端仍是 `ConnectedAppsConfig` + `SkillsConfig`。技能列表刷新用 `list_skills`（`scan_skills` 会发 `skills-registry-changed`，监听它再调会死循环）。见 [能力页](./docs/product/24-能力页.md)。
+
+**应用连接**：移动端 `ConnectedAppsConfig` 和能力页的应用详情合并内置工具、本地 MCP 与 aipp-helper `/api/apps` 声明目录。目录连接复用 `mcp_server.id`；元数据在 `mcp/apps`，秘密在系统钥匙串，HTTP 传输在 Rust 解析凭据引用。不得将引用当认证头发送、把秘密回填普通配置，或绕过已断开连接的启用约束。现有助手/工具权限继续生效，本期不做账号权限矩阵。协议与边界见 [应用目录协议](./docs/connected-apps-protocol.md)。
 
 **外部工具授权**：`mcp/tool_grants.rs` 按本机助手、连接、工具定义、会话或独立定时任务及精确参数匹配。普通调用在 `tool_review`、原生调用在 `acp_mcp_bridge/provenance`、定时任务在 `scheduler/gate` 接入。只允许核实后的外部目标，不能给动态入口、内置操作或保险箱授予该权限。仅用户界面可管理规则，助手及主动整理不得扩大授权。见[工具授权](./docs/product/04-MCP工具系统.md#工具授权)。
 
@@ -84,7 +86,7 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 ## Essential Build Commands
 
-**GitHub Agent 插件包**（界面名「能力包」，应用与工具页不出现「插件」二字；「插件」只指设置 → 插件里的 AIPP 插件）：`mcp/apps/bundles` 管理 marketplace、完整包文件、固定提交更新与回退，`AgentPluginsConfig` 在应用详情内展示介绍、应用与 Skills；高级来源管理从添加菜单进入。目录/详情/下载统一请求 aipp-helper `/api/agent-plugins`，客户端不直连 GitHub；helper 随版本发布预解析详情，归档随 helper 发布并流式下发。插件 Skills/commands 使用 `agent_plugin` 来源；HTTP/stdio 连接复用应用凭据链。stdio 必须经 bundles/runtime 的结构化 argv/cwd/环境变量及摘要校验，不能把其 command 标记当 shell 命令运行；MCP 表单请求复用对话审批 UI。与原 JavaScript 插件分离；不能把平台私有连接器 ID 或未适配的宿主扩展标成可用。见 [GitHub 插件包](./docs/product/21-GitHub插件包.md)。
+**GitHub Agent 插件包**（界面名「能力包」，能力页和应用与工具页不出现「插件」二字；「插件」只指设置 → 插件里的 AIPP 插件）：`mcp/apps/bundles` 管理 marketplace、完整包文件、固定提交更新与回退，`AgentPluginsConfig` 在应用详情内展示介绍、应用与 Skills；高级来源管理从添加菜单进入。目录/详情/下载统一请求 aipp-helper `/api/agent-plugins`，客户端不直连 GitHub；helper 随版本发布预解析详情，归档随 helper 发布并流式下发。插件 Skills/commands 使用 `agent_plugin` 来源；HTTP/stdio 连接复用应用凭据链。stdio 必须经 bundles/runtime 的结构化 argv/cwd/环境变量及摘要校验，不能把其 command 标记当 shell 命令运行；MCP 表单请求复用对话审批 UI。与原 JavaScript 插件分离；不能把平台私有连接器 ID 或未适配的宿主扩展标成可用。见 [GitHub 插件包](./docs/product/21-GitHub插件包.md)。
 
 **genai 依赖**：AIPP 不内嵌 genai 源码，通过 `src-tauri/Cargo.toml` 的 GitHub Git 依赖和固定 `rev` 使用独立 `xieisabug/rust-genai` 仓库。Provider/协议实现与缓存协议补丁在该独立项目维护；AIPP 保留应用配置、持久化与使用策略。更新依赖前先推送库提交，再更新 `rev` 与 `Cargo.lock`，不得提交依赖本机目录的路径配置。
 
