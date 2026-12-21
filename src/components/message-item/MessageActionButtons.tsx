@@ -186,7 +186,7 @@ const MessageActionButtons: React.FC<MessageActionButtonsProps> = ({
     return (
         <div
             data-aipp-slot="message-action-bar"
-            className={`${isTokenTooltipOpen || isExportDialogOpen ? "flex" : "hidden group-hover:flex"} z-10 items-center absolute -bottom-9 py-3 px-4 box-border h-10 rounded-[21px] border border-border bg-background ${isUserMessage ? "right-0" : "left-0"}`}
+            className={`${isTokenTooltipOpen || isExportDialogOpen ? "flex" : "hidden group-hover:flex"} z-20 items-center absolute -bottom-9 py-3 px-4 box-border h-10 rounded-[21px] border border-border bg-background ${isUserMessage ? "right-0" : "left-0"}`}
         >
             {showEditRegenerate && onEdit && (
                 <IconButton icon={<Edit2 size={16} className="text-icon" />} onClick={onEdit} title="编辑消息" />

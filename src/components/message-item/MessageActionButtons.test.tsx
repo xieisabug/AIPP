@@ -56,6 +56,8 @@ describe("MessageActionButtons", () => {
         const { bar } = renderInBubble();
         expect(bar.className).toContain("hidden group-hover:flex");
         expect(bar.className).toContain("absolute -bottom-9");
+        // 桌面输入框在消息列表之后渲染，层级为 10，同层时会挡住悬浮按钮。
+        expect(bar).toHaveClass("z-20");
         expect(bar.className).not.toContain("aipp-mobile-action-bar");
     });
 
