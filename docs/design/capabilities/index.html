@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>能力页原型 · 第三版</title></head><body>
+<style>
+.cs{font:13px/1.5 system-ui,-apple-system,Segoe UI,Microsoft YaHei,sans-serif;color:#18181b;background:#f4f4f5;padding-bottom:14px}
+.cs *{box-sizing:border-box}.cs button{font:inherit;cursor:pointer}.cs input{font:inherit}
+.demo{display:flex;gap:6px;flex-wrap:wrap;align-items:center;background:#18181b;color:#e4e4e7;padding:8px 12px}
+.demo b{color:#fff;margin-right:6px}.demo button{background:#27272a;color:#e4e4e7;border:1px solid #3f3f46;border-radius:6px;padding:3px 10px}.demo .dh{color:#a1a1aa;margin-left:4px}
+.note{margin:10px 12px;padding:10px 14px;border:1px dashed #a1a1aa;border-radius:8px;background:#fafafa;color:#3f3f46}.note ul{margin:4px 0 0;padding-left:18px}
+.win{margin:0 12px;height:760px;background:#fff;border:1px solid #d4d4d8;border-radius:12px;display:grid;grid-template-columns:150px 1fr;grid-template-rows:100%;overflow:hidden;position:relative}
+.nav{background:#fafafa;border-right:1px solid #e4e4e7;padding:14px 8px}.nav .g{font-size:11px;color:#a1a1aa;margin:12px 8px 4px}.nav .it{padding:6px 10px;border-radius:6px;color:#52525b}.nav .it.on{background:#e4e4e7;color:#18181b;font-weight:600}
+#cs-store{overflow:auto;position:relative;min-width:0}#cs-ovl{position:absolute;inset:0;z-index:25}#cs-ovl:empty{display:none}
+.in{max-width:1000px;margin:0 auto;padding:18px 28px 48px;position:relative}
+.mut{color:#71717a}.sm{font-size:12px}.tiny{font-size:12px;color:#a1a1aa;margin-top:8px}.tx{flex:1;min-width:0}
+.nm{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.nm1{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sb1{color:#71717a;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ic{display:flex;align-items:center;justify-content:center;font-weight:700;flex:none;box-shadow:0 1px 2px rgba(0,0,0,.08),0 4px 10px rgba(0,0,0,.06)}
+.ic.dark{background:linear-gradient(145deg,#3f3f46,#18181b);color:#fff}.ic.light{background:#fff;border:1px solid #e4e4e7;color:#18181b}.ic.mid{background:linear-gradient(145deg,#a1a1aa,#52525b);color:#fff}.ic.sk{background:linear-gradient(145deg,#fafafa,#d4d4d8);color:#3f3f46}.ic.av{background:linear-gradient(145deg,#e4e4e7,#a1a1aa);color:#18181b}
+.head{display:flex;align-items:center;gap:12px}.head h1{font-size:22px;margin:0;flex:1}
+.seg{display:flex;background:#f4f4f5;border-radius:999px;padding:3px}.seg button{border:0;background:transparent;border-radius:999px;padding:4px 14px;color:#52525b}.seg button.on{background:#fff;color:#18181b;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.bd{display:inline-block;min-width:16px;height:16px;line-height:16px;border-radius:8px;background:#18181b;color:#fff;font-size:10px;margin-left:5px;text-align:center;padding:0 4px}
+.ib{width:34px;height:34px;border-radius:10px;border:1px solid #e4e4e7;background:#fff}
+.sr{margin-top:14px;display:flex;align-items:center;gap:8px;background:#f4f4f5;border-radius:999px;padding:0 16px;color:#a1a1aa}.sr input{flex:1;border:0;background:transparent;outline:0;padding:9px 0;color:#18181b}
+.chips{display:flex;gap:6px;margin-top:12px;align-items:center;flex-wrap:wrap}.chip{border:1px solid #e4e4e7;background:#fff;border-radius:999px;padding:3px 14px;color:#52525b}.chip.on{background:#18181b;color:#fff;border-color:#18181b}.hint{margin-left:auto;font-size:12px;color:#a1a1aa}
+.pill{border:0;border-radius:999px;padding:4px 16px;background:#f4f4f5;color:#18181b;font-weight:600;font-size:12px;white-space:nowrap;position:relative;overflow:hidden;display:inline-block}
+.pill.pri{background:#18181b;color:#fff}.pill.off{background:transparent;color:#a1a1aa;font-weight:500;padding-left:6px;padding-right:6px}.pill.big{padding:7px 22px;font-size:13px}.pill.ghost{background:#f4f4f5}
+.pill.prog{background:#e4e4e7;min-width:96px;text-align:center}.pill.prog i{position:absolute;left:0;top:0;bottom:0;background:#a1a1aa;transition:width .4s}.pill.prog b{position:relative;font-weight:600}.pill.wait{background:#fff;box-shadow:inset 0 0 0 1.5px #18181b}
+.hero{display:grid;grid-template-columns:1.15fr 1fr;border:1px solid #e4e4e7;border-radius:18px;overflow:hidden;margin-top:18px;cursor:pointer;height:280px;animation:csf .35s ease}@keyframes csf{from{opacity:.35}to{opacity:1}}
+.hv{position:relative;background:radial-gradient(circle at 35% 35%,#fafafa,#e4e4e7 60%,#d4d4d8)}.fl{position:absolute}.hc{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)}
+.ht{padding:28px;display:flex;flex-direction:column;justify-content:center}.eb{font-size:11px;color:#71717a;letter-spacing:.04em;font-weight:600}.ht h2{font-size:24px;margin:4px 0 6px}.ht p{color:#52525b;margin:0 0 8px}.inc{font-size:12px;color:#71717a;margin-bottom:14px}
+.dots{display:flex;gap:6px;justify-content:center;margin-top:10px}.dots i{width:6px;height:6px;border-radius:3px;background:#d4d4d8;cursor:pointer}.dots i.on{width:18px;background:#18181b}
+.stories{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:20px}.story{cursor:pointer}.sv{height:110px;border-radius:14px;display:flex;align-items:center;justify-content:center}
+.sv0{background:linear-gradient(135deg,#27272a,#52525b)}.sv1{background:linear-gradient(135deg,#e4e4e7,#a1a1aa)}.sv2{background:linear-gradient(135deg,#52525b,#a1a1aa)}.sv .ic{margin:0 -8px;box-shadow:0 6px 14px rgba(0,0,0,.2)}.story .t{font-size:15px;font-weight:600}.story .s{color:#71717a}
+.sh{margin-top:30px}.shh{display:flex;align-items:center;gap:12px}.sh h3{font-size:17px;margin:0;flex:1}.sh .sub{color:#71717a;margin:2px 0 10px}.ar{color:#a1a1aa;font-weight:400;font-size:18px;margin-left:2px}
+.rank{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px 28px}.rch{font-weight:600;color:#3f3f46;padding:4px 0 6px;border-bottom:1px solid #e4e4e7;cursor:pointer;display:flex;align-items:center}
+.rk{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #f4f4f5;cursor:pointer}.no{width:16px;text-align:center;font-weight:700;color:#a1a1aa;font-size:14px;flex:none}.rank>div>.rk:nth-child(-n+4) .no{color:#18181b}
+.sort{display:flex;gap:2px;background:#f4f4f5;border-radius:8px;padding:2px}.sort button{border:0;background:none;border-radius:6px;padding:2px 10px;color:#71717a;font-size:12px}.sort button.on{background:#fff;color:#18181b;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.tabsec{margin-top:34px}.tabs{display:flex;align-items:center;gap:22px;border-bottom:1px solid #e4e4e7}.tb{border:0;background:none;padding:6px 0 10px;font-size:16px;font-weight:600;color:#a1a1aa;border-bottom:2px solid transparent;margin-bottom:-1px}.tb.on{color:#18181b;border-bottom-color:#18181b}.cnt{font-size:12px;font-weight:500;margin-left:5px;color:#a1a1aa}.sp{flex:1}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;margin-top:12px}
+.card{border:1px solid #e4e4e7;border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:8px;cursor:pointer;background:#fff;transition:box-shadow .15s,border-color .15s}.card:hover{border-color:#d4d4d8;box-shadow:0 4px 14px rgba(0,0,0,.06)}
+.ch{display:flex;gap:10px;align-items:center}.ty{font-size:12px;color:#a1a1aa;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.ds{color:#52525b;font-size:12px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:36px}
+.cf{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid #f4f4f5;padding-top:8px;margin-top:auto}.ft{font-size:12px;color:#71717a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.empty{padding:40px 0;text-align:center;color:#a1a1aa}
+.lr{display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid #f4f4f5;cursor:pointer}.badge{font-size:11px;border:1px solid #d4d4d8;border-radius:4px;padding:0 6px;color:#52525b;margin-left:6px;font-weight:400}.chev{color:#a1a1aa;font-size:18px;margin-left:4px}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:0 28px}.g2c{display:grid;grid-template-columns:1fr 1fr;gap:10px}.grp{margin-top:22px}.grp h3{font-size:14px;margin:0 0 2px;color:#3f3f46}
+.lt{display:flex;align-items:baseline;gap:12px;margin-top:20px}.lt h2{margin:0;font-size:18px}.back{color:#52525b;cursor:pointer;display:inline-block;margin-top:14px}
+.dhd{display:flex;gap:16px;align-items:center;margin-top:12px;padding-bottom:18px;border-bottom:1px solid #e4e4e7}.dn{font-size:20px;font-weight:700}.dty{font-size:12px;color:#a1a1aa;margin-top:2px}
+.act{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}.dg{display:grid;grid-template-columns:minmax(0,1fr) 240px;gap:28px}
+.sec{margin-top:22px}.sec h3{font-size:15px;margin:0 0 10px}.dcard{border:1px solid #e4e4e7;border-radius:12px;padding:10px 12px;display:flex;gap:10px;align-items:center;cursor:pointer}.status{font-size:12px;color:#52525b;white-space:nowrap}
+.kv{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid #f4f4f5}.kv>span:first-child{color:#71717a;flex:none}.kv>span:last-child{text-align:right;word-break:break-all}
+.ab{border:1px solid #e4e4e7;border-radius:12px;padding:10px 14px;margin-top:22px}.ab+.ab{margin-top:12px}.ab .kv:last-child{border-bottom:0}.at{font-size:12px;font-weight:600;color:#71717a;margin-bottom:2px}.ab a{text-decoration:underline;cursor:pointer}
+.lk{padding:7px 0;cursor:pointer;border-bottom:1px solid #f4f4f5}.lk:last-child{border-bottom:0}.lk:hover{text-decoration:underline}.lk.dz{color:#71717a}
+.quote{background:#fafafa;border-radius:10px;padding:12px 14px;color:#3f3f46}.mono{font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.ck{width:16px;height:16px;border:1.5px solid #a1a1aa;border-radius:4px;flex:none;display:flex;align-items:center;justify-content:center;font-size:11px;color:#fff}.ck.on{background:#18181b;border-color:#18181b}.ck.on::after{content:'✓'}
+.ibar{background:#fafafa;border:1px solid #e4e4e7;border-radius:10px;padding:10px 14px;margin-top:16px;color:#52525b}
+.ctx{position:sticky;top:0;z-index:5;background:#18181b;color:#fff;padding:10px 28px;display:flex;align-items:center;gap:12px}.ctx .m{color:#a1a1aa}.ctx button{margin-left:auto;background:#fff;color:#18181b;border:0;border-radius:999px;padding:4px 14px;font-weight:600}
+.menu{position:absolute;right:28px;top:58px;background:#fff;border:1px solid #e4e4e7;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:4px;width:200px;z-index:6}.menu div{padding:7px 10px;border-radius:6px;cursor:pointer}.menu div:hover{background:#f4f4f5}.menu hr{border:0;border-top:1px solid #e4e4e7;margin:4px 0}
+.mask{position:absolute;inset:0;background:rgba(0,0,0,.28);display:flex;align-items:center;justify-content:center}.dlg{background:#fff;border-radius:14px;width:440px;padding:20px;box-shadow:0 12px 32px rgba(0,0,0,.2)}.dlg h2{font-size:16px;margin:0 0 4px}.dlg p{color:#71717a;margin:0 0 10px}
+.step{display:flex;gap:10px;align-items:center;padding:7px 0}.dot{width:18px;height:18px;border-radius:50%;border:1.5px solid #a1a1aa;font-size:11px;display:flex;align-items:center;justify-content:center;flex:none}.dot.ok{background:#18181b;border-color:#18181b;color:#fff}.dot.wait{border:2px solid #18181b}.dact{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.toast{position:absolute;left:50%;bottom:24px;transform:translate(-50%,20px);opacity:0;transition:.25s;background:#18181b;color:#fff;border-radius:999px;padding:8px 18px;z-index:30;pointer-events:none;white-space:nowrap}.toast.on{opacity:1;transform:translate(-50%,0)}
+@media (max-width:860px){.dg{grid-template-columns:1fr}.win{grid-template-columns:1fr}.nav{display:none}.hero{grid-template-columns:1fr;height:auto}.hv{height:160px}.stories{grid-template-columns:1fr 1fr}.g2,.g2c{grid-template-columns:1fr}.hint{display:none}}
+</style>
+<div class="cs">
+<div class="demo"><b>能力商店 · 第三版</b><button onclick="setCtx(false)">发现首页</button><button onclick="setCtx(false);go('detail','t1')">助手详情</button><button onclick="setCtx(false);go('detail','a1')">应用详情</button><button onclick="setCtx(false);go('detail','s1')">技能详情</button><button onclick="setCtx(false);go('installed')">已安装</button><button onclick="setCtx(true)">从助手页「添加能力」进入</button><button onclick="reset()">重置</button><span class="dh">都能点；试试「会议纪要助手」的「添加」</span></div>
+<div class="note"><b>这版改了什么</b><ul>
+<li>推荐区保留精选大图（会自动轮播）和专题卡，新增「排行榜」：助手、应用、技能各一列，可切「本周热门 / 新上架」，列标题点进去就是对应标签页的排序结果</li>
+<li>下面改成「助手 / 应用 / 技能」三个标签页，每页有分类和排序（推荐、最热、最新），去掉了混排的「办公协作」货架</li>
+<li>三类用同一种卡片、同一种详情页。详情左边固定按「简介 → 包含 → 使用情况 → 设置 → 相关」排列，右边固定是「信息」和「管理」，没有内容的区块就不显示</li>
+<li>「已安装」保留顶部的「需要处理」，加入模板更新；下面同样按三类分标签</li>
+<li>搜索框可以输入，结果按类型分组；「为周报助手添加能力」的交互保持不变</li></ul></div>
+<div class="win" id="cs-win"><div class="nav"><div class="g">core</div><div class="it">助手</div><div class="it">总管家</div><div class="g">capabilities</div><div class="it on">能力</div><div class="it">插件</div><div class="g">其他设置</div><div class="it">模型</div><div class="it">通用</div><div class="it">…</div></div><div id="cs-store"></div><div id="cs-ovl"></div><div id="cs-toast" class="toast"></div></div>
+</div>
+<script>
+const I0={
+t1:{k:'tpl',n:'周报助手',s:'汇总本周进展，按模板生成周报草稿',av:'周',deps:['s1','s5','a1','b1'],added:1,v:'1.2',tupd:'1.3',cat:'办公',hot:3280,date:'2026-11-02',d:'每周五汇总任务进展、风险和下周计划，按团队模板生成周报草稿，写好后同步到 Notion。'},
+t2:{k:'tpl',n:'会议纪要助手',s:'整理会议记录，同步到飞书文档',av:'会',deps:['s6','a3'],added:0,v:'1.0',cat:'办公',hot:2140,date:'2026-11-20',d:'把会议转写整理成要点、决议和待办，按负责人分好，再写进飞书文档。'},
+t3:{k:'tpl',n:'资料研究员',s:'多来源检索，输出带引用的报告',av:'研',deps:['s7','b1'],added:0,v:'1.1',cat:'研究',hot:1890,date:'2026-10-11',d:'围绕一个问题检索多个来源，交叉核对后写成带引用的报告。'},
+t4:{k:'tpl',n:'PR 审查员',s:'审查 GitHub PR，给出能直接改的建议',av:'审',deps:['a2','b1'],added:0,v:'0.9',cat:'开发',hot:1460,date:'2026-12-03',d:'读取 PR 的改动和讨论，按团队规范逐条给出修改建议。'},
+t5:{k:'tpl',n:'表格分析师',s:'清洗 Excel 数据，生成图表和结论',av:'表',deps:['s8'],added:0,v:'1.0',cat:'数据',hot:980,date:'2026-12-08',d:'读入表格后自动清洗、透视，生成图表和一段结论。'},
+t6:{k:'tpl',n:'日程管家',s:'查空闲时间、约会议、会前提醒',av:'日',deps:['a5','s5'],added:0,v:'1.0',cat:'办公',hot:760,date:'2026-12-10',d:'查看各方空闲时间，约好会议，并在会前提醒你准备材料。'},
+a1:{k:'app',n:'Notion',s:'搜索、整理和编辑 Notion 页面',ic:'N',tone:'light',pack:['知识整理','会议准备','资料研究','需求实施'],inst:1,conn:1,users:['周报助手','写作助手','会议纪要助手'],v:'2.3.0',upd:'2.4.0',cat:'办公',hot:5120,date:'2026-12-09'},
+a2:{k:'app',n:'GitHub',s:'查看仓库、Issue 和 PR',ic:'G',tone:'dark',pack:['PR 审查','Issue 整理','发布说明'],inst:0,v:'1.4.0',cat:'开发',hot:4380,date:'2026-11-28'},
+a3:{k:'app',n:'飞书',s:'文档、日程和消息',ic:'飞',tone:'mid',inst:1,conn:0,users:[],v:'1.2.0',cat:'办公',hot:3960,date:'2026-11-15'},
+a4:{k:'app',n:'Linear',s:'跟踪 Issue 和迭代',ic:'L',tone:'dark',inst:0,v:'1.0.3',cat:'开发',hot:1210,date:'2026-12-06'},
+a5:{k:'app',n:'Google 日历',s:'查看空闲时间、安排会议',ic:'31',tone:'light',inst:0,v:'1.1.0',cat:'办公',hot:2650,date:'2026-10-30'},
+a7:{k:'app',n:'Figma',s:'读取设计稿和评论',ic:'F',tone:'mid',inst:0,v:'0.8.0',cat:'开发',hot:1730,date:'2026-12-01'},
+a8:{k:'app',n:'Jira',s:'查询和更新工单',ic:'J',tone:'light',inst:0,v:'2.0.1',cat:'开发',hot:1420,date:'2026-09-20'},
+a9:{k:'app',n:'Google Drive',s:'搜索、上传和分享文件',ic:'D',tone:'dark',inst:0,v:'1.3.0',cat:'办公',hot:2210,date:'2026-10-05'},
+a10:{k:'app',n:'PostgreSQL',s:'只读查询数据库，生成报表',ic:'Pg',tone:'mid',inst:0,v:'1.0.0',cat:'数据',hot:1650,date:'2026-11-11'},
+a6:{k:'app',n:'my-postgres',s:'自定义连接 · stdio',ic:'P',tone:'mid',inst:1,conn:1,users:['代码助手'],custom:1,v:'',cat:'数据'},
+s1:{k:'skill',n:'周报撰写',s:'按模板汇总本周工作',inst:1,bound:['周报助手','写作助手'],v:'1.1',cat:'办公',hot:2870,date:'2026-11-02'},
+s2:{k:'skill',n:'PDF 处理',s:'提取、合并、填写 PDF',inst:0,bound:[],v:'2.0',cat:'办公',hot:4410,date:'2026-08-14'},
+s3:{k:'skill',n:'代码审查',s:'~/.claude/skills/code-review',inst:1,local:1,bound:[],v:'',cat:'开发'},
+s4:{k:'skill',n:'Notion 知识整理',s:'把零散笔记整理成知识库',inst:1,from:'a1',bound:['周报助手'],v:'2.3.0',cat:'办公'},
+s5:{k:'skill',n:'日程整理',s:'把日程整理成时间线',inst:0,bound:[],v:'1.0',cat:'办公',hot:1320,date:'2026-11-02'},
+s6:{k:'skill',n:'会议整理',s:'从转写中提炼要点和待办',inst:0,bound:[],v:'1.2',cat:'办公',hot:1980,date:'2026-11-20'},
+s7:{k:'skill',n:'引用核查',s:'逐条核对来源和原文',inst:0,bound:[],v:'1.0',cat:'研究',hot:870,date:'2026-10-11'},
+s8:{k:'skill',n:'Excel 表格',s:'读写、清洗和分析表格',inst:0,bound:[],v:'1.3',cat:'数据',hot:3650,date:'2026-09-01'},
+s9:{k:'skill',n:'PPT 制作',s:'按大纲生成演示文稿',inst:0,bound:[],v:'1.0',cat:'办公',hot:2990,date:'2026-12-07'},
+s10:{k:'skill',n:'文献综述',s:'按主题归纳多篇论文',inst:0,bound:[],v:'0.9',cat:'研究',hot:640,date:'2026-12-04'},
+b1:{k:'builtin',n:'网页搜索',s:'AIPP 内置工具',ic:'搜',tone:'light',inst:1,conn:1}
+};
+let I,S;
+const TY={tpl:'助手',app:'应用',skill:'技能',builtin:'内置工具'};
+const CATS=['全部','办公','开发','研究','数据'];
+const ASS=['周报助手','写作助手','会议纪要助手','默认助手','代码助手'];
+const CA='周报助手';
+const FP=[[9,14,-8,52],[74,9,7,46],[12,64,6,42],[76,62,-6,50],[47,80,3,34],[40,5,-4,30]];
+const HS=[{id:'t1',eb:'精选 · 助手',fl:['a1','s1','s5','b1','a3','s4']},{id:'a1',eb:'新版本 · 应用',fl:['s4','t1','s1','t2','a3','s6'],t:'Notion 2.4',p:'新增「会议准备」技能，页面搜索更快。你已安装，3 个助手在用。'},{id:'t3',eb:'编辑推荐 · 助手',fl:['s7','b1','a9','s2','a1','s10']}];
+const ST=[{e:'新手必备',t:'3 个助手，开箱即用',s:'添加后直接开始对话',ic:['t1','t2','t3']},{e:'连接工作区',t:'把文档和日程接进来',s:'Notion、飞书、Google 日历',ic:['a1','a3','a5']},{e:'刚上架',t:'表格分析师、日程管家',s:'本周新上架的 2 个助手',ic:['t5','t6']}];
+const HINT={tpl:'配好的角色说明加所需能力，添加后在「助手」页管理，可以添加多次',app:'连接外部服务；带技能的应用会把配套技能一起装好',skill:'单独的做事方法，装好后在详情里选择给哪些助手用'};
+function init(){I=JSON.parse(JSON.stringify(I0));S={view:'home',id:null,tab:'tpl',itab:'app',cat:'全部',sort:'推荐',rk:'hot',q:'',slide:0,ctx:false,adding:{},dlg:null,menu:false,hist:[],bound:new Set(['a1','s1','s4','b1'])}}
+const $=s=>document.querySelector(s);
+const ev=e=>e.stopPropagation();
+const fmt=n=>n>=1000?(n/1000).toFixed(1)+'k':String(n);
+const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+function toast(t){const el=$('#cs-toast');el.textContent=t;el.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>el.classList.remove('on'),2400)}
+function go(v,id){S.hist.push({view:S.view,id:S.id});S.view=v;S.id=id||null;S.menu=false;R();$('#cs-store').scrollTop=0}
+function back(){const h=S.hist.pop()||{view:'home',id:null};S.view=h.view;S.id=h.id;R();$('#cs-store').scrollTop=0}
+function setCtx(v){S.ctx=v;S.view='home';S.id=null;S.hist=[];S.menu=false;S.q='';S.tab=v?'app':'tpl';S.cat='全部';S.sort='推荐';R();$('#cs-store').scrollTop=0}
+function reset(){init();R();$('#cs-store').scrollTop=0}
+const tabsOn=()=>S.ctx?['app','skill']:['tpl','app','skill'];
+const cat=t=>Object.keys(I).filter(k=>I[k].k===t&&!I[k].custom&&!I[k].local&&!I[k].from);
+function sorted(ids,s){const a=ids.slice();if(s==='最热')a.sort((x,y)=>I[y].hot-I[x].hot);if(s==='最新')a.sort((x,y)=>I[y].date.localeCompare(I[x].date));return a}
+function icon(id,z){const x=I[id];const t=x.k==='tpl'?'av':x.k==='skill'?'sk':(x.tone||'mid');const r=x.k==='tpl'?'50%':Math.round(z*.26)+'px';const ch=x.av||x.ic||x.n[0];const fs=Math.round(z*(ch.length>1?.32:.42));return `<div class="ic ${t}" style="width:${z}px;height:${z}px;border-radius:${r};font-size:${fs}px">${ch}</div>`}
+const mic=(ch,z)=>`<div class="ic sk" style="width:${z}px;height:${z}px;border-radius:${Math.round(z*.26)}px;font-size:${Math.round(z*.42)}px">${ch}</div>`;
+const avs=n=>`<div class="ic av" style="width:28px;height:28px;border-radius:50%;font-size:12px">${n[0]}</div>`;
+function typeLine(id){const x=I[id];if(x.k==='tpl')return '助手 · '+x.cat;if(x.k==='builtin')return '内置工具';if(x.k==='app')return x.custom?'自定义连接':x.pack?'应用 · 含 '+x.pack.length+' 个技能':'应用';return x.local?'本地技能':x.from?'技能 · 来自 '+I[x.from].n:'技能'}
+function src(id){const x=I[id];if(x.custom)return '本机';if(x.local)return x.s;if(x.from)return '由 '+I[x.from].n+' 管理';if(x.k==='builtin')return 'AIPP 内置';return 'AIPP 官方'}
+function foot(id){const x=I[id];if(x.k==='tpl')return x.added?'你已添加 '+x.added+' 个':fmt(x.hot)+' 人添加';return x.hot?fmt(x.hot)+' 次安装':src(id)}
+function depSt(d){const y=I[d];if(y.k==='builtin')return '内置';if(!y.inst)return '将安装';if(y.k==='app'&&!y.conn)return '需要连接';return '已有 · 复用'}
+function pill(id,big){const x=I[id];const c='pill'+(big?' big':'');
+ if(x.k==='tpl'){const a=S.adding[id];
+  if(a){if(a.block)return `<button class="${c} wait" onclick="ev(event);openBlock('${id}')">等待连接</button>`;return `<span class="${c} prog"><i style="width:${a.p}%"></i><b>添加中 ${Math.min(99,a.p)}%</b></span>`}
+  return `<button class="${c} pri" onclick="ev(event);addTpl('${id}')">添加</button>`}
+ if(S.ctx){if(x.inst&&S.bound.has(id))return `<span class="${c} off">已在助手中</span>`;return `<button class="${c}${x.inst?'':' pri'}" onclick="ev(event);bind('${id}')">${x.inst?'添加':'安装并添加'}</button>`}
+ if(x.k==='builtin')return `<span class="${c} off">内置</span>`;
+ if(!x.inst)return `<button class="${c}" onclick="ev(event);install('${id}')">安装</button>`;
+ if(x.k==='app'&&!x.conn)return `<button class="${c} pri" onclick="ev(event);connect('${id}')">连接</button>`;
+ if(x.upd)return `<button class="${c} pri" onclick="ev(event);upd('${id}')">更新</button>`;
+ return `<span class="${c} off">已安装</span>`}
+function addTpl(id){if(S.adding[id])return;const x=I[id];const blk=x.deps.find(d=>I[d].k==='app'&&!(I[d].inst&&I[d].conn));S.adding[id]={p:8,block:null};RB();
+ const t=setInterval(()=>{const a=S.adding[id];if(!a){clearInterval(t);return}a.p+=23;
+  if(blk&&a.p>=54&&!a.waited){a.waited=1;a.block=blk;clearInterval(t);S.dlg=id;RB();return}
+  if(a.p>=100){clearInterval(t);finish(id);return}RB()},450)}
+function openBlock(id){S.dlg=id;RB()}
+function closeDlg(){S.dlg=null;RB()}
+function doConnect(id){const a=S.adding[id];const y=I[a.block];y.inst=1;y.conn=1;a.block=null;a.p=80;S.dlg=null;RB();toast('已连接 '+y.n+'（预览里跳过了授权页）');setTimeout(()=>finish(id),800)}
+function finish(id){const x=I[id];if(!S.adding[id])return;delete S.adding[id];x.deps.forEach(d=>{const y=I[d];y.inst=1;if(y.k==='app'){y.conn=1;y.users=y.users||[];if(!y.users.includes(x.n))y.users.push(x.n)}if(y.k==='skill'&&!y.bound.includes(x.n))y.bound.push(x.n)});x.added++;R();toast(x.added>1?'又添加了一个「'+x.n+'」，现在共 '+x.added+' 个':'已添加「'+x.n+'」，在助手页可以找到它')}
+function install(id){const y=I[id];y.inst=1;if(y.k==='app'){y.conn=0;y.users=y.users||[]}R();toast(y.k==='app'?'已安装 '+y.n+(y.pack?' 和 '+y.pack.length+' 个配套技能':'')+'，连接后就能用':'已安装「'+y.n+'」，点开可以选择给哪些助手用')}
+function connect(id){I[id].conn=1;R();toast('已连接 '+I[id].n+'（预览里跳过了授权页）')}
+function upd(id){const x=I[id];toast('更新前会列出在用的 '+(x.users||[]).length+' 个助手；预览里直接更新');x.prev=x.v;x.v=x.upd;x.upd=null;R()}
+function tupd(id){toast('模板更新会逐项对比你改过的地方，确认后再更新（这里没画）')}
+function bind(id){const y=I[id];if(!y.inst){y.inst=1;if(y.k==='app')y.conn=0}S.bound.add(id);if(y.k==='skill'&&!y.bound.includes(CA))y.bound.push(CA);if(y.k==='app'){y.users=y.users||[];if(!y.users.includes(CA))y.users.push(CA)}R();toast(y.k==='app'&&!y.conn?'已安装 '+y.n+' 并添加到「'+CA+'」，还需要连接':'已添加到「'+CA+'」')}
+function card(id){const x=I[id];return `<div class="card" onclick="go('detail','${id}')"><div class="ch">${icon(id,44)}<div class="tx"><div class="nm">${x.n}</div><div class="ty">${typeLine(id)}</div></div></div><div class="ds">${x.s}</div><div class="cf"><span class="ft">${foot(id)}</span>${pill(id)}</div></div>`}
+function incOf(id){const x=I[id];return x.k==='tpl'?'包含 '+x.deps.map(d=>I[d].n).join(' · '):'v'+x.v+(x.upd?' → v'+x.upd:'')+(x.pack?' · 含 '+x.pack.length+' 个技能':'')}
+function heroInner(){const sl=HS[S.slide],x=I[sl.id];
+ return `<div class="hero" onclick="go('detail','${sl.id}')"><div class="hv">${sl.fl.map((d,i)=>{const p=FP[i];return `<div class="fl" style="left:${p[0]}%;top:${p[1]}%;transform:rotate(${p[2]}deg)">${icon(d,p[3])}</div>`}).join('')}<div class="hc">${icon(sl.id,92)}</div></div><div class="ht"><div class="eb">${sl.eb}</div><h2>${sl.t||x.n}</h2><p>${sl.p||x.d}</p><div class="inc">${incOf(sl.id)}</div><div class="act">${pill(sl.id,1)}<button class="pill big ghost" onclick="ev(event);go('detail','${sl.id}')">详情</button></div></div></div><div class="dots">${HS.map((_,i)=>`<i class="${i===S.slide?'on':''}" onclick="S.slide=${i};document.getElementById('cs-hero').innerHTML=heroInner()"></i>`).join('')}</div>`}
+function story(i){[()=>openTab('tpl','推荐'),()=>openTab('app','推荐','办公'),()=>openTab('tpl','最新')][i]()}
+function stories(){return `<div class="stories">${ST.map((s,i)=>`<div class="story" onclick="story(${i})"><div class="sv sv${i}">${s.ic.map(d=>icon(d,s.ic.length>2?50:58)).join('')}</div><div class="eb" style="margin-top:8px">${s.e}</div><div class="t">${s.t}</div><div class="s">${s.s}</div></div>`).join('')}</div>`}
+function rankRow(id,i){const x=I[id];return `<div class="rk" onclick="go('detail','${id}')"><span class="no">${i+1}</span>${icon(id,36)}<div class="tx"><div class="nm1">${x.n}</div><div class="sb1">${S.rk==='hot'?foot(id):x.date.slice(5).replace('-','月')+'日上架'}</div></div>${pill(id)}</div>`}
+function ranking(){const so=S.rk==='hot'?'最热':'最新';return `<div class="sh"><div class="shh"><h3>排行榜</h3><div class="sort">${[['hot','本周热门'],['new','新上架']].map(r=>`<button class="${S.rk===r[0]?'on':''}" onclick="S.rk='${r[0]}';RB()">${r[1]}</button>`).join('')}</div></div><div class="sub">${S.rk==='hot'?'按最近 7 天的添加和安装次数排序':'最近上架的内容'}</div><div class="rank">${tabsOn().map(t=>`<div><div class="rch" onclick="openTab('${t}','${so}')">${TY[t]}<span class="ar">›</span></div>${sorted(cat(t),so).slice(0,5).map(rankRow).join('')}</div>`).join('')}</div></div>`}
+function openTab(t,s,c){S.tab=t;S.sort=s||'推荐';S.cat=c||'全部';if(S.view!=='home'||S.q){S.view='home';S.q='';R()}else RB();const st=$('#cs-store'),el=$('#cs-tabsec');if(el)st.scrollTo({top:el.getBoundingClientRect().top-st.getBoundingClientRect().top+st.scrollTop-8,behavior:'smooth'})}
+function setTab(t){S.tab=t;S.cat='全部';RB()}
+function tabSec(){const ids=sorted(cat(S.tab).filter(k=>S.cat==='全部'||I[k].cat===S.cat),S.sort);
+ return `<div class="tabsec" id="cs-tabsec"><div class="tabs">${tabsOn().map(t=>`<button class="tb ${t===S.tab?'on':''}" onclick="setTab('${t}')">${TY[t]}<span class="cnt">${cat(t).length}</span></button>`).join('')}<div class="sp"></div><div class="sort">${['推荐','最热','最新'].map(s=>`<button class="${s===S.sort?'on':''}" onclick="S.sort='${s}';RB()">${s}</button>`).join('')}</div></div><div class="chips">${CATS.map(c=>`<button class="chip ${c===S.cat?'on':''}" onclick="S.cat='${c}';RB()">${c}</button>`).join('')}<span class="hint">${HINT[S.tab]}</span></div>${ids.length?`<div class="grid">${ids.map(card).join('')}</div>`:'<div class="empty">这个分类下还没有内容</div>'}</div>`}
+function search(){const q=S.q.trim().toLowerCase();const gs=tabsOn().map(t=>[t,Object.keys(I).filter(k=>I[k].k===t&&(I[k].n+I[k].s).toLowerCase().includes(q))]).filter(g=>g[1].length);const n=gs.reduce((a,g)=>a+g[1].length,0);
+ return `<div class="lt"><h2>搜索「${esc(S.q)}」</h2><span class="mut">${n} 项</span></div>`+(n?gs.map(g=>`<div class="grp"><h3>${TY[g[0]]} ${g[1].length}</h3><div class="grid">${g[1].map(card).join('')}</div></div>`).join(''):'<div class="empty">没有找到相关的助手、应用或技能</div>')}
+function home(){if(S.q.trim())return search();let h='';if(!S.ctx)h+=`<div id="cs-hero">${heroInner()}</div>`+stories();return h+ranking()+tabSec()}
+function irow(id,st,right){const x=I[id];const bd=x.custom?'自定义':x.local?'本地':x.from?'来自 '+I[x.from].n:'';return `<div class="lr" onclick="go('detail','${id}')">${icon(id,40)}<div class="tx"><div class="nm1">${x.n}${bd?`<span class="badge">${bd}</span>`:''}</div><div class="sb1">${st}</div></div>${right||''}<span class="chev">›</span></div>`}
+const alink=(n,sub)=>`<div class="lr" onclick="toast('预览：跳到助手页，定位到这个助手')">${avs(n)}<div class="tx"><div class="nm1">${n}</div>${sub?`<div class="sb1">${sub}</div>`:''}</div><span class="mut sm">在助手页打开 ›</span></div>`;
+function needs(){const ks=Object.keys(I);return ks.filter(k=>I[k].k==='app'&&I[k].inst&&!I[k].conn).map(k=>irow(k,'需要连接后才能使用',`<button class="pill pri" onclick="ev(event);connect('${k}')">连接</button>`)).concat(ks.filter(k=>I[k].k==='app'&&I[k].inst&&I[k].upd).map(k=>irow(k,'有更新 · v'+I[k].v+' → v'+I[k].upd,`<button class="pill" onclick="ev(event);upd('${k}')">更新</button>`)),ks.filter(k=>I[k].k==='tpl'&&I[k].added&&I[k].tupd).map(k=>irow(k,'助手模板有更新 · v'+I[k].v+' → v'+I[k].tupd,`<button class="pill" onclick="ev(event);tupd('${k}')">查看更新</button>`)))}
+function installed(){const ks=Object.keys(I);const apps=ks.filter(k=>I[k].k==='app'&&I[k].inst),sk=ks.filter(k=>I[k].k==='skill'&&I[k].inst),tps=ks.filter(k=>I[k].k==='tpl'&&I[k].added);const na=tps.reduce((a,k)=>a+I[k].added,0);const nd=needs();
+ const T=[['app','应用',apps.length],['skill','技能',sk.length],['tpl','助手',na]];
+ const rows=S.itab==='app'?apps.map(k=>irow(k,I[k].conn?'已连接 · '+(I[k].users||[]).length+' 个助手在用':'未连接')):S.itab==='skill'?sk.map(k=>irow(k,I[k].bound.length?I[k].bound.length+' 个助手在用':'还没有助手在用')):tps.flatMap(k=>Array.from({length:I[k].added},(_,j)=>alink(I[k].n+(j?' '+(j+1):''),'来自「'+I[k].n+'」模板 · v'+I[k].v)));
+ return `<div class="ibar">在这里连接、更新和卸载。点开的详情页和「发现」里是同一个。</div>`+(nd.length?`<div class="grp"><h3>需要处理 ${nd.length}</h3><div class="g2">${nd.join('')}</div></div>`:'')+`<div class="tabsec" style="margin-top:26px"><div class="tabs">${T.map(t=>`<button class="tb ${t[0]===S.itab?'on':''}" onclick="S.itab='${t[0]}';RB()">${t[1]}<span class="cnt">${t[2]}</span></button>`).join('')}</div><div class="g2" style="margin-top:6px">${rows.join('')}</div>${S.itab==='tpl'?'<div class="tiny">添加的助手在「助手」页编辑和删除；这里只列出它们来自哪个模板。</div>':''}</div>`}
+const sec=(t,b)=>`<div class="sec"><h3>${t}</h3>${b}</div>`;
+const kv=(a,b)=>`<div class="kv"><span>${a}</span><span>${b}</span></div>`;
+const lk=(t,a,d)=>`<div class="lk${d?' dz':''}" onclick="${a}">${t}</div>`;
+const dcard=(d,st)=>`<div class="dcard" onclick="go('detail','${d}')">${icon(d,36)}<div class="tx"><div class="nm1">${I[d].n}</div><div class="sb1">${typeLine(d)}</div></div><span class="status">${st}</span></div>`;
+const mcard=(n,st)=>`<div class="dcard" style="cursor:default">${mic(n[0],36)}<div class="tx"><div class="nm1">${n}</div><div class="sb1">技能</div></div><span class="status">${st}</span></div>`;
+function cks(id){const b=I[id].bound||[];return `<div class="g2">${ASS.map(a=>`<div class="lr" onclick="this.querySelector('.ck').classList.toggle('on')"><div class="ck ${b.includes(a)?'on':''}"></div>${avs(a)}<div class="tx">${a}</div></div>`).join('')}</div>`}
+function acts(id){const x=I[id];
+ if(x.k==='tpl')return pill(id,1)+`<button class="pill big ghost" onclick="toast('自定义添加：选助手类型和模型，逐项确认依赖（这里没画）')">自定义添加</button>`;
+ if(S.ctx)return pill(id,1);
+ if(x.k==='builtin')return '<span class="pill big off">✓ 内置</span>';
+ if(!x.inst)return `<button class="pill big pri" onclick="install('${id}')">安装</button>`;
+ if(x.k==='app'&&!x.conn)return `<button class="pill big pri" onclick="connect('${id}')">连接 ${x.n}</button>`;
+ if(x.k==='app')return '<span class="pill big off">✓ 已连接</span>'+(x.upd?`<button class="pill big pri" onclick="upd('${id}')">更新到 v${x.upd}</button>`:'');
+ return `<span class="pill big off">✓ 已安装</span>`}
+function intro(id){const x=I[id];const t=x.k==='tpl'?x.d:x.k==='app'?(x.custom?'你在本机添加的 MCP 连接。':'连接 '+x.n+'：'+x.s+'。'+(x.pack?'安装时会把 '+x.pack.length+' 个配套技能一起装好，之后跟着它一起更新和卸载。':'')):x.k==='skill'?x.s+'。'+(x.inst?'':'装好后选择给哪些助手用。'):'AIPP 自带的工具，不用安装。';return sec('简介',`<div>${t}</div>`)}
+function contains(id){const x=I[id];
+ if(x.k==='tpl')return sec('包含的能力 '+x.deps.length,`<div class="g2c">${x.deps.map(d=>dcard(d,depSt(d))).join('')}</div><div class="tiny">已有的直接复用，不会重复安装；需要连接的会在添加过程中提醒你。</div>`);
+ if(x.pack)return sec('配套技能 '+x.pack.length,`<div class="g2c">${x.pack.map(n=>mcard(n,x.inst?'已安装':'一起安装')).join('')}</div>`);
+ return ''}
+function usage(id){const x=I[id];
+ if(x.k==='tpl')return sec('已添加的助手 '+x.added,x.added?Array.from({length:x.added},(_,j)=>alink(x.n+(j?' '+(j+1):''),'普通对话助手 · 主力模型 · v'+x.v)).join(''):'<div class="mut">还没有添加。点「添加」会按这个模板生成一个新助手。</div>');
+ if(x.k==='app'){if(!x.inst)return '';const u=x.users||[];return sec('在用的助手 '+u.length,u.length?`<div class="g2">${u.map(n=>alink(n)).join('')}</div>`:'<div class="mut">还没有助手在用。去助手页的「能力」区添加，或者添加一个用到它的助手。</div>')}
+ if(x.k==='skill')return sec(x.inst?'给哪些助手用':'安装后给哪些助手用',cks(id)+'<div class="tiny">总管家和管家模式下的助手自动拥有全部技能。</div>');
+ return sec('使用情况','<div class="mut">每个助手可以在自己的「能力」区开关它。</div>')}
+function extra(id){const x=I[id];
+ if(x.k==='tpl')return sec('角色说明',`<div class="quote">你是${x.n}。${x.d}</div><div class="tiny">添加后写进助手的附加提示词，可以随时改；模板更新时会先问你。</div>`);
+ if(x.k==='app'&&x.inst)return sec('连接',kv('账号',x.conn?(x.custom?'本机进程':'Acme 工作区'):'—')+kv('工具',x.conn?'18 个':'连接后显示')+kv('认证',x.custom?'无':'浏览器授权'));
+ if(x.k==='skill')return sec('说明文件',`<div class="quote mono"># ${x.n}<br>何时使用：需要${x.s}时。<br>步骤：1. 确认输入 2. 按模板处理 3. 输出结果</div>`);
+ return ''}
+function related(id){if(S.ctx)return '';const x=I[id];const r=x.k==='tpl'?cat('tpl').filter(t=>t!==id&&I[t].cat===x.cat):cat('tpl').filter(t=>I[t].deps.includes(id));return r.length?sec(x.k==='tpl'?'同类助手':'用到它的助手',`<div class="grid">${r.map(card).join('')}</div>`):''}
+function aside(id){const x=I[id];
+ const info=kv('类型',TY[x.k])+kv('来源',src(id))+(x.v?kv('版本','v'+x.v):'')+(x.date?kv('更新于',x.date):'')+(x.hot?kv(x.k==='tpl'?'添加次数':'安装次数',fmt(x.hot)):'')+kv('兼容',x.k==='skill'?'桌面 · 安卓':x.k==='app'?'桌面':'全部平台');
+ let m;
+ if(x.k==='tpl')m=(x.tupd&&x.added?lk('模板有更新 v'+x.tupd+'，查看',`tupd('${id}')`):lk('检查模板更新',`toast('已是最新版本')`))+(x.added?lk('在助手页管理添加的助手',`toast('预览：跳到助手页')`):'');
+ else if(x.k==='builtin')m='<div class="mut sm">内置，不需要管理。</div>';
+ else if(!x.inst)m='<div class="mut sm">安装后可以在这里更新和卸载。</div>';
+ else if(x.custom)m=lk('编辑连接',`toast('编辑命令、参数和环境变量')`)+lk('删除连接',`toast('删除前会列出在用的助手')`,1);
+ else if(x.from)m=`<div class="mut sm">由 <a onclick="go('detail','${x.from}')">${I[x.from].n}</a> 管理，跟着它一起更新和卸载。</div>`;
+ else if(x.k==='app')m=(x.upd?lk('更新到 v'+x.upd,`upd('${id}')`):lk('检查更新',`toast('已是最新版本')`))+lk('回退到上一版本',`toast('回退到 v${x.prev||'2.2.1'}')`)+lk('重新授权',`toast('重新授权')`)+lk('高级连接设置',`toast('自有 OAuth、令牌等')`)+lk('卸载',`toast('卸载前会列出在用的 ${(x.users||[]).length} 个助手${x.pack?'，配套技能一起移除':''}')`,1);
+ else m=lk('打开目录',`toast('打开技能目录')`)+(x.local?'':lk('检查更新',`toast('已是最新版本')`))+lk('删除',`toast('删除前会列出在用的助手')`,1);
+ return `<div class="ab"><div class="at">信息</div>${info}</div><div class="ab"><div class="at">管理</div>${m}</div>`}
+function detail(){const id=S.id,x=I[id];return `<span class="back" onclick="back()">‹ 返回</span><div class="dhd">${icon(id,64)}<div class="tx"><div class="dn">${x.n}</div><div class="mut">${x.s}</div><div class="dty">${typeLine(id)} · ${src(id)}</div><div class="act">${acts(id)}</div></div></div><div class="dg"><div>${intro(id)+contains(id)+usage(id)+extra(id)+related(id)}</div><aside>${aside(id)}</aside></div>`}
+const MENU=`<div class="menu" onclick="ev(event)"><div onclick="toast('扫描技能目录')">扫描技能目录</div><div onclick="toast('打开技能目录')">打开技能目录</div><div onclick="toast('导入技能压缩包')">导入技能压缩包</div><hr><div onclick="toast('添加自定义连接（MCP）')">添加自定义连接</div></div>`;
+function onQ(v){S.q=v;if(S.view!=='home'){S.view='home';S.id=null;R();const el=$('#cs-q');el.focus();el.setSelectionRange(v.length,v.length)}else RB()}
+function head(){const n=needs().length;
+ return `<div class="head"><h1>能力</h1>${S.ctx?'':`<div class="seg"><button class="${S.view!=='installed'?'on':''}" onclick="go('home')">发现</button><button class="${S.view==='installed'?'on':''}" onclick="go('installed')">已安装${n?`<span class="bd">${n}</span>`:''}</button></div>`}<button class="ib" onclick="ev(event);S.menu=!S.menu;R()">⋯</button></div><div class="sr"><span>⌕</span><input id="cs-q" value="${esc(S.q)}" placeholder="${S.ctx?'搜索要添加给「'+CA+'」的应用和技能':'搜索助手、应用和技能'}" oninput="onQ(this.value)"></div>${S.menu?MENU:''}`}
+function body(){return S.view==='home'?home():S.view==='installed'?installed():detail()}
+function dlg(){const id=S.dlg,x=I[id],b=S.adding[id].block,y=I[b];const st=(c,n,s)=>`<div class="step"><div class="dot ${c}">${c==='ok'?'✓':''}</div><div class="tx"><div style="font-weight:500">${n}</div><div class="sb1">${s}</div></div></div>`;
+ return `<div class="mask" onclick="closeDlg()"><div class="dlg" onclick="ev(event)"><h2>添加「${x.n}」还差一步</h2><p>其他能力已经准备好，只剩这一项需要你处理。</p>${x.deps.map(d=>d===b?st('wait','连接 '+y.n,'必需，授权后才能创建助手'):st('ok',I[d].n,typeLine(d)+' · 已准备好')).join('')}${st('','创建助手','普通对话助手 · 主力模型')}<div class="dact"><button class="pill ghost" onclick="closeDlg()">稍后再说</button><button class="pill pri" onclick="doConnect('${id}')">连接 ${y.n}</button></div><div class="tiny" style="text-align:right">关掉后进度留在卡片上，点「等待连接」可以回来</div></div></div>`}
+function R(){let b='';if(S.ctx)b+=`<div class="ctx"><b>正在为「${CA}」添加能力</b><span class="m">已安装的直接添加；没装的装好后自动加到这个助手</span><button onclick="setCtx(false)">完成，回到助手</button></div>`;
+ $('#cs-store').innerHTML=b+`<div class="in" onclick="if(S.menu){S.menu=false;R()}">${head()}<div id="cs-body">${body()}</div></div>`;$('#cs-ovl').innerHTML=S.dlg?dlg():''}
+function RB(){const el=$('#cs-body');if(!el)return R();el.innerHTML=body();$('#cs-ovl').innerHTML=S.dlg?dlg():''}
+init();R();
+clearInterval(window.__csT);window.__csT=setInterval(()=>{if(S.view==='home'&&!S.q.trim()&&!S.ctx&&!S.dlg){const h=$('#cs-hero');if(h){S.slide=(S.slide+1)%HS.length;h.innerHTML=heroInner()}}},6000);
+</script>
+</body></html>
