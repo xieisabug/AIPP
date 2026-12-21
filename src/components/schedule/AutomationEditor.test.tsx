@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearAllMockHandlers, invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { AutomationEditor } from "./AutomationEditor";
@@ -146,7 +147,9 @@ it("opens the saved draft without granting, and rejects a stale confirmation", a
     expect(await screen.findByRole("alert")).toHaveTextContent("方案已变化");
     expect(screen.queryByText("授权并启用")).toBeNull();
     fireEvent.click(screen.getByText("重新检查"));
-    expect(await screen.findByText("授权并保持暂停")).toBeEnabled();
+    expect(await screen.findByText("授权并启用")).toBeEnabled();
+    await userEvent.setup().click(screen.getByRole("button", { name: "更多操作" }));
+    expect(await screen.findByText("授权并保持暂停")).toBeVisible();
 });
 
 it("checks the same draft again after closing and reopening from chat", async () => {
@@ -156,6 +159,8 @@ it("checks the same draft again after closing and reopening from chat", async ()
     view.rerender(<PlanReview autoReview task={task} onEdit={() => {}} />);
     expect(await screen.findByText("授权并启用")).toBeEnabled();
     expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "review_schedule_plan")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: /计划详情与授权有效期/ }));
+    fireEvent.click(screen.getByRole("button", { name: "指定时间" }));
     fireEvent.change(screen.getByLabelText("授权到期时间"), {target:{value:"2001-01-01T12:00"}});
     fireEvent.click(screen.getByText("授权并启用"));
     expect(await screen.findByRole("alert")).toHaveTextContent("请选择将来的到期时间");
