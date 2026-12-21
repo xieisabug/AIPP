@@ -1,6 +1,6 @@
 //! 管家“工作”的引用与续接：把用户引用的结果、或助手提到的工作，用真实记录身份关联回原工作，
 //! 并按原工作状态有序续接（运行中排队送达，已结束则保留结果供引用）。
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 #[cfg(test)]
@@ -373,6 +373,8 @@ fn followup_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Followup> {
     })
 }
 
+// Test fixtures for pre-existing queued requests. New answers use the question flow.
+#[cfg(test)]
 pub fn enqueue_followup(
     conn: &mut Connection,
     conversation: i64,
@@ -382,7 +384,7 @@ pub fn enqueue_followup(
     chain: Option<i64>,
 ) -> anyhow::Result<(Followup, bool)> {
     let work_ref = format!("task:{task}");
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if let Some(old) = tx
         .query_row(&format!("{FOLLOWUP} WHERE work_ref=?1 AND request_key=?2"), params![work_ref, request_key], followup_row)
         .optional()?

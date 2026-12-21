@@ -19,7 +19,6 @@ fn reporting_system_prompt_holds_the_full_policy_once() {
         "`<scheduled_task_approval>`",
         "manual_review_required",
         "`<current_time>`",
-        "`continue_work`",
         "`read_work_context`",
         "`preview_message`",
     ] {
@@ -27,6 +26,19 @@ fn reporting_system_prompt_holds_the_full_policy_once() {
     }
     assert!(!prompt.contains("{REPORTING_POLICY}") && !prompt.contains("!cd"), "日期改为每轮注入");
     assert!(!prompt.contains("全部完成→验收后汇总交付"));
+}
+
+#[test]
+fn schedule_guidance_keeps_chat_policy_and_leaves_argument_help_to_the_tool() {
+    let chief = super::BUTLER_SYSTEM_PROMPT_BASE;
+    assert_eq!(chief.matches("<scheduled_task_approval>").count(), 1);
+    assert!(chief.contains("专用裁决会话"));
+    for role in [chief, super::BUTLER_MEMBER_CORE_PROMPT] {
+        assert!(role.contains("`schedule_task`"));
+        assert!(role.contains("聊天授权不可复用"));
+        assert!(!role.contains("operations.ai="));
+        assert!(!role.contains("pending_confirmation"));
+    }
 }
 
 #[test]
@@ -96,10 +108,25 @@ fn reporting_member_prompts_share_core_and_keep_user_intervention_exception() {
 }
 
 #[test]
-fn test_butler_prompts_only_continue_running_tasks() {
+fn saved_work_guidance_refresh_preserves_custom_lines_and_task_boundaries() {
+    let custom = "用户备注中提到 `continue_work`，保留原文。";
+    let mut prompt = format!("{custom}\n- 用户引用某项工作（`<quoted_work>`）时只围绕它回答，使用 `continue_work`。\n- 用户自然表达想恢复暂停工作时，先用 `read_work_context` 再用 `resume_work`。\n- 给运行中的独立任务补充要求用 `continue_work`。");
+    super::refresh_retired_work_guidance(&mut prompt);
+    assert!(prompt.starts_with(custom));
+    assert_eq!(prompt.matches("continue_work").count(), 1);
+    assert!(!prompt.contains("resume_work"));
+    assert!(prompt.contains("只用于解除阻塞") && prompt.contains("read_work_context"));
+    let once = prompt.clone();
+    super::refresh_retired_work_guidance(&mut prompt);
+    assert_eq!(prompt, once);
+}
+
+#[test]
+fn test_butler_prompts_omit_retired_work_tools() {
     for prompt in [super::BUTLER_SYSTEM_PROMPT_BASE, super::BUTLER_MEMBER_CONTACT_PROMPT] {
         assert!(!prompt.contains("spawn_task_conversation"));
-        assert!(prompt.contains("补充仍在运行的旧任务时用 `continue_work`"));
+        assert!(!prompt.contains("continue_work") && !prompt.contains("resume_work"));
+        assert!(prompt.contains("read_work_context"));
         assert!(prompt.contains("`message_bot`"));
     }
 }

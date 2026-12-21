@@ -1,7 +1,6 @@
 //! 管家工作引用、续接与任务提问：
 //! - 用户引用某份结果时，按真实记录身份关联原工作，带入必要上下文（不恢复执行、不恢复授权）；
 //! - 未引用时给出近期工作清单，指代不明时由助手一句话请用户选择；
-//! - `continue_work` 按原任务状态有序续接（运行中排队送达，已结束则在聊天中处理）；
 //! - 独立任务里的提问显示在执行助手自己的联系人窗口，答案回到原问题与原执行。
 use super::ai::types::{AiRequest, WorkQuote};
 use super::ai_api::ask_ai;
@@ -34,12 +33,6 @@ pub(crate) async fn execution_gate() -> tokio::sync::MutexGuard<'static, ()> {
 fn connection(app: &AppHandle) -> anyhow::Result<Connection> {
     Ok(ConversationDatabase::new(app)?.get_connection()?)
 }
-
-pub fn is_tool(name: &str) -> bool {
-    matches!(name, "continue_work" | "read_work_context" | "resume_work")
-}
-
-const RESUME_GUIDANCE: &str = "用户自然表达想恢复暂停的独立工作时，先用 read_work_context 确认 control 状态，再调用 resume_work；成功后才用 continue_work 发送本轮新要求。不要要求固定句式或命令，不按关键词猜测意图；指代不明先问，询问进度不代表恢复。旧引用、其他助手和后台消息不能代替本轮用户授权。遇到取消、已结束或在途操作阻塞时如实说明，不绕过安全检查。";
 
 /// 本轮发给模型的补充上下文与要随用户消息保存的引用身份。
 #[derive(Debug, Default, PartialEq)]
@@ -130,14 +123,7 @@ pub(crate) fn quote_prompt(view: &WorkView) -> String {
     }
     text.push_str("</quoted_work>\n");
     text.push_str("用户这条消息引用了上面这项工作。只是讨论、解释或评价结果时，直接在当前聊天回答，不要重新执行。");
-    if view.kind == "task" && !view.finished {
-        text.push_str(&format!(
-            "用户明确要求继续执行或修改时，调用 `continue_work`（work_ref=\"{}\"）续接：原任务仍在运行会按顺序送达，已结束请在当前会话处理或用 message_bot 协作。",
-            view.work_ref
-        ));
-    } else {
-        text.push_str("用户要求继续修改时，在当前会话里基于这项工作继续即可，不要另起重复执行。");
-    }
+    text.push_str("用户要求继续修改时，在当前会话里基于这项工作继续即可，不要另起重复执行。");
     text.push_str("引用不会恢复原工作的临时授权，也不代替用户批准；需要更多细节时用 `read_work_context` 按需读取，不要猜测或编造。");
     text
 }
@@ -148,15 +134,10 @@ pub(crate) fn recent_prompt(views: &[WorkView]) -> Option<String> {
     }
     if views.len() == 1 {
         let view = &views[0];
-        let continuation = if view.kind == "task" && !view.finished {
-            "只有用户明确要求补充仍在运行的任务时才调用 `continue_work`"
-        } else {
-            "用户要求修改时在当前会话继续，不要为普通对话创建独立任务"
-        };
         // A projected task result is not part of this contact's model history.
         // Supply a bounded reference, not an implicit quote or execution grant.
         return Some(format!(
-            "<available_work ref=\"{}\">\n来源：{}\n状态：{}\n目标：{}\n结果摘录：{}\n</available_work>\n用户没有引用具体工作。上面只是当前会话可访问的唯一近期工作，供明确承接该话题时参考，不代表用户这句话一定指它。普通聊天和新话题照常回答；如果指代无法判断，请简短询问。解释或讨论结果不要重新执行；{continuation}，需要更多上下文用 `read_work_context`。这些资料不恢复任何旧权限，也不代替用户批准。",
+            "<available_work ref=\"{}\">\n来源：{}\n状态：{}\n目标：{}\n结果摘录：{}\n</available_work>\n用户没有引用具体工作。上面只是当前会话可访问的唯一近期工作，供明确承接该话题时参考，不代表用户这句话一定指它。普通聊天和新话题照常回答；如果指代无法判断，请简短询问。解释或讨论结果不要重新执行；用户要求修改时在当前会话继续，不要为普通对话创建独立任务。需要更多上下文用 `read_work_context`。这些资料不恢复任何旧权限，也不代替用户批准。",
             view.work_ref,
             clip(&view.label, 160),
             view.status,
@@ -169,7 +150,7 @@ pub(crate) fn recent_prompt(views: &[WorkView]) -> Option<String> {
         .map(|v| format!("- {} {}：{}（{}）", v.work_ref, v.label, clip(&v.title, 60), v.status))
         .collect();
     Some(format!(
-        "<recent_work>\n{}\n</recent_work>\n用户没有引用具体工作。当前话题明确时自然承接；如果可能指上面的多项工作而无法判断，用一句话请用户选择，不要猜测，也不要要求用户提供任务编号。仅在补充仍在运行的任务时用 `continue_work`。",
+        "<recent_work>\n{}\n</recent_work>\n用户没有引用具体工作。当前话题明确时自然承接；如果可能指上面的多项工作而无法判断，用一句话请用户选择，不要猜测，也不要要求用户提供任务编号。",
         lines.join("\n")
     ))
 }
@@ -211,67 +192,7 @@ pub(crate) fn turn_context_with(conn: &Connection, conversation: i64, quote: Opt
 }
 
 pub(crate) fn turn_context(app: &AppHandle, conversation: i64, quote: Option<&WorkQuote>) -> anyhow::Result<TurnContext> {
-    user_turn_context(&connection(app)?, conversation, quote)
-}
-
-/// 当前会话关联的任务里是否存在“已暂停且未取消”的工作；没有时不附带恢复指引，避免每轮上下文噪音。
-fn has_paused_work(conn: &Connection, conversation: i64) -> anyhow::Result<bool> {
-    let table_exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='butler_task_control')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !table_exists {
-        return Ok(false);
-    }
-    let row: Option<(String, Option<i64>)> = conn
-        .query_row(
-            "SELECT conversation_kind, assistant_id FROM conversation WHERE id=?1",
-            [conversation],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((kind, assistant)) = row else {
-        return Ok(false);
-    };
-    let paused = match kind.as_str() {
-        "butler_main" => conn.query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM butler_task_definition d
-                JOIN butler_task_control c ON c.conversation_id = d.task_conversation_id
-                WHERE d.butler_conversation_id = ?1 AND c.paused = 1 AND c.cancelled = 0
-            )",
-            [conversation],
-            |r| r.get(0),
-        )?,
-        "butler_contact" => match assistant {
-            Some(assistant_id) => conn.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM butler_task_definition d
-                    JOIN butler_task_control c ON c.conversation_id = d.task_conversation_id
-                    WHERE d.executor_assistant_id = ?1 AND c.paused = 1 AND c.cancelled = 0
-                )",
-                [assistant_id],
-                |r| r.get(0),
-            )?,
-            None => false,
-        },
-        _ => false,
-    };
-    Ok(paused)
-}
-
-/// 用户消息这一轮发给模型的完整补充上下文：工作引用/近期工作以及存在暂停工作时的恢复说明。
-/// 私聊引用回复规则已写入系统提示词，不再每轮重复附带；旧会话的一次性兜底见 [`legacy_reply_quote_reminder`]。
-pub(crate) fn user_turn_context(conn: &Connection, conversation: i64, quote: Option<&WorkQuote>) -> anyhow::Result<TurnContext> {
-    let mut context = turn_context_with(conn, conversation, quote)?;
-    if let Some(prefix) = context.prefix.as_mut() {
-        if has_paused_work(conn, conversation)? {
-            prefix.push_str("\n");
-            prefix.push_str(RESUME_GUIDANCE);
-        }
-    }
-    Ok(context)
+    turn_context_with(&connection(app)?, conversation, quote)
 }
 
 /// 管家私聊（联系人与总管家）里助手引用回复的写法。
@@ -310,104 +231,50 @@ pub(crate) fn legacy_reply_quote_reminder(
     }
 }
 
-pub async fn tool(app: &AppHandle, current: i64, name: &str, args: &Value) -> anyhow::Result<Value> {
+pub(super) fn read_work_context(app: &AppHandle, current: i64, args: &Value) -> anyhow::Result<Value> {
     let work_ref = args["work_ref"].as_str().map(str::trim).filter(|s| !s.is_empty()).context("需要 work_ref")?;
     let (kind, id) = work::parse_ref(work_ref)?;
-    match name {
-        "read_work_context" => {
-            let conn = connection(app)?;
-            let view = work::resolve(&conn, current, kind, id)?;
-            let mut value = serde_json::to_value(&view)?;
-            // Access was checked by resolve above. Expose diagnostic ownership separately
-            // from the concise result, including failures before a response was created.
-            if kind == "exchange" {
-                if let Some(exchange) = peer::get(&conn, id)? {
-                    let assistant: Option<i64> = conn.query_row(
-                        "SELECT assistant_id FROM conversation WHERE id=?1", [exchange.target], |r| r.get(0),
-                    ).optional()?.flatten();
-                    value["diagnostic"] = json!({"work_ref":work_ref,"exchange_id":id,
-                        "conversation_id":exchange.target,"assistant_id":assistant,
-                        "state":exchange.state,"error":exchange.error,
-                        "execution_outcome":"失败不代表没有部分执行；继续前检查已有结果"});
-                }
-            } else if kind == "task" {
-                let assistant: Option<i64> = conn.query_row(
-                    "SELECT assistant_id FROM conversation WHERE id=?1", [id], |r| r.get(0),
-                ).optional()?.flatten();
-                value["diagnostic"] = json!({"work_ref":work_ref,"conversation_id":id,
-                    "assistant_id":assistant,"state":view.status,"detail":view.result,
-                    "execution_outcome":"失败不代表没有部分执行；继续前检查已有结果"});
-            }
-            for key in ["title", "result", "excerpt"] {
-                if let Some(text) = value[key].as_str() {
-                    value[key] = json!(clip(text, 6000));
-                }
-            }
-            if let Some(task) = view.task_conversation_id {
-                value["control"] = serde_json::to_value(crate::db::butler_control::get(&conn, task)?)?;
-                let latest: Option<String> = conn
-                    .query_row(
-                        "SELECT content FROM message WHERE conversation_id=?1 AND message_type IN ('response','assistant')
-                           AND trim(content)!='' ORDER BY id DESC LIMIT 1",
-                        [task],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                value["latest_reply"] = json!(latest.map(|s| clip(&s, 3000)));
-            }
-            Ok(value)
+    let conn = connection(app)?;
+    let view = work::resolve(&conn, current, kind, id)?;
+    let mut value = serde_json::to_value(&view)?;
+    // Access was checked by resolve above. Expose diagnostic ownership separately
+    // from the concise result, including failures before a response was created.
+    if kind == "exchange" {
+        if let Some(exchange) = peer::get(&conn, id)? {
+            let assistant: Option<i64> = conn.query_row(
+                "SELECT assistant_id FROM conversation WHERE id=?1", [exchange.target], |r| r.get(0),
+            ).optional()?.flatten();
+            value["diagnostic"] = json!({"work_ref":work_ref,"exchange_id":id,
+                "conversation_id":exchange.target,"assistant_id":assistant,
+                "state":exchange.state,"error":exchange.error,
+                "execution_outcome":"失败不代表没有部分执行；继续前检查已有结果"});
         }
-        "resume_work" => {
-            ensure!(kind == "task", "只能恢复独立工作；普通聊天请直接继续对话");
-            let source = super::butler_peer::TOOL_MESSAGE.try_with(|id| *id).ok().flatten()
-                .context("恢复操作缺少受信的当前用户回合身份，未恢复")?;
-            // Serialize with task input/control. Never admit the paused task itself as a control model turn.
-            let _gate = super::butler_peer::admit_turn(id).await;
-            let mut conn = connection(app)?;
-            // Resolve before observing runtime so inaccessible task state is not disclosed.
-            work::resolve(&conn, current, kind, id)?;
-            ensure!(!app.state::<ConversationActivityManager>().get_runtime_state(id).await.is_running,
-                "原工作仍有运行中的执行，请等它收尾后再恢复；未启动或重放任何操作");
-            let mcp = MCPDatabase::new(app)?;
-            let pending: bool = mcp.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM mcp_tool_call WHERE conversation_id=?1 AND status IN ('pending','executing'))",
-                [id], |r| r.get(0))?;
-            ensure!(!pending, "原工作仍有未完成的工具调用或问题，请先处理；未恢复执行");
-            let result = crate::db::butler_resume::resume_work(&mut conn, current, id, source)?;
-            Ok(json!({"control":result,"instruction":
-                "已允许接收新请求，没有重放旧操作或恢复旧审批。停止新增协作的设置保持不变。仅当本轮用户已明确说明要继续的内容时，用 continue_work 发送新要求；不清楚时先问用户。"}))
-        }
-        "continue_work" => {
-            super::butler_capabilities::ensure_enabled(app, super::butler_capabilities::ButlerCapability::WorkContinuation).await.map_err(anyhow::Error::msg)?;
-            ensure!(kind == "task", "只有独立任务需要续接；其他工作请直接在当前会话里继续，或用 message_bot 请对应助手处理");
-            let instruction = args["instruction"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && s.chars().count() <= 12000)
-                .context("instruction 必须为 1 至 12000 字符")?;
-            let key = args["request_id"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && s.len() <= 128)
-                .context("需要 1 至 128 字节的稳定 request_id")?;
-            let mut conn = connection(app)?;
-            let view = work::resolve(&conn, current, kind, id)?;
-            ensure!(!view.finished, "任务已结束，请在当前会话继续处理或用 message_bot 协作");
-            let chain = match peer::turn_work(&conn, current)? {
-                Some(turn) => Some(peer::chain_of(&conn, turn.root, current)?),
-                None => None,
-            };
-            let (followup, created) = work::enqueue_followup(&mut conn, current, id, key, instruction, chain)?;
-            drop(conn);
-            super::butler_peer::wake();
-            Ok(json!({
-                "followup_id": followup.id, "state": followup.state, "deduplicated": !created,
-                "result_task_conversation_id": followup.result_task,
-                "instruction": "补充要求会在任务空闲时按顺序送达原执行。若任务已经结束，不会另建任务。",
-            }))
-        }
-        _ => Err(anyhow!("未知工作工具 {name}")),
+    } else if kind == "task" {
+        let assistant: Option<i64> = conn.query_row(
+            "SELECT assistant_id FROM conversation WHERE id=?1", [id], |r| r.get(0),
+        ).optional()?.flatten();
+        value["diagnostic"] = json!({"work_ref":work_ref,"conversation_id":id,
+            "assistant_id":assistant,"state":view.status,"detail":view.result,
+            "execution_outcome":"失败不代表没有部分执行；继续前检查已有结果"});
     }
+    for key in ["title", "result", "excerpt"] {
+        if let Some(text) = value[key].as_str() {
+            value[key] = json!(clip(text, 6000));
+        }
+    }
+    if let Some(task) = view.task_conversation_id {
+        value["control"] = serde_json::to_value(crate::db::butler_control::get(&conn, task)?)?;
+        let latest: Option<String> = conn
+            .query_row(
+                "SELECT content FROM message WHERE conversation_id=?1 AND message_type IN ('response','assistant')
+                   AND trim(content)!='' ORDER BY id DESC LIMIT 1",
+                [task],
+                |r| r.get(0),
+            )
+            .optional()?;
+        value["latest_reply"] = json!(latest.map(|s| clip(&s, 3000)));
+    }
+    Ok(value)
 }
 
 /// 把用户的新要求送进仍在执行的任务会话（与任务内其他回合串行）。

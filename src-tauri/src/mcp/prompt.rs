@@ -386,25 +386,7 @@ pub async fn collect_mcp_info_for_assistant(
     })
 }
 
-#[instrument(level = "debug", skip(assistant_prompt_result, mcp_info), fields(server_count = mcp_info.enabled_servers.len()))]
-pub async fn format_mcp_prompt(
-    assistant_prompt_result: String,
-    mcp_info: &MCPInfoForAssistant,
-) -> String {
-    format_mcp_prompt_with_filters(assistant_prompt_result, mcp_info, None, None).await
-}
-
-#[instrument(level = "trace", skip(assistant_prompt_result, mcp_info, enabled_servers, enabled_tools), fields(server_count = mcp_info.enabled_servers.len(), filter_servers = enabled_servers.map(|v| v.len()).unwrap_or(0)))]
-pub async fn format_mcp_prompt_with_filters(
-    assistant_prompt_result: String,
-    mcp_info: &MCPInfoForAssistant,
-    enabled_servers: Option<&Vec<String>>,
-    enabled_tools: Option<&std::collections::HashMap<String, Vec<String>>>,
-) -> String {
-    if mcp_info.dynamic_loading_enabled {
-        // 根据是否使用原生 toolcall 提供不同的 prompt
-        let mcp_dynamic_prompt = if mcp_info.use_native_toolcall {
-            r#"
+const NATIVE_DYNAMIC_RULES: &str = r#"
 # MCP 动态加载规范（严格遵守）
 
 ## 使用原则
@@ -423,9 +405,9 @@ pub async fn format_mcp_prompt_with_filters(
 5. 当调用失败提示"未加载"时，先 `load_mcp_tool` 再通过 `call_mcp_tool` 重试
 
 ⚠ 严禁直接调用未出现在当前工具列表中的工具名。
-"#
-        } else {
-            r#"
+"#;
+
+const XML_DYNAMIC_RULES: &str = r#"
 # MCP 动态加载规范（严格遵守）
 
 ## 使用原则
@@ -465,56 +447,53 @@ pub async fn format_mcp_prompt_with_filters(
 5. 当调用失败提示"未加载"时，先 `load_mcp_tool` 再通过 `call_mcp_tool` 重试
 
 ⚠ 严禁直接调用未出现在当前工具列表中的工具名。
-"#
-        };
+"#;
 
-        let mut load_tools_info = String::from("\n## 可直接调用的工具\n\n");
-        let mut has_load_tools = false;
-        for server_details in &mcp_info.enabled_servers {
-            let command = server_details.command.as_deref();
-            if !server_details.is_enabled {
-                continue;
-            }
-            let scoped_server = matches!(command, Some("aipp:agent" | "aipp:ui_interaction" | "aipp:superadmin"));
-            // Native calls already receive the Vault and Office schemas in the tools array.
-            if mcp_info.use_native_toolcall && !scoped_server {
-                continue;
-            }
-            let mut direct_tools = server_details.tools.iter()
-                .filter(|tool| tool.is_enabled)
-                .filter(|tool| scoped_server || is_dynamic_loading_fixed_tool(command, &tool.name, false))
-                .peekable();
-            if direct_tools.peek().is_none() {
-                continue;
-            }
-            load_tools_info.push_str(&format!("### 工具集: {}（server_name: {}，直接调用）\n\n", server_details.name, server_details.name));
-            for tool in direct_tools {
-                let description = if tool.description.trim().is_empty() {
-                    "暂无描述"
-                } else {
-                    tool.description.as_str()
-                };
-                let parameters =
-                    if tool.parameters.trim().is_empty() { "{}" } else { tool.parameters.as_str() };
-                load_tools_info.push_str(&format!("**{}** \n", tool.name));
-                load_tools_info.push_str(&format!(" - description: {}\n", description));
-                load_tools_info.push_str(&format!(" - parameters: {}\n\n", parameters));
-                has_load_tools = true;
-            }
+const DYNAMIC_CATALOG: &str = "\n## MCP 工具集目录摘要\n\n";
+const DIRECT_TOOLS: &str = "\n## 可直接调用的工具\n\n";
+
+fn xml_direct_tools(mcp_info: &MCPInfoForAssistant) -> String {
+    let mut load_tools_info = String::from(DIRECT_TOOLS);
+    let mut has_load_tools = false;
+    for server_details in &mcp_info.enabled_servers {
+        let command = server_details.command.as_deref();
+        if !server_details.is_enabled {
+            continue;
         }
-        if !has_load_tools {
-            for tool in get_builtin_tools_for_command("aipp:agent") {
-                // This fallback has no scoped group member. Group tools come from the actual injected list above.
-                if super::builtin_mcp::templates::is_group_member_tool(&tool.name) { continue; }
-                load_tools_info.push_str(&format!("#### {} \n", tool.name));
-                load_tools_info.push_str(&format!(" - description: {}\n", tool.description));
-                load_tools_info.push_str(&format!(" - parameters: {}\n\n", tool.input_schema));
-            }
+        let scoped_server = matches!(command, Some("aipp:agent" | "aipp:ui_interaction" | "aipp:superadmin"));
+        let mut direct_tools = server_details.tools.iter()
+            .filter(|tool| tool.is_enabled)
+            .filter(|tool| scoped_server || is_dynamic_loading_fixed_tool(command, &tool.name, false))
+            .peekable();
+        if direct_tools.peek().is_none() {
+            continue;
         }
-        // 只有非原生 toolcall 模式才显示 XML 范例
-        if !mcp_info.use_native_toolcall {
-            load_tools_info.push_str(
-                r#"### 使用范例
+        load_tools_info.push_str(&format!("### 工具集: {}（server_name: {}，直接调用）\n\n", server_details.name, server_details.name));
+        for tool in direct_tools {
+            let description = if tool.description.trim().is_empty() {
+                "暂无描述"
+            } else {
+                tool.description.as_str()
+            };
+            let parameters =
+                if tool.parameters.trim().is_empty() { "{}" } else { tool.parameters.as_str() };
+            load_tools_info.push_str(&format!("**{}** \n", tool.name));
+            load_tools_info.push_str(&format!(" - description: {}\n", description));
+            load_tools_info.push_str(&format!(" - parameters: {}\n\n", parameters));
+            has_load_tools = true;
+        }
+    }
+    if !has_load_tools {
+        for tool in get_builtin_tools_for_command("aipp:agent") {
+            // This fallback has no scoped group member. Group tools come from the actual injected list above.
+            if super::builtin_mcp::templates::is_group_member_tool(&tool.name) { continue; }
+            load_tools_info.push_str(&format!("#### {} \n", tool.name));
+            load_tools_info.push_str(&format!(" - description: {}\n", tool.description));
+            load_tools_info.push_str(&format!(" - parameters: {}\n\n", tool.input_schema));
+        }
+    }
+    load_tools_info.push_str(
+        r#"### 使用范例
 
 加载某个 Skill 的详细说明：
 <mcp_tool_call>
@@ -544,10 +523,64 @@ pub async fn format_mcp_prompt_with_filters(
   <parameters>{"server_name":"Search","tool_name":"web_fetch","parameters":{"url":"https://example.com"}}</parameters>
 </mcp_tool_call>
 "#,
-            );
-        }
+    );
+    load_tools_info
+}
 
-        let mut tools_info = String::from("\n## MCP 工具集目录摘要\n\n");
+fn dynamic_instructions(info: &MCPInfoForAssistant, native: bool) -> String {
+    if native {
+        // Native requests already carry descriptions and parameter schemas in tools.
+        NATIVE_DYNAMIC_RULES.to_owned()
+    } else {
+        format!("{XML_DYNAMIC_RULES}\n{}", xml_direct_tools(info))
+    }
+}
+
+/// Only adapt AIPP's generated block in the request copy of the saved system message.
+pub(crate) fn align_dynamic_prompt(prompt: &mut String, info: &MCPInfoForAssistant, native: bool) {
+    if !info.dynamic_loading_enabled || !prompt.starts_with("# 助手指令\n\n") {
+        return;
+    }
+    let Some((head, _)) = prompt.split_once(DYNAMIC_CATALOG) else { return };
+    let Some(start) = head.rfind("\n# MCP 动态加载规范（严格遵守）\n") else { return };
+    let block = &head[start..];
+    if let Some(tail) = block.strip_prefix(NATIVE_DYNAMIC_RULES) {
+        // Older native prompts also listed direct tools. A forced XML retry needs them back.
+        if tail == "\n" {
+            if native { return; }
+        } else if !tail.strip_prefix('\n').is_some_and(|s| s.starts_with(DIRECT_TOOLS)) {
+            return;
+        }
+    } else if !block.starts_with(XML_DYNAMIC_RULES) {
+        return;
+    } else if !native && !block.contains("**continue_work**") && !block.contains("**resume_work**") {
+        return;
+    }
+
+    let replacement = dynamic_instructions(info, native);
+    prompt.replace_range(start..head.len(), &format!("{replacement}\n"));
+}
+
+#[instrument(level = "debug", skip(assistant_prompt_result, mcp_info), fields(server_count = mcp_info.enabled_servers.len()))]
+pub async fn format_mcp_prompt(
+    assistant_prompt_result: String,
+    mcp_info: &MCPInfoForAssistant,
+) -> String {
+    format_mcp_prompt_with_filters(assistant_prompt_result, mcp_info, None, None).await
+}
+
+#[instrument(level = "trace", skip(assistant_prompt_result, mcp_info, enabled_servers, enabled_tools), fields(server_count = mcp_info.enabled_servers.len(), filter_servers = enabled_servers.map(|v| v.len()).unwrap_or(0)))]
+pub async fn format_mcp_prompt_with_filters(
+    assistant_prompt_result: String,
+    mcp_info: &MCPInfoForAssistant,
+    enabled_servers: Option<&Vec<String>>,
+    enabled_tools: Option<&std::collections::HashMap<String, Vec<String>>>,
+) -> String {
+    if mcp_info.use_native_toolcall && !mcp_info.dynamic_loading_enabled {
+        return assistant_prompt_result;
+    }
+    if mcp_info.dynamic_loading_enabled {
+        let mut tools_info = String::from(DYNAMIC_CATALOG);
         let mut catalog_lines: Vec<(String, String)> = Vec::new();
         for server_details in &mcp_info.enabled_servers {
             if crate::mcp::builtin_mcp::templates::is_dynamic_catalog_excluded_command(
@@ -602,14 +635,8 @@ pub async fn format_mcp_prompt_with_filters(
             }
         }
 
-        return format!(
-            "{}\n{}\n{}\n{}\n{}",
-            "# 助手指令\n",
-            assistant_prompt_result,
-            mcp_dynamic_prompt,
-            load_tools_info,
-            tools_info
-        );
+        let instructions = dynamic_instructions(mcp_info, mcp_info.use_native_toolcall);
+        return format!("# 助手指令\n\n{assistant_prompt_result}\n{instructions}\n{tools_info}");
     }
 
     let mcp_constraint_prompt: &str = r#"
@@ -849,8 +876,49 @@ mod tests {
 
         assert!(prompt.contains("- 工具集 `Feishu`：飞书办公协作（工具：search_docs, create_event）"));
         assert!(!prompt.contains("- 工具集 `UI`："));
+        assert!(!prompt.contains(DIRECT_TOOLS));
+        assert!(!prompt.contains("Preview file"));
+        assert!(!prompt.contains("preview_file"));
         assert!(prompt.contains("必须先调用 `load_mcp_server` 或 `load_mcp_tool` 核实"));
         assert!(prompt.contains("可在同一轮并行调用"));
+    }
+
+    #[tokio::test]
+    async fn saved_dynamic_prompt_matches_the_current_transport_and_preserves_other_sections() {
+        let mut info = MCPInfoForAssistant {
+            enabled_servers: vec![MCPServerWithTools {
+                id: 1, name: "Agent".into(), command: Some("aipp:agent".into()),
+                summary: String::new(), is_enabled: true,
+                tools: vec![MCPToolInfo {
+                    id: 1, name: "load_skill".into(), description: "Read skill details".into(),
+                    is_enabled: true, is_auto_run: false, parameters: r#"{"type":"object"}"#.into(),
+                }],
+            }],
+            use_native_toolcall: true,
+            dynamic_loading_enabled: true,
+        };
+        let role = "User role\n## 可直接调用的工具\n\nCustom instructions";
+        let suffix = "\n# Skills (技能指令)\n\n## my-skill\n\n## 管家团队模式";
+        let native = format_mcp_prompt(role.into(), &info).await + suffix;
+        let old_direct = format!("{DIRECT_TOOLS}### 工具集: Agent\n\n**load_skill** \n - parameters: {{}}\n\n");
+        let mut saved = native.replacen(DYNAMIC_CATALOG, &format!("{old_direct}\n{DYNAMIC_CATALOG}"), 1);
+        align_dynamic_prompt(&mut saved, &info, true);
+        assert_eq!(saved, native);
+        assert!(saved.contains(role));
+        assert!(saved.ends_with(suffix));
+
+        align_dynamic_prompt(&mut saved, &info, false);
+        info.use_native_toolcall = false;
+        assert_eq!(saved, format_mcp_prompt(role.into(), &info).await + suffix);
+        assert!(saved.contains("Read skill details"));
+        assert!(saved.contains("<mcp_tool_call>"));
+        align_dynamic_prompt(&mut saved, &info, true);
+        assert_eq!(saved, native);
+
+        let mut custom = format!("# 助手指令\n\n{role}{DYNAMIC_CATALOG}custom");
+        let original = custom.clone();
+        align_dynamic_prompt(&mut custom, &info, true);
+        assert_eq!(custom, original);
     }
 
     #[tokio::test]
@@ -899,6 +967,8 @@ mod tests {
         .await;
 
         assert!(!prompt.contains("EmptyAfterFilter"));
+        assert!(!prompt.contains(DIRECT_TOOLS));
+        assert!(!prompt.contains("todo_write"));
         assert!(prompt.contains("- 工具集 `ActiveServer`：正常服务（工具：run_it）"));
     }
 }

@@ -63,10 +63,11 @@ fn test_butler_tools_inject_unconfigured_assistants_in_all_butler_conversations(
             // 受托助手可在自己的会话里向用户提问；其余界面交互工具仍按助手自身配置。
             assert!(!names.contains(&"preview_code"),"{kind} should not force preview tools");
             assert!(names.contains(&"preview_message"), "{kind} dynamic={dynamic} missing preview_message");
-            for expected in ["list_assistants","get_assistant_details","get_assistant_exchange","stop_assistant_exchange","message_bot","read_work_context","continue_work","resume_work","butler_memory","superadmin_execute","superadmin_undo","ask_user_question","schedule_task"] {
+            for expected in ["list_assistants","get_assistant_details","get_assistant_exchange","stop_assistant_exchange","message_bot","read_work_context","butler_memory","superadmin_execute","superadmin_undo","ask_user_question","schedule_task"] {
                 assert!(names.contains(&expected),"{kind} dynamic={dynamic} missing {expected}");
             }
             assert!(configured.iter().all(|s|s.is_enabled&&s.tools.iter().all(|t|t.is_enabled)));
+            assert!(!names.contains(&"continue_work") && !names.contains(&"resume_work"));
             // Runtime overrides keep the original auto-run/review policy.
             assert!(configured.iter().flat_map(|s|&s.tools).all(|t|!t.is_auto_run));
         }
@@ -167,14 +168,14 @@ fn test_butler_tools_do_not_grant_administration_to_normal_chats() {
 }
 
 #[tokio::test]
-async fn test_butler_tools_have_direct_schemas_in_native_bridge_and_dynamic_prompt() {
+async fn test_butler_tools_have_direct_schemas_in_native_bridge_and_xml_only_in_prompt() {
     let mut servers=Vec::new();
-    merge_tools(&mut servers,vec![server(1,"aipp:agent"),server(2,"aipp:superadmin")],"butler_contact");
+    merge_tools(&mut servers,vec![server(1,"aipp:agent"),server(2,"aipp:superadmin"),server(3,"aipp:ui_interaction")],"butler_contact");
     let payload=crate::api::ai::acp::selected_tools_payload(servers.clone()).unwrap();
     let native:serde_json::Value=serde_json::from_str(&payload).unwrap();
     let names:Vec<_>=native.as_array().unwrap().iter().flat_map(|s|s["tools"].as_array().unwrap())
         .map(|t|t["tool_name"].as_str().unwrap()).collect();
-    assert!(names.contains(&"butler_memory"));assert!(names.contains(&"resume_work"));assert!(names.contains(&"superadmin_execute"));assert!(names.contains(&"get_assistant_details"));
+    assert!(names.contains(&"butler_memory"));assert!(names.contains(&"read_work_context"));assert!(names.contains(&"superadmin_execute"));assert!(names.contains(&"get_assistant_details"));
     let info=MCPInfoForAssistant {enabled_servers:servers,use_native_toolcall:false,dynamic_loading_enabled:true};
     let prompt=super::super::prompt::format_mcp_prompt(String::new(),&info).await;
     assert!(prompt.contains("butler_memory"));assert!(prompt.contains("superadmin_execute"));assert!(prompt.contains("get_assistant_details"));
@@ -182,6 +183,20 @@ async fn test_butler_tools_have_direct_schemas_in_native_bridge_and_dynamic_prom
     let (tools,mapping)=crate::api::ai_api::build_tools_with_mapping(&info.enabled_servers);
     assert_eq!(tools.len(),names.len());
     assert!(mapping.values().any(|(_,tool)|tool=="superadmin_execute"));
+
+    let native_info = MCPInfoForAssistant { use_native_toolcall: true, ..info };
+    let native_prompt = crate::mcp::format_mcp_prompt("role".into(), &native_info).await;
+    let config = crate::api::ai_api::scoped_tool_config(&native_info.enabled_servers, true);
+    for name in ["schedule_task", "ask_user_question", "superadmin_execute"] {
+        assert!(config.tool_name_mapping.values().any(|(_, tool)| tool == name));
+        assert!(prompt.contains(&format!("**{name}**")));
+        assert!(!native_prompt.contains(name));
+    }
+    assert_eq!(config.tools.len(), tools.len());
+    assert!(!native_prompt.contains(" - parameters:"));
+    assert!(!native_prompt.contains(" - description:"));
+    assert!(native_prompt.contains("call_mcp_tool"));
+    assert!(native_prompt.contains("load_skill"));
 }
 
 #[test]

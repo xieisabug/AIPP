@@ -326,10 +326,8 @@ async fn test_format_mcp_prompt_native_toolcall() {
         dynamic_loading_enabled: false,
     };
 
-    let result = format_mcp_prompt("".to_string(), &mcp_info).await;
-
-    // 原生模式下仍然应该包含工具信息
-    assert!(result.contains("test-server") || result.is_empty());
+    let result = format_mcp_prompt("Keep the role".to_string(), &mcp_info).await;
+    assert_eq!(result, "Keep the role");
 }
 
 /// 测试带有初始提示的格式化

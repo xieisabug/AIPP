@@ -71,3 +71,36 @@ fn test_builtin_tool_schemas_preserve_parameter_names_and_map_guidance() {
     assert_eq!(schema["properties"]["default"]["type"], "integer");
     assert!(schema["properties"]["headers"]["description"].as_str().unwrap().contains("string"));
 }
+
+#[test]
+fn task_tools_keep_direct_access_and_operational_guidance() {
+    let tools = get_builtin_tools_for_command("aipp:agent");
+    let todo = tools.iter().find(|t| t.name == "todo_write").unwrap();
+    let schedule = tools.iter().find(|t| t.name == "schedule_task").unwrap();
+    for tool in [todo, schedule] {
+        for butler in [true, false] {
+            assert!(super::is_dynamic_loading_fixed_tool(Some("aipp:agent"), &tool.name, butler));
+        }
+    }
+    let item = &todo.input_schema["properties"]["todos"]["items"];
+    assert_eq!(item["required"], json!(["content", "status", "activeForm"]));
+    assert_eq!(item["properties"]["status"]["enum"], json!(["pending", "in_progress", "completed"]));
+    for phrase in ["full list", "in_progress", "immediately", "blocker"] {
+        assert!(todo.description.contains(phrase));
+    }
+    let fields = &schedule.input_schema["properties"];
+    assert_eq!(fields["action"]["enum"], json!(["create", "list", "get", "runs", "update", "pause", "resume", "run_now", "delete", "decide"]));
+    assert_eq!(fields["operations"], crate::scheduler::automation::schema());
+    assert_eq!(fields["decision"]["enum"], json!(["allow", "deny"]));
+    for key in ["request_id", "decision", "reason"] {
+        assert_eq!(fields[key]["type"], "string");
+    }
+    let schedule_help = fields["schedule"]["description"].as_str().unwrap();
+    for example in ["in 2h", "every 30m", "every 1d at", "every 1w at", "0 9 * * 1-5"] {
+        assert!(schedule_help.contains(example));
+        assert!(!schedule.description.contains(example));
+    }
+    for phrase in ["duplicates", "pending_confirmation", "authorization", "enabled", "next_runs", "<scheduled_task_approval>"] {
+        assert!(schedule.description.contains(phrase));
+    }
+}

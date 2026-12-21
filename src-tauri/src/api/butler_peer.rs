@@ -71,9 +71,9 @@ pub(super) fn updated(app: &AppHandle) {
     let _ = app.emit("butler_peer_changed", ());
 }
 pub fn is_peer_tool(name: &str) -> bool {
-    super::butler_assistant_tools::is_tool(name) || super::butler_work::is_tool(name) || matches!(
+    super::butler_assistant_tools::is_tool(name) || matches!(
         name,
-        "message_bot" | "search_own_history" | "search_bot_history" | "read_bot_message_context"
+        "read_work_context" | "message_bot" | "search_own_history" | "search_bot_history" | "read_bot_message_context"
             | "preview_message" | "report_progress" | "read_group_history" | "react_to_group_message" | "list_group_emojis"
     )
 }
@@ -140,8 +140,8 @@ pub async fn tool(
     if name == "preview_message" {
         return super::message_preview::tool(app, current, args).await;
     }
-    if super::butler_work::is_tool(name) {
-        return super::butler_work::tool(app, current, name, args).await;
+    if name == "read_work_context" {
+        return super::butler_work::read_work_context(app, current, args);
     }
     if name == "react_to_group_message" {
         ensure!(owner.conversation_kind == crate::db::butler_group::MEMBER_KIND, "只有当前群成员能以助手身份回应群消息");

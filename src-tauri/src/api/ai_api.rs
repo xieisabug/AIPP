@@ -303,15 +303,27 @@ fn record_request_error(app_handle: &tauri::AppHandle, conversation_id: i64, err
 
 async fn fit_chat_context(
     app_handle: &tauri::AppHandle,
-    messages: Vec<context_manager::MessageTuple>,
+    mut messages: Vec<context_manager::MessageTuple>,
     budget: &ContextBudget,
     token_counts: &[i32],
     context: CompactionContext<'_>,
+    mcp_info: &MCPInfoForAssistant,
+    native: bool,
 ) -> Result<context_manager::FitResult, AppError> {
     let conversation_id = context.conversation_id;
+    let align_prompt = |messages: &mut [context_manager::MessageTuple]| {
+        if let Some(head) = messages.first_mut().filter(|m| m.0 == "system") {
+            crate::api::butler_api::refresh_retired_work_guidance(&mut head.1);
+            crate::mcp::prompt::align_dynamic_prompt(&mut head.1, mcp_info, native);
+        }
+    };
+    align_prompt(&mut messages);
     let result = async {
         let mut result = context_manager::fit_to_budget_with_compaction(messages, budget, token_counts, context).await?;
         context_commands::refresh_after_compaction(app_handle, conversation_id, &mut result).await?;
+        if result.compacted {
+            align_prompt(&mut result.messages);
+        }
         Ok::<_, AppError>(result)
     }.await;
     if let Err(error) = &result {
@@ -2422,6 +2434,8 @@ pub async fn ask_ai(
             &budget,
             &init_db_token_counts,
             compaction_ctx,
+            &mcp_info,
+            has_available_tools,
         )
         .await?;
         emit_chat_context_event(
@@ -2976,6 +2990,8 @@ pub(crate) async fn tool_result_continue_ask_ai_impl(
         &budget,
         &init_metadata.db_token_counts,
         compaction_ctx,
+        &mcp_info,
+        has_available_tools,
     )
     .await?;
     emit_chat_context_event(
@@ -3397,6 +3413,8 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         &budget,
         &init_metadata.db_token_counts,
         compaction_ctx,
+        &mcp_info,
+        has_available_tools,
     )
     .await?;
     emit_chat_context_event(
@@ -3993,6 +4011,8 @@ pub async fn regenerate_ai(
             &budget,
             &init_metadata.db_token_counts,
             compaction_ctx,
+            &mcp_info,
+            has_available_tools,
         )
         .await?;
         emit_chat_context_event(

@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn agent_upgrade_retires_old_work_tools_without_changing_task_preferences() {
+    let db = MCPDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    let tpl = builtin_templates().into_iter().find(|t| t.command == "aipp:agent").unwrap();
+    sync_builtin_template(&db, &tpl).unwrap();
+    let id = db.get_mcp_servers().unwrap()[0].id;
+    let retired = ["continue_work", "resume_work"];
+    for name in retired {
+        db.upsert_mcp_server_tool(id, name, Some("old"), Some("{}")).unwrap();
+        assert!(!is_dynamic_loading_fixed_tool(Some("aipp:agent"), name, true));
+        assert!(!crate::api::butler_peer::is_peer_tool(name));
+        for kind in ["butler_main", "butler_contact", "butler_task", GROUP_MEMBER_KIND] {
+            assert!(!is_agent_tool_visible_in_butler(kind, name));
+        }
+    }
+    let old = db.get_mcp_server_tools(id).unwrap();
+    let retained: Vec<_> = old.iter().filter(|t| matches!(t.tool_name.as_str(),
+        "read_work_context" | "todo_write" | "schedule_task")).collect();
+    assert_eq!(retained.len(), 3);
+    for tool in &retained {
+        db.upsert_mcp_server_tool(id, &tool.tool_name, Some("old"), tool.parameters.as_deref()).unwrap();
+        db.update_mcp_server_tool(tool.id, false, true).unwrap();
+    }
+    sync_builtin_template(&db, &tpl).unwrap();
+    let fresh = db.get_mcp_server_tools(id).unwrap();
+    assert!(fresh.iter().all(|t| !retired.contains(&t.tool_name.as_str())));
+    for tool in retained {
+        let new = fresh.iter().find(|t| t.id == tool.id).unwrap();
+        assert_eq!(new.tool_description, tool.tool_description);
+        assert_eq!(new.parameters, tool.parameters);
+        assert!(!new.is_enabled && new.is_auto_run);
+    }
+}
+
+#[test]
 fn test_builtin_upgrade_continues_after_an_unrelated_template_error() {
     let db = MCPDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
     db.create_tables().unwrap();
