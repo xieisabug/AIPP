@@ -1884,6 +1884,31 @@ fn codex_notification_matches_turn(frame: &Value, thread_id: &str, turn_id: Opti
     !matches!((turn_id, event_turn_id), (Some(active), Some(event)) if active != event)
 }
 
+fn codex_error_message(params: &Value, fallback: &str) -> String {
+    let message = [params.pointer("/error/message"), params.get("message")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .unwrap_or(fallback);
+    super::agent_driver::failure::redact_agent_diagnostic(message, &[])
+}
+
+/// Codex owns retries. Keep reading the same turn and update one warning per
+/// response, without resubmitting the prompt or persisting the raw error frame.
+fn codex_error_notification(params: &Value, message_id: i64) -> Result<Value, String> {
+    if params.get("willRetry").and_then(Value::as_bool) != Some(true) {
+        return Err(codex_error_message(params, "Codex app-server error"));
+    }
+    Ok(json!({
+        "id": format!("codex-retry:{message_id}"),
+        "type": "responseRetry",
+        "title": "Codex 请求暂时失败，已安排自动重试",
+        "aggregatedOutput": codex_error_message(params, ""),
+    }))
+}
+
 enum CodexIdleEvent {
     Frame(Value),
     Command(CodexSessionCommand),
@@ -1937,7 +1962,7 @@ fn item_identity(item: &Value) -> (String, String, Option<String>, Option<Value>
         ),
         "fileChange" => (item_id, "patch".to_string(), Some("文件变更".to_string()), Some(item.clone())),
         "contextCompaction" => (item_id, "status".to_string(), Some("压缩上下文".to_string()), None),
-        "mcpStartupWarning" => (item_id, kind, item["title"].as_str().map(str::to_owned), None),
+        "mcpStartupWarning" | "responseRetry" => (item_id, kind, item["title"].as_str().map(str::to_owned), None),
         "mcpToolCall" | "dynamicToolCall" => (
             item_id,
             "tool".to_string(),
@@ -3154,18 +3179,18 @@ async fn run_session(
                                 "turn/completed" => {
                                     let turn = params.get("turn").unwrap_or(&params);
                                     if turn.get("status").and_then(Value::as_str) == Some("failed") {
-                                        turn_error = turn
-                                            .pointer("/error/message")
-                                            .and_then(Value::as_str)
-                                            .map(str::to_string)
-                                            .or_else(|| Some("Codex turn failed".to_string()));
+                                        turn_error = Some(codex_error_message(turn, "Codex turn failed"));
                                     }
                                     completed_normally = turn.get("status").and_then(Value::as_str) == Some("completed");
                                     turn_completed = true;
                                 },
                                 "error" => {
-                                    let message = params.get("message").and_then(Value::as_str).unwrap_or("Codex app-server error");
-                                    return Err(message.to_string());
+                                    let item = codex_error_notification(&params, message_id)?;
+                                    sequence += 1;
+                                    let order = activity_order(&mut item_orders, &item);
+                                    let offset = activity_content_offset(&mut item_content_offsets, &item, &content);
+                                    emit_activity(event_identity, &window, conversation_id, message_id, Some(&thread_id),
+                                        sequence, &item, "warning", offset, order);
                                 }
                                 _ => {
                                     if let Some(item) = generic_item_notification(method, &params) {

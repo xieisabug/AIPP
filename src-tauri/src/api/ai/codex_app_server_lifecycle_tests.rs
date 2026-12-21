@@ -3,6 +3,48 @@
 // Unix process tests invoke the system false executable directly, without a shell.
 use super::*;
 
+#[test]
+fn test_codex_retry_stays_on_current_turn_and_updates_one_warning() {
+    let mut frame = json!({
+        "method": "error",
+        "params": {
+            "threadId": "thread", "turnId": "turn", "willRetry": true,
+            "error": {"message": "server overloaded", "additionalDetails": "private detail"}
+        }
+    });
+    assert!(!codex_notification_matches_turn(&frame, "thread", Some("another")));
+    assert!(codex_notification_matches_turn(&frame, "thread", Some("turn")));
+    let first = codex_error_notification(&frame["params"], 42).unwrap();
+    assert_eq!(first["aggregatedOutput"], "server overloaded");
+    assert!(!first.to_string().contains("private detail"));
+    assert_eq!(activity_status(&first, "warning"), "warning");
+    assert!(item_identity(&first).2.unwrap().contains("自动重试"));
+
+    frame["params"]["error"]["message"] = json!("retry 2, token=private-value");
+    let second = codex_error_notification(&frame["params"], 42).unwrap();
+    assert_eq!(first["id"], second["id"]);
+    assert!(!second.to_string().contains("private-value"));
+    assert_ne!(second["id"], codex_error_notification(&frame["params"], 43).unwrap()["id"]);
+
+    frame["params"]["willRetry"] = json!(false);
+    frame["params"]["error"]["message"] = json!("retry limit exceeded");
+    assert_eq!(codex_error_notification(&frame["params"], 42).unwrap_err(), "retry limit exceeded");
+}
+
+#[test]
+fn test_codex_terminal_error_preserves_reason_without_assuming_retry() {
+    for (params, expected) in [
+        (json!({"error":{"message":"nested"}, "message":"outer"}), "nested"),
+        (json!({"willRetry":"true", "message":"legacy"}), "legacy"),
+        (json!({"willRetry":false, "error":{"message":"  "}, "message":"fallback"}), "fallback"),
+        (json!({}), "Codex app-server error"),
+    ] {
+        assert_eq!(codex_error_notification(&params, 42).unwrap_err(), expected);
+    }
+    let failed = json!({"status":"failed", "error":{"message":"final error"}});
+    assert_eq!(codex_error_message(&failed, "Codex turn failed"), "final error");
+}
+
 fn handle_channel(run_id: &str) -> (CodexSessionHandle, mpsc::UnboundedReceiver<CodexSessionCommand>) {
     let (sender, receiver) = mpsc::unbounded_channel();
     (CodexSessionHandle { sender, cancellation: watch::channel(0).0, run_id: run_id.into(), failure_context: std::sync::Arc::new(std::sync::Mutex::new(None)) }, receiver)
