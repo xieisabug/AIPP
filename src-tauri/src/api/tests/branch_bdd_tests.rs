@@ -243,6 +243,37 @@ fn given_tool_call_response_and_tool_result_when_build_chat_request_then_include
 }
 
 #[test]
+fn test_nested_tool_comments_keep_adjacent_calls_and_skip_streaming_placeholders() {
+    let args = serde_json::json!({
+        "content": "<!-- MCP_TOOL_CALL:99 -->\n<!-- header --><g id=\"a\"/>",
+        "path": "C:\\art\\",
+    });
+    let call = serde_json::json!({
+        "server_name":"tools", "tool_name":"write_file",
+        "llm_call_id":"file", "parameters":args.to_string()
+    });
+    let response = format!(
+        "前<!-- MCP_TOOL_CALL:{} -->中<!-- MCP_TOOL_CALL_STREAMING:{call} -->{}后",
+        serde_json::to_string_pretty(&call).unwrap(), mcp_tool_call_comment(2),
+    );
+    let messages = vec![
+        ("response".into(), response, vec![]),
+        ("tool_result".into(), tool_result_content("file", "saved"), vec![]),
+        ("tool_result".into(), tool_result_content("call_2", "ok"), vec![]),
+    ];
+    let native = build_chat_request_from_messages(&messages, ToolCallStrategy::Native, None);
+    let replay = &native.chat_request.messages;
+    let calls = replay[0].content.tool_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].fn_arguments, args);
+    assert_eq!(calls[1].call_id, "call_2");
+    assert_eq!(replay[1].content.tool_responses()[0].call_id, "file");
+    assert_eq!(replay[2].content.tool_responses()[0].call_id, "call_2");
+    let plain = build_chat_request_from_messages(&messages, ToolCallStrategy::NonNative, None);
+    assert_eq!(plain.chat_request.messages[0].content.first_text(), Some("前中后"));
+}
+
+#[test]
 fn given_tool_call_with_null_parameters_when_build_chat_request_then_normalizes_to_object() {
     let init_message_list = vec![
         ("system".to_string(), "system".to_string(), vec![]),

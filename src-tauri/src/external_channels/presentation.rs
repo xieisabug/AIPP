@@ -200,13 +200,9 @@ pub(crate) fn desktop_result_for_feishu(content: &str) -> Option<String> {
 }
 
 fn parse_tool_calls_from_response(content: &str) -> Vec<ExternalToolCall> {
-    let regex = Regex::new(r"(?s)<!-- MCP_TOOL_CALL:(.*?) -->").unwrap();
     let mut calls = Vec::new();
 
-    for capture in regex.captures_iter(content) {
-        let Ok(tool_data) = serde_json::from_str::<Value>(&capture[1]) else {
-            continue;
-        };
+    for tool_data in crate::utils::mcp_tool_comments::calls(content) {
         let Some(server_name) = tool_data.get("server_name").and_then(Value::as_str) else {
             continue;
         };
@@ -318,7 +314,6 @@ fn extract_labeled_block(content: &str, prefix: &str) -> Option<String> {
 }
 
 pub(crate) fn sanitize_plain_text(content: &str) -> Option<String> {
-    let tool_comment_regex = Regex::new(r"(?s)<!--\s*MCP_TOOL_CALL:.*?-->").unwrap();
     let file_attachment_regex = Regex::new(
         r#"(?s)<fileattachment\b([^>]*)>.*?</fileattachment>|<fileattachment\b([^>]*)\s*/?>"#,
     )
@@ -340,7 +335,7 @@ pub(crate) fn sanitize_plain_text(content: &str) -> Option<String> {
     )
     .unwrap();
 
-    let without_tool_comments = tool_comment_regex.replace_all(content, "");
+    let without_tool_comments = crate::utils::mcp_tool_comments::strip(content);
     let with_file_summaries = file_attachment_regex.replace_all(
         &without_tool_comments,
         |captures: &regex::Captures<'_>| {

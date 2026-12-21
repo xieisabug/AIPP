@@ -220,7 +220,7 @@ fn test_large_tool_result_preview_metadata() {
 
 #[test]
 fn test_large_mcp_payload_preview_metadata() {
-    let payload = "x".repeat(5_200);
+    let payload = format!("<svg><!-- header -->{}</svg>", "x".repeat(5_200));
     let content = format!(
         "<!-- MCP_TOOL_CALL:{} -->\nvisible tail",
         serde_json::json!({
@@ -237,7 +237,9 @@ fn test_large_mcp_payload_preview_metadata() {
     assert_eq!(metadata.reason, "mcp_payload");
     assert!(metadata.content_hash.starts_with("sha256:"));
     assert!(metadata.summary.contains("write_file"));
-    assert!(metadata.preview_text.contains("visible tail"));
+    assert_eq!(metadata.payload_char_count, payload.chars().count());
+    assert!(metadata.preview_text.ends_with("\n\nvisible tail"));
+    assert!(!metadata.preview_text.contains("</svg>"));
     assert!(!metadata.preview_text.contains(&payload));
 }
 

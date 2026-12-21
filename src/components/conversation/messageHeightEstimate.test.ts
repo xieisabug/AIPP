@@ -19,6 +19,13 @@ function message(message_type: string, content: string, finish_time: Date | null
 }
 
 describe("estimateMessageHeight", () => {
+    it("does not count text after an embedded XML comment as visible Markdown", () => {
+        const call = toolCall("write_file");
+        const nested = call.replace("a".repeat(2000), "<!-- title -->" + "a".repeat(8000));
+        expect(estimateMessageHeight(message("response", nested)))
+            .toBe(estimateMessageHeight(message("response", call)));
+    });
+
     it("should avoid desktop wrapping estimates when a narrow viewport is on mobile", () => {
         const content = "### 验收消息 1\n\n" + "这是用于验证移动阅读位置与局部滚动的测试段落。".repeat(20)
             + "\n\n|编号|内容|\n|---|---|\n|1|测试表格|\n\n```js\nconst index = 1;\n```";

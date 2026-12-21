@@ -33,7 +33,10 @@ fn text_before_tools(rows: &str) -> Option<String> {
     use crate::api::butler_api::BUTLER_SILENT_REPLY;
     use std::sync::LazyLock;
     static SEGMENTS: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?is)```.*?```|~~~.*?~~~|`[^`]*`|<!--\s*MCP_TOOL_CALL:.*?-->|<mcp_tool_call\b[^>]*>.*?</mcp_tool_call>").unwrap()
+        regex::Regex::new(&format!(
+            r"(?is)```.*?```|~~~.*?~~~|`[^`]*`|{}|<mcp_tool_call\b[^>]*>.*?</mcp_tool_call>",
+            crate::utils::mcp_tool_comments::PATTERN,
+        )).unwrap()
     });
     type Row = (String, Option<String>, Option<String>, i64, i64);
     let rows: Vec<Row> = serde_json::from_str(rows).ok()?;

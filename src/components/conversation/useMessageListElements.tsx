@@ -1,4 +1,5 @@
 import { rowIdentity } from "@/utils/composerMessage";
+import { mcpToolCommentOrPartial } from "@/utils/mcpToolComments";
 import React, { useContext, useMemo, useRef } from "react";
 import { ButlerResultsOnlyContext } from "../butler/ButlerPresentationContext";
 import { StreamRetryAttemptSections } from "./StreamRetryAttemptSections";
@@ -217,15 +218,7 @@ export function readMcpCallRefs(message: Message): McpCallRefs {
     if (content.includes("MCP_TOOL_CALL") || /<mcp_tool_call/i.test(content)) {
         const ids: number[] = [];
         let needsFullMap = /<mcp_tool_call/i.test(content);
-        const markerPattern = /<!--\s*MCP_TOOL_CALL(?:_STREAMING)?\s*:?/g;
-        let marker: RegExpExecArray | null;
-        while ((marker = markerPattern.exec(content)) !== null) {
-            const payloadStart = marker.index + marker[0].length;
-            const payloadEnd = content.indexOf("-->", payloadStart);
-            const payload = content.slice(
-                payloadStart,
-                payloadEnd === -1 ? content.length : payloadEnd,
-            );
+        for (const [, , payload] of content.matchAll(mcpToolCommentOrPartial)) {
             const idMatch = /^\s*(\d+)\s*$/.exec(payload)
                 ?? /"call_id"\s*:\s*"?(\d+)/.exec(payload);
             const id = idMatch ? Number(idMatch[1]) : Number.NaN;

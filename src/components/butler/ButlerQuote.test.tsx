@@ -9,6 +9,11 @@ import {
 const message = (extra: Partial<Message>) => ({ id: 5, message_type: "response", content: "结果", finish_time: new Date(), ...extra }) as Message;
 
 describe("Butler quote reply", () => {
+    it("keeps XML file contents out of the quote excerpt", () => {
+        const payload = JSON.stringify({ parameters: "<!-- title --><mxfile/>", call_id: 42 });
+        expect(quoteExcerpt("已<!-- MCP_TOOL_CALL:" + payload + " -->完成")).toBe("已完成");
+    });
+
     it("should offer quoting on user statements and finished assistant replies", () => {
         expect(isQuotableMessage(message({}))).toBe(true);
         expect(isQuotableMessage(message({ finish_time: null }))).toBe(false);

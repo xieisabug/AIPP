@@ -14,6 +14,7 @@ use crate::{
         MessageDetail, Repository,
     },
     errors::AppError,
+    utils::mcp_tool_comments,
     NameCacheState,
 };
 
@@ -23,10 +24,6 @@ const LARGE_MCP_PAYLOAD_CHAR_THRESHOLD: usize = 5_000;
 const LARGE_MESSAGE_PREVIEW_CHAR_LIMIT: usize = 5_000;
 const LARGE_MESSAGE_PREVIEW_LINE_LIMIT: usize = 40;
 
-static MCP_TOOL_CALL_COMMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"<!--\s*MCP_TOOL_CALL(?:_STREAMING)?\:([\s\S]*?)-->")
-        .expect("valid MCP tool call comment regex")
-});
 static MCP_TOOL_CALL_XML_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)<mcp_tool_call[\s\S]*?</mcp_tool_call>")
         .expect("valid MCP tool call XML regex")
@@ -106,10 +103,8 @@ fn parse_mcp_tool_call_preview_info(segment_body: &str, segment_len: usize) -> M
 fn collect_mcp_tool_call_preview_info(content: &str) -> Vec<McpToolCallPreviewInfo> {
     let mut infos = Vec::new();
 
-    for capture in MCP_TOOL_CALL_COMMENT_RE.captures_iter(content) {
-        let segment = capture.get(0).map(|value| value.as_str()).unwrap_or_default();
-        let body = capture.get(1).map(|value| value.as_str()).unwrap_or_default();
-        infos.push(parse_mcp_tool_call_preview_info(body, char_count(segment)));
+    for capture in mcp_tool_comments::COMMENTS.captures_iter(content) {
+        infos.push(parse_mcp_tool_call_preview_info(&capture[2], char_count(&capture[0])));
     }
 
     for segment in MCP_TOOL_CALL_XML_RE.find_iter(content) {
@@ -124,7 +119,7 @@ fn collect_mcp_tool_call_preview_info(content: &str) -> Vec<McpToolCallPreviewIn
 }
 
 pub(crate) fn strip_mcp_tool_call_segments(content: &str) -> String {
-    let without_comments = MCP_TOOL_CALL_COMMENT_RE.replace_all(content, "");
+    let without_comments = mcp_tool_comments::strip(content);
     MCP_TOOL_CALL_XML_RE
         .replace_all(&without_comments, "")
         .trim()

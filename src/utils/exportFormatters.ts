@@ -1,4 +1,5 @@
 import { visibleText } from "./turnContext";
+import { mcpToolComment } from "./mcpToolComments";
 import type {
     ConversationWithMessages,
     Message,
@@ -119,7 +120,6 @@ export interface McpToolCallHint {
     parameters?: string;
 }
 
-const MCP_TOOL_CALL_COMMENT_REGEX = /<!--\s*MCP_TOOL_CALL(?:_STREAMING)?:[\s\S]*?-->/g;
 const MCP_TOOL_CALL_XML_REGEX = /<mcp_tool_call>[\s\S]*?<\/mcp_tool_call>/gi;
 
 /**
@@ -132,7 +132,7 @@ export function stripMcpToolCallMarkers(content: string): string {
 // 复制时保留代码和正文中的原始空行。
 export function copyableResponseText(content: string): string {
     if (!content || !/mcp_tool_call/i.test(content)) return content || "";
-    return content.replace(MCP_TOOL_CALL_COMMENT_REGEX, "").replace(MCP_TOOL_CALL_XML_REGEX, "");
+    return content.replace(mcpToolComment, "").replace(MCP_TOOL_CALL_XML_REGEX, "");
 }
 
 /**
@@ -140,11 +140,15 @@ export function copyableResponseText(content: string): string {
  */
 export function extractMcpToolCallHints(content: string): McpToolCallHint[] {
     if (!content) return [];
-    const matches = content.matchAll(/<!--\s*MCP_TOOL_CALL:(.*?) -->/g);
     const results: McpToolCallHint[] = [];
-    for (const match of matches) {
-        const raw = (match[1] || "").trim();
+    for (const [, streaming, payload] of content.matchAll(mcpToolComment)) {
+        if (streaming) continue;
+        const raw = payload.trim();
         if (!raw) continue;
+        if (/^\d+$/.test(raw)) {
+            results.push({ call_id: Number(raw) });
+            continue;
+        }
         try {
             const parsed = JSON.parse(raw) as McpToolCallHint;
             const hint: McpToolCallHint = {};

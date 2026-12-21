@@ -39,6 +39,16 @@ describe("extractPromptToolParameters", () => {
 });
 
 describe("mcp_tool_call tag handler", () => {
+    it("does not rewrite literal XML tags inside a saved file argument", () => {
+        const content = '<!-- sample -->' + block('<parameters>{}</parameters>') + "<fileattachment>example</fileattachment>";
+        const payload = { tool_name: "write_file", parameters: JSON.stringify({ content }), call_id: 42 };
+        const saved = "<!-- MCP_TOOL_CALL:" + JSON.stringify(payload) + " -->";
+        const { result } = renderHook(() => useCustomTagParser());
+        const output = result.current.parseCustomTags(saved + block('<parameters>{}</parameters>'));
+        expect(output.startsWith(saved)).toBe(true);
+        expect(output.slice(saved.length)).toContain('"tool_name":"execute_bash"');
+    });
+
     it("uses recovered parameters instead of an empty object", () => {
         const hint = parseHint(block('<parameters>{"command":"ls"}</atem:parameter>'));
         expect(hint).toEqual({ server_name: "操作工具", tool_name: "execute_bash", parameters: '{"command":"ls"}' });

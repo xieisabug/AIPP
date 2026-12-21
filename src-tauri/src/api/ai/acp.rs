@@ -48,7 +48,6 @@ use crate::utils::window_utils::{
 use agent_client_protocol::schema::v1 as acp;
 use agent_client_protocol::schema::ProtocolVersion;
 use base64::Engine;
-use regex::Regex;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -2635,11 +2634,7 @@ fn extract_tool_response_from_meta(meta: Option<&acp::Meta>) -> Option<String> {
 }
 
 fn strip_mcp_tool_call_hints(content: &str) -> String {
-    let re = Regex::new(r"<!--\s*MCP_TOOL_CALL:.*?-->").ok();
-    match re {
-        Some(re) => re.replace_all(content, "").to_string(),
-        None => content.to_string(),
-    }
+    crate::utils::mcp_tool_comments::strip(content).into_owned()
 }
 
 fn build_acp_history_prompt(app_handle: &tauri::AppHandle, conversation_id: i64) -> Option<String> {

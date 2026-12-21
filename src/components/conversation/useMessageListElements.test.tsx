@@ -451,6 +451,12 @@ describe("findFirstLiveSuffixIndex", () => {
 });
 
 describe("readMcpCallRefs", () => {
+    it("reads the outer call ID after XML comments without matching nested hints", () => {
+        const payload = JSON.stringify({ parameters: "<!-- label --><!-- MCP_TOOL_CALL:99 -->", call_id: 42 });
+        const content = "<!-- MCP_TOOL_CALL:" + payload + " -->";
+        expect(readMcpCallRefs(makeMessage({ content }))).toEqual({ ids: [42], needsFullMap: false });
+    });
+
     it("collects numeric call ids from finished tool call comments", () => {
         const refs = readMcpCallRefs(makeMessage({
             content: 'a <!-- MCP_TOOL_CALL:{"call_id":12,"tool_name":"x"} --> b <!-- MCP_TOOL_CALL:34 -->',

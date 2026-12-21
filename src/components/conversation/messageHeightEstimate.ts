@@ -1,5 +1,6 @@
 import type { Message } from "../../data/Conversation";
 import { visibleText } from "../../utils/turnContext";
+import { mcpToolComment } from "../../utils/mcpToolComments";
 import { PREVIEW_CODE_DEFAULT_VIEWPORT_HEIGHT_PX } from "../../utils/previewCode";
 
 // Pixel constants are calibrated against the rendered ChatUI (merged assistant
@@ -33,7 +34,7 @@ const USER_BUBBLE_BASE_PX = 54;
 const USER_LINE_HEIGHT_PX = 20;
 const COLLAPSED_REASONING_HEIGHT_PX = 52;
 
-const MCP_MARKUP_PATTERN = /<!--\s*MCP_TOOL_CALL(?:_STREAMING)?[\s\S]*?-->|<mcp_tool_call[\s\S]*?<\/mcp_tool_call>/gi;
+const MCP_MARKUP_PATTERN = new RegExp(mcpToolComment.source + /|<mcp_tool_call[\s\S]*?<\/mcp_tool_call>/.source, "gi");
 const PREVIEW_CODE_PATTERN = /"tool_name"\s*:\s*"preview_code"|<tool_name>\s*preview_code\s*<\/tool_name>/i;
 const INTERACTIVE_TOOL_PATTERN = /"tool_name"\s*:\s*"(ask_user_question|ask_user|request_user_input|present_choices)"/;
 /** preview_message 引用卡片：标题行 + 原文（长文折叠在 384px 内），按常见高度估算。 */

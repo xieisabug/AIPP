@@ -2,8 +2,18 @@ import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { MCPToolCallUpdateEvent } from "@/data/Conversation";
-import { useMcpToolCallProcessor } from "@/hooks/useMcpToolCallProcessor";
+import { extractMcpToolCalls, useMcpToolCallProcessor } from "@/hooks/useMcpToolCallProcessor";
 import { clearAllMockHandlers, convertFileSrc, mockInvokeHandler } from "@/__tests__/mocks/tauri";
+
+it("keeps a partial streamed XML string inside the tool card until its outer comment closes", () => {
+    const partial = '<!-- MCP_TOOL_CALL_STREAMING:{"tool_name":"write_file","fn_arguments":"<!-- label -->';
+    const [pending] = extractMcpToolCalls(partial);
+    expect(pending.complete).toBe(false);
+    expect(pending.end).toBe(partial.length);
+    const [done] = extractMcpToolCalls(partial + 'tail"} -->正文');
+    expect(done.complete).toBe(true);
+    expect(done.data.parameters).toBe("<!-- label -->tail");
+});
 
 vi.mock("@/contexts/AntiLeakageContext", () => ({
     useAntiLeakage: () => ({

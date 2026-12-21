@@ -1,5 +1,4 @@
 use pulldown_cmark::{Options as MarkdownOptions, Parser as MarkdownParser};
-use regex::Regex;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
@@ -1131,9 +1130,7 @@ pub(super) fn preview_file_parameters_from_response_message(
         return None;
     }
 
-    let regex = Regex::new(r"(?s)<!-- MCP_TOOL_CALL:(.*?) -->").ok()?;
-    for capture in regex.captures_iter(&message.content) {
-        let tool_data = serde_json::from_str::<Value>(&capture[1]).ok()?;
+    for tool_data in crate::utils::mcp_tool_comments::calls(&message.content) {
         if tool_data.get("tool_name").and_then(Value::as_str) != Some("preview_file") {
             continue;
         }

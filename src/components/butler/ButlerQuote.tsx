@@ -3,6 +3,7 @@ import type { ButlerComposerDraft } from "@/hooks/composerDraft";
 import { Quote, X } from "lucide-react";
 import type { Message } from "@/data/Conversation";
 import { visibleText } from "@/utils/turnContext";
+import { mcpToolComment } from "@/utils/mcpToolComments";
 import IconButton from "@/components/IconButton";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useMessageActionSurface } from "@/components/message-item/messageActionSurface";
@@ -39,6 +40,7 @@ export const ButlerQuoteJumpContext = createContext<((target: number) => void) |
 
 export function quoteExcerpt(text: string, limit = 60): string {
     const plain = text
+        .replace(mcpToolComment, "")
         .replace(/<!--[\s\S]*?-->/g, "")
         .replace(/```[\s\S]*?```/g, "[代码]")
         .replace(/[#>*_`]/g, "")

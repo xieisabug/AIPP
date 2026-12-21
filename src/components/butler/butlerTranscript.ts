@@ -1,4 +1,5 @@
 import { parseStreamRetryMeta } from "@/utils/streamRetryAttempts";
+import { mcpToolCommentOrPartial } from "@/utils/mcpToolComments";
 import { backgroundMessageKind, type AgentActivityEvent, type Message } from "@/data/Conversation";
 import { buildActivitySegments } from "../conversation/agent-activity/activitySegments";
 import { isButlerInteractionTool, isResultCardTool } from "./ButlerPresentationContext";
@@ -22,7 +23,10 @@ function scheduledChange(name?: string, parameters?: string) {
     }
 }
 
-const toolSegments = /(`+)[\s\S]*?\1|(~{3,})[\s\S]*?\2|<!--\s*MCP_TOOL_CALL(?:_STREAMING)?\s*:(?:"(?:\\.|[^"\\])*(?:"|\\?$)|[^"])*?(?:-->|$)|<mcp_tool_call(?:\s[^>]*)?>[\s\S]*?(?:<\/mcp_tool_call>|$)/gi;
+const toolSegments = new RegExp(
+    /(`+)[\s\S]*?\1|(~{3,})[\s\S]*?\2/.source + "|" + mcpToolCommentOrPartial.source + "|" + /<mcp_tool_call(?:\s[^>]*)?>[\s\S]*?(?:<\/mcp_tool_call>|$)/.source,
+    "gi",
+);
 
 // Rendering only. Conversation history, runtime and export retain the original messages.
 export function butlerTranscript(messages: Message[], unpublished = new Set<number>(), questionIds = new Set<string>(),

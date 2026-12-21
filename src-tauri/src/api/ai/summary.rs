@@ -219,7 +219,6 @@ pub async fn generate_conversation_summary(
     // - user -> user message
     // - response -> assistant message (strip MCP_TOOL_CALL comments, just keep text)
     // - tool_result -> assistant message (simplified description)
-    let mcp_tool_call_regex = Regex::new(r"<!--\s*MCP_TOOL_CALL:.*?-->").unwrap();
 
     let relevant_messages: Vec<(
         String,
@@ -240,7 +239,7 @@ pub async fn generate_conversation_summary(
                 "user" => ("user".to_string(), content.trim().to_string(), Vec::new()),
                 "response" => {
                     // Remove MCP_TOOL_CALL comments, keep only the text content
-                    let content = mcp_tool_call_regex.replace_all(&content, "").to_string();
+                    let content = crate::utils::mcp_tool_comments::strip(&content);
                     ("response".to_string(), content.trim().to_string(), Vec::new())
                 }
                 "tool_result" => {

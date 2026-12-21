@@ -1,4 +1,5 @@
 import React, { useCallback, memo } from 'react';
+import { mcpToolCommentOrPartial } from '@/utils/mcpToolComments';
 import ReactMarkdown, { Components } from 'react-markdown';
 import McpToolCallRenderer from '@/components/McpToolCallRenderer';
 import { MCPToolCallUpdateEvent } from '@/data/Conversation';
@@ -40,9 +41,6 @@ interface ParsedMcpToolCallComment {
     complete: boolean;
     data: ToolCallData;
 }
-
-const MCP_TOOL_CALL_KEY = "MCP_TOOL_CALL";
-const MCP_TOOL_CALL_STREAMING_KEY = "MCP_TOOL_CALL_STREAMING";
 
 function decodeJsonString(raw: string): string {
     try {
@@ -184,143 +182,14 @@ function parsePartialXmlToolCallPayload(rawPayload: string): ToolCallData {
     return result;
 }
 
-function findJsonObjectEnd(content: string, startIndex: number): number | null {
-    if (startIndex >= content.length || content[startIndex] !== "{") {
-        return null;
-    }
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    for (let i = startIndex; i < content.length; i++) {
-        const char = content[i];
-        if (inString) {
-            if (escaped) {
-                escaped = false;
-                continue;
-            }
-            if (char === "\\") {
-                escaped = true;
-                continue;
-            }
-            if (char === '"') {
-                inString = false;
-            }
-            continue;
-        }
-        if (char === '"') {
-            inString = true;
-            continue;
-        }
-        if (char === "{") {
-            depth += 1;
-            continue;
-        }
-        if (char === "}") {
-            depth -= 1;
-            if (depth === 0) {
-                return i;
-            }
-        }
-    }
-    return null;
-}
-
-function findNextMcpToolCallStart(
-    content: string,
-    fromIndex: number,
-): { commentStart: number; payloadStart: number; isStreaming: boolean } | null {
-    let cursor = fromIndex;
-    while (cursor < content.length) {
-        const commentStart = content.indexOf("<!--", cursor);
-        if (commentStart === -1) {
-            return null;
-        }
-
-        let head = commentStart + 4;
-        while (head < content.length && /\s/.test(content[head])) {
-            head += 1;
-        }
-
-        // 优先检查更长的 STREAMING key（避免被短 key 误匹配）
-        let matchedKey: string | null = null;
-        let isStreaming = false;
-        if (content.startsWith(MCP_TOOL_CALL_STREAMING_KEY, head)) {
-            matchedKey = MCP_TOOL_CALL_STREAMING_KEY;
-            isStreaming = true;
-        } else if (content.startsWith(MCP_TOOL_CALL_KEY, head)) {
-            matchedKey = MCP_TOOL_CALL_KEY;
-        }
-
-        if (!matchedKey) {
-            cursor = commentStart + 4;
-            continue;
-        }
-
-        let payloadStart = head + matchedKey.length;
-        while (payloadStart < content.length && /\s/.test(content[payloadStart])) {
-            payloadStart += 1;
-        }
-        if (content[payloadStart] === ":") {
-            payloadStart += 1;
-        }
-        while (payloadStart < content.length && /\s/.test(content[payloadStart])) {
-            payloadStart += 1;
-        }
-
-        return { commentStart, payloadStart, isStreaming };
-    }
-
-    return null;
-}
-
 function extractMcpToolCallComments(content: string): ParsedMcpToolCallComment[] {
     const comments: ParsedMcpToolCallComment[] = [];
-    let cursor = 0;
-
-    while (cursor < content.length) {
-        const startInfo = findNextMcpToolCallStart(content, cursor);
-        if (!startInfo) {
-            break;
-        }
-        const start = startInfo.commentStart;
-        const payloadStart = startInfo.payloadStart;
-        const isStreaming = startInfo.isStreaming;
-        let firstNonWhitespace = payloadStart;
-        while (
-            firstNonWhitespace < content.length &&
-            /\s/.test(content[firstNonWhitespace])
-        ) {
-            firstNonWhitespace += 1;
-        }
-
-        let end = content.length;
-        let complete = false;
-        let parsedData: ToolCallData = {};
-
-        const jsonEnd = findJsonObjectEnd(content, firstNonWhitespace);
-        if (jsonEnd !== null) {
-            const rawJson = content.slice(firstNonWhitespace, jsonEnd + 1);
-            parsedData = parseToolCallPayload(rawJson) ?? parsePartialToolCallPayload(rawJson);
-            const commentClose = content.indexOf("-->", jsonEnd + 1);
-            if (commentClose !== -1) {
-                end = commentClose + 3;
-                complete = true;
-            } else {
-                end = content.length;
-            }
-        } else {
-            const commentClose = content.indexOf("-->", payloadStart);
-            if (commentClose !== -1) {
-                const rawPayload = content.slice(payloadStart, commentClose);
-                parsedData = parseToolCallPayload(rawPayload) ?? parsePartialToolCallPayload(rawPayload);
-                end = commentClose + 3;
-                complete = true;
-            } else {
-                const rawPayload = content.slice(payloadStart);
-                parsedData = parsePartialToolCallPayload(rawPayload);
-                end = content.length;
-            }
-        }
+    for (const match of content.matchAll(mcpToolCommentOrPartial)) {
+        const [segment, isStreaming, payload, close] = match;
+        const start = match.index;
+        const end = start + segment.length;
+        const complete = Boolean(close);
+        const parsedData = parseToolCallPayload(payload) ?? parsePartialToolCallPayload(payload);
 
         // 标记流式工具调用
         if (isStreaming) {
@@ -337,13 +206,7 @@ function extractMcpToolCallComments(content: string): ParsedMcpToolCallComment[]
             complete,
             data: parsedData,
         });
-
-        if (!complete) {
-            break;
-        }
-        cursor = end;
     }
-
     return comments;
 }
 

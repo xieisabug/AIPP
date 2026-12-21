@@ -1,3 +1,5 @@
+import { mcpToolComment } from "./mcpToolComments";
+
 export const LARGE_TOOL_RESULT_CHAR_THRESHOLD = 12000;
 export const LARGE_TOOL_RESULT_LINE_THRESHOLD = 240;
 export const LARGE_MCP_PAYLOAD_CHAR_THRESHOLD = 5000;
@@ -5,8 +7,6 @@ export const LARGE_MESSAGE_PREVIEW_CHAR_LIMIT = 5000;
 export const LARGE_MESSAGE_PREVIEW_LINE_LIMIT = 40;
 export const LARGE_MESSAGE_PREVIEW_HEIGHT_ESTIMATE = 120;
 
-const MCP_TOOL_CALL_COMMENT_PATTERN =
-    /<!--\s*MCP_TOOL_CALL(?:_STREAMING)?\:([\s\S]*?)-->/g;
 const MCP_TOOL_CALL_XML_PATTERN =
     /<mcp_tool_call[\s\S]*?<\/mcp_tool_call>/gi;
 
@@ -71,8 +71,8 @@ function parseMcpToolCallPreviewInfo(
 function collectMcpToolCallPreviewInfo(content: string): McpToolCallPreviewInfo[] {
     const infos: McpToolCallPreviewInfo[] = [];
 
-    for (const match of content.matchAll(MCP_TOOL_CALL_COMMENT_PATTERN)) {
-        infos.push(parseMcpToolCallPreviewInfo(match[1] ?? "", match[0].length));
+    for (const [segment, , payload] of content.matchAll(mcpToolComment)) {
+        infos.push(parseMcpToolCallPreviewInfo(payload, segment.length));
     }
 
     for (const match of content.matchAll(MCP_TOOL_CALL_XML_PATTERN)) {

@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { extractPromptToolParameters } from '@/utils/promptToolCall';
+import { mcpToolCommentOrPartial } from '@/utils/mcpToolComments';
 
 interface CustomTagHandlers {
     [key: string]: (match: RegExpExecArray) => string;
@@ -49,23 +50,31 @@ const ALL_CUSTOM_TAGS: CustomTagHandlers = {
     mcp_tool_call: MCP_TOOL_CALL_HANDLER,
 };
 
+const tagPatterns = Object.entries(ALL_CUSTOM_TAGS).map(([tag, handler]) => ({
+    pattern: new RegExp(`<${tag}([^>]*)>([\\s\\S]*?)<\\/${tag}>`, 'g'),
+    handler,
+}));
+
+function parseTextTags(text: string): string {
+    let result = text;
+    for (const { pattern, handler } of tagPatterns) {
+        for (const match of text.matchAll(pattern)) {
+            result = result.replace(match[0], () => handler(match));
+        }
+    }
+    return result;
+}
+
 export const useCustomTagParser = () => {
     const parseCustomTags = useCallback((markdown: string) => {
-        let result = markdown;
-
-        Object.keys(ALL_CUSTOM_TAGS).forEach((tag) => {
-            const completeRegex = new RegExp(
-                `<${tag}([^>]*)>([\\s\\S]*?)<\\/${tag}>`,
-                'g',
-            );
-            let match;
-            while ((match = completeRegex.exec(markdown)) !== null) {
-                const replacement = ALL_CUSTOM_TAGS[tag](match);
-                result = result.replace(match[0], replacement);
-            }
-        });
-
-        return result;
+        // XML in a saved or streaming tool argument is file content, not UI markup.
+        let cursor = 0;
+        let result = "";
+        for (const marker of markdown.matchAll(mcpToolCommentOrPartial)) {
+            result += parseTextTags(markdown.slice(cursor, marker.index)) + marker[0];
+            cursor = marker.index + marker[0].length;
+        }
+        return result + parseTextTags(markdown.slice(cursor));
     }, []);
 
     return { parseCustomTags };

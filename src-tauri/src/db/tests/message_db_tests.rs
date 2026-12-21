@@ -770,6 +770,45 @@ fn test_butler_output_without_source_is_rejected_but_normal_chat_is_unchanged() 
 }
 
 #[test]
+fn test_drawio_tool_result_survives_history_reload_and_continuation() {
+    use crate::api::ai::conversation::{
+        build_chat_request_from_messages, build_message_list_with_metadata_from_db,
+        extract_request_tool_call_ids, BranchSelection, ToolCallStrategy,
+    };
+    use serde_json::json;
+    let (_, _, repo, conversation) = create_shared_test_db();
+    let group = new_group_id();
+    let xml = format!("<mxfile><!-- 标题 -->{}<!-- 尾部 --></mxfile>", r#"<a id="1"/>"#.repeat(2000));
+    let args = json!({"tool_name":"write_file","parameters":{"content":xml}});
+    let hint = format!("正在绘制<!-- MCP_TOOL_CALL:{} -->", json!({
+        "server_name":"Agent", "tool_name":"call_mcp_tool", "parameters":args.to_string(),
+        "display_parameters":args["parameters"].to_string(), "call_id":42, "llm_call_id":null
+    }));
+    let history = [
+        ("response", r#"<!-- MCP_TOOL_CALL:{"server_name":"Agent","tool_name":"load_skill","parameters":"{}","call_id":41} -->"#),
+        ("tool_result", "Tool Call ID: mcp_tool_call_41\nResult:\nloaded"),
+        ("response", hint.as_str()),
+        ("tool_result", "Tool Call ID: mcp_tool_call_42\nResult:\nsaved"),
+    ];
+    for (kind, body) in history {
+        repo.create(&create_test_message(conversation.id, kind, body, None, Some(group.clone()))).unwrap();
+    }
+    let rows = repo.list_by_conversation_id(conversation.id).unwrap();
+    let (messages, _) = build_message_list_with_metadata_from_db(&rows, BranchSelection::LatestBranch);
+    let request = build_chat_request_from_messages(
+        &messages, ToolCallStrategy::NativeWithToolResponsePairing, None,
+    ).chat_request;
+    assert_eq!(request.messages.len(), 4);
+    let response = &request.messages[2].content;
+    assert_eq!(response.first_text(), Some("正在绘制"));
+    assert_eq!(response.tool_calls()[0].fn_arguments, args);
+    assert!(extract_request_tool_call_ids(&hint).contains("mcp_tool_call_42"));
+    let result = request.messages[3].content.tool_responses()[0];
+    assert_eq!(result.call_id, "mcp_tool_call_42");
+    assert_eq!(result.content, "saved");
+}
+
+#[test]
 fn test_deepseek_web_history_reloads_signed_calls_with_client_tool_from_database() {
     use crate::api::ai::conversation::{build_chat_request_from_messages, build_message_list_with_metadata_from_db, BranchSelection, ToolCallStrategy};
     use serde_json::json;

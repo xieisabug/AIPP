@@ -1,5 +1,15 @@
 import { describe, it, expect } from "vitest";
-import { copyableResponseText, getLatestBranchMessages } from "./exportFormatters";
+import { copyableResponseText, extractMcpToolCallHints, getLatestBranchMessages } from "./exportFormatters";
+
+it("keeps XML comments inside tool arguments and out of copied text", () => {
+    const parameters = JSON.stringify({ content: '<svg><!-- title --><g id="a"/><!-- MCP_TOOL_CALL:99 --></svg>' });
+    const call = { parameters, call_id: 42, tool_name: "write_file" };
+    const payload = JSON.stringify(call);
+    const text = "前<!-- MCP_TOOL_CALL:" + payload + " -->中<!-- MCP_TOOL_CALL_STREAMING:"
+        + payload + " --><!-- MCP_TOOL_CALL:43 -->后";
+    expect(extractMcpToolCallHints(text)).toEqual([call, { call_id: 43 }]);
+    expect(copyableResponseText(text)).toBe("前中后");
+});
 
 type TestMessage = {
     id: number;

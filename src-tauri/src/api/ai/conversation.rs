@@ -8,6 +8,7 @@ use crate::errors::AppError;
 use crate::plugin::hook_bus::PluginHookBus;
 use crate::skills::format_active_skills_prompt;
 use crate::slash::ActiveSkillInvocation;
+use crate::utils::mcp_tool_comments;
 use base64::Engine;
 use genai::chat::{
     ChatMessage, ChatRequest, ContentPart, MessageContent, Tool, ToolCall, ToolResponse,
@@ -263,21 +264,17 @@ fn build_user_message_with_attachments(
 // History filtering needs every legacy alias. Request validation must instead use
 // the single ID that will actually be sent for each tool call.
 pub fn extract_tool_call_ids_from_mcp_comments(content: &str) -> HashSet<String> {
-    let mcp_call_regex = Regex::new(r"<!-- MCP_TOOL_CALL:(.*?) -->").unwrap();
     let mut ids = HashSet::new();
-    for capture in mcp_call_regex.captures_iter(content) {
-        if let Ok(tool_data) = serde_json::from_str::<serde_json::Value>(&capture[1]) {
-            if let Some(llm_call_id) = tool_data["llm_call_id"].as_str() {
-                let llm_call_id = llm_call_id.trim();
-                if !llm_call_id.is_empty() {
-                    ids.insert(llm_call_id.to_string());
-                }
+    for tool_data in mcp_tool_comments::calls(content) {
+        if let Some(llm_call_id) = tool_data["llm_call_id"].as_str() {
+            let llm_call_id = llm_call_id.trim();
+            if !llm_call_id.is_empty() {
+                ids.insert(llm_call_id.to_string());
             }
-            if let Some(call_id) = tool_data["call_id"].as_u64() {
-                let call_id = call_id.to_string();
-                ids.insert(call_id.clone());
-                ids.insert(format!("mcp_tool_call_{}", call_id));
-            }
+        }
+        if let Some(call_id) = tool_data["call_id"].as_u64() {
+            ids.insert(call_id.to_string());
+            ids.insert(format!("mcp_tool_call_{}", call_id));
         }
     }
     ids
@@ -292,9 +289,7 @@ fn request_tool_call_id(tool_data: &serde_json::Value) -> Option<String> {
 }
 
 pub fn extract_request_tool_call_ids(content: &str) -> HashSet<String> {
-    let regex = Regex::new(r"<!-- MCP_TOOL_CALL:(.*?) -->").unwrap();
-    regex.captures_iter(content)
-        .filter_map(|capture| serde_json::from_str::<serde_json::Value>(&capture[1]).ok())
+    mcp_tool_comments::calls(content)
         .filter(|data| {
             data["server_name"].is_string()
                 && data["tool_name"].is_string()
@@ -455,18 +450,15 @@ pub fn build_chat_messages_with_context(
     debug!(?current_tool_call_id, "build_chat_messages_with_context called");
 
     let mut valid_tool_call_ids: HashSet<String> = HashSet::new();
-    let mcp_call_regex = Regex::new(r"<!-- MCP_TOOL_CALL:(.*?) -->").unwrap();
     for (message_type, content, _) in init_message_list.iter() {
         if message_type != "response" {
             continue;
         }
-        for capture in mcp_call_regex.captures_iter(content) {
-            if let Ok(tool_data) = serde_json::from_str::<serde_json::Value>(&capture[1]) {
-                if let Some(llm_call_id) = tool_data["llm_call_id"].as_str() {
-                    let llm_call_id = llm_call_id.trim();
-                    if !llm_call_id.is_empty() {
-                        valid_tool_call_ids.insert(llm_call_id.to_string());
-                    }
+        for tool_data in mcp_tool_comments::calls(content) {
+            if let Some(llm_call_id) = tool_data["llm_call_id"].as_str() {
+                let llm_call_id = llm_call_id.trim();
+                if !llm_call_id.is_empty() {
+                    valid_tool_call_ids.insert(llm_call_id.to_string());
                 }
             }
         }
@@ -554,12 +546,10 @@ pub fn build_chat_messages_with_context(
 pub fn sanitize_messages_for_non_native(
     init_message_list: &[(String, String, Vec<MessageAttachment>)],
 ) -> Vec<(String, String, Vec<MessageAttachment>)> {
-    let mcp_hint_regex = Regex::new(r"<!--\s*MCP_TOOL_CALL:.*?-->").unwrap();
-
     init_message_list
         .iter()
         .map(|(message_type, content, attachments)| {
-            let sanitized_content = mcp_hint_regex.replace_all(content, "").to_string();
+            let sanitized_content = mcp_tool_comments::strip(content).into_owned();
             if message_type == "tool_result" {
                 (String::from("user"), sanitized_content, Vec::new())
             } else {
@@ -1039,41 +1029,37 @@ fn reconstruct_assistant_with_tool_calls_and_reasoning(
     content: &str,
     reasoning_content: Option<&str>,
 ) -> Option<ChatMessage> {
-    // 查找所有 MCP_TOOL_CALL 注释
-    let mcp_call_regex = Regex::new(r"<!-- MCP_TOOL_CALL:(.*?) -->").ok()?;
     let mut tool_calls = Vec::new();
 
     // 提取所有工具调用信息
-    for capture in mcp_call_regex.captures_iter(content) {
-        if let Ok(tool_data) = serde_json::from_str::<serde_json::Value>(&capture[1]) {
-            if let (Some(server_name), Some(tool_name), Some(parameters)) = (
-                tool_data["server_name"].as_str(),
-                tool_data["tool_name"].as_str(),
-                tool_data["parameters"].as_str(),
-            ) {
-                // 使用正确的格式：server__tool (双下划线)，并清理名称以符合 API 规范
-                let fn_name = build_tool_name(server_name, tool_name);
-                let fn_arguments = serde_json::from_str::<serde_json::Value>(parameters)
-                    .ok()
-                    .filter(|value| value.is_object())
-                    .unwrap_or_else(|| serde_json::json!({}));
+    for tool_data in mcp_tool_comments::calls(content) {
+        if let (Some(server_name), Some(tool_name), Some(parameters)) = (
+            tool_data["server_name"].as_str(),
+            tool_data["tool_name"].as_str(),
+            tool_data["parameters"].as_str(),
+        ) {
+            // 使用正确的格式：server__tool (双下划线)，并清理名称以符合 API 规范
+            let fn_name = build_tool_name(server_name, tool_name);
+            let fn_arguments = serde_json::from_str::<serde_json::Value>(parameters)
+                .ok()
+                .filter(|value| value.is_object())
+                .unwrap_or_else(|| serde_json::json!({}));
 
-                // Use the same ID as request validation and persisted tool results.
-                let call_id = request_tool_call_id(&tool_data)
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            // Use the same ID as request validation and persisted tool results.
+            let call_id = request_tool_call_id(&tool_data)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
-                tool_calls.push(ToolCall {
-                    call_id,
-                    fn_name,
-                    fn_arguments,
-                    thought_signatures: None,
-                });
-            }
+            tool_calls.push(ToolCall {
+                call_id,
+                fn_name,
+                fn_arguments,
+                thought_signatures: None,
+            });
         }
     }
 
     if !tool_calls.is_empty() {
-        let assistant_text = mcp_call_regex.replace_all(content, "").trim().to_string();
+        let assistant_text = mcp_tool_comments::strip(content).trim().to_string();
         let mut parts = Vec::new();
         if !assistant_text.is_empty() {
             parts.push(ContentPart::from_text(assistant_text));

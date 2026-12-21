@@ -7,6 +7,15 @@ import {
 } from "./largeMessagePreview";
 
 describe("largeMessagePreview", () => {
+    it("counts the entire HTML argument after a nested comment", () => {
+        const parameters = "<!-- header -->" + "x".repeat(5200);
+        const payload = JSON.stringify({ parameters, tool_name: "write_file", call_id: 42 });
+        const stats = getLargeMessagePreviewStats("<!-- MCP_TOOL_CALL:" + payload + " -->", "response");
+        expect(stats.payloadCharCount).toBe(parameters.length);
+        expect(stats.summary).toContain("write_file");
+        expect(stats.summary).toContain("42");
+    });
+
     it("does not preview plain large historical responses in phase 1", () => {
         const content = Array.from(
             { length: 260 },
