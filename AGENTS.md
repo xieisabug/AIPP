@@ -8,7 +8,7 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 - 测试框架与编写规范：[docs/testing-guidelines.md](./docs/testing-guidelines.md)
 - 各功能用户向文档：[docs/product/](./docs/product/README.md)（ACP 集成细节见 `docs/product/11-ACP集成.md`）
 
-**应用发版（`vX.Y.Z`）**：按[发版说明与封面流程](./docs/development-guide.md#桌面应用更新说明)核对用户可见改动。每版在 AIPP-helper 按模板写短说明。每个系列的首发版 `X.Y.0` 另写系列亮点，用 imagegen 根据本系列主题新建专属封面并检查排版。修订版只写短说明，自动沿用本系列首发稿和封面。所有素材由 helper 管理，先发布并核验 helper，再发 AIPP。仅准备草稿时不部署。发版前检查桌面与移动端编译条件和构建兼容性。插件发布流程独立。
+**应用发版（`vX.Y.Z`）**：按[发版说明与封面流程](./docs/development-guide.md#桌面应用更新说明)核对用户可见改动。每版在 AIPP-helper 按模板写短说明和发布日期（`date.txt`，北京时间 `YYYY-MM-DD`）。每个系列的首发版 `X.Y.0` 另写系列亮点，用 imagegen 根据本系列主题新建专属封面并检查排版。修订版自动沿用本系列首发稿、日期与封面，并汇总截至本版的修订记录。所有素材由 helper 管理，先发布并核验 helper，再发 AIPP。仅准备草稿时不部署。发版前检查桌面与移动端编译条件和构建兼容性。插件发布流程独立。
 
 **升级后弹窗**：仅在升级且本机上次版本与当前版本的主版本号或次版本号变化时，自动展示一次目标系列亮点。必须比较前后两版的 `X.Y`，不能只看目标的第三段是否为 0。例：`1.9.2 → 1.10.3` 弹，`1.10.2 → 1.10.3` 不弹。首次安装、重复打开、降级均不弹。关于页可手动重看系列亮点。
 

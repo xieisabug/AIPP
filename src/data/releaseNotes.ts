@@ -47,7 +47,8 @@ export function parseReleaseNotes(body: string): ReleaseNotes {
 interface ReleaseContent {
     version: string;
     notes: string;
-    highlights?: { version: string; body: string; cover: string };
+    highlights?: { version: string; date?: string; body: string; cover: string };
+    patches?: { version: string; date: string; notes: string }[];
 }
 
 export function prepareRelease(content?: ReleaseContent | null) {
@@ -56,8 +57,14 @@ export function prepareRelease(content?: ReleaseContent | null) {
     return {
         version,
         notes: parseReleaseNotes(notes),
+        patches: (content.patches ?? []).map(patch => ({
+            version: patch.version,
+            date: patch.date,
+            notes: parseReleaseNotes(patch.notes),
+        })),
         highlights: highlights && {
             label: highlights.version === version ? `v${version}` : `v${highlights.version.slice(0, -2)} 系列`,
+            date: highlights.date,
             notes: parseReleaseNotes(highlights.body),
             cover: `data:image/webp;base64,${highlights.cover}`,
         },
