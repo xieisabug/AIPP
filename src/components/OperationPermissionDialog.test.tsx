@@ -21,12 +21,13 @@ describe("AcpPermissionDialog", () => {
         render(<AntiLeakageProvider enabled>
             <AcpPermissionDialog request={request} isOpen inline onDecision={decide} />
         </AntiLeakageProvider>);
-        expect(screen.queryByText("rm -rf build")).toBeNull();
+        const command = () => screen.queryByText((_, el) => el?.tagName === "PRE" && el.textContent === "rm -rf build");
+        expect(command()).toBeNull();
         expect(screen.queryByText("允许一次")).toBeNull();
         fireEvent.click(screen.getByText("临时显示详情并处理"));
-        expect(screen.getByText("rm -rf build")).toBeVisible();
+        expect(command()).toBeVisible();
         fireEvent.blur(window);
-        expect(screen.queryByText("rm -rf build")).toBeNull();
+        expect(command()).toBeNull();
         expect(decide).not.toHaveBeenCalled();
     });
 
@@ -194,7 +195,7 @@ describe("AcpPermissionDialog", () => {
         render(<AcpPermissionDialog isOpen onDecision={vi.fn()} request={{ ...request, agent_kind: "claude_sdk", title: "允许 Claude Code 使用 Bash", parameters }} />);
         expect(screen.getByText("运行命令")).toBeVisible();
         expect(screen.getByText("查看改动")).toBeVisible();
-        expect(screen.getByText("git status")).toBeVisible();
+        expect(screen.getByText((_, el) => el?.tagName === "PRE" && el.textContent === "git status")).toBeVisible();
         expect(screen.queryByText("can_use_tool")).toBeNull();
     });
 

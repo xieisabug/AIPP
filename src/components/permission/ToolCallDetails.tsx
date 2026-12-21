@@ -1,7 +1,10 @@
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { ChevronDown, CodeXml, FileText, Folder, Info, Shield, Terminal } from "lucide-react";
+import { Prism } from "react-syntax-highlighter";
+import { oneDark, oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
+import { useCodeTheme } from "@/hooks/useCodeTheme";
 import { FileChangeDetails } from "./FileChangeDetails";
-import { argumentLabel, isCodeArgument, type ToolCallView } from "./toolCallView";
+import { argumentLabel, argumentLanguage, isCodeArgument, type ToolCallView } from "./toolCallView";
 
 export function PendingMcpDetails({ view, parameters }: { view: ToolCallView; parameters: string }) {
     return <ToolCallDetails view={view}>
@@ -12,7 +15,19 @@ export function PendingMcpDetails({ view, parameters }: { view: ToolCallView; pa
 }
 
 const codeBlockClassName =
-    "max-h-56 w-full max-w-full overflow-auto rounded-md bg-muted/50 px-3 py-2 font-mono text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]";
+    "max-h-56 w-full max-w-full overflow-auto rounded-md bg-muted/50 px-3 py-2 font-mono text-[13px] text-foreground leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]";
+
+// 只使用 Prism 的语法配色，保留审批卡的背景、等宽字体和长命令换行。
+const lightTokens = { ...oneLight, 'pre[class*="language-"]': {} };
+const darkTokens = { ...oneDark, 'pre[class*="language-"]': {} };
+
+const HighlightedArgument = memo(function HighlightedArgument({ language, text }: { language: string; text: string }) {
+    const { resolvedTheme } = useCodeTheme();
+    return <Prism language={language} style={resolvedTheme === "dark" ? darkTokens : lightTokens}
+        className={codeBlockClassName} CodeTag="span" codeTagProps={{ style: { whiteSpace: "inherit" } }}>
+        {text}
+    </Prism>;
+});
 
 export function ApprovalFields({ children }: { children: ReactNode }) {
     return <dl className="grid grid-cols-1 items-baseline gap-x-4 gap-y-2.5 p-3.5 text-[13px] @xs:grid-cols-[fit-content(35%)_minmax(0,1fr)]">
@@ -27,16 +42,19 @@ export function Row({ label, children }: { label: string; children: ReactNode })
     </div>;
 }
 
-function ArgumentValue({ name, value }: { name: string; value: unknown }) {
+function ArgumentValue({ view, name, value }: { view: ToolCallView; name: string; value: unknown }) {
     if (typeof value === "boolean") return <>{value ? "是" : "否"}</>;
     if (typeof value === "number") return <>{value}</>;
     if (typeof value === "string") {
         if (!value) return <code>""</code>;
-        return isCodeArgument(name, value)
-            ? <pre className={codeBlockClassName}>{value}</pre>
-            : <span className="whitespace-pre-wrap">{value}</span>;
+        if (!isCodeArgument(name, value)) return <span className="whitespace-pre-wrap">{value}</span>;
+        const language = argumentLanguage(view, name, value);
+        if (language && Prism.supportedLanguages.includes(language)) {
+            return <HighlightedArgument language={language} text={value} />;
+        }
+        return <RawText text={value} />;
     }
-    return <pre className={codeBlockClassName}>{JSON.stringify(value, null, 2)}</pre>;
+    return <RawText text={JSON.stringify(value, null, 2)} />;
 }
 
 function toolIcon(kind: string) {
@@ -84,10 +102,10 @@ export function ToolCallDetails({ view, labels, children }: {
                 {view.args.map(([key, value]) => key === "command" || key === "CommandLine"
                     ? <div key={key} className="col-span-full min-w-0">
                         <dt className="sr-only">命令</dt>
-                        <dd><ArgumentValue name={key} value={value} /></dd>
+                        <dd><ArgumentValue view={view} name={key} value={value} /></dd>
                     </div>
                     : <Row key={key} label={argumentLabel(key, labels)}>
-                        <ArgumentValue name={key} value={value} />
+                        <ArgumentValue view={view} name={key} value={value} />
                     </Row>)}
                 {context}
             </ApprovalFields>}

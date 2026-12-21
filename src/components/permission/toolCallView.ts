@@ -1,3 +1,4 @@
+import { inferLanguageFromPath } from "@/utils/fileLanguage";
 import { fileChanges, type FileChanges } from "./fileChanges";
 
 /** 把各通道权限请求里的工具调用整理成「工具 / 用途 / 参数」三段，供审批卡展示。 */
@@ -64,6 +65,43 @@ export function argumentLabel(key: string, overrides?: Map<string, string>) {
 
 export function isCodeArgument(key: string, value: string) {
     return codeArguments.has(key) || value.includes("\n") || value.length > 160;
+}
+
+const languageAliases = new Map(Object.entries({
+    pwsh: "powershell", ps1: "powershell", shell: "bash", sh: "bash", zsh: "bash",
+    js: "javascript", node: "javascript", ts: "typescript", py: "python", python3: "python", html: "markup", xml: "markup",
+    cmd: "batch", bat: "batch", dockerfile: "docker",
+}));
+
+const powershellCmdlet = /(?:^|[;|(])[ \t]*(?:Get|Set|New|Remove|Write|Read|Start|Stop|Select|Invoke|Test|Import|Export|Out|Where|ForEach)-[a-z]+\b/im;
+const shellStatement = /^[ \t]*(?:export\s+\w+=|set -[euxo]+\b|\[\[\s)/m;
+
+export function argumentLanguage(view: ToolCallView, key: string, text: string): string | undefined {
+    if (!codeArguments.has(key)) return;
+    const command = key === "command" || key === "CommandLine";
+    const field = (...keys: string[]) => {
+        const value = view.args.find(([name]) => keys.includes(name))?.[1];
+        return typeof value === "string" ? value.trim() : undefined;
+    };
+    const shell = command || key === "script" ? field("shell") : undefined;
+    const hint = shell || field("language", "lang");
+    if (hint) {
+        const language = hint.toLowerCase().replace(/^.*[\\/]/, "").replace(/\.exe$/, "");
+        return languageAliases.get(language) ?? language;
+    }
+    if (!command) {
+        const language = inferLanguageFromPath(field("file_path", "filePath", "path", "Path", "TargetFile"));
+        if (language) return languageAliases.get(language) ?? language;
+    }
+    if (command && /^(bash|powershell|pwsh)$/i.test(view.name)) {
+        return view.name.toLowerCase() === "bash" ? "bash" : "powershell";
+    }
+    // execute_bash 可配置不同的 Shell，不能仅凭工具名或当前设备来判断。
+    if (!command && key !== "script" && key !== "code") return;
+    const interpreter = /^#!\s*\S*\/(?:env\s+)?(bash|zsh|sh|pwsh|python3?|node)\b/.exec(text)?.[1];
+    if (interpreter) return languageAliases.get(interpreter) ?? interpreter;
+    if (powershellCmdlet.test(text) || /\$env:\w+/i.test(text)) return "powershell";
+    if (shellStatement.test(text)) return "bash";
 }
 
 /** 去掉通道附加的前缀：Antigravity 的 `Run mcp_aipp_aipp_t62_x`、Claude 的 `mcp__aipp__aipp_t62_x`、AIPP 的 `aipp_t62_x`。 */
