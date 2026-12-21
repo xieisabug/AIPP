@@ -64,7 +64,9 @@ fn test_scheduled_client_failure_preserves_registered_run_conversation() {
 #[test]
 fn automation_delivery_failure_preserves_execution_result() {
     use crate::db::scheduled_task_db::{ScheduledTaskRun, RUN_RUNNING, DELIVER_OWNER_CHAT};
-    let db = ScheduledTaskDatabase::from_connection(rusqlite::Connection::open_in_memory().unwrap());
+    let (chats, keeper) = ConversationDatabase::shared_in_memory();
+    chats.create_tables().unwrap();
+    let db = ScheduledTaskDatabase::from_connection(keeper);
     db.create_tables().unwrap();
     let now = Utc::now();
     let input = TaskInput {
@@ -137,6 +139,85 @@ fn failed_news_run_keeps_explanation_and_skips_delivery() {
     assert_eq!(saved.end_reason.as_deref(), Some("task_failed"));
     assert_eq!(service::run_status_text(&saved), "未完成");
     assert!(!saved.notify);
+}
+
+#[test]
+fn test_automation_notification_source_replay_and_retry() {
+    use crate::db::scheduled_task_db::{ScheduledTaskRun, RUN_RUNNING, DELIVER_OWNER_CHAT};
+    let (chats, keeper) = ConversationDatabase::shared_in_memory();
+    chats.create_tables().unwrap();
+    let db = ScheduledTaskDatabase::from_connection(keeper);
+    db.create_tables().unwrap();
+    let now = Utc::now();
+    let input = TaskInput {
+        name: "入库".into(), schedule: "every 1h".into(), assistant_id: 40, prompt: "同步".into(),
+        deliver_to: Some(DELIVER_OWNER_CHAT.into()), ..Default::default()
+    };
+    let task = db.create_task(&service::build_task(&input, &TaskDefaults::default(), now).unwrap()).unwrap();
+    let target = chats.conversation_repo().unwrap().open_butler_contact(task.assistant_id, "助手").unwrap();
+    let repo = chats.message_repo().unwrap();
+    for (run_id, notify) in [("quiet", false), ("failed", true), ("retry", true), ("legacy", true)] {
+        db.create_run(&ScheduledTaskRun::new(task.id, run_id, RUN_RUNNING, now)).unwrap();
+        let text = format!("步骤 1 · {run_id}");
+        let mut outcome = ScheduledRunOutcome::failed("automation_failed", text.clone(), Some(text.clone()));
+        outcome.notify = notify;
+        if !notify {
+            outcome.status = RUN_QUIET.into();
+            outcome.end_reason = "automation_ok".into();
+            outcome.error = None;
+        }
+        let entry = ScheduledOutcomeJournal { task_id: task.id, run_id: run_id.into(), finished_time: now, outcome };
+        if run_id == "legacy" {
+            // An older client persisted a failed delivery, including a trigger with no source.
+            let content = DeliveryContent { run_id, scheduled_for: None, run_conversation_id: 0,
+                final_message_id: None, text: &text, llm_model_id: None, llm_model_name: None };
+            assert!(delivery::deliver_to_chat(&chats, &task, &content, target).is_err());
+            let mut stored = serde_json::to_value(&entry.outcome).unwrap();
+            stored["deliveryScope"] = delivery_scope(&task);
+            db.save_run_outcome(run_id, &RunFinish {
+                status: RUN_FAILED.into(), delivery_error: Some("旧版投递失败".into()), ..Default::default()
+            }, &stored.to_string()).unwrap();
+        } else {
+            store_run_delivery(&db, &entry, |content| {
+                assert!(notify);
+                if run_id == "retry" { return Err("暂时不可用".into()); }
+                delivery::deliver_to_chat(&chats, &task, content, target)
+            }).unwrap();
+        }
+        let saved = db.read_run(run_id).unwrap().unwrap();
+        if !notify {
+            assert_eq!((saved.conversation_id, saved.final_message_id), (None, None));
+            assert!(repo.list_by_conversation_id(target).unwrap().is_empty());
+            continue;
+        }
+        if run_id == "failed" {
+            assert!(saved.notify, "{:?}", saved.delivery_error);
+            store_run_delivery(&db, &entry, |content| delivery::deliver_to_chat(&chats, &task, content, target)).unwrap();
+        } else {
+            assert!(!saved.notify);
+            retry_notification(&db, task.id, run_id, |t, c| delivery::deliver_to_chat(&chats, t, c, target)).unwrap();
+        }
+        let run = db.read_run(run_id).unwrap().unwrap();
+        assert!(run.notify && run.delivery_error.is_none());
+        assert_eq!(run.status, RUN_FAILED);
+        let cid = run.conversation_id.unwrap();
+        let source = repo.read(run.final_message_id.unwrap()).unwrap().unwrap();
+        assert_eq!(source.conversation_id, cid);
+        assert_eq!(source.content, text);
+        assert_eq!(repo.list_by_conversation_id(cid).unwrap().len(), 1);
+        let hidden = chats.conversation_repo().unwrap().read(cid).unwrap().unwrap();
+        assert!(hidden.is_hidden_from_normal_chat_list);
+        assert_eq!(hidden.conversation_kind, crate::db::message_preview::SCHEDULED_RUN_KIND);
+        assert!(db.automation_notification_source(task.id, run_id, "篡改摘要").is_err());
+        let result = repo.read(run.delivered_message_id.unwrap()).unwrap().unwrap();
+        assert_eq!(result.content, text);
+        assert_eq!(result.conversation_id, target);
+        if run_id == "failed" {
+            assert_eq!(run.delivered_message_id, saved.delivered_message_id);
+            assert_eq!(run.final_message_id, saved.final_message_id);
+            assert_eq!(repo.list_by_conversation_id(target).unwrap().len(), 2);
+        }
+    }
 }
 
 #[test]

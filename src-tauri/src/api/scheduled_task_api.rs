@@ -424,6 +424,21 @@ fn store_run_delivery(
     let run = db.read_run(&entry.run_id).map_err(|e| e.to_string())?;
     // 客户端初始化也可能在登记运行会话之后失败。保存失败结果时保留已关联的会话。
     outcome.conversation_id = outcome.conversation_id.or_else(|| run.as_ref().and_then(|r| r.conversation_id));
+    let automation_notice = outcome.notify && outcome.end_reason.starts_with("automation_");
+    let mut source_error = None;
+    if automation_notice {
+        let text = outcome.text.as_deref().unwrap_or_default();
+        match db.automation_notification_source(entry.task_id, &entry.run_id, text) {
+            Ok((cid, mid)) => {
+                outcome.conversation_id = Some(cid);
+                outcome.final_message_id = Some(mid);
+            }
+            Err(e) => {
+                outcome.final_message_id = run.as_ref().and_then(|r| r.final_message_id);
+                source_error = Some(format!("保存自动化通知原文失败（运行 {}）：{e}", entry.run_id));
+            }
+        }
+    }
     let mut finish = RunFinish {
         status: outcome.status.clone(),
         notify: false,
@@ -434,7 +449,9 @@ fn store_run_delivery(
         final_message_id: outcome.final_message_id,
         ..Default::default()
     };
-    if outcome.status == RUN_DELIVERED || (outcome.notify && outcome.end_reason.starts_with("automation_")) {
+    if let Some(error) = source_error {
+        finish.delivery_error = Some(error);
+    } else if outcome.status == RUN_DELIVERED || automation_notice {
         let scheduled_for = run.and_then(|r| r.scheduled_for);
         let content = DeliveryContent {
             run_id: &entry.run_id,
@@ -497,9 +514,12 @@ fn retry_notification(
     if !outcome.notify || !outcome.end_reason.starts_with("automation_") {
         return Err("仅支持重发自动化结果通知".into());
     }
+    let text = outcome.text.as_deref().filter(|s| !s.is_empty()).ok_or("原通知为空")?;
+    let (cid, mid) = db.automation_notification_source(task_id, run_id, text)
+        .map_err(|e| format!("读取自动化通知原文失败（运行 {run_id}）：{e}"))?;
     let sent = deliver(&task, &DeliveryContent {
-        run_id, scheduled_for: run.scheduled_for, run_conversation_id: run.conversation_id.unwrap_or_default(),
-        final_message_id: None, text: outcome.text.as_deref().ok_or("原通知为空")?,
+        run_id, scheduled_for: run.scheduled_for, run_conversation_id: cid,
+        final_message_id: Some(mid), text,
         llm_model_id: None, llm_model_name: None,
     })?;
     db.conn.execute(

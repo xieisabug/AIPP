@@ -94,9 +94,12 @@ pub(crate) fn resolve_target(
 fn existing_delivery(db: &ConversationDatabase, conversation_id: i64, run_id: &str, message_type: &str) -> Result<Option<i64>, String> {
     use rusqlite::OptionalExtension;
     let conn = db.get_connection().map_err(|e| e.to_string())?;
+    // 旧版纯命令任务可能留下来源会话为 0 的触发消息，重发时不能把它当作有效父消息。
     conn.query_row(
         "SELECT id FROM message WHERE conversation_id = ?1 AND message_type = ?3 AND json_valid(metadata_json)
-           AND json_extract(metadata_json, '$.scheduled_run_id') = ?2 ORDER BY id LIMIT 1",
+           AND json_extract(metadata_json, '$.scheduled_run_id') = ?2
+           AND (?3 <> 'user' OR json_extract(metadata_json, '$.run_conversation_id') IS NOT 0)
+         ORDER BY id LIMIT 1",
         rusqlite::params![conversation_id, run_id, message_type],
         |row| row.get(0),
     )

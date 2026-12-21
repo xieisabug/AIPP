@@ -807,6 +807,61 @@ impl ScheduledTaskDatabase {
         })
     }
 
+    /// 固定步骤没有模型回复。按运行保存唯一的通知原文，供首次投递、日志重放和仅重发通知共用。
+    pub(crate) fn automation_notification_source(&self, task_id: i64, run_id: &str, text: &str) -> Result<(i64, i64)> {
+        if text.trim().is_empty() {
+            return Err(rusqlite::Error::InvalidParameterName("自动化通知为空".into()));
+        }
+        self.with_write_lock(|| {
+            let tx = self.conn.unchecked_transaction()?;
+            let (assistant, name, conversation, source): (i64, String, Option<i64>, Option<i64>) = tx.query_row(
+                "SELECT t.assistant_id, t.name, r.conversation_id, r.final_message_id
+                 FROM scheduled_task_run r JOIN scheduled_task t ON t.id=r.task_id
+                 WHERE r.task_id=?1 AND r.run_id=?2",
+                params![task_id, run_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            let kind = super::message_preview::SCHEDULED_RUN_KIND;
+            let now = Utc::now();
+            let cid = if let Some(cid) = conversation {
+                // MCP 步骤可能已有运行会话。不能向普通聊天或其他助手的会话写入原文。
+                tx.query_row(
+                    "SELECT id FROM conversation WHERE id=?1 AND assistant_id=?2
+                     AND conversation_kind=?3 AND is_hidden_from_normal_chat_list=1",
+                    params![cid, assistant, kind], |r| r.get::<_, i64>(0),
+                )?
+            } else {
+                tx.execute(
+                    "INSERT INTO conversation(name,assistant_id,created_time,updated_time,conversation_kind,is_hidden_from_normal_chat_list)
+                     VALUES(?1,?2,?3,?3,?4,1)",
+                    params![format!("自动化任务：{name}"), assistant, now, kind],
+                )?;
+                tx.last_insert_rowid()
+            };
+            let mid = if let Some(mid) = source {
+                tx.query_row(
+                    "SELECT id FROM message WHERE id=?1 AND conversation_id=?2 AND message_type='response'
+                     AND content=?3 AND json_extract(metadata_json,'$.automation_run_id')=?4",
+                    params![mid, cid, text, run_id], |r| r.get::<_, i64>(0),
+                )?
+            } else {
+                let metadata = serde_json::json!({"automation_run_id": run_id}).to_string();
+                tx.execute(
+                    "INSERT INTO message(conversation_id,message_type,content,created_time,finish_time,token_count,metadata_json)
+                     VALUES(?1,'response',?2,?3,?3,0,?4)",
+                    params![cid, text, now, metadata],
+                )?;
+                let mid = tx.last_insert_rowid();
+                tx.execute(
+                    "UPDATE scheduled_task_run SET conversation_id=?1,final_message_id=?2 WHERE task_id=?3 AND run_id=?4",
+                    params![cid, mid, task_id, run_id],
+                )?;
+                mid
+            };
+            tx.commit()?;
+            Ok((cid, mid))
+        })
+    }
+
     /// 运行开始时登记运行会话，界面可以在运行中打开查看过程。
     pub fn set_run_conversation(&self, run_id: &str, conversation_id: i64) -> Result<()> {
         self.with_write_lock(|| {
