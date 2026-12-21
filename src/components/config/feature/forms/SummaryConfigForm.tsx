@@ -59,8 +59,6 @@ interface SummaryConfigFormProps {
     hideFooter?: boolean;
     /** Label of the global default light model for display in inherit option. */
     defaultLightModelLabel?: string;
-    /** Value (`code%%providerId`) of the global default decision model. */
-    defaultDecisionModelValue?: string;
 }
 
 // 可折叠的配置分组
@@ -179,18 +177,10 @@ export const SummaryConfigForm: React.FC<SummaryConfigFormProps> = ({
     onSave,
     hideFooter = false,
     defaultLightModelLabel,
-    defaultDecisionModelValue,
 }) => {
     const assistantAiEnabled = Boolean(form.watch("assistant_ai_enabled"));
-    const selectedAutoReviewModel = String(form.watch("auto_review_model") || "");
-    const effectiveReviewModel = selectedAutoReviewModel || defaultDecisionModelValue || "";
+    const effectiveReviewModel = String(form.watch("default_decision_model") || "");
     const { models: reviewCandidateModels } = useModels(assistantAiEnabled, { includeDecision: true });
-    const defaultDecisionLabel = useMemo(() => {
-        if (!defaultDecisionModelValue) return undefined;
-        return reviewCandidateModels.find(
-            (m) => `${m.code}%%${m.llm_provider_id}` === defaultDecisionModelValue,
-        )?.name;
-    }, [reviewCandidateModels, defaultDecisionModelValue]);
     const isDecisionReviewModel = useMemo(() => {
         if (!effectiveReviewModel) return false;
         const found = reviewCandidateModels.find(
@@ -380,7 +370,7 @@ export const SummaryConfigForm: React.FC<SummaryConfigFormProps> = ({
 
                     <section id="auto-review-model" className="space-y-3">
                         <div>
-                            <h3 className="text-base font-medium">自动审核模型</h3>
+                            <h3 className="text-base font-medium">工具安全自动审核</h3>
                             <p className="text-sm text-muted-foreground mt-0.5">
                                 安全的内置操作（如加载技能、加载工具定义、更新任务清单）直接执行。其他操作及外部工具必须审核，自动运行开关不能跳过。助手选择「模型自动审核」后，用这里的模型判断能否执行。审核进行中仍可手动确认或拒绝，手动介入会停止本次自动审核。清空后视为未配置，这些调用会转为需要人工确认。助手选「人工审核」时即使配置了模型也不会自动审核。
                             </p>
@@ -388,23 +378,23 @@ export const SummaryConfigForm: React.FC<SummaryConfigFormProps> = ({
                         <div className="space-y-4">
                             <Controller
                                 control={form.control}
-                                name="auto_review_model"
+                                name="default_decision_model"
                                 render={({ field }) => (
                                     <FormItem>
-                                        <FormLabel>审核模型</FormLabel>
+                                        <FormLabel>默认决策 / 审核模型</FormLabel>
                                         <FormControl>
                                             <ModelSelect
                                                 value={field.value || ""}
                                                 onChange={field.onChange}
-                                                placeholder="选择自动审核模型"
+                                                placeholder="选择默认决策模型"
                                                 allowClear
-                                                clearLabel={defaultDecisionLabel ? `沿用默认决策/审核模型（${defaultDecisionLabel}）` : "不使用"}
+                                                clearLabel="未设置"
                                                 includeDecision
                                                 disabled={!form.watch("assistant_ai_enabled")}
                                             />
                                         </FormControl>
                                         <FormDescription>
-                                            支持普通对话模型与决策模型（如 Jev / OpenAI Decisions / Gemini Decisions，标有 [决策]）。只使用所选模型，不会在缺失时改用其他模型。
+                                            工具自动审核与管家群聊共用。可选择普通对话模型或标有 [决策] 的专用模型。
                                         </FormDescription>
                                         <FormMessage />
                                     </FormItem>

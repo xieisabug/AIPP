@@ -195,8 +195,8 @@ export function ModelRoles({
                     {localLight && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{localLightWarning}</p>}
                     <p className={`text-xs ${hasLight ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400"}`}>
                         {hasLight
-                            ? "用于标题、摘要、群聊调度与进度总结"
-                            : "缺少轻量模型时，标题取第一句话，对话总结暂停，群聊可用 @ 指定成员。"}
+                            ? "用于标题、摘要与进度总结"
+                            : "缺少轻量模型时，标题取第一句话，对话总结暂停。"}
                     </p>
                 </div>
                 <div className="space-y-2 px-5 py-3.5">
@@ -230,6 +230,7 @@ export function ModelRoles({
                             <span className="text-xs text-muted-foreground">同轻量模型</span>
                         )}
                     </label>
+                    <p className="text-xs text-muted-foreground">审核模型会设为全局默认决策模型，供工具自动审核和管家群聊调度共用。</p>
                     {(separate || localLight) && (
                         <>
                             <div className="grid grid-cols-[1fr_auto] items-end gap-2 pt-1">

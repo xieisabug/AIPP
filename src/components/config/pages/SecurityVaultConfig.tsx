@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
+import { readDecisionModel } from "@/lib/decisionModel";
 import { invoke } from "@tauri-apps/api/core";
 import { AlertTriangle, Check, KeyRound, Shield } from "lucide-react";
 import { toast } from "sonner";
@@ -66,9 +67,7 @@ export const SecurityVaultConfig: React.FC<SecurityVaultConfigProps> = ({
     const antiLeakageEnabled = featureConfig.get("anti_leakage")?.get("enabled") === "true";
     const trustAllWorkspaces = featureConfig.get("experimental")?.get("butler_trust_all_workspaces") === "true";
     const butlerEnabled = featureConfig.get("experimental")?.get("butler_experiment_enabled") === "true";
-    const autoReviewModel = featureConfig.get("conversation_summary")?.get("auto_review_model") || "";
-    const defaultDecisionModel = featureConfig.get("conversation_summary")?.get("default_decision_model") || "";
-    const effectiveReviewModel = autoReviewModel || defaultDecisionModel;
+    const effectiveReviewModel = readDecisionModel(key => featureConfig.get("conversation_summary")?.get(key));
 
     const handleAntiLeakageChange = useCallback(
         async (checked: boolean) => {
@@ -206,7 +205,7 @@ export const SecurityVaultConfig: React.FC<SecurityVaultConfigProps> = ({
                                 />
                                 <SettingsLink
                                     menu="ai-automation-config"
-                                    subNav="#auto-review-model"
+                                    subNav="#default-models"
                                     navigateTo={navigateTo}
                                 >
                                     配置审核模型

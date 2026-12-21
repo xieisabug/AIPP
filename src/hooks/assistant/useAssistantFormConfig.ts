@@ -40,7 +40,7 @@ function AutoReviewModelMissingHint() {
             onClick: () => {
                 void emit("config-navigate-to", {
                     menu: "feature-assistant-config",
-                    subNav: "conversation_summary#auto-review-model",
+                    subNav: "conversation_summary#default-models",
                 });
             },
         },
@@ -571,11 +571,7 @@ export const useAssistantFormConfig = ({
             )?.value === "auto_model"
                 ? "auto_model"
                 : "off";
-            const autoReviewModelConfigured = Boolean(
-                (getConfigValue("conversation_summary", "auto_review_model").trim()
-                    && getConfigValue("conversation_summary", "auto_review_provider_id").trim())
-                || getConfigValue("conversation_summary", "default_decision_model").includes("%%")
-            );
+            const autoReviewModelConfigured = hasReviewModel(getConfigValue);
             baseConfigs.push({
                 key: "tool_review_mode",
                 config: {

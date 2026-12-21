@@ -901,7 +901,7 @@ fn test_review_intent_group_uses_only_visible_human_posts() {
 }
 
 #[test]
-fn test_configured_review_model_falls_back_to_default_decision_model() {
+fn test_configured_review_model_uses_shared_decision_before_legacy_review() {
     use crate::db::system_db::FeatureConfig;
 
     let entry = |key: &str, value: &str| FeatureConfig {
@@ -930,15 +930,18 @@ fn test_configured_review_model_falls_back_to_default_decision_model() {
     );
     assert!(has_configured_review_model(&only_default));
 
-    // Explicit auto_review_model takes precedence over default_decision_model
+    // An old override cannot shadow the shared choice.
     let mut overridden = only_default.clone();
     let summary_mut = overridden.get_mut("conversation_summary").unwrap();
     summary_mut.insert("auto_review_model".to_string(), entry("auto_review_model", "gpt-5-mini"));
     summary_mut.insert("auto_review_provider_id".to_string(), entry("auto_review_provider_id", "3"));
-    assert_eq!(
-        configured_review_model(&overridden).unwrap(),
-        ("gpt-5-mini".to_string(), 3)
-    );
+    assert_eq!(configured_review_model(&overridden).unwrap(), ("jev-latest".to_string(), 9));
+    overridden.get_mut("conversation_summary").unwrap().remove("default_decision_model");
+    assert_eq!(configured_review_model(&overridden).unwrap(), ("gpt-5-mini".to_string(), 3));
+    let group_only = HashMap::from([("experimental".to_string(), HashMap::from([
+        ("butler_group_dispatch_model_id".to_string(), entry("butler_group_dispatch_model_id", "group%%3")),
+    ]))]);
+    assert!(!has_configured_review_model(&group_only));
 }
 
 #[test]

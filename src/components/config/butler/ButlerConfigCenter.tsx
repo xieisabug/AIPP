@@ -52,7 +52,8 @@ import ButlerProactiveCenter from "@/components/butler/ButlerProactiveCenter";
 import ButlerMemoryPanel from "@/components/butler/ButlerMemoryPanel";
 import { useButlerProactiveConfig } from "@/components/butler/useButlerProactiveConfig";
 import { appearanceKey, defaultAppearance, parseAppearance, type ButlerAppearance } from "@/components/butler/butlerAppearance";
-import { isDecisionRequestMode } from "@/components/config/llmModelTypes";
+import { DecisionModelRow } from "@/components/config/DecisionModelRow";
+import { decisionModelPatch } from "@/lib/decisionModel";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { ButlerModelOptions, saveButlerModel } from "@/components/butler/ButlerModelOptions";
 import { useFilteredModels } from "@/hooks/useFilteredModels";
@@ -159,7 +160,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     const feishuGroupOn = isEnabledValue(watched.butler_feishu_receive_group);
     const { models, loading: modelsLoading, error: modelsError } = useFilteredModels(0, butlerEnabled);
     const agents = useFilteredModels(4, butlerEnabled);
-    const { models: dispatchModels, loading: dispatchModelsLoading } = useModels(butlerEnabled, {
+    const { models: decisionModels, loading: decisionModelsLoading } = useModels(butlerEnabled, {
         includeDecision: true,
     });
 
@@ -167,19 +168,9 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         () => models.map((m) => ({ value: `${m.code}%%${m.llm_provider_id}`, label: m.name })),
         [models]
     );
-    const dispatchModelOptions = useMemo(
-        () =>
-            dispatchModels.map((m) => ({
-                value: `${m.code}%%${m.llm_provider_id}`,
-                label: m.is_decision || isDecisionRequestMode(m.request_mode) ? `${m.name} [决策]` : m.name,
-            })),
-        [dispatchModels]
-    );
 
     const defaultLightModelValue = featureConfig.get("conversation_summary")?.get("default_light_model") || "";
-    const defaultDecisionModelValue = featureConfig.get("conversation_summary")?.get("default_decision_model") || "";
     const defaultLightLabel = modelOptions.find((o) => o.value === defaultLightModelValue)?.label;
-    const defaultDecisionLabel = dispatchModelOptions.find((o) => o.value === defaultDecisionModelValue)?.label;
 
     const chiefAppearance: ButlerAppearance = useMemo(
         () => parseAppearance(featureConfig.get("butler_appearance")?.get(appearanceKey(undefined))) ?? defaultAppearance,
@@ -241,29 +232,39 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     const isDirty = formDirty || proactiveDirty;
 
     const handleSave = useCallback(async () => {
-        if (butlerEnabled && !butlerModelId) {
+        const values = form.getValues();
+        const baseline = JSON.parse(baselineFormRef.current) as ExperimentalConfigFormState;
+        const decisionChanged = values.default_decision_model !== baseline.default_decision_model;
+        const onlyDecisionChanged = decisionChanged && !proactiveDirty &&
+            (Object.keys(values) as (keyof ExperimentalConfigFormState)[]).every(
+                key => key === "default_decision_model" || values[key] === baseline[key]
+            );
+        if (!onlyDecisionChanged && butlerEnabled && !butlerModelId) {
             toast.error("请先在「基础与模型」中选择总管家主模型");
             setTab("basic");
             throw new Error("missing butler_model_id");
         }
-        if (butlerEnabled && !butlerMainWorkspacePath.trim()) {
+        if (!onlyDecisionChanged && butlerEnabled && !butlerMainWorkspacePath.trim()) {
             toast.error("请先在「工作区与权限」中配置主工作区");
             setTab("workspaces");
             throw new Error("missing butler_main_workspace_path");
         }
         setIsSaving(true);
         try {
-            const values = form.getValues();
-            const baseline = JSON.parse(baselineFormRef.current) as ExperimentalConfigFormState;
-            if (!await saveButlerModel(butlerModelId, () => saveExperimentalConfigValues(saveFeatureConfig, values, "butler", baseline))) {
-                form.setValue("butler_model_id", featureConfig.get("experimental")?.get("butler_model_id") || "");
-                return;
+            if (!onlyDecisionChanged) {
+                const saved = await saveButlerModel(butlerModelId, () =>
+                    saveExperimentalConfigValues(saveFeatureConfig, values, "butler", baseline));
+                if (!saved) {
+                    form.setValue("butler_model_id", featureConfig.get("experimental")?.get("butler_model_id") || "");
+                    return;
+                }
+                if (butlerEnabled) await proactive.save();
+                const latestFeishuStatus = await invoke<FeishuRuntimeStatus>("refresh_butler_feishu_runtime_command");
+                setFeishuStatus(latestFeishuStatus);
             }
-            if (butlerEnabled) {
-                await proactive.save();
+            if (decisionChanged) {
+                await saveFeatureConfig("conversation_summary", decisionModelPatch(String(values.default_decision_model)), true);
             }
-            const latestFeishuStatus = await invoke<FeishuRuntimeStatus>("refresh_butler_feishu_runtime_command");
-            setFeishuStatus(latestFeishuStatus);
             const cleaned = { ...form.getValues(), butler_feishu_app_secret: "" };
             baselineFormRef.current = JSON.stringify(cleaned);
             toast.success("总管家配置已保存");
@@ -282,6 +283,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         saveFeatureConfig,
         featureConfig,
         proactive,
+        proactiveDirty,
     ]);
 
     const handleDiscard = useCallback(() => {
@@ -526,7 +528,6 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
 
                             <SettingsGroup
                                 title="核心模型配置"
-                                description="未单独指定的辅助/决策模型将自动沿用「AI 与自动化」中的默认轻量模型与默认决策模型。"
                                 action={
                                     <SettingsLink
                                         menu="ai-automation-config"
@@ -616,35 +617,14 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
 
                                 <Controller
                                     control={form.control}
-                                    name="butler_group_dispatch_model_id"
+                                    name="default_decision_model"
                                     render={({ field }) => (
-                                        <FormItem className={settingRowClassName}>
-                                            <SettingRowText
-                                                label="群聊路由决策模型"
-                                                description="用于管家群聊中自动判断由哪位成员回复以及接力循环审核（工具安全审核请前往「AI 与自动化」）。"
-                                            />
-                                            <div className="w-64 shrink-0">
-                                                <Select
-                                                    value={String(field.value || HELPER_MODEL_NONE)}
-                                                    onValueChange={(v) => field.onChange(v === HELPER_MODEL_NONE ? "" : v)}
-                                                    disabled={dispatchModelsLoading}
-                                                >
-                                                    <SelectTrigger className="w-full" aria-label="群聊路由决策模型">
-                                                        <SelectValue />
-                                                    </SelectTrigger>
-                                                    <SelectContent>
-                                                        <SelectItem value={HELPER_MODEL_NONE}>
-                                                            {defaultDecisionLabel
-                                                                ? `沿用默认决策模型（${defaultDecisionLabel}）`
-                                                                : "沿用默认决策模型 / 辅助模型 / 总管家"}
-                                                        </SelectItem>
-                                                        {dispatchModelOptions.map((o) => (
-                                                            <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
-                                                        ))}
-                                                    </SelectContent>
-                                                </Select>
-                                            </div>
-                                        </FormItem>
+                                        <DecisionModelRow
+                                            models={decisionModels}
+                                            value={String(field.value || "")}
+                                            onChange={field.onChange}
+                                            disabled={isSaving || decisionModelsLoading}
+                                        />
                                     )}
                                 />
                             </SettingsGroup>

@@ -19,6 +19,30 @@ beforeEach(() => {
     mockInvokeHandler("get_experimental_summary_task_status", () => idle);
 });
 
+it("uses a legacy review model when no global choice exists and preserves it on unrelated edits", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "conversation_summary", key: "auto_review_model", value: "audit" },
+        { feature_code: "conversation_summary", key: "auto_review_provider_id", value: "7" },
+        { feature_code: "conversation_summary", key: "title_summary_enabled", value: "false" },
+        { feature_code: "experimental", key: "butler_group_dispatch_model_id", value: "old-group%%8" },
+    ]);
+    mockInvokeHandler("get_models_for_select", () => [
+        { id: 7, llm_provider_id: 7, code: "audit", name: "Test / Audit", is_decision: true },
+    ]);
+    const save = vi.fn();
+    mockInvokeHandler("save_feature_config", save);
+    render(<AiAutomationConfig />);
+    expect(await screen.findByText("Test / Audit [决策]")).toBeVisible();
+    fireEvent.click(screen.getByRole("switch", { name: "工具错误后继续对话" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+    for (const [args] of save.mock.calls) {
+        expect(args.config).not.toHaveProperty("default_decision_model");
+        expect(args.config).not.toHaveProperty("auto_review_model");
+        expect(args.config).not.toHaveProperty("butler_group_dispatch_model_id");
+    }
+});
+
 it("shows each service error during a manual run and keeps the reasons after completion", async () => {
     const start = vi.fn(() => ({ started: true, message: "已启动" }));
     mockInvokeHandler("trigger_mcp_summary_generation", start);

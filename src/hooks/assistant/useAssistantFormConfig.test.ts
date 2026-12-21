@@ -461,7 +461,7 @@ describe("useAssistantFormConfig tool review mode", () => {
         await user.click(screen.getByRole("button", { name: "前往配置自动审核模型" }));
         expect(emit).toHaveBeenCalledWith("config-navigate-to", {
             menu: "feature-assistant-config",
-            subNav: "conversation_summary#auto-review-model",
+            subNav: "conversation_summary#default-models",
         });
     });
 });

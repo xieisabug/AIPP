@@ -10,6 +10,8 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
 import { DecisionModelProbeButton } from "@/components/config/DecisionModelProbeButton";
+import { DecisionModelRow } from "@/components/config/DecisionModelRow";
+import { decisionModelPatch, readDecisionModel } from "@/lib/decisionModel";
 import { ReviewOutputCapability } from "@/components/config/feature/forms/SummaryConfigForm";
 import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName } from "@/components/config/SettingsGroup";
 import { useFeatureConfig, type FeatureConfig } from "@/hooks/feature/useFeatureConfig";
@@ -107,16 +109,10 @@ function readAutomationSettings(featureConfig: FeatureConfig) {
 
     const rawTitleModel = sc.get("title_model") || sc.get("model_code") || "";
     const rawTitleProvider = sc.get("title_provider_id") || sc.get("provider_id") || "";
-    const rawAutoReviewModel = sc.get("auto_review_model") || "";
-    const rawAutoReviewProvider = sc.get("auto_review_provider_id") || "";
 
     const nextState = {
         defaultLightModel: sc.get("default_light_model") || "",
-        defaultDecisionModel: sc.get("default_decision_model") || "",
-        autoReviewModel:
-            rawAutoReviewModel && rawAutoReviewProvider
-                ? `${rawAutoReviewModel}%%${rawAutoReviewProvider}`
-                : "",
+        defaultDecisionModel: readDecisionModel(key => sc.get(key)),
         autoReviewOutputMode: sc.get("auto_review_output_mode") || "auto",
         autoReviewDecisionThreshold: sc.get("auto_review_decision_threshold") || "0.90",
         dynamicMcpEnabled: ec.get("dynamic_mcp_loading_enabled") === "true",
@@ -166,7 +162,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
     const editKeys = Object.keys(edits) as (keyof typeof saved)[];
     const isDirty = editKeys.some(key => edits[key] !== saved[key]);
     const {
-        defaultLightModel, defaultDecisionModel, autoReviewModel,
+        defaultLightModel, defaultDecisionModel,
         autoReviewOutputMode, autoReviewDecisionThreshold, dynamicMcpEnabled,
         mcpSummarizerModel, toolErrorContinue, contextCompactionEnabled,
         contextMaxInputTokens, contextCompactionThreshold, contextTailRatio,
@@ -208,32 +204,18 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
         () => [...lightModels, ...agentModels.filter(m => m.id > 0)].map((m) => ({ value: `${m.code}%%${m.llm_provider_id}`, label: m.name })),
         [agentModels, lightModels]
     );
-    const decisionOptions = useMemo(
-        () =>
-            decisionModels.map((m) => ({
-                value: `${m.code}%%${m.llm_provider_id}`,
-                label: m.is_decision || isDecisionRequestMode(m.request_mode) ? `${m.name} [决策]` : m.name,
-            })),
-        [decisionModels]
-    );
 
     const lightModelLabel = useMemo(
         () => lightOptions.find((o) => o.value === defaultLightModel)?.label,
         [lightOptions, defaultLightModel]
     );
-    const decisionModelLabel = useMemo(
-        () => decisionOptions.find((o) => o.value === defaultDecisionModel)?.label,
-        [decisionOptions, defaultDecisionModel]
-    );
-
-    const effectiveReviewModel = autoReviewModel || defaultDecisionModel;
     const isDecisionReviewModel = useMemo(() => {
-        if (!effectiveReviewModel) return false;
+        if (!defaultDecisionModel) return false;
         const found = decisionModels.find(
-            (m) => `${m.code}%%${m.llm_provider_id}` === effectiveReviewModel
+            (m) => `${m.code}%%${m.llm_provider_id}` === defaultDecisionModel
         );
         return Boolean(found && (found.is_decision || isDecisionRequestMode(found.request_mode)));
-    }, [decisionModels, effectiveReviewModel]);
+    }, [decisionModels, defaultDecisionModel]);
 
     useEffect(() => {
         if (!subNav) return;
@@ -283,7 +265,13 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
         try {
             const parsedTitle = parseModelPair(titleModel);
             const parsedAutofill = parseModelPair(formAutofillModel);
-            const parsedReview = parseModelPair(autoReviewModel);
+            const decisionChanged = defaultDecisionModel !== saved.defaultDecisionModel;
+            if (decisionChanged && editKeys.length === 1) {
+                await saveFeatureConfig("conversation_summary", decisionModelPatch(defaultDecisionModel), true);
+                setEdits({});
+                toast.success("默认决策模型已保存");
+                return;
+            }
             const parsedConv = parseModelPair(conversationSummaryModel);
 
             if (titleSummaryEnabled && !parsedTitle.provider_id && !defaultLightModel) {
@@ -298,7 +286,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                 {
                     assistant_ai_enabled: "true",
                     default_light_model: defaultLightModel,
-                    default_decision_model: defaultDecisionModel,
+                    ...(decisionChanged ? decisionModelPatch(defaultDecisionModel) : {}),
                     title_summary_enabled: String(titleSummaryEnabled),
                     title_model: parsedTitle.model_code,
                     title_provider_id: parsedTitle.provider_id,
@@ -307,8 +295,6 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                     form_autofill_enabled: String(formAutofillEnabled),
                     form_autofill_model: formAutofillModel,
                     form_autofill_provider_id: parsedAutofill.provider_id,
-                    auto_review_model: parsedReview.model_code,
-                    auto_review_provider_id: parsedReview.provider_id,
                     auto_review_output_mode: autoReviewOutputMode,
                     auto_review_decision_threshold: String(autoReviewDecisionThreshold || "0.90"),
                 },
@@ -404,7 +390,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                 <SettingsGroup
                     id="default-models"
                     title="系统默认辅助模型"
-                    description="只需在此配置一次，下方的标题生成、表单填写、对话总结、MCP 摘要、管家辅助与工具审核在未单独指定时均自动沿用。"
+                    description="轻量模型用于日常辅助任务。决策模型可选普通对话模型或标有 [决策] 的专用模型。"
                 >
                     <div className={settingRowClassName}>
                         <SettingRowText
@@ -431,69 +417,25 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                             </Select>
                         </div>
                     </div>
-                    <div className={settingRowClassName}>
-                        <SettingRowText
-                            label="默认决策 / 审核模型"
-                            description="用于工具调用自动审核与管家群聊回复决策，支持普通对话模型与标有 [决策] 的专用决策模型。"
-                        />
-                        <div className="w-64 shrink-0">
-                            <Select
-                                disabled={saving || decisionLoading}
-                                value={defaultDecisionModel || INHERIT_VALUE}
-                                onValueChange={(v) => edit("defaultDecisionModel", v === INHERIT_VALUE ? "" : v)}
-                            >
-                                <SelectTrigger className="w-full" aria-label="默认决策与审核模型">
-                                    <SelectValue placeholder={decisionLoading ? "加载中…" : "未设置"} />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value={INHERIT_VALUE}>未设置</SelectItem>
-                                    {decisionOptions.map((o) => (
-                                        <SelectItem key={o.value} value={o.value}>
-                                            {o.label}
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                        </div>
-                    </div>
+                    <DecisionModelRow
+                        models={decisionModels}
+                        value={defaultDecisionModel}
+                        onChange={value => edit("defaultDecisionModel", value)}
+                        disabled={saving || decisionLoading}
+                    />
                 </SettingsGroup>
 
                 {/* 2. 工具安全自动审核 */}
                 <SettingsGroup
                     id="auto-review-model"
                     title="工具安全自动审核"
-                    description="安全的内置只读操作直接放行；其他操作与外部工具按助手审核模式决定是否调用审核模型判断，审核中可随时人工介入。"
+                    description="开启模型自动审核的助手使用上方的默认决策模型。审核中可随时人工介入。"
                 >
-                    <div className={settingRowClassName}>
-                        <SettingRowText
-                            label="审核模型（按需覆写）"
-                            description="支持普通对话模型与决策模型（标有 [决策]）。未配置且未设默认决策模型时，外部调用一律转为人工确认。"
-                        />
-                        <div className="w-64 shrink-0">
-                            <Select
-                                disabled={saving || decisionLoading}
-                                value={autoReviewModel || INHERIT_VALUE}
-                                onValueChange={(v) => edit("autoReviewModel", v === INHERIT_VALUE ? "" : v)}
-                            >
-                                <SelectTrigger className="w-full" aria-label="自动审核模型">
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value={INHERIT_VALUE}>
-                                        {decisionModelLabel
-                                            ? `沿用默认决策/审核模型（${decisionModelLabel}）`
-                                            : "沿用默认决策/审核模型（未设置）"}
-                                    </SelectItem>
-                                    {decisionOptions.map((o) => (
-                                        <SelectItem key={o.value} value={o.value}>
-                                            {o.label}
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                        </div>
-                    </div>
-                    {isDecisionReviewModel ? (
+                    {!defaultDecisionModel ? (
+                        <p className="px-4 py-3 text-sm text-muted-foreground">
+                            未设置决策模型。对话中需要审核的工具调用将由你确认。
+                        </p>
+                    ) : isDecisionReviewModel ? (
                         <>
                             <div className={settingRowClassName}>
                                 <SettingRowText
@@ -513,7 +455,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                 />
                             </div>
                             <div className={stackedRowClassName}>
-                                <DecisionModelProbeButton modelValue={effectiveReviewModel} />
+                                <DecisionModelProbeButton modelValue={defaultDecisionModel} />
                             </div>
                         </>
                     ) : (
@@ -536,7 +478,7 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                     </Select>
                                 </div>
                             </div>
-                            <ReviewOutputCapability model={effectiveReviewModel} mode={autoReviewOutputMode} />
+                            <ReviewOutputCapability model={defaultDecisionModel} mode={autoReviewOutputMode} />
                         </div>
                     )}
                 </SettingsGroup>

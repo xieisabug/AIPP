@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn test_dispatch_uses_shared_decision_and_ignores_old_group_override() {
+    use crate::db::{llm_db::LLMDatabase, system_db::FeatureConfig};
+    let db = LLMDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    let id = db.add_llm_provider("Test", "openai_api", "", false, true).unwrap();
+    let entry = |group: &str, key: &str, value: &str| (key.to_string(), FeatureConfig {
+        id: None, feature_code: group.into(), key: key.into(), value: value.into(),
+        data_type: "string".into(), description: None,
+    });
+    let mut map = HashMap::from([("experimental".into(), HashMap::from([
+        entry("experimental", "butler_group_dispatch_model_id", "old%%999"),
+        entry("experimental", "butler_helper_model_id", &format!("helper%%{id}")),
+    ]))]);
+    assert_eq!(select_dispatch_model(&map, &db).unwrap().unwrap().0, "helper");
+    map.insert("conversation_summary".into(), HashMap::from([
+        entry("conversation_summary", "default_decision_model", &format!("shared%%{id}")),
+        entry("conversation_summary", "auto_review_model", "old-review"),
+        entry("conversation_summary", "auto_review_provider_id", &id.to_string()),
+    ]));
+    assert_eq!(select_dispatch_model(&map, &db).unwrap(), Some(("shared".into(), id, "默认决策模型")));
+    db.conn.execute("UPDATE llm_provider SET is_enabled=0 WHERE id=?1", [id]).unwrap();
+    assert!(select_dispatch_model(&map, &db).is_err());
+}
+
+#[test]
 fn test_group_relay_review_requires_an_explicit_verdict_and_reason_to_pause() {
     let review = RelayReview {
         origin: message(1, None, "完成复测"),

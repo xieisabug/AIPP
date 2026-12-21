@@ -451,29 +451,18 @@ fn role_settings(
     review: Option<&Role>,
     clear_light: bool,
     clear_review: bool,
-    lie_flat: bool,
 ) -> HashMap<String, String> {
     let mut map = HashMap::new();
     if let Some(role) = light.filter(|r| r.verified) {
         map.insert("default_light_model".into(), role.selection());
     }
-    if let Some(role) = review.filter(|r| r.verified) {
-        if lie_flat {
-            map.insert("default_decision_model".into(), role.selection());
-            map.insert("auto_review_model".into(), String::new());
-            map.insert("auto_review_provider_id".into(), String::new());
-        } else {
-            map.insert("auto_review_model".into(), role.code.clone());
-            map.insert("auto_review_provider_id".into(), role.provider_id.to_string());
-        }
-    }
     if clear_light {
         map.insert("default_light_model".into(), String::new());
     }
-    if clear_review {
-        if lie_flat {
-            map.insert("default_decision_model".into(), String::new());
-        }
+    let review = review.filter(|role| role.verified);
+    if clear_review || review.is_some() {
+        let selection = review.map(Role::selection).unwrap_or_default();
+        map.insert("default_decision_model".into(), selection);
         map.insert("auto_review_model".into(), String::new());
         map.insert("auto_review_provider_id".into(), String::new());
     }
@@ -671,7 +660,7 @@ pub async fn apply_onboarding_config(
     partial(
         &app,
         "conversation_summary",
-        role_settings(light, review, c.clear_light, c.clear_review, lie_flat),
+        role_settings(light, review, c.clear_light, c.clear_review),
     )
     .await?;
     let mut home = home_settings(&sys, &c, || default_workspace(&app))?;
@@ -825,7 +814,6 @@ fn prepare_role_update(
         change.review.then_some(c.review.as_ref()).flatten(),
         change.light && c.clear_light,
         change.review && c.clear_review,
-        local(sys, "onboarding_path")?.as_deref() == Some("lie_flat"),
     ))
 }
 

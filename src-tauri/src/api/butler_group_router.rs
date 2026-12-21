@@ -1,7 +1,7 @@
 //! 群聊发言调度：判断由哪些成员回复，以及是否让他们多轮讨论。
 //!
 //! 用户没有 @ 人时决定发言名单；@ 了多位成员（含 @所有人）时名单已定，只判断是否需要讨论。
-//! 只做判断，不回答问题。优先使用管家设置里的「小型辅助模型」，未配置时由总管家的模型判断。
+//! 与工具审核共用默认决策模型。未设置时，只有群聊调度允许沿用辅助模型或总管家模型。
 //! 配置的模型不存在或调用失败时如实报错，不改用其他模型。
 use std::collections::HashMap;
 
@@ -9,8 +9,6 @@ use tauri::{AppHandle, Manager};
 
 use super::butler_group::RosterEntry;
 use crate::db::butler_group::{Member, Message, RelayPause, RelayReview, MAX_DISCUSSION_ROUNDS};
-
-pub const GROUP_DISPATCH_MODEL_KEY: &str = "butler_group_dispatch_model_id";
 
 const RECENT_MESSAGES: usize = 12;
 const RECENT_EXCERPT_CHARS: usize = 300;
@@ -132,13 +130,6 @@ pub(super) fn parse_plan(text: &str, candidates: &[Candidate<'_>], fixed: Option
         return Err(format!("调度模型选择的成员不在群里：{}", excerpt(text, 200)));
     }
     Ok(plan(result))
-}
-
-fn parse_model(raw: &str) -> Option<(String, i64)> {
-    let (code, provider) = raw.trim().split_once("%%")?;
-    let code = code.trim();
-    let provider = provider.trim().parse::<i64>().ok()?;
-    (!code.is_empty()).then(|| (code.to_string(), provider))
 }
 
 pub(super) fn build_decision_dispatch_request(
@@ -322,18 +313,36 @@ type DispatchModel = (String, i64, &'static str);
 async fn model(app: &AppHandle) -> Result<Option<DispatchModel>, String> {
     let state = app.state::<crate::FeatureConfigState>();
     let map = state.config_feature_map.lock().await;
+    let db = crate::db::llm_db::LLMDatabase::new(app).map_err(|e| e.to_string())?;
+    select_dispatch_model(&map, &db)
+}
+
+fn select_dispatch_model(
+    map: &HashMap<String, HashMap<String, crate::db::system_db::FeatureConfig>>,
+    db: &crate::db::llm_db::LLMDatabase,
+) -> Result<Option<DispatchModel>, String> {
+    if let Some((code, provider)) = super::ai::config::resolve_default_decision_model(map) {
+        let selected = db.get_provider_for_request(provider)
+            .map_err(|e| format!("默认决策模型的提供商不可用：{e}"))?;
+        if crate::db::llm_db::is_local_agent_api_type(&selected.api_type) {
+            return Err("默认决策模型需要选择 API 模型".into());
+        }
+        return Ok(Some((code, provider, "默认决策模型")));
+    }
     let experimental = map.get("experimental");
     let summary = map.get("conversation_summary");
-    let db = crate::db::llm_db::LLMDatabase::new(app).map_err(|e| e.to_string())?;
+    if summary.and_then(|s| s.get(super::ai::config::DEFAULT_DECISION_MODEL_KEY))
+        .is_some_and(|c| !c.value.trim().is_empty()) {
+        return Err("默认决策模型配置无效，请重新选择模型".into());
+    }
     for (group, key, source) in [
-        (experimental, GROUP_DISPATCH_MODEL_KEY, "决策模型"),
-        (summary, "default_decision_model", "默认决策模型"),
         (experimental, super::butler_progress::HELPER_MODEL_KEY, "小型辅助模型"),
         (summary, "default_light_model", "默认轻量模型"),
         (experimental, "butler_model_id", "总管家模型"),
     ] {
         let Some(raw) = group.and_then(|g| g.get(key)).map(|v| v.value.trim()).filter(|v| !v.is_empty()) else { continue };
-        let (code, provider) = parse_model(raw).ok_or_else(|| format!("{source}配置无效：{raw}"))?;
+        let (code, provider) = super::ai::config::parse_combined_model_selection(raw)
+            .ok_or_else(|| format!("{source}配置无效：{raw}"))?;
         let selected = match db.get_llm_provider(provider) {
             Ok(selected) => selected,
             Err(rusqlite::Error::QueryReturnedNoRows) => continue,

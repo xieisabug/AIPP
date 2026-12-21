@@ -1,7 +1,7 @@
 //! 工具调用自动审核。
 //!
 //! 仅可信内置的免审核操作直接执行，旧自动运行开关不能绕过审核。
-//! 其他操作在助手 `tool_review_mode=auto_model` 时，用「设置 → 辅助AI」里配置的审核模型判断安全性。
+//! 其他操作在助手 `tool_review_mode=auto_model` 时，用「设置 → AI 与自动化」的默认决策模型判断安全性。
 //! 助手选人工审核（`off`）时即使已配置审核模型也不会自动审核。
 //! 审核进行中用户可手动确认/拒绝；手动介入会取消进行中的自动审核请求。
 //! 审核模型会把该工具的描述和字段说明写成普通文本放进 prompt（schema 会展开成字段列表，不走 tools API）；
@@ -1159,25 +1159,8 @@ pub(crate) fn evaluate_decision_review(
 fn configured_review_model(
     config_feature_map: &HashMap<String, HashMap<String, FeatureConfig>>,
 ) -> Result<(String, i64), String> {
-    let summary = config_feature_map.get("conversation_summary");
-    let model_code = summary
-        .and_then(|config| config.get("auto_review_model"))
-        .map(|config| config.value.trim().to_string())
-        .unwrap_or_default();
-    let provider_id = summary
-        .and_then(|config| config.get("auto_review_provider_id"))
-        .map(|config| config.value.trim().to_string())
-        .unwrap_or_default();
-    if model_code.is_empty() || provider_id.is_empty() {
-        if let Some(fallback) = crate::api::ai::config::resolve_default_decision_model(config_feature_map) {
-            return Ok(fallback);
-        }
-        return Err(unconfigured_model_reason());
-    }
-    let provider_id = provider_id.parse::<i64>().map_err(|_| {
-        format!("自动审核模型 provider_id 解析失败: {provider_id}")
-    })?;
-    Ok((model_code, provider_id))
+    crate::api::ai::config::resolve_default_decision_model(config_feature_map)
+        .ok_or_else(unconfigured_model_reason)
 }
 
 pub(crate) fn has_configured_review_model(features: &HashMap<String, HashMap<String, FeatureConfig>>) -> bool {

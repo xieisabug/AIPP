@@ -7,6 +7,7 @@ import { isDecisionRequestMode, supportsRequestModeToggle } from "./llmModelType
 import ModelRequestModeToggle from "./ModelRequestModeToggle";
 import { SummaryConfigForm } from "./feature/forms/SummaryConfigForm";
 import ButlerConfigCenter from "./butler/ButlerConfigCenter";
+import { AiAutomationConfig } from "./pages/AiAutomationConfig";
 
 describe("Decision model UI configuration (#340)", () => {
     beforeEach(() => {
@@ -123,7 +124,7 @@ describe("Decision model UI configuration (#340)", () => {
                     title_prompt: "",
                     form_autofill_enabled: false,
                     form_autofill_model: "",
-                    auto_review_model: `${code}%%9`,
+                    default_decision_model: `${code}%%9`,
                     auto_review_output_mode: "auto",
                     auto_review_decision_threshold: "0.90",
                     context_compaction_enabled: false,
@@ -151,11 +152,24 @@ describe("Decision model UI configuration (#340)", () => {
         expect(await screen.findByText(/连接成功.*99\.0%/)).toBeInTheDocument();
     });
 
-    it("should show the selected decision model without a probe button in Butler settings", async () => {
+    it("shares one model across Butler and automation and clears old overrides on save", async () => {
+        const summary: Record<string, string> = {
+            default_decision_model: "gpt-6-luna%%1",
+            auto_review_model: "old-review",
+            auto_review_provider_id: "4",
+        };
+        const writes: unknown[] = [];
         mockInvokeHandler("get_all_feature_config", () => [
             { id: 1, feature_code: "experimental", key: "butler_experiment_enabled", value: "true", data_type: "string" },
-            { id: 2, feature_code: "experimental", key: "butler_group_dispatch_model_id", value: "gpt-6-luna%%1", data_type: "string" },
+            { id: 2, feature_code: "experimental", key: "butler_group_dispatch_model_id", value: "old-group%%2", data_type: "string" },
+            ...Object.entries(summary).map(([key, value]) => ({ feature_code: "conversation_summary", key, value })),
         ]);
+        mockInvokeHandler("save_feature_config", args => {
+            writes.push(args);
+            if (args?.featureCode === "conversation_summary") Object.assign(summary, args.config);
+        });
+        mockInvokeHandler("get_experimental_summary_task_status", () => ({ mcp_running: false }));
+        mockInvokeHandler("get_tool_review_output_capability", () => ({ prompt: false }));
         mockInvokeHandler("get_models_for_select", (args) => {
             if ((args as { includeDecision?: boolean })?.includeDecision) {
                 return [
@@ -183,12 +197,36 @@ describe("Decision model UI configuration (#340)", () => {
         mockInvokeHandler("get_butler_proactive_config", () => null);
         mockInvokeHandler("get_platform", () => "windows");
 
-        render(<ButlerConfigCenter />);
-        expect(await screen.findByText("群聊路由决策模型")).toBeInTheDocument();
+        const view = render(<ButlerConfigCenter />);
+        expect(await screen.findByText("默认决策 / 审核模型")).toBeInTheDocument();
+        expect(screen.queryByText("群聊路由决策模型")).toBeNull();
         expect(await screen.findByText("OpenAI / GPT-6 Luna [决策]")).toBeInTheDocument();
         expect(screen.queryByRole("button", { name: "测试决策接口" })).not.toBeInTheDocument();
         fireEvent.keyDown(screen.getByRole("combobox", { name: "总管家主模型" }), { key: "ArrowDown" });
         expect(await screen.findByRole("option", { name: "本机 Claude Code" })).toBeInTheDocument();
         expect(screen.getByRole("option", { name: "OpenAI / GPT-4o" })).toBeInTheDocument();
+        fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+
+        async function chooseAndSave(option: string, expected: string) {
+            fireEvent.keyDown(await screen.findByRole("combobox", { name: "默认决策与审核模型" }), { key: "Enter" });
+            fireEvent.keyDown(await screen.findByRole("option", { name: option }), { key: "Enter" });
+            fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+            await waitFor(() => expect(summary.default_decision_model).toBe(expected));
+            expect(writes.at(-1)).toMatchObject({
+                featureCode: "conversation_summary", partial: true,
+                config: { default_decision_model: expected, auto_review_model: "", auto_review_provider_id: "" },
+            });
+        }
+        await chooseAndSave("未设置", "");
+        view.rerender(<AiAutomationConfig />);
+        const picker = await screen.findByRole("combobox", { name: "默认决策与审核模型" });
+        expect(picker).toHaveTextContent("未设置");
+        expect(screen.queryByRole("combobox", { name: "自动审核模型" })).toBeNull();
+        expect(screen.queryByText("决策放行安全阈值")).toBeNull();
+        await chooseAndSave("OpenAI / GPT-6 Luna [决策]", "gpt-6-luna%%1");
+        expect(await screen.findByText("决策放行安全阈值")).toBeVisible();
+        view.rerender(<ButlerConfigCenter />);
+        expect(await screen.findByText("OpenAI / GPT-6 Luna [决策]")).toBeInTheDocument();
+        expect(writes).toHaveLength(2);
     });
 });

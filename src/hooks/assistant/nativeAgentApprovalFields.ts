@@ -1,4 +1,5 @@
 import React from "react";
+import { readDecisionModel } from "@/lib/decisionModel";
 import type { AssistantFormConfig } from "@/types/forms";
 import {
     CODEX_APPROVAL_POLICIES, CODEX_SANDBOX_MODES, CODEX_APPROVALS_REVIEWERS, permissionLabel,
@@ -20,11 +21,8 @@ export function usesClaudePermissionMode(apiType: string, config: Record<string,
 }
 
 export function hasReviewModel(getConfigValue: (feature: string, key: string) => string): boolean {
-    return Boolean(
-        (getConfigValue("conversation_summary", "auto_review_model").trim()
-            && /^[1-9]\d*$/.test(getConfigValue("conversation_summary", "auto_review_provider_id").trim()))
-        || getConfigValue("conversation_summary", "default_decision_model").includes("%%")
-    );
+    const model = readDecisionModel(key => getConfigValue("conversation_summary", key));
+    return /^.+%%[1-9]\d*$/.test(model);
 }
 
 export function buildCodexApprovalFields(get: ConfigGetter, set: ConfigSetter, providerConfigMap: Record<string, string>): AssistantFormConfig[] {

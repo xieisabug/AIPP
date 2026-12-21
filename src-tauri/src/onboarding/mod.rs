@@ -200,13 +200,11 @@ pub fn get_onboarding_state(app: AppHandle) -> Result<Status, String> {
             .map(|v| v.value)
             .filter(|v| !v.trim().is_empty()))
     };
-    let explicit_review = summary("auto_review_model")?
-        .zip(summary("auto_review_provider_id")?)
-        .map(|(code, id)| format!("{code}%%{id}"));
-    let active_review =
-        explicit_review.or(summary(crate::api::ai::config::DEFAULT_DECISION_MODEL_KEY)?.filter(
-            |selection| crate::api::ai::config::parse_combined_model_selection(selection).is_some(),
-        ));
+    let active_review = crate::api::ai::config::decision_model_selection(
+        summary(crate::api::ai::config::DEFAULT_DECISION_MODEL_KEY)?.as_deref(),
+        summary("auto_review_model")?.as_deref(),
+        summary("auto_review_provider_id")?.as_deref(),
+    ).map(|(code, id)| format!("{code}%%{id}"));
     Ok(Status {
         active_light: summary("default_light_model")?,
         active_review,

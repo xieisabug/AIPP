@@ -94,6 +94,7 @@ export function LieFlatModels({ source, footer, busy, run, onChecked }: Props) {
                     </ModelTestField>
                 ))}
             </div>
+            {codes.length > 0 && <p className="text-xs text-muted-foreground">审核模型会设为全局默认决策模型，供工具自动审核和管家群聊调度共用。</p>}
             {agent && config.light?.providerId === agent.id && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">{localLightWarning}</p>}
             {footer && createPortal(
                 <Button data-primary type="button" className="rounded-full px-6" disabled={busy || !config.chat.code}

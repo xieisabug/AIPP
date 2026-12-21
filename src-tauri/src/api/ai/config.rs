@@ -32,11 +32,22 @@ pub(crate) fn resolve_default_light_model(
 pub(crate) fn resolve_default_decision_model(
     config_feature_map: &HashMap<String, HashMap<String, FeatureConfig>>,
 ) -> Option<(String, i64)> {
-    let raw = config_feature_map
-        .get("conversation_summary")
-        .and_then(|m| m.get(DEFAULT_DECISION_MODEL_KEY))
-        .map(|c| c.value.as_str())?;
-    parse_combined_model_selection(raw)
+    let summary = config_feature_map.get("conversation_summary")?;
+    let read = |key: &str| summary.get(key).map(|c| c.value.as_str());
+    decision_model_selection(
+        read(DEFAULT_DECISION_MODEL_KEY), read("auto_review_model"), read("auto_review_provider_id"),
+    )
+}
+
+// Older expert setup saved only the review pair. A group-only choice never
+// authorized automatic tool review and must not be promoted to a global model.
+pub(crate) fn decision_model_selection(
+    shared: Option<&str>, legacy_code: Option<&str>, legacy_provider: Option<&str>,
+) -> Option<(String, i64)> {
+    if let Some(raw) = shared.filter(|value| !value.trim().is_empty()) {
+        return parse_combined_model_selection(raw);
+    }
+    parse_combined_model_selection(&format!("{}%%{}", legacy_code?, legacy_provider?))
 }
 
 /// Shared by request execution and channel configuration readback.

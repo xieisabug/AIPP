@@ -82,7 +82,7 @@ fn test_apply_unverified_auxiliary_roles_preserve_existing_values() {
         true,
     )
     .unwrap();
-    let changes = role_settings(Some(&ok), Some(&failed), false, false, false);
+    let changes = role_settings(Some(&ok), Some(&failed), false, false);
     crate::api::system_api::persist_feature_settings(
         &mut sys,
         "conversation_summary",
@@ -169,8 +169,8 @@ fn test_explicit_auxiliary_clear_updates_only_that_role_and_consumes_intent() {
     let mut config = config(30);
     let light = Role { provider_id: 30, code: "small".into(), verified: true };
     let review = Role { provider_id: 30, code: "audit".into(), verified: true };
-    let mut saved = role_settings(Some(&light), Some(&review), false, false, false);
-    saved.insert("default_decision_model".into(), "decision%%31".into());
+    let mut saved = role_settings(Some(&light), Some(&review), false, false);
+    assert_eq!(saved["default_decision_model"], "audit%%30");
     saved.insert("title_prompt".into(), "custom".into());
     crate::api::system_api::persist_feature_settings(&mut sys, "conversation_summary", saved, true)
         .unwrap();
@@ -182,15 +182,15 @@ fn test_explicit_auxiliary_clear_updates_only_that_role_and_consumes_intent() {
     let checkpoint = serde_json::to_string(&config).unwrap();
     let mut recovered: Config = serde_json::from_str(&checkpoint).unwrap();
     assert!(recovered.clear_review);
-    let patch = role_settings(None, None, recovered.clear_light, recovered.clear_review, false);
-    assert_eq!(patch.len(), 2);
+    let patch = role_settings(None, None, recovered.clear_light, recovered.clear_review);
+    assert_eq!(patch.len(), 3);
     crate::api::system_api::persist_feature_settings(&mut sys, "conversation_summary", patch, true)
         .unwrap();
     let value = |key| sys.get_feature_config("conversation_summary", key).unwrap().unwrap().value;
     assert_eq!(value("default_light_model"), "small%%30");
     assert_eq!(value("auto_review_model"), "");
     assert_eq!(value("auto_review_provider_id"), "");
-    assert_eq!(value("default_decision_model"), "decision%%31");
+    assert_eq!(value("default_decision_model"), "");
     assert_eq!(value("title_prompt"), "custom");
     finish_role_clear(&mut recovered);
     assert!(recovered.review.is_none());
@@ -205,9 +205,9 @@ fn test_explicit_auxiliary_clear_updates_only_that_role_and_consumes_intent() {
 #[test]
 fn test_omitted_and_unverified_auxiliary_roles_do_not_clear_existing_settings() {
     let failed = Role { provider_id: 20, code: "unchecked".into(), verified: false };
-    assert!(role_settings(None, Some(&failed), false, false, false).is_empty());
+    assert!(role_settings(None, Some(&failed), false, false).is_empty());
     assert!(validate_clear(None, true, Some(&failed), false).is_ok());
-    let changes = role_settings(None, Some(&failed), true, false, false);
+    let changes = role_settings(None, Some(&failed), true, false);
     assert_eq!(changes, HashMap::from([("default_light_model".into(), String::new())]));
     assert!(validate_clear(None, false, Some(&failed), true).is_err());
 }
@@ -239,6 +239,7 @@ fn test_role_only_recovery_clears_review_even_after_main_provider_and_workspace_
     assert_eq!(
         changes,
         HashMap::from([
+            ("default_decision_model".into(), String::new()),
             ("auto_review_model".into(), String::new()),
             ("auto_review_provider_id".into(), String::new())
         ])
@@ -311,13 +312,13 @@ fn test_lie_flat_deepseek_saves_full_list_and_switches_only_in_this_mode() {
 }
 
 #[test]
-fn test_lie_flat_review_is_the_inherited_decision_model() {
+fn test_review_is_the_shared_decision_model_in_both_onboarding_modes() {
     let review = Role { provider_id: 30, code: "deepseek-flash".into(), verified: true };
-    let settings = role_settings(None, Some(&review), false, false, true);
+    let settings = role_settings(None, Some(&review), false, false);
     assert_eq!(settings["default_decision_model"], "deepseek-flash%%30");
     assert_eq!(settings["auto_review_model"], "");
     assert_eq!(settings["auto_review_provider_id"], "");
-    let cleared = role_settings(None, None, false, true, true);
+    let cleared = role_settings(None, None, false, true);
     assert_eq!(cleared["default_decision_model"], "");
 }
 
