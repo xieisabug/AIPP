@@ -7,6 +7,7 @@ import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import { defaultUrlTransform } from "react-markdown";
 import remarkCustomCompenent from "@/react-markdown/remarkCustomComponent";
 import remarkCodeBlockMeta from "@/react-markdown/remarkCodeBlockMeta";
+import remarkCodexFileCitation from "@/react-markdown/remarkCodexFileCitation";
 import TipsComponent from "@/react-markdown/components/TipsComponent";
 import MessageFileAttachment from "@/components/MessageFileAttachment";
 import MessageSkillAttachment from "@/components/MessageSkillAttachment";
@@ -22,6 +23,7 @@ export const REMARK_PLUGINS = [
     remarkBreaks,
     remarkGfm,
     remarkCodeBlockMeta,
+    remarkCodexFileCitation,
     remarkCustomCompenent,
 ] as const;
 

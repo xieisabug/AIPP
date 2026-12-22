@@ -69,6 +69,8 @@ function iconForLink(href: string) {
     if (/\.(?:jsonc?|toml|ya?ml)$/.test(path)) return Braces;
     if (/\.(?:rs|[cm]?[jt]sx?|py|go|java|cs|cpp|c|h|html|css|sh|ps1)$/.test(path)) return CodeXml;
     if (/\.(?:md|txt|pdf|docx?)$/.test(path)) return FileText;
+    if (/\.(?:xlsx?|csv|tsv)$/.test(path)) return FileSpreadsheet;
+    if (/\.(?:pptx?)$/.test(path)) return Presentation;
     if (/\.(?:png|jpe?g|gif|webp|svg)$/.test(path)) return Image;
     if (/(^|\.)(github\.com|gitlab\.com)$/.test(url.hostname) || path.includes("/-/")) return FolderGit2;
     return Globe;

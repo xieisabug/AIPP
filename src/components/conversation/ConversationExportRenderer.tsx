@@ -7,6 +7,9 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { invoke } from "@tauri-apps/api/core";
 import remarkCodeBlockMeta, { resolveCodeBlockMeta } from "@/react-markdown/remarkCodeBlockMeta";
+import remarkCodexFileCitation, {
+    replaceCodexFileCitationsWithMarkdownLinks,
+} from "@/react-markdown/remarkCodexFileCitation";
 import { MarkdownLink } from "@/components/conversation/MarkdownLink";
 import type { ExportData, ConversationExportOptions } from "@/utils/exportFormatters";
 import {
@@ -181,7 +184,7 @@ const ExportMarkdown: React.FC<{ children: string; theme: ExportColorScheme }> =
             style={{ fontFamily: theme.fontFamily }}
         >
             <ReactMarkdown
-                remarkPlugins={[remarkMath, remarkBreaks, remarkGfm, remarkCodeBlockMeta]}
+                remarkPlugins={[remarkMath, remarkBreaks, remarkGfm, remarkCodeBlockMeta, remarkCodexFileCitation]}
                 rehypePlugins={[rehypeKatex]}
                 components={components}
                 urlTransform={(url) =>
@@ -648,7 +651,7 @@ export function renderPdfExportContent(
 
     // 简单的 Markdown 转 HTML（保留基本格式）
     const markdownToHtml = (md: string) => {
-        let html = escapeHtml(md);
+        let html = escapeHtml(replaceCodexFileCitationsWithMarkdownLinks(md));
 
         // 代码块 ```
         html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_match, _lang, code) => {

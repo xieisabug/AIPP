@@ -396,7 +396,8 @@ pub(crate) fn sanitize_plain_text(content: &str) -> Option<String> {
             )
         },
     );
-    let normalized = without_attachments.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    let with_citations = replace_codex_file_citations(&without_attachments);
+    let normalized = with_citations.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
 
     collapse_blank_lines(&normalized)
 }
@@ -1051,6 +1052,181 @@ fn summarize_generic_attachment(attributes: &str) -> String {
     let attachment_type =
         tag_attribute(&attributes, &["type", "attachment_type"]).unwrap_or("附件");
     format!("[{}] {}", attachment_type, display_name)
+}
+
+const CODEX_FILE_CITATION_PREFIX: &str = ":codex-file-citation";
+
+fn replace_codex_file_citations(content: &str) -> String {
+    if !content.contains(CODEX_FILE_CITATION_PREFIX) {
+        return content.to_string();
+    }
+
+    let mut fence: Option<(char, usize)> = None;
+    let mut out_lines = Vec::new();
+
+    for line in content.split('\n') {
+        let trimmed_start = line.trim_start();
+        if let Some((marker, len)) = fence {
+            out_lines.push(line.to_string());
+            let trimmed = line.trim();
+            if trimmed.len() >= len && trimmed.chars().all(|ch| ch == marker) {
+                fence = None;
+            }
+            continue;
+        }
+        let first = trimmed_start.chars().next();
+        if matches!(first, Some('`') | Some('~')) {
+            let marker = first.unwrap();
+            let count = trimmed_start.chars().take_while(|ch| *ch == marker).count();
+            if count >= 3 {
+                fence = Some((marker, count));
+                out_lines.push(line.to_string());
+                continue;
+            }
+        }
+        out_lines.push(replace_codex_file_citations_in_line(line));
+    }
+
+    out_lines.join("\n")
+}
+
+fn replace_codex_file_citations_in_line(line: &str) -> String {
+    if !line.contains(CODEX_FILE_CITATION_PREFIX) {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+
+    while i < line.len() {
+        let rest = &line[i..];
+        if rest.starts_with('`') {
+            let ticks = rest.bytes().take_while(|b| *b == b'`').count();
+            let delim = &rest[..ticks];
+            if let Some(rel_end) = rest[ticks..].find(delim) {
+                let end = i + ticks + rel_end + ticks;
+                out.push_str(&line[i..end]);
+                i = end;
+                continue;
+            }
+            out.push_str(delim);
+            i += ticks;
+            continue;
+        }
+
+        if rest.starts_with(CODEX_FILE_CITATION_PREFIX) {
+            if let Some((consumed, formatted)) = parse_and_format_codex_citation(rest) {
+                out.push_str(&formatted);
+                i += consumed;
+                continue;
+            }
+        }
+
+        let ch = rest.chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    out
+}
+
+fn parse_and_format_codex_citation(rest: &str) -> Option<(usize, String)> {
+    let mut cursor = CODEX_FILE_CITATION_PREFIX.len();
+    let bytes = rest.as_bytes();
+    let mut bracket_label: Option<&str> = None;
+
+    if bytes.get(cursor) == Some(&b'[') {
+        let rel_close = rest[cursor + 1..].find(']')?;
+        bracket_label = Some(&rest[cursor + 1..cursor + 1 + rel_close]);
+        cursor += rel_close + 2;
+    }
+
+    if bytes.get(cursor) != Some(&b'{') {
+        return None;
+    }
+
+    let close_brace = find_codex_citation_closing_brace(rest, cursor)?;
+    let raw_attrs = &rest[cursor + 1..close_brace];
+    let attrs = parse_codex_citation_attributes(raw_attrs);
+    let path = attrs.get("path")?.trim();
+    if path.is_empty() {
+        return None;
+    }
+
+    let explicit_label = bracket_label
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| tag_attribute(&attrs, &["label", "display_name", "title", "name"]));
+
+    let line_suffix = tag_attribute(&attrs, &["line"]).map(str::to_string).or_else(|| {
+        let start = tag_attribute(&attrs, &["start_line"])?;
+        match tag_attribute(&attrs, &["end_line"]) {
+            Some(end) => Some(format!("{start}-{end}")),
+            None => Some(start.to_string()),
+        }
+    });
+
+    let label = if let Some(explicit) = explicit_label {
+        explicit.to_string()
+    } else {
+        let base = basename_like(path.trim_end_matches(|ch| ch == '/' || ch == '\\'));
+        match line_suffix {
+            Some(line) if !base.contains(':') => format!("{base}:{line}"),
+            _ => base,
+        }
+    };
+
+    let formatted = if path.starts_with("http://") || path.starts_with("https://") {
+        format!("[{label}]({path})")
+    } else {
+        format!("`{label}`")
+    };
+
+    Some((close_brace + 1, formatted))
+}
+
+fn find_codex_citation_closing_brace(input: &str, open_brace: usize) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (offset, ch) in input[open_brace + 1..].char_indices() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if ch == '}' {
+            return Some(open_brace + 1 + offset);
+        }
+    }
+    None
+}
+
+fn parse_codex_citation_attributes(raw: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let regex =
+        Regex::new(r#"([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s"'}]+))"#)
+            .unwrap();
+    for captures in regex.captures_iter(raw) {
+        let key = captures[1].to_ascii_lowercase();
+        let value = captures
+            .get(2)
+            .or_else(|| captures.get(3))
+            .map(|m| m.as_str().replace("\\\"", "\"").replace("\\'", "'").replace("\\\\", "\\"))
+            .or_else(|| captures.get(4).map(|m| m.as_str().to_string()))
+            .unwrap_or_default();
+        map.insert(key, value);
+    }
+    map
 }
 
 fn json_array<'a>(value: &'a Value, key: &str) -> Option<&'a [Value]> {
@@ -2909,5 +3085,19 @@ mod tests {
         assert!(rendered.contains("[引用选区] 代码助手：「核心结论片段」"));
         assert!(!rendered.contains("<messageselection"));
         assert!(!rendered.contains("只给模型看的详细上下文"));
+    }
+
+    #[test]
+    fn test_codex_file_citation_is_readable_for_external_channel() {
+        let message = build_message(
+            "response",
+            "原始调研表：:codex-file-citation{path=\"C:/Users/admin/Downloads/AIPP 商店选品清单.xlsx\" artifact_kind=\"workbook\" purpose=\"source\"}\n示例代码：`:codex-file-citation{path=\"C:/a.xlsx\"}`",
+        );
+        let rendered =
+            render_joined(&message, &RenderContext { channel: "feishu", relay_origin: "aipp" })
+                .unwrap();
+
+        assert!(rendered.contains("原始调研表：`AIPP 商店选品清单.xlsx`"), "{rendered}");
+        assert!(rendered.contains("示例代码：`:codex-file-citation{path=\"C:/a.xlsx\"}`"), "{rendered}");
     }
 }

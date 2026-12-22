@@ -8,6 +8,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import remarkCustomCompenent from "@/react-markdown/remarkCustomComponent";
 import remarkCodeBlockMeta, { resolveCodeBlockMeta } from "@/react-markdown/remarkCodeBlockMeta";
+import remarkCodexFileCitation from "@/react-markdown/remarkCodexFileCitation";
 import TipsComponent from "@/react-markdown/components/TipsComponent";
 import { customUrlTransform } from "@/constants/markdown";
 import "katex/dist/katex.min.css";
@@ -58,7 +59,7 @@ function MarkdownPreview({ code }: { code: string }) {
         <div className="flex-1 overflow-auto bg-background p-6">
             <div className="prose prose-lg max-w-none dark:prose-invert">
                 <ReactMarkdown
-                    remarkPlugins={[remarkMath, remarkBreaks, remarkCodeBlockMeta, remarkCustomCompenent]}
+                    remarkPlugins={[remarkMath, remarkBreaks, remarkCodeBlockMeta, remarkCodexFileCitation, remarkCustomCompenent]}
                     rehypePlugins={[rehypeKatex, rehypeRaw]}
                     components={markdownComponents}
                     urlTransform={customUrlTransform}
