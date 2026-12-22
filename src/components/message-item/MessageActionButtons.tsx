@@ -37,7 +37,7 @@ const MessageActionButtons: React.FC<MessageActionButtonsProps> = ({
     pluginActions,
 }) => {
     const showEditRegenerate = messageType === "assistant" || messageType === "response" || messageType === "user";
-    const [isTokenTooltipOpen, setIsTokenTooltipOpen] = useState(false);
+    const [isTokenTooltipPresent, setIsTokenTooltipPresent] = useState(false);
     const [isExportDialogOpen, setIsExportDialogOpen] = useState(false);
     // 移动端操作常驻气泡底部，桌面保持 hover 行为。
     const mobileMode = useIsMobilePlatform();
@@ -186,7 +186,7 @@ const MessageActionButtons: React.FC<MessageActionButtonsProps> = ({
     return (
         <div
             data-aipp-slot="message-action-bar"
-            className={`${isTokenTooltipOpen || isExportDialogOpen ? "flex" : "hidden group-hover:flex"} z-20 items-center absolute -bottom-9 py-3 px-4 box-border h-10 rounded-[21px] border border-border bg-background ${isUserMessage ? "right-0" : "left-0"}`}
+            className={`${isTokenTooltipPresent || isExportDialogOpen ? "flex" : "hidden group-hover:flex"} z-20 items-center absolute -bottom-9 py-3 px-4 box-border h-10 rounded-[21px] border border-border bg-background ${isUserMessage ? "right-0" : "left-0"}`}
         >
             {showEditRegenerate && onEdit && (
                 <IconButton icon={<Edit2 size={16} className="text-icon" />} onClick={onEdit} title="编辑消息" />
@@ -216,7 +216,7 @@ const MessageActionButtons: React.FC<MessageActionButtonsProps> = ({
             <MessageTokenTooltip
                 messageId={messageId}
                 messageType={messageType}
-                onOpenChange={setIsTokenTooltipOpen}
+                onPresenceChange={setIsTokenTooltipPresent}
             />
             {messageContent && (
                 <MessageExportDialog

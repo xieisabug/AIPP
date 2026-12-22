@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import {
     Dialog,
@@ -16,7 +16,7 @@ import type { MessageTokenStats } from "@/data/Conversation";
 interface MessageTokenTooltipProps {
     messageId: number;
     messageType: string;
-    onOpenChange?: (open: boolean) => void;
+    onPresenceChange?: (present: boolean) => void;
 }
 
 function useMessageTokenStats(messageId: number, active: boolean) {
@@ -184,23 +184,21 @@ function MessageTokenStatsBody({
 export function MessageTokenTooltip({
     messageId,
     messageType,
-    onOpenChange,
+    onPresenceChange,
 }: MessageTokenTooltipProps) {
     const [isOpen, setIsOpen] = useState(false);
     const { stats, loading, error } = useMessageTokenStats(messageId, isOpen);
+    // Radix 退出动画期间仍按按钮定位，内容卸载后才能隐藏操作栏。
+    const contentRef = useCallback((node: HTMLDivElement | null) => {
+        onPresenceChange?.(node !== null);
+    }, [onPresenceChange]);
 
     if (messageType !== "response") {
         return null;
     }
 
     return (
-        <Popover
-            open={isOpen}
-            onOpenChange={(open) => {
-                setIsOpen(open);
-                onOpenChange?.(open);
-            }}
-        >
+        <Popover open={isOpen} onOpenChange={setIsOpen}>
             <PopoverTrigger asChild>
                 <IconButton
                     icon={<Info className="h-4 w-4 text-icon" />}
@@ -209,7 +207,7 @@ export function MessageTokenTooltip({
                     ariaLabel="Token 统计"
                 />
             </PopoverTrigger>
-            <PopoverContent side="top" align="start" className="w-80">
+            <PopoverContent ref={contentRef} side="top" align="start" className="w-80">
                 <MessageTokenStatsBody stats={stats} loading={loading} error={error} />
             </PopoverContent>
         </Popover>

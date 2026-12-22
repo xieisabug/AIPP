@@ -1,13 +1,15 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import MessageActionButtons from "./MessageActionButtons";
+import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 
 const platformState = vi.hoisted(() => ({ mobile: false }));
 vi.mock("../../hooks/use-platform", () => ({
     useIsMobilePlatform: () => platformState.mobile,
 }));
-vi.mock("../token-statistics", () => ({
-    MessageTokenTooltip: () => <button type="button" aria-label="token-info">i</button>,
+vi.mock("../token-statistics", async () => ({
+    MessageTokenTooltip: (await import("../token-statistics/MessageTokenTooltip")).MessageTokenTooltip,
     MessageTokenStatsDialog: ({ open }: { open: boolean }) => (open ? <div data-testid="token-dialog" /> : null),
 }));
 vi.mock("./MessageExportDialog", () => ({ default: () => null }));
@@ -59,6 +61,28 @@ describe("MessageActionButtons", () => {
         // 桌面输入框在消息列表之后渲染，层级为 10，同层时会挡住悬浮按钮。
         expect(bar).toHaveClass("z-20");
         expect(bar.className).not.toContain("aipp-mobile-action-bar");
+    });
+
+    it("should keep the toolbar visible until the token popover finishes closing", async ({ onTestFinished }) => {
+        const user = userEvent.setup();
+        mockInvokeHandler("get_message_token_stats", () => ({
+            total_tokens: 10, input_tokens: 6, cached_input_tokens: 0, output_tokens: 4,
+        }));
+        onTestFinished(clearAllMockHandlers);
+        // 测试环境没有加载 Tailwind，给 Radix 提供退出动画并手动结束它。
+        render(<style>{`[data-slot="popover-content"][data-state="closed"] { animation-name: exit; }`}</style>);
+        const { bar } = renderInBubble();
+        await user.click(screen.getByRole("button", { name: "Token 统计" }));
+        await screen.findByText("消息 Token");
+        const panel = screen.getByRole("dialog");
+        await user.click(document.body);
+        expect(panel).toHaveAttribute("data-state", "closed");
+        expect(panel).toBeInTheDocument();
+        expect(bar).not.toHaveClass("hidden");
+
+        fireEvent(panel, new AnimationEvent("animationend", { animationName: "exit" }));
+        expect(panel).not.toBeInTheDocument();
+        expect(bar).toHaveClass("hidden", "group-hover:flex");
     });
 
     it("should keep fork export and plugins in more even when the mobile row has space", () => {
