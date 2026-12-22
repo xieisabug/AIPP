@@ -4,6 +4,14 @@ import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ButlerExperimentWindow from "./ButlerExperimentWindow";
+import {
+    clearConversationSnapshotCache,
+    getConversationSnapshotEpoch,
+    getCachedConversationSnapshot,
+    prefetchConversation,
+    setCachedConversationSnapshot,
+} from "@/services/conversationSnapshotCache";
+import type { ConversationWithMessages } from "@/data/Conversation";
 
 vi.mock("@tauri-apps/api/core", async () => ({ ...(await import("@/__tests__/mocks/tauri")), isTauri: () => false }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
@@ -19,6 +27,33 @@ vi.mock("@/components/butler/ButlerGroupChat", () => ({
 }));
 
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+    ["butler_reply_received", 20],
+    ["scheduled_task_delivered", { conversationId: 20, runId: 1 }],
+] as const)("should invalidate only the delivered conversation when %s arrives", async (event, payload) => {
+    clearConversationSnapshotCache();
+    const load = vi.fn(() => Promise.resolve({ messages: [] }));
+    mockInvokeHandler("get_conversation_with_messages", load);
+    render(<ButlerExperimentWindow />);
+    await screen.findByText("10", { selector: "output" });
+
+    const snapshot = { messages: [] } as unknown as ConversationWithMessages;
+    setCachedConversationSnapshot(20, snapshot);
+    setCachedConversationSnapshot(21, snapshot);
+    setCachedConversationSnapshot(22, {
+        messages: [{ metadata_json: "x".repeat(4_000_001) }],
+    } as ConversationWithMessages);
+    const epoch = getConversationSnapshotEpoch(20);
+    await act(() => emit(event, payload));
+
+    expect(getConversationSnapshotEpoch(20)).toBe(epoch + 1);
+    expect(getCachedConversationSnapshot(20)).toBeUndefined();
+    expect(getCachedConversationSnapshot(21)).toBe(snapshot);
+    prefetchConversation(22);
+    expect(load).not.toHaveBeenCalled();
+    clearConversationSnapshotCache();
+});
 
 it("同步后跟随新的当前私聊，历史未读只在前台展示原文后逐条确认", async () => {
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);

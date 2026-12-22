@@ -381,14 +381,14 @@ function ButlerExperimentWindow() {
                 schedule();
             }
         });
-        const reply = listen<{ conversation_id?: number }>("butler_reply_received", ({ payload }) => {
-            invalidateConversationSnapshot(payload?.conversation_id);
+        const refreshDelivery = (id: number) => {
+            // An absent id means "clear every snapshot" to the cache. Never forward a malformed event.
+            if (Number.isSafeInteger(id) && id > 0) invalidateConversationSnapshot(id);
             schedule();
-        });
-        const scheduled = listen<{ conversation_id?: number }>("scheduled_task_delivered", ({ payload }) => {
-            invalidateConversationSnapshot(payload?.conversation_id);
-            schedule();
-        });
+        };
+        const reply = listen<number>("butler_reply_received", ({ payload }) => refreshDelivery(payload));
+        const scheduled = listen<{ conversationId: number }>("scheduled_task_delivered",
+            ({ payload }) => refreshDelivery(payload?.conversationId));
         const proactive = listen("butler_proactive_changed", invalidateAllAndSchedule);
         const peer = listen("butler_peer_changed", invalidateAllAndSchedule);
         const task = listen("butler_task_updated", invalidateAllAndSchedule);

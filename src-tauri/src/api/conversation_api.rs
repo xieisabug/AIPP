@@ -603,6 +603,8 @@ pub async fn get_conversation_with_messages(
         .unwrap_or_else(|| "未知".to_string());
 
     let total_duration = start_time.elapsed();
+    #[cfg(windows)]
+    crate::memory_diagnostics::snapshot_ready(conversation_id, &final_messages, total_duration);
     println!("[PERF] get_conversation_with_messages 总耗时: {:?}", total_duration);
 
     Ok(ConversationWithMessages {

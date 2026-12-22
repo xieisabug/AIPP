@@ -6,6 +6,16 @@
 
 运行 `pnpm run tauri dev` 时，桌面开发清单只生成 `rlib`，并为本次进程设置 `MBX_INCREMENTAL=1`，由 Cargo 维护开发增量状态。首次切换需要建立增量状态，之后继续使用 `src-tauri/target`。修改代码、依赖和 Tauri 配置时，编辑 `src-tauri` 中的原文件；同级的 `.aipp-desktop-dev` 是启动时生成的目录。Android、发布构建和直接调用 `pnpm exec tauri` 使用原清单。
 
+### Windows 渲染进程内存排查
+
+正式版和开发版在各自的本机应用目录写入诊断记录。正式版路径为 `%LOCALAPPDATA%\com.xieisabug.aipp\diagnostics\memory-*.jsonl`。每行是一条带 UTC 时间的 JSON 记录，按天或每 2 MiB 分卷，启动和换卷时清理满 7 天的旧卷，总量限制为 50 MiB。记录只在本机保存，不含消息正文、工具参数、输出、附件内容或路径。
+
+1. 先找 `process_failed`，核对受影响的窗口、WebView2 故障类型、原因和退出码。`webview_ready` 的 `watching` 表示是否成功注册监听。回调可能同时涉及多个窗口。
+2. 对照事发前后的 `memory`。每 30 秒采样一次，组装会话快照后也会采样（最多每秒一次）。按 PID 观察渲染进程私有内存、工作集、峰值和系统提交量，单位为字节。一个进程可服务多个窗口，不按窗口重复相加。
+3. 按会话编号对照 `cache` 里的打开、刷新、预加载、命中、失效和接收耗时，以及 `snapshot` 里的消息数和裁剪后各字段的字节数。缓存量按字符估算，JS 堆指标只在运行时提供时记录。两者都不能直接当作进程内存占用。
+
+采样可能漏掉短时峰值，窗口被挂起时 JS 定时器也可能延迟。写入队列满时丢弃记录，避免阻塞聊天。排查时区分触发时间与因果关系。
+
 ## 桌面应用更新说明
 
 更新素材统一维护在 [AIPP-helper](https://github.com/xieisabug/AIPP-helper) 的 `releases/`。本机项目为 `E:\workspace\js\AIPP-helper`。详细写法、生成提示词和检查步骤见该项目的 `RELEASES.md`。

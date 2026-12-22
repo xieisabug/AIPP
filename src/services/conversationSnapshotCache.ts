@@ -26,6 +26,39 @@ interface CachedConversationEntry {
 const cache = new Map<number, CachedConversationEntry>();
 let totalApproxChars = 0;
 
+type SnapshotAction = "heap" | "open" | "refresh" | "prefetch" | "skip_oversized" | "hit"
+    | "store" | "oversized" | "evict" | "invalidate" | "clear" | "failed" | "received";
+
+// Windows only. Never pass a snapshot or an exception across the diagnostics boundary.
+const diagnostics = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+    && /Windows NT/.test(navigator.userAgent);
+let lastHit: { id: number; at: number } | undefined;
+
+function recordSnapshot(action: SnapshotAction, conversationId?: number, snapshotChars?: number, elapsedMs?: number) {
+    if (!diagnostics) return;
+    // Cache lookups also happen during render, sometimes on every stream update.
+    if (action === "hit" && conversationId !== undefined) {
+        const at = performance.now();
+        if (lastHit?.id === conversationId && at - lastHit.at < 1000) return;
+        lastHit = { id: conversationId, at };
+    }
+    const heap = (performance as Performance & {
+        memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number };
+    }).memory;
+    void invoke("record_snapshot_event", {
+        event: {
+            action, conversationId, snapshotChars, elapsedMs,
+            entries: cache.size, cacheChars: totalApproxChars,
+            heapUsed: heap?.usedJSHeapSize, heapLimit: heap?.jsHeapSizeLimit,
+        },
+    }).catch(() => {});
+}
+
+if (diagnostics && "memory" in performance) {
+    const timer = window.setInterval(() => recordSnapshot("heap"), 30_000);
+    import.meta.hot?.dispose(() => window.clearInterval(timer));
+}
+
 const snapshotInFlight = new Map<number, Promise<ConversationWithMessages>>();
 const mcpInFlight = new Map<number, Promise<MCPToolCall[]>>();
 const interactionsInFlight = new Map<number, Promise<InteractionRow[]>>();
@@ -94,6 +127,7 @@ function evictIfNeeded(protectedId?: number): void {
         }
         totalApproxChars = Math.max(0, totalApproxChars - entry.approxChars);
         cache.delete(id);
+        recordSnapshot("evict", id, entry.approxChars);
     }
 }
 
@@ -105,6 +139,7 @@ export function getCachedConversationSnapshot(
     // Touch LRU order
     cache.delete(conversationId);
     cache.set(conversationId, entry);
+    recordSnapshot("hit", conversationId, entry.approxChars);
     return entry.snapshot;
 }
 
@@ -123,6 +158,7 @@ export function setCachedConversationSnapshot(
             existing.approxChars = 0;
         }
         oversizedSnapshots.add(conversationId);
+        recordSnapshot("oversized", conversationId, approxChars);
         return;
     }
     oversizedSnapshots.delete(conversationId);
@@ -132,25 +168,32 @@ export function setCachedConversationSnapshot(
     entry.snapshotAt = Date.now();
     entry.approxChars = approxChars;
     evictIfNeeded(conversationId);
+    recordSnapshot("store", conversationId, approxChars);
 }
 
 export function fetchConversationWithMessages(
     conversationId: number,
-    options?: { force?: boolean },
+    options?: { force?: boolean; prefetch?: boolean },
 ): Promise<ConversationWithMessages> {
     if (!options?.force) {
         const existing = snapshotInFlight.get(conversationId);
         if (existing) return existing;
     }
     const epoch = snapshotEpochs.get(conversationId) ?? 0;
+    const start = performance.now();
+    recordSnapshot(options?.prefetch ? "prefetch" : options?.force ? "refresh" : "open", conversationId);
     const request = invoke<ConversationWithMessages>("get_conversation_with_messages", {
         conversationId,
     })
         .then((result) => {
+            recordSnapshot("received", conversationId, undefined, Math.round(performance.now() - start));
             if ((snapshotEpochs.get(conversationId) ?? 0) === epoch) {
                 setCachedConversationSnapshot(conversationId, result);
             }
             return result;
+        }, (error) => {
+            recordSnapshot("failed", conversationId, undefined, Math.round(performance.now() - start));
+            throw error;
         })
         .finally(() => {
             if (snapshotInFlight.get(conversationId) === request) {
@@ -315,6 +358,7 @@ export function invalidateConversationSnapshot(conversationId?: number): void {
         oversizedSnapshots.clear();
         cache.clear();
         totalApproxChars = 0;
+        recordSnapshot("clear");
         return;
     }
     oversizedSnapshots.delete(conversationId);
@@ -327,6 +371,7 @@ export function invalidateConversationSnapshot(conversationId?: number): void {
         totalApproxChars = Math.max(0, totalApproxChars - entry.approxChars);
         cache.delete(conversationId);
     }
+    recordSnapshot("invalidate", conversationId);
 }
 
 export function prefetchConversation(
@@ -338,8 +383,10 @@ export function prefetchConversation(
     const entry = cache.get(conversationId);
 
     // A snapshot that was already too large to cache would only be pulled again and thrown away.
-    if (!oversizedSnapshots.has(conversationId) && (!entry?.snapshot || now - entry.snapshotAt > PREFETCH_FRESH_MS)) {
-        void fetchConversationWithMessages(conversationId).catch(() => {});
+    if (oversizedSnapshots.has(conversationId)) {
+        recordSnapshot("skip_oversized", conversationId);
+    } else if (!entry?.snapshot || now - entry.snapshotAt > PREFETCH_FRESH_MS) {
+        void fetchConversationWithMessages(conversationId, { prefetch: true }).catch(() => {});
     }
     if (!entry?.mcpToolCalls || now - entry.mcpToolCallsAt > PREFETCH_FRESH_MS) {
         void fetchMcpToolCallsByConversation(conversationId).catch(() => {});

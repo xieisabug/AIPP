@@ -25,6 +25,8 @@ mod template_engine;
 mod utils;
 mod vault;
 mod webview_autofill;
+#[cfg(windows)]
+mod memory_diagnostics;
 mod window;
 mod conversation_notification;
 mod onboarding;
@@ -745,6 +747,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init());
+    #[cfg(windows)]
+    let builder = builder.plugin(memory_diagnostics::init());
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1411,6 +1415,8 @@ pub fn run() {
             get_agent_activity_detail,
             get_conversation_message,
             get_conversation_with_messages,
+            #[cfg(windows)]
+            memory_diagnostics::record_snapshot_event,
             crate::db::butler_reset_history::list_butler_reset_history,
             create_conversation_with_messages,
             delete_conversation,
