@@ -29,20 +29,70 @@ fn manager_environment(environment: &HashMap<String, String>) -> HashMap<String,
         .map(|(key, value)| (key.clone(), value.clone())).collect()
 }
 
-fn include_pnpm_bin(manager: Manager, launcher: &Path, env: &mut HashMap<String, String>) {
-    if manager != Manager::Pnpm { return; }
-    let Some(bin) = launcher.parent() else { return };
-    // pnpm rejects even "bin -g" when its global bin directory isn't on PATH.
-    // A desktop process often discovered this launcher through PNPM_HOME instead.
+fn append_path_dirs(env: &mut HashMap<String, String>, extra_dirs: impl IntoIterator<Item = PathBuf>) {
     let key = env.keys().find(|key| if cfg!(windows) { key.eq_ignore_ascii_case("PATH") } else { *key == "PATH" })
         .cloned().unwrap_or_else(|| "PATH".into());
     let original = env.get(&key).map(std::ffi::OsString::from)
         .or_else(|| std::env::var_os("PATH")).unwrap_or_default();
     let mut dirs: Vec<_> = std::env::split_paths(&original).filter(|dir| !dir.as_os_str().is_empty()).collect();
-    if !dirs.iter().any(|dir| dir == bin) {
-        dirs.push(bin.to_owned());
+    let initial_len = dirs.len();
+    for dir in extra_dirs {
+        let exists = dirs.iter().any(|existing| {
+            if cfg!(windows) {
+                existing.as_os_str().eq_ignore_ascii_case(dir.as_os_str())
+            } else {
+                existing == &dir
+            }
+        });
+        if dir.is_absolute() && !exists {
+            dirs.push(dir);
+        }
+    }
+    if dirs.len() != initial_len {
         if let Ok(path) = std::env::join_paths(dirs) { env.insert(key, path.to_string_lossy().into_owned()); }
     }
+}
+
+fn include_pnpm_bin(manager: Manager, launcher: &Path, env: &mut HashMap<String, String>) {
+    if manager != Manager::Pnpm { return; }
+    let Some(bin) = launcher.parent() else { return };
+    // pnpm rejects even "bin -g" when its global bin directory isn't on PATH.
+    // A desktop process often discovered this launcher through PNPM_HOME instead.
+    append_path_dirs(env, [bin.to_owned()]);
+}
+
+/// Ensure `codex update` can locate the package manager (npm/pnpm/bun, including AIPP's
+/// managed Bun) on PATH when launched from a desktop process without a login shell PATH.
+pub(super) async fn self_update_environment(
+    app: &tauri::AppHandle,
+    launcher: &Path,
+    env: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut next_env = env.clone();
+    let launcher_dir = launcher.parent().map(Path::to_owned);
+    let app = app.clone();
+    let probe_env = env.clone();
+    let extra_dirs = tokio::task::spawn_blocking(move || {
+        let mut dirs = Vec::new();
+        if let Some(dir) = launcher_dir.as_deref() {
+            dirs.push(dir.to_owned());
+            for manager in [Manager::Npm, Manager::Pnpm, Manager::Bun] {
+                for program in official_cli::manager_candidates(manager.name(), dir, &probe_env) {
+                    if let Some(parent) = program.parent() {
+                        dirs.push(parent.to_owned());
+                    }
+                }
+            }
+        }
+        if let Ok(managed) = crate::utils::bun_utils::BunUtils::get_bun_executable(&app) {
+            if let Some(parent) = managed.parent() {
+                dirs.push(parent.to_owned());
+            }
+        }
+        dirs
+    }).await.unwrap_or_default();
+    append_path_dirs(&mut next_env, extra_dirs);
+    next_env
 }
 
 impl PackageUpdater {

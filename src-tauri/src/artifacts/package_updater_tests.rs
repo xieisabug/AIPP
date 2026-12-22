@@ -110,6 +110,19 @@ fn test_package_manager_environment_excludes_provider_credentials() {
     assert!(filtered.contains_key("PATH") && filtered.contains_key("PNPM_HOME") && filtered.contains_key("NPM_CONFIG_PREFIX"));
 }
 
+#[test]
+fn test_append_path_dirs_preserves_existing_order_and_deduplicates() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    let existing_path = std::env::join_paths([&first]).unwrap().to_string_lossy().into_owned();
+    let key = if cfg!(windows) { "Path" } else { "PATH" };
+    let mut env = HashMap::from([(key.into(), existing_path)]);
+    append_path_dirs(&mut env, [first.clone(), second.clone(), PathBuf::from("relative/dir")]);
+    let entries: Vec<_> = std::env::split_paths(&env[key]).collect();
+    assert_eq!(entries, vec![first, second]);
+}
+
 #[cfg(windows)]
 #[tokio::test]
 #[ignore = "requires a local pnpm installation of Codex and a writable pnpm home for pnpm bin -g"]

@@ -996,15 +996,61 @@ pub struct AcpLibraryInfo {
 
 #[path = "package_updater.rs"]
 mod package_updater;
-use package_updater::{attach_package_updater, PackageUpdater};
+use package_updater::{attach_package_updater, self_update_environment, PackageUpdater};
 
 /// CLI 自带的更新命令参数。有自带更新命令的 CLI 即使需要手动安装，也能检查和执行更新，
-/// 且更新时用它而不是 Bun，保证更新的就是实际启动的那份安装（原生版或 npm 版均可）。
+/// 且更新时用它而不是硬编码包管理器，保证更新的就是实际启动的那份安装（原生版、独立安装器、Homebrew 或包管理器版均可）。
 fn acp_self_update_args(cli_command: &str) -> Option<&'static [&'static str]> {
     match cli_command {
-        "claude" => Some(&["update"]),
+        "claude" | "codex" => Some(&["update"]),
         _ => None,
     }
+}
+
+/// 检查 clap 风格的 `--help` 输出是否在 `Commands:` 下声明了指定子命令。
+/// 用于避免旧版 Codex CLI（尚未内置 `codex update`）把 `update` 当成交互式 prompt。
+fn help_lists_subcommand(help_output: &str, subcommand: &str) -> bool {
+    let mut in_commands = false;
+    for line in help_output.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Commands:" {
+            in_commands = true;
+            continue;
+        }
+        if in_commands {
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !line.starts_with(char::is_whitespace) {
+                in_commands = false;
+                continue;
+            }
+            if line.split_whitespace().next() == Some(subcommand) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+async fn supports_codex_update_subcommand(
+    program: &official_cli::Program,
+    env: &HashMap<String, String>,
+) -> bool {
+    let mut command = tokio::process::Command::from(program.command(env));
+    command
+        .arg("--help")
+        .env("NO_COLOR", "1")
+        .env_remove("CLICOLOR_FORCE")
+        .kill_on_drop(true);
+    let Ok(Ok(output)) = tokio::time::timeout(std::time::Duration::from_secs(5), command.output()).await else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    help_lists_subcommand(&stdout, "update")
 }
 
 /// 获取 ACP 库的配置信息
@@ -1073,6 +1119,13 @@ async fn cli_probe_environment(
 
 async fn detect_acp_library(app: tauri::AppHandle, cli_command: &str, configured_command: Option<&str>,
     environment: &HashMap<String, String>, check_update_source: bool) -> Result<AcpLibraryInfo, String> {
+    detect_acp_library_with_program(app, cli_command, configured_command, environment, check_update_source)
+        .await
+        .map(|(info, _)| info)
+}
+
+async fn detect_acp_library_with_program(app: tauri::AppHandle, cli_command: &str, configured_command: Option<&str>,
+    environment: &HashMap<String, String>, check_update_source: bool) -> Result<(AcpLibraryInfo, Option<official_cli::Program>), String> {
     let (package_name, requires_external, install_hint) = get_acp_library_config(cli_command);
     let name = configured_command.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(cli_command);
     let mut info = AcpLibraryInfo {
@@ -1086,16 +1139,17 @@ async fn detect_acp_library(app: tauri::AppHandle, cli_command: &str, configured
             info.version = Some(version);
             info.installed_path = Some(program.path.display().to_string());
             info.can_update = acp_self_update_args(cli_command).is_some();
-            if check_update_source && matches!(cli_command, "codex" | "claude-code-acp") {
+            if check_update_source && !info.can_update && cli_command == "claude-code-acp" {
                 attach_package_updater(&app, &mut info, program.launcher_path(), environment).await;
             }
+            Ok((info, Some(program)))
         }
         Err(error) => {
             info.installed_path = error.path.map(|path| path.display().to_string());
             info.detection_error = Some(error.message);
+            Ok((info, None))
         }
     }
-    Ok(info)
 }
 
 /// 检查 ACP CLI 工具是否已安装
@@ -1258,7 +1312,8 @@ pub async fn update_acp_library(
     use_proxy: Option<bool>,
 ) -> Result<(), String> {
     let env = cli_probe_environment(&cli_command, settings, &feature_config_state).await?;
-    let info = detect_acp_library(app.clone(), &cli_command, configured_command.as_deref(), &env, true).await?;
+    let (mut info, detected_program) =
+        detect_acp_library_with_program(app.clone(), &cli_command, configured_command.as_deref(), &env, true).await?;
 
     if !info.installed {
         return Err(info.detection_error.unwrap_or_else(|| format!("{} 尚未安装，无法更新", cli_command)));
@@ -1268,12 +1323,28 @@ pub async fn update_acp_library(
         return Err(info.update_hint.unwrap_or_else(|| format!("{} 需要手动更新，无法自动更新", cli_command)));
     }
 
+    let expected_launcher = detected_program.as_ref().map(|p| p.launcher_path().to_path_buf())
+        .or_else(|| info.package_updater.as_ref().map(|p| p.launcher.clone()))
+        .or_else(|| info.installed_path.as_deref().map(std::path::PathBuf::from));
+
     let (mut command, command_label) = match acp_self_update_args(&cli_command) {
         Some(args) => {
-            let program = info.installed_path.clone().unwrap_or_else(|| cli_command.clone());
-            let mut command = official_cli::command(std::path::Path::new(&program), &env);
-            command.args(args);
-            (command, format!("{} {}", program, args.join(" ")))
+            let program = detected_program.as_ref().ok_or_else(|| format!("无法定位已安装的 {}", cli_command))?;
+            if cli_command == "codex" && !supports_codex_update_subcommand(program, &env).await {
+                attach_package_updater(&app, &mut info, program.launcher_path(), &env).await;
+                info.package_updater.as_ref()
+                    .ok_or("当前 Codex 版本暂不支持 codex update，且未能确认安装来源，请使用原安装方式手动更新。")?
+                    .command(&info.package_name, &env)
+            } else {
+                let run_env = if cli_command == "codex" {
+                    self_update_environment(&app, program.launcher_path(), &env).await
+                } else {
+                    env.clone()
+                };
+                let mut command = program.command(&run_env);
+                command.args(args);
+                (command, format!("{} {}", program.path.display(), args.join(" ")))
+            }
         }
         None => info.package_updater.as_ref().ok_or("未能确认当前 CLI 的安装来源")?
             .command(&info.package_name, &env),
@@ -1339,10 +1410,8 @@ pub async fn update_acp_library(
                 if out.status.success() {
                     let name = configured_command.as_deref().map(str::trim)
                         .filter(|name| !name.is_empty()).unwrap_or(&cli_command);
-                    let expected_launcher = info.package_updater.as_ref().map(|p| p.launcher.as_path())
-                        .or_else(|| info.installed_path.as_deref().map(std::path::Path::new));
                     match official_cli::detect(&cli_command, name, &env).await {
-                        Ok((program, version)) if Some(program.launcher_path()) == expected_launcher => {
+                        Ok((program, version)) if expected_launcher.as_deref() == Some(program.launcher_path()) => {
                             if let Some(expected) = expected_version.as_deref() {
                                 if !parse_version(&version).zip(parse_version(expected))
                                     .is_some_and(|(actual, target)| actual >= target) {
@@ -1384,7 +1453,7 @@ pub async fn update_acp_library(
 
 #[cfg(test)]
 mod tests {
-    use super::{acp_self_update_args, get_acp_library_config};
+    use super::{acp_self_update_args, get_acp_library_config, help_lists_subcommand};
     use crate::api::ai::agent_driver::native_agents::env::version_token as extract_semver_token;
 
     /// 从各种 `--version` 输出格式中提取语义化版本号
@@ -1409,16 +1478,52 @@ mod tests {
         assert_eq!(extract_semver_token("1.2"), None);
     }
 
-    /// Claude Code 需手动安装，但能按 npm 包查最新版本并用自带的 `claude update` 更新；
-    /// 其余需手动安装的 CLI 没有自带更新命令
+    /// Claude Code 与 Codex CLI 均使用自带 `update` 子命令；其余 CLI 没有自带更新命令
     #[test]
-    fn test_acp_update_claude_uses_self_updater() {
+    fn test_acp_update_claude_and_codex_use_self_updater() {
         let (package, requires_external, _) = get_acp_library_config("claude");
         assert_eq!(package, "@anthropic-ai/claude-code");
         assert!(requires_external);
         assert_eq!(acp_self_update_args("claude"), Some(&["update"][..]));
-        for cli in ["kimi", "gemini", "dsh-acp-server", "codex", "claude-code-acp"] {
+        assert_eq!(acp_self_update_args("codex"), Some(&["update"][..]));
+        for cli in ["kimi", "gemini", "dsh-acp-server", "claude-code-acp"] {
             assert_eq!(acp_self_update_args(cli), None, "{cli}");
         }
+    }
+
+    /// 只在 clap `Commands:` 段落内识别 `update` 子命令，避免旧版把 `update` 当成 prompt
+    #[test]
+    fn test_help_lists_subcommand_detects_codex_update() {
+        let with_update = "\
+Codex CLI
+
+Usage: codex [OPTIONS] [PROMPT]
+       codex [OPTIONS] <COMMAND>
+
+Commands:
+  exec    Run Codex non-interactively
+  update  Update Codex to the latest version
+  help    Print this message
+
+Options:
+  -h, --help  Print help
+";
+        let without_update = "\
+Codex CLI
+
+Usage: codex [OPTIONS] [PROMPT]
+       codex [OPTIONS] <COMMAND>
+
+Commands:
+  exec    Run Codex non-interactively
+  login   Manage login
+  help    Print this message
+
+Options:
+  --check-update  Check for updates
+  update          Mentioned in options should not match
+";
+        assert!(help_lists_subcommand(with_update, "update"));
+        assert!(!help_lists_subcommand(without_update, "update"));
     }
 }

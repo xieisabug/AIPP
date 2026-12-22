@@ -49,7 +49,7 @@ Pi、Cursor、OpenCode、Kiro、Antigravity 的提供商表单打开时会自动
 
 这几类提供商表单的「环境状态」与原生智能体使用同样的展示：一行「版本 · 路径」，下方是「检查更新」「重新检测」。提供商设置里的「CLI 命令」同时用于环境检测、模型探测和会话启动。安装了多份 CLI 时，可以直接填写目标程序的绝对路径，点击「重新检测」查看实际路径和版本。Windows 会按 PATH 顺序查找可执行文件或启动脚本，并检查用户目录下的常用安装位置。探测失败时会显示搜索目录或版本命令的具体错误。已安装的 Codex 可以直接使用，选择通过 AIPP 一键安装时才需要 Bun。 Windows 上保留默认命令 `codex` 时，AIPP 会检查本机候选安装，优先使用 npm/pnpm 启动脚本所对应的同版本 Windows 原生程序；候选版本检测失败会继续查找，全部失败时显示各自原因。手填路径始终只使用指定程序。 ACP 适配器仍检测所选命令。
 
-- **Codex** 支持通过 Bun 一键安装 `@openai/codex`。已有安装使用当前选中的启动器。AIPP 核对 npm、pnpm 或 Bun 的全局目录及包入口，确认来源后使用对应的包管理器更新，并重新检测启动器和实际版本。无法确认来源时，设置页提示使用原安装方式手动更新。
+- **Codex**：支持通过 Bun 一键安装 `@openai/codex`，也可使用官方独立安装脚本、Homebrew、npm、pnpm、Bun 等任意方式安装。检查更新查 npm 上的 `@openai/codex` 最新版本；更新优先运行 Codex 自带的 `codex update`（由当前选中的安装按原安装方式升级，不依赖 AIPP 反查安装来源），旧版本不支持 `codex update` 时回退到已确认的 npm、pnpm 或 Bun 包管理器更新，完成后重新检测启动器和实际版本。失败时保留输出，可使用全局代理重试。
 - **Claude Code**：按官方说明自行安装；检查更新查 npm 上的 `@anthropic-ai/claude-code`，更新运行 Claude Code 自带的 `claude update`，更新的是实际检测到的那份安装（原生安装或 npm 安装）。失败时保留输出，可使用全局代理重试。
 - **Gemini、Kimi Code、DeepSeek Harness**：由用户自行安装和更新，只提供重新检测。
 
