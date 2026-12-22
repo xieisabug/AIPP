@@ -163,6 +163,18 @@ describe("AcpPermissionDialog", () => {
         expect(decide.mock.calls).toEqual([[request.request_id, "deny", false], [request.request_id, cancel, false]]);
     });
 
+    it("should limit the height of a long Antigravity tool title that contains the whole command", () => {
+        const command = "for ($i = 0; $i -lt 100; $i++) { Write-Output $i }";
+        render(<AcpPermissionDialog isOpen onDecision={vi.fn()} request={{
+            ...request, agent_kind: "antigravity", title: command,
+            parameters: JSON.stringify({ CommandLine: command, toolSummary: "循环输出" }),
+        }} />);
+        const title = document.querySelector("[data-tool-title]")!;
+        expect(title).toHaveTextContent(command);
+        expect(title).toHaveClass("max-h-[4.5rem]", "overflow-y-auto", "overscroll-contain");
+        expect(screen.getByText("用途")).toBeVisible();
+    });
+
     it("should preserve unfamiliar tool names and unstructured Antigravity parameters", () => {
         render(<AcpPermissionDialog isOpen onDecision={vi.fn()} request={{
             ...request, agent_kind: "antigravity", title: "Run mcp_aipp_aipp_t91_custom_tool", parameters: "plain text",

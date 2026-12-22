@@ -15,7 +15,10 @@ export function PendingMcpDetails({ view, parameters }: { view: ToolCallView; pa
 }
 
 const codeBlockClassName =
-    "max-h-56 w-full max-w-full overflow-auto rounded-md bg-muted/50 px-3 py-2 font-mono text-[13px] text-foreground leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]";
+    "max-h-56 w-full max-w-full overflow-auto overscroll-contain rounded-md bg-muted/50 px-3 py-2 font-mono text-[13px] text-foreground leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]";
+
+// 普通文本同样限制高度，避免超长说明或参数把审批卡撑满。
+const textBlockClassName = "block max-h-48 overflow-y-auto overscroll-contain whitespace-pre-wrap [overflow-wrap:anywhere]";
 
 // 只使用 Prism 的语法配色，保留审批卡的背景、等宽字体和长命令换行。
 const lightTokens = { ...oneLight, 'pre[class*="language-"]': {} };
@@ -47,7 +50,7 @@ function ArgumentValue({ view, name, value }: { view: ToolCallView; name: string
     if (typeof value === "number") return <>{value}</>;
     if (typeof value === "string") {
         if (!value) return <code>""</code>;
-        if (!isCodeArgument(name, value)) return <span className="whitespace-pre-wrap">{value}</span>;
+        if (!isCodeArgument(name, value)) return <span className={textBlockClassName}>{value}</span>;
         const language = argumentLanguage(view, name, value);
         if (language && Prism.supportedLanguages.includes(language)) {
             return <HighlightedArgument language={language} text={value} />;
@@ -68,9 +71,9 @@ function toolIcon(kind: string) {
 export function ToolPanel({ title, kind, children }: { title: ReactNode; kind: string; children: ReactNode }) {
     const Icon = toolIcon(kind);
     return <div className="@container min-w-0 overflow-hidden rounded-lg border text-foreground">
-        <div className="flex items-center gap-2 border-b bg-muted/45 px-3.5 py-2.5 text-sm">
-            <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-            <div className="min-w-0 font-semibold [overflow-wrap:anywhere]">{title}</div>
+        <div className="flex items-start gap-2 border-b bg-muted/45 px-3.5 py-2.5 text-sm">
+            <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+            <div data-tool-title="" className="max-h-[4.5rem] min-w-0 overflow-y-auto overscroll-contain font-semibold [overflow-wrap:anywhere]">{title}</div>
         </div>
         {children}
     </div>;
@@ -89,16 +92,16 @@ export function ToolCallDetails({ view, labels, children }: {
         {aside && <span className="ml-2 text-xs font-normal text-muted-foreground">{aside}</span>}
     </>;
     const context = view.context?.map(([label, value]) =>
-        <Row key={label} label={label}><span className="whitespace-pre-wrap">{value}</span></Row>);
+        <Row key={label} label={label}><span className={textBlockClassName}>{value}</span></Row>);
     return <div className="min-w-0 space-y-2 text-[13px] text-foreground">
         {view.changes ? <>
             {view.server && <p>{view.server} · {view.name}</p>}
-            {view.purpose && <p className="whitespace-pre-wrap">{view.purpose}</p>}
+            {view.purpose && <span className={textBlockClassName}>{view.purpose}</span>}
             {!!context?.length && <div className="@container rounded-lg border"><ApprovalFields>{context}</ApprovalFields></div>}
             <FileChangeDetails changes={view.changes} />
         </> : <ToolPanel kind={view.name} title={title}>
             {(view.purpose || view.args.length > 0 || !!context?.length) && <ApprovalFields>
-                {view.purpose && <Row label="用途">{view.purpose}</Row>}
+                {view.purpose && <Row label="用途"><span className={textBlockClassName}>{view.purpose}</span></Row>}
                 {view.args.map(([key, value]) => key === "command" || key === "CommandLine"
                     ? <div key={key} className="col-span-full min-w-0">
                         <dt className="sr-only">命令</dt>

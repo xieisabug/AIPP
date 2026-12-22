@@ -27,6 +27,16 @@ describe("审批卡代码展示", () => {
         expect(raw).toHaveClass("text-foreground");
     });
 
+    it("should cap the height of a long plain-text purpose", () => {
+        const purpose = "很长的说明文字\n".repeat(40).trim();
+        const view = describeToolCall("custom", { toolSummary: purpose, note: "ok" });
+        const { container } = render(<div className="prose">
+            <PendingMcpDetails view={view} parameters={JSON.stringify({ note: "ok" })} />
+        </div>);
+        const block = [...container.querySelectorAll("dd span")].find(el => el.textContent === purpose);
+        expect(block).toHaveClass("max-h-48", "overflow-y-auto", "overscroll-contain", "whitespace-pre-wrap");
+    });
+
     it.each([
         ["Bash", { command: "echo '$HOME'" }],
         ["execute_bash", { command: "export FOO=bar" }],
