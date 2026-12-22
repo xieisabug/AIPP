@@ -265,7 +265,7 @@ async fn execute_proxy_tool(
             let current = MCPDatabase::new(app_handle).map_err(|e|e.to_string())?;
             exempt_prompt.check_grant(app_handle,&current,server_id,tool_name,&arguments,&target)?;
         }
-        exempt_prompt.check_exempt_target(server_id, tool_name, &arguments, &target)?;
+        exempt_prompt.check_exempt_target(app_handle, server_id, tool_name, &arguments, &target)?;
         use crate::api::ai::agent_driver::unattended::UnattendedKind;
         let audited_call_id = match unattended {
             Some(UnattendedKind::Approval) => {

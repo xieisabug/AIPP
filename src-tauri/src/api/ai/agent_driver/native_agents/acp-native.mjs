@@ -328,6 +328,9 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
         const title = driver === 'antigravity' && toolMeta?.mcp?.serverName === 'aipp'
           && typeof toolMeta.mcp.toolName === 'string' ? `mcp_aipp_${toolMeta.mcp.toolName}` : toolCall?.title;
         emit({ type: 'permission', turn, id, title, input, toolMeta,
+          ...(toolCall?.kind === 'edit' && !toolMeta?.mcp && selectedMode !== 'plan'
+            && !rawOptions.some(o => o._meta?.['agy.security.warning'])
+            ? { fileCall: toolCall } : {}),
           options: [...offered.map(option => ({ id: option.optionId,
             name: `${option.name || option.optionId}${option.kind === 'allow_always' ? '（会保存到智能体权限规则）' : ''}${option._meta?.['agy.security.warning']?.message ? `：${String(option._meta['agy.security.warning'].message).slice(0, 512)}` : ''}`,
             kind: option.kind })),

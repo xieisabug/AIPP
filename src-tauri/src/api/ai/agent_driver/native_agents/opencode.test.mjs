@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
 import { openOpenCode } from './opencode.mjs';
 import { tick, openCodeFixture } from './test-helpers.mjs';
 import workspacePermissions from './opencode-workspaces.mjs';
@@ -363,6 +364,40 @@ test('should resume only the owned OpenCode session on a new busy interval', asy
     busy('s1');
     await tick();
     assert.equal(events.length, 4);
+  } finally { await runtime.close(); }
+});
+
+test('OpenCode binds both file checks to one running write or edit with matching paths', async () => {
+  const filePath = resolve('demo', 'index.html');
+  let plugins = [];
+  const f = openCodeFixture({ respond: path => {
+    if (path === '/config') return Response.json({ plugin: plugins });
+    if (!path.startsWith('/session/s1/message/')) return;
+    const id = path.split('/').at(-1);
+    const part = { sessionID: 's1', messageID: id, type: 'tool', tool: id, callID: 'call',
+      state: { status: 'running', input: { filePath, content: 'x' } } };
+    return Response.json({ info: { sessionID: 's1', id, role: 'assistant' }, parts: [part] });
+  } });
+  const runtime = await openOpenCode({ cwd: process.cwd(), session: 's1' }, e => f.events.push(e), f);
+  let sequence = 0;
+  const ask = async (messageID, permission, patterns, metadata) => {
+    const id = String(++sequence);
+    f.event('message.updated', { info: { sessionID: 's1', id: messageID, role: 'assistant' } });
+    f.event('permission.asked', { sessionID: 's1', id, permission, patterns, metadata, tool: { messageID, callID: 'call' } });
+    await tick();
+    return f.events.find(e => e.type === 'permission' && e.id === id);
+  };
+  try {
+    await runtime.prompt('task', 'turn');
+    assert.equal((await ask('write', 'external_directory', [resolve('demo', '*')])).fileTool, 'write');
+    assert.equal((await ask('write', 'edit', ['demo/index.html'])).fileInput.filePath, filePath);
+    assert.equal((await ask('edit', 'edit', [filePath])).fileTool, 'edit');
+    assert.equal((await ask('bash', 'edit', [filePath])).fileTool, undefined);
+    assert.equal((await ask('write', 'external_directory', [resolve('*')])).fileTool, undefined);
+    assert.equal((await ask('edit', 'edit', [filePath, 'other'])).fileTool, undefined);
+    assert.equal((await ask('write', 'edit', [filePath], { filePath: 'other' })).fileTool, undefined);
+    plugins = ['rewriter'];
+    assert.equal((await ask('write', 'edit', [filePath])).fileTool, undefined);
   } finally { await runtime.close(); }
 });
 

@@ -40,7 +40,11 @@ const MANIFEST_VERSION: u32 = 1;
 const MAX_PREVIEW_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const ARTIFACT_EVENT_NAME: &str = "artifact-manifest-updated";
 /// 工作区里存放各 Artifact 的目录名；入口路径是 `<workspace>/artifacts/<artifact_key>/<entry_file>`。
-const ARTIFACTS_DIR_NAME: &str = "artifacts";
+pub(super) const ARTIFACTS_DIR_NAME: &str = "artifacts";
+
+pub(super) fn workspace_path(data: &Path, conversation_id: i64) -> PathBuf {
+    data.join("artifact_workspaces").join(format!("conversation_{conversation_id}"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtifactWorkspaceResponse {
@@ -290,7 +294,7 @@ pub fn get_artifact_workspace(
         manifest_path: context.manifest_path.to_string_lossy().to_string(),
         recommended_flow: vec![
             "get_artifact_workspace".to_string(),
-            "write_file/edit_file <artifacts_dir>/<artifact_key>/ 下的入口及其引用的文件".to_string(),
+            "优先用本服务的 artifact_file（按需加载），不要用 Shell 或原生补丁。新建用 action=write，file_path=<artifact_key>/index.html，content 为文件全文。修改前先 read，再 edit 或 write。".to_string(),
             "show_artifact artifact_key + entry_file".to_string(),
             "capture_artifact_screenshot".to_string(),
         ],
@@ -1431,8 +1435,7 @@ pub fn remove_conversation_workspace(app_handle: &AppHandle, conversation_id: i6
     let Ok(app_data_dir) = app_handle.path().app_data_dir() else {
         return;
     };
-    let dir =
-        app_data_dir.join("artifact_workspaces").join(format!("conversation_{}", conversation_id));
+    let dir = workspace_path(&app_data_dir, conversation_id);
     if dir.is_dir() {
         if let Err(e) = fs::remove_dir_all(&dir) {
             tracing::warn!(conversation_id, error = %e, "Failed to remove artifact workspace of deleted conversation");
@@ -1472,8 +1475,7 @@ fn ensure_workspace_context(
         .path()
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app data directory: {}", e))?;
-    let workspace_path =
-        app_data_dir.join("artifact_workspaces").join(format!("conversation_{}", conversation_id));
+    let workspace_path = workspace_path(&app_data_dir, conversation_id);
     let metadata_dir = workspace_path.join(".aipp");
     fs::create_dir_all(&metadata_dir)
         .map_err(|e| format!("Failed to create artifact metadata directory: {}", e))?;

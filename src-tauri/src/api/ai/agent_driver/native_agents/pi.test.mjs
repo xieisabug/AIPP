@@ -14,6 +14,7 @@ test('should skip Pi confirmation only for a registered bridge tool cleared with
   const root = await mkdtemp(join(tmpdir(), 'aipp-pi-permission-'));
   const previous = process.env.AIPP_PI_MCP;
   const previousApproval = process.env.AIPP_PI_APPROVAL;
+  const previousMarker = process.env.AIPP_PI_FILE_MARKER;
   const hooks = new Map(), tools = [];
   try {
     for (const file of ['common.mjs', 'pi-extension.mjs']) {
@@ -37,6 +38,7 @@ test('should skip Pi confirmation only for a registered bridge tool cleared with
     `);
     process.env.AIPP_PI_MCP = JSON.stringify({command:process.execPath,args:[fixture]});
     process.env.AIPP_PI_APPROVAL = 'all';
+    process.env.AIPP_PI_FILE_MARKER = 'fixture';
     const {default: install} = await import(pathToFileURL(join(root, 'pi-extension.mjs')).href);
     await install({on: (name, fn) => hooks.set(name, fn), registerTool: t => tools.push(t), getAllTools: () => tools});
     const denied = {ui:{confirm: async () => false}};
@@ -44,14 +46,46 @@ test('should skip Pi confirmation only for a registered bridge tool cleared with
     assert.equal(await run('aipp_t42_schedule_task','list'), undefined);
     assert.equal((await run('aipp_t42_schedule_task','delete')).block, true);
     assert.equal((await run('bash','list')).block, true);
+    assert.equal(process.env.AIPP_PI_FILE_MARKER, undefined);
+    const titles = [];
+    const ui = { confirm: async title => { titles.push(title); return false; } };
+    for (const toolName of ['write', 'edit']) {
+      const event = { toolName, input: { path: 'demo' } };
+      tools.push({ name: toolName, sourceInfo: { source: 'builtin', path: `builtin:${toolName}` } });
+      await hooks.get('tool_call')(event, { ui });
+      assert.equal(titles.at(-1), `[aipp-file:fixture]${toolName}`);
+      tools.push({ name: toolName, sourceInfo: { source: 'extension', path: 'other.mjs' } });
+      await hooks.get('tool_call')(event, { ui });
+      assert.equal(titles.at(-1), `允许 Pi 使用 ${toolName}`);
+    }
     tools[0] = {...tools[0], parameters:{}, sourceInfo:{path:'other-extension.mjs'}};
     assert.equal((await run('aipp_t42_schedule_task','list')).block, true);
   } finally {
     await hooks.get('session_shutdown')?.();
     if (previous === undefined) delete process.env.AIPP_PI_MCP; else process.env.AIPP_PI_MCP = previous;
     if (previousApproval === undefined) delete process.env.AIPP_PI_APPROVAL; else process.env.AIPP_PI_APPROVAL = previousApproval;
+    if (previousMarker === undefined) delete process.env.AIPP_PI_FILE_MARKER; else process.env.AIPP_PI_FILE_MARKER = previousMarker;
     await rm(root, {recursive:true,force:true});
   }
+});
+
+test('Pi file approvals require the current extension marker and exact tool name', async () => {
+  const f = piFixture(), events = [];
+  const runtime = await openPi({ cwd: process.cwd() }, event => events.push(event), f);
+  try {
+    await runtime.prompt('task', 'turn');
+    const marker = f.launches[0][2].env.AIPP_PI_FILE_MARKER;
+    assert.ok(marker);
+    const request = title => {
+      f.emit({ type: 'extension_ui_request', method: 'confirm', title, id: String(events.length), message: '{}' });
+      return events.at(-1).fileTool;
+    };
+    assert.equal(request(`[aipp-file:${marker}]write`), 'write');
+    assert.equal(request(`[aipp-file:${marker}]edit`), 'edit');
+    assert.equal(request(`[aipp-file:${marker}]bash`), undefined);
+    assert.equal(request('[aipp-file:other]write'), undefined);
+    assert.equal(request('允许 Pi 使用 write'), undefined);
+  } finally { await runtime.close(); }
 });
 
 test('should report every completed model request once when Pi repeats messages at agent_end', async () => {

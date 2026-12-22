@@ -22,12 +22,21 @@ export default async function aippExtension(pi) {
       }
     });
     const approval = process.env.AIPP_PI_APPROVAL || 'all';
+    const fileMarker = process.env.AIPP_PI_FILE_MARKER;
+    delete process.env.AIPP_PI_FILE_MARKER;
     const registrations = new Map();
     let reviewBridgeCall;
     if (!['all', 'read_only', 'none'].includes(approval)) throw new Error(`Unsupported Pi approval scope '${approval}'`);
     if (approval !== 'none') pi.on('tool_call', async (event, context) => {
       if (approval === 'read_only' && READ_ONLY_TOOLS.has(event.toolName)) return;
       let title = `允许 Pi 使用 ${event.toolName}`;
+      if (fileMarker && ['write', 'edit'].includes(event.toolName)) {
+        const matches = pi.getAllTools?.().filter(tool => tool.name === event.toolName);
+        const source = matches?.length === 1 && matches[0].sourceInfo;
+        if (source?.source === 'builtin' && source.path === `builtin:${event.toolName}`) {
+          title = `[aipp-file:${fileMarker}]${event.toolName}`;
+        }
+      }
       if (registrations.has(event.toolName)) {
         const matches = pi.getAllTools?.().filter(tool => tool.name === event.toolName);
         const active = matches?.length === 1 && matches[0];

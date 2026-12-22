@@ -6,7 +6,7 @@ use crate::db::conversation_db::Repository;
 use crate::db::{
     assistant_db::AssistantDatabase, conversation_db::ConversationDatabase, mcp_db::MCPDatabase,
 };
-use crate::utils::path_utils::is_path_under_trusted;
+use crate::artifacts::files::ArtifactFiles;
 use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use tracing::{debug, info, warn};
@@ -93,22 +93,20 @@ impl PermissionManager {
 
     fn is_conversation_artifact_workspace_path(
         &self,
+        operation: &str,
         path: &str,
         conversation_id: Option<i64>,
     ) -> bool {
         let Some(conversation_id) = conversation_id else {
             return false;
         };
-        let Ok(app_data_dir) = self.app_handle.path().app_data_dir() else {
+        let Ok(files) = ArtifactFiles::for_conversation(&self.app_handle, conversation_id) else {
             return false;
         };
-
-        let workspace_root = app_data_dir
-            .join("artifact_workspaces")
-            .join(format!("conversation_{}", conversation_id));
-        let target_path = Path::new(path);
-
-        is_path_under_trusted(target_path, &workspace_root)
+        if operation == "list_directory" {
+            return files.contains_directory(Path::new(path));
+        }
+        files.check(Path::new(path)).is_ok()
     }
 
     /// Get assistant_id from conversation
@@ -610,7 +608,7 @@ impl PermissionManager {
             crate::mcp::builtin_mcp::superadmin::types::ExecuteRequest)>,
     ) -> Result<bool, String> {
         // 1. 对会话专属 Artifact 工作区自动放行，避免每次弹窗确认
-        if self.is_conversation_artifact_workspace_path(path, conversation_id) {
+        if self.is_conversation_artifact_workspace_path(operation, path, conversation_id) {
             debug!(
                 path = %path,
                 conversation_id = ?conversation_id,

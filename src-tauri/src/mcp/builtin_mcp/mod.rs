@@ -1291,9 +1291,19 @@ pub async fn execute_aipp_builtin_tool(
         }
     }
 
-    let args = parse_builtin_parameters(&parameters)?;
-
-    let cmd_id = builtin_command_id(&server_command).ok_or("Not a builtin command")?;
+    let mut args = parse_builtin_parameters(&parameters)?;
+    let mut cmd_id = builtin_command_id(&server_command).ok_or("Not a builtin command")?;
+    let mut tool_name = tool_name;
+    // Native agents hide duplicate filesystem tools. Keep a scoped entry in the
+    // Artifact service, then reuse the normal read-before-write checks and state.
+    if cmd_id == "artifact" && tool_name == "artifact_file" {
+        let cid = conversation_id.ok_or("artifact_file 需要当前会话")?;
+        let files = crate::artifacts::files::ArtifactFiles::for_conversation(&app_handle, cid)?;
+        let (operation, path) = files.resolve(&args)?;
+        args["file_path"] = serde_json::Value::from(path.to_str().ok_or("Artifact 路径编码无效")?);
+        cmd_id = "operation".into();
+        tool_name = operation.into();
+    }
 
     let result_value = match cmd_id.as_str() {
         "search" => {

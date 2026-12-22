@@ -793,6 +793,7 @@ async fn handle_approval_request(
     stdin: &mut tokio::process::ChildStdin,
     frame: &Value,
     cancellation: Option<&CodexRequestCancellation>,
+    writes: Option<super::agent_driver::artifact_writes::Writes>,
 ) -> Result<bool, String> {
     let Some(method) = frame.get("method").and_then(Value::as_str) else {
         return Ok(false);
@@ -878,9 +879,10 @@ async fn handle_approval_request(
         (unattended, review_turn)
     };
     permission_state.store_request_guarded(event.clone(), decision_tx, scope.clone(), butler_guard.clone()).await?;
-    let exempt = super::agent_driver::native_agents::approve_exempt_mcp_call(
+    let exempt = super::agent_driver::native_agents::approve_exempt_call(
         app_handle, &event, &scope, cancellation.and_then(|c| c.mcp_prompt.as_ref()),
         crate::acp_mcp_bridge::permission::codex_call(method, &params),
+        writes.filter(|_| !unattended && cancellation.is_some_and(|c| *c.signal.borrow() == c.generation)),
     ).await;
     if let Some(turn) = review_turn.filter(|_| !exempt) {
         if unattended {
@@ -1652,8 +1654,9 @@ async fn handle_server_request(
     stdin: &mut tokio::process::ChildStdin,
     frame: &Value,
     cancellation: Option<&CodexRequestCancellation>,
+    writes: Option<super::agent_driver::artifact_writes::Writes>,
 ) -> Result<bool, String> {
-    if handle_approval_request(app_handle, conversation_id, stdin, frame, cancellation).await? {
+    if handle_approval_request(app_handle, conversation_id, stdin, frame, cancellation, writes).await? {
         return Ok(true);
     }
     if elicitation::handle_form(app_handle, conversation_id, stdin, frame, cancellation).await? {
@@ -1722,7 +1725,7 @@ struct DesktopCodexServerRequests<'a> {
 #[async_trait::async_trait]
 impl CodexServerRequests for DesktopCodexServerRequests<'_> {
     async fn handle(&self, stdin: &mut tokio::process::ChildStdin, frame: &Value) -> Result<bool, String> {
-        handle_server_request(self.app_handle, self.conversation_id, stdin, frame, self.cancellation).await
+        handle_server_request(self.app_handle, self.conversation_id, stdin, frame, self.cancellation, None).await
     }
 }
 
@@ -2885,6 +2888,7 @@ async fn run_session(
                 let mut turn_error: Option<String> = None;
                 let mut sequence = 0_u64;
                 let mut activity_items = HashMap::<String, Value>::new();
+                let mut changes = super::agent_driver::artifact_writes::CodexChanges::default();
                 let mut plan_messages = HashMap::<String, AgentPlanMessage>::new();
                 // 记录每个 item 开始时的正文字符数，供前端把活动卡片穿插到正文对应位置
                 let mut item_content_offsets = HashMap::<String, u64>::new();
@@ -2968,12 +2972,17 @@ async fn run_session(
                         }
                     };
                     if frame.get("id").is_some() && frame.get("method").is_some() {
+                        let writes = changes.take(&frame, &thread_id, turn_id.as_deref())
+                            .filter(|_| !turn_completed && snapshot.sandbox.as_deref() != Some("read-only")
+                                && !(snapshot.sandbox.is_none() && thread_result["sandbox"]["type"] == "readOnly")
+                                && snapshot.collaboration_mode.as_deref() != Some("plan"));
                         if !handle_server_request(
                             &app_handle,
                             conversation_id,
                             &mut stdin,
                             &frame,
                             Some(&request_cancellation),
+                            writes,
                         )
                         .await? {
                             warn!(
@@ -3014,6 +3023,7 @@ async fn run_session(
                     }
                     let method = frame.get("method").and_then(Value::as_str).unwrap_or_default();
                     let params = frame.get("params").cloned().unwrap_or(Value::Null);
+                    changes.observe(method, &params, &thread_id, turn_id.as_deref());
                     restore.on_notification(method, &params, manual_compact, &thread_id,
                         &application_context, &mut request_id, &mut stdin).await?;
                     usage_tracker.note_notification(method, &params);

@@ -120,6 +120,16 @@ pub fn is_review_exempt_tool(
     tool_name: &str,
     parameters: &str,
 ) -> bool {
+    is_review_exempt_in_scope(is_builtin, command, tool_name, parameters, None)
+}
+
+pub(crate) fn is_review_exempt_in_scope(
+    is_builtin: bool,
+    command: Option<&str>,
+    tool_name: &str,
+    parameters: &str,
+    files: Option<&crate::artifacts::files::ArtifactFiles>,
+) -> bool {
     if !is_builtin {
         return false;
     }
@@ -128,6 +138,9 @@ pub fn is_review_exempt_tool(
     };
     if !args.is_object() {
         return false;
+    }
+    if files.is_some_and(|scope| scope.exempts(command, tool_name, &args)) {
+        return true;
     }
     match command {
         // 保险箱工具的判定在执行器里：新网站一律暂停问用户，已批准的网站由用户自己决定。
@@ -1863,7 +1876,11 @@ async fn review_decision(
     let server_name = call.server_name.as_str();
     let tool_name = call.tool_name.as_str();
     let parameters = call.parameters.as_str();
-    let review_exempt = is_review_exempt_tool(server.is_builtin, server.command.as_deref(), tool_name, parameters);
+    let files = crate::artifacts::files::ArtifactFiles::for_conversation(app_handle, conversation_id).ok();
+    let review_exempt = is_review_exempt_in_scope(
+        server.is_builtin, server.command.as_deref(), tool_name, parameters,
+        files.as_ref().filter(|_| server.transport_type == "stdio"),
+    );
     if let Some(reason) = super::tool_grants::admit_call(app_handle,&call,&server,None) {
         emit_tool_review_status(app_handle,conversation_id,call_id,"done",Some("granted"),&reason);
         return ReviewDecision::Run;

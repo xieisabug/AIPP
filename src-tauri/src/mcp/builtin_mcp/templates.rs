@@ -1221,10 +1221,29 @@ pub fn get_builtin_tools_for_command(command: &str) -> Vec<BuiltinToolInfo> {
         Some("artifact") => vec![
             BuiltinToolInfo {
                 name: "get_artifact_workspace".into(),
-                description: "获取当前会话的 Artifact 工作区路径和 manifest 路径。首次调用会自动初始化目录结构。每个 Artifact 的文件放在 `<workspace_path>/artifacts/<artifact_key>/` 下（返回的 artifacts_dir 即 `<workspace_path>/artifacts`），show_artifact 的 entry_file 相对 `artifacts/<artifact_key>/` 目录。".into(),
+                description: "获取并初始化当前会话的 Artifact 工作区。用同一服务的 artifact_file 读写工程文件。每个 Artifact 的文件放在 `<workspace_path>/artifacts/<artifact_key>/` 下（返回的 artifacts_dir 即 `<workspace_path>/artifacts`），show_artifact 的 entry_file 相对 `artifacts/<artifact_key>/` 目录。".into(),
                 input_schema: serde_json::json!({
                     "type": "object",
                     "properties": {}
+                }),
+            },
+            BuiltinToolInfo {
+                name: "artifact_file".into(),
+                description: "先 get_artifact_workspace，再用本工具直接读写当前会话的工程文件，自动创建父目录。write 提供 content 全文，修改已有文件先 read，再用 edit 精确替换或 write 覆盖。完成后用 show_artifact 发布。".into(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "action": {"type":"string","enum":["read","write","edit"]},
+                        "file_path": {"type":"string","description":"相对 artifacts_dir，含工程名，如 tools/demo/index.html"},
+                        "content": {"type":"string","description":"write 的完整文件内容"},
+                        "old_string": {"type":"string","description":"edit 要匹配的原文"},
+                        "new_string": {"type":"string","description":"edit 的替换文本"},
+                        "replace_all": {"type":"boolean","description":"edit 是否替换所有匹配，默认 false"},
+                        "offset": {"type":"integer","description":"read 的起始行，从 1 开始"},
+                        "limit": {"type":"integer","description":"read 的最大行数"}
+                    },
+                    "required":["action","file_path"],
+                    "additionalProperties":false
                 }),
             },
             BuiltinToolInfo {

@@ -181,7 +181,8 @@ impl CapturedNativeMcpPrompt {
         }
         let Ok(db) = crate::db::mcp_db::MCPDatabase::new(app) else { return false };
         let Ok(access) = crate::mcp::assistant_access::Restrictions::conversation(app, Some(cid)) else { return false };
-        let Some(target) = super::permission::exempt_target(&db, tool, args, cid, &kind, &access) else { return false };
+        let files = crate::artifacts::files::ArtifactFiles::for_conversation(app, cid).ok();
+        let Some(target) = super::permission::exempt_target(&db, tool, args, cid, &kind, &access, files.as_ref()) else { return false };
         let Ok(mut exemptions) = self.identity.exemptions.lock() else { return false };
         exemptions.record(tool, args, &target);
         true
@@ -204,8 +205,9 @@ impl CapturedNativeMcpPrompt {
         Ok(())
     }
 
-    pub(super) fn check_exempt_target(&self, server: i64, name: &str, args: &serde_json::Value, target: &super::dynamic::Target) -> Result<(), String> {
-        self.identity.exemptions.lock().map_err(|_| "Native MCP exemption lock poisoned")?.check(server, name, args, target)
+    pub(super) fn check_exempt_target(&self, app: &tauri::AppHandle, server: i64, name: &str, args: &serde_json::Value, target: &super::dynamic::Target) -> Result<(), String> {
+        let files = crate::artifacts::files::ArtifactFiles::for_conversation(app, self.conversation_id).ok();
+        self.identity.exemptions.lock().map_err(|_| "Native MCP exemption lock poisoned")?.check(server, name, args, target, files.as_ref())
     }
     pub fn source_message_id(&self) -> i64 { self.identity.message_id }
     pub fn cancellation(&self) -> CancellationToken { self.identity.cancel.clone() }

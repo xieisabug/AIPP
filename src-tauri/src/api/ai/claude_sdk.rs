@@ -981,6 +981,7 @@ async fn handle_permission(
     instance_id: Option<i64>,
     cancellation: &mut watch::Receiver<u64>,
     cancel_generation: u64,
+    allow_file_exemption: bool,
 ) -> Result<Value, String> {
     let request_id =
         frame.get("request_id").and_then(Value::as_str).unwrap_or("unknown").to_string();
@@ -1029,9 +1030,12 @@ async fn handle_permission(
     )?;
     let scope = crate::api::ai::agent_driver::approval::AgentRequestScope::native(CLAUDE_SDK_API_TYPE, instance_id, conversation_id, run_id);
     let prompt = mcp_scope.and_then(|s| s.current_prompt().ok().flatten());
+    let writes = if allow_file_exemption && *cancellation.borrow() == cancel_generation {
+        super::agent_driver::artifact_writes::Writes::claude(&request)
+    } else { None };
     super::agent_driver::native_agents::register_session_permission(app, &event, tx, scope,
         butler_guard.clone(), Some(turn), "Claude Code", cwd, prompt.as_ref(),
-        crate::acp_mcp_bridge::permission::claude_call(&request)).await?;
+        crate::acp_mcp_bridge::permission::claude_call(&request), writes).await?;
     let (decision, cancelled_resolution) = wait_claude_permission_decision(
         &state, &event.request_id, rx, cancellation, cancel_generation,
     ).await;
@@ -1068,9 +1072,11 @@ fn permission_reply<'a>(
     let scope = config.mcp_scope.clone();
     let cwd = config.working_directory.clone();
     let instance = config.instance_id;
+    let allow_file_exemption = config.permission_mode.as_deref() != Some("plan");
     async move {
         crate::api::butler_peer::TOOL_MESSAGE.scope(Some(message), handle_permission(
             app, conversation, &frame, message, scope.as_ref(), &cwd, run, instance, &mut cancellation, generation,
+            allow_file_exemption,
         )).await
     }.boxed()
 }

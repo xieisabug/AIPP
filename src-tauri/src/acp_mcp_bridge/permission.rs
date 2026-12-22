@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use super::{acp_loaded_tool_name, dynamic, parse_selected_mcp_tools};
+use crate::artifacts::files::ArtifactFiles;
 use crate::{db::mcp_db::MCPDatabase, mcp::assistant_access::Restrictions};
 
 #[derive(Debug)]
@@ -16,9 +17,9 @@ pub(super) fn catalog(payload: &str) -> Result<Catalog, String> {
     )).collect())
 }
 
-fn exempt(target: &dynamic::Target) -> bool {
-    target.server.transport_type == "stdio" && crate::mcp::tool_review::is_review_exempt_tool(
-        target.server.is_builtin, target.server.command.as_deref(), &target.tool_name, &target.parameters)
+fn exempt(target: &dynamic::Target, files: Option<&ArtifactFiles>) -> bool {
+    target.server.transport_type == "stdio" && crate::mcp::tool_review::is_review_exempt_in_scope(
+        target.server.is_builtin, target.server.command.as_deref(), &target.tool_name, &target.parameters, files)
 }
 
 pub(super) fn external_target(db: &MCPDatabase, tool: &Registration, args: &Value, cid: i64, access: &Restrictions) -> Option<dynamic::Target> {
@@ -34,7 +35,8 @@ pub(super) fn external_target(db: &MCPDatabase, tool: &Registration, args: &Valu
     (!target.server.is_builtin).then_some(target)
 }
 
-pub(super) fn exempt_target(db: &MCPDatabase, tool: &Registration, args: &Value, cid: i64, kind: &str, access: &Restrictions) -> Option<dynamic::Target> {
+pub(super) fn exempt_target(db: &MCPDatabase, tool: &Registration, args: &Value, cid: i64, kind: &str,
+    access: &Restrictions, files: Option<&ArtifactFiles>) -> Option<dynamic::Target> {
     if !args.is_object() || !access.tool(tool.server, tool.id) { return None; }
     let server = db.get_mcp_server(tool.server).ok()?;
     if !server.is_builtin || server.transport_type != "stdio" { return None; }
@@ -44,7 +46,7 @@ pub(super) fn exempt_target(db: &MCPDatabase, tool: &Registration, args: &Value,
         && tool.id >= (1_i64<<48) && crate::api::group_apps::tool_name(&tool.name) {
         // This identity came from the active prompt. Dispatch resolves grants, group and active member again.
         let target=dynamic::resolve_target(db,server,&tool.name,&args.to_string(),cid,access).ok()?;
-        return exempt(&target).then_some(target);
+        return exempt(&target, None).then_some(target);
     }
     let current = db.get_mcp_server_tools(tool.server).ok()?.into_iter()
         .find(|t| t.id == tool.id && t.tool_name == tool.name)?;
@@ -55,7 +57,8 @@ pub(super) fn exempt_target(db: &MCPDatabase, tool: &Registration, args: &Value,
     if kind == crate::proactive::tools::PROACTIVE_RUN_KIND && crate::proactive::gate::proactive_tool_restriction(
         target.server.is_builtin, target.server.command.as_deref(), &target.tool_name, &target.parameters,
     ).is_some() { return None; }
-    exempt(&target).then_some(target)
+    let files = files.filter(|_| crate::api::ai::agent_driver::unattended::UnattendedKind::of(kind).is_none());
+    exempt(&target, files).then_some(target)
 }
 
 // A dynamic call may resolve differently if the catalog changes after the native
@@ -74,10 +77,11 @@ impl Exemptions {
         self.0.insert(call_key(tool.server, &tool.name, args),
             (target.server.id, target.server.command.clone(), target.tool_name.clone()));
     }
-    pub(super) fn check(&self, server: i64, name: &str, args: &Value, target: &dynamic::Target) -> Result<(), String> {
+    pub(super) fn check(&self, server: i64, name: &str, args: &Value, target: &dynamic::Target,
+        files: Option<&ArtifactFiles>) -> Result<(), String> {
         if self.0.is_empty() { return Ok(()); }
         if let Some((id, command, tool)) = self.0.get(&call_key(server, name, args)) {
-            if *id != target.server.id || command != &target.server.command || tool != &target.tool_name || !exempt(target) {
+            if *id != target.server.id || command != &target.server.command || tool != &target.tool_name || !exempt(target, files) {
                 return Err(format!("工具 {name} 在本轮免审核确认后发生变化，请重新发起调用"));
             }
         }

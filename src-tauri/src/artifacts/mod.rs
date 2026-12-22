@@ -2,6 +2,7 @@ pub mod applescript;
 pub mod artifact_bridge_api;
 pub mod artifact_data_db;
 pub mod artifacts_db;
+pub(crate) mod files;
 pub mod code_utils;
 pub mod collection_api;
 pub mod collection_source;

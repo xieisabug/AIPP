@@ -2,6 +2,7 @@ import { RequestRejected, deadline, jsonLines, launch, permissionOption, splitMo
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 
 // all: every tool call; read_only: read/grep/find/ls run without asking; none: Pi's native behaviour.
 export const PI_APPROVAL_SCOPES = ['all', 'read_only', 'none'];
@@ -54,8 +55,11 @@ export async function openPi(config, emit, dependencies = {}) {
   if (contextFile) await writeFile(contextFile, config.butlerInstructions, { mode: 0o600, flag: 'wx' });
   const args = config.textOnly ? ['--no-tools', '--no-extensions', '--no-session'] :
     ['--extension', fileURLToPath(new URL('./pi-extension.mjs', import.meta.url))];
+  // Distinguish our builtin-tool hook from arbitrary extension confirmation dialogs.
+  const fileMarker = randomUUID();
   const child = (dependencies.launch || launch)(config.command || 'pi', ['--mode', 'rpc', ...args],
-    { cwd: config.cwd, env: { ...process.env, AIPP_PI_APPROVAL: approval, AIPP_PI_CONTEXT_FILE: contextFile, ...(config.mcp ? { AIPP_PI_MCP: JSON.stringify(config.mcp) } : {}) } });
+    { cwd: config.cwd, env: { ...process.env, AIPP_PI_APPROVAL: approval, AIPP_PI_FILE_MARKER: fileMarker,
+      AIPP_PI_CONTEXT_FILE: contextFile, ...(config.mcp ? { AIPP_PI_MCP: JSON.stringify(config.mcp) } : {}) } });
   let sequence = 0, turn = null, failure, session, closing = false;
   let awaitingSettlement = false, modelError, finalText;
   const pending = new Map();
@@ -147,7 +151,9 @@ export async function openPi(config, emit, dependencies = {}) {
     if (frame.type === 'auto_retry_end' && !frame.success && frame.finalError) modelError = frame.finalError;
     if (frame.type === 'extension_ui_request' && frame.method === 'confirm') {
       const registered = /^\[aipp:([a-f0-9-]{36})\](.+)$/.exec(frame.title);
-      emit({ type: 'permission', turn, id: frame.id, title: registered?.[2] ?? frame.title, input: frame.message,
+      const fileTool = ['write', 'edit'].find(name => frame.title === `[aipp-file:${fileMarker}]${name}`);
+      emit({ type: 'permission', turn, id: frame.id, title: fileTool ? `允许 Pi 使用 ${fileTool}` : registered?.[2] ?? frame.title, input: frame.message,
+        ...(fileTool ? { fileTool } : {}),
         ...(registered ? { confirmation: registered[1] } : {}),
         options: [{ id: 'allow', name: '允许一次', kind: 'allow_once' }, { id: 'deny', name: '拒绝', kind: 'reject_once' }] });
     } else if (frame.type === 'extension_ui_request' && ['input', 'select', 'editor'].includes(frame.method)) {

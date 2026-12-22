@@ -4396,8 +4396,17 @@ impl AcpTauriClient {
         ).map_err(|e| acp::Error::internal_error().data(e))?;
         let scope = crate::api::ai::agent_driver::approval::AgentRequestScope::native("acp", self.instance_id, self.conversation_id, self.run_id.clone());
         let call = acp_permission_mcp_call(&args);
+        let writes = if call.is_none() && turn.is_some()
+            && self.native_session_id.lock().await.as_deref() == Some(args.session_id.0.as_ref())
+            && self.app_handle.state::<crate::AcpSessionState>().sessions.lock().await
+                .get(&self.conversation_id).is_some_and(|entry| entry.run_id == self.run_id
+                    && entry.snapshot.has_active_prompt && entry.snapshot.current_mode_id.as_deref() != Some("plan"))
+        {
+            serde_json::to_value(&args.tool_call).ok()
+                .and_then(|tool| super::agent_driver::artifact_writes::Writes::acp("acp", &tool))
+        } else { None };
         super::agent_driver::native_agents::register_session_permission(&self.app_handle, &event, tx, scope,
-            butler_guard.clone(), turn, "ACP", &self.working_directory, prompt.as_ref(), call).await
+            butler_guard.clone(), turn, "ACP", &self.working_directory, prompt.as_ref(), call, writes).await
             .map_err(|error| acp::Error::internal_error().data(error))?;
         let response = if let Some(prompt) = prompt {
             let cancellation = prompt.cancellation();

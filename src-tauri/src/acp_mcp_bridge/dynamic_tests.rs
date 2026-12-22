@@ -20,6 +20,35 @@ fn fixture() -> (MCPDatabase,MCPServer,i64,i64) {
 fn arguments() -> String { json!({"server_name":"Notes","tool_name":"read_notes","parameters":{"query":"hello"}}).to_string() }
 
 #[test]
+fn test_artifact_file_native_dynamic_call_checks_loaded_scope() {
+    use crate::acp_mcp_bridge::permission::{catalog, exempt_target};
+    let (db, agent, _, _) = fixture();
+    let wrapper = db.get_mcp_server_tools(agent.id).unwrap().into_iter()
+        .find(|t| t.tool_name == "call_mcp_tool").unwrap();
+    let tools = json!([{"server_id":agent.id,"tools":[{"tool_id":wrapper.id,"tool_name":wrapper.tool_name}]}]);
+    let registrations = catalog(&tools.to_string()).unwrap();
+    let registered = registrations.values().next().unwrap();
+    let artifact = db.upsert_mcp_server_with_builtin("Artifact", None, "stdio", Some("aipp:artifact"),
+        None, None, None, None, false, true, true, true, false).unwrap();
+    let id = db.upsert_mcp_server_tool(artifact, "artifact_file", None, Some("{}")).unwrap();
+    db.rebuild_dynamic_mcp_catalog().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(data.path().join("artifact_workspaces/conversation_7")).unwrap();
+    let scope = crate::artifacts::files::ArtifactFiles::new(data.path(), 7);
+    let resolve = |path: &str| {
+        let args = json!({"server_name":"Artifact","tool_name":"artifact_file",
+            "parameters":{"action":"write","file_path":path,"content":"hello"}});
+        exempt_target(&db, registered, &args, 7, "", &Restrictions::default(), Some(&scope))
+    };
+    assert!(resolve("demo/index.html").is_none());
+    db.upsert_conversation_loaded_tool(7, id, None).unwrap();
+    assert_eq!(resolve("demo/index.html").unwrap().server.id, artifact);
+    assert!(resolve("../demo/index.html").is_none());
+    db.update_mcp_server_tool(id, false, false).unwrap();
+    assert!(resolve("demo/index.html").is_none());
+}
+
+#[test]
 fn test_native_review_exemption_checks_loaded_dynamic_target_in_current_conversation() {
     use crate::acp_mcp_bridge::permission::{catalog, exempt_target};
     let (db, agent, _, external_tool) = fixture();
@@ -34,7 +63,7 @@ fn test_native_review_exemption_checks_loaded_dynamic_target_in_current_conversa
     db.upsert_conversation_loaded_tool(7, id, None).unwrap();
     db.upsert_conversation_loaded_tool(7, external_tool, None).unwrap();
     let args = json!({"server_name":"Artifact","tool_name":"show_artifact","parameters":{}});
-    let resolve = |cid, args: &serde_json::Value| exempt_target(&db, registered, args, cid, "", &Restrictions::default());
+    let resolve = |cid, args: &serde_json::Value| exempt_target(&db, registered, args, cid, "", &Restrictions::default(), None);
     assert_eq!(resolve(7, &args).unwrap().server.id, artifact);
     assert!(resolve(8, &args).is_none());
     let external = serde_json::from_str(&arguments()).unwrap();

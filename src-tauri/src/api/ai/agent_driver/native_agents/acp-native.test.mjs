@@ -309,6 +309,27 @@ test('should wait for Kiro prompt activity before sending an early cancel', asyn
   } finally { await runtime.close(); }
 });
 
+test('native ACP preserves edit evidence only for file requests without security warnings', async () => {
+  for (const driver of ['kiro', 'antigravity']) {
+    const f = fixture();
+    const runtime = await f.open(driver);
+    try {
+      const prompt = runtime.prompt('edit file', 'turn');
+      const call = { toolCallId: 'one', kind: 'edit', rawInput: { path: '/demo/x' } };
+      const once = { optionId: 'once', name: 'Allow', kind: 'allow_once' };
+      f.permission(81, call, [once]);
+      assert.deepEqual(f.events.at(-1).fileCall, call);
+      f.permission(82, { ...call, kind: 'execute' }, [once]);
+      assert.equal(f.events.at(-1).fileCall, undefined);
+      f.permission(83, { ...call, _meta: { mcp: { serverName: 'external' } } }, [once]);
+      assert.equal(f.events.at(-1).fileCall, undefined);
+      f.permission(84, call, [{ ...once, _meta: { 'agy.security.warning': { message: 'review' } } }]);
+      assert.equal(f.events.at(-1).fileCall, undefined);
+      f.finish(); await prompt;
+    } finally { await runtime.close(); }
+  }
+});
+
 test('should identify the Antigravity message permission from the native dispatch fields', async () => {
   const f = fixture();
   const runtime = await f.open('antigravity', { mcp: { command: 'fixture', args: [] } });

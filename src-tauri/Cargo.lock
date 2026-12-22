@@ -98,6 +98,7 @@ dependencies = [
  "wat",
  "webview2-com",
  "which 6.0.3",
+ "winapi-util",
  "windows-core 0.61.2",
  "windows-sys 0.61.2",
  "xml-rs",

@@ -998,20 +998,30 @@ pub(crate) fn permission_parameters(input: &Value) -> String {
 #[derive(Debug, PartialEq)]
 pub(crate) enum ReviewOutcome { Allow(String), Ask(String) }
 
-pub(crate) async fn approve_exempt_mcp_call(
+pub(crate) async fn approve_exempt_call(
     app: &tauri::AppHandle, event: &crate::api::ai::acp::AcpPermissionRequestEvent,
     scope: &super::approval::AgentRequestScope, prompt: Option<&crate::acp_mcp_bridge::provenance::CapturedNativeMcpPrompt>,
     call: Option<(&str, &Value)>,
+    writes: Option<super::artifact_writes::Writes>,
 ) -> bool {
     use super::approval::{AgentInteractionReply, AgentPermissionReply, AgentReplyTarget};
-    let Some((prompt, call)) = prompt.zip(call) else { return false };
     if event.options.iter().filter(|option| option.kind == "allow_once").count() != 1 { return false; }
     let ReviewOutcome::Allow(option_id) = review_outcome(&event.options, "safe", "") else { return false };
-    if !prompt.review_exempt(app, call) {
-        if let Some(ctx) = prompt.grant_target(app,call) {
-            app.state::<crate::api::ai::acp::AcpPermissionState>().set_grant_context(&event.request_id,ctx).await;
+    if let Some(call) = call {
+        let Some(prompt) = prompt else { return false };
+        if !prompt.review_exempt(app, call) {
+            if let Some(ctx) = prompt.grant_target(app,call) {
+                app.state::<crate::api::ai::acp::AcpPermissionState>().set_grant_context(&event.request_id,ctx).await;
+            }
+            return false;
         }
-        return false;
+    } else {
+        let Some((cid, writes)) = event.conversation_id.zip(writes) else { return false };
+        if scope.conversation_id != Some(cid) || prompt.is_some_and(|p| p.ensure_active().is_err()) {
+            return false;
+        }
+        let Ok(files) = crate::artifacts::files::ArtifactFiles::for_conversation(app, cid) else { return false };
+        if !writes.allowed(&files) { return false; }
     }
     let target = AgentReplyTarget { request_id: event.request_id.clone(), scope: scope.clone() };
     crate::api::operation_api::resolve_agent_interaction_response(app, target,
@@ -1038,6 +1048,7 @@ pub(crate) async fn register_session_permission(
     guard: Option<crate::mcp::builtin_mcp::superadmin::approval::NativeApprovalGuard>,
     turn: Option<i64>, agent: &'static str, cwd: &std::path::Path,
     prompt: Option<&crate::acp_mcp_bridge::provenance::CapturedNativeMcpPrompt>, call: Option<(&str, &Value)>,
+    writes: Option<super::artifact_writes::Writes>,
 ) -> Result<(), String> {
     let conversation_id = event.conversation_id.ok_or("原生权限请求缺少会话编号")?;
     let (unattended, review_turn) = {
@@ -1066,7 +1077,8 @@ pub(crate) async fn register_session_permission(
     };
     let state = app.state::<crate::api::ai::acp::AcpPermissionState>();
     state.store_request_guarded(event.clone(), sender, scope.clone(), guard).await?;
-    if approve_exempt_mcp_call(app, event, &scope, prompt, call).await { return Ok(()); }
+    let writes = writes.filter(|_| !unattended && turn.is_some());
+    if approve_exempt_call(app, event, &scope, prompt, call, writes).await { return Ok(()); }
     if let Some(turn) = review_turn {
         if unattended {
             tauri::async_runtime::spawn(review_unattended_permission(
@@ -1235,7 +1247,10 @@ async fn queue_permission(app: &tauri::AppHandle, identity: &AgentEventIdentity,
             .and_then(|(meta, input)| crate::acp_mcp_bridge::permission::acp_call(meta, input, "aipp")),
         _ => None,
     };
-    if !approve_exempt_mcp_call(app, &event, &scope, prompt, call).await {
+    let writes = if prepared.config.review != PermissionReview::Unattended {
+        super::artifact_writes::Writes::bridge(&identity.driver_id, frame)
+    } else { None };
+    if !approve_exempt_call(app, &event, &scope, prompt, call, writes).await {
         let agent = prepared.driver.metadata().display_name;
         match prepared.config.review {
             PermissionReview::Unattended => {

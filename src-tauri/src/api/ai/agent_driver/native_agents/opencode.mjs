@@ -1,11 +1,30 @@
 import { pathToFileURL } from 'node:url';
-import { basename } from 'node:path';
+import { basename, dirname, isAbsolute, normalize, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { RequestRejected, deadline, launch, permissionOption, splitModel, stopChild } from './common.mjs';
 
 const RULE_NAMES = { ask: '每次询问', allow: '跳过审核', deny: '全部拒绝' };
+
+// OpenCode first asks for external_directory when a file is outside cwd.
+// Only answer this one call if it belongs to a verified, single-file write/edit.
+function matchesFilePermission(permission, part, cwd) {
+  if (!['write', 'edit'].includes(part.tool)) return false;
+  const path = part.state.input.filePath;
+  if (typeof path !== 'string' || !isAbsolute(path)) return false;
+  const patterns = permission.patterns;
+  if (!Array.isArray(patterns) || patterns.length !== 1 || typeof patterns[0] !== 'string') return false;
+  const target = normalize(path);
+  for (const key of ['filepath', 'filePath']) {
+    const file = permission.metadata?.[key];
+    if (file !== undefined && (typeof file !== 'string' || resolve(cwd, file) !== target)) return false;
+  }
+  if (permission.permission === 'external_directory') {
+    return resolve(cwd, patterns[0]) === resolve(dirname(target), '*');
+  }
+  return permission.permission === 'edit' && resolve(cwd, patterns[0]) === target;
+}
 
 // Plain-language summary of OpenCode 1.x's merged `permission` config, shown on the「沿用本机配置」choice.
 // With nothing configured OpenCode allows almost everything (reading .env files and leaving the project still ask).
@@ -107,19 +126,21 @@ export async function openOpenCode(config, emit, dependencies = {}) {
     const emitPermission = async p => {
       const requestedTurn = turn;
       const current = () => turn === requestedTurn && !cancelling && !closing && pendingPermissions.has(p.id);
-      let input = p, toolMeta;
+      let input = p, toolMeta, fileTool, fileInput;
       const { messageID, callID } = p.tool || {};
-      if (config.mcp && typeof p.permission === 'string' && /^aipp_aipp_t\d+_[\w-]+$/.test(p.permission)
-        && typeof messageID === 'string' && typeof callID === 'string') {
+      const mcp = config.mcp && typeof p.permission === 'string' && /^aipp_aipp_t\d+_[\w-]+$/.test(p.permission);
+      const file = ['external_directory', 'edit'].includes(p.permission) && rule !== 'deny';
+      if ((file || mcp) && typeof messageID === 'string' && typeof callID === 'string') {
         try {
           const read = path => api(path, 'GET', undefined, 1000);
-          const [settings, servers] = await Promise.all([read('/config'), read('/mcp')]);
+          const [settings, servers] = await Promise.all([read('/config'), mcp ? read('/mcp') : {}]);
           const source = settings.mcp?.aipp;
           // OpenCode flattens server and tool names. Another configured server may have the same prefix.
           const owners = Object.keys(servers).filter(key => p.permission.startsWith(key.replace(/[^a-zA-Z0-9_-]/g, '_') + '_'));
-          if (owners.length === 1 && owners[0] === 'aipp' && servers.aipp.status === 'connected'
+          const verifiedMcp = mcp && owners.length === 1 && owners[0] === 'aipp' && servers.aipp.status === 'connected'
             && source?.type === 'local' && isDeepStrictEqual(source.command, nativeConfig.mcp.aipp.command)
-            && isDeepStrictEqual(source.environment ?? {}, config.mcp.env ?? {})
+            && isDeepStrictEqual(source.environment ?? {}, config.mcp.env ?? {});
+          if ((file || verifiedMcp)
             && (settings.plugin ?? []).every(plugin => directories.length && plugin === workspacePlugin)) {
             // A before-tool plugin may rewrite the model's arguments. Only use an unmodified running call.
             for (const wait of [0, 75, 250]) {
@@ -132,10 +153,15 @@ export async function openOpenCode(config, emit, dependencies = {}) {
               const part = calls[0];
               if (!part || part.state.status === 'pending' || !roles.has(messageID)) continue;
               if (part.sessionID === session && part.messageID === messageID && roles.get(messageID) === 'assistant'
-                && part.tool === p.permission && part.state.status === 'running'
+                && part.state.status === 'running'
                 && part.state.input && typeof part.state.input === 'object' && !Array.isArray(part.state.input)) {
-                input = part.state.input;
-                toolMeta = { mcp: { serverName: 'aipp', toolName: part.tool.slice('aipp_'.length) } };
+                if (verifiedMcp && part.tool === p.permission) {
+                  input = part.state.input;
+                  toolMeta = { mcp: { serverName: 'aipp', toolName: part.tool.slice('aipp_'.length) } };
+                } else if (file && msg.info.agent !== 'plan' && matchesFilePermission(p, part, config.cwd)) {
+                  fileTool = part.tool;
+                  fileInput = part.state.input;
+                }
               }
               break;
             }
@@ -143,6 +169,7 @@ export async function openOpenCode(config, emit, dependencies = {}) {
         } catch { /* Missing or unsupported evidence keeps the normal permission flow. */ }
       }
       if (current()) emit({ type: 'permission', turn, id: p.id, title: p.permission, input, toolMeta,
+        ...(fileTool ? { fileTool, fileInput } : {}),
         options: [{ id: 'once', name: '允许一次', kind: 'allow_once' },
           { id: 'always', name: '允许并记住规则', kind: 'allow_always' }, { id: 'reject', name: '拒绝', kind: 'reject_once' }] });
     };

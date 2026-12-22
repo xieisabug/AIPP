@@ -9,6 +9,7 @@ mod dispatch;
 pub(super) use dispatch::response_message;
 
 pub(crate) mod approval;
+pub(super) mod artifact_writes;
 
 pub(crate) mod capabilities;
 
