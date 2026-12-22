@@ -90,6 +90,42 @@ describe("contact activity subscriptions", () => {
         act(() => result.current.acknowledge?.(8));
         expect(result.current.visuals.get(8)?.label).not.toBe("执行出错");
     });
+    it("保留新出现的失败，直到打开联系人，旧未读和轮询都不能覆盖或重放它", async () => {
+        let now = 1000;
+        vi.spyOn(Date, "now").mockImplementation(() => now);
+        let rows = [row("running")];
+        mockInvokeHandler("list_butler_contact_activity", () => rows);
+        const previews = [{ assistantId: 8, conversationId: 3, messageId: 6, replyId: 5, unread: true, preview: "旧回复" }];
+        const { result, rerender } = renderHook((selected: number) => useContactAvatarActivity("1", previews, selected),
+            { initialProps: 0 });
+        await waitFor(() => expect(result.current.visuals.get(8)?.state).toBe("working"));
+        rows = [row("failed")];
+        await act(() => emit("butler_task_updated", {}));
+        await waitFor(() => expect(result.current.visuals.get(8)?.state).toBe("failed"));
+        now += 6000;
+        await act(() => emit("butler_task_updated", {}));
+        await waitFor(() => expect(result.current.visuals.get(8)).toEqual({ state: "idle", label: "执行出错", failure: true }));
+        expect(result.current.unread.has(8)).toBe(true);
+        rerender(8);
+        expect(result.current.visuals.get(8)?.failure).toBeUndefined();
+        rerender(0);
+        await act(() => emit("butler_task_updated", {}));
+        expect(result.current.visuals.get(8)?.state).toBe("alerting");
+    });
+
+    it("同一助手接到新任务时清除上次失败，即使新任务还没开始输出", async () => {
+        let rows = [row("running")];
+        mockInvokeHandler("list_butler_contact_activity", () => rows);
+        const { result } = renderHook(() => useContactAvatarActivity("1", []));
+        await waitFor(() => expect(result.current.visuals.get(8)?.state).toBe("working"));
+        rows = [row("failed")];
+        await act(() => emit("butler_task_updated", {}));
+        await waitFor(() => expect(result.current.visuals.get(8)?.failure).toBe(true));
+        rows = [row("failed"), { ...row("accepted"), conversation_id: 4 }];
+        await act(() => emit("butler_task_updated", {}));
+        await waitFor(() => expect(result.current.visuals.get(8)?.state).toBe("receiving"));
+    });
+
     it("should follow the executing tool and hold each action for a minimum dwell", async () => {
         let now = 1000;
         vi.spyOn(Date, "now").mockImplementation(() => now);

@@ -26,6 +26,8 @@ export interface ContactVisual {
     label: string;
     /** celebrate 既可以是工作中的情绪插播，也可以是任务完成反馈。 */
     completion?: true;
+    /** 出错提醒保留到查看或重试，不随头像的短动画结束。 */
+    failure?: true;
 }
 export interface ContactFeedback { state: "finished" | "failed" | "notifying" | "celebrate" | "blocked"; until: number }
 export const successful = (status: string | null) => status === "completed" || status === "succeeded";
@@ -116,7 +118,11 @@ const feedbackLabels: Record<ContactFeedback["state"], string> = {
 export function contactVisual(rows: ContactActivity[], feedback: ContactFeedback | undefined, failed: boolean, now: number): ContactVisual {
     if (rows.some(r => r.permission)) return { state: "alerting", label: "待审批" };
     if (rows.some(r => r.question)) return { state: "waiting", label: "等你回答" };
-    if (failed) return { state: feedback?.state === "failed" && feedback.until > now ? "failed" : "idle", label: "执行出错" };
+    if (failed) return {
+        state: feedback?.state === "failed" && feedback.until > now ? "failed" : "idle",
+        label: "执行出错",
+        failure: true,
+    };
     const active = rows.filter(r => r.runtime.is_running);
     if (active.some(r => r.detail?.reviewing)) return { state: "suspicious", label: "审核中" };
     const executing = active.find(r => r.runtime.phase === "mcp_executing");

@@ -307,7 +307,31 @@ describe("ButlerContactList", () => {
         expect(row).not.toBeInTheDocument();
     });
 
-    it.each(["failed", "blocked", "idle"] as const)("should not retain a working row after %s", state => {
+    it("工作出错后保留原行，收起列表和头像动画结束后仍可点击查看", async () => {
+        localStorage.setItem("butler-work-expanded", "true");
+        const { container, rerender } = render(workList({ state: "working", label: "工作中" }, []));
+        const row = screen.getByRole("button", { name: "切换到 写作" });
+        rerender(workList({ state: "failed", label: "执行出错", failure: true }, []));
+        await waitFor(() => expect(row).toHaveTextContent(/^写作执行出错$/));
+        fireEvent.click(screen.getByTitle("收起工作中的会话"));
+        const view = workList({ state: "idle", label: "执行出错", failure: true },
+            [{ assistantId: 2, conversationId: 12, messageId: 6, replyId: 5, unread: true, preview: "旧回复" }]);
+        const acknowledge = vi.fn();
+        const onSelect = vi.fn();
+        rerender(<ButlerContactList {...view.props} onSelect={onSelect} activity={{ ...view.props.activity, acknowledge }} />);
+        const summary = container.querySelector('[data-aipp-slot="butler-active-summary"]')!;
+        expect(summary).toHaveTextContent("1 出错");
+        expect(summary).not.toHaveTextContent("已完成");
+        expect(summary.querySelectorAll("[data-butler-active-id]")[1]).toBe(row);
+        expect(row).toHaveTextContent("执行出错");
+        fireEvent.click(row);
+        expect(acknowledge).toHaveBeenCalledWith(2);
+        expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }));
+        rerender(workList({ state: "idle", label: "" }, [], 2));
+        expect(row).not.toBeInTheDocument();
+    });
+
+    it.each(["blocked", "idle"] as const)("should not retain a working row after %s", state => {
         localStorage.setItem("butler-work-expanded", "true");
         const { rerender } = render(workList({ state: "working", label: "执行中" }, []));
         const row = screen.getByRole("button", { name: "切换到 写作" });

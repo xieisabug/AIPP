@@ -157,7 +157,8 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
             }));
             setVisuals(old => old.size === next.size && [...next].every(([id, value]) => {
                 const prior = old.get(id);
-                return prior?.state === value.state && prior.label === value.label && prior.completion === value.completion;
+                return prior?.state === value.state && prior.label === value.label
+                    && prior.completion === value.completion && prior.failure === value.failure;
             }) ? old : next);
             const pending = new Set([...rows.values()].filter(row => row.permission).map(row => row.assistant_id));
             setApprovals(old => old.size === pending.size && [...pending].every(id => old.has(id)) ? old : pending);
@@ -240,7 +241,10 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
                 for (const next of snapshot) {
                     const old = rows.get(next.conversation_id);
                     if (old && (old.runtime.epoch > next.runtime.epoch || (old.runtime.epoch === next.runtime.epoch && old.runtime.revision > next.runtime.revision))) next.runtime = old.runtime;
-                    if (old && next.runtime.is_running && (!old.runtime.is_running || next.runtime.epoch > old.runtime.epoch)) {
+                    const startedRun = next.runtime.is_running && (!old?.runtime.is_running || next.runtime.epoch > old.runtime.epoch);
+                    const startedTask = (next.status === "accepted" || next.status === "running")
+                        && (!old || terminal(old.status));
+                    if (startedRun || startedTask) {
                         cancelled.delete(next.conversation_id); failures.delete(next.assistant_id); feedback.delete(next.assistant_id);
                     }
                     if (old && (next.runtime.epoch > old.runtime.epoch || (old.runtime.is_running && !next.runtime.is_running))) clearDetail(next.conversation_id);
@@ -290,9 +294,9 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
         if ((!preview.unread && !preview.recovered) || preview.assistantId === selected) continue;
         unread.add(preview.assistantId);
         const current = displayed.get(preview.assistantId);
-        // 正在干活或等待回复时不让未读感叹号盖掉工作动画；未读仍通过 unread 集合在右侧蓝点提示。
+        // 旧的未读答复不能把本轮出错覆盖成已完成；未读仍通过右侧蓝点提示。
         const inProgress = current ? IN_PROGRESS_STATES.has(current.state) : false;
-        if (!approvals.has(preview.assistantId) && !inProgress) {
+        if (!approvals.has(preview.assistantId) && !inProgress && !current?.failure) {
             displayed.set(preview.assistantId, { state: "alerting", label: "有未读消息" });
         }
     }

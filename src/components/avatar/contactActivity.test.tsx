@@ -61,7 +61,7 @@ describe("contact activity priority", () => {
         expect(stateOf([activity({ status: "running" })])).toBe("working");
     });
     it("should retain an error indicator after its one-shot expression", () => {
-        expect(contactVisual([], { state: "failed", until: 100 }, true, 200)).toEqual({ state: "idle", label: "执行出错" });
+        expect(contactVisual([], { state: "failed", until: 100 }, true, 200)).toEqual({ state: "idle", label: "执行出错", failure: true });
     });
     it("should play celebration and interruption feedback once, then rest", () => {
         expect(contactVisual([], { state: "celebrate", until: 100 }, false, 50)).toEqual({ state: "celebrate", label: "全部完成", completion: true });

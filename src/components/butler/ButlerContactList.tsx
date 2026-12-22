@@ -146,7 +146,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
     interface ActiveEntry {
         id: string;
         label: string;
-        status: "approval" | "question" | "done" | "working";
+        status: "approval" | "question" | "failed" | "done" | "working";
         onJump: () => void;
         chip: ReactNode;
         token?: number | null;
@@ -213,6 +213,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
         const currentState = visual?.state ?? "idle";
         const hasApproval = approvals.has(assistant.id);
         const question = currentState === "waiting" && visual?.label === "等你回答";
+        const failed = visual?.failure || currentState === "failed";
         const finishing = visual?.completion;
         const isWorking = !question && !finishing && IN_PROGRESS_STATES.has(currentState);
         const hasUnread = unreadAssistants?.has(assistant.id) ?? (currentState === "alerting" && !hasApproval);
@@ -220,7 +221,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
         const completed = !!preview?.recovered || (hasUnread && !!preview?.replyId);
         const rowId = `assistant:${assistant.id}`;
         // 完成反馈先于联系人摘要。只保留上一帧已在工作的行，直到下一份摘要或反馈结束。
-        // 已读、失败、切到当前会话以及从未工作过的助手都不能因此重新出现。
+        // 出错提醒独立于最终答复，不需要等摘要刷新。
         const previous = activityOrder.current.get(rowId);
         const awaitingReply = finishing && !completed && !hasApproval && !(focused && selected === assistant.id)
             && previous?.key === "working" && (!previous.waitingForPreview || previous.waitingForPreview === previews);
@@ -243,11 +244,11 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 : hasUnread ? <UnreadDot/>
                     : isWorking ? <BusyDot/> : null}
         </button></AssistantItemContextMenu>;
-        if (hasApproval || question || completed || isWorking || awaitingReply) {
+        if (hasApproval || question || failed || completed || isWorking || awaitingReply) {
             activeEntries.push({
                 id: rowId,
                 label: assistant.name,
-                status: hasApproval ? "approval" : question ? "question" : completed ? "done" : "working",
+                status: hasApproval ? "approval" : question ? "question" : failed ? "failed" : completed ? "done" : "working",
                 onJump: () => { acknowledge?.(assistant.id); onSelect(assistant); },
                 chip: <ButlerAvatar id={assistant.id} size={24} compact figure animated={isWorking} state={currentState} />,
                 token: preview?.replyId,
@@ -257,8 +258,15 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
         return { id: rowId, label: assistant.name, render, pending: hasApproval || question, unread: hasUnread };
     });
 
-    const priority = { approval: 0, question: 0, done: 1, working: 2 };
-    const labels = { approval: "待审批", question: "等你回答", done: "已完成", working: "工作中" };
+    const priority = { approval: 0, question: 0, failed: 1, done: 2, working: 3 };
+    const labels = { approval: "待审批", question: "等你回答", failed: "执行出错", done: "已完成", working: "工作中" };
+    const statusColors = {
+        approval: "text-amber-700 dark:text-amber-400",
+        question: "text-amber-700 dark:text-amber-400",
+        failed: "font-medium text-destructive",
+        done: "text-emerald-700 dark:text-emerald-400",
+        working: "text-muted-foreground",
+    };
     const order = new Map<string, ActivityOrder>();
     const now = Date.now();
     for (const entry of activeEntries) {
@@ -278,9 +286,11 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
     const chiefWorking = IN_PROGRESS_STATES.has(chiefState);
     const pending = activeEntries.filter(entry => priority[entry.status] === 0);
     const workingCount = activeEntries.filter(entry => entry.status === "working").length;
-    const completedCount = activeEntries.length - pending.length - workingCount;
+    const failedCount = activeEntries.filter(entry => entry.status === "failed").length;
+    const completedCount = activeEntries.filter(entry => entry.status === "done").length;
     const summary = <>
         {pending.length > 0 && <span className="text-amber-700 dark:text-amber-400">{pending.length} {pending.some(entry => entry.status === "question") ? "待处理" : "待审批"}</span>}
+        {failedCount > 0 && <span className="text-destructive">{failedCount} 出错</span>}
         {completedCount > 0 && <span className="text-emerald-700 dark:text-emerald-400">{completedCount} 已完成</span>}
         {workingCount > 0 && <span>{workingCount} 工作中</span>}
     </>;
@@ -336,7 +346,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                         className={cn("relative flex min-h-9 w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[13px] hover:bg-muted [@media(hover:none)]:min-h-11",
                             entry.status === "done" && "butler-active-done")}
                         style={entry.status === "done" ? { zIndex: visibleEntries.length - index } : undefined}
-                        data-butler-active-id={entry.id} aria-label={`切换到 ${entry.label}`}
+                        data-butler-active-id={entry.id} aria-label={`切换到 ${entry.label}`} aria-description={labels[entry.status]}
                         onClick={event => {
                             const move = !reducedMotion && entry.status === "done" && entry.id.startsWith("assistant:");
                             setJump(move ? completedContactJump(entry.id, event.currentTarget) : { id: entry.id });
@@ -348,8 +358,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                             <AnimatePresence initial={false}>
                                 <motion.span key={entry.status} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
                                     transition={{ duration: reducedMotion ? 0 : LABEL_FADE }}
-                                    className={cn("col-start-1 row-start-1 text-right", entry.status === "done" ? "text-emerald-700 dark:text-emerald-400"
-                                        : entry.status === "working" ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400")}>
+                                    className={cn("col-start-1 row-start-1 text-right", statusColors[entry.status])}>
                                     {labels[entry.status]}
                                 </motion.span>
                             </AnimatePresence>
