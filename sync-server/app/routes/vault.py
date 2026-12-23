@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import AuthContext, ensure_device, require_auth
 from app.db import get_db
-from app.models import SyncObject, VaultRefreshClaim
+from app.models import Space, SyncObject, VaultRefreshClaim
 from app.schemas import SyncId
 
 router = APIRouter(prefix="/v1/sync/vault", tags=["sync"])
@@ -41,7 +41,7 @@ def claim_refresh(request: RefreshRequest, auth: AuthContext = Depends(require_a
                 raise HTTPException(409, "secret_key_epoch_invalid")
     current = db.scalar(select(SyncObject).where(
         SyncObject.account_id == auth.account_id,
-        SyncObject.object_type == "mcp.vault_secret",
+        SyncObject.object_type == ("sealed.v1" if db.get(Space, auth.account_id) else "mcp.vault_secret"),
         SyncObject.object_id == request.object_id,
     ).with_for_update())
     if current is None or current.deleted_at is not None or current.version != request.version:

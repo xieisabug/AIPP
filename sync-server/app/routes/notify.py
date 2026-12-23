@@ -7,12 +7,13 @@ import json
 import logging
 from collections.abc import AsyncIterator
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.auth import AuthContext, ensure_device, require_auth, require_device_id
-from app.db import get_db
+from app.config import Settings, get_settings
+from app.db import get_db, get_sessionmaker
 from app.services.cursor import latest_cursor
 from app.services.notify import NotifyHub, NotifyPayload
 
@@ -37,9 +38,18 @@ async def notify_stream(
     device_id: str = Depends(require_device_id),
     db: Session = Depends(get_db),
     hub: NotifyHub = Depends(get_notify_hub),
+    settings: Settings = Depends(get_settings),
 ) -> StreamingResponse:
     ensure_device(db, auth, device_id)
     db.commit()
+
+    def still_authorized() -> bool:
+        # A connection may outlive logout, token rotation or a space change.
+        with get_sessionmaker()() as check:
+            try:
+                return require_auth(request, check, settings) == auth
+            except HTTPException:
+                return False
 
     async def event_gen() -> AsyncIterator[str]:
         # Subscribe first, then (re)read cursor so a push that lands between
@@ -51,6 +61,8 @@ async def notify_stream(
             # Catch-up: if the client is behind, nudge immediately then end
             # so the client pulls and reconnects with an updated cursor.
             if server_cursor > cursor:
+                if not still_authorized():
+                    return
                 yield _sse_event(
                     NotifyPayload(cursor=server_cursor, device_id=None),
                     event="sync",
@@ -68,6 +80,8 @@ async def notify_stream(
                 try:
                     payload = await asyncio.wait_for(queue.get(), timeout=timeout)
                 except TimeoutError:
+                    if not still_authorized():
+                        break
                     yield _sse_comment("keepalive")
                     continue
                 # Skip echoes of this device's own push — local outbox already applied.
@@ -75,6 +89,8 @@ async def notify_stream(
                     continue
                 if payload.cursor <= cursor:
                     continue
+                if not still_authorized():
+                    break
                 yield _sse_event(payload, event="sync")
                 # After one actionable event the client should pull; recycle so
                 # reconnects carry an updated cursor query param.

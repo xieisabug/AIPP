@@ -14,6 +14,17 @@ class Settings(BaseSettings):
     base_url: str = "http://localhost:8080"
     bootstrap_account_id: str = "default"
     bootstrap_token: str | None = None
+    members: bool = False
+    public_registration: bool = False
+    resend_key: str | None = None
+    mail_from: str | None = None
+    free_bytes: int = Field(default=1_000_000_000, gt=0)
+    member_bytes: int = Field(default=20_000_000_000, gt=0)
+    free_devices: int = Field(default=3, gt=0)
+
+    @property
+    def email_ready(self) -> bool:
+        return bool(self.resend_key and self.mail_from)
     min_client_schema_version: int = 1
     max_client_schema_version: int = 2
     max_events_per_push: int = Field(default=500, ge=1, le=5000)
@@ -35,6 +46,16 @@ class Settings(BaseSettings):
     def validate_bootstrap_security(self) -> None:
         """Refuse to start with a missing/known-default token on a non-local deployment."""
         token = (self.bootstrap_token or "").strip()
+        if self.members:
+            if token:
+                raise RuntimeError("Member service must use a separate database without a bootstrap token")
+            if not self.base_url.startswith("https://") and self.base_url.split(":")[:2] not in (
+                ["http", "//127.0.0.1"], ["http", "//localhost"]
+            ):
+                raise RuntimeError("Member service requires HTTPS or a loopback origin")
+            if self.public_registration and (not self.email_ready or not self.base_url.startswith("https://")):
+                raise RuntimeError("Configure HTTPS and email before opening registration")
+            return
         if self.is_local_base_url():
             if not token:
                 print(

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from app.auth import AuthContext, ensure_device, require_auth, require_device_id
 from app.db import get_db
-from app.models import SyncChange
+from app.models import Space, SyncChange
 from app.schemas import PullChange, PullResponse
 from app.services.provider_settings import CAPABILITY_HEADER, UPGRADE_REQUIRED, requires_ref_reader
 
@@ -30,6 +30,10 @@ def pull_changes(
     device_id: str = Depends(require_device_id),
     db: Session = Depends(get_db),
 ) -> PullResponse:
+    # A pre-migration device can still pull from the original schema.
+    space = db.get(Space, auth.account_id) if inspect(db.connection()).has_table("encrypted_space") else None
+    if space and request.headers.get("X-AIPP-Space") != space.generation:
+        raise HTTPException(409, "请解锁当前加密空间")
     ensure_device(db, auth, device_id)
 
     query = select(SyncChange).where(SyncChange.account_id == auth.account_id, SyncChange.seq > cursor)

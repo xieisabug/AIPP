@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 from app.auth import AuthContext, ensure_device, require_auth
 from app.config import Settings, get_settings
 from app.db import get_db
-from app.models import SyncChange, SyncObject
+from app.models import Space, SyncChange, SyncObject, SyncToken
+from app.membership import lock_account
 from app.schemas import AcceptedEvent, ConflictEvent, PushEvent, PushRequest, PushResponse, RejectedEvent
 from app.services.merge import process_push_event, replay_existing_change
 from app.services.notify import NotifyHub
@@ -63,13 +64,26 @@ def push_events(
     if len(request.events) > settings.max_events_per_push:
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="too many events")
 
+    lock_account(db, auth.account_id)
+    # Serialize initialization, revocation and quota accounting with writes.
+    token = db.get(SyncToken, auth.token_id, populate_existing=True)
+    if not token or token.revoked_at:
+        raise HTTPException(401, "设备已移除")
+    space = db.get(Space, auth.account_id)
+    if settings.members and space is None:
+        raise HTTPException(403, "会员空间不可用")
+    if space and (not space.proof or http_request.headers.get("X-AIPP-Space") != space.generation):
+        raise HTTPException(409, "请使用支持全量加密的新客户端并解锁当前空间")
     ensure_device(db, auth, request.device_id, request.device_name)
 
     accepted: list[AcceptedEvent] = []
     conflicts: list[ConflictEvent] = []
     rejected: list[RejectedEvent] = []
 
-    for raw_event in request.events:
+    incoming = request.events
+    if space:
+        incoming = sorted(incoming, key=lambda item: not (isinstance(item, dict) and item.get("operation") == "delete"))
+    for raw_event in incoming:
         try:
             event = PushEvent.model_validate(raw_event)
         except ValidationError as error:
@@ -77,8 +91,10 @@ def push_events(
             event_id = raw_id if isinstance(raw_id, str) else ""
             rejected.append(RejectedEvent(event_id=event_id, reason=f"invalid_event: {error}"))
             continue
-        # Each event runs in a savepoint: a single bad event (or a concurrent
-        # duplicate push) must not roll back the whole batch with a 500.
+        if space and event.object_type != "sealed.v1":
+            rejected.append(RejectedEvent(event_id=event.event_id, reason="encrypted_payload_required"))
+            continue
+        # A bad event or concurrent duplicate must not roll back the entire batch.
         try:
             with db.begin_nested():
                 result = process_push_event(db, settings, auth.account_id, request.device_id, event)

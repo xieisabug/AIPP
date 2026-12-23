@@ -89,6 +89,7 @@ class PullResponse(BaseModel):
 
 
 class StatusResponse(BaseModel):
+    encrypted_generation: str | None = None
     vault_protocol: int = 1
     account_id: str
     object_count: int

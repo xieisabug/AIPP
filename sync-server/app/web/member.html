@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIPP · 账号与同步</title>
+<link rel="stylesheet" href="/member/app.css">
+<script src="/member/app.js" defer></script>
+</head>
+<body>
+<header><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#135b48"/><path d="M7 23 15 8h2l8 15M12 19h8" stroke="white" stroke-width="3" stroke-linejoin="round" fill="none"/></svg>AIPP <span>账号与同步</span></header>
+<main>
+<section id="auth" hidden>
+<h1 id="title">登录 AIPP</h1>
+<p id="note"></p>
+<form id="credentials">
+<label>邮箱<input type="email" maxlength="254" id="email" autocomplete="email" required placeholder="name@example.com"></label>
+<label id="passLabel">密码<input id="password" type="password" minlength="10" maxlength="256" autocomplete="current-password" required placeholder="至少 10 个字符"></label>
+<label id="codeLabel" hidden><span id="codeName">验证码</span><div class="row"><input id="code" autocomplete="one-time-code"><button type="button" id="mail">获取验证码</button></div></label>
+<button class="primary" id="submit">登录</button>
+</form>
+<nav id="actions"></nav>
+</section>
+<section id="profile" hidden>
+<h1 id="who"></h1>
+<p id="plan"></p>
+<meter min="0" id="meter"></meter>
+<p id="used"></p>
+<aside id="grant" hidden><h2>允许这台设备登录？</h2><p id="device"></p><button id="approve" class="primary">授权并返回 AIPP</button></aside>
+<h2 id="deviceTitle">同步设备</h2>
+<div id="devices"></div>
+<nav><button id="signout">退出网页登录</button><button id="clear" class="danger">清空当前空间</button></nav>
+<details><summary>密钥丢失与历史空间</summary>
+<p>有其他已解锁设备时，先从 AIPP 复制空间密钥。平台不能解密旧资料。重新开始会保留旧空间并继续计算容量。</p>
+<button id="restart">保留旧资料，重新开始</button><div id="archives"></div></details>
+<section hidden id="admin">
+<h2>会员管理</h2>
+<form id="verify">
+<label>密码<input type="password" autocomplete="current-password" id="adminPass" required></label>
+<label>服务器一次性管理码<input type="password" autocomplete="off" id="adminCode" required></label>
+<button class="primary">验证身份</button>
+</form>
+<div id="adminPanel" hidden>
+<label>账号邮箱<input type="email" id="target" placeholder="留空查询最近 100 个账号"></label>
+<button id="search">查询账号</button>
+<div id="accounts"></div>
+<form id="manage">
+<label>操作<select id="action"><option value="invite">生成邀请码</option><option value="grant">赠送或延长会员</option><option value="permanent">永久会员</option><option value="cancel">取消会员</option><option value="freeze">冻结</option><option value="unfreeze">解冻</option></select></label>
+<label hidden id="daysLabel">天数<input type="number" id="days" min="1" max="36500" value="30"></label>
+<label>操作原因<input required maxlength="240" id="reason"></label>
+<button class="primary">确认操作</button>
+</form>
+<p id="receipt"></p>
+</div>
+</section>
+</section>
+<section id="done" hidden><h1>已授权</h1><p>请回到 AIPP 继续设置。可以关闭此页面。</p></section>
+<p id="status" role="status" aria-live="polite">正在连接…</p>
+</main>
+<footer>空间密钥只在 AIPP 客户端中使用，请勿在网页输入。</footer>
+<dialog id="confirm"><form id="erase"><h2 id="operationTitle">永久清空当前空间？</h2>
+<p id="operationNote"></p>
+<label>输入当前账号邮箱<input id="confirmEmail" type="email" required autocomplete="off"></label>
+<label>重新验证密码<input id="confirmPassword" type="password" required autocomplete="current-password"></label>
+<div class="row"><button type="button" id="cancel">取消</button><button id="operationSubmit" class="danger">确认清空</button></div></form></dialog>
+</body>
+</html>

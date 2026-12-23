@@ -25,6 +25,8 @@ def main() -> None:
             request = json.loads(line)
             headers = {"Authorization": "Bearer integration-token",
                        "X-AIPP-Device-ID": request.get("device", "device-b")}
+            if request.get("space"):
+                headers["X-AIPP-Space"] = request["space"]
             response = client.request(request.get("method", "GET"), request["path"],
                                       headers=headers, json=request.get("body"))
             print(json.dumps({"status": response.status_code, "body": response.json()}), flush=True)

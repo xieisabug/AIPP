@@ -2,12 +2,64 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, PrimaryKeyConstraint, String, UniqueConstraint
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, JSON, PrimaryKeyConstraint, String, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class Space(Base):
+    __tablename__ = "encrypted_space"
+    account_id: Mapped[str] = mapped_column(ForeignKey("sync_account.id"), primary_key=True)
+    generation: Mapped[str] = mapped_column(String(36), unique=True)
+    proof: Mapped[str | None] = mapped_column(String(128))
+    used: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class ArchivedSpace(Base):
+    __tablename__ = "archived_space"
+    account_id: Mapped[str] = mapped_column(ForeignKey("sync_account.id"), primary_key=True)
+    email: Mapped[str] = mapped_column(ForeignKey("member.email"), index=True)
+    archived: Mapped[int] = mapped_column(BigInteger)
+
+
+class Member(Base):
+    __tablename__ = "member"
+    email: Mapped[str] = mapped_column(String(254), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("sync_account.id"), unique=True)
+    password: Mapped[str] = mapped_column(String(256))
+    enabled: Mapped[bool] = mapped_column(default=True)
+    expires: Mapped[int] = mapped_column(BigInteger, default=0)  # -1 permanent
+    created: Mapped[int] = mapped_column(BigInteger)
+
+
+class Ticket(Base):
+    __tablename__ = "member_ticket"
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    email: Mapped[str] = mapped_column(String(254), index=True)
+    purpose: Mapped[str] = mapped_column(String(16))
+    expires: Mapped[int] = mapped_column(BigInteger, index=True)
+    data: Mapped[dict] = mapped_column(JSON)
+
+
+class DeviceSession(Base):
+    __tablename__ = "member_device_session"
+    token_id: Mapped[str] = mapped_column(ForeignKey("sync_token.id"), primary_key=True)
+    device_id: Mapped[str] = mapped_column(String(128))
+    refresh_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires: Mapped[int] = mapped_column(BigInteger)
+
+
+class MemberAudit(Base):
+    __tablename__ = "member_audit"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created: Mapped[int] = mapped_column(BigInteger)
+    actor: Mapped[str] = mapped_column(String(128))
+    email: Mapped[str] = mapped_column(String(254))
+    action: Mapped[str] = mapped_column(String(64))
+    detail: Mapped[dict] = mapped_column(JSON)
 
 
 class SyncAccount(Base):

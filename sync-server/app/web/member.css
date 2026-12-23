@@ -1,0 +1,38 @@
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:1040px;padding:32px 20px;background:#f4f6f4;color:#172824;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+header,.row,nav{display:flex;align-items:center;gap:12px}
+header{font-size:21px;font-weight:700;letter-spacing:.02em}
+header span{border-left:1px solid #d6ded9;padding-left:14px;font-size:14px;font-weight:500;color:#53645e}
+main,dialog{background:white;border:1px solid #dfe6e2;border-radius:18px;box-shadow:0 10px 32px #10352708;padding:clamp(22px,5vw,40px);max-width:452px;width:100%}
+main{margin:clamp(36px,9vh,100px) auto 20px}
+h1{font-size:25px;line-height:1.35;margin:0 0 12px;overflow-wrap:anywhere}
+h2{font-size:17px;margin:20px 0 8px}
+p,footer{font-size:14px;color:#596b63;overflow-wrap:anywhere}
+footer{text-align:center;font-size:13px}
+label{display:block;font-size:14px;margin:16px 0 6px;font-weight:550}
+input,button,select{font:inherit;border-radius:9px}
+select{display:block;width:100%;padding:10px;margin-top:6px;background:white;border:1px solid #cad6d0}
+#accounts{max-height:240px;overflow:auto}
+#accounts button{white-space:normal;overflow-wrap:anywhere;text-align:left;display:block;width:100%;margin-top:8px}
+#who{font-size:20px}
+input{display:block;min-width:0;width:100%;border:1px solid #cad6d0;padding:10px 12px;margin:6px 0;outline-color:#13705a}
+button{cursor:pointer;border:none;background:#edf4f0;color:#115a49;font-weight:550;padding:10px 12px;white-space:nowrap}
+button:hover{filter:brightness(.94)}
+button:disabled{opacity:.55;cursor:wait}
+.primary{background:#135e4b;color:white;width:100%;padding:12px;margin-top:10px}
+nav{flex-wrap:wrap;justify-content:space-between;margin-top:20px;gap:6px}
+nav button{font-size:14px;padding:4px 0;background:none}
+.danger,#status{color:#9d392d}
+#status:empty,[hidden]{display:none}
+aside{background:#f4f8f6;padding:18px;border-radius:12px}
+aside h2{margin-top:0}
+#devices .row{padding:12px 0;justify-content:space-between;border-bottom:1px solid #e4ebe7}
+#devices span{overflow-wrap:anywhere}
+small{display:block;color:#62716b}
+meter{display:block;width:100%;height:14px;accent-color:#135e4b}
+dialog{max-width:min(420px,92vw)}
+dialog::backdrop{background:#122b2466}
+details{margin-top:20px;font-size:14px}
+summary{cursor:pointer;color:#135e4b}
+#archives button{margin-top:10px;white-space:normal}
+@media(max-width:480px){body{padding:18px 14px}main{margin-top:30px}}

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.config import Settings, get_settings
-from app.models import Base, SyncAccount, SyncToken
+from app.models import ArchivedSpace, Base, Member, SyncAccount, SyncToken
 
 engine: Engine | None = None
 SessionLocal: sessionmaker[Session] | None = None
@@ -56,6 +56,13 @@ def get_sessionmaker() -> sessionmaker[Session]:
 def init_db(settings: Settings | None = None) -> None:
     settings = settings or get_settings()
     Base.metadata.create_all(bind=get_engine())
+    with get_sessionmaker()() as db:
+        if not settings.members and db.scalar(select(Member.email).limit(1)):
+            raise RuntimeError("Cannot open a member database as a self-hosted server")
+        if settings.members and db.scalar(select(SyncAccount.id).where(
+                ~SyncAccount.id.in_(select(Member.account_id)),
+                ~SyncAccount.id.in_(select(ArchivedSpace.account_id))).limit(1)):
+            raise RuntimeError("Member service requires an isolated database")
     if settings.bootstrap_token:
         ensure_bootstrap_token(settings)
 

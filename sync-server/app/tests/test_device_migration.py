@@ -177,7 +177,8 @@ def test_device_migration_merges_both_deployed_branches(legacy_database, source)
     command.upgrade(config, "head")
     assert device_rows(connection) == original_devices
     assert connection.exec_driver_sql("SELECT * FROM vault_refresh_claim").all() == claims
-    assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0007_proactive_owner"
+    assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0009_archived_space"
+    assert sa.inspect(connection).has_table("encrypted_space")
     assert sa.inspect(connection).get_pk_constraint("sync_device")["constrained_columns"] == ["account_id", "id"]
 
 
@@ -211,7 +212,7 @@ def test_proactive_owner_upgrade_preserves_a_row_created_before_the_revision():
         command.upgrade(config, "head")
 
         assert connection.execute(sa.select(ProactiveOwner.device_id)).scalar_one() == "existing-scheduler"
-        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0007_proactive_owner"
+        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0009_archived_space"
     engine.dispose()
 
 

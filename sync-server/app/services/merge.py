@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import base64
 import json
-from datetime import UTC, datetime
+import re
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from uuid import uuid4
 
@@ -9,7 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import SyncChange, SyncObject, VaultRefreshClaim
+from app.models import Member, Space, SyncChange, SyncObject, VaultRefreshClaim
+from app.membership import archived_bytes, benefits
 from app.schemas import AcceptedEvent, ConflictEvent, PushEvent, RejectedEvent
 from app.services.conflict import should_accept_stale_event
 from app.services.provider_settings import canonical_payload, repair_payload
@@ -35,7 +38,7 @@ def payload_size(payload: dict | None) -> int:
 
 def replay_existing_change(existing: SyncChange, event: PushEvent) -> AcceptedEvent | RejectedEvent:
     """Use identical idempotency checks for normal retries and uniqueness races."""
-    payload = None if event.operation == "delete" else payload_to_dict(event)
+    payload = None if event.operation == "delete" and event.object_type != "sealed.v1" else payload_to_dict(event)
     # Old history retains its exact request. New history stores the canonical form.
     if existing.payload_json != payload:
         try:
@@ -58,6 +61,25 @@ def replay_existing_change(existing: SyncChange, event: PushEvent) -> AcceptedEv
     )
 
 
+def sealed_size(payload: dict) -> int:
+    return len(base64.b64decode(payload["fields"]["box"], validate=True))
+
+
+def valid_envelope(event: PushEvent, payload: dict | None) -> bool:
+    if not payload or set(payload) != {"fields", "refs"} or payload["refs"]:
+        return False
+    fields = payload["fields"]
+    if set(fields) != {"box", "event"} or fields["event"] != event.event_id:
+        return False
+    if not re.fullmatch("[0-9a-f]{64}", event.object_id) or not isinstance(fields["box"], str):
+        return False
+    try:
+        size = sealed_size(payload)
+        return size >= 29 and (event.operation != "delete" or size <= 4096)
+    except ValueError:
+        return False
+
+
 def process_push_event(
     db: Session,
     settings: Settings,
@@ -71,6 +93,13 @@ def process_push_event(
         return RejectedEvent(event_id=event.event_id, reason="object_schema_version_unsupported")
 
     payload = payload_to_dict(event)
+    # Legacy schema repair (migration 0006) runs before encrypted_space exists.
+    space = db.get(Space, account_id) if event.object_type == "sealed.v1" else None
+    if space is not None:
+        if not space.proof or event.object_type != "sealed.v1" or not valid_envelope(event, payload):
+            return RejectedEvent(event_id=event.event_id, reason="encrypted_payload_required")
+    elif event.object_type == "sealed.v1":
+        return RejectedEvent(event_id=event.event_id, reason="space_not_initialized")
     if settings.max_payload_bytes > 0 and payload_size(payload) > settings.max_payload_bytes:
         return RejectedEvent(event_id=event.event_id, reason="payload_too_large")
 
@@ -122,7 +151,9 @@ def process_push_event(
             if active_claim is not None:
                 return RejectedEvent(event_id=event.event_id, reason="vault_refresh_in_progress: finish refresh or reconnect before rotating keys")
 
-    if not should_accept_stale_event(event, current, set(settings.stale_lww_types)):
+    if space and (event.base_version or 0) > (current.version if current else 0):
+        return RejectedEvent(event_id=event.event_id, reason="invalid_base_version")
+    if not should_accept_stale_event(event, current, set() if space else set(settings.stale_lww_types)):
         assert current is not None
         repair_provider_setting(db, settings, current)
         return ConflictEvent(
@@ -137,7 +168,22 @@ def process_push_event(
     now = datetime.now(UTC)
     version = (current.version + 1) if current is not None else 1
     deleted_at = now if event.operation == "delete" else None
-    stored_payload = None if event.operation == "delete" else payload
+    stored_payload = None if event.operation == "delete" and not space else payload
+    if space:
+        old = sealed_size(current.payload_json) if current and not current.deleted_at else 0
+        delta = (0 if deleted_at else sealed_size(payload)) - old
+        user = db.scalar(select(Member).where(Member.account_id == account_id))
+        if user and delta > 0:
+            used = space.used + archived_bytes(db, user.email)
+            if used + delta > benefits(user, settings)[0]:
+                return RejectedEvent(event_id=event.event_id, reason="云端容量不足，变更保留在本机")
+        if current and current.version >= 60:
+            oldest = db.scalar(select(SyncChange.created_at).where(
+                SyncChange.account_id == account_id, SyncChange.object_type == event.object_type,
+                SyncChange.object_id == event.object_id, SyncChange.version == current.version - 59))
+            if oldest and oldest.replace(tzinfo=UTC) > now - timedelta(minutes=1):
+                return RejectedEvent(event_id=event.event_id, reason="该对象更新过于频繁，请稍后重试")
+        space.used += delta
     try:
         stored_payload = canonical_payload(event.object_type, stored_payload)
     except ValueError as error:

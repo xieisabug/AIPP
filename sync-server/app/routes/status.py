@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.auth import AuthContext, require_auth
 from app.config import Settings, get_settings
 from app.db import get_db
-from app.models import SyncDevice, SyncObject
+from app.models import Space, SyncDevice, SyncObject
 from app.schemas import StatusResponse
 from app.services.cursor import latest_cursor
 
@@ -35,7 +35,9 @@ def get_status(
             is not None
         )
 
+    space = db.get(Space, auth.account_id)
     return StatusResponse(
+        encrypted_generation=space.generation if space else None,
         account_id=auth.account_id,
         object_count=count,
         latest_cursor=latest_cursor(db, auth.account_id),

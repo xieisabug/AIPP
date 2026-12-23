@@ -1,5 +1,7 @@
 # AIPP Sync Server
 
+托管会员、加密空间、内部邀请与自建升级见 [会员服务部署和运维](MEMBERS.md)。默认启动方式仍为自建。
+
 ## 简介
 
 AIPP Sync Server 是面向 AIPP 桌面端数据的**业务级同步服务**（FastAPI MVP）。

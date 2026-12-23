@@ -1,0 +1,34 @@
+name: aipp-member
+services:
+  member:
+    image: ${AIPP_MEMBER_IMAGE:-aipp-member:local}
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:18080:8080"
+    environment:
+      AIPP_SYNC_MEMBERS: "true"
+      AIPP_SYNC_DATABASE_URL: sqlite:////app/data/members.db
+      AIPP_SYNC_BASE_URL: ${AIPP_SYNC_BASE_URL:-http://127.0.0.1:18080}
+      AIPP_SYNC_PUBLIC_REGISTRATION: ${AIPP_SYNC_PUBLIC_REGISTRATION:-false}
+      AIPP_SYNC_RESEND_KEY: ${AIPP_SYNC_RESEND_KEY:-}
+      AIPP_SYNC_MAIL_FROM: ${AIPP_SYNC_MAIL_FROM:-}
+      AIPP_SYNC_FREE_BYTES: ${AIPP_SYNC_FREE_BYTES:-1000000000}
+      AIPP_SYNC_MEMBER_BYTES: ${AIPP_SYNC_MEMBER_BYTES:-20000000000}
+      AIPP_SYNC_FREE_DEVICES: ${AIPP_SYNC_FREE_DEVICES:-3}
+    volumes:
+      - member-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+volumes:
+  member-data:
