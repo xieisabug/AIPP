@@ -10,6 +10,41 @@ class Base(DeclarativeBase):
     pass
 
 
+class SpaceTransition(Base):
+    __tablename__ = "space_transition"
+    account_id: Mapped[str] = mapped_column(ForeignKey("sync_account.id"), primary_key=True)
+    generation: Mapped[str] = mapped_column(String(36), unique=True)
+    proof: Mapped[str] = mapped_column(String(64))
+    token_id: Mapped[str] = mapped_column(String(64))
+    expires: Mapped[int] = mapped_column(BigInteger)
+    total: Mapped[int] = mapped_column(BigInteger)
+    done: Mapped[int] = mapped_column(BigInteger, default=0)
+    cursor: Mapped[int] = mapped_column(BigInteger, default=0)
+    receipt: Mapped[str | None] = mapped_column(String(64))
+
+
+class StagedObject(Base):
+    __tablename__ = "space_staging"
+    __table_args__ = (UniqueConstraint("account_id", "object_id"), UniqueConstraint("account_id", "event_id"))
+    account_id: Mapped[str] = mapped_column(ForeignKey("space_transition.account_id", ondelete="CASCADE"), primary_key=True)
+    seq: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    event_id: Mapped[str] = mapped_column(String(128))
+    object_id: Mapped[str] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(BigInteger)
+    payload_json: Mapped[dict] = mapped_column(JSON)
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    size: Mapped[int] = mapped_column(BigInteger)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    device_id: Mapped[str] = mapped_column(String(128))
+
+
+class FormerGeneration(Base):
+    __tablename__ = "former_generation"
+    generation: Mapped[str] = mapped_column(String(36), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("sync_account.id"), index=True)
+
+
 class Space(Base):
     __tablename__ = "encrypted_space"
     account_id: Mapped[str] = mapped_column(ForeignKey("sync_account.id"), primary_key=True)

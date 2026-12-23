@@ -25,6 +25,7 @@ from app.db import get_db, token_hash
 from app.models import (ArchivedSpace, DeviceSession, Member, ProactiveOwner, Space, SyncAccount,
                         SyncChange, SyncObject, Ticket, VaultRefreshClaim)
 from app.schemas import SyncId
+from app.models import FormerGeneration, SpaceTransition
 
 router = APIRouter(prefix="/member")
 assets = Path(__file__).parent.parent / "web"
@@ -268,6 +269,18 @@ class Clear(BaseModel):
     restore: str | None = None
 
 
+@router.post("/transition-code", dependencies=[Depends(browser)])
+def transition_code(body: Clear, user: Member = Depends(web_user), db: Session = Depends(get_db)):
+    throttle("transition:" + user.email, 5)
+    accounts.check_password(user, body.password)
+    if body.current != user.account_id or body.confirm != user.email:
+        raise HTTPException(409, "请重新核对当前空间")
+    db.execute(delete(Ticket).where(Ticket.email == user.email, Ticket.purpose == "transition"))
+    code = accounts.issue(db, user.email, "transition", 900, account=user.account_id)
+    db.commit()
+    return {"code":code}
+
+
 @router.post("/restart", dependencies=[Depends(browser)])
 def restart_space(body: Clear, user: Member = Depends(web_user), db: Session = Depends(get_db)):
     from datetime import UTC, datetime
@@ -293,6 +306,7 @@ def restart_space(body: Clear, user: Member = Depends(web_user), db: Session = D
         db.add(SyncAccount(id=target, created_at=datetime.now(UTC)))
         db.flush()
         db.add(Space(account_id=target, generation=str(uuid4())))
+    db.execute(delete(SpaceTransition).where(SpaceTransition.account_id == user.account_id))
     accounts.revoke(db, user.account_id)
     db.execute(delete(Ticket).where(Ticket.email == user.email))
     db.add(ArchivedSpace(account_id=user.account_id, email=user.email, archived=accounts.now()))
@@ -313,7 +327,7 @@ def clear(body: Clear, user: Member = Depends(web_user), db: Session = Depends(g
     if body.current != user.account_id:
         raise HTTPException(409, "空间已变化，请刷新")
     accounts.revoke(db, user.account_id)
-    for model in (VaultRefreshClaim, ProactiveOwner, SyncChange, SyncObject):
+    for model in (SpaceTransition, FormerGeneration, VaultRefreshClaim, ProactiveOwner, SyncChange, SyncObject):
         db.execute(delete(model).where(model.account_id == user.account_id))
     db.execute(delete(Ticket).where(Ticket.email == user.email))
     space = db.get(Space, user.account_id)

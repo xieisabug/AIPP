@@ -38,6 +38,8 @@ function button(id, task, event = "click") {
 }
 
 function showLogin(mode) {
+    byId("transitionCode").textContent = "";
+    byId("transition").reset();
     byId("adminPanel").hidden = true;
     byId("verify").hidden = false;
     byId("accounts").replaceChildren();
@@ -136,6 +138,13 @@ button("verify",async()=>{
     await listAccounts();
 },"submit");
 button("search",listAccounts);
+button("transition",async()=>{
+    const password=byId("transitionPass").value;
+    byId("transition").reset();
+    byId("transitionCode").textContent="";
+    const result = await api("transition-code",{password,current,confirm:byId("who").textContent});
+    byId("transitionCode").textContent=result.code;
+},"submit");
 byId("action").onchange=()=>{byId("daysLabel").hidden=byId("action").value!=="grant";};
 button("manage",async()=>{
     const email=byId("target").value.trim();

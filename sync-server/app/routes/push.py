@@ -13,6 +13,7 @@ from app.config import Settings, get_settings
 from app.db import get_db
 from app.models import Space, SyncChange, SyncObject, SyncToken
 from app.membership import lock_account
+from app.routes.transition import check_writable
 from app.schemas import AcceptedEvent, ConflictEvent, PushEvent, PushRequest, PushResponse, RejectedEvent
 from app.services.merge import process_push_event, replay_existing_change
 from app.services.notify import NotifyHub
@@ -65,6 +66,7 @@ def push_events(
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="too many events")
 
     lock_account(db, auth.account_id)
+    check_writable(db, auth.account_id)
     # Serialize initialization, revocation and quota accounting with writes.
     token = db.get(SyncToken, auth.token_id, populate_existing=True)
     if not token or token.revoked_at:

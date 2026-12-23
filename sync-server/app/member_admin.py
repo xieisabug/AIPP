@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app import membership as a
 from app.config import get_settings
 from app.db import configure_database, get_sessionmaker
-from app.models import Member, MemberAudit, Space, SyncChange, SyncObject, Ticket
+from app.models import Member, MemberAudit, Space, SyncChange, SyncObject, Ticket, SpaceTransition, SyncAccount
 
 
 def compact(db: Session, batch: int = 5000) -> int:
@@ -27,6 +27,7 @@ def compact(db: Session, batch: int = 5000) -> int:
     removed = db.execute(delete(SyncChange).where(SyncChange.seq.in_(old))
                          .execution_options(synchronize_session=False)).rowcount
     db.execute(delete(Ticket).where(Ticket.expires <= a.now()))
+    db.execute(delete(SpaceTransition).where(SpaceTransition.expires <= a.now()))
     db.commit()
     return removed
 
@@ -70,7 +71,7 @@ def manage(db: Session, email: str, action: str, days: int | None, actor: str, r
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["invite", "list", "grant", "permanent", "cancel",
+    parser.add_argument("action", choices=["transition-code", "invite", "list", "grant", "permanent", "cancel",
                                            "freeze", "unfreeze", "compact", "audit", "admin-code"])
     parser.add_argument("email", nargs="?")
     parser.add_argument("--days", type=int)
@@ -83,6 +84,16 @@ def main():
     with get_sessionmaker()() as db:
         if args.action == "compact":
             print(compact(db))
+            return
+        if args.action == "transition-code" and not settings.members:
+            ids = list(db.scalars(select(SyncAccount.id).limit(2)))
+            target = args.email or (ids[0] if len(ids) == 1 else None)
+            if not target or not db.get(SyncAccount, target):
+                parser.error("请指定要迁移的自建账号标识")
+            db.execute(delete(Ticket).where(Ticket.purpose == "transition", Ticket.email == target))
+            code = a.issue(db, target, "transition", 900)
+            db.commit()
+            print(code)
             return
         if not settings.members:
             parser.error("会员后台未启用")

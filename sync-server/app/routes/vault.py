@@ -12,6 +12,8 @@ from app.auth import AuthContext, ensure_device, require_auth
 from app.db import get_db
 from app.models import Space, SyncObject, VaultRefreshClaim
 from app.schemas import SyncId
+from app.membership import lock_account
+from app.routes.transition import check_writable
 
 router = APIRouter(prefix="/v1/sync/vault", tags=["sync"])
 
@@ -26,6 +28,8 @@ class RefreshRequest(BaseModel):
 @router.post("/claim-refresh")
 def claim_refresh(request: RefreshRequest, auth: AuthContext = Depends(require_auth),
                   db: Session = Depends(get_db)) -> dict[str, bool]:
+    lock_account(db, auth.account_id)
+    check_writable(db, auth.account_id)
     ensure_device(db, auth, request.device_id)
     configs = db.scalars(select(SyncObject).where(
         SyncObject.account_id == auth.account_id, SyncObject.object_type == "system.feature_config",

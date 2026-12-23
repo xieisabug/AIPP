@@ -12,6 +12,7 @@ from app.db import configure_database, get_sessionmaker, init_db
 from app.member_admin import compact
 from app.routes import admin, inspect, member, notify, proactive, pull, push, space, status, vault
 from app.services.notify import NotifyHub
+from app.routes import transition
 
 
 def compact_batch():
@@ -38,12 +39,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.notify_hub.bind_loop(asyncio.get_running_loop())
-        cleanup = asyncio.create_task(retire_changes())
+        # In-memory SQLite shares a single DBAPI connection. A concurrent
+        # maintenance commit could commit/rollback an active test request.
+        in_memory = settings.database_url in ("sqlite://", "sqlite:///:memory:")
+        cleanup = None if in_memory else asyncio.create_task(retire_changes())
         try:
             yield
         finally:
-            cleanup.cancel()
-            await asyncio.gather(cleanup, return_exceptions=True)
+            if cleanup is not None:
+                cleanup.cancel()
+                await asyncio.gather(cleanup, return_exceptions=True)
 
     app = FastAPI(title="AIPP Sync Server", version="0.1.0", lifespan=lifespan)
     app.dependency_overrides[get_settings] = lambda: settings
@@ -85,6 +90,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(proactive.router)
     app.include_router(notify.router)
     app.include_router(space.router)
+    app.include_router(transition.router)
     if settings.members:
         app.include_router(member.router)
     else:

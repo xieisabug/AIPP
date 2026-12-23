@@ -36,3 +36,4 @@ details{margin-top:20px;font-size:14px}
 summary{cursor:pointer;color:#135e4b}
 #archives button{margin-top:10px;white-space:normal}
 @media(max-width:480px){body{padding:18px 14px}main{margin-top:30px}}
+output { display: block; overflow-wrap: anywhere; user-select: all; }

@@ -29,6 +29,11 @@
 <aside id="grant" hidden><h2>允许这台设备登录？</h2><p id="device"></p><button id="approve" class="primary">授权并返回 AIPP</button></aside>
 <h2 id="deviceTitle">同步设备</h2>
 <div id="devices"></div>
+<details><summary>授权桌面端换钥</summary>
+<p>在已解锁的 AIPP 中发起换钥后，验证账号密码。将一次性授权码填回 AIPP，15 分钟内有效。</p>
+<form id="transition"><label>账号密码<input id="transitionPass" type="password" required autocomplete="current-password"></label>
+<button>生成换钥授权码</button></form>
+<output id="transitionCode"></output></details>
 <nav><button id="signout">退出网页登录</button><button id="clear" class="danger">清空当前空间</button></nav>
 <details><summary>密钥丢失与历史空间</summary>
 <p>有其他已解锁设备时，先从 AIPP 复制空间密钥。平台不能解密旧资料。重新开始会保留旧空间并继续计算容量。</p>
