@@ -4,69 +4,144 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AIPP · 账号与同步</title>
-<link rel="stylesheet" href="/member/app.css">
-<script src="/member/app.js" defer></script>
+<link rel="icon" href="/member/brand.png">
+<link rel="stylesheet" href="/member/app.css?v=2">
+<script src="/member/app.js?v=2" defer></script>
 </head>
-<body>
-<header><svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#135b48"/><path d="M7 23 15 8h2l8 15M12 19h8" stroke="white" stroke-width="3" stroke-linejoin="round" fill="none"/></svg>AIPP <span>账号与同步</span></header>
-<main>
-<section id="auth" hidden>
-<h1 id="title">登录 AIPP</h1>
-<p id="note"></p>
-<form id="credentials">
-<label>邮箱<input type="email" maxlength="254" id="email" autocomplete="email" required placeholder="name@example.com"></label>
-<label id="passLabel">密码<input id="password" type="password" minlength="10" maxlength="256" autocomplete="current-password" required placeholder="至少 10 个字符"></label>
-<label id="codeLabel" hidden><span id="codeName">验证码</span><div class="row"><input id="code" autocomplete="one-time-code"><button type="button" id="mail">获取验证码</button></div></label>
-<button class="primary" id="submit">登录</button>
-</form>
-<nav id="actions"></nav>
-</section>
-<section id="profile" hidden>
-<h1 id="who"></h1>
-<p id="plan"></p>
-<meter min="0" id="meter"></meter>
-<p id="used"></p>
-<aside id="grant" hidden><h2>允许这台设备登录？</h2><p id="device"></p><button id="approve" class="primary">授权并返回 AIPP</button></aside>
-<h2 id="deviceTitle">同步设备</h2>
-<div id="devices"></div>
-<details><summary>授权桌面端换钥</summary>
-<p>在已解锁的 AIPP 中发起换钥后，验证账号密码。将一次性授权码填回 AIPP，15 分钟内有效。</p>
-<form id="transition"><label>账号密码<input id="transitionPass" type="password" required autocomplete="current-password"></label>
-<button>生成换钥授权码</button></form>
-<output id="transitionCode"></output></details>
-<nav><button id="signout">退出网页登录</button><button id="clear" class="danger">清空当前空间</button></nav>
-<details><summary>密钥丢失与历史空间</summary>
-<p>有其他已解锁设备时，先从 AIPP 复制空间密钥。平台不能解密旧资料。重新开始会保留旧空间并继续计算容量。</p>
-<button id="restart">保留旧资料，重新开始</button><div id="archives"></div></details>
-<section hidden id="admin">
-<h2>会员管理</h2>
-<form id="verify">
-<label>密码<input type="password" autocomplete="current-password" id="adminPass" required></label>
-<label>服务器一次性管理码<input type="password" autocomplete="off" id="adminCode" required></label>
-<button class="primary">验证身份</button>
-</form>
-<div id="adminPanel" hidden>
-<label>账号邮箱<input type="email" id="target" placeholder="留空查询最近 100 个账号"></label>
-<button id="search">查询账号</button>
-<div id="accounts"></div>
-<form id="manage">
-<label>操作<select id="action"><option value="invite">生成邀请码</option><option value="grant">赠送或延长会员</option><option value="permanent">永久会员</option><option value="cancel">取消会员</option><option value="freeze">冻结</option><option value="unfreeze">解冻</option></select></label>
-<label hidden id="daysLabel">天数<input type="number" id="days" min="1" max="36500" value="30"></label>
-<label>操作原因<input required maxlength="240" id="reason"></label>
-<button class="primary">确认操作</button>
-</form>
-<p id="receipt"></p>
-</div>
-</section>
-</section>
-<section id="done" hidden><h1>已授权</h1><p>请回到 AIPP 继续设置。可以关闭此页面。</p></section>
-<p id="status" role="status" aria-live="polite">正在连接…</p>
+<body class="centered">
+<svg class="symbols" aria-hidden="true"><defs>
+  <path id="i-lock" d="M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 15v2"/>
+  <path id="i-mail" d="M2 5h20v14H2z M2 6l10 7L22 6"/>
+  <path id="i-arrow" d="M4 12h16m-7-7 7 7-7 7"/>
+  <path id="i-eye" d="M2 12Q12 -3 22 12Q12 27 2 12Z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>
+  <path id="i-device" d="M3 4h18v13H3z M12 17v4m-5 0h10"/>
+  <path id="i-search" d="M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5"/>
+  <path id="i-plus" d="M12 4v16M4 12h16"/>
+  <path id="i-refresh" d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/>
+  <path id="i-shield" d="M12 2l9 4v5q0 7-9 11-9-4-9-11V6z M8 12l3 3 5-6"/>
+  <path id="i-key" d="M14 12a5.5 5.5 0 1 0-3-3L2 18v4h5v-3h3v-3z M17 7h.1"/>
+  <path id="i-storage" d="M2 14l3-9h14l3 9v5H2z M2 14h20 M6 16.5h.1 M10 16.5h.1"/>
+  <path id="i-close" d="M6 6l12 12 M18 6L6 18"/>
+</defs></svg>
+<svg class="waves" aria-hidden="true" viewBox="0 0 1440 700" preserveAspectRatio="none"></svg>
+<header hidden id="bar"><div class="wrap">
+  <a href="/member" class="brand"><img src="/member/brand.png" width="56" height="56" alt="AIPP"> AIPP</a>
+  <span id="sectionName"></span>
+  <a id="personal" hidden href="/member">我的空间</a>
+  <button class="quiet" id="signout">退出登录</button>
+</div></header>
+<main class="wrap">
+  <div id="notice" role="status">正在连接…</div>
+  <section class="card auth" id="auth" hidden>
+    <img src="/member/brand.png" width="56" height="56" alt="AIPP">
+    <h1 id="title">登录 AIPP</h1>
+    <p id="note"></p>
+    <form id="credentials" method="post">
+      <label>邮箱<span class="field"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-mail"/></svg><input type="email" maxlength="254" id="email" autocomplete="username" required placeholder="name@example.com"></span></label>
+      <div id="passLabel"><label for="password" id="passwordName">密码</label>
+        <div class="field"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-lock"/></svg><input id="password" type="password" minlength="10" maxlength="256" autocomplete="current-password" required>
+          <button id="reveal" type="button" class="quiet" aria-label="显示密码" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-eye"/></svg></button>
+        </div>
+      </div>
+      <div id="codeLabel" hidden><label for="code" id="codeName">验证码</label>
+        <div class="row"><input id="code" maxlength="128" autocomplete="one-time-code"><button type="button" id="mail">获取验证码</button></div>
+      </div>
+      <button class="primary" id="submit"><span id="submitText">登录</span><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-arrow"/></svg></button>
+    </form>
+    <nav id="actions"></nav>
+  </section>
+  <section class="card auth" id="grant" hidden>
+    <img src="/member/brand.png" width="56" height="56" alt="AIPP">
+    <h1>允许这台设备登录 AIPP？</h1>
+    <p>请核对账号和设备，只授权你本人发起的请求。</p>
+    <div class="facts">
+      <div><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-mail"/></svg><b id="grantEmail"></b></div>
+      <div><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-device"/></svg><b id="device"></b></div>
+    </div>
+    <button id="approve" class="primary">授权并返回 AIPP <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-arrow"/></svg></button>
+    <nav><button id="switch" class="quiet">切换账号</button><a href="/member" target="_blank" rel="noopener">管理设备</a></nav>
+  </section>
+  <section class="card auth" id="admin" hidden>
+    <img src="/member/brand.png" width="56" height="56" alt="AIPP">
+    <h1>管理员验证</h1>
+    <p id="adminEmail"></p>
+    <form id="verify" method="post">
+      <label>账号密码<input type="password" autocomplete="current-password" id="adminPass" required></label>
+      <label>一次性管理码<input type="password" autocomplete="off" id="adminCode" required maxlength="128" placeholder="从服务器获取，5 分钟内有效"></label>
+      <button class="primary">进入管理后台 <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-arrow"/></svg></button>
+    </form>
+    <nav><a href="/member">我的空间</a><button class="quiet" id="switchAdmin">切换账号</button></nav>
+  </section>
+  <section id="profile" hidden>
+    <div class="heading"><h1>我的同步空间</h1><span id="who"></span></div>
+    <div class="card usage">
+      <div class="row"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-storage"/></svg><h2>云端用量</h2><span class="pill" id="plan"></span></div>
+      <p id="used"></p><progress id="meter"></progress>
+      <small id="usageNote"></small>
+    </div>
+    <div class="card block">
+      <div class="row"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-device"/></svg><h2>同步设备</h2><span id="deviceTitle"></span></div>
+      <div id="devices"></div>
+    </div>
+    <h2 class="advanced">空间与密钥</h2>
+    <div class="card block options">
+      <details><summary>授权桌面端换钥</summary>
+        <p>在已解锁的 AIPP 中发起换钥，再将这里生成的授权码填回客户端。授权码 15 分钟内有效。</p>
+        <form id="transition" method="post"><label>账号密码<input id="transitionPass" type="password" required autocomplete="current-password"></label>
+        <button>生成换钥授权码</button></form><output id="transitionCode"></output>
+      </details>
+      <details><summary>密钥丢失与历史空间</summary>
+        <p>如果还有已解锁的设备，请先从 AIPP 复制空间密钥。平台无法解密旧资料。</p>
+        <button id="restart">保留旧资料，重新开始</button><div id="archives"></div>
+      </details>
+      <details><summary class="danger">清空当前空间</summary>
+        <p>永久删除当前空间的云端内容，保留历史空间和本机资料。</p><button id="clear" class="danger">清空当前空间</button>
+      </details>
+    </div>
+  </section>
+  <section id="adminPanel" hidden>
+    <div class="heading"><h1>会员管理</h1><button class="primary" id="invite"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-plus"/></svg> 邀请新用户</button></div>
+    <div class="tabs" role="group" aria-label="管理内容">
+      <button data-view="accounts">账号列表</button><button data-view="invites">待接受邀请</button><button data-view="history">操作记录</button>
+    </div>
+    <div class="tools">
+      <div class="field"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-search"/></svg><input id="search" type="search" maxlength="254" aria-label="搜索邮箱" placeholder="搜索账号邮箱"></div>
+      <select id="filter" aria-label="筛选账号">
+        <option value="all">全部账号</option><option value="free">普通账号</option><option value="paid">限时会员</option>
+        <option value="permanent">永久会员</option><option value="frozen">已冻结</option>
+      </select>
+      <button id="reload" aria-label="刷新" title="刷新"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-refresh"/></svg></button>
+    </div>
+    <div class="card directory">
+      <div id="accounts" aria-live="polite"></div>
+      <div class="pagination"><span id="total"></span><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></div>
+    </div>
+  </section>
 </main>
-<footer>空间密钥只在 AIPP 客户端中使用，请勿在网页输入。</footer>
-<dialog id="confirm"><form id="erase"><h2 id="operationTitle">永久清空当前空间？</h2>
-<p id="operationNote"></p>
-<label>输入当前账号邮箱<input id="confirmEmail" type="email" required autocomplete="off"></label>
-<label>重新验证密码<input id="confirmPassword" type="password" required autocomplete="current-password"></label>
-<div class="row"><button type="button" id="cancel">取消</button><button id="operationSubmit" class="danger">确认清空</button></div></form></dialog>
+<footer><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-lock"/></svg> 空间密钥仅在 AIPP 客户端使用，请勿在网页输入。</footer>
+<dialog id="confirm" aria-labelledby="operationTitle">
+  <div class="row"><h2 id="operationTitle"></h2><button class="quiet" id="cancel" aria-label="关闭"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#i-close"/></svg></button></div>
+  <p id="operationNote"></p>
+  <form id="erase" method="post">
+    <label id="emailLabel">输入当前账号邮箱<input id="confirmEmail" type="email" required autocomplete="off"></label>
+    <label id="passwordLabel">重新验证密码<input id="confirmPassword" type="password" required autocomplete="current-password"></label>
+    <button id="operationSubmit" class="primary"></button>
+  </form>
+  <form id="manage" method="post">
+    <label id="targetLabel">受邀邮箱<input type="email" id="target" maxlength="254" autocomplete="off" required></label>
+    <label id="actionLabel">操作<select id="action" required></select></label>
+    <div id="daysLabel">
+      <label for="days">增加天数</label><div class="row" id="durations">
+        <button type="button">30</button><button type="button">90</button><button type="button">365</button>
+        <input type="number" id="days" required min="1" max="36500" value="30">
+      </div>
+    </div>
+    <p id="effect"></p>
+    <label>操作原因<input required maxlength="240" id="reason" placeholder="将保存在操作记录中"></label>
+    <button class="primary" id="apply"></button>
+  </form>
+  <output id="receipt"></output>
+  <div id="feedback" role="alert"></div>
+</dialog>
 </body>
 </html>

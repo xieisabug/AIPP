@@ -39,6 +39,7 @@ def test_member_home_is_the_login_page_only_on_member_servers():
         home = web.get("/")
         assert home.status_code == 200 and home.content == web.get("/member").content
         assert home.headers["cache-control"] == "no-store"
+        assert web.get("/member/brand.png").headers["content-type"] == "image/png"
         assert web.head("/").status_code == 200
         assert web.get("/member/config").json() == {"registration": False, "mail": False}
         with get_sessionmaker()() as db:
@@ -222,6 +223,49 @@ def test_management_requires_ssh_code_and_web_session(client):
         assert capacity == (60 if action == "cancel" else 20_000_000_000)
     assert client.post("/member/logout", headers=BROWSER, json={}).is_success
     assert client.get(url).status_code == 401
+
+
+def test_directory_filters_paging_and_invitation_lifecycle(client):
+    directory = "/member/admin/directory"
+    url = "/member/admin/accounts"
+    enroll(client, "other@example.org")
+    enroll(client)
+    assert client.get(directory).status_code == 401
+    with get_sessionmaker()() as db:
+        code = manage(db, "test@example.org", "admin-code", None, "operator", "test")
+        manage(db, "other@example.org", "permanent", None, "operator", "test")
+        membership.issue(db, "expired@example.org", "invite", -1)
+        for number in range(12):
+            manage(db, f"user{number}@example.org", "invite", None, "operator", "test")
+        db.commit()
+    proof = dict(password="sample-password", code=code)
+    assert client.post("/member/admin/verify", headers=BROWSER, json=proof).is_success
+    assert client.get(directory, params={"search":"%"}).json()["total"] == 0
+    assert client.get(directory + "?search=OTH&status=permanent").json()["total"] == 1
+    assert client.get(directory + "?status=free").json()["total"] == 1
+    assert client.get(directory + "?status=paid").json()["total"] == 0
+    change = dict(reason="test operation", email="test@example.org")
+    assert client.post(url, headers=BROWSER, json=change | dict(action="freeze")).status_code == 400
+    assert client.post(url, headers=BROWSER, json=change | dict(action="grant", days=30)).is_success
+    assert client.get(directory + "?status=paid").json()["total"] == 1
+    change["email"] = "new_user@example.org"
+    secret = client.post(url, headers=BROWSER, json=change | dict(action="invite")).json()["invite"]
+    pending = client.get(directory + "?view=invites&page=2").json()
+    assert pending["total"] == 13 and len(pending["rows"]) == 1
+    found = client.get(directory + "?view=invites&search=_")
+    assert found.json()["total"] == 1 and secret not in found.text
+    assert set(found.json()["rows"][0]) == {"email", "expires"}
+    revoke = change | dict(action="revoke-invite")
+    assert client.post(url, headers=BROWSER, json=revoke).is_success
+    assert client.post(url, headers=BROWSER, json=revoke).status_code == 400
+    assert client.get(directory + "?view=invites&search=new").json()["total"] == 0
+    login = dict(action="invite", email=change["email"], password="sample-password", code=secret)
+    assert client.post("/member/login", headers=BROWSER, json=login).status_code == 401
+    history = client.get(directory + "?view=history&search=new")
+    assert secret not in history.text and code not in history.text
+    row = history.json()["rows"][0]
+    assert row["reason"] == change["reason"] and row["actor"] == "test@example.org"
+    assert row["action"] == "revoke-invite"
 
 
 def test_legacy_token_cannot_downgrade_encrypted_space():

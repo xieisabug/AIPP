@@ -10,11 +10,11 @@ from collections import deque
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints
 from typing import Annotated
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app import membership as accounts
@@ -25,7 +25,7 @@ from app.db import get_db, token_hash
 from app.models import (ArchivedSpace, DeviceSession, Member, ProactiveOwner, Space, SyncAccount,
                         SyncChange, SyncObject, Ticket, VaultRefreshClaim)
 from app.schemas import SyncId
-from app.models import FormerGeneration, SpaceTransition
+from app.models import FormerGeneration, MemberAudit, SpaceTransition
 
 router = APIRouter(prefix="/member")
 assets = Path(__file__).parent.parent / "web"
@@ -90,26 +90,74 @@ def verify_operator(body: OperatorLogin, response: Response, user: Member = Depe
     return {"ok": True}
 
 
-@router.get("/admin/accounts")
-def users(email: str = "", admin: Member = Depends(operator), db: Session = Depends(get_db)):
-    query = select(Member).order_by(Member.created.desc()).limit(100)
-    if email:
-        query = query.where(Member.email == accounts.email_address(email))
+def account_rows(db, query, settings):
     rows = []
     for user in db.scalars(query):
         devices = accounts.devices(db, user.account_id)
         rows.append(dict(email=user.email, enabled=user.enabled, expires=user.expires, created=user.created,
+                         capacity=accounts.benefits(user, settings)[0],
                          used=db.get(Space, user.account_id).used + accounts.archived_bytes(db, user.email),
                          devices=len(devices),
                          seen=devices[0].last_seen_at if devices else None))
     return rows
 
 
+@router.get("/admin/accounts")
+def users(email: str = "", admin: Member = Depends(operator), db: Session = Depends(get_db),
+          settings: Settings = Depends(get_settings)):
+    query = select(Member).order_by(Member.created.desc()).limit(100)
+    if email:
+        query = query.where(Member.email == accounts.email_address(email))
+    return account_rows(db, query, settings)
+
+
+@router.get("/admin/directory")
+def directory(view: Literal["accounts", "invites", "history"] = "accounts",
+              status: Literal["all", "free", "paid", "permanent", "frozen"] = "all",
+              search: str = Query("", max_length=254), page: int = Query(1, ge=1, le=1000000),
+              admin: Member = Depends(operator), db: Session = Depends(get_db),
+              settings: Settings = Depends(get_settings)):
+    size = 12
+    stamp = accounts.now()
+    text = search.strip().lower()
+    if view == "invites":
+        query = select(Ticket.email, Ticket.expires).where(
+            Ticket.purpose == "invite", Ticket.expires > stamp,
+            Ticket.email.contains(text, autoescape=True)
+        ).order_by(Ticket.expires.desc(), Ticket.email)
+    elif view == "history":
+        query = select(MemberAudit).where(
+            MemberAudit.email.contains(text, autoescape=True)
+        ).order_by(MemberAudit.id.desc())
+    else:
+        query = select(Member).where(Member.email.contains(text, autoescape=True))
+        filters = {
+            "free": (Member.expires >= 0) & (Member.expires <= stamp),
+            "paid": Member.expires > stamp,
+            "permanent": Member.expires == -1,
+            "frozen": Member.enabled.is_(False),
+        }
+        if status != "all":
+            query = query.where(filters[status])
+        query = query.order_by(Member.created.desc(), Member.email)
+    total = db.scalar(select(func.count()).select_from(query.order_by(None).subquery()))
+    page = min(page, max(1, (total + size - 1) // size))
+    query = query.offset((page - 1) * size).limit(size)
+    if view == "invites":
+        rows = [dict(email=email, expires=expires) for email, expires in db.execute(query)]
+    elif view == "history":
+        rows = [dict(email=item.email, action=item.action, created=item.created, actor=item.actor,
+                     reason=item.detail.get("reason", "")) for item in db.scalars(query)]
+    else:
+        rows = account_rows(db, query, settings)
+    return dict(rows=rows, total=total, page=page, size=size)
+
+
 class Manage(BaseModel):
     email: str
-    action: Literal["invite", "grant", "freeze", "unfreeze", "permanent", "cancel"]
+    action: Literal["invite", "revoke-invite", "grant", "freeze", "unfreeze", "permanent", "cancel"]
     days: int | None = Field(None, ge=1, le=36500)
-    reason: str = Field(min_length=1, max_length=240)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 
 
 @router.post("/admin/accounts", dependencies=[Depends(browser)])
@@ -134,6 +182,11 @@ def page():
 @router.get("/app.js")
 def script():
     return FileResponse(assets / "member.js", media_type="text/javascript")
+
+
+@router.get("/brand.png")
+def brand():
+    return FileResponse(assets / "brand.png", media_type="image/png")
 
 
 @router.get("/app.css")

@@ -21,7 +21,7 @@ include = ["app*"]
 exclude = ["alembic*"]
 
 [tool.setuptools.package-data]
-app = ["web/*.html", "web/*.js", "web/*.css"]
+app = ["web/*.html", "web/*.js", "web/*.css", "web/*.png"]
 
 [project.optional-dependencies]
 dev = [

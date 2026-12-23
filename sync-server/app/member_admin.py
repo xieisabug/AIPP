@@ -41,6 +41,11 @@ def manage(db: Session, email: str, action: str, days: int | None, actor: str, r
             raise ValueError("需要可用的管理员账号")
         db.execute(delete(Ticket).where(Ticket.email == email, Ticket.purpose == "operator"))
         invite = a.issue(db, email, "operator", 300)
+    elif action == "revoke-invite":
+        removed = db.execute(delete(Ticket).where(
+            Ticket.email == email, Ticket.purpose == "invite", Ticket.expires > a.now()))
+        if not removed.rowcount:
+            raise ValueError("邀请已失效或已被接受，请刷新列表")
     elif action == "invite":
         if user:
             raise ValueError("账号已存在")

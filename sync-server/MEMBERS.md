@@ -34,7 +34,11 @@ docker compose -f compose.member.yaml exec member python -m app.member_admin gra
 docker compose -f compose.member.yaml exec member python -m app.member_admin audit
 ```
 
-在 [会员后台](http://127.0.0.1:18080/member?admin=1) 使用管理员账号登录并完成二次验证。支持按邮箱查询、邀请、延长或取消会员、永久会员、冻结和解冻。命令行对应操作为 `invite`、`grant`、`cancel`、`permanent`、`freeze` 和 `unfreeze`。变更必须填写原因。后台不提供明文查看、代解锁或代清空。
+在 [会员后台](http://127.0.0.1:18080/member?admin=1) 使用管理员账号登录并完成二次验证。变更必须填写原因。后台不提供明文查看、代解锁或代清空。
+
+- 在「账号列表」输入部分邮箱或选择会员类型、冻结状态。点击账号旁的「管理」可以增加会员天数、设为永久会员、取消会员、冻结或解冻。增加天数时先预览到期时间，再提交。
+- 在「邀请新用户」填入受邀邮箱和原因，生成后立即复制邀请码并自行转交。关闭弹窗后无法查看原码。「待接受邀请」只列出有效邀请，重新生成和撤销都会让原码失效。
+- 在「操作记录」按目标邮箱查找变更，核对操作人、时间和原因。
 
 ## 监测异常增长与核对恢复副本
 
