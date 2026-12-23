@@ -30,12 +30,11 @@ export interface InstalledAppRow extends InstalledIcon {
     connection?: AppConnection;
 }
 
-export interface InstalledSkillRow extends InstalledIcon {
+export interface InstalledSkillRow extends InstalledIcon, Pick<ScannedSkill, "source_type" | "source_display_name"> {
     catalogId?: string;
     identifier: string;
     name: string;
     description: string;
-    badge: string | null;
     inUse: number;
 }
 
@@ -130,9 +129,8 @@ export function buildInstalledModel(input: InstalledInput): InstalledModel {
             identifier: skill.identifier,
             name: skill.display_name,
             description: skill.metadata.description ?? "",
-            badge: skill.source_type === "agent_plugin"
-                ? skill.source_display_name.replace(/^插件\s*·\s*/, "来自 ")
-                : skill.source_display_name || null,
+            source_type: skill.source_type,
+            source_display_name: skill.source_display_name,
             inUse: usage?.skills[skill.identifier]?.length ?? 0,
         };
     });

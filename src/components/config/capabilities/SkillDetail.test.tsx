@@ -143,8 +143,10 @@ describe("SkillDetail", () => {
     it("keeps plugin-pack skills read-only and links to the pack", async () => {
         route({ get_skill_content: { content: "x" }, get_mobile_skill_compatibility: "x", get_skill_bindings: [] });
         const onOpenPack = vi.fn();
-        render(<SkillDetail skill={{ ...skill, identifier: "agent_plugin:notion:search", source_type: "agent_plugin", source_display_name: "插件 · Notion" }}
+        render(<SkillDetail skill={{ ...skill, identifier: "agent_plugin:notion:search", source_type: { custom: "agent_plugin" }, source_display_name: "插件 · Notion" }}
             onBack={() => {}} onOpenPack={onOpenPack} />);
+        expect(screen.getByText("套件 · Notion")).toBeVisible();
+        expect(screen.queryByText(/插件 · Notion/)).toBeNull();
         expect(screen.getByText("由「Notion」管理，跟着它一起更新和卸载。")).toBeTruthy();
         expect(screen.queryByRole("button", { name: /删除/ })).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "打开能力包" }));

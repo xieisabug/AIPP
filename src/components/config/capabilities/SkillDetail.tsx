@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Check, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import type { ScannedSkill } from "@/data/Skill";
+import { isPackSkill, skillSourceLabel, type ScannedSkill } from "@/data/Skill";
 import ConfirmDialog from "../../ConfirmDialog";
 import { CatalogSkills } from "../apps/CatalogCapabilities";
 import AppIcon from "../apps/AppIcon";
@@ -30,8 +30,6 @@ export interface SkillDetailProps {
     onOpenPack?: () => void;
 }
 
-export const isPackSkill = (skill?: ScannedSkill) => skill?.source_type === "agent_plugin" || !!skill?.identifier.startsWith("agent_plugin:");
-
 export default function SkillDetail({ skill, card, receipts, officialSkills, onBack, onInstall, installing = false, onDeleted, onOpenPack }: SkillDetailProps) {
     const [content, setContent] = useState<string>();
     const [compatibility, setCompatibility] = useState<string>();
@@ -55,7 +53,7 @@ export default function SkillDetail({ skill, card, receipts, officialSkills, onB
 
     const name = skill?.display_name ?? card?.name ?? "技能";
     const description = skill?.metadata.description ?? card?.description ?? "";
-    const source = skill ? skill.source_display_name : card?.publisher || "官方技能";
+    const source = skill ? skillSourceLabel(skill) : card?.publisher || "官方技能";
     const version = skill?.metadata.version ?? card?.version;
     const pack = isPackSkill(skill);
     const inUse = bindings?.filter((row) => row.enabled) ?? [];

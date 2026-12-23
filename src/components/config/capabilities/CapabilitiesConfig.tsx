@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import type { AppDefinition } from "@/data/ConnectedApp";
 import type { MCPServerRequest, MCPServerTool } from "@/data/MCP";
 import { getQuickStartTemplates } from "@/data/MCPTemplates";
-import type { ScannedSkill } from "@/data/Skill";
+import { skillSourceLabel, type ScannedSkill } from "@/data/Skill";
 import { ConfigSheetBody } from "@/components/common/ConfigSaveFooter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -95,7 +95,7 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
     const visibleModel: InstalledModel = !q ? model : {
         needs: model.needs.filter((item) => matches(q, item.name, item.label)),
         apps: model.apps.filter((row) => matches(q, row.name, row.description, row.badge)),
-        skills: model.skills.filter((row) => matches(q, row.name, row.description, row.badge)),
+        skills: model.skills.filter((row) => matches(q, row.name, row.description, skillSourceLabel(row))),
     };
 
     const stateOf = useCallback((card: StoreCard) => storeCardState(card, {
@@ -269,7 +269,7 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
                             stateOf={stateOf} onOpen={(item) => void openCard(item)} onPrimary={primary} />
                     : data.loading
                         ? <div className="space-y-2" aria-busy>{[0, 1, 2].map((i) => <div key={i} className="h-16 animate-pulse rounded-lg bg-muted" />)}</div>
-                        : <CapabilityInstalledView key={route.tab ?? "all"} model={visibleModel} skillsAvailable={skillsAvailable} initialTab={route.tab}
+                        : <CapabilityInstalledView key={route.tab ?? "all"} model={visibleModel} searching={!!q} skillsAvailable={skillsAvailable} initialTab={route.tab}
                             onOpenApp={(row) => openDetail({ kind: "app", selection: { kind: "server", serverId: row.serverId } })}
                             onOpenSkill={(row) => openDetail({ kind: "skill", identifier: row.identifier })}
                             onNeed={onNeed} onBrowse={(tab) => { setQuery(""); setRoute({ view: "discover", tab }); }} />}

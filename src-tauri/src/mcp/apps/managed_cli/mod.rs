@@ -454,7 +454,7 @@ pub(crate) fn skill_sources(data: &Path) -> Vec<crate::skills::types::SkillSourc
         .into_iter()
         .map(|(exe, (_, dir))| SkillSourceConfig {
             source_type: SkillSourceType::Custom(format!("managed_cli_{exe}")),
-            display_name: format!("插件 · {}", names.get(&exe).map(String::as_str)
+            display_name: format!("应用 · {}", names.get(&exe).map(String::as_str)
                 .unwrap_or_else(|| exe.strip_suffix(".exe").unwrap_or(&exe))),
             paths: vec![dir.join("skills").display().to_string()],
             file_pattern: "SKILL.md".into(),

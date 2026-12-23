@@ -8,7 +8,7 @@ const ok = { label: "可用", tone: "ok" as const, attention: false };
 const model: InstalledModel = {
     needs: [{ kind: "update", key: "pack:k", source, name: "Notion", label: "有更新 · v1.0.0 → v1.1.0", action: "更新" }],
     apps: [{ key: "server:1", serverId: 1, name: "Notion", description: "", badge: "来自 Notion", status: ok, inUse: 1, summary: "可用 · 1 个助手在用" }],
-    skills: [{ identifier: "agents:mine", name: "我的技能", description: "", badge: "本地", inUse: 2 }],
+    skills: [{ identifier: "agents:mine", name: "我的技能", description: "", source_type: "agents", source_display_name: "本地", inUse: 2 }],
 };
 const handlers = () => ({ onOpenApp: vi.fn(), onOpenSkill: vi.fn(), onNeed: vi.fn(), onBrowse: vi.fn() });
 

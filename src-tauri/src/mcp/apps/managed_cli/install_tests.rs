@@ -126,8 +126,8 @@ fn installed_skills_use_the_catalog_name_and_keep_their_identifiers() {
     }
     let scanner = crate::skills::scanner::SkillScanner::new(temp.path().join("home"), temp.path().into());
     let skills = scanner.scan_all();
-    for (id, group) in [("managed_cli_lark-cli.exe:sample", "插件 · 飞书"),
-                        ("managed_cli_douyin-open-cli.exe:sample", "插件 · 抖音")] {
+    for (id, group) in [("managed_cli_lark-cli.exe:sample", "应用 · 飞书"),
+                        ("managed_cli_douyin-open-cli.exe:sample", "应用 · 抖音")] {
         assert_eq!(skills.iter().find(|s| s.identifier == id).unwrap().source_display_name, group);
         assert_eq!(scanner.get_skill(id).unwrap().source_display_name, group);
     }

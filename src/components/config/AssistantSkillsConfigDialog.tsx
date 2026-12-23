@@ -17,6 +17,7 @@ import {
     ScannedSkill,
     SkillWithConfig,
     groupSkillsBySource,
+    skillSourceLabel,
     SkillSourceType
 } from "../../data/Skill";
 import ConfirmDialog from "../ConfirmDialog";
@@ -239,7 +240,7 @@ const AssistantSkillsConfigDialog: React.FC<AssistantSkillsConfigDialogProps> = 
                                     return (
                                         <div key={sourceType} className="space-y-2">
                                             <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider px-1">
-                                                {sourceSkills[0].source_display_name}
+                                                {skillSourceLabel(sourceSkills[0])}
                                             </div>
                                             {sourceSkills.map((skill) => {
                                                 const enabled = isSkillEnabled(skill.identifier);
@@ -295,7 +296,7 @@ const AssistantSkillsConfigDialog: React.FC<AssistantSkillsConfigDialogProps> = 
                                     .map(([sourceType, sourceSkills]) => (
                                         <div key={sourceType} className="space-y-2">
                                             <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider px-1">
-                                                {sourceSkills[0].source_display_name}
+                                                {skillSourceLabel(sourceSkills[0])}
                                             </div>
                                             {sourceSkills.map((skill) => {
                                                 const enabled = isSkillEnabled(skill.identifier);

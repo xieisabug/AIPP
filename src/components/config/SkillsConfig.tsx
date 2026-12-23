@@ -22,7 +22,8 @@ import {
 import {
     ScannedSkill,
     SkillWithConfig,
-    orderedSkillGroups
+    orderedSkillGroups,
+    skillSourceLabel
 } from "../../data/Skill";
 
 import SkillActionDropdown from "./SkillActionDropdown";
@@ -388,7 +389,7 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
                     <div>
                         <span className="font-medium text-foreground">来源:</span>
                         <Badge variant="secondary" className="ml-2">
-                            {selectedSkill.source_display_name}
+                            {skillSourceLabel(selectedSkill)}
                         </Badge>
                     </div>
                     {selectedSkill.metadata.version && (

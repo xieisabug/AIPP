@@ -33,8 +33,8 @@ export interface SkillMetadata {
 export interface ScannedSkill {
   /** Unique identifier: "{source_type}:{relative_path}" */
   identifier: string;
-  /** Source type */
-  source_type: SkillSourceType;
+  /** Rust 的 Custom(String) 通过 Tauri 序列化为 { custom: string }。 */
+  source_type: SkillSourceType | { custom: string };
   /** Display name for the source type (from backend) */
   source_display_name: string;
   /** Absolute path to the skill file */
@@ -90,25 +90,50 @@ export function parseSkillIdentifier(identifier: string): { sourceType: SkillSou
   };
 }
 
+type SkillSource = Pick<ScannedSkill, "identifier" | "source_type" | "source_display_name">;
+
+function skillSourceType(skill: SkillSource): SkillSourceType {
+  return typeof skill.source_type === "string" ? skill.source_type : skill.source_type.custom;
+}
+
+export function isPackSkill(skill?: SkillSource) {
+  return !!skill && (skillSourceType(skill) === "agent_plugin" || skill.identifier.startsWith("agent_plugin:"));
+}
+
+/** 保留扫描结果中的原始来源名，供能力包回执匹配使用。 */
+export function skillSourceLabel(skill: SkillSource): string {
+  const type = skillSourceType(skill);
+  // 旧版应用扫描结果和能力包都使用「插件 · 名称」，按实际来源区分。
+  if (type.startsWith("managed_cli_")) {
+    return skill.source_display_name.replace(/^插件\s*·\s*/, "应用 · ") || "应用";
+  }
+  if (isPackSkill(skill)) {
+    const name = skill.source_display_name.replace(/^插件\s*·\s*/, "");
+    return name ? "套件 · " + name : "套件";
+  }
+  return skill.source_display_name || type || "其他";
+}
+
 /** Group skills by source type */
 export function groupSkillsBySource(skills: ScannedSkill[]): Map<SkillSourceType, ScannedSkill[]> {
   const groups = new Map<SkillSourceType, ScannedSkill[]>();
   
   for (const skill of skills) {
-    const existing = groups.get(skill.source_type) || [];
+    const key = isPackSkill(skill) ? "agent_plugin:" + skill.source_display_name : skillSourceType(skill);
+    const existing = groups.get(key) || [];
     existing.push(skill);
-    groups.set(skill.source_type, existing);
+    groups.set(key, existing);
   }
   
   return groups;
 }
 
 /** 一组来源相同的 Skills（设置页列表的一个分组）。 */
-export interface SkillGroup {
+export interface SkillGroup<T = ScannedSkill> {
   key: string;
   label: string;
   sourceType: SkillSourceType;
-  skills: ScannedSkill[];
+  skills: T[];
 }
 
 /** 内置来源的显示顺序；其他来源（插件包、自定义）按扫描顺序排在后面。 */
@@ -118,15 +143,16 @@ const SKILL_SOURCE_ORDER: SkillSourceType[] = ['agents', 'claude_code_skills', '
  * 按来源分组并排序。插件包技能的来源类型都是 agent_plugin，
  * 按显示名（「插件 · 包名」）再分开，每个插件包一组。
  */
-export function orderedSkillGroups(skills: ScannedSkill[]): SkillGroup[] {
-  const groups = new Map<string, SkillGroup>();
+export function orderedSkillGroups<T extends SkillSource>(skills: T[]): SkillGroup<T>[] {
+  const groups = new Map<string, SkillGroup<T>>();
   for (const skill of skills) {
-    const key = `${skill.source_type}:${skill.source_display_name}`;
+    const sourceType = skillSourceType(skill);
+    const key = `${sourceType}:${skill.source_display_name}`;
     const group = groups.get(key);
     if (group) group.skills.push(skill);
-    else groups.set(key, { key, label: skill.source_display_name, sourceType: skill.source_type, skills: [skill] });
+    else groups.set(key, { key, label: skillSourceLabel(skill), sourceType, skills: [skill] });
   }
-  const rank = (group: SkillGroup) => {
+  const rank = (group: SkillGroup<T>) => {
     const index = SKILL_SOURCE_ORDER.indexOf(group.sourceType);
     return index === -1 ? SKILL_SOURCE_ORDER.length : index;
   };

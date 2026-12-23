@@ -149,6 +149,43 @@ describe("CapabilitiesConfig", () => {
         expect(toast.success).toHaveBeenCalledWith("已安装「Remotion Skills」，接着选择给哪些助手用");
     });
 
+    it("groups installed skills by source and restores folded groups when search clears", async () => {
+        const packSkill = (pack: string, name: string) => ({
+            ...installedSkill, identifier: `agent_plugin:${pack}/${name}`, display_name: name,
+            source_type: { custom: "agent_plugin" }, source_display_name: `插件 · ${pack}`,
+        });
+        mockInvokeHandler("list_skills", () => [
+            packSkill("Superpowers", "计划"), installedSkill, packSkill("Notion", "查找"), packSkill("Superpowers", "调试"),
+        ]);
+        render(<CapabilitiesConfig subNav="installed-skills" />);
+        await screen.findByRole("button", { name: "套件 · Superpowers 2" });
+        const headings = () => screen.getAllByRole("heading", { level: 4 });
+        const groups = headings();
+        expect(groups).toHaveLength(3);
+        expect(groups[0]).toHaveAccessibleName("Agents 1");
+        expect(groups[1]).toHaveAccessibleName("套件 · Superpowers 2");
+        expect(groups[2]).toHaveAccessibleName("套件 · Notion 1");
+        fireEvent.click(screen.getByRole("button", { name: "套件 · Superpowers 2" }));
+        expect(screen.queryByRole("button", { name: "查看 计划" })).toBeNull();
+        expect(screen.getByRole("button", { name: "查看 查找" })).toBeVisible();
+        search("计划");
+        expect(headings()).toHaveLength(1);
+        expect(headings()[0]).toHaveAccessibleName("套件 · Superpowers 1");
+        fireEvent.click(screen.getByRole("button", { name: "查看 计划" }));
+        expect(screen.getByTestId("skill-detail")).toHaveTextContent("agent_plugin:Superpowers/计划");
+        fireEvent.click(screen.getByRole("button", { name: "关闭技能详情" }));
+        search("不存在的技能");
+        expect(screen.getByText("没有匹配的技能")).toBeVisible();
+        search("套件 · superpowers");
+        expect(screen.getByRole("button", { name: "查看 调试" })).toBeVisible();
+        search("");
+        expect(screen.getByRole("button", { name: "套件 · Superpowers 2" })).toHaveAttribute("aria-expanded", "false");
+        fireEvent.click(screen.getByRole("button", { name: "全部收起" }));
+        expect(screen.queryByRole("button", { name: /^查看 / })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "全部展开" }));
+        expect(screen.getAllByRole("button", { name: /^查看 / })).toHaveLength(4);
+    });
+
     it("follows deep links into a discover tab and the installed view", async () => {
         const consumed = vi.fn();
         const { rerender } = render(<CapabilitiesConfig subNav="discover-skills" onSubNavConsumed={consumed} />);

@@ -55,9 +55,9 @@ describe("buildInstalledModel", () => {
         expect(model.apps[0].official).toBeDefined();
     });
 
-    it("labels pack skills and counts assistants", () => {
-        expect(model.skills.map((s) => [s.identifier, s.badge, s.inUse])).toEqual([
-            ["agent_plugin:notion/search", "来自 Notion", 0],
+    it("preserves raw skill sources and counts assistants", () => {
+        expect(model.skills.map((s) => [s.identifier, s.source_display_name, s.inUse])).toEqual([
+            ["agent_plugin:notion/search", "插件 · Notion", 0],
             ["agents:mine", "本地", 2],
         ]);
     });
