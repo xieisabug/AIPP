@@ -34,6 +34,22 @@ docker compose -f compose.member.yaml exec member python -m app.member_admin aud
 
 在 [会员后台](http://127.0.0.1:18080/member?admin=1) 使用管理员账号登录并完成二次验证。支持按邮箱查询、邀请、延长或取消会员、永久会员、冻结和解冻。命令行对应操作为 `invite`、`grant`、`cancel`、`permanent`、`freeze` 和 `unfreeze`。变更必须填写原因。后台不提供明文查看、代解锁或代清空。
 
+## 监测异常增长与核对恢复副本
+
+以下命令在有源码和 Docker 权限的部署主机上运行。脚本也可以从运维电脑通过 SSH 标准输入发送给容器。脚本仅输出汇总值，不列出账号、设备标识、令牌或数据内容。
+
+```sh
+docker compose -f compose.member.yaml exec -T member python - < scripts/check_member_storage.py
+docker compose -f compose.member.yaml exec -T member python - --audit < scripts/check_member_storage.py
+python scripts/check_member_storage.py /path/to/restored/members.db --audit
+```
+
+日常检查限制在最近一万条变更中统计过去一分钟的高频对象。单个对象至少 45 次变更或磁盘可用空间少于 10% 时退出码为 1。若 `busy_multi_device_objects` 持续大于零，先检查正在写入的设备版本及同步队列。停止异常设备上传并保留待上传项，核对聊天分叉的归属和正文。不要依据版本号直接删除历史。
+
+在低峰或恢复副本上使用 `--audit`。它检查 SQLite、外键、加密对象类型、用量和每个对象的当前变更。异常退出码为 2。脚本执行错误也应告警。逻辑用量 `used_bytes` 与历史记录体积 `change_payload_bytes` 分开观察，`database_bytes` 仅统计主数据库文件，另留意 WAL 和备份文件。该检查不能代替客户端解密核验。
+
+恢复演练使用 SQLite 在线备份接口取得一致副本，独立加密后转移到受控位置。不要从运行中的数据库单独复制主文件。先在无外网、没有发信配置的临时环境恢复。检查副本后，核对备份之后的清空、设备撤销和账号冻结记录。无法核实时不能让旧会话和旧空间直接恢复对外服务。使用合成测试账号在客户端导入测试密钥，核对历史会话、删除、离线编辑和重复上传。演练不得覆盖现有数据卷。
+
 ## 公开注册前
 
 - 将域名接入可信 HTTPS 反向代理，转发到部署主机的回环端口。禁止直接暴露容器端口。为 SSE 关闭响应缓冲，允许长连接。限制请求大小、并发和邮件请求频率。仅信任指定的反向代理提供的真实客户端地址，避免所有用户共用一个限流标识。禁用请求正文、认证头和授权参数记录。

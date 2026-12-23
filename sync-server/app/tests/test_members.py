@@ -146,6 +146,43 @@ def test_self_hosted_must_not_encrypt_over_existing_history():
     assert web.get("/member").status_code == 404
 
 
+def test_read_only_member_audit_on_restored_database(client):
+    import sqlite3
+    from scripts.check_member_storage import inspect
+
+    enroll(client)
+    h = auth_headers(exchange(client)["access"], "A")
+    generation = client.get("/v1/space", headers=h).json()["generation"]
+    init = {"generation":generation, "proof":"b"*64}
+    assert client.post("/v1/space", headers=h, json=init).is_success
+    h["X-AIPP-Space"] = generation
+    for version in range(46):
+        batch = {"device_id":"A", "events":[event(version+1, version=version)]}
+        assert client.post("/v1/sync/push", headers=h, json=batch).json()["accepted"]
+    restored = sqlite3.connect(":memory:")
+    try:
+        with get_sessionmaker()() as db:
+            db.connection().connection.driver_connection.backup(restored)
+        report = inspect(restored, True)
+        assert report["integrity_ok"] and report["used_bytes"] == 40
+        assert report["busy_objects"] == 1 and report["busy_multi_device_objects"] == 0
+        assert report["incorrect_usage"] == report["missing_current_events"] == report["unsealed_rows"] == 0
+        assert "test@example.org" not in str(report)
+        with pytest.raises(sqlite3.OperationalError):
+            restored.execute("UPDATE encrypted_space SET used = 0")
+        # Corrupt only the throwaway copy and verify it is rejected.
+        restored.execute("PRAGMA query_only=OFF")
+        restored.execute("UPDATE encrypted_space SET used = 0")
+        restored.execute("UPDATE sync_change SET device_id = 'B' WHERE version = 1")
+        restored.execute("DELETE FROM sync_change WHERE version = 46")
+        restored.commit()
+        report = inspect(restored, True)
+        assert report["busy_multi_device_objects"] == 1
+        assert report["incorrect_usage"] == report["missing_current_events"] == 1
+    finally:
+        restored.close()
+
+
 def test_management_requires_ssh_code_and_web_session(client):
     enroll(client)
     assert client.get("/member/admin/accounts").status_code == 401
