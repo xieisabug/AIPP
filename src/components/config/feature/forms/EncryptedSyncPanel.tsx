@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { Loader2 } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -7,6 +9,7 @@ import { writeFile } from "@tauri-apps/plugin-fs";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Progress } from "@/components/ui/progress";
 import { withConsent, type Consent } from "@/utils/consent";
 import { PasswordInput } from "@/components/ui/password-input";
 import { getErrorMessage } from "@/utils/error";
@@ -17,6 +20,19 @@ interface SpaceInfo {
     capacity?: number;
     expires?: number;
 }
+interface LoginProgress {
+    requestId: string;
+    phase: "browser" | "exchange" | "space" | "estimate" | "cancelling";
+    done: number;
+    total: number;
+}
+const loginLabels = {
+    browser: "请在浏览器中完成授权…",
+    exchange: "已收到浏览器授权，正在验证登录…",
+    space: "登录成功，正在检查同步空间…",
+    estimate: "正在预估首次同步用量…",
+    cancelling: "正在取消登录…",
+};
 interface Setup {
     estimated_bytes?: number | null;
     id: string;
@@ -47,6 +63,7 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
     const [saved, setSaved] = useState(false);
     const [confirmed, setConfirmed] = useState(false);
     const [busy, setBusy] = useState("");
+    const [progress, setProgress] = useState<LoginProgress>();
     const [error, setError] = useState("");
     const [leaving, setLeaving] = useState(false);
     const [forget, setForget] = useState(false);
@@ -78,12 +95,22 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
         catch (reason) { setError(getErrorMessage(reason)); }
         finally { setBusy(""); }
     };
-    const inspect = () => run(official ? "等待浏览器授权，返回后将核对空间和本机用量…" : "正在检查空间…", async () => {
+    const inspect = () => run(official ? "正在打开浏览器…" : "正在检查空间…", async () => {
         const request = ++generation.current;
         const requestId = crypto.randomUUID();
-        if (official) login.current = requestId;
+        let unlisten: UnlistenFn | undefined;
         let value: Setup;
         try {
+            if (official) {
+                unlisten = await listen<LoginProgress>("member-login-progress", ({payload}) => {
+                    if (request === generation.current && payload.requestId === requestId) {
+                        setProgress(payload);
+                    }
+                }, {target: "config"});
+                if (request !== generation.current) return;
+                login.current = requestId;
+                setProgress({requestId, phase:"browser", done:0, total:0});
+            }
             value = await invoke<Setup>("inspect_encrypted_space", {
                 serverUrl: service, token: official ? null : accessToken, requestId,
             });
@@ -91,7 +118,9 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
             if (request === generation.current) throw reason;
             return;
         } finally {
+            unlisten?.();
             login.current = undefined;
+            setProgress(undefined);
         }
         if (request !== generation.current) {
             await invoke("cancel_encrypted_space", {id:value.id});
@@ -177,7 +206,7 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
                 })}>确认退出</Button>
                 <Button type="button" variant="outline" onClick={()=>setLeaving(false)}>取消</Button>
             </div>
-        </> : <div className="flex flex-wrap items-center gap-2">
+        </> : !progress && <div className="flex flex-wrap items-center gap-2">
             {connected && !official && error && <div className="w-full space-y-2">
                 <p>如其他设备已换钥，请重新验证服务器身份，再导入新空间密钥。</p>
                 <PasswordInput autoComplete="off" value={reconnectToken} onChange={e=>setReconnectToken(e.target.value)}
@@ -198,15 +227,25 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
                 <Button type="button" variant="ghost" onClick={()=>setLeaving(true)}>退出同步</Button>
             </>}
         </div>}
-        {busy && <div role="status">{busy}</div>}
-        {busy && login.current && <div className="flex flex-wrap gap-2">
-            <Button type="button" variant="outline" onClick={()=>{
-                void invoke("control_member_login",{id:login.current,reopen:true})
+        {busy && <div role="status" className="flex items-center gap-2">
+            <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden />
+            {progress ? loginLabels[progress.phase] : busy}
+        </div>}
+        {progress?.phase === "estimate" && progress.total > 0 && <div className="space-y-1.5">
+            <Progress aria-label="本机资料检查进度" value={100 * progress.done / progress.total} />
+            <p className="text-xs text-muted-foreground tabular-nums">
+                已检查 {progress.done.toLocaleString()} / {progress.total.toLocaleString()} 条本机记录，尚未上传。
+            </p>
+        </div>}
+        {progress && progress.phase !== "cancelling" && <div className="flex flex-wrap gap-2">
+            {progress.phase === "browser" && <Button type="button" variant="outline" onClick={()=>{
+                void invoke("control_member_login",{id:progress.requestId,reopen:true})
                     .catch(reason=>setError(getErrorMessage(reason)));
-            }}>重新打开浏览器</Button>
+            }}>重新打开浏览器</Button>}
             <Button type="button" variant="ghost" onClick={()=>{
                 generation.current++;
-                void invoke("control_member_login",{id:login.current,reopen:false})
+                setProgress({...progress, phase:"cancelling"});
+                void invoke("control_member_login",{id:progress.requestId,reopen:false})
                     .catch(reason=>setError(getErrorMessage(reason)));
             }}>取消登录</Button>
         </div>}

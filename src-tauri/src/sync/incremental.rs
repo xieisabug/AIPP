@@ -121,7 +121,7 @@ pub(super) fn scan(
                     references.push((id,"llm.provider",parent));
                 }
             }
-        }, &mut dependency_exists)?;
+        }, &mut dependency_exists, SnapshotPurpose::Sync)?;
         let ready_objects: HashSet<_> = snapshots.iter().map(|snapshot| snapshot.object_id.as_str()).collect();
         let skipped: HashSet<_> = found.iter().filter(|object| !ready_objects.contains(object.as_str())).cloned().collect();
         let snapshots = match key {

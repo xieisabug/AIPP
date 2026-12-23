@@ -61,6 +61,9 @@ pub async fn control_member_login(
     let pending = LOGIN.lock().await;
     if let Some(request) = pending.as_ref().filter(|p| p.id == id) {
         if reopen {
+            if request.link.is_empty() {
+                return Err("已收到浏览器授权，请在 AIPP 查看进度".into());
+            }
             app_handle
                 .opener()
                 .open_url(request.link.as_str(), None::<&str>)
@@ -138,50 +141,78 @@ fn sealed_bytes(row: &LocalObjectSnapshot) -> Result<i64, String> {
     Ok((identity.len() + 1 + row.payload_json.len() + 28) as i64)
 }
 
-// Use scratch identity mappings so a preview cannot advance the real scan,
-// consume local edits, or record a new account's receipts.
-fn estimate_import(app: &AppHandle) -> Result<i64, String> {
+// Only identity mappings for this preview live in memory. Business databases
+// stay read-only, including foreign-key lookups and group message positions.
+fn estimate_import(
+    directory: &std::path::Path,
+    cancel: &CancellationToken,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<i64, String> {
     let scratch = Connection::open_in_memory().map_err(|e| e.to_string())?;
     scratch.execute_batch(SYNC_SCHEMA_SQL).map_err(|e| e.to_string())?;
-    let mut dangling = DanglingFkScanReport::default();
-    let mut deps = HashMap::new();
-    let estimate_key = secrets::random_local_key();
-    let mut bytes = 0;
+    let mut databases = HashMap::new();
+    let mut work = Vec::new();
+    let mut ids_by_type = HashMap::new();
+    let mut total = 0;
     for spec in specs() {
-        let path = get_db_path(app, spec.db_name)?;
-        if !path.is_file() {
-            continue;
+        if cancel.is_cancelled() {
+            return Err("已取消登录".into());
         }
-        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|e| e.to_string())?;
-        if existing_columns(&db, spec.table, &["id"])?.is_empty() {
+        if let std::collections::hash_map::Entry::Vacant(entry) = databases.entry(spec.db_name) {
+            let path = directory.join(spec.db_name);
+            if !path.is_file() {
+                continue;
+            }
+            let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| format!("打开 {} 失败: {e}", spec.db_name))?;
+            db.busy_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+            entry.insert(db);
+        }
+        let db = &databases[spec.db_name];
+        if existing_columns(db, spec.table, &["id"])?.is_empty() {
             continue;
         }
         let sql = format!("SELECT id FROM {} ORDER BY id", spec.table);
-        let ids = db
-            .prepare(&sql)
-            .map_err(|e| e.to_string())?
-            .query_map([], |row| row.get::<_, i64>(0))
-            .map_err(|e| e.to_string())?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(|e| e.to_string())?;
+        let ids = db.prepare(&sql).map_err(|e| e.to_string())?
+            .query_map([], |row| row.get::<_, i64>(0)).map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+        total += ids.len();
+        ids_by_type.insert(spec.object_type, ids.iter().copied().collect::<HashSet<_>>());
+        work.push((spec, ids));
+    }
+
+    let mut dangling = DanglingFkScanReport::default();
+    let estimate_key = secrets::random_local_key();
+    let mut bytes = 0;
+    let mut done = 0;
+    let mut last = std::time::Instant::now();
+    progress(0, total);
+    for (spec, ids) in work {
         for batch in ids.chunks(64) {
+            if cancel.is_cancelled() {
+                return Err("已取消登录".into());
+            }
             let (mut rows, _) = read_snapshot_rows(
-                &db,
+                &databases[spec.db_name],
                 &spec,
                 &scratch,
                 &mut dangling,
                 Some(batch),
                 |_, _| {},
-                |kind, id| dependency_row_exists(app, kind, id, &mut deps),
-            )?;
+                |kind, id| Ok(ids_by_type.get(kind).is_some_and(|ids| ids.contains(&id))),
+                SnapshotPurpose::Estimate { omitted_bytes: &mut bytes },
+            ).map_err(|e| format!("读取 {} 的 {} 失败: {e}", spec.db_name, spec.table))?;
             // Vault values already have a local envelope of comparable length.
-            // Provider keys acquire their inner envelope only during sync.
             if spec.object_type == secrets::OBJECT_TYPE {
                 rows = secrets::seal_snapshots(&scratch, &estimate_key, rows)?;
             }
             for row in &rows {
                 bytes += sealed_bytes(row)?;
+            }
+            done += batch.len();
+            if done == total || last.elapsed() >= Duration::from_millis(200) {
+                progress(done, total);
+                last = std::time::Instant::now();
             }
         }
     }
@@ -276,7 +307,13 @@ fn callback(line: &str, state: &str) -> Option<String> {
     (params.get("state")? == state && code.len() == 43).then(|| code.clone())
 }
 
-async fn login(app: &AppHandle, url: &str, device: &str, id: &str) -> Result<Session, String> {
+fn login_progress(app: &AppHandle, id: &str, phase: &str, done: usize, total: usize) {
+    let _ = app.emit_to("config", "member-login-progress", json!({
+        "requestId": id, "phase": phase, "done": done, "total": total
+    }));
+}
+
+async fn login(app: &AppHandle, url: &str, device: &str, id: &str, cancel: &CancellationToken) -> Result<Session, String> {
     let random = || URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let state = random();
     let verifier = random();
@@ -291,7 +328,6 @@ async fn login(app: &AppHandle, url: &str, device: &str, id: &str) -> Result<Ses
         .append_pair("device", device)
         .append_pair("state", &state)
         .append_pair("name", &device_name());
-    let cancel = CancellationToken::new();
     {
         let mut login = LOGIN.lock().await;
         app.opener().open_url(link.as_str(), None::<&str>).map_err(|_| "无法打开浏览器")?;
@@ -323,12 +359,11 @@ async fn login(app: &AppHandle, url: &str, device: &str, id: &str) -> Result<Ses
         _ = cancel.cancelled() => Err("已取消登录".to_string()),
         code = callback_task => code.unwrap_or_else(|_| Err("浏览器授权已超时，请重新登录".to_string())),
     };
-    let mut login = LOGIN.lock().await;
-    if login.as_ref().is_some_and(|request| request.id == id) {
-        *login = None;
-    }
-    drop(login);
     let code = result?;
+    if let Some(request) = LOGIN.lock().await.as_mut().filter(|request| request.id == id) {
+        request.link.clear();
+    }
+    login_progress(app, id, "exchange", 0, 0);
     response(
         sync_http_client()?
             .post(format!("{url}/member/exchange"))
@@ -398,11 +433,33 @@ pub async fn inspect_encrypted_space(
     if window.label() != "config" {
         return Err("仅可在设置窗口连接空间".into());
     }
+    let cancel = CancellationToken::new();
+    let result = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err("已取消登录".into()),
+        result = inspect_space(&app_handle, &server_url, token, &request_id, &cancel) => result,
+    };
+    let mut active = LOGIN.lock().await;
+    if active.as_ref().is_some_and(|request| request.id == request_id) {
+        *active = None;
+    }
+    result
+}
+
+async fn inspect_space(
+    app_handle: &AppHandle,
+    server_url: &str,
+    token: Option<String>,
+    request_id: &str,
+    cancel: &CancellationToken,
+) -> Result<Setup, String> {
     let url = validate_url(&server_url, token.is_none())?;
     let previous = binding(&app_handle)?;
     let device = ensure_device_id(&open_sync_db(&app_handle)?)?;
     let session = if token.is_none() {
-        Some(login(&app_handle, &url, &device, &request_id).await?)
+        let session = login(app_handle, &url, &device, request_id, cancel).await?;
+        login_progress(app_handle, request_id, "space", 0, 0);
+        Some(session)
     } else {
         None
     };
@@ -431,7 +488,9 @@ pub async fn inspect_encrypted_space(
     let generated = info.proof.is_none().then(|| Cipher::generate(&generation));
     let known = old.and_then(|p| p.cipher().ok()).is_some_and(|k| Some(k.proof()) == info.proof);
     let id = Uuid::new_v4().to_string();
-    let counts = open_data_db(&get_db_path(&app_handle, "conversation.db")?)?
+    let conversation_path = get_db_path(app_handle, "conversation.db")?;
+    let counts = Connection::open_with_flags(&conversation_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("无法打开本机会话库: {e}"))?
         .query_row(
             "SELECT (SELECT count(*) FROM conversation),(SELECT count(*) FROM message)",
             [],
@@ -440,10 +499,19 @@ pub async fn inspect_encrypted_space(
         .map_err(|e| format!("无法读取本机资料数量: {e}"))?;
     let estimated_bytes = if generated.is_some() && info.capacity.is_some() {
         let app = app_handle.clone();
+        let request = request_id.to_owned();
+        let cancel = cancel.clone();
+        let directory = conversation_path.parent().ok_or("找不到本机资料目录")?.to_owned();
+        login_progress(&app, &request, "estimate", 0, 0);
         Some(
-            tauri::async_runtime::spawn_blocking(move || estimate_import(&app))
+            tauri::async_runtime::spawn_blocking(move || {
+                estimate_import(&directory, &cancel, |done, total| {
+                    login_progress(&app, &request, "estimate", done, total);
+                })
+            })
                 .await
-                .map_err(|e| e.to_string())??,
+                .map_err(|_| "容量预估意外中断，请重新登录")?
+                .map_err(|e| format!("本机容量预估失败，原连接未更改。请重新登录重试。{e}"))?,
         )
     } else {
         None
@@ -651,6 +719,69 @@ pub async fn copy_space_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_preview_is_read_only_and_matches_normal_wire_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conversation.db");
+        let data = Connection::open(&path).unwrap();
+        data.execute_batch("
+            CREATE TABLE conversation(id INTEGER PRIMARY KEY, conversation_kind TEXT);
+            CREATE TABLE message(id INTEGER PRIMARY KEY, conversation_id INTEGER,
+                message_type TEXT, finish_time INTEGER, content TEXT, metadata_json TEXT, tool_calls_json TEXT);
+            CREATE TABLE butler_chat_group_message(id INTEGER PRIMARY KEY, group_id INTEGER,
+                seq INTEGER, reply_to INTEGER, body TEXT);
+            CREATE TABLE butler_group_position(group_id INTEGER, local_seq INTEGER,
+                wire_seq INTEGER, uid TEXT, PRIMARY KEY(group_id, local_seq));
+            INSERT INTO conversation VALUES(1,'butler_group'),(2,'onboarding_probe');
+            INSERT INTO message VALUES(2,2,'user',0,'local only',NULL,NULL);
+            INSERT INTO message VALUES(3,1,'response',NULL,'still streaming',NULL,NULL);
+            INSERT INTO butler_chat_group_message VALUES(1,1,12,11,'群聊');
+            INSERT INTO butler_group_position VALUES(1,11,500,'0123456789abcdef0123456789abcdef');
+        ").unwrap();
+        data.execute("INSERT INTO message VALUES(1,1,'user',0,?1,'{}',NULL)",
+                     ["你好\n\"\\\t".repeat(8192)]).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut events = Vec::new();
+        let bytes = estimate_import(dir.path(), &CancellationToken::new(), |done, total| {
+            events.push((done, total));
+        }).unwrap();
+        assert_eq!(events.first(), Some(&(0, 6)));
+        assert_eq!(events.last(), Some(&(6, 6)));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!dir.path().join("sync.db").exists());
+        let sync = Connection::open_in_memory().unwrap();
+        sync.execute_batch(SYNC_SCHEMA_SQL).unwrap();
+        let mut expected = 0;
+        let mut count = 0;
+        for spec in specs().into_iter().filter(|s| matches!(s.object_type,
+            "conversation" | "conversation.message" | "conversation.group_message"))
+        {
+            let (rows, _) = read_local_snapshots_from_db(
+                &data, &spec, &sync, &mut DanglingFkScanReport::default(), |_, _| Ok(true)
+            ).unwrap();
+            for row in rows {
+                count += 1;
+                expected += sealed_bytes(&row).unwrap();
+            }
+        }
+        assert_eq!(count, 3);
+        assert_eq!(bytes, expected);
+        let positions: i64 = data.query_row("SELECT count(*) FROM butler_group_position", [], |r| r.get(0)).unwrap();
+        assert_eq!(positions, 2);
+        assert_eq!(estimate_import(dir.path(), &CancellationToken::new(), |_, _| {}).unwrap(), bytes);
+    }
+
+    #[test]
+    fn import_preview_stops_between_batches() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = Connection::open(dir.path().join("conversation.db")).unwrap();
+        data.execute_batch("CREATE TABLE conversation(id INTEGER PRIMARY KEY);
+            INSERT INTO conversation VALUES(1);").unwrap();
+        let cancel = CancellationToken::new();
+        let error = estimate_import(dir.path(), &cancel, |_, _| cancel.cancel()).unwrap_err();
+        assert_eq!(error, "已取消登录");
+    }
+
     #[test]
     fn legacy_device_continues_only_the_same_migrated_space() {
         let db = Connection::open_in_memory().unwrap();

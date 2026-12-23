@@ -2539,13 +2539,19 @@ fn read_local_snapshots_from_db(
     dangling: &mut DanglingFkScanReport,
     dependency_exists: impl FnMut(&str, i64) -> Result<bool, String>,
 ) -> Result<(Vec<LocalObjectSnapshot>, HashSet<String>), String> {
-    read_snapshot_rows(conn, spec, sync_conn, dangling, None, |_, _| {}, dependency_exists)
+    read_snapshot_rows(conn, spec, sync_conn, dangling, None, |_, _| {}, dependency_exists, SnapshotPurpose::Sync)
+}
+
+enum SnapshotPurpose<'a> {
+    Sync,
+    Estimate { omitted_bytes: &'a mut i64 },
 }
 
 fn read_snapshot_rows(
     conn: &Connection, spec: &SyncTableSpec, sync_conn: &Connection, dangling: &mut DanglingFkScanReport,
     ids: Option<&[i64]>, mut record_refs: impl FnMut(i64, &HashMap<String, JsonValue>),
     mut dependency_exists: impl FnMut(&str, i64) -> Result<bool, String>,
+    mut purpose: SnapshotPurpose<'_>,
 ) -> Result<(Vec<LocalObjectSnapshot>, HashSet<String>), String> {
     let columns = existing_columns(&conn, spec.table, spec.columns)?;
     if columns.is_empty() || !columns.iter().any(|c| c == "id") {
@@ -2570,9 +2576,29 @@ fn read_snapshot_rows(
     if let Some(ids) = ids {
         filters.push(format!("id IN ({})", ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
     }
+    // The preview needs the encoded size of large text, never its value. Keep
+    // the normal FK, identity and exclusion rules without copying whole chats.
+    let preview = matches!(purpose, SnapshotPurpose::Estimate { .. });
+    let mut projection = columns.clone();
+    let mut measured = Vec::new();
+    if preview {
+        for (index, column) in columns.iter().enumerate() {
+            if matches!((spec.object_type, column.as_str()),
+                ("conversation.message", "content" | "tool_calls_json" | "metadata_json")
+                | ("conversation.message_attachment", "attachment_content")
+                | ("conversation.group_message", "body"))
+            {
+                projection[index] = format!(
+                    "CASE WHEN typeof({column})='blob' THEN 2+4*((length({column})+2)/3)
+                     ELSE length(CAST(json_quote({column}) AS BLOB)) END"
+                );
+                measured.push(index);
+            }
+        }
+    }
     let sql = format!(
         "SELECT {} FROM {} {} ORDER BY {}",
-        columns.join(", "),
+        projection.join(", "),
         spec.table,
         if filters.is_empty() { String::new() } else { format!("WHERE {}", filters.join(" AND ")) },
         spec.order_by
@@ -2590,7 +2616,14 @@ fn read_snapshot_rows(
         let mut local_id = None;
         let mut raw_values: HashMap<String, JsonValue> = HashMap::new();
 
+        let mut omitted = 0_i64;
         for (index, column) in columns.iter().enumerate() {
+            if measured.contains(&index) {
+                // Subtract the two quotes already counted by the empty string.
+                omitted += row.get::<_, i64>(index).map_err(|e| e.to_string())? - 2;
+                fields.insert(column.clone(), json!(""));
+                continue;
+            }
             let value = json_from_value_ref(row.get_ref(index).map_err(|e| e.to_string())?);
             if column == "id" {
                 local_id = value.as_i64();
@@ -2715,11 +2748,17 @@ fn read_snapshot_rows(
             refs.insert("value_provider_id".into(), json!(provider_sync_id));
         }
 
-        butler::encode_positions(conn, spec.object_type, &mut fields, &mut refs)?;
+        match &mut purpose {
+            SnapshotPurpose::Sync => butler::encode_positions(conn, spec.object_type, &mut fields, &mut refs)?,
+            SnapshotPurpose::Estimate { omitted_bytes } => {
+                butler::preview_positions(conn, spec.object_type, &mut fields, &mut refs)?;
+                **omitted_bytes += omitted;
+            }
+        }
         let payload = json!({ "fields": fields, "refs": refs });
         let payload_json =
             serde_json::to_string(&payload).map_err(|e| format!("serialize payload: {e}"))?;
-        let payload_hash = sync_payload_hash(sync_conn, Some(&payload))?;
+        let payload_hash = if preview { String::new() } else { sync_payload_hash(sync_conn, Some(&payload))? };
         snapshots.push(LocalObjectSnapshot {
             object_type: spec.object_type.to_string(),
             object_id,

@@ -1,4 +1,5 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { emit } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockInvokeHandler, clearAllMockHandlers } from "@/__tests__/mocks/tauri";
 import { EncryptedSyncPanel } from "./EncryptedSyncPanel";
@@ -54,6 +55,37 @@ describe("EncryptedSyncPanel", () => {
         expect(screen.queryByText("确认并同步")).toBeNull();
         fireEvent.click(screen.getByText("返回"));
         expect(connect).not.toHaveBeenCalled();
+    });
+    it("tracks only this login through authorization, sizing and retry", async () => {
+        let reject!: (e: Error) => void;
+        const inspect = vi.fn().mockImplementationOnce(() => new Promise((_, fail) => {reject = fail;}))
+            .mockResolvedValueOnce(details);
+        mockInvokeHandler("inspect_encrypted_space", inspect);
+        mockInvokeHandler("cancel_encrypted_space", vi.fn());
+        render(<EncryptedSyncPanel official connected={false} url="" token="" onChanged={vi.fn()} />);
+        fireEvent.click(screen.getByText("登录或注册"));
+        expect(await screen.findByText("重新打开浏览器")).toBeVisible();
+        const {requestId} = inspect.mock.calls[0][0];
+        const report = (phase: string, id = requestId) => act(async () => {
+            await emit("member-login-progress", {requestId: id, phase, done: 25, total: 100});
+        });
+        await report("estimate", "stale");
+        expect(screen.queryByRole("progressbar")).toBeNull();
+        await report("exchange");
+        expect(screen.getByRole("status")).toHaveTextContent("已收到浏览器授权");
+        expect(screen.queryByText("重新打开浏览器")).toBeNull();
+        await report("space");
+        expect(screen.getByRole("status")).toHaveTextContent("正在检查同步空间");
+        await report("estimate");
+        expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "25");
+        expect(screen.getByText(/已检查 25 \/ 100/)).toBeVisible();
+        expect(screen.getByText("取消登录")).toBeEnabled();
+        reject(new Error("本机容量预估失败，原连接未更改"));
+        expect(await screen.findByRole("alert")).toHaveTextContent("原连接未更改");
+        await report("estimate");
+        expect(screen.queryByRole("progressbar")).toBeNull();
+        fireEvent.click(screen.getByText("登录或注册"));
+        expect(await screen.findByPlaceholderText("粘贴已有空间密钥")).toBeVisible();
     });
     it("reopens the same login and ignores a callback after cancellation", async () => {
         let complete!: (value: typeof details) => void;

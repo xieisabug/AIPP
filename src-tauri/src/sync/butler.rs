@@ -571,6 +571,25 @@ pub(super) fn encode_positions(
     fields: &mut Map<String, JsonValue>,
     refs: &mut Map<String, JsonValue>,
 ) -> Result<(), String> {
+    encode_positions_with(conn, kind, fields, refs, true)
+}
+
+pub(super) fn preview_positions(
+    conn: &Connection,
+    kind: &str,
+    fields: &mut Map<String, JsonValue>,
+    refs: &mut Map<String, JsonValue>,
+) -> Result<(), String> {
+    encode_positions_with(conn, kind, fields, refs, false)
+}
+
+fn encode_positions_with(
+    conn: &Connection,
+    kind: &str,
+    fields: &mut Map<String, JsonValue>,
+    refs: &mut Map<String, JsonValue>,
+    persist: bool,
+) -> Result<(), String> {
     let is_memory_source_kind =
         matches!(kind, "conversation.butler_memory" | "conversation.butler_memory_source");
     let group_column = if is_memory_source_kind { "source_group_id" } else { "group_id" };
@@ -582,19 +601,28 @@ pub(super) fn encode_positions(
     };
     for &column in positions(kind) {
         let Some(seq) = field_as_i64(fields, column).filter(|n| *n > 0) else { continue };
-        conn.execute(
-            "INSERT INTO butler_group_position VALUES(?1,?2,?2,lower(hex(randomblob(16))))
-            ON CONFLICT(group_id,local_seq) DO NOTHING",
-            params![group, seq],
-        )
-        .map_err(|e| e.to_string())?;
-        let (wire, uid): (i64, String) = conn
+        if persist {
+            conn.execute(
+                "INSERT INTO butler_group_position VALUES(?1,?2,?2,lower(hex(randomblob(16))))
+                ON CONFLICT(group_id,local_seq) DO NOTHING",
+                params![group, seq],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let position: Option<(i64, String)> = conn
             .query_row(
                 "SELECT wire_seq,uid FROM butler_group_position WHERE group_id=?1 AND local_seq=?2",
                 params![group, seq],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
+            .optional()
             .map_err(|e| e.to_string())?;
+        let (wire, uid) = match position {
+            Some(position) => position,
+            // A new position would receive 16 hex-encoded bytes on its first real sync.
+            None if !persist => (seq, "0".repeat(32)),
+            None => return Err("无法读取已保存的群聊位置".into()),
+        };
         fields.insert(column.into(), json!(wire));
         refs.insert(column.into(), json!(uid));
     }
