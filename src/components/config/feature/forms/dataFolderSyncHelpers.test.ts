@@ -284,6 +284,20 @@ describe("dataFolderSyncHelpers", () => {
         expect(formatRecentSyncError({ last_error: error, failed_outbox_count: 2 })).toBe(error);
     });
 
+    it("should distinguish a running worker from a successful connection when a push is interrupted", () => {
+        const interrupted = {
+            mode: "self_hosted" as const, running: true, connected: false, syncing: false,
+            pending_outbox_count: 38954, pushing_outbox_count: 100, failed_outbox_count: 0, server_cursor: 0,
+            last_error: "推送同步变更失败: peer closed connection without sending TLS close_notify",
+        };
+        expect(formatSyncConnectionState(interrupted)).toBe("等待重试");
+        expect(formatSyncStatusMetrics(interrupted)[1]).toEqual({ label: "待确认", value: 100 });
+        expect(formatRecentSyncError(interrupted)).toContain("上传连接中断");
+        expect(formatRecentSyncError({ last_error: "推送同步变更失败: operation timed out" })).toContain("上传超时");
+        expect(formatSyncConnectionState({ ...interrupted, syncing: true })).toBe("同步中");
+        expect(formatSyncConnectionState({ ...interrupted, last_error: null, connected: true })).toBe("已连接");
+    });
+
     it("formatRecentSyncError softens stale outbox HTTP errors", () => {
         expect(
             formatRecentSyncError({

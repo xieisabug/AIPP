@@ -95,6 +95,7 @@ export type SyncStatusSummaryInput = {
     connected: boolean;
     running: boolean;
     paused?: boolean;
+    last_error?: string | null;
     pending_outbox_count: number;
     pushing_outbox_count?: number;
     failed_outbox_count: number;
@@ -122,11 +123,20 @@ export function formatDanglingFkStatusText(
     return null;
 }
 
-export type SyncStatusMetricLabel = "待推送" | "推送中" | "失败" | "无法应用" | "游标";
+export type SyncStatusMetricLabel = "待推送" | "推送中" | "待确认" | "失败" | "无法应用" | "游标";
 
 export interface SyncStatusMetric {
     label: SyncStatusMetricLabel;
     value: number;
+}
+
+function uploadInterruption(error?: string | null): string | null {
+    if (!error?.startsWith("推送同步变更失败")) return null;
+    if (/close_notify|unexpected[ _-]?eof|connection reset|connection closed/i.test(error)) {
+        return "上传连接中断";
+    }
+    if (/timed out|timeout|超时/i.test(error)) return "上传超时";
+    return null;
 }
 
 /** Connection-state label only. Queue counters are separate metrics, not a sentence. */
@@ -139,6 +149,9 @@ export function formatSyncConnectionState(status: SyncStatusSummaryInput | null 
     }
     if (status.syncing) {
         return "同步中";
+    }
+    if (!status.paused && !status.connected && status.last_error) {
+        return status.running && uploadInterruption(status.last_error) ? "等待重试" : "同步异常";
     }
     if (status.connected || status.running || status.paused) {
         return "已连接";
@@ -153,7 +166,11 @@ export function formatSyncStatusMetrics(status: SyncStatusSummaryInput | null | 
     }
     return [
         { label: "待推送", value: status.pending_outbox_count },
-        { label: "推送中", value: status.pushing_outbox_count ?? 0 },
+        {
+            label: !status.syncing && status.pushing_outbox_count && uploadInterruption(status.last_error)
+                ? "待确认" : "推送中",
+            value: status.pushing_outbox_count ?? 0,
+        },
         { label: "失败", value: status.failed_outbox_count },
         { label: "无法应用", value: status.dead_letter_count ?? 0 },
         { label: "游标", value: status.server_cursor },
@@ -274,6 +291,10 @@ export function formatRecentSyncError(input: {
     }
     const failed = input.failed_outbox_count ?? 0;
     const raw = (input.last_error || "").trim();
+    const interruption = uploadInterruption(raw);
+    if (interruption) {
+        return `${interruption}，本机数据已保留。下次同步时会重试未确认的变更。`;
+    }
     if (!raw) {
         return !input.syncing && failed > 0 ? `有 ${failed} 条待重试` : "无";
     }

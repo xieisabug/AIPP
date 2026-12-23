@@ -93,6 +93,8 @@ function connectionStateDotClass(state: string): string {
         case "同步中":
             return "bg-primary";
         case "未连接":
+        case "等待重试":
+        case "同步异常":
             return "bg-amber-500";
         default:
             return "bg-muted-foreground";
@@ -611,6 +613,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
         { label: "上次同步时间", value: formatLastSyncAt(status?.last_sync_at) },
         {
             label: "最近错误",
+            detail: status?.last_error,
             value: formatRecentSyncError({
                 last_error: status?.last_error,
                 failed_outbox_count: status?.failed_outbox_count,
@@ -828,6 +831,12 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                                                 </div>
                                                 <div className="break-words whitespace-pre-wrap rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
                                                     {item.value}
+                                                    {item.detail && item.detail !== item.value && item.detail.startsWith("推送同步变更失败") && (
+                                                        <details className="mt-1 text-xs">
+                                                            <summary className="cursor-pointer">技术详情</summary>
+                                                            <p className="mt-1 break-all">{item.detail}</p>
+                                                        </details>
+                                                    )}
                                                 </div>
                                             </div>
                                         ))}
