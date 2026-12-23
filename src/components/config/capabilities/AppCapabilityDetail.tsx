@@ -131,6 +131,7 @@ export default function AppCapabilityDetail(props: AppDetailProps) {
         <ConfirmDialog isOpen={confirmDisconnect} title="断开连接" confirmText={d.disconnectDescription} confirmLabel="断开连接" busy={!!d.busy}
             onCancel={() => setConfirmDisconnect(false)}
             onConfirm={() => { setConfirmDisconnect(false); if (connection) void d.disconnect(connection.server_id); }} />
+        {d.renameDialog}
         {d.removeDialog}
         {d.refreshDialog}
     </>;

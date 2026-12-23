@@ -39,6 +39,17 @@ describe("buildInstalledModel", () => {
         usage: { skills: { "agents:mine": [1, 2] }, servers: { "1": [1, 2], "3": [4] } },
     });
 
+    it("uses the same readable names for installed rows and attention items, leaving custom names intact", () => {
+        const input = [connection(12, "auth_required"), connection(5, "available")];
+        const result = buildInstalledModel({
+            servers: [server(12, "Notion · 85c403f1"), server(5, "Notion · aabbccdd"), server(9, "本地 · deadbeef")],
+            connections: input.map(c => ({ ...c, label: "Notion", definition: { ...c.definition, name: "Notion" } })),
+            receipts: [], catalogs: [], skills: [],
+        });
+        expect(result.apps.map(row => row.name)).toEqual(["Notion · 连接 2", "Notion · 连接 1", "本地 · deadbeef"]);
+        expect(result.needs[0].name).toBe("Notion · 连接 2");
+    });
+
     it("lists connection problems and pack updates as needs", () => {
         expect(model.needs.map((n) => [n.kind, n.name, n.label, n.action])).toEqual([
             ["connection", "Notion", "需要重新登录", "连接"],

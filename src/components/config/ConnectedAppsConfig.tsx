@@ -1,3 +1,4 @@
+import { connectionNames } from './apps/connectionNames';
 import { ConfigSheetBody } from "@/components/common/ConfigSaveFooter";
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -140,6 +141,7 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
     };
     const connectionOf = useMemo(() => new Map(connections.map(c => [c.server_id, c])), [connections]);
     const official = (source?: PluginSource | null): OfficialIcon | undefined => pluginCatalog?.entries.find(entry => sourceMatches(entry.source, source));
+    const names = connectionNames(connections);
     const matches = (text: string) => text.toLowerCase().includes(query.trim().toLowerCase());
     const serverStatus = (server: MCPServer) => displayStatus(server, connectionOf.get(server.id), !mobile || isMobileExecutableMcpServer(server), checks.find(c => c.server_id === server.id));
     const appStatus = (app: DirectoryCard) => aggregateStatus(connections
@@ -158,8 +160,8 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
     const filteredServers = listedServers
         .filter(server => {
             if (category !== ALL && category !== serverKind(server)) return false;
-            const label = connectionOf.get(server.id)?.label ?? '';
-            if (matches(`${server.name} ${server.description ?? ''} ${label}`)) return true;
+            const name = names.get(server.id) ?? server.name;
+            if (matches(`${name} ${server.description ?? ''}`)) return true;
             return officeGroup?.operation.id === server.id
                 && matches(`${officeGroup.office.name} ${officeGroup.office.description ?? ''} ${OFFICE_EDIT_TOOL}`);
         })
@@ -216,7 +218,7 @@ export default function ConnectedAppsConfig({ navigateTo }: { navigateTo?: (menu
                         const summary = toolSummary(listedTools.get(server.id), server, connection);
                         const open = () => setSelection({ kind: 'server', serverId: server.id });
                         const icon = <AppIcon size="sm" builtinCommand={server.is_builtin ? server.command : undefined} icon={apps.find(app => app.id === connection?.app_id)?.icon ?? connection?.definition.icon} official={official(connection?.definition.plugin_source)} />;
-                        const name = connection?.label ?? server.name;
+                        const name = names.get(server.id) ?? server.name;
                         if (mobile) return <MobileCatalogRow key={server.id} name={name} icon={icon} onOpen={open}
                             description={status.tone === 'ok' ? connection?.definition.description || server.description || status.label : status.label}
                             trailing={<CatalogRowAction icon={ChevronRight} label={`管理 ${name}`} onClick={open} />} />;

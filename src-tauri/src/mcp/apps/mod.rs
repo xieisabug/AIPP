@@ -189,11 +189,11 @@ pub async fn list_app_connections(app_handle: tauri::AppHandle) -> Result<Vec<Ap
         Ok::<_, String>((crate::sync::credential_sync_state(&vault_app), crate::sync::vault::stored_references(&vault_app)?))
     }).await.map_err(|e| format!("读取凭据状态失败: {e}"))??;
     let db = db(&app_handle)?;
-    let mut statement = db.conn.prepare("SELECT c.server_id,c.app_id,c.definition,c.label,c.config,c.status,c.error,c.verified_session,c.credential_ref FROM app_connection c JOIN mcp_server s ON s.id=c.server_id").map_err(|e| e.to_string())?;
-    let rows = statement.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?, r.get::<_, Option<String>>(8)?))).map_err(|e| e.to_string())?;
+    let mut statement = db.conn.prepare("SELECT c.server_id,c.app_id,c.definition,c.label,c.config,c.status,c.error,c.verified_session,c.credential_ref,c.request_id FROM app_connection c JOIN mcp_server s ON s.id=c.server_id").map_err(|e| e.to_string())?;
+    let rows = statement.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, String>(9)?))).map_err(|e| e.to_string())?;
     let mut result = Vec::new();
     for row in rows {
-        let (server_id, app_id, raw, label, config, mut status, mut error, session, reference) = row.map_err(|e| e.to_string())?;
+        let (server_id, app_id, raw, label, config, mut status, mut error, session, reference, request_id) = row.map_err(|e| e.to_string())?;
         if status == "connecting" && session.as_deref() != Some(SESSION.as_str()) {
             status = "auth_required".into();
             error = Some("上次连接未完成，请重新连接".into());
@@ -201,11 +201,50 @@ pub async fn list_app_connections(app_handle: tauri::AppHandle) -> Result<Vec<Ap
         if status == "available" && session.as_deref() != Some(SESSION.as_str()) { status = "unchecked".into(); }
         let mut definition:AppDefinition=serde_json::from_str(&raw).map_err(|e| format!("连接 {server_id} 的应用描述损坏：{e}"))?;
         definition.tool_summaries.clear();
+        let label = connection_label(&app_id, &definition.name, &request_id, label);
         result.push(AppConnection { server_id, app_id, definition, label,
             config: serde_json::from_str(&config).map_err(|e| format!("连接 {server_id} 的配置损坏：{e}"))?, status, error, credential_status: Some(credential_status.clone()),
             credential_on_device: reference.map(|r| stored.contains(&r)), credential_sync: credential_sync.to_string() });
     }
     Ok(result)
+}
+
+// Older stdio packs copied the internal server name into the user label.
+// Match the complete generated value so a user label ending in hex is left intact.
+fn connection_label(app_id: &str, app_name: &str, request_id: &str, label: String) -> String {
+    if let Some((_, endpoint)) = app_id.strip_prefix("agent-plugin:").and_then(|s| s.split_once(':')) {
+        if uuid::Uuid::parse_str(request_id).is_ok()
+            && label == format!("{app_name} · {endpoint} · {}", &request_id[..8])
+        {
+            return app_name.to_owned();
+        }
+    }
+    label
+}
+
+fn save_connection_label(conn: &Connection, server_id: i64, app_id: &str, label: &str) -> Result<(), String> {
+    let label = label.trim();
+    if label.is_empty() || label.chars().count() > 80 || label.chars().any(char::is_control) {
+        return Err("请填写不超过 80 个字符的单行连接名称".into());
+    }
+    // Keep the internal MCP name, authorization generation and tool bindings unchanged.
+    let changed = conn.execute(
+        "UPDATE app_connection SET label=?1 WHERE server_id=?2 AND app_id=?3",
+        params![label, server_id, app_id],
+    ).map_err(|e| e.to_string())?;
+    if changed == 0 { return Err("找不到此应用连接，请刷新后重试".into()); }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn rename_app_connection(
+    app_handle: tauri::AppHandle, server_id: i64, app_id: String, label: String,
+) -> Result<(), String> {
+    let _change = CHANGE_LOCK.lock().await;
+    save_connection_label(&db(&app_handle)?.conn, server_id, &app_id, &label)?;
+    let _ = app_handle.emit("mcp_state_changed", ());
+    crate::sync::schedule_sync_after_local_change(&app_handle);
+    Ok(())
 }
 
 pub fn set_status(app: &tauri::AppHandle, id: i64, status: &str, error: Option<&str>) -> Result<(), String> {

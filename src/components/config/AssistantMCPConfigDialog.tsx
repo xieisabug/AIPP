@@ -1,3 +1,5 @@
+import type { AppConnection } from "@/data/ConnectedApp";
+import { connectionNames } from "./apps/connectionNames";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import { visibleSearchTools } from "@/lib/mobileUnsupported";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
@@ -53,6 +55,7 @@ const AssistantMCPConfigDialog: React.FC<AssistantMCPConfigDialogProps> = ({
     onConfigChange
 }) => {
     const isMobilePlatform = useIsMobilePlatform();
+    const [names, setNames] = useState(new Map<number, string>());
     const [availableServers, setAvailableServers] = useState<MCPServerInfo[]>([]);
     const [expandedServers, setExpandedServers] = useState<Set<number>>(new Set());
     const [serverTools, setServerTools] = useState<Map<number, MCPToolInfo[]>>(new Map());
@@ -103,12 +106,13 @@ const AssistantMCPConfigDialog: React.FC<AssistantMCPConfigDialogProps> = ({
         if (!isOpen) return;
 
         try {
-            const serversWithTools = await invoke<(MCPServerInfo & { tools: MCPToolInfo[] })[]>(
-                'get_assistant_mcp_servers_with_tools',
-                { assistantId }
-            );
+            const [serversWithTools, connections] = await Promise.all([
+                invoke<(MCPServerInfo & { tools: MCPToolInfo[] })[]>('get_assistant_mcp_servers_with_tools', { assistantId }),
+                invoke<AppConnection[]>('list_app_connections').catch(() => []),
+            ]);
 
             if (!isCurrent()) return;
+            setNames(connectionNames(connections));
             // 提取服务器信息
             const servers = serversWithTools.map(server => ({
                 id: server.id,
@@ -318,11 +322,11 @@ const AssistantMCPConfigDialog: React.FC<AssistantMCPConfigDialogProps> = ({
     const filteredServers = useMemo(() => {
         if (!searchQuery.trim()) return availableServers;
         return availableServers.filter(server => {
-            if (PinyinFilter.matches(server.name, searchQuery)) return true;
+            if (PinyinFilter.matches(names.get(server.id) ?? server.name, searchQuery)) return true;
             const tools = visibleServerTools.get(server.id) || [];
             return tools.some(tool => PinyinFilter.matches(tool.name, searchQuery));
         });
-    }, [availableServers, visibleServerTools, searchQuery, pinyinReady]);
+    }, [availableServers, names, visibleServerTools, searchQuery, pinyinReady]);
 
     // 统计有效启用的工具数量：只有服务器启用时，其工具才算有效启用
     const totalEnabledTools = Array.from(visibleServerTools.entries())
@@ -391,7 +395,7 @@ const AssistantMCPConfigDialog: React.FC<AssistantMCPConfigDialogProps> = ({
                                                                 )}
                                                             </div>
                                                             <div className="min-w-0 flex-1">
-                                                                <div className="font-medium text-foreground break-all">{server.name}</div>
+                                                                <div className="font-medium text-foreground break-all">{names.get(server.id) ?? server.name}</div>
                                                                 <div className="text-sm text-muted-foreground">
                                                                     {server.is_enabled ? '已启用' : '已禁用'}
                                                                     {serverToolsList.length > 0 && ` • ${enabledToolsCount}/${serverToolsList.length} 工具已启用`}

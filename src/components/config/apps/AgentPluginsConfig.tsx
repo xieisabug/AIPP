@@ -1,3 +1,4 @@
+import { connectionNames } from './connectionNames';
 import { displayStatus } from './appStatus';
 import { useConnectionRefresh } from './useConnectionRefresh';
 
@@ -86,6 +87,7 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
     const current = preview && installed.find(r => r.preview.key === preview.key);
     const connection = connections.find(c => c.server_id === serverId);
 
+    const names = connectionNames(connections);
     const toolUpdate = connection?.status === 'error' && displayStatus(servers.find(s => s.id === serverId), connection).tone === 'update';
 
     const reload = async () => {
@@ -229,9 +231,9 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
                         try { await invoke('verify_app_connection', {serverId: id}); setTools(await invoke<MCPServerTool[]>('get_mcp_server_tools', {serverId: id})); }
                         finally { await reload(); }
                     })}>启动并检测工具</Button></div>}
-                {matching.map(server => <Button key={server.id} variant={serverId === server.id ? 'secondary' : 'outline'} className="mr-2" onClick={() => { setServerId(server.id); setStdio(undefined); setEnvironment('{}'); setDefinition(undefined); }}>{server.name} · 使用已有连接</Button>)}
+                {matching.map(server => <Button key={server.id} variant={serverId === server.id ? 'secondary' : 'outline'} className="mr-2" onClick={() => { setServerId(server.id); setStdio(undefined); setEnvironment('{}'); setDefinition(undefined); }}>{names.get(server.id) ?? server.name} · 使用已有连接</Button>)}
                 {definition && <AppConnectForm key={`${definition.id}:${editingConnection?.server_id ?? 'new'}:${formGeneration}`} app={definition} connection={editingConnection} onConnected={id => { setServerId(id); void reload().catch(e => setError(String(e))); onChanged(); }} />}
-                {connection && <div className="space-y-2 rounded-lg border p-3"><p className="text-sm">{connection.label} · {toolUpdate ? '工具有更新' : connectionStatus(connection.status)}</p>{connection.error && !toolUpdate && <p className="text-sm text-destructive">{connection.error}</p>}<div className="flex flex-wrap gap-2">
+                {connection && <div className="space-y-2 rounded-lg border p-3"><p className="text-sm">{names.get(connection.server_id)} · {toolUpdate ? '工具有更新' : connectionStatus(connection.status)}</p>{connection.error && !toolUpdate && <p className="text-sm text-destructive">{connection.error}</p>}<div className="flex flex-wrap gap-2">
                     {connection.status === 'connecting' && <Button size="sm" variant="outline" onClick={() => void run('正在打开授权页面…', async () => { const url = await invoke<string | null>('get_app_authorization_url', { serverId }); if (!url) throw new Error('授权已结束，请重新登录'); await openUrl(url); })}>继续授权</Button>}
                     <Button size="sm" variant="outline" disabled={!!busy} onClick={() => {
                         if (connection.definition.connection.transport === 'stdio') {

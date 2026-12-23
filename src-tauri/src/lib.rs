@@ -1668,6 +1668,7 @@ pub fn run() {
             crate::mcp::apps::bundles::set_agent_plugin_assistant,
             crate::mcp::apps::bundles::get_agent_plugin_assistants,
             crate::mcp::apps::list_app_connections,
+            crate::mcp::apps::rename_app_connection,
             crate::mcp::apps::connect_catalog_app,
             crate::mcp::apps::verify_app_connection,
             crate::mcp::apps::disconnect_app_connection,

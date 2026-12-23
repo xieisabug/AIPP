@@ -59,6 +59,37 @@ fn test_apps_credential_binding_rejects_endpoint_change() {
 }
 
 #[test]
+fn test_rename_app_connection_only_changes_target_label() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE mcp_server(id INTEGER PRIMARY KEY,name TEXT);
+        INSERT INTO mcp_server VALUES(1,'Box · 12345678'),(2,'Box · abcd1234');").unwrap();
+    init(&conn).unwrap();
+    conn.execute_batch("INSERT INTO app_connection(server_id,request_id,app_id,definition,label,config,status,credential_ref,verified_session)
+        VALUES(1,'req1','box','{}','Box','{}','available','ref','session'),(2,'req2','box','{}','Box','{}','disconnected',NULL,NULL);").unwrap();
+    for invalid in ["  ", "one\ntwo", &"名".repeat(81)] {
+        assert!(save_connection_label(&conn, 1, "box", invalid).is_err());
+    }
+    assert!(save_connection_label(&conn, 1, "other", "工作").is_err());
+    assert!(save_connection_label(&conn, 3, "box", "工作").is_err());
+    save_connection_label(&conn, 1, "box", " 工作账号 ").unwrap();
+    assert!(conn.query_row("SELECT label='工作账号' AND request_id='req1' AND credential_ref='ref'
+        AND verified_session='session' AND status='available' AND name='Box · 12345678'
+        FROM app_connection JOIN mcp_server ON server_id=mcp_server.id WHERE server_id=1",
+        [], |r| r.get::<_, bool>(0)).unwrap());
+    assert!(conn.query_row("SELECT label='Box' AND status='disconnected' FROM app_connection WHERE server_id=2",
+        [], |r| r.get::<_, bool>(0)).unwrap());
+}
+
+#[test]
+fn test_connection_label_only_hides_the_generated_pack_suffix() {
+    let id = "abcd1234-0000-4000-8000-000000000000";
+    let label = |s: &str| connection_label("agent-plugin:pack:cli", "Box", id, s.to_owned());
+    assert_eq!(label("Box · cli · abcd1234"), "Box");
+    assert_eq!(label("Box · cli · deadbeef"), "Box · cli · deadbeef");
+    assert_eq!(label("工作 · abcd1234"), "工作 · abcd1234");
+}
+
+#[test]
 fn test_apps_metadata_keeps_existing_servers_and_enforces_single_instance() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE mcp_server(id INTEGER PRIMARY KEY,name TEXT); INSERT INTO mcp_server VALUES(1,'legacy');").unwrap();

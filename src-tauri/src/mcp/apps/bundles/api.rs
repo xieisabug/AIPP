@@ -301,15 +301,19 @@ pub async fn connect_agent_plugin_stdio(app_handle: tauri::AppHandle, key: Strin
     let _change = super::super::CHANGE_LOCK.lock().await;
     let db = super::super::db(&app_handle)?;
     let app_id = format!("agent-plugin:{key}:{server_name}");
+    let mut label = r.preview.name.clone();
     if let Some(id) = server_id {
-        let owned: bool = db.conn.query_row("SELECT EXISTS(SELECT 1 FROM app_connection WHERE server_id=?1 AND app_id=?2)",rusqlite::params![id,app_id],|r|r.get(0)).map_err(|e|e.to_string())?;
-        if !owned { return Err("不能覆盖其他插件的连接".into()); }
+        let (old_request, old_label): (String, String) = db.conn.query_row(
+            "SELECT request_id,label FROM app_connection WHERE server_id=?1 AND app_id=?2",
+            rusqlite::params![id,app_id], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).map_err(|_| "不能覆盖其他插件的连接".to_string())?;
+        label = super::super::connection_label(&app_id, &r.preview.name, &old_request, old_label);
     }
     let reference = uuid::Uuid::new_v4().to_string();
     let binding = runtime::Binding { key, name: server_name.clone(), digest: r.preview.digest.clone(), reference: reference.clone() };
     let endpoint = runtime::endpoint(&binding);
     let command = format!("{}{}",runtime::PREFIX,serde_json::to_string(&binding).map_err(|e|e.to_string())?);
-    let label = format!("{} · {} · {}",r.preview.name,server_name,&reference[..8]);
+    let server_label = format!("{} · {} · {}",r.preview.name,server_name,&reference[..8]);
     let definition = AppDefinition { tool_summaries: Default::default(), plugin_source: Some(r.preview.source.clone()), id: app_id.clone(), version:r.preview.version, name:r.preview.name, description:r.preview.description,
         publisher:r.preview.publisher, category:"Agent 插件".into(), icon:None, homepage:None, notice:"本地 stdio 服务；环境变量保存在加密凭据库。".into(),
         platforms:vec!["windows".into(),"macos".into(),"linux".into()], fields:vec![],skill_ids:vec![],
@@ -317,9 +321,9 @@ pub async fn connect_agent_plugin_stdio(app_handle: tauri::AppHandle, key: Strin
     let transaction = db.conn.unchecked_transaction().map_err(|e|e.to_string())?;
     let id = if let Some(id) = server_id {
         db.conn.execute("INSERT OR IGNORE INTO app_credential_cleanup(reference,server_id) SELECT credential_ref,server_id FROM app_connection WHERE server_id=?1 AND credential_ref IS NOT NULL",[id]).map_err(|e|e.to_string())?;
-        db.update_mcp_server_with_builtin(id,&label,Some(&definition.description),"stdio",Some(&command),None,None,None,Some(60000),false,false,false,false).map_err(|e|e.to_string())?; id
+        db.update_mcp_server_with_builtin(id,&server_label,Some(&definition.description),"stdio",Some(&command),None,None,None,Some(60000),false,false,false,false).map_err(|e|e.to_string())?; id
     } else {
-        db.upsert_mcp_server_with_builtin(&label,Some(&definition.description),"stdio",Some(&command),None,None,None,Some(60000),false,false,false,true,false).map_err(|e|e.to_string())?
+        db.upsert_mcp_server_with_builtin(&server_label,Some(&definition.description),"stdio",Some(&command),None,None,None,Some(60000),false,false,false,true,false).map_err(|e|e.to_string())?
     };
     db.conn.execute("INSERT INTO app_connection(server_id,request_id,app_id,definition,label,config,credential_ref,status) VALUES(?1,?2,?3,?4,?5,'{}',?2,'unchecked') ON CONFLICT(server_id) DO UPDATE SET request_id=excluded.request_id,definition=excluded.definition,label=excluded.label,credential_ref=excluded.credential_ref,status='unchecked',error=NULL",
         rusqlite::params![id,reference,app_id,serde_json::to_string(&definition).map_err(|e|e.to_string())?,label]).map_err(|e|e.to_string())?;

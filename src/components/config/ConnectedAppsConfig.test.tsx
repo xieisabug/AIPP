@@ -164,7 +164,7 @@ describe('ConnectedAppsConfig', () => {
         const user = userEvent.setup();
         render(<ConnectedAppsConfig />);
         await user.click(await screen.findByRole('button', { name: /笔记服务/ }));
-        expect(screen.getByRole('heading', {name:'工作笔记'})).toBeInTheDocument();
+        expect(screen.getByRole('heading', {name:'笔记服务 · 工作笔记'})).toBeInTheDocument();
         await user.click(screen.getByRole('tab', { name: /^工具/ }));
         expect(await screen.findByText('管理实例 21')).toBeInTheDocument();
         expect(screen.queryByText('连接凭据仅在本机加密保存')).not.toBeInTheDocument();

@@ -8,9 +8,9 @@ type Account = { id: string; label: string };
 type Challenge = { image?: string; url?: string; pending: boolean; retry_after: number };
 type Detection = {target:string; compatible:string | null; mismatch?:string; login_unavailable?:string | null; local_tools?:string[]};
 type Setup = { url?: string; done: boolean; error?: string };
-type Props = { app: AppDefinition; serverId?: number; localConnection?: boolean; onConnected: (id:number) => void };
+type Props = { app: AppDefinition; serverId?: number; alias?: string; localConnection?: boolean; onConnected: (id:number) => void };
 
-export default function ManagedCliConnect({ app, serverId, localConnection, onConnected }: Props) {
+export default function ManagedCliConnect({ app, serverId, alias, localConnection, onConnected }: Props) {
     const [detection, setDetection] = useState<Detection>();
     const existing = detection?.compatible;
     const local = localConnection ?? !!detection?.local_tools?.length;
@@ -122,7 +122,7 @@ export default function ManagedCliConnect({ app, serverId, localConnection, onCo
     async function connect(id = binding) {
         if (!local && !account) return;
         const result = await invoke<{server_id:number}>('connect_catalog_app', { request: {
-            app_id: app.id, request_id: id, label: local ? `${app.name} · 本地工具` : `${app.name} · ${account!.label}`,
+            app_id: app.id, request_id: id, label: alias || `${app.name} · ${local ? '本地工具' : account!.label}`,
             values: local ? { mode: 'local' } : { account_id: account!.id }, server_id: serverId ?? null,
         } });
         sessionStorage.removeItem(storageKey);

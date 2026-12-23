@@ -36,8 +36,8 @@ describe('local MCP setup', () => {
     });
     it('can open a disabled match without starting it', async () => {
         const select = vi.fn();
-        vi.mocked(invoke).mockResolvedValueOnce({...ready,matches:[{id:3,name:'旧连接',enabled:false}]});
-        render(<LocalMcpConnect app={app} onConnected={vi.fn()} onSelect={select} />);
+        vi.mocked(invoke).mockResolvedValueOnce({...ready,matches:[{id:3,name:'剪映 · 7548abcd',enabled:false}]});
+        render(<LocalMcpConnect app={app} names={new Map([[3,'旧连接']])} onConnected={vi.fn()} onSelect={select} />);
         fireEvent.click(await screen.findByText('旧连接（已停用）'));
         expect(select).toHaveBeenCalledWith(3);
         expect(invoke).toHaveBeenCalledTimes(1);

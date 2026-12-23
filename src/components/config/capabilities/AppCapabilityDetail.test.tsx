@@ -54,6 +54,35 @@ describe('AppCapabilityDetail', () => {
         expect(await screen.findByText(/删除「公司知识库」的连接/)).toBeInTheDocument();
     });
 
+    it('renames the chosen connection without reconnecting, and allows retry after a failed save', async () => {
+        const connections = [8, 18].map(server_id => ({
+            server_id, app_id: definition.id, label: definition.name, definition, status: 'available', config: {},
+        }));
+        const refresh = vi.fn(async () => {});
+        let fail = true;
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === 'rename_app_connection' && fail) throw new Error('写入失败');
+            return [];
+        });
+        renderDetail({ kind: 'server', serverId: 8 }, { connections, refresh });
+        expect(screen.getByRole('heading', { name: '笔记服务 · 连接 1' })).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: '重命名连接' }));
+        const input = screen.getByRole('textbox', { name: '连接名称' });
+        const save = screen.getByRole('button', { name: '保存' });
+        fireEvent.change(input, { target: { value: '  ' } });
+        expect(save).toBeDisabled();
+        fireEvent.change(input, { target: { value: ' 工作账号 ' } });
+        fireEvent.click(save);
+        expect(await screen.findByRole('alert')).toHaveTextContent('写入失败');
+        expect(refresh).not.toHaveBeenCalled();
+        fail = false;
+        fireEvent.click(save);
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+        expect(invoke).toHaveBeenCalledWith('rename_app_connection', { serverId: 8, appId: 'notes', label: '工作账号' });
+        expect(invoke).not.toHaveBeenCalledWith('connect_catalog_app', expect.anything());
+        expect(refresh).toHaveBeenCalledOnce();
+    });
+
     it('runs a connection test from the first management row and leaves the header clear', async () => {
         const connection = { server_id: 8, app_id: definition.id, label: definition.name, definition, status: 'available', config: {} };
         vi.mocked(invoke).mockImplementation(async command => command === 'preview_connection_refresh'

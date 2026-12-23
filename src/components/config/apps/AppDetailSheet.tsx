@@ -24,6 +24,8 @@ import AppStatusBadge from './AppStatusBadge';
 import LocalMcpConnect, { installCompanion } from './LocalMcpConnect';
 import ManagedCliConnect from './ManagedCliConnect';
 import AppConnectForm from './AppConnectForm';
+import { connectionIdentity, connectionNames } from './connectionNames';
+import RenameConnectionDialog from './RenameConnectionDialog';
 import SourceLink from '../capabilities/SourceLink';
 import AppAssistantAccess from './AppAssistantAccess';
 import AppRelatedSkills from './AppRelatedSkills';
@@ -72,6 +74,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
     // Connect view replaces the tabs: `connection` set = re-login/reconfigure of that instance.
     const [activeForm, setConnectView] = useState<{ connection?: AppConnection; update?: AppDefinition; generation: number }>();
     const [busy, setBusy] = useState('');
+    const [renaming, setRenaming] = useState<number>();
     const [removing, setRemoving] = useState<MCPServer>();
     const [justConnected, setJustConnected] = useState<number>();
 
@@ -116,7 +119,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
     const summary = server ? toolSummary(serverTools, server, connection) : undefined;
     const isCustom = !!server && !server.is_builtin && !connection;
 
-    const reset = () => { setTab('overview'); setConnectView(undefined); setBusy(''); };
+    const reset = () => { setRenaming(undefined); setTab('overview'); setConnectView(undefined); setBusy(''); };
     const go = (next?: Selection) => { reset(); onSelect(next); };
     const close = () => { reset(); setJustConnected(undefined); onSelect(undefined); void refresh().catch(() => {}); };
 
@@ -169,8 +172,9 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
         void refresh().then(() => onSelect({ kind: 'server', serverId: id })).catch(e => toast.error(String(e)));
     };
 
-    const title = connection?.label ?? app?.name ?? server?.name ?? (selection?.kind === 'plugin' ? selection.name : '应用详情');
-    const subtitle = connection ? [...new Set([app?.name, app?.publisher, app?.category])].filter(part => part && part !== title).join(' · ')
+    const names = connectionNames(connections);
+    const title = (connection && names.get(connection.server_id)) ?? app?.name ?? server?.name ?? (selection?.kind === 'plugin' ? selection.name : '应用详情');
+    const subtitle = connection ? [...new Set([app?.publisher, app?.category])].filter(part => part && part !== title).join(' · ')
         : server?.is_builtin ? '内置工具 · AIPP'
             : server ? `自定义 MCP · ${server.transport_type}`
                 : app ? [app.publisher, app.category, app.version && `版本 ${app.version}`].filter(Boolean).join(' · ')
@@ -233,6 +237,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
     /** Secondary actions as data: the sheet renders a dropdown, the desktop page the 管理 card. */
     const menuActions: MenuAction[] = [];
     if (!connectView) {
+        if (connection) menuActions.push({ key: 'rename', label: '重命名连接', disabled: !!busy, onSelect: () => setRenaming(connection.server_id) });
         if (server && !server.is_builtin) menuActions.push({ key: 'share', label: '复制分享配置', onSelect: () => void run('正在复制…', async () => {
             const publicUrl = !connection && server.transport_type === 'http' ? await invoke<string|null>('public_connection_endpoint',{serverId:server.id}) : undefined;
             const directoryId = directoryCards?.find(card => sourceMatches(card.source, connection?.definition.plugin_source))?.id;
@@ -305,7 +310,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
             <div className="divide-y rounded-lg border">{matching.map(item => {
                 const itemServer = servers.find(s => s.id === item.server_id);
                 return <button key={item.server_id} type="button" className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/40" onClick={() => go({ kind: 'server', serverId: item.server_id })}>
-                    <span className="min-w-0 flex-1 truncate text-sm">{item.label}</span>
+                    <span className="min-w-0 flex-1 truncate text-sm">{names.get(item.server_id)}</span>
                     <AppStatusBadge status={displayStatus(itemServer, item)} />
                 </button>;
             })}</div>
@@ -344,15 +349,16 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
     const connectViewContent = connectView && app && <div className="space-y-5">
         <Button variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={cancelConnect}><ArrowLeft className="h-4 w-4" />返回</Button>
         <div className="space-y-1">
-            <h3 className="text-base font-semibold">{connectView.connection ? `重新配置「${connectView.connection.label}」` : `连接 ${app.name}`}</h3>
+            <h3 className="text-base font-semibold">{connectView.connection ? `重新配置「${names.get(connectView.connection.server_id)}」` : `连接 ${app.name}`}</h3>
             {!connectView.connection && matching.length > 0 && <p className="text-sm text-muted-foreground">将新建一个独立连接，不影响已有的 {matching.length} 个连接。</p>}
         </div>
         {appSupported(app)
             ? localMcp
-                ? <LocalMcpConnect key={`${app.id}-${connectView.generation}`} app={app} connection={connectView.connection}
+                ? <LocalMcpConnect key={`${app.id}-${connectView.generation}`} app={app} connection={connectView.connection} names={names}
                     onConnected={onConnected} onSelect={id => { reset(); onSelect({ kind: 'server', serverId: id }); }} />
                 : app.connection.transport === 'managed_cli'
                 ? <ManagedCliConnect key={`${app.id}-${connectView.generation}`} app={app} serverId={connectView.connection?.server_id}
+                    alias={connectView.connection ? connectionIdentity(connectView.connection).alias : undefined}
                     localConnection={connectView.connection ? connectView.connection.config.mode === 'local' : undefined} onConnected={onConnected} />
                 : <AppConnectForm key={`${app.id}-${connectView.connection?.server_id ?? 'new'}-${connectView.generation}`} app={connectView.update ?? connectView.connection?.definition ?? catalogApp ?? app} updateDefinition={!!connectView.update} connection={connectView.connection} onConnected={onConnected} onCancel={cancelConnect} />
             : <p className="text-sm text-muted-foreground">当前平台不支持此应用的认证连接。</p>}
@@ -382,7 +388,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
     const connectionSettings = connection && server && <>
         <Panel title={localMcp || localCli ? '本地工具' : '账号与凭据'} description={localMcp ? '重新配置时会检测本机环境并确认安装版本。' : localCli ? '工具使用本机 CLI 内置资料。' : connection.definition.connection.transport === 'managed_cli' ? '登录凭据由本机 CLI 管理。' : connection.credential_status}>
             <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
-                <div className="space-y-0.5"><p>{connection.label}</p><p className="text-xs text-muted-foreground">{localCli ? '无需登录' : connection.definition.connection.transport === 'managed_cli' ? 'CLI 用户授权' : authLabel(connection.definition.connection.auth)}</p></div>
+                <div className="space-y-0.5"><p>{connectionIdentity(connection).account || title}</p><p className="text-xs text-muted-foreground">{localCli ? '无需登录' : connection.definition.connection.transport === 'managed_cli' ? 'CLI 用户授权' : authLabel(connection.definition.connection.auth)}</p></div>
                 {connection.definition.connection.transport !== 'stdio'
                     ? <Button size="sm" variant="outline" onClick={() => startConnect(connection)}>重新配置</Button>
                     : <Button size="sm" variant="outline" onClick={() => void openPluginConnection(connection.definition)}>管理能力包本地连接</Button>}
@@ -404,7 +410,10 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
             : <div className="flex justify-end"><Button size="sm" variant="outline" className="border-destructive/40 text-destructive hover:bg-destructive/5 hover:text-destructive" disabled={!!busy} onClick={() => void disconnect(connection.server_id)}>{busyIcon('正在断开连接…') ?? <Unplug className="h-4 w-4" />}断开连接</Button></div>}
     </Panel>;
 
-    const removeDialog = <ConfirmDialog isOpen={!!removing} title="删除连接" confirmText={`删除「${removing ? connections.find(c => c.server_id === removing.id)?.label ?? removing.name : ''}」的连接、工具配置和凭据。聊天历史、服务商账号、共享技能和其他连接会保留。`}
+    const renameDialog = connection && renaming === connection.server_id && <RenameConnectionDialog
+        key={connection.server_id} connection={connection} name={title}
+        onClose={() => setRenaming(undefined)} onSaved={refresh} />;
+    const removeDialog = <ConfirmDialog isOpen={!!removing} title="删除连接" confirmText={`删除「${removing ? names.get(removing.id) ?? removing.name : ''}」的连接、工具配置和凭据。聊天历史、服务商账号、共享技能和其他连接会保留。`}
         onCancel={() => { if (!busy) setRemoving(undefined); }}
         onConfirm={() => {
             if (!removing || busy) return;
@@ -417,7 +426,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
 
     return { tab, setTab, connectView, setConnectView, busy, setBusy, removing, setRemoving, justConnected, setJustConnected, catalogApp, matching, serverId, server, connection, app, localCli, pluginSource, official, pluginOverview, deviceSupported, check, status, serverTools, summary, isCustom, appSupported, quickConnect, cancelConnect, reset, go, close, run, startConnect, openPluginConnection, reconnect, continueAuthorization, verify, disconnect, enable, onConnected, title, subtitle, busyIcon, notice, menuActions, headerActions, appInfo, serverInfo, description, overview, connectViewContent, refreshDialog,
         primaryAction, testConnection, descriptionNode, builtinNote, unsupportedNotice, connectionsList, endpoints, localActions, pluginProps, includesContent, relatedSkills,
-        toolsContent, accessContent, connectionSettings, disconnectDescription, disconnectPanel, removeDialog };
+        toolsContent, accessContent, connectionSettings, disconnectDescription, disconnectPanel, renameDialog, removeDialog };
 }
 
 export type AppDetail = ReturnType<typeof useAppDetail>;
@@ -425,7 +434,7 @@ export type AppDetail = ReturnType<typeof useAppDetail>;
 export default function AppDetailSheet(props: AppDetailProps) {
     const { selection, apps } = props;
     const { tab, setTab, setJustConnected, server, connection, app, official, pluginOverview, status, summary, connectView, close, title, subtitle, notice, headerActions, overview, connectViewContent, refreshDialog,
-        toolsContent, accessContent, connectionSettings, disconnectPanel, removeDialog } = useAppDetail(props);
+        toolsContent, accessContent, connectionSettings, disconnectPanel, renameDialog, removeDialog } = useAppDetail(props);
     return <>
         <Sheet open={!!selection} onOpenChange={open => { if (!open) close(); }}>
             <SheetContent className="w-full gap-0 overflow-hidden p-0 wrap-anywhere sm:max-w-2xl">
@@ -463,6 +472,7 @@ export default function AppDetailSheet(props: AppDetailProps) {
                 </ConfigSheetBody>
             </SheetContent>
         </Sheet>
+        {renameDialog}
         {removeDialog}
         {refreshDialog}
     </>;

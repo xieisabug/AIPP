@@ -22,9 +22,10 @@ export async function installCompanion(app: AppDefinition) {
     await installPlugin(preview);
 }
 
-export default function LocalMcpConnect({ app, connection, onConnected, onSelect }: {
+export default function LocalMcpConnect({ app, connection, names, onConnected, onSelect }: {
     app: AppDefinition;
     connection?: AppConnection;
+    names?: ReadonlyMap<number, string>;
     onConnected: (id: number) => void;
     onSelect: (id: number) => void;
 }) {
@@ -86,7 +87,7 @@ export default function LocalMcpConnect({ app, connection, onConnected, onSelect
             </div>
             {matches.length > 0 && <div>已检测到相关连接，可直接管理
                 {matches.map(item => <Button key={item.id} variant="link" disabled={!!busy} onClick={() => onSelect(item.id)}>
-                    {item.name}（{item.enabled ? '已启用' : '已停用'}）
+                    {names?.get(item.id) ?? item.name}（{item.enabled ? '已启用' : '已停用'}）
                 </Button>)}
             </div>}
             <p>确认后将从 npm 官方源下载并在本机运行此程序。程序可访问当前用户有权读取的本机文件。</p>

@@ -1,4 +1,5 @@
 import { installedSkillSource } from "./catalogFallbacks";
+import { connectionNames } from "../apps/connectionNames";
 import type { AppConnection } from "@/data/ConnectedApp";
 import type { MCPServer } from "@/data/MCP";
 import type { ScannedSkill } from "@/data/Skill";
@@ -84,6 +85,7 @@ export function buildInstalledModel(input: InstalledInput): InstalledModel {
     const officialOf = (source?: PluginSource | null): OfficialIcon | undefined => entries.find((e) => sameSource(e.source, source));
     const packOf = (source?: PluginSource | null) => receipts.find((r) => sameSource(r.preview.source, source));
     const office = findOfficeToolGroup(servers);
+    const names = connectionNames(connections);
 
     const apps = servers
         .filter((server) => server.id !== office?.office.id)
@@ -97,7 +99,7 @@ export function buildInstalledModel(input: InstalledInput): InstalledModel {
             const badge = server.is_builtin ? "内置" : !connection ? "自定义" : pack ? `来自 ${pack.preview.name}` : null;
             const inUse = ids.size;
             const row: InstalledAppRow = {
-                key: `server:${server.id}`, serverId: server.id, name: server.name, description: server.description ?? "",
+                key: `server:${server.id}`, serverId: server.id, name: names.get(server.id) ?? server.name, description: server.description ?? "",
                 icon: connection?.definition.icon, builtinCommand: server.is_builtin ? server.command ?? undefined : undefined,
                 official: officialOf(source), badge, status, inUse, connection,
                 summary: status.attention ? status.label : `${status.label} · ${inUse > 0 ? `${inUse} 个助手在用` : "还没有助手在用"}`,
