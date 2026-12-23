@@ -34,7 +34,7 @@ export const DataSyncConfig: React.FC<DataSyncConfigProps> = ({
     return (
         <SettingsPageShell
             title="数据与同步"
-            description="管理本机 SQLite 数据目录、自建跨设备同步服务与端到端凭据加密口令。"
+            description="管理本机资料、AIPP 会员和自建同步服务。"
         >
             <DataFolderConfigForm form={form} enableLeaveGuard />
         </SettingsPageShell>

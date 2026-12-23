@@ -51,9 +51,12 @@ pub(crate) async fn resolve(app: &AppHandle, reference: &str, endpoint: &str, se
         if pending { return Err("连接凭据尚有未确认的上传，暂不能刷新，请先完成同步".into()); }
         (object_id,version,ensure_device_id(&sync)?)
     };
+    let mut settings = load_settings(app)?;
+    member::refresh(app,&mut settings).await?;
+    let claim_object = settings.cipher.as_ref().map(|key|key.identity(vault::OBJECT_TYPE,&object_id)).unwrap_or_else(||object_id.clone());
     let token = settings.token.as_deref().ok_or("缺少同步服务 Token，无法协调凭据刷新")?;
     let response = sync_http_client()?.post(format!("{}/v1/sync/vault/claim-refresh",settings.server_url))
-        .bearer_auth(token).json(&json!({"device_id":device_id,"object_id":object_id,"version":version,"claim_id":Uuid::new_v4().to_string()}))
+        .bearer_auth(token).json(&json!({"device_id":device_id,"object_id":claim_object,"version":version,"claim_id":Uuid::new_v4().to_string()}))
         .send().await.map_err(|e|format!("申请凭据刷新失败: {}",e.without_url()))?;
     if response.status() == StatusCode::NOT_FOUND { return Err("同步服务器尚不支持跨设备凭据刷新，请升级同步服务器后重试".into()); }
     if response.status() == StatusCode::CONFLICT {

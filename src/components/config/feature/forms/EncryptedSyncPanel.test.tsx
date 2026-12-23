@@ -1,0 +1,77 @@
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mockInvokeHandler, clearAllMockHandlers } from "@/__tests__/mocks/tauri";
+import { EncryptedSyncPanel } from "./EncryptedSyncPanel";
+
+const copy = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({writeText: copy}));
+const details = {id:"setup", info:{email:"test@example.org", used:0, capacity:1e9}, conversations:3, messages:40};
+
+describe("EncryptedSyncPanel", () => {
+    beforeEach(() => {
+        clearAllMockHandlers();
+        copy.mockResolvedValue(undefined);
+    });
+    it("requires saving the generated key and confirming the import before connecting", async () => {
+        const connect=vi.fn();
+        const inspect=vi.fn().mockResolvedValue({...details,generated:"demo"});
+        mockInvokeHandler("inspect_encrypted_space",inspect);
+        mockInvokeHandler("connect_encrypted_space",connect);
+        render(<EncryptedSyncPanel official connected={false} url="https://old.invalid" token="old" onChanged={vi.fn()} />);
+        fireEvent.click(screen.getByText("登录或注册"));
+        const checkbox = await screen.findByRole("checkbox");
+        expect(checkbox).toBeDisabled();
+        expect(inspect.mock.calls[0][0].token).toBeNull();
+        expect(inspect.mock.calls[0][0].serverUrl).not.toContain("old.invalid");
+        fireEvent.click(screen.getByText("复制密钥"));
+        await waitFor(()=>expect(checkbox).not.toBeDisabled());
+        expect(screen.getByText("确认并同步")).toBeDisabled();
+        fireEvent.click(checkbox);
+        fireEvent.click(screen.getByText("确认并同步"));
+        await waitFor(()=>expect(connect).toHaveBeenCalledOnce());
+    });
+    it("stops before changing the connection if the initial import exceeds remaining capacity", async () => {
+        const connect = vi.fn();
+        mockInvokeHandler("connect_encrypted_space",connect);
+        mockInvokeHandler("cancel_encrypted_space",vi.fn());
+        mockInvokeHandler("inspect_encrypted_space",()=>({
+            ...details, generated:"sample", estimated_bytes:970e6, info:{...details.info,used:70e6},
+        }));
+        render(<EncryptedSyncPanel official connected={false} url="" token="" onChanged={vi.fn()} />);
+        fireEvent.click(screen.getByText("登录或注册"));
+        expect(await screen.findByRole("alert")).toHaveTextContent("还差 40 MB");
+        expect(screen.queryByText("确认并同步")).toBeNull();
+        fireEvent.click(screen.getByText("返回"));
+        expect(connect).not.toHaveBeenCalled();
+    });
+    it("reopens the same login and ignores a callback after cancellation", async () => {
+        let complete!: (value: typeof details) => void;
+        mockInvokeHandler("inspect_encrypted_space",()=>new Promise(resolve=>{complete=resolve;}));
+        const control = vi.fn();
+        mockInvokeHandler("control_member_login", control);
+        render(<EncryptedSyncPanel official connected={false} url="" token="" onChanged={vi.fn()} />);
+        fireEvent.click(screen.getByText("登录或注册"));
+        fireEvent.click(await screen.findByText("重新打开浏览器"));
+        fireEvent.click(screen.getByText("取消登录"));
+        expect(control.mock.calls[0][0].reopen).toBe(true);
+        expect(control.mock.calls[1][0]).toEqual({id:control.mock.calls[0][0].id,reopen:false});
+        mockInvokeHandler("cancel_encrypted_space", vi.fn());
+        complete(details);
+        await waitFor(()=>expect(screen.getByText("登录或注册")).not.toBeDisabled());
+        expect(screen.queryByPlaceholderText("粘贴已有空间密钥")).toBeNull();
+    });
+    it("keeps a rejected key in the local unlock step and lets the user retry", async () => {
+        mockInvokeHandler("inspect_encrypted_space",()=>details);
+        mockInvokeHandler("connect_encrypted_space",()=>{throw new Error("密钥不正确");});
+        const onChanged=vi.fn();
+        render(<EncryptedSyncPanel official connected={false} url="" token="" onChanged={onChanged} />);
+        fireEvent.click(screen.getByText("登录或注册"));
+        const input=await screen.findByPlaceholderText("粘贴已有空间密钥");
+        fireEvent.change(input,{target:{value:"bad"}});
+        fireEvent.click(screen.getByRole("checkbox"));
+        fireEvent.click(screen.getByText("确认并同步"));
+        expect(await screen.findByRole("alert")).toHaveTextContent("密钥不正确");
+        expect(onChanged).not.toHaveBeenCalled();
+        expect(input).toBeInTheDocument();
+    });
+});

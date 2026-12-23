@@ -4,6 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ChevronDown, FolderOpen } from "lucide-react";
 import { SyncServerSwitchDialog } from "./SyncServerSwitchDialog";
+import { EncryptedSyncPanel } from "./EncryptedSyncPanel";
+import { SyncProfiles } from "./SyncProfiles";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
 import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName } from "@/components/config/SettingsGroup";
@@ -49,6 +51,8 @@ interface DataFolderConfigFormProps {
 }
 
 interface SyncStatus {
+    encrypted?: boolean;
+    member_email?: string;
     mode: "local" | "self_hosted";
     server_url: string;
     token_configured: boolean;
@@ -151,6 +155,11 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
 
     const watchedMode = useWatch({ control: form.control, name: "mode" });
     const mode = watchedMode || "local";
+    const [choice, setChoice] = useState<string | null>(null);
+    const selected = choice ?? (status?.member_email && mode === "self_hosted" ? "member" : mode);
+    const memberMode = selected === "member";
+    const activeEncrypted = Boolean(status?.encrypted && status.mode === "self_hosted"
+        && memberMode === Boolean(status.member_email) && selected !== "local");
     const watchedServerUrl = useWatch({ control: form.control, name: "server_url" }) || "";
     const watchedToken = useWatch({ control: form.control, name: "token" }) || "";
     const isPlaintextUrl = watchedServerUrl.trim().toLowerCase().startsWith("http://");
@@ -158,7 +167,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
     const savedMode = status?.mode || "local";
     const savedServerUrl = status?.server_url || "";
     const hasUnsavedConnectionChanges = Boolean(
-        status &&
+        status && !memberMode &&
             (mode !== savedMode ||
                 (mode === "self_hosted" && (watchedServerUrl !== savedServerUrl || Boolean(watchedToken))))
     );
@@ -348,6 +357,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
 
     const handleDiscard = useCallback(() => {
         if (!status) return;
+        setChoice(null);
         form.reset({
             mode: status.mode || "local",
             server_url: status.server_url || "",
@@ -579,7 +589,8 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
     const showRetryFailed = canShowRetryFailed(failedOutboxCount);
     const showRetryDeadLetters = canShowRetryDeadLetters(deadLetterCount);
     const showCleanupDangling = canShowCleanupDangling(danglingCount);
-    const showSelfHosted = showsSelfHostedSyncControls(mode);
+    const showSelfHosted = activeEncrypted || (!memberMode && !status?.encrypted && showsSelfHostedSyncControls(mode));
+    const showAddress = selected === "self_hosted" && !activeEncrypted;
 
     const hasMaintenanceIssues = Boolean(
         failedOutboxCount > 0 || deadLetterCount > 0 || danglingCount > 0 || status?.needs_reset
@@ -647,6 +658,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                                 打开
                             </Button>
                         </div>
+                        <SyncProfiles />
                     </SettingsGroup>
                 ) : null}
 
@@ -657,7 +669,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                     loadError={statusReadError}
                     retry={() => void loadStatus(true)}
                     title="跨设备同步"
-                    description="连接自建 AIPP sync-server 实现多设备实时同步，或保持仅本机存储。"
+                    description="选择数据保存与同步方式。关闭同步后，本机资料仍可使用。"
                 >
                     <div className={stackedRowClassName}>
                         <SettingRowText label="同步模式" />
@@ -666,9 +678,12 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                             name="mode"
                             render={({ field }) => (
                                 <RadioGroup
-                                    value={field.value || "local"}
-                                    onValueChange={field.onChange}
-                                    className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                                    value={selected}
+                                    onValueChange={value => {
+                                        setChoice(value);
+                                        field.onChange(value === "member" ? savedMode : value);
+                                    }}
+                                    className="grid grid-cols-1 gap-2 sm:grid-cols-3"
                                 >
                                     <Label
                                         htmlFor="sync-mode-local"
@@ -678,7 +693,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                                         <span className="space-y-0.5">
                                             <span className="block text-sm font-medium text-foreground">本地模式</span>
                                             <span className="block text-xs text-muted-foreground">
-                                                只使用本机 SQLite，并停止后台同步。
+                                                仅在本机保存，停止后台同步。
                                             </span>
                                         </span>
                                     </Label>
@@ -694,16 +709,26 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                                         <span className="space-y-0.5">
                                             <span className="block text-sm font-medium text-foreground">自建同步</span>
                                             <span className="block text-xs text-muted-foreground">
-                                                连接你自建的 AIPP sync-server，改动自动同步。
+                                                连接自己的同步服务器。
                                             </span>
                                         </span>
                                     </Label>
+                                    {!isMobilePlatform && (
+                                        <Label htmlFor="sync-mode-member"
+                                            className="flex cursor-pointer items-start gap-2.5 rounded-md border p-3 font-normal hover:bg-muted/40">
+                                            <RadioGroupItem value="member" id="sync-mode-member" className="mt-0.5" />
+                                            <span className="space-y-0.5">
+                                                <span className="block text-sm font-medium text-foreground">AIPP 会员</span>
+                                                <span className="block text-xs text-muted-foreground">登录账号，使用端到端加密同步。</span>
+                                            </span>
+                                        </Label>
+                                    )}
                                 </RadioGroup>
                             )}
                         />
                     </div>
 
-                    <div className={showSelfHosted ? stackedRowClassName : "hidden"}>
+                    <div className={showAddress ? stackedRowClassName : "hidden"}>
                         <SettingRowText label="服务器地址" />
                         <Controller
                             control={form.control}
@@ -713,7 +738,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                                     type="url"
                                     inputMode="url"
                                     placeholder="https://sync.example.com"
-                                    disabled={!showSelfHosted}
+                                    disabled={!showAddress}
                                     value={field.value ?? ""}
                                     onChange={(e) => field.onChange(e.target.value)}
                                     onBlur={field.onBlur}
@@ -729,7 +754,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                         ) : null}
                     </div>
 
-                    <div className={showSelfHosted ? stackedRowClassName : "hidden"}>
+                    <div className={showAddress ? stackedRowClassName : "hidden"}>
                         <SettingRowText label="访问 token" />
                         <Controller
                             control={form.control}
@@ -740,7 +765,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                                     placeholder={
                                         status?.token_configured ? "留空则沿用已保存 token" : "Bearer token"
                                     }
-                                    disabled={!showSelfHosted}
+                                    disabled={!showAddress}
                                     value={field.value ?? ""}
                                     onChange={(e) => field.onChange(e.target.value)}
                                     onBlur={field.onBlur}
@@ -751,6 +776,13 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                         />
                     </div>
 
+                    {!isMobilePlatform && selected !== "local" && (
+                        <EncryptedSyncPanel key={selected + String(activeEncrypted)} official={memberMode}
+                            connected={activeEncrypted} url={activeEncrypted ? savedServerUrl : watchedServerUrl}
+                            email={activeEncrypted ? status?.member_email : undefined}
+                            token={watchedToken} lastSync={status?.last_sync_at}
+                            onChanged={async () => { setChoice(null); await loadStatus(true); }} />
+                    )}
                     {showSelfHosted ? (
                         <>
                             <div className={stackedRowClassName}>
@@ -871,7 +903,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                     id="passphrase"
                     title="端到端凭据加密"
                     description={SECRET_SYNC_HINT}
-                    className={showSelfHosted ? undefined : "hidden"}
+                    className={showSelfHosted && !activeEncrypted ? undefined : "hidden"}
                 >
                     <div className={stackedRowClassName}>
                         <div
@@ -1067,7 +1099,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                 ) : null}
             </div>
 
-            <ConfigSaveFooter>
+            {!memberMode && !activeEncrypted && <ConfigSaveFooter>
                 <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
                         <Button type="button" disabled={!status || saving} onClick={() => void handleSave()}>
@@ -1088,7 +1120,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                         <span className="text-xs text-muted-foreground">有未保存的连接设置</span>
                     ) : null}
                 </div>
-            </ConfigSaveFooter>
+            </ConfigSaveFooter>}
 
             <ConfirmDialog
                 isOpen={resetConfirmOpen}

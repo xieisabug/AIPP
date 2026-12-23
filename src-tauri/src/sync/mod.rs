@@ -33,7 +33,10 @@ mod persistence;
 mod quick_assistant;
 mod seed;
 mod secrets;
+mod space;
+pub(crate) mod profiles;
 mod server_switch;
+pub use server_switch::member;
 pub use server_switch::{begin_sync_server_switch, inspect_sync_server_switch, cancel_sync_server_switch, commit_sync_server_switch};
 pub(crate) mod vault;
 pub(crate) mod personal_vault;
@@ -116,6 +119,8 @@ struct SyncRuntimeStatus {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncStatusDto {
+    encrypted: bool,
+    member_email: Option<String>,
     mode: SyncMode,
     server_url: String,
     token_configured: bool,
@@ -191,6 +196,7 @@ impl SyncState {
 
 #[derive(Debug, Clone)]
 struct SyncSettings {
+    cipher: Option<space::Cipher>,
     mode: SyncMode,
     server_url: String,
     token: Option<String>,
@@ -331,6 +337,8 @@ struct PullChange {
 
 #[derive(Debug, Clone, Deserialize)]
 struct RemoteStatus {
+    #[serde(default)]
+    encrypted_generation: Option<String>,
     #[serde(default)]
     vault_protocol: u32,
     account_id: String,
@@ -804,6 +812,9 @@ pub async fn save_sync_settings(
             stop_worker(&app_handle).await;
         }
         SyncMode::SelfHosted => {
+            if member::binding(&app_handle)?.is_some() {
+                return Err("请在加密空间中重新登录或连接，不能直接替换身份".into());
+            }
             if server_url.is_empty() {
                 return Err("自建同步模式需要填写服务器地址".to_string());
             }
@@ -1325,11 +1336,12 @@ async fn run_sync_once_inner(
 ) -> Result<(), String> {
     ensure_not_cancelled(cancel)?;
     ensure_sync_db(app_handle)?;
-    let settings = load_settings(app_handle)?;
+    let mut settings = load_settings(app_handle)?;
     if settings.mode != SyncMode::SelfHosted {
         return Ok(());
     }
     recover_pending_business_applies(app_handle)?;
+    member::refresh(app_handle, &mut settings).await?;
     let token = settings
         .token
         .as_deref()
@@ -1350,6 +1362,9 @@ async fn run_sync_once_inner(
     reset_pushing_events(app_handle)?;
     let remote_status =
         fetch_remote_status(&settings.server_url, token, &device_id, cancel).await?;
+    if remote_status.encrypted_generation.as_deref() != settings.cipher.as_ref().map(space::Cipher::generation) {
+        return Err("加密空间发生变化，请重新登录并核对密钥。已暂停上传。".into());
+    }
     let migration_app = app_handle.clone();
     let migration = tokio::task::spawn_blocking(move || crate::mcp::apps::credentials::migrate_all(&migration_app))
         .await.map_err(|e| format!("迁移旧连接凭据任务失败: {e}")).and_then(|result| result);
@@ -1391,8 +1406,11 @@ async fn run_sync_once_inner(
         }
         ensure_initial_sync_is_safe(&open_sync_db(app_handle)?, remote_status.remote_empty, local_empty)?;
     }
-    butler::migrate_appearances(app_handle, &settings, token, &device_id, cancel).await?;
-    butler::backfill(app_handle, &settings, token, &device_id, cancel).await?;
+    if settings.cipher.is_none() {
+        // Only legacy spaces can have pre-protocol history needing server type filters.
+        butler::migrate_appearances(app_handle, &settings, token, &device_id, cancel).await?;
+        butler::backfill(app_handle, &settings, token, &device_id, cancel).await?;
+    }
     if get_sync_meta(&open_sync_db(app_handle)?, "new_target_pull_pending")?.as_deref() == Some("1") {
         // Capture local edits first, then learn target identities/keys before pushing.
         // The flag survives interruption; old-target receipts are never reused.
@@ -1438,7 +1456,7 @@ async fn run_sync_once_inner(
     }
     ensure_not_cancelled(cancel)?;
     if let Err(error) = push_pending(app_handle, &settings, token, &device_id, &device_name, cancel).await {
-        if error.contains("secret_key_epoch_mismatch") {
+        if error.contains("secret_key_epoch_mismatch") || error.contains(QUOTA_REACHED) {
             pull_remote(app_handle, &settings, token, &device_id, cancel).await
                 .map_err(|pull_error| format!("{error}; 获取新密钥版本失败: {pull_error}"))?;
         }
@@ -1624,18 +1642,21 @@ async fn push_event_batch_once(
     if events.is_empty() {
         return Ok(PushBatchOutcome::Done { conflicts: 0 });
     }
-    let request = PushRequest {
+    let mut request = PushRequest {
         device_id: device_id.to_string(),
         device_name: device_name.to_string(),
         events: events.iter().map(|(_, event)| event.clone()).collect(),
     };
     let url = format!("{}/v1/sync/push", settings.server_url);
+    let mut http = sync_http_client()?.post(url).bearer_auth(token);
+    if let Some(cipher) = &settings.cipher {
+        cipher.seal_request(&mut request)?;
+        http = http.header("X-AIPP-Space", cipher.generation());
+    }
     emit_status_changed(app_handle).await;
     let response = match await_or_cancel(
         cancel,
-        sync_http_client()?
-            .post(url)
-            .bearer_auth(token)
+        http
             .json(&request)
             .send(),
     )
@@ -1675,7 +1696,7 @@ async fn push_event_batch_once(
         mark_events_failed(app_handle, events, &format!("HTTP {status}"))?;
         return Err(format!("同步服务器 push 返回 {status}"));
     }
-    let body = match await_or_cancel(cancel, response.json::<PushResponse>()).await {
+    let mut body = match await_or_cancel(cancel, response.json::<PushResponse>()).await {
         Ok(body) => body,
         Err(err) if is_sync_stopped_error(&err) => return Err(err),
         Err(err) => {
@@ -1684,6 +1705,9 @@ async fn push_event_batch_once(
             return Err(err);
         }
     };
+    if let Some(cipher) = &settings.cipher {
+        cipher.restore_push(events, &mut body)?;
+    }
     if let Err(error) = validate_push_response(events, &body) {
         mark_events_failed(app_handle, events, &error)?;
         return Err(error);
@@ -1747,11 +1771,13 @@ async fn pull_remote(
         ensure_not_cancelled(cancel)?;
         let cursor = get_cursor(app_handle)?;
         let url = format!("{}/v1/sync/pull?cursor={cursor}&limit=500", settings.server_url);
+        let mut http = sync_http_client()?.get(url).bearer_auth(token);
+        if let Some(cipher) = &settings.cipher {
+            http = http.header("X-AIPP-Space", cipher.generation());
+        }
         let response = await_or_cancel(
             cancel,
-            sync_http_client()?
-                .get(url)
-                .bearer_auth(token)
+            http
                 .header("X-AIPP-Device-ID", device_id)
                 .send(),
         )
@@ -1763,8 +1789,11 @@ async fn pull_remote(
         if !response.status().is_success() {
             return Err(format!("同步服务器 pull 返回 {}", response.status()));
         }
-        let body = await_or_cancel(cancel, response.json::<PullResponse>()).await
+        let mut body = await_or_cancel(cancel, response.json::<PullResponse>()).await
             .map_err(|e| sync_stage_error("读取拉取响应失败", e))?;
+        if let Some(cipher) = &settings.cipher {
+            cipher.restore_pull(&mut body.changes)?;
+        }
         // 每页复用同一个 sync.db 连接应用所有变更
         let sync_conn = open_sync_db(app_handle)?;
         let mut applied_types = HashSet::new();
@@ -2101,6 +2130,7 @@ fn sync_http_client() -> Result<reqwest::Client, String> {
         headers.insert("x-aipp-provider-refs", reqwest::header::HeaderValue::from_static("1"));
         reqwest::Client::builder()
             .default_headers(headers)
+            .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
             .build()
@@ -4766,6 +4796,9 @@ fn upsert_natural_row(
 
 fn load_pending_outbox(app_handle: &AppHandle, limit: i64) -> Result<Vec<(i64, PushEvent)>, String> {
     let conn = open_sync_db(app_handle)?;
+    conn.execute("UPDATE sync_outbox SET status='pending',next_retry_at=NULL WHERE status='failed'
+         AND outcome_known=1 AND sent_once=0 AND last_error IN (?1,?2) AND next_retry_at<=?3",
+        params![QUOTA_REACHED,"该对象更新过于频繁，请稍后重试",Utc::now().timestamp()]).map_err(|e|e.to_string())?;
     let state = load_secret_state(app_handle)?;
     vault_sync::discard_obsolete_outbox(&conn, state.ready_key())?;
     if state.ready_key().is_some() {
@@ -5150,6 +5183,8 @@ fn validate_push_response(events: &[(i64, PushEvent)], response: &PushResponse) 
     Ok(())
 }
 
+const QUOTA_REACHED: &str = "云端容量不足，变更保留在本机";
+
 async fn handle_push_response(
     app_handle: &AppHandle,
     events: &[(i64, PushEvent)],
@@ -5173,6 +5208,14 @@ async fn handle_push_response(
         if let Some((id, _)) = by_event_id.get(rejected.event_id.as_str()) {
             rejected_count += 1;
             latest_failure = Some(rejected.reason.clone());
+            if rejected.reason == QUOTA_REACHED || rejected.reason == "该对象更新过于频繁，请稍后重试" {
+                // A definitive quota refusal can be superseded by a smaller
+                // local edit or a delete. Retry otherwise, without a busy loop.
+                conn.execute("UPDATE sync_outbox SET status='failed', sent_once=0, outcome_known=1,
+                    last_error=?2, next_retry_at=?3 WHERE id=?1",
+                    params![id,rejected.reason,Utc::now().timestamp()+300]).map_err(|e|e.to_string())?;
+                continue;
+            }
             conn.execute(
                 "UPDATE sync_outbox
                  SET status = 'failed', outcome_known = 1, retry_count = retry_count + 1, last_error = ?2
@@ -6227,7 +6270,10 @@ async fn sync_status(app_handle: &AppHandle) -> Result<SyncStatusDto, String> {
         runtime.syncing,
         failed_outbox_count,
     );
+    let profile = member::binding(app_handle)?;
     Ok(SyncStatusDto {
+        encrypted: profile.is_some(),
+        member_email: profile.and_then(|p|p.email),
         mode: settings.mode,
         server_url: settings.server_url,
         token_configured: settings.token.is_some(),
@@ -6407,6 +6453,9 @@ pub async fn set_sync_passphrase(
         return Err("请在服务器切换确认框中设置目标口令，或先取消切换".into());
     }
     let SetSyncPassphraseRequest { passphrase, replace_existing } = request;
+    if member::binding(&app_handle)?.is_some() {
+        return Err("当前凭据与空间密钥一起解锁，不能单独更换旧版口令".into());
+    }
     if passphrase.chars().count() < secrets::MIN_PASSPHRASE_CHARS {
         return Err(format!("同步口令至少需要 {} 个字符", secrets::MIN_PASSPHRASE_CHARS));
     }
@@ -6481,7 +6530,7 @@ fn load_settings(app_handle: &AppHandle) -> Result<SyncSettings, String> {
         .unwrap_or_default();
     let mode = SyncMode::from_config(&mode_value);
     let token = load_sync_token(app_handle)?;
-    Ok(SyncSettings { mode, server_url, token })
+    Ok(SyncSettings { mode, server_url, token, cipher: None })
 }
 
 async fn save_feature_config_value(

@@ -1,6 +1,7 @@
 //! Explicit, cancellable server changes. Inspection never mutates the target.
 use super::*;
 use std::sync::atomic::Ordering;
+pub mod member;
 
 pub(super) struct SwitchSession {
     id: String,
@@ -10,6 +11,7 @@ pub(super) struct SwitchSession {
 }
 
 struct Candidate {
+    encrypted: Option<(member::Binding, secrets::SecretKey)>,
     url: String,
     token: String,
     account: String,
@@ -132,6 +134,9 @@ pub async fn cancel_sync_server_switch(app_handle: AppHandle, id: String) -> Res
 
 #[tauri::command]
 pub async fn inspect_sync_server_switch(app_handle: AppHandle, request: InspectSwitchRequest) -> Result<SwitchInspection, String> {
+    if member::binding(&app_handle)?.is_some() {
+        return Err("本地已绑定加密空间，请通过加密入口重新连接".into());
+    }
     let state = app_handle.state::<SyncState>();
     let mut slot = state.switch_session.lock().await;
     let session = slot.as_mut().filter(|s| s.id == request.id).ok_or("切换会话已失效")?;
@@ -146,6 +151,9 @@ pub async fn inspect_sync_server_switch(app_handle: AppHandle, request: InspectS
     ensure_sync_db(&app_handle)?;
     let device = ensure_device_id(&open_sync_db(&app_handle)?)?;
     let status = fetch_remote_status(&url, &token, &device, &CancellationToken::new()).await?;
+    if status.encrypted_generation.is_some() {
+        return Err("此空间已启用全量加密，请通过加密入口连接".into());
+    }
     let sample = if request.choice == "auto" { samples(&open_sync_db(&app_handle)?)? } else { Vec::new() };
     let response = sync_http_client()?.post(format!("{url}/v1/sync/inspect")).bearer_auth(&token)
         .json(&json!({"sequences": sample.iter().map(|s| s.seq).collect::<Vec<_>>()})).send().await
@@ -175,7 +183,7 @@ pub async fn inspect_sync_server_switch(app_handle: AppHandle, request: InspectS
     let key_known = remote.is_some();
     let has_remote_key = remote_key.is_some();
     if let Some(mode) = &mode {
-        session.candidate = Some(Candidate { url, token, account: status.account_id, mode: mode.clone(), remote_key, key_known, credentials_only: request.choice == "credentials" });
+        session.candidate = Some(Candidate { url, token, account: status.account_id, mode: mode.clone(), remote_key, key_known, encrypted: None, credentials_only: request.choice == "credentials" });
     }
     Ok(SwitchInspection { needs_choice: request.choice == "credentials" && mode.is_none(), mode, message, sample_count: sample.len(), has_remote_key, key_known })
 }
@@ -224,13 +232,21 @@ pub async fn commit_sync_server_switch(app_handle: AppHandle, feature_state: Sta
     // Reauthenticate immediately before commit. No remote writes have happened yet.
     let status = fetch_remote_status(&candidate.url, &candidate.token, "", &CancellationToken::new()).await?;
     if status.account_id != candidate.account { return Err("目标账号在检查后发生变化，请返回重新检查".into()); }
+    if status.encrypted_generation.as_ref() != candidate.encrypted.as_ref().map(|(p,_)| &p.generation) {
+        return Err("目标空间在检查后发生变化，请重新连接".into());
+    }
     let master = get_or_create_master_key(&app_handle)?;
     vault::clear_blocked();
     let current = load_secret_state(&app_handle)?;
     let phrase = passphrase.filter(|p| !p.is_empty());
     if phrase.is_some() && !candidate.key_known { return Err("服务器不支持口令预检查，请先沿用当前口令，连接后在 API Key 加密同步中输入目标口令。".into()); }
     let record = candidate.remote_key.clone();
-    let key = if candidate.credentials_only {
+    let key = if let Some((_,key)) = &candidate.encrypted {
+        if matches!(current, secrets::SecretState::NeedsPassphrase | secrets::SecretState::Mismatch | secrets::SecretState::Unavailable(_)) {
+            return Err("请先在原空间解锁凭据，再进行迁移".into());
+        }
+        Some(key.clone())
+    } else if candidate.credentials_only {
         // Rotating access credentials for the same account never changes API-key encryption.
         None
     } else if let Some(phrase) = phrase {
@@ -260,6 +276,11 @@ pub async fn commit_sync_server_switch(app_handle: AppHandle, feature_state: Sta
     let token = candidate.token.clone();
     let scope = remote_scope(&url, &candidate.account);
     let is_new = candidate.mode == "new";
+    let profile = candidate.encrypted.as_ref().map(|(p,_)|p.clone());
+    if is_new && profile.is_some() {
+        let app = app_handle.clone();
+        tauri::async_runtime::spawn_blocking(move || member::backup(&app)).await.map_err(|e|e.to_string())??;
+    }
     let (ciphertext, nonce) = encrypt_secret_with_key(&master, &token)?;
     {
         recover_pending_business_applies(&app_handle)?;
@@ -267,9 +288,21 @@ pub async fn commit_sync_server_switch(app_handle: AppHandle, feature_state: Sta
         if is_new { scan_local_changes(&app_handle)?; }
         let sync = open_sync_db(&app_handle)?;
         let system = open_data_db(&get_db_path(&app_handle, "system.db")?)?;
+        // A verified backup may still reference a device-local Vault key.
+        // Pin just that slot in the transaction which retires it.
+        let backup_slot: Option<String> = if is_new && profile.is_some() {
+            vault::init(&system)?;
+            system.query_row("SELECT slot FROM credential_vault_key WHERE id=1", [], |row|row.get(0))
+                .optional().map_err(|e|e.to_string())?
+        } else { None };
         session.commit_started = true;
         let apply = || {
+            if let Some(slot) = &backup_slot {
+                system.execute("UPDATE credential_vault_retired_key SET retain=1 WHERE slot=?1", [slot])
+                    .map_err(|e|e.to_string())?;
+            }
             bind_target(&sync, &scope, is_new, &id)?;
+            if let Some(profile) = &profile { member::save_binding(&sync,profile)?; }
             for (name, value) in [("mode", "self_hosted"), ("server_url", url.as_str())] {
                 system.execute("INSERT INTO feature_config (feature_code,key,value,data_type,description) VALUES ('data_sync',?1,?2,'string','')
                     ON CONFLICT(feature_code,key) DO UPDATE SET value=excluded.value", params![name, value]).map_err(|e| e.to_string())?;

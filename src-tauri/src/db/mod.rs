@@ -73,7 +73,7 @@ pub(crate) fn ensure_wal_once(conn: &rusqlite::Connection, db_path: &PathBuf) ->
 
 pub(crate) fn get_db_path(app_handle: &tauri::AppHandle, db_name: &str) -> Result<PathBuf, String> {
     let app_dir = app_handle.path().app_data_dir().unwrap();
-    let db_path = app_dir.join("db");
+    let db_path = crate::sync::profiles::directory(&app_dir)?;
     std::fs::create_dir_all(&db_path).map_err(|e| e.to_string())?;
     Ok(db_path.join(db_name))
 }

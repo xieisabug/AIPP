@@ -437,7 +437,7 @@ pub async fn open_data_folder(app: tauri::AppHandle) -> Result<(), String> {
         return Err(mobile_unsupported_error("打开数据文件夹"));
     }
     let app_dir = app.path().app_data_dir().unwrap();
-    let db_path = app_dir.join("db");
+    let db_path = crate::sync::profiles::directory(&app_dir)?;
     if let Err(e) = open::that(db_path) {
         return Err(format!("无法打开数据文件夹: {}", e));
     }

@@ -411,7 +411,7 @@ pub(crate) fn skill_program(data: &Path, skill_file: &Path) -> Option<PathBuf> {
 // application name, including for packages installed before displaying these groups.
 fn cached_cli_names(data: &Path) -> rusqlite::Result<std::collections::HashMap<String, String>> {
     let db = rusqlite::Connection::open_with_flags(
-        data.join("db").join("mcp.db"),
+        crate::sync::profiles::directory(data).map_err(|_|rusqlite::Error::InvalidPath(data.to_path_buf()))?.join("mcp.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     let mut query = db.prepare(

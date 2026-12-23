@@ -578,6 +578,54 @@ fn test_sync_outbox_sends_parents_before_children_even_with_old_child_queue_entr
     assert_eq!(source.sync.query_row("SELECT COUNT(*) FROM sync_outbox", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
 
+#[test]
+#[ignore = "requires sync-server Python test dependencies"]
+fn test_encrypted_space_real_server_roundtrip_and_retry() {
+    let mut server = ServerBridge::new();
+    let source = Device::new("A");
+    source.seed(20);
+    source.scan();
+    let generation=Uuid::new_v4().to_string();
+    let key=space::Cipher::generate(&generation);
+    let receiver_key=space::Cipher::import(&generation,&key.export()).unwrap();
+    server.request(json!({"method":"POST","path":"/v1/space","body":{"generation":generation,"proof":key.proof()}}));
+    let mut count = 0;
+    loop {
+        let events=load_pending_outbox_from_db(&source.sync,100).unwrap();
+        if events.is_empty(){break;}
+        let mut req=PushRequest{device_id:"A".into(),device_name:"A".into(),events:events.iter().map(|(_,e)|e.clone()).collect()};
+        key.seal_request(&mut req).unwrap();
+        let payload=json!({"method":"POST","path":"/v1/sync/push","space":generation,"body":req});
+        let reply=server.request(payload.clone());
+        assert_eq!(reply,server.request(payload));
+        let mut body:PushResponse=serde_json::from_value(reply).unwrap();
+        key.restore_push(&events,&mut body).unwrap();
+        validate_push_response(&events,&body).unwrap();
+        assert!(body.rejected.is_empty() && body.conflicts.is_empty());
+        for (id,event) in events {
+            let ack=body.accepted.iter().find(|a|a.event_id==event.event_id).unwrap();
+            consume_accepted_event(&source.sync,id,&event,ack).unwrap();
+            count+=1;
+        }
+    }
+    let recipient=Device::new("B");
+    let mut cursor=0;
+    loop {
+        let raw=server.request(json!({"path":format!("/v1/sync/pull?limit=5&cursor={cursor}"),"space":generation,"device":"B"}));
+        assert!(!raw.to_string().contains("conversation.message"));
+        let mut page:PullResponse=serde_json::from_value(raw).unwrap();
+        receiver_key.restore_pull(&mut page.changes).unwrap();
+        recipient.receive(&page.changes);
+        cursor=page.cursor;
+        if !page.has_more{break;}
+    }
+    assert_eq!(cursor,count);
+    assert_eq!(recipient.replay().1,0);
+    assert_eq!(recipient.count("message"),20);
+    recipient.scan();
+    assert!(load_pending_outbox_from_db(&recipient.sync,10).unwrap().is_empty());
+}
+
 struct ServerBridge { child: Child, input: ChildStdin, output: BufReader<ChildStdout> }
 
 impl ServerBridge {
