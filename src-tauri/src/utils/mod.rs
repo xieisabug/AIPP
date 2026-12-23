@@ -1,4 +1,5 @@
 pub mod async_thread;
+pub(crate) mod authorization;
 pub(crate) mod background_process;
 pub mod bun_utils;
 pub mod consent;

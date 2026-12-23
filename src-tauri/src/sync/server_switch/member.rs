@@ -349,7 +349,9 @@ async fn login(app: &AppHandle, url: &str, device: &str, id: &str, cancel: &Canc
                 continue;
             }
             let Some(code) = callback(&line, &state) else { continue };
-            let _ = socket.write_all("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n已收到授权，请返回 AIPP 查看登录结果。".as_bytes()).await;
+            use crate::utils::authorization::{response, Authorization};
+            let page = response(Authorization::Member);
+            let _ = socket.write_all(page.as_bytes()).await;
             let _ = socket.shutdown().await;
             return Ok::<_, String>(code);
         }
