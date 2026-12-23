@@ -412,9 +412,19 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         }, []);
         // ============= 基础状态管理 =============
 
-        // 当前对话信息和助手列表
-        const initialCachedSnapshot = conversationId ? getCachedConversationSnapshot(Number(conversationId)) : undefined;
-        const [conversation, setConversation] = useState<Conversation | undefined>(() => initialCachedSnapshot?.conversation);
+        const [viewId, setViewId] = useState(conversationId);
+        const switching = viewId !== conversationId;
+        const cachedSnapshot = conversationId ? getCachedConversationSnapshot(Number(conversationId)) : undefined;
+        const [storedConversation, setConversation] = useState<Conversation | undefined>(cachedSnapshot?.conversation);
+        const [storedMessages, setMessages] = useState<Message[]>(() => cachedSnapshot?.messages ?? []);
+        // 简洁聊天只展示已持久化的快照，常规列表还会合入流式消息。
+        const [storedSnapshot, setPersistedSnapshot] = useState<ConversationWithMessages | undefined>(cachedSnapshot);
+
+        // 切换时 setState 要到下一次渲染才生效。本次创建的回调可能被复用，
+        // 所以从第一遍渲染起就只允许它们引用目标会话，避免逐次保留旧消息。
+        const conversation = switching ? cachedSnapshot?.conversation : storedConversation;
+        const messages = switching ? cachedSnapshot?.messages ?? [] : storedMessages;
+        const persistedSnapshot = switching ? cachedSnapshot : storedSnapshot;
         const typeArchived = conversation?.id === Number(conversationId) && conversation?.conversation_kind === "normal_archive";
         const readOnly = externalReadOnly || typeArchived;
         const newChatAssistant = useRef<number | null>(null);
@@ -474,11 +484,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             return () => cancelAnimationFrame(frame);
         }, [renderingConversationId, conversationId, isLoadingShow]);
 
-        // 常规消息列表（命中内存快照缓存时首帧即完整呈现，无需清空或闪烁加载层）
-        const [messages, setMessages] = useState<Array<Message>>(() => initialCachedSnapshot?.messages ?? []);
-        // The normal list intentionally materializes finished streams. Compact Butler must
-        // only publish an authoritative snapshot with the internal trigger's provenance.
-        const [persistedSnapshot, setPersistedSnapshot] = useState<ConversationWithMessages | undefined>(() => initialCachedSnapshot);
         const persistedSnapshotRevision = useRef(0);
         const [composerRows, setComposerRows] = useState<Message[]>([]);
         // 新会话的首条消息在会话建好之前就已上屏。从这一刻起按「已有会话」布局（标题栏、详情栏、列表），
@@ -494,20 +499,12 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const [queuedMessages, setQueuedMessages] = useState<QueuedConversationMessage[]>(() =>
             (conversationId ? getCachedQueuedMessages(Number(conversationId)) : undefined) ?? []
         );
-        const [composerView, setComposerView] = useState(conversationId);
-        if (composerView !== conversationId) {
-            // Same render as the switch: hydrate cached snapshot synchronously (0ms switch) and drop leftover composer rows.
-            setComposerView(conversationId);
+        if (switching) {
+            setViewId(conversationId);
+            setConversation(conversation);
+            setMessages(messages);
+            setPersistedSnapshot(persistedSnapshot);
             setComposerRows(rows => dropSavedComposerRows(rows, savedComposerKeys.current, Number(conversationId || 0)));
-            const nextCached = conversationId ? getCachedConversationSnapshot(Number(conversationId)) : undefined;
-            if (nextCached) {
-                setConversation(nextCached.conversation);
-                setMessages(nextCached.messages);
-                setPersistedSnapshot(nextCached);
-            } else {
-                setConversation(undefined);
-                setMessages([]);
-            }
             const cachedQueue = conversationId ? getCachedQueuedMessages(Number(conversationId)) : undefined;
             setQueuedMessages((cachedQueue ?? []).filter(item => !removedQueueIds.current.has(item.id)));
             setIsLoadingShow(false);

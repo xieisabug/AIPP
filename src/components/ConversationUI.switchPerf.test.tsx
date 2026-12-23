@@ -2,9 +2,11 @@ import { act, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ConversationUI from "./ConversationUI";
+import * as messageProcessing from "@/hooks/useMessageProcessing";
 import {
     clearConversationSnapshotCache,
     prefetchConversation,
+    setCachedConversationSnapshot,
 } from "@/services/conversationSnapshotCache";
 import type { ConversationWithMessages } from "@/data/Conversation";
 
@@ -72,6 +74,47 @@ describe("ConversationUI instant switching & loading overlay", () => {
             revision: 1,
         }));
         mockInvokeHandler("get_shine_state", () => ({ primary_target: { target_type: "none" } }));
+    });
+
+    it.each([false, true])("should isolate every render of a switch when execution details are %s", async (showExecutionDetails) => {
+        const first = makeConversationSnapshot(401, 4);
+        const cached = makeConversationSnapshot(402, 4);
+        const slow = makeConversationSnapshot(403, 4);
+        let finish!: (snapshot: ConversationWithMessages) => void;
+        const pending = new Promise<ConversationWithMessages>(resolve => { finish = resolve; });
+        mockInvokeHandler("get_conversation_with_messages", args => {
+            if (args?.conversationId === 403) return pending;
+            return args?.conversationId === 402 ? cached : first;
+        });
+        const contact = (id: number) => <ConversationUI windowLabel="butler_experiment"
+            conversationId={String(id)} onChangeConversationId={vi.fn()} pluginList={[]}
+            showExecutionDetails={showExecutionDetails} hideHeader hideSidebar />;
+        const view = render(contact(401));
+        await screen.findByText("最新消息-401");
+        setCachedConversationSnapshot(402, cached);
+
+        // React retries render-phase updates before painting. The discarded pass can still
+        // supply memoized callbacks that keep the previous conversation's messages alive.
+        const processing = vi.spyOn(messageProcessing, "useMessageProcessing");
+        try {
+            const switchTo = (id: number, expected: ConversationWithMessages | undefined) => {
+                processing.mockClear();
+                view.rerender(contact(id));
+                expect(processing).toHaveBeenCalled();
+                for (const [input] of processing.mock.calls) {
+                    expect(input.conversation?.id).toBe(expected?.conversation.id);
+                    expect(input.messages.map(row => row.id)).toEqual(expected?.messages.map(row => row.id) ?? []);
+                }
+            };
+            switchTo(402, cached);
+            switchTo(403, undefined);
+            switchTo(401, first);
+            await act(async () => finish(slow));
+            expect(screen.getByText("最新消息-401")).toBeInTheDocument();
+            expect(screen.queryByText("最新消息-403")).toBeNull();
+        } finally {
+            processing.mockRestore();
+        }
     });
 
     it("renders prefetched/cached conversation synchronously with zero loading overlay", async () => {
