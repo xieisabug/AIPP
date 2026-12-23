@@ -846,6 +846,33 @@ fn insert_outbox_readiness_event(sync: &Connection, event_id: &str, kind: &str, 
 }
 
 #[test]
+fn test_sync_push_timeout_allows_large_encrypted_uploads() {
+    assert_eq!(push_timeout(512).as_secs(), HTTP_TIMEOUT_SECS);
+    assert!(push_timeout(2 * 1024 * 1024).as_secs() >= 120);
+    assert_eq!(push_timeout(usize::MAX).as_secs(), HTTP_TIMEOUT_SECS + 3600);
+}
+
+#[test]
+fn test_outbox_readiness_looks_up_references_without_scanning_every_parent() {
+    let sync = sync_db();
+    sync.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+         INSERT INTO sync_outbox(event_id,object_type,object_id,operation,payload_json,local_version,device_id,created_at)
+         SELECT 'event-'||i,'conversation.message','message-'||i,'upsert',
+                json_object('refs',json_object('conversation_id','parent-'||i)),1,'device','now' FROM n;"
+    ).unwrap();
+    insert_outbox_readiness_event(&sync, "parent-event", "conversation", "parent-1");
+    // Bound SQLite VM instructions instead of wall time. A parent-first join
+    // makes ~1M visits for 1000 messages, even with a small batch limit.
+    sync.progress_handler(1_000_000, Some(|| true));
+    let events = load_pending_outbox_from_db(&sync, 400).unwrap();
+    assert_eq!(events.len(), 400);
+    assert!(events.iter().any(|(_, event)| event.event_id == "parent-event"));
+    assert!(!events.iter().any(|(_, event)| event.event_id == "event-1"));
+    assert!(events.iter().any(|(_, event)| event.event_id == "event-2"));
+}
+
+#[test]
 fn test_outbox_readiness_filters_encrypted_backlog_before_limit_without_dropping_data() {
     for kind in [secrets::OBJECT_TYPE, vault::OBJECT_TYPE] {
         let sync = sync_db();

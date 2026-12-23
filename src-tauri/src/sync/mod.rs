@@ -1622,6 +1622,13 @@ enum PushBatchOutcome {
     SkippedOversized,
 }
 
+fn push_timeout(wire_bytes: usize) -> Duration {
+    // The normal timeout also covers sending the entire encrypted request.
+    // Allow a slow uplink (16 KiB/s), while keeping connection setup bounded.
+    let upload_secs = (wire_bytes / (16 * 1024)).min(3600) as u64;
+    Duration::from_secs(HTTP_TIMEOUT_SECS + upload_secs)
+}
+
 /// Push one concrete batch. Does not recurse — 413 split is handled by the caller queue.
 #[allow(clippy::too_many_arguments)]
 async fn push_event_batch_once(
@@ -1647,19 +1654,22 @@ async fn push_event_batch_once(
         device_name: device_name.to_string(),
         events: events.iter().map(|(_, event)| event.clone()).collect(),
     };
+    let client = sync_http_client()?;
     let url = format!("{}/v1/sync/push", settings.server_url);
-    let mut http = sync_http_client()?.post(url).bearer_auth(token);
+    let mut http = client.post(url).bearer_auth(token);
     if let Some(cipher) = &settings.cipher {
         cipher.seal_request(&mut request)?;
         http = http.header("X-AIPP-Space", cipher.generation());
     }
     emit_status_changed(app_handle).await;
-    let response = match await_or_cancel(
-        cancel,
-        http
-            .json(&request)
-            .send(),
-    )
+    let response = match await_or_cancel(cancel, async {
+        let mut upload = http.json(&request).build()?;
+        if let Some(bytes) = upload.body().and_then(reqwest::Body::as_bytes) {
+            let timeout = push_timeout(bytes.len());
+            *upload.timeout_mut() = Some(timeout);
+        }
+        client.execute(upload).await
+    })
     .await
     {
         Ok(response) => response,
@@ -1771,7 +1781,7 @@ async fn pull_remote(
         ensure_not_cancelled(cancel)?;
         let cursor = get_cursor(app_handle)?;
         let url = format!("{}/v1/sync/pull?cursor={cursor}&limit=500", settings.server_url);
-        let mut http = sync_http_client()?.get(url).bearer_auth(token);
+        let mut http = sync_pull_http_client()?.get(url).bearer_auth(token);
         if let Some(cipher) = &settings.cipher {
             http = http.header("X-AIPP-Space", cipher.generation());
         }
@@ -2123,18 +2133,36 @@ fn update_dead_letter_failure(conn: &Connection, id: i64, error: &str) -> Result
     Ok(())
 }
 
+fn sync_http_builder() -> reqwest::ClientBuilder {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("x-aipp-provider-refs", reqwest::header::HeaderValue::from_static("1"));
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+}
+
 fn sync_http_client() -> Result<reqwest::Client, String> {
     static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert("x-aipp-provider-refs", reqwest::header::HeaderValue::from_static("1"));
-        reqwest::Client::builder()
-            .default_headers(headers)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
+        sync_http_builder()
             .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
             .build()
             .map_err(|e| format!("初始化同步客户端失败: {}", sync_http_error(e)))
+    }).clone()
+}
+
+fn sync_pull_http_client() -> Result<reqwest::Client, String> {
+    // A single encrypted page can take longer than 30s even on a healthy link.
+    // Bound stalled reads independently from the overall download budget.
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        sync_http_builder()
+            .read_timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .timeout(Duration::from_secs(3600))
+            .build()
+            .map_err(|e| format!("初始化同步拉取客户端失败: {}", sync_http_error(e)))
     }).clone()
 }
 
@@ -4869,12 +4897,14 @@ fn load_outbox_from_db_with_secret_readiness(
     let filter = if bootstrap_only {
         "sent_once=1 AND outcome_known=0 AND status IN ('pending','pushing','failed') AND event_id IN (SELECT event_id FROM sync_bootstrap_attempt)"
     } else { "status = 'pending'" };
+    // Sort only IDs. Stop parsing payloads as soon as enough eligible rows have
+    // been found, without applying LIMIT before the dependency check.
     let mut stmt = conn
         .prepare(
-            &format!("SELECT id, event_id, object_type, object_id, operation, payload_json, base_version, local_version, created_at
+            &format!("SELECT id
              FROM sync_outbox
              WHERE ({filter})
-               AND (?3 OR object_type NOT IN (?4, ?5, ?6))
+               AND (?2 OR object_type NOT IN (?3, ?4, ?5))
                AND ({bootstrap_only} OR NOT EXISTS (SELECT 1 FROM sync_outbox earlier
                    WHERE earlier.object_type = sync_outbox.object_type
                      AND earlier.object_id = sync_outbox.object_id
@@ -4890,20 +4920,31 @@ fn load_outbox_from_db_with_secret_readiness(
                    SELECT 1 FROM sync_outbox key_event WHERE key_event.object_type='system.feature_config'
                    AND json_valid(key_event.payload_json) AND json_extract(key_event.payload_json,'$.fields.feature_code')='data_sync_secret'
                    AND key_event.status IN ('pending','pushing','failed')))
-               AND ({bootstrap_only} OR next_retry_at IS NULL OR next_retry_at <= ?2)
-               AND ({bootstrap_only} OR NOT EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.refs') ELSE NULL END) ref
-                   JOIN sync_outbox parent ON parent.object_id = ref.value
-                   WHERE parent.operation = 'upsert' AND parent.status IN ('pending', 'pushing', 'failed')
-                     AND parent.object_id != sync_outbox.object_id))
+               AND ({bootstrap_only} OR next_retry_at IS NULL OR next_retry_at <= ?1)
              ORDER BY CASE WHEN object_type='system.feature_config' AND json_valid(payload_json)
                  AND json_extract(payload_json,'$.fields.feature_code')='data_sync_secret' THEN -1
-                 WHEN operation = 'delete' THEN 1000 - ({order_sql}) ELSE {order_sql} END, id
-             LIMIT ?1", quick_model_id = quick_assistant::MODEL_ID),
+                 WHEN operation = 'delete' THEN 1000 - ({order_sql}) ELSE {order_sql} END, id",
+                 quick_model_id = quick_assistant::MODEL_ID),
         )
         .map_err(|e| e.to_string())?;
-    let raw_rows = stmt
-        .query_map(params![limit, Utc::now().timestamp(), secrets_ready, secrets::OBJECT_TYPE, vault::OBJECT_TYPE, personal_vault::OBJECT_TYPE], |row| {
-            Ok((
+    // Qualify the child's JSON: an unqualified payload_json inside NOT EXISTS
+    // can bind to parent instead. CROSS JOIN keeps the reference list outermost.
+    let mut ready = conn.prepare(
+        "SELECT id, event_id, object_type, object_id, operation, payload_json, base_version, local_version, created_at
+         FROM sync_outbox child WHERE child.id=?1 AND (?2 OR NOT EXISTS (
+             SELECT 1 FROM json_each(CASE WHEN json_valid(child.payload_json) THEN child.payload_json END, '$.refs') ref
+             CROSS JOIN sync_outbox parent INDEXED BY idx_sync_outbox_dependency ON parent.object_id=ref.value
+             WHERE parent.operation='upsert' AND parent.status IN ('pending','pushing','failed')
+               AND parent.object_id != child.object_id))"
+    ).map_err(|e| e.to_string())?;
+    let mut raw_rows = Vec::new();
+    {
+        let mut candidates = stmt.query(params![Utc::now().timestamp(), secrets_ready, secrets::OBJECT_TYPE,
+            vault::OBJECT_TYPE, personal_vault::OBJECT_TYPE]).map_err(|e| e.to_string())?;
+        while (raw_rows.len() as i64) < limit {
+            let Some(candidate) = candidates.next().map_err(|e| e.to_string())? else { break };
+            let id: i64 = candidate.get(0).map_err(|e| e.to_string())?;
+            let eligible = ready.query_row(params![id, bootstrap_only], |row| Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
@@ -4913,11 +4954,12 @@ fn load_outbox_from_db_with_secret_readiness(
                 row.get::<_, Option<i64>>(6)?,
                 row.get::<_, i64>(7)?,
                 row.get::<_, String>(8)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(|e| e.to_string())?;
+            ))).optional().map_err(|e| e.to_string())?;
+            if let Some(row) = eligible {
+                raw_rows.push(row);
+            }
+        }
+    }
 
     let mut events = Vec::with_capacity(raw_rows.len());
     for (id, event_id, object_type, object_id, operation, payload_json, base_version, local_version, created_at) in raw_rows
@@ -7488,6 +7530,7 @@ mod tests {
     #[test]
     fn sync_http_clients_build_with_no_proxy() {
         assert!(sync_http_client().is_ok());
+        assert!(sync_pull_http_client().is_ok());
         assert!(sync_notify_http_client().is_ok());
     }
 
