@@ -1,5 +1,10 @@
+import AgentPluginsConfig, { type PackOverview } from '../apps/AgentPluginsConfig';
+import SourceLink, { githubUrl } from './SourceLink';
+import AppAssistantAccess from '../apps/AppAssistantAccess';
 import { useEffect, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, Info } from 'lucide-react';
+import { Info, SlidersHorizontal } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogTrigger, CompactDialogContent, CompactDialogHeader } from '@/components/ui/dialog';
 import ConfirmDialog from '../../ConfirmDialog';
 import AppIcon from '../apps/AppIcon';
 import AppStatusBadge from '../apps/AppStatusBadge';
@@ -11,8 +16,7 @@ import CapabilityDetail, { ManageItem, ManageNote, type DetailBlock } from './Ca
  * 这里只负责按设计稿 §4.5 的区块和右栏重新排布。
  */
 export default function AppCapabilityDetail(props: AppDetailProps) {
-    const d = useAppDetail(props);
-    const [toolsOpen, setToolsOpen] = useState(false);
+    const d = useAppDetail(props, { toolDialog: true });
     const [confirmDisconnect, setConfirmDisconnect] = useState(false);
     const { server, connection, app, tab, setTab } = d;
 
@@ -34,22 +38,26 @@ export default function AppCapabilityDetail(props: AppDetailProps) {
     const access = d.accessContent;
     const usage = (d.connectionsList || access) && <div className="space-y-6">{d.connectionsList}{access}</div>;
 
-    const toolsLabel = d.summary?.known ? `工具 ${d.summary.enabled} / ${d.summary.total} 个已启用` : '工具尚未检测，验证连接后显示';
     const settings = server && <div className="space-y-4">
-        <div className="rounded-lg border">
-            <button type="button" className="flex w-full items-center gap-2 px-4 py-3 text-left text-sm transition-colors hover:bg-muted/40"
-                aria-expanded={toolsOpen} onClick={() => setToolsOpen(open => !open)}>
-                <span className="min-w-0 flex-1 truncate">{toolsLabel}</span>
-                {toolsOpen ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
-            </button>
-            {toolsOpen && <div className="border-t p-4">{d.toolsContent}</div>}
+        <div className="flex flex-wrap items-center gap-3">
+            <Dialog key={server.id}>
+                <DialogTrigger asChild>
+                    <Button size="sm" variant="outline"><SlidersHorizontal />工具设置</Button>
+                </DialogTrigger>
+                <CompactDialogContent className="h-[min(44rem,86dvh)] sm:max-w-3xl [&_button:enabled]:cursor-pointer">
+                    <CompactDialogHeader title="工具设置" subtitle={d.title} description="查看工具和参数，调整启用与自动运行设置。" />
+                    {d.toolsContent}
+                </CompactDialogContent>
+            </Dialog>
+            <span className="text-xs text-muted-foreground">{d.summary?.known
+                ? `已启用 ${d.summary.enabled} / ${d.summary.total} 个工具`
+                : '工具尚未检测，可在工具设置中刷新'}</span>
         </div>
         {d.connectionSettings}
     </div>;
 
     const blocks: DetailBlock[] = [
         { id: 'intro', title: '简介', content: intro },
-        { id: 'includes', title: '包含', content: d.includesContent },
         { id: 'usage', title: '使用情况', content: usage },
         { id: 'settings', title: '设置', content: settings },
         { id: 'related', title: '相关', content: d.relatedSkills },
@@ -71,12 +79,44 @@ export default function AppCapabilityDetail(props: AppDetailProps) {
     const manage = items.length ? items
         : <ManageNote>{server?.is_builtin ? '内置，不需要管理' : !server ? '连接后可以在这里重新配置、断开和删除' : '没有可用的管理操作'}</ManageNote>;
 
-    const icon = <AppIcon size="xl" builtinCommand={server?.is_builtin ? server.command : undefined}
+    const icon = <AppIcon size="xl" catalogId={app?.id ?? d.pluginSource?.path} builtinCommand={server?.is_builtin ? server.command : undefined}
         icon={props.apps.find(entry => entry.id === app?.id)?.icon ?? app?.icon} official={d.official} />;
 
+    const renderDetail = (pack?: PackOverview) => {
+        const standalone = pack && !app && !server;
+        const preview = pack?.preview;
+        const rows = [...info];
+        if (standalone) {
+            rows.push(['类型', '能力包']);
+            if (preview) {
+                rows.push(['状态', pack.installed ? '已安装' : '未安装'], ['发布者', preview.publisher || preview.source.repo]);
+                if (preview.version) rows.push(['版本', preview.version]);
+                if (preview.servers.length) rows.push(['工具', '连接后检测实际可用工具']);
+            }
+        } else if (pack?.installed) {
+            rows.push(['配套技能', `已安装 ${pack.installed.preview.version}`]);
+        }
+        const source = preview?.source ?? d.pluginSource;
+        if (source) {
+            const url = githubUrl(source.repo, preview?.revision ?? source.git_ref, source.path);
+            rows.push(['来源', <SourceLink url={url}>{source.repo}</SourceLink>]);
+        }
+        const detailBlocks: DetailBlock[] = pack?.settings
+            ? [{ id: 'settings', title: '设置', content: pack.settings }]
+            : [...blocks, { id: 'includes', content: pack?.contents }];
+        if (standalone && pack.installed && !pack.settings && !pack.installed.preview.servers.length) {
+            detailBlocks.unshift({ id: 'usage', title: '使用情况', content: <AppAssistantAccess pluginKey={pack.installed.preview.key} /> });
+        }
+        return <CapabilityDetail icon={icon} name={d.title} meta={standalone ? '能力包' : d.subtitle}
+            tagline={standalone ? pack.description || d.official?.description : undefined}
+            actions={pack?.actions ? <>{d.primaryAction}{pack.actions}</> : d.primaryAction}
+            notice={<>{d.notice}{pack?.notice}</>} onBack={d.close} blocks={detailBlocks} info={rows}
+            manage={standalone ? pack.manage : manage} />;
+    };
     return <>
-        <CapabilityDetail icon={icon} name={d.title} meta={d.subtitle} actions={d.primaryAction} notice={d.notice}
-            onBack={d.close} blocks={blocks} info={info} manage={manage} />
+        {d.pluginProps
+            ? <AgentPluginsConfig key={JSON.stringify(d.pluginSource)} {...d.pluginProps} renderOverview={renderDetail} />
+            : renderDetail()}
         <ConfirmDialog isOpen={confirmDisconnect} title="断开连接" confirmText={d.disconnectDescription} confirmLabel="断开连接" busy={!!d.busy}
             onCancel={() => setConfirmDisconnect(false)}
             onConfirm={() => { setConfirmDisconnect(false); if (connection) void d.disconnect(connection.server_id); }} />

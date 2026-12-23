@@ -53,6 +53,7 @@ export interface StorePageQuery {
 export function useStorePage({ tab, category, sort, query, version, generation = 0, onCatalogChanged }: StorePageQuery) {
     const [items, setItems] = useState<StoreCard[]>([]);
     const [total, setTotal] = useState(0);
+    const [replacing, setReplacing] = useState(false);
     const [cursor, setCursor] = useState<number | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
@@ -65,6 +66,7 @@ export function useStorePage({ tab, category, sort, query, version, generation =
     const fetchPage = useCallback(async (from?: number) => {
         if (!version) return;
         const id = ++request.current;
+        if (from === undefined) setReplacing(true);
         setLoading(true); setError('');
         try {
             const result = await invoke<StoreResponse<StorePage>>('fetch_store_page', {
@@ -72,33 +74,44 @@ export function useStorePage({ tab, category, sort, query, version, generation =
             });
             if (id !== request.current) return;
             if ('changed' in result) {
+                if (from === undefined) setItems([]);
                 if (changedAt.current === version) { setError('目录正在更新，请稍后重试'); return; }
                 changedAt.current = version;
                 changed.current();
                 return;
             }
-            if (!('data' in result)) return;
+            if (!('data' in result)) throw new Error('能力目录暂时不可用');
             changedAt.current = undefined;
             const page = result.data;
             setItems(old => from !== undefined ? [...old, ...page.items] : page.items);
             setTotal(page.total);
             setCursor(page.next_cursor);
         } catch (e) {
-            if (id === request.current) setError(String(e));
+            if (id === request.current) {
+                if (from === undefined) setItems([]);
+                setError(String(e));
+            }
         } finally {
-            if (id === request.current) setLoading(false);
+            if (id === request.current) {
+                setLoading(false);
+                setReplacing(false);
+            }
         }
         // generation 只用来触发重新加载。
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [tab, category, sort, query, version, generation]);
 
     useEffect(() => {
-        setItems([]); setTotal(0); setCursor(null);
+        // 浏览时保留上一页的高度，避免滚动位置被浏览器截断。搜索结果不能跨关键词沿用。
+        if (query !== undefined || !version) setItems([]);
+        setTotal(0);
+        setCursor(null);
         void fetchPage();
-    }, [fetchPage]);
+        return () => { request.current++; };
+    }, [fetchPage, query, version]);
 
     return {
-        items, total, loading, error,
+        items, total, loading, replacing, error,
         more: cursor !== null ? () => void fetchPage(cursor) : undefined,
         retry: () => void fetchPage(),
     };

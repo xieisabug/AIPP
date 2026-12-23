@@ -11,7 +11,7 @@ vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: vi.fn() }));
 vi.mock('../MCPConfig', () => ({ default: ({ initialServerId }: { initialServerId: number }) => <div>管理实例 {initialServerId}</div> }));
 vi.mock('../apps/AppAssistantAccess', () => ({ default: ({ serverId }: { serverId: number }) => <div>助手授权 {serverId}</div> }));
 vi.mock('../apps/AppConnectForm', () => ({ default: () => <div>连接表单</div> }));
-vi.mock('../apps/AgentPluginsConfig', () => ({ default: () => <div>能力包概览</div> }));
+
 
 const builtin = { id: 7, name: '搜索工具', description: '搜索网页', command: 'aipp:search', is_builtin: true, is_enabled: true, is_deletable: false, transport_type: 'stdio' };
 const custom = { id: 8, name: '公司知识库', description: '已有配置', command: null, is_builtin: false, is_enabled: true, is_deletable: true, transport_type: 'http' };
@@ -33,13 +33,15 @@ describe('AppCapabilityDetail', () => {
         vi.mocked(invoke).mockResolvedValue([]);
     });
 
-    it('should show only intro and settings for a builtin tool and expand its tools on demand', () => {
+    it('should show only intro and settings for a builtin tool and open tool settings in a dialog', () => {
         const { container } = renderDetail({ kind: 'server', serverId: 7 });
         expect(blockOrder(container)).toEqual(['intro', 'settings']);
         expect(screen.getByText('内置，不需要管理')).toBeInTheDocument();
         expect(screen.queryByText('管理实例 7')).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { expanded: false }));
-        expect(screen.getByText('管理实例 7')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: '工具设置' }));
+        expect(screen.getByRole('dialog', { name: '工具设置' })).toHaveTextContent('管理实例 7');
+        fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+        expect(screen.queryByText('管理实例 7')).toBeNull();
     });
 
     it('should order blocks and keep delete in the manage card for a custom connection', async () => {
@@ -62,11 +64,26 @@ describe('AppCapabilityDetail', () => {
         renderDetail({ kind: 'server', serverId: 8 }, {
             connections: [connection], servers: [{ ...custom, transport_type: 'stdio' }],
         });
-        expect(screen.queryByText('能力包概览')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('app-plugin-overview')).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: '安装配套技能' })).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: '验证草稿查询' }));
         expect(invoke).toHaveBeenCalledWith('check_jianying_drafts', { serverId: 8 });
         expect(await screen.findByRole('button', { name: '验证草稿查询' })).toBeEnabled();
+    });
+
+    it('keeps installation in the header and pack facts in the sidebar', async () => {
+        const source = { repo: 'example/packs', git_ref: 'main', path: 'plugins/pack' };
+        const preview = { key: 'pack', source, revision: 'abc123', digest: 'sha', files: [], name: '测试包', publisher: '开发团队', description: '开发技能',
+            version: '1.2', servers: [], notices: [], skills: [{ id: 'review', name: '评审', description: '审查代码', content: '说明', files: [] }] };
+        vi.mocked(invoke).mockImplementation(async command => command === 'inspect_agent_plugin' ? preview : []);
+        const { container } = renderDetail({ kind: 'plugin', source, name: preview.name });
+        await screen.findByText('审查代码');
+        expect(screen.getByRole('button', { name: '安装能力包' }).closest('header')).toBeTruthy();
+        expect(screen.getByRole('link', { name: 'example/packs' })).toHaveAttribute('href', 'https://github.com/example/packs/tree/abc123/plugins/pack');
+        expect(screen.getByText('开发团队').closest('aside')).toBeTruthy();
+        expect(screen.getByText('1.2').closest('aside')).toBeTruthy();
+        expect(container.querySelector('[data-block="includes"]')).not.toHaveTextContent('安装能力包');
+        expect(screen.queryByText('连接后可以在这里重新配置、断开和删除')).toBeNull();
     });
 
     it('should offer connect for a catalog app and switch to the connect form', () => {

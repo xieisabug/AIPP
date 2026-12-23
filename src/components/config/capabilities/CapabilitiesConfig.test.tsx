@@ -94,6 +94,17 @@ describe("CapabilitiesConfig", () => {
     beforeEach(() => { vi.mocked(invoke).mockClear(); vi.mocked(toast.success).mockClear(); resetStoreHomeCache(); mockBackend(); });
     afterEach(clearAllMockHandlers);
 
+    it("shows an orange dot for pending items and counts them only in the installed view", async () => {
+        mockInvokeHandler("get_mcp_servers", () => [{ id: 11, name: "Notion", is_enabled: true }]);
+        mockInvokeHandler("list_app_connections", () => [{ server_id: 11, app_id: "notion", status: "auth_required", definition: notion }]);
+        render(<CapabilitiesConfig />);
+        const dot = await screen.findByLabelText("1 项需要处理");
+        expect(dot).toHaveClass("bg-orange-500");
+        expect(dot).toBeEmptyDOMElement();
+        fireEvent.click(dot.closest("button")!);
+        expect(await screen.findByText("需要处理 1")).toBeVisible();
+    });
+
     it("groups search results by type with their own hit counts and shows the empty state", async () => {
         render(<CapabilitiesConfig />);
         expect(await screen.findByText("把笔记接进来")).toBeInTheDocument();

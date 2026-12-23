@@ -17,6 +17,7 @@ import MCPServerDialog from "./MCPServerDialog";
 import MCPActionDropdown from "./MCPActionDropdown";
 import JSONImportDialog from "./JSONImportDialog";
 import MCPToolItem from "./MCPToolItem";
+import MCPToolTable, { type ToolDialogOptions } from "./mcp/MCPToolTable";
 import { appendOfficeEditTool, findOfficeToolGroup, OFFICE_EDIT_TOOL } from "./officeToolGroup";
 import BuiltinToolDialog from "./BuiltinToolDialog";
 import MobileMCPServerDetail from "./mcp/MobileMCPServerDetail";
@@ -43,12 +44,23 @@ import { visibleSearchTools, MOBILE_UNEXECUTABLE_LABEL, isMobileExecutableMcpSer
  * so only the enable switch, refresh, edit and the capability lists render here.
  * `onRefreshManaged` routes refresh through app-connection verification so its status updates too.
  */
-const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; compact?: boolean; onEditManaged?: () => void; onRefreshManaged?: () => Promise<void> }> = ({ initialServerId, detailOnly = false, compact = false, onEditManaged, onRefreshManaged }) => {
+interface MCPConfigProps {
+    initialServerId?: number;
+    detailOnly?: boolean;
+    compact?: boolean;
+    toolDialog?: ToolDialogOptions;
+    onEditManaged?: () => void;
+    onRefreshManaged?: () => Promise<void>;
+}
+
+const MCPConfig: React.FC<MCPConfigProps> = ({
+    initialServerId, detailOnly = false, compact = false, toolDialog, onEditManaged, onRefreshManaged,
+}) => {
     const { refreshConnection, refreshDialog } = useConnectionRefresh();
     const isMobilePlatform = useIsMobilePlatform();
     // 移动端（移动平台或窄屏）使用列表 → 详情布局与紧凑详情页
     const isNarrow = useIsMobile();
-    const isMobileLayout = isMobilePlatform || isNarrow;
+    const isMobileLayout = isMobilePlatform || (isNarrow && !toolDialog);
     const [mcpServers, setMcpServers] = useState<MCPServer[]>([]);
     const [selectedServer, setSelectedServer] = useState<MCPServer | null>(null);
     const [rawServerTools, setServerTools] = useState<MCPServerTool[]>([]);
@@ -577,16 +589,16 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
             truncateText={truncateText}
         />
     ) : (
-        <div className={compact ? "space-y-4" : "space-y-6"}>
+        <div className={toolDialog ? "flex min-h-0 flex-1 flex-col gap-3 px-5 pb-5" : compact ? "space-y-4" : "space-y-6"}>
             {compact ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3">
+                <div className={toolDialog ? "flex shrink-0 flex-wrap items-center justify-between gap-2 pt-3" : "flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3"}>
                     <label className="flex items-center gap-3 text-sm">
                         <Switch
-                            aria-label="启用此连接"
+                            aria-label={toolDialog && selectedServer.is_builtin ? "启用工具集" : "启用此连接"}
                             checked={selectedServer.is_enabled}
                             onCheckedChange={(checked) => handleToggleServer(selectedServer.id, checked)}
                         />
-                        {selectedServer.is_enabled ? '已启用' : '已停用'}
+                        {toolDialog ? (selectedServer.is_builtin ? '启用工具集' : '启用此连接') : selectedServer.is_enabled ? '已启用' : '已停用'}
                         <span className="text-xs text-muted-foreground">{selectedServer.transport_type} · 超时 {selectedServer.timeout ?? 30000}ms</span>
                     </label>
                     <div className="flex items-center gap-1">
@@ -689,7 +701,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
             )}
 
             {/* 能力列表 - 使用 Tabs */}
-            <div className={compact ? "" : "bg-background rounded-lg border border-border p-6"}>
+            <div className={toolDialog ? "flex min-h-0 flex-1 flex-col" : compact ? "" : "bg-background rounded-lg border border-border p-6"}>
                 {!compact && <h4 className="text-md font-semibold text-foreground mb-4">MCP能力</h4>}
 
                 {/* 动态计算需要显示的tabs */}
@@ -704,7 +716,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
                         availableTabs.length === 2 ? "grid-cols-2" : "grid-cols-3";
 
                     return availableTabs.length > 0 ? (
-                        <Tabs defaultValue={defaultValue} className="w-full">
+                        <Tabs key={defaultValue} defaultValue={defaultValue} className={toolDialog ? "min-h-0 flex-1" : "w-full"}>
                             <TabsList className={`grid w-full ${gridCols} ${compact && availableTabs.length === 1 ? 'hidden' : ''}`}>
                                 {serverTools.length > 0 && (
                                     <TabsTrigger value="tools">
@@ -725,30 +737,33 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
 
                             {/* 工具列表 */}
                             {serverTools.length > 0 && (
-                                <TabsContent value="tools" className={compact && availableTabs.length === 1 ? "mt-0" : "mt-4"}>
-                                    <div className="space-y-3">
-                                        {serverTools.map((tool) => (
-                                            <MCPToolItem
-                                                key={tool.id}
-                                                tool={tool}
-                                                isExpanded={expandedTools.has(tool.id)}
-                                                onToggleExpansion={toggleToolExpansion}
-                                                onUpdateTool={handleUpdateTool}
-                                                truncateText={truncateText}
-                                                showAutoRun={tool.server_id !== groupedOffice?.id}
-                                                mobileUnexecutable={
-                                                    isMobilePlatform
-                                                    && isMobileUnexecutableBuiltinTool(selectedServer?.command, tool.tool_name)
-                                                }
-                                            />
-                                        ))}
-                                    </div>
+                                <TabsContent value="tools" className={toolDialog ? "flex min-h-0 flex-col data-[state=inactive]:hidden" : compact && availableTabs.length === 1 ? "mt-0" : "mt-4"}>
+                                    {toolDialog ? <MCPToolTable tools={serverTools} officeServerId={groupedOffice?.id}
+                                        busy={toolDialog.busy || isRefreshing} onSetAll={toolDialog.onSetAll}
+                                        onUpdate={handleUpdateTool} truncateText={truncateText} /> :
+                                        <div className="space-y-3">
+                                            {serverTools.map((tool) => (
+                                                <MCPToolItem
+                                                    key={tool.id}
+                                                    tool={tool}
+                                                    isExpanded={expandedTools.has(tool.id)}
+                                                    onToggleExpansion={toggleToolExpansion}
+                                                    onUpdateTool={handleUpdateTool}
+                                                    truncateText={truncateText}
+                                                    showAutoRun={tool.server_id !== groupedOffice?.id}
+                                                    mobileUnexecutable={
+                                                        isMobilePlatform
+                                                        && isMobileUnexecutableBuiltinTool(selectedServer?.command, tool.tool_name)
+                                                    }
+                                                />
+                                            ))}
+                                        </div>}
                                 </TabsContent>
                             )}
 
                             {/* 提示列表 */}
                             {serverPrompts.length > 0 && (
-                                <TabsContent value="prompts" className="mt-4">
+                                <TabsContent value="prompts" className={toolDialog ? "min-h-0 overflow-y-auto overscroll-contain" : "mt-4"}>
                                     <div className="space-y-3">
                                         {serverPrompts.map((prompt) => (
                                             <div key={prompt.id} className="flex items-center justify-between p-3 bg-muted rounded-lg">
@@ -775,7 +790,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
 
                             {/* 资源列表 */}
                             {serverResources.length > 0 && (
-                                <TabsContent value="resources" className="mt-4">
+                                <TabsContent value="resources" className={toolDialog ? "min-h-0 overflow-y-auto overscroll-contain" : "mt-4"}>
                                     <div className="space-y-3">
                                         {serverResources.map((resource) => (
                                             <div key={resource.id} className="p-3 bg-muted rounded-lg">
@@ -808,7 +823,7 @@ const MCPConfig: React.FC<{ initialServerId?: number; detailOnly?: boolean; comp
             title="选择一个MCP服务器"
             description="从左侧列表中选择一个服务器开始配置"
         />
-    ), [selectedServer, serverTools, serverPrompts, serverResources, expandedTools, isRefreshing, handleToggleServer, handleRefreshServerCapabilities, openEditServerDialog, handleDeleteServer, toggleToolExpansion, handleUpdateTool, handleUpdatePrompt, truncateText, isMobilePlatform, isMobileLayout, compact, onEditManaged, groupedOffice?.id]);
+    ), [selectedServer, serverTools, serverPrompts, serverResources, expandedTools, isRefreshing, handleToggleServer, handleRefreshServerCapabilities, openEditServerDialog, handleDeleteServer, toggleToolExpansion, handleUpdateTool, handleUpdatePrompt, truncateText, isMobilePlatform, isMobileLayout, compact, toolDialog, onEditManaged, groupedOffice?.id]);
 
     if (!serversLoaded) {
         if (detailOnly) return <SettingsLoading retry={readFailed ? retry : undefined} />;

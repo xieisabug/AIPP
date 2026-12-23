@@ -74,7 +74,7 @@ export default function CapabilityCard({ card, state, categoryName, onOpen, onPr
             <button type="button" aria-label={`查看 ${card.name}`} onClick={onOpen}
                 className="absolute inset-0 rounded-xl focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" />
             <div className="pointer-events-none flex items-start gap-3">
-                <AppIcon official={{ icon: card.icon, icon_dark: card.icon_dark }} />
+                <AppIcon official={card} catalogId={card.id} />
                 <div className="min-w-0 flex-1 pt-0.5">
                     <p className="truncate font-medium">{card.name}</p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">{meta}</p>

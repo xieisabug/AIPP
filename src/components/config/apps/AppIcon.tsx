@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { AppWindow, Bot, Code2, Globe, KeyRound, MousePointerClick, Network, Notebook, Search, ShieldCheck, SquareTerminal, Wrench, type LucideIcon } from 'lucide-react';
+import { AppWindow, Blocks, Bot, Code2, Globe, KeyRound, MousePointerClick, Network, Notebook, Search, ShieldCheck, SquareTerminal, Wrench, type LucideIcon } from 'lucide-react';
+import { catalogFallback } from '../capabilities/catalogFallbacks';
 import { cn } from '@/utils/utils';
 
 export interface OfficialIcon { icon?: string | null; icon_dark?: string | null; icon_small?: string | null }
@@ -25,13 +26,21 @@ const builtinIcons: Record<string, { glyph: LucideIcon; color: string }> = {
 const TRUSTED_ICON_PREFIX = 'https://aipp-helper.xiejingyang.com/agent-plugin-icons/';
 
 /** Helper-hosted official icon (light/dark) with a neutral glyph fallback. */
-export default function AppIcon({ icon, builtinCommand, official, size = 'md' }: { icon?: string | null; builtinCommand?: string | null; official?: OfficialIcon; size?: keyof typeof sizes }) {
+export default function AppIcon({ icon, builtinCommand, official, catalogId, size = 'md' }: { icon?: string | null; builtinCommand?: string | null; official?: OfficialIcon; catalogId?: string; size?: keyof typeof sizes }) {
     const [failed, setFailed] = useState<string[]>([]);
     const builtin = builtinCommand ? builtinIcons[builtinCommand] : undefined;
-    const Icon = builtinCommand ? builtin?.glyph ?? Wrench : icon === 'github' ? Code2 : icon === 'notebook' ? Notebook : Globe;
-    const image = (url?: string | null) => url?.startsWith(TRUSTED_ICON_PREFIX) && !failed.includes(url)
-        ? <img src={url} alt="" className="block h-full w-full object-cover" onError={() => setFailed(previous => [...previous, url])} />
-        : <Icon className={cn(sizes[size].glyph, builtin?.color ?? 'text-muted-foreground')} />;
+    const Icon = builtinCommand ? builtin?.glyph ?? Wrench : icon === 'github' ? Code2 : icon === 'notebook' ? Notebook : catalogId ? Blocks : Globe;
+    const fallback = catalogFallback(catalogId);
+    const local = fallback?.icon;
+    const image = (remote?: string | null) => {
+        const trusted = remote?.startsWith(TRUSTED_ICON_PREFIX) && !failed.includes(remote) ? remote : undefined;
+        // 旧目录可能仍指向占位图。已收录的技能优先使用随客户端发布的品牌图标。
+        const bundled = fallback?.repo && local && !failed.includes(local) && remote !== official?.icon_dark;
+        const url = bundled ? local : trusted ?? local;
+        if (!url || failed.includes(url)) return <Icon className={cn(sizes[size].glyph, builtin?.color ?? 'text-muted-foreground')} />;
+        return <img src={url} alt="" className={cn('block h-full w-full object-contain', url !== official?.icon_dark && 'bg-white',
+            /\/(anthropic|adobe|lovable)\.svg$/.test(url) && 'p-[14%]')} onError={() => setFailed(previous => [...previous, url])} />;
+    };
     return <span className={cn('block shrink-0 overflow-hidden border bg-muted/40', sizes[size].box)}>
         <span className="grid h-full w-full place-items-center dark:hidden">{image(official?.icon ?? official?.icon_small ?? icon)}</span>
         <span className="hidden h-full w-full place-items-center dark:grid">{image(official?.icon_dark ?? official?.icon ?? official?.icon_small ?? icon)}</span>

@@ -8,7 +8,7 @@ import { ReactNode, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { toast } from 'sonner';
-import { AlertTriangle, ArrowLeft, ArrowUpRight, CircleSlash, Info, KeyRound, Loader2, LogIn, MoreHorizontal, Plug, Power, RefreshCw, Unplug, Users } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CircleSlash, Info, KeyRound, Loader2, LogIn, MoreHorizontal, Plug, Power, RefreshCw, Unplug, Users } from 'lucide-react';
 import { AppConnection, AppDefinition, missingCredentialHint, visibleAppFields } from '@/data/ConnectedApp';
 import { MCPServer, MCPServerTool } from '@/data/MCP';
 import { isMobileExecutableMcpServer } from '@/lib/mobileUnsupported';
@@ -24,6 +24,7 @@ import AppStatusBadge from './AppStatusBadge';
 import LocalMcpConnect, { installCompanion } from './LocalMcpConnect';
 import ManagedCliConnect from './ManagedCliConnect';
 import AppConnectForm from './AppConnectForm';
+import SourceLink from '../capabilities/SourceLink';
 import AppAssistantAccess from './AppAssistantAccess';
 import AppRelatedSkills from './AppRelatedSkills';
 import AppTransportSettings from './AppTransportSettings';
@@ -65,7 +66,7 @@ function Panel({ title, description, children, danger = false }: { title: string
 }
 
 /** Detail state, actions and content pieces; rendered by the mobile sheet and the desktop capability page. */
-export function useAppDetail({ directoryCards, checks, selection, onSelect, apps, servers, connections, tools, pluginCatalog, mobile, refresh, onOpenPluginManager }: AppDetailProps) {
+export function useAppDetail({ directoryCards, checks, selection, onSelect, apps, servers, connections, tools, pluginCatalog, mobile, refresh, onOpenPluginManager }: AppDetailProps, { toolDialog = false } = {}) {
     const { refreshConnection, refreshDialog } = useConnectionRefresh();
     const [tab, setTab] = useState('overview');
     // Connect view replaces the tabs: `connection` set = re-login/reconfigure of that instance.
@@ -272,7 +273,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
         ...(definition.connection.auth === 'oauth' ? [['授权范围', definition.connection.scopes?.length ? definition.connection.scopes.join('、') : '由服务商决定，以授权页面为准'] as [string, ReactNode]] : []),
         ['工具', summary?.label ?? '连接后检测实际可用工具'],
         ['支持平台', definition.platforms.map(p => ({ windows: 'Windows', macos: 'macOS', linux: 'Linux', android: 'Android' } as Record<string, string>)[p] ?? p).join('、') || '—'],
-        ...(definition.homepage?.startsWith('https://') ? [['服务说明', <button type="button" className="inline-flex items-center gap-1 underline-offset-4 hover:underline" onClick={() => void openUrl(definition.homepage!).catch(e => toast.error(String(e)))}>打开文档<ArrowUpRight className="h-3.5 w-3.5" /></button>] as [string, ReactNode]] : []),
+        ...(definition.homepage?.startsWith('https://') ? [['服务说明', <SourceLink url={definition.homepage}>打开网站</SourceLink>] as [string, ReactNode]] : []),
     ];
     const serverInfo = (target: MCPServer): [string, ReactNode][] => [
         ['类型', target.is_builtin ? '内置工具' : `自定义 MCP（${target.transport_type}）`],
@@ -308,8 +309,11 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
                 {busyIcon('正在安装配套技能…')}安装配套技能
             </Button>}
         </div>;
-    const includesContent = pluginOverview && <AgentPluginsConfig key={JSON.stringify(pluginSource)} embedded directoryCatalog={pluginCatalog} hasConnection={!!connection || matching.length > 0} initialSource={pluginSource!} app={app}
-        onChanged={() => void refresh().catch(() => {})} />;
+    const pluginProps = pluginOverview ? {
+        embedded: true, directoryCatalog: pluginCatalog, hasConnection: !!connection || matching.length > 0,
+        initialSource: pluginSource, app, onChanged: () => void refresh().catch(() => {}),
+    } : undefined;
+    const includesContent = pluginProps && <AgentPluginsConfig key={JSON.stringify(pluginSource)} {...pluginProps} />;
     const relatedSkills = !pluginOverview && app?.skill_ids && app.skill_ids.length > 0 && <AppRelatedSkills key={app.id} ids={app.skill_ids} />;
     const overview = <div className="space-y-8">
         {descriptionNode}
@@ -341,20 +345,23 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
             : <p className="text-sm text-muted-foreground">当前平台不支持此应用的认证连接。</p>}
     </div>;
 
-    const accessContent = server && !server.is_builtin && <div className="space-y-3">
+    const accessContent = server && !server.is_builtin && <div className="flex flex-wrap gap-2">
         <ToolGrantsButton serverId={server.id} />
-        <AppAssistantAccess serverId={server.id} />
+        <AppAssistantAccess serverId={server.id} autoOpen={!mobile && tab === 'access'} />
     </div>;
 
+    const setAllTools = server && !server.is_builtin ? (enabled: boolean) => run('正在更新工具开关…', () =>
+        invoke('set_connection_tools_enabled', { serverId: server.id, isEnabled: enabled })) : undefined;
     const toolsContent = server && <>
-        {!server.is_builtin && !!serverTools?.length && <div className="mb-4 flex flex-wrap justify-end gap-2">
+        {!toolDialog && setAllTools && !!serverTools?.length && <div className="mb-4 flex flex-wrap justify-end gap-2">
             {[true, false].map(enabled => <Button key={String(enabled)} size="sm" variant="outline"
                 disabled={!!busy || !deviceSupported || serverTools.every(tool => tool.is_enabled === enabled)}
-                onClick={() => void run('正在更新工具开关…', () => invoke('set_connection_tools_enabled', { serverId: server.id, isEnabled: enabled }))}>
+                onClick={() => void setAllTools(enabled)}>
                 {enabled ? '全部开启' : '全部关闭'}
             </Button>)}
         </div>}
         <MCPConfig key={server.id} initialServerId={server.id} detailOnly compact
+            toolDialog={toolDialog ? { onSetAll: setAllTools, busy: !!busy } : undefined}
             onEditManaged={connection ? () => connection.definition.connection.transport === 'stdio' ? void openPluginConnection(connection.definition) : startConnect(connection) : undefined}
             onRefreshManaged={!server.is_builtin ? () => verify(server.id) : undefined} />
     </>;
@@ -396,7 +403,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
         }} />;
 
     return { tab, setTab, connectView, setConnectView, busy, setBusy, removing, setRemoving, justConnected, setJustConnected, catalogApp, matching, serverId, server, connection, app, localCli, pluginSource, official, pluginOverview, deviceSupported, check, status, serverTools, summary, isCustom, appSupported, quickConnect, cancelConnect, reset, go, close, run, startConnect, openPluginConnection, reconnect, continueAuthorization, verify, disconnect, enable, onConnected, title, subtitle, busyIcon, notice, menuActions, headerActions, appInfo, serverInfo, description, overview, connectViewContent, refreshDialog,
-        primaryAction, descriptionNode, builtinNote, unsupportedNotice, connectionsList, endpoints, localActions, includesContent, relatedSkills,
+        primaryAction, descriptionNode, builtinNote, unsupportedNotice, connectionsList, endpoints, localActions, pluginProps, includesContent, relatedSkills,
         toolsContent, accessContent, connectionSettings, disconnectDescription, disconnectPanel, removeDialog };
 }
 

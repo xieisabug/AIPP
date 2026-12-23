@@ -1,7 +1,7 @@
 import { useConnectionRefresh } from './useConnectionRefresh';
 
 import { CatalogEndpoints, CatalogSkills } from './CatalogCapabilities';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Download, RefreshCw, ArrowLeft, Package, ExternalLink, Plus, MoreHorizontal } from 'lucide-react';
@@ -28,7 +28,18 @@ export interface Receipt { preview: Preview; installed_at: string }
 export interface PluginCatalog { revision: string; entries: { name: string; description: string; category: string; source: PluginSource; icon?: string | null; icon_dark?: string | null; icon_small?: string | null; /** 最新包版本，仅展示。 */ version?: string | null; /** 最新安装摘要，与回执 preview.digest 不同即有更新。 */ digest?: string | null }[] }
 const notion: PluginSource = { repo: 'openai/plugins', git_ref: 'main', path: 'plugins/notion' };
 
-export default function AgentPluginsConfig({ initialSource, directoryCatalog, onChanged, embedded = false, app, onConnect, hasConnection = false }: { initialSource?: PluginSource; directoryCatalog?: PluginCatalog; onChanged: () => void; embedded?: boolean; app?: AppDefinition; onConnect?: () => void; hasConnection?: boolean }) {
+export interface PackOverview {
+    preview?: Preview;
+    installed?: Receipt;
+    description?: string;
+    actions?: ReactNode;
+    notice?: ReactNode;
+    contents?: ReactNode;
+    manage?: ReactNode;
+    settings?: ReactNode;
+}
+
+export default function AgentPluginsConfig({ renderOverview, initialSource, directoryCatalog, onChanged, embedded = false, app, onConnect, hasConnection = false }: { renderOverview?: (overview: PackOverview) => ReactNode; initialSource?: PluginSource; directoryCatalog?: PluginCatalog; onChanged: () => void; embedded?: boolean; app?: AppDefinition; onConnect?: () => void; hasConnection?: boolean }) {
     const [managing, setManaging] = useState(false);
     const [catalog, setCatalog] = useState<PluginCatalog>();
     const [installed, setInstalled] = useState<Receipt[]>([]);
@@ -283,35 +294,38 @@ export default function AgentPluginsConfig({ initialSource, directoryCatalog, on
             await installPlugin(preview);
             await reload(); onChanged();
         });
-        return <div className="space-y-6" data-testid="app-plugin-overview">
+        const actions = preview && (preview.skills.length > 0 || current) && (
+            <div className="flex items-center gap-1">
+                {preview.skills.length > 0 && (!current || outdated) && <Button size="sm" variant="outline" disabled={!!busy || preview.locally_modified} onClick={install}>
+                    {busy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{current ? '更新能力包' : '安装能力包'}
+                </Button>}
+                {current && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8" aria-label="更多能力包操作" disabled={!!busy}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => void inspect(preview.source)}>检查更新</DropdownMenuItem>
+                        <DropdownMenuItem className="text-destructive" onSelect={requestUninstall}>卸载应用</DropdownMenuItem>
+                    </DropdownMenuContent></DropdownMenu>}
+            </div>
+        );
+        const notice = <>
             {error && <div role="alert" className="space-y-2 rounded-lg border border-destructive/30 px-4 py-3 text-sm text-destructive"><p className="break-words">{error}</p><Button variant="outline" size="sm" disabled={!!busy} onClick={() => initialSource && void inspect(initialSource)}>重试加载</Button></div>}
             {!preview && !error && <div aria-label="正在加载配套技能" className="h-32 animate-pulse rounded-lg bg-muted" />}
-            {preview && (preview.skills.length > 0 || current) && <section className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                        <p className="mt-0.5 text-xs text-muted-foreground">{current ? `已安装 ${current.preview.version}` : '未安装'} · {preview.publisher || preview.source.repo} 能力包{busy ? ` · ${busy}` : ''}</p>
-                    </div>
-                    <div className="flex items-center gap-1">
-                        {preview.skills.length > 0 && (!current || outdated) && <Button size="sm" variant="outline" disabled={!!busy || preview.locally_modified} onClick={install}>
-                            {busy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{current ? '更新能力包' : '安装能力包'}
-                        </Button>}
-                        {current && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8" aria-label="更多能力包操作" disabled={!!busy}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                                <DropdownMenuItem onSelect={() => void inspect(preview.source)}>检查更新</DropdownMenuItem>
-                                <DropdownMenuItem className="text-destructive" onSelect={requestUninstall}>卸载应用</DropdownMenuItem>
-                            </DropdownMenuContent></DropdownMenu>}
-                    </div>
-                </div>
-                {preview.locally_modified && <p role="alert" className="text-xs text-destructive">检测到能力包文件有本地修改，已阻止覆盖更新。</p>}
-                <CatalogSkills entries={preview.skills} />
-            </section>}
-            {preview && preview.notices.length > 0 && <details className="rounded-lg border px-4 py-3 text-sm"><summary className="cursor-pointer text-muted-foreground">使用条件与兼容性</summary><div className="space-y-2 pt-3">{preview.notices.map(n => <p key={n} className="text-muted-foreground">{n}</p>)}</div></details>}
+            {preview?.locally_modified && <p role="alert" className="text-xs text-destructive">检测到能力包文件有本地修改，已阻止覆盖更新。</p>}
             {uninstallConfirmation}
+        </>;
+        const contents = preview && (preview.skills.length > 0 || preview.notices.length > 0) && <div className="space-y-4">
+            <CatalogSkills entries={preview.skills} title={renderOverview ? '包含的技能' : undefined} />
+            {preview && preview.notices.length > 0 && <details className="rounded-lg border px-4 py-3 text-sm"><summary className="cursor-pointer text-muted-foreground">使用条件与兼容性</summary><div className="space-y-2 pt-3">{preview.notices.map(n => <p key={n} className="text-muted-foreground">{n}</p>)}</div></details>}
+        </div>;
+        if (renderOverview) return renderOverview({ preview, installed: current, actions, notice, contents });
+        return <div className="space-y-6" data-testid="app-plugin-overview">
+            {notice}
+            {actions}
+            {contents}
         </div>;
     }
     if (managing && !onConnect && preview) {
         const hasServers = preview.servers.length > 0;
-        return <section className="space-y-5" aria-label={hasServers ? '连接设置' : '能力包管理'}>
+        const settings = <section className="space-y-5" aria-label={hasServers ? '连接设置' : '能力包管理'}>
             <Button variant="ghost" size="sm" onClick={() => setManaging(false)}>
                 <ArrowLeft className="h-4 w-4" />返回应用详情
             </Button>
@@ -321,37 +335,55 @@ export default function AgentPluginsConfig({ initialSource, directoryCatalog, on
                 {connectionPanel}
             </> : management}
         </section>;
+        return renderOverview ? renderOverview({ preview, installed: current, settings }) : settings;
     }
-    return <div className="space-y-9 py-2" data-testid="app-plugin-overview">
-        <header className="flex flex-wrap items-center justify-end gap-4">
-            <div className="flex items-center gap-2">
-                {current && simpleLogin && !onConnect && !hasConnection && <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => setManaging(true)}>高级连接设置</Button>}
-                {current && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label="更多能力包操作" disabled={!!busy}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem className="text-destructive" onSelect={requestUninstall}>卸载应用</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}
-                <Button disabled={!!busy || !preview || (!current && preview.locally_modified)} onClick={() => {
-                    if (current && simpleLogin && !hasConnection && !onConnect) { void login(); return; }
-                    if (current) { if (onConnect) onConnect(); else setManaging(true); return; }
-                    void run('正在安装能力包…', async () => {
-                        if (!preview) return;
-                        await installPlugin(preview);
-                        await reload(); onChanged();
-                        if (mounted.current && (onConnect || !simpleLogin)) { if (onConnect) onConnect(); else setManaging(true); }
-                    });
-                }}>{!current && <Plus className="mr-2 h-4 w-4" />}{current ? hasConnection ? '查看连接' : simpleLogin ? `连接 ${preview?.name}` : preview?.servers.length ? '连接应用' : '管理能力包' : '安装能力包'}</Button>
-            </div>
-        </header>
+    const actions = (
+        <div className="flex flex-wrap items-center gap-2">
+            {current && simpleLogin && !onConnect && !hasConnection && <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => setManaging(true)}>高级连接设置</Button>}
+            {current && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label="更多能力包操作" disabled={!!busy}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem className="text-destructive" onSelect={requestUninstall}>卸载应用</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}
+            <Button size="sm" disabled={!!busy || !preview || (!current && preview.locally_modified)} onClick={() => {
+                if (current && simpleLogin && !hasConnection && !onConnect) { void login(); return; }
+                if (current) { if (onConnect) onConnect(); else setManaging(true); return; }
+                void run('正在安装能力包…', async () => {
+                    if (!preview) return;
+                    await installPlugin(preview);
+                    await reload(); onChanged();
+                    if (mounted.current && (onConnect || !simpleLogin)) { if (onConnect) onConnect(); else setManaging(true); }
+                });
+            }}>{!current && <Plus className="mr-2 h-4 w-4" />}{current ? hasConnection ? '查看连接' : simpleLogin ? `连接 ${preview?.name}` : preview?.servers.length ? '连接应用' : '管理能力包' : '安装能力包'}</Button>
+        </div>
+    );
+    const notice = <>
         {error && <div role="alert" className="space-y-2 rounded-lg border border-destructive/30 p-3 text-sm text-destructive"><p>{error}</p><Button variant="outline" size="sm" disabled={!!busy} onClick={() => initialSource && void inspect(initialSource)}>重试加载详情</Button></div>}
         {busy && <p role="status" className="text-sm text-muted-foreground">{busy}</p>}
-        <p className="text-sm leading-7">{description}</p>
+        {uninstallConfirmation}
+    </>;
+    const hasContents = preview ? preview.servers.length + preview.skills.length + preview.notices.length > 0 : !error;
+    const contents = hasContents && <div className="space-y-5" data-testid="app-plugin-overview">
         {!preview && !error && <div aria-label="正在加载应用详情" className="space-y-6 animate-pulse"><div className="h-20 rounded-lg bg-muted" /><div className="h-48 rounded-lg bg-muted" /></div>}
         {preview && <>
             <CatalogEndpoints entries={preview.servers.map(server => ({
                 name: server.name, description: server.reason || (server.config.command ? '本地程序' : '远程服务'),
             }))} />
-            <CatalogSkills entries={preview.skills} />
-            <section><h3 className="border-b pb-3 text-sm font-medium">信息</h3><dl className="grid grid-cols-[6rem_1fr] gap-x-5 gap-y-4 py-5 text-sm"><dt className="text-muted-foreground">版本</dt><dd>{preview.version}{current && ' · 已安装'}</dd><dt className="text-muted-foreground">发布者</dt><dd>{preview.publisher || preview.source.repo}</dd>{preview.servers.length > 0 && <><dt className="text-muted-foreground">工具</dt><dd>连接后检测实际可用工具</dd></>}<dt className="text-muted-foreground">来源</dt><dd>AIPP 应用目录</dd></dl>{current && <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void inspect(preview.source)}><RefreshCw className="mr-2 h-4 w-4" />检查更新</Button>}{current && current.preview.digest !== preview.digest && <Button className="ml-2" size="sm" disabled={!!busy || preview.locally_modified} onClick={() => void run('正在更新能力包…', async () => { await installPlugin(preview); await reload(); onChanged(); })}>更新能力包</Button>}</section>
+            <CatalogSkills entries={preview.skills} title={renderOverview ? '包含的技能' : undefined} />
             {preview.notices.length > 0 && <details className="text-sm"><summary className="cursor-pointer text-muted-foreground">使用条件与兼容性</summary><div className="space-y-2 pt-3">{preview.notices.map(n => <p key={n} className="text-muted-foreground">{n}</p>)}</div></details>}
         </>}
-        {uninstallConfirmation}
     </div>;
-
+    const manage = preview && current && <div className="flex flex-wrap gap-2">
+        {current && <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void inspect(preview.source)}><RefreshCw className="mr-2 h-4 w-4" />检查更新</Button>}
+        {current && current.preview.digest !== preview.digest && <Button size="sm" disabled={!!busy || preview.locally_modified} onClick={() => void run('正在更新能力包…', async () => { await installPlugin(preview); await reload(); onChanged(); })}>更新能力包</Button>}
+    </div>;
+    if (renderOverview) return renderOverview({ preview, installed: current, description, actions, notice, contents, manage });
+    return <div className="space-y-6">
+        {actions}
+        {notice}
+        <p className="text-sm leading-7">{description}</p>
+        {contents}
+        {preview && <section className="space-y-2 text-sm">
+            <h3 className="font-medium">信息</h3>
+            <p>{preview.publisher || preview.source.repo} · {preview.version}{current && ' · 已安装'}</p>
+            {!!preview.servers.length && <p>连接后检测实际可用工具</p>}
+            {manage}
+        </section>}
+    </div>;
 }

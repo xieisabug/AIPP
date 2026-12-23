@@ -35,7 +35,8 @@ interface InstallStep {
 interface SkillInstallGuideDialogProps {
     isOpen: boolean;
     onClose: () => void;
-    onSkillInstalled?: () => void;
+    onSkillInstalled?: (identifiers: string[]) => void;
+    inspectOfficialId?: string;
     officialSkillIds?: string[];
 }
 
@@ -149,7 +150,7 @@ function buildSkillSelectionKey(skill: SkillInstallPlanSkill): string {
 
 function buildSelectionMap(skills: SkillInstallPlanSkill[]): Record<string, boolean> {
     return skills.reduce<Record<string, boolean>>((acc, skill) => {
-        acc[buildSkillSelectionKey(skill)] = true;
+        acc[buildSkillSelectionKey(skill)] = !skill.will_replace;
         return acc;
     }, {});
 }
@@ -276,6 +277,7 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
     onClose,
     onSkillInstalled,
     officialSkillIds,
+    inspectOfficialId,
 }) => {
     const [activeTab, setActiveTab] = useState<InstallTab>('recommended');
     const [isOpeningFolder, setIsOpeningFolder] = useState(false);
@@ -406,6 +408,16 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
         [beginInspection],
     );
 
+    const inspected = React.useRef<string | undefined>(undefined);
+    useEffect(() => {
+        if (!isOpen) { inspected.current = undefined; return; }
+        if (!inspectOfficialId || inspected.current === inspectOfficialId) return;
+        const entry = officialSkills.find(skill => skill.id === inspectOfficialId);
+        if (!entry) return;
+        inspected.current = inspectOfficialId;
+        void handleOfficialInspect(entry);
+    }, [isOpen, inspectOfficialId, officialSkills, handleOfficialInspect]);
+
     const handleCustomInspect = useCallback(
         async (useProxy = false) => {
             let parsedSource;
@@ -501,7 +513,7 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
                     useProxy: request.useProxy,
                 });
                 toast.success(`已安装 ${result.installed_skills.length} 个 Skill`);
-                onSkillInstalled?.();
+                onSkillInstalled?.(selections.map(dir => `agents:${dir.to}`));
                 handleCloseDialog();
             } catch (error) {
                 const message = String(error);

@@ -1,0 +1,10 @@
+notion.webp — Notion Projects, Kanban example
+https://www.notion.com/product/projects
+https://images.ctfassets.net/spoqsaf9291f/6rIlyH477Pd7UHscCYMz2s/5fa0c3b7809ab984e085b4cf01965a7b/feature-filter-kanban.png?fm=webp&q=90&w=720
+
+papercraft.webp — Papercraft gallery, assets/gallery/examples/countryside-standing.webp
+https://github.com/xikhar/papercraft
+See LICENSE-papercraft.txt.
+
+aipp-skills.webp — Original AIPP Skills illustration generated with ImageGen. Blue ink and orange stationery motifs on cream paper. The carousel renders the AIPP icon separately.
+superpowers.png — local browser capture of an example test editor created for the AIPP catalog.

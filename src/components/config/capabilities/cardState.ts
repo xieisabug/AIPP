@@ -14,7 +14,8 @@ export interface OfficialSkill {
     name: string;
     description: string;
     version?: string | null;
-    source?: unknown;
+    source?: { type?: string; repo?: string | null; url?: string | null } | null;
+    source_url?: string | null;
     dirs?: { from: string; to: string }[] | null;
 }
 

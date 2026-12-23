@@ -57,6 +57,21 @@ describe('CapabilityStoreHome', () => {
         expect(await screen.findByText('Notion 简介')).toBeInTheDocument();
     });
 
+    it('keeps the previous grid inert until the new sort arrives and ignores stale responses', async () => {
+        let resolve!: (data: unknown) => void;
+        mockStore();
+        render(<CapabilityStoreHome {...actions()} />);
+        const old = await screen.findByText('Notion 简介');
+        vi.mocked(invoke).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+        fireEvent.click(screen.getByRole('button', { name: '最新' }));
+        expect(old.closest('[inert]')).toHaveAttribute('aria-busy', 'true');
+        fireEvent.click(screen.getByRole('button', { name: '推荐' }));
+        await waitFor(() => expect(screen.getByText('Notion 简介').closest('[inert]')).toBeNull());
+        await act(async () => resolve({ data: { items: [fresh], total: 1, next_cursor: null } }));
+        expect(screen.queryByText('新技能 简介')).toBeNull();
+        expect(screen.getByText('Notion 简介')).toBeVisible();
+    });
+
     it('should switch rankings between recommended and newest', async () => {
         mockStore();
         const { container } = render(<CapabilityStoreHome {...actions()} />);
@@ -144,6 +159,36 @@ describe('FeaturedCarousel', () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
     const slides = [slide(notion, '第一张'), slide(pdf, '第二张'), slide(github, '第三张')];
+
+    it.each([
+        ['aipp-skills', '/capabilities/icons/aipp.png'],
+        ['anthropics-skills', '/brand-logos/anthropic.svg'],
+        ['vercel-labs-agent-skills', '/capabilities/icons/vercel.png'],
+        ['vercel-labs-skills-find-skills', '/capabilities/icons/vercel.png'],
+        ['remotion-dev-skills', '/capabilities/icons/remotion.png'],
+        ['taste-skill', '/capabilities/icons/taste-skill.png'],
+    ])('shows the bundled %s icon when the directory returns null', (id, path) => {
+        const item = card(id, 'skills');
+        const { container } = render(<FeaturedCarousel slides={[slide(item, id)]} {...actions()} />);
+        expect(container.querySelector('img')).toHaveAttribute('src', path);
+    });
+
+    it.each(['aipp-skills', 'notion', 'papercraft', 'plugins/superpowers'])('centers the featured %s logo at the same size', id => {
+        const item = card(id, 'skills');
+        const { container } = render(<FeaturedCarousel slides={[slide(item, item.name)]} {...actions()} />);
+        const scene = container.querySelector<HTMLElement>('[aria-roledescription="slide"] > div');
+        expect(scene?.style.backgroundImage).toContain('/capabilities/scenes/');
+        expect(scene).toHaveClass('place-items-center');
+        expect(scene?.firstElementChild).not.toHaveClass('justify-self-end');
+        expect(scene?.firstElementChild?.firstElementChild).toHaveClass('h-16', 'w-16');
+    });
+
+    it('uses only the featured item icon even with an older helper', () => {
+        const icon = 'https://aipp-helper.xiejingyang.com/agent-plugin-icons/notion.png';
+        const item = { ...notion, icon };
+        const { container } = render(<FeaturedCarousel slides={[{ ...slide(item, item.name), icons: [icon + '.other'] }]} {...actions()} />);
+        expect(new Set([...container.querySelectorAll('img')].map(image => image.src))).toEqual(new Set([icon]));
+    });
 
     it('should advance every 6 seconds and allow manual switching', () => {
         render(<FeaturedCarousel slides={slides} {...actions()} />);

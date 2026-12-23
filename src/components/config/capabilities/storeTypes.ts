@@ -13,6 +13,9 @@ export interface StoreCard {
     name: string;
     publisher: string;
     description: string;
+    examples?: string[];
+    /** 目录收录时的安装目录及中文用途，实际安装仍读取归档。 */
+    skill_contents?: Record<string, string>;
     icon: string | null;
     icon_dark: string | null;
     source: PluginSource | null;

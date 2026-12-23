@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight, Sparkles } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/utils/utils";
 import AppIcon from "../apps/AppIcon";
@@ -101,7 +101,7 @@ export default function CapabilityInstalledView({ model, skillsAvailable = true,
                             ))
                             : model.skills.map((row) => (
                                 <Row key={row.identifier} name={row.name} badge={row.badge} onOpen={() => onOpenSkill(row)}
-                                    icon={<span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border bg-muted/40"><Sparkles className="h-4 w-4 text-muted-foreground" /></span>}>
+                                    icon={<AppIcon size="sm" catalogId={row.catalogId ?? "skill"} icon={row.icon} official={row.official} />}>
                                     {row.inUse > 0 ? `${row.inUse} 个助手在用` : "还没有助手在用"}
                                 </Row>
                             ))}

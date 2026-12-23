@@ -5,15 +5,22 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import type { ScannedSkill } from "@/data/Skill";
 import ConfirmDialog from "../../ConfirmDialog";
+import { CatalogSkills } from "../apps/CatalogCapabilities";
 import AppIcon from "../apps/AppIcon";
 import CapabilityDetail, { ManageItem, ManageNote, type DetailBlock } from "./CapabilityDetail";
 import SkillBindingEditor, { type AssistantBinding } from "./SkillBindingEditor";
+import { catalogFallback, installedSkillSource } from "./catalogFallbacks";
+import SourceLink, { githubUrl } from "./SourceLink";
+import type { Receipt } from "../apps/AgentPluginsConfig";
+import type { OfficialSkill } from "./cardState";
 import type { StoreCard } from "./storeTypes";
 
 export interface SkillDetailProps {
     /** 本机已安装的技能；没有时按目录条目显示未安装状态。 */
     skill?: ScannedSkill;
     card?: StoreCard;
+    receipts?: Receipt[];
+    officialSkills?: OfficialSkill[] | null;
     onBack: () => void;
     onInstall?: () => void;
     installing?: boolean;
@@ -25,16 +32,16 @@ export interface SkillDetailProps {
 
 export const isPackSkill = (skill?: ScannedSkill) => skill?.source_type === "agent_plugin" || !!skill?.identifier.startsWith("agent_plugin:");
 
-export default function SkillDetail({ skill, card, onBack, onInstall, installing = false, onDeleted, onOpenPack }: SkillDetailProps) {
+export default function SkillDetail({ skill, card, receipts, officialSkills, onBack, onInstall, installing = false, onDeleted, onOpenPack }: SkillDetailProps) {
     const [content, setContent] = useState<string>();
     const [compatibility, setCompatibility] = useState<string>();
-    const [bindings, setBindings] = useState<AssistantBinding[]>([]);
+    const [bindings, setBindings] = useState<AssistantBinding[]>();
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [deleting, setDeleting] = useState(false);
     const identifier = skill?.identifier;
 
     useEffect(() => {
-        setContent(undefined); setCompatibility(undefined); setBindings([]);
+        setContent(undefined); setCompatibility(undefined); setBindings(undefined);
         if (!identifier) return;
         let alive = true;
         invoke<{ content: string }>("get_skill_content", { identifier })
@@ -51,44 +58,63 @@ export default function SkillDetail({ skill, card, onBack, onInstall, installing
     const source = skill ? skill.source_display_name : card?.publisher || "官方技能";
     const version = skill?.metadata.version ?? card?.version;
     const pack = isPackSkill(skill);
-    const inUse = bindings.filter((row) => row.enabled);
+    const inUse = bindings?.filter((row) => row.enabled) ?? [];
 
+    const { preview, catalogId } = installedSkillSource(identifier ?? "", receipts);
+    const id = card?.id ?? catalogId;
+    const fallback = catalogFallback(id);
+    const official = officialSkills?.find(item => item.id === id);
+    const repo = preview?.source.repo ?? card?.source?.repo ?? official?.source?.repo ?? fallback?.repo;
+    const url = githubUrl(repo, preview?.revision ?? card?.source?.git_ref, preview?.source.path ?? card?.source?.path)
+        ?? official?.source_url;
     const actions: ReactNode = skill
         ? <Button size="sm" variant="ghost" className="pointer-events-none text-muted-foreground"><Check className="h-4 w-4" />已安装</Button>
         : onInstall && <Button size="sm" disabled={installing} onClick={onInstall}>{installing && <Loader2 className="h-4 w-4 animate-spin" />}{installing ? "正在安装…" : "安装"}</Button>;
 
+    const contents = card?.skill_contents && Object.keys(card.skill_contents).length ? card.skill_contents : fallback?.skill_contents;
+    const entries = Object.entries(contents ?? {}).map(([id, description]) => ({ id, name: id, description }));
+    const examples = skill ? [] : card?.examples?.length ? card.examples : fallback?.examples ?? [];
     const blocks: DetailBlock[] = [
         {
-            id: "intro", title: "简介",
-            content: <div className="space-y-2 text-sm leading-7">
-                {description && <p>{description}</p>}
-                {!skill && <p className="text-muted-foreground">装好后选择给哪些助手用。</p>}
+            id: "intro", title: examples.length ? "可以这样问" : "简介",
+            content: examples.length ? <ul className="space-y-2">
+                {examples.map(text => <li key={text} className="rounded-lg bg-muted/50 px-4 py-3 text-sm leading-6">{text}</li>)}
+            </ul> : description && <p className="text-sm leading-7">{description}</p>,
+        },
+        {
+            id: "includes",
+            content: !skill && entries.length > 0 && <div className="space-y-3">
+                <CatalogSkills title="包含的技能" entries={entries} />
+                {entries.length > 1 && <p className="text-xs leading-5 text-muted-foreground">安装时可以勾选技能，实际清单以安装预览为准。</p>}
             </div>,
         },
         {
-            id: "usage", title: "给哪些助手用", count: skill ? inUse.length : undefined,
+            id: "usage", title: "使用情况",
             content: identifier && <SkillBindingEditor identifiers={[identifier]} onLoaded={setBindings} />,
         },
         {
             id: "settings", title: "说明文件",
             content: identifier && (content === undefined
                 ? <div className="h-24 animate-pulse rounded-lg bg-muted" aria-label="正在读取说明文件" />
-                : <div className="max-h-96 overflow-auto rounded-lg bg-muted p-4">
-                    <pre className="whitespace-pre-wrap font-mono text-xs leading-5 text-foreground">{content || "（无内容）"}</pre>
-                </div>),
+                : <details className="rounded-lg border px-4 py-3">
+                    <summary className="cursor-pointer text-sm">查看 SKILL.md</summary>
+                    <pre role="region" aria-label="SKILL.md" tabIndex={0} className="mt-3 max-h-[min(36dvh,17.5rem)] overflow-auto overscroll-contain rounded-md border bg-muted/40 p-3 whitespace-pre-wrap break-words font-mono text-xs leading-5 text-foreground">{content || "（无内容）"}</pre>
+                </details>),
         },
     ];
 
     const info: [string, ReactNode][] = [
         ["类型", pack ? "技能（能力包）" : "技能"],
         ["来源", source],
-        ["版本", version || "—"],
-        ...(card?.published_at ? [["更新于", card.published_at] as [string, ReactNode]] : []),
+        ...(url ? [[skill && !pack && !card ? "相关仓库" : repo ? "仓库" : "网站",
+            <SourceLink url={url}>{repo || "访问网站"}</SourceLink>] as [string, ReactNode]] : []),
+        ...(version ? [["版本", version] as [string, ReactNode]] : []),
+        ...(card?.published_at && card.published_at !== version ? [["更新于", card.published_at] as [string, ReactNode]] : []),
         ...(compatibility ? [["兼容", <span className="text-xs leading-5">{compatibility}</span>] as [string, ReactNode]] : []),
     ];
 
     const manage: ReactNode = !skill
-        ? <ManageNote>安装后可以在这里更新和卸载。</ManageNote>
+        ? null
         : pack
             ? <>
                 <ManageNote>由「{skill.source_display_name.replace(/^插件 · /, "")}」管理，跟着它一起更新和卸载。</ManageNote>
@@ -96,7 +122,7 @@ export default function SkillDetail({ skill, card, onBack, onInstall, installing
             </>
             : <>
                 <ManageItem onClick={() => void invoke("open_skill_parent_folder", { filePath: skill.file_path }).catch((e) => toast.error(`打开文件夹失败：${e}`))}>打开目录</ManageItem>
-                <ManageItem danger disabled={deleting} onClick={() => setConfirmDelete(true)}
+                <ManageItem danger disabled={deleting || !bindings} onClick={() => setConfirmDelete(true)}
                     hint={inUse.length ? `${inUse.length} 个助手在用` : undefined}>删除</ManageItem>
             </>;
 
@@ -118,9 +144,9 @@ export default function SkillDetail({ skill, card, onBack, onInstall, installing
     return (
         <>
             <CapabilityDetail
-                icon={<AppIcon size="xl" official={card ? { icon: card.icon, icon_dark: card.icon_dark } : undefined} />}
+                icon={<AppIcon size="xl" catalogId={id ?? "skill"} official={card ?? preview} />}
                 name={name}
-                tagline={description}
+                tagline={examples.length ? description : undefined}
                 meta={["技能", source].filter(Boolean).join(" · ")}
                 actions={actions}
                 onBack={onBack}

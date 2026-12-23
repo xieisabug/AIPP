@@ -1,3 +1,4 @@
+import { installedSkillSource } from "./catalogFallbacks";
 import type { AppConnection } from "@/data/ConnectedApp";
 import type { MCPServer } from "@/data/MCP";
 import type { ScannedSkill } from "@/data/Skill";
@@ -29,7 +30,8 @@ export interface InstalledAppRow extends InstalledIcon {
     connection?: AppConnection;
 }
 
-export interface InstalledSkillRow {
+export interface InstalledSkillRow extends InstalledIcon {
+    catalogId?: string;
     identifier: string;
     name: string;
     description: string;
@@ -121,15 +123,19 @@ export function buildInstalledModel(input: InstalledInput): InstalledModel {
         }),
     ];
 
-    const skillRows = skills.map((skill): InstalledSkillRow => ({
-        identifier: skill.identifier,
-        name: skill.display_name,
-        description: skill.metadata.description ?? "",
-        badge: skill.source_type === "agent_plugin"
-            ? skill.source_display_name.replace(/^插件\s*·\s*/, "来自 ")
-            : skill.source_display_name || null,
-        inUse: usage?.skills[skill.identifier]?.length ?? 0,
-    }));
+    const skillRows = skills.map((skill): InstalledSkillRow => {
+        const { preview, catalogId } = installedSkillSource(skill.identifier, receipts);
+        return {
+            catalogId, icon: preview?.icon, official: officialOf(preview?.source),
+            identifier: skill.identifier,
+            name: skill.display_name,
+            description: skill.metadata.description ?? "",
+            badge: skill.source_type === "agent_plugin"
+                ? skill.source_display_name.replace(/^插件\s*·\s*/, "来自 ")
+                : skill.source_display_name || null,
+            inUse: usage?.skills[skill.identifier]?.length ?? 0,
+        };
+    });
 
     return { needs, apps, skills: skillRows };
 }

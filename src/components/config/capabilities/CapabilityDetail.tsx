@@ -10,7 +10,7 @@ export const DETAIL_BLOCK_ORDER: DetailBlockId[] = ["intro", "includes", "usage"
 
 export interface DetailBlock {
     id: DetailBlockId;
-    title: string;
+    title?: string;
     count?: number;
     content: ReactNode;
 }
@@ -60,20 +60,20 @@ export default function CapabilityDetail({ icon, name, tagline, meta, actions, n
                 <div className="min-w-0 space-y-8">
                     {visible.map((block) => (
                         <section key={block.id} className="space-y-3" data-block={block.id}>
-                            <h3 className="text-sm font-medium">
+                            {block.title && <h3 className="text-sm font-medium">
                                 {block.title}
                                 {block.count !== undefined && <span className="ml-1.5 font-normal text-muted-foreground">{block.count}</span>}
-                            </h3>
+                            </h3>}
                             {block.content}
                         </section>
                     ))}
                 </div>
                 <aside className="min-w-0 space-y-6">
-                    <InfoList rows={info} />
-                    <section className="space-y-3">
+                    {info.length > 0 && <InfoList rows={info} />}
+                    {hasContent(manage) && <section className="space-y-3">
                         <h4 className="text-sm font-medium">管理</h4>
                         <div className="space-y-1 rounded-lg border p-2 text-sm">{manage}</div>
-                    </section>
+                    </section>}
                 </aside>
             </div>
         </div>

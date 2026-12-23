@@ -3,6 +3,7 @@ import { ChevronRight, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/utils/utils';
+import { catalogFallback } from './catalogFallbacks';
 import AppIcon from '../apps/AppIcon';
 import CapabilityCard, { CapabilityGrid, cardPresentation, type CardState } from './CapabilityCard';
 import { useStoreHome, useStorePage } from './useStore';
@@ -45,7 +46,12 @@ function Segmented<T extends string>({ value, options, onChange, label }: { valu
     </div>;
 }
 
-const SCATTER = ['left-0 top-1', 'right-2 top-0', 'left-4 bottom-0', 'right-0 bottom-3'];
+const featuredScenes = new Map([
+    ['papercraft', 'papercraft.webp'],
+    ['notion', 'notion.webp'],
+    ['plugins/superpowers', 'superpowers.png'],
+    ['aipp-skills', 'aipp-skills.webp'],
+]);
 
 export function FeaturedCarousel({ slides, paused = false, stateOf, onOpen, onPrimary }: StoreActions & { slides: StoreFeatured[]; paused?: boolean }) {
     const [index, setIndex] = useState(0);
@@ -59,20 +65,26 @@ export function FeaturedCarousel({ slides, paused = false, stateOf, onOpen, onPr
     }, [paused, held, count, index]);
     if (!count) return null;
     const slide = slides[Math.min(index, count - 1)];
+    const scene = featuredScenes.get(slide.item.id);
+    const skills = slide.item.skill_contents ?? catalogFallback(slide.item.id)?.skill_contents;
+    const includes = slide.item.kind === 'skill' && skills && Object.keys(skills).length > 1
+        ? `${Object.keys(skills).length} 个技能` : slide.includes;
     const { action } = cardPresentation(slide.item, stateOf(slide.item));
     return <section aria-roledescription="carousel" aria-label="精选" data-aipp-slot="capability-featured"
         onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)}
         onFocus={() => setHeld(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setHeld(false); }}>
-        <div className="flex flex-col gap-6 rounded-2xl border bg-muted/30 p-6 sm:flex-row sm:items-center" aria-roledescription="slide" aria-label={`${index + 1} / ${count}`}>
-            <div className="relative flex h-32 shrink-0 items-center justify-center sm:w-56" aria-hidden>
-                {slide.icons.slice(0, SCATTER.length).map((icon, i) => <span key={`${icon}-${i}`} className={cn('absolute opacity-70', SCATTER[i])}><AppIcon size="sm" icon={icon} /></span>)}
-                <span className="relative"><AppIcon size="xl" official={{ icon: slide.item.icon, icon_dark: slide.item.icon_dark }} /></span>
+        <div className="flex flex-col gap-6 rounded-2xl border bg-muted/30 px-6 py-4 sm:flex-row sm:items-center" aria-roledescription="slide" aria-label={`${index + 1} / ${count}`}>
+            <div key={slide.item.id} aria-hidden className="grid h-[170px] w-56 max-w-full shrink-0 place-items-center overflow-hidden rounded-xl bg-muted bg-cover bg-center shadow-xs ring-1 ring-black/10 motion-safe:animate-in motion-safe:fade-in"
+                style={scene ? { backgroundImage: `url(/capabilities/scenes/${scene})` } : undefined}>
+                <span className="rounded-2xl bg-white shadow-[0_4px_18px_#0004] ring-4 ring-white/75">
+                    <AppIcon size="xl" official={slide.item} catalogId={slide.item.id} />
+                </span>
             </div>
             <div className="min-w-0 flex-1 space-y-2">
                 {slide.eyebrow && <p className="text-xs text-muted-foreground">{slide.eyebrow}</p>}
                 <h3 className="text-xl font-semibold">{slide.title}</h3>
                 {slide.tagline && <p className="line-clamp-2 text-sm text-muted-foreground">{slide.tagline}</p>}
-                {slide.includes && <p className="text-xs text-muted-foreground">{slide.includes}</p>}
+                {includes && <p className="text-xs text-muted-foreground">{includes}</p>}
                 <div className="flex flex-wrap gap-2 pt-2">
                     <Button size="sm" variant={action.style === 'primary' ? 'default' : 'outline'} disabled={action.disabled} onClick={() => (onPrimary ?? onOpen)(slide.item)}>{action.label}</Button>
                     <Button size="sm" variant="ghost" onClick={() => onOpen(slide.item)}>详情</Button>
@@ -93,7 +105,7 @@ export function TopicRow({ topics, home, onSelect }: { topics: StoreTopic[]; hom
         {topics.map(topic => {
             const category = topic.target.category && home?.tabs[topic.target.tab]?.categories.find(group => group.id === topic.target.category)?.name;
             return <button key={topic.id} type="button" onClick={() => onSelect(topic)}
-                className="flex min-w-0 flex-col gap-3 rounded-xl border p-4 text-left transition-colors hover:border-foreground/20 hover:bg-muted/30">
+                className="flex min-w-0 cursor-pointer flex-col gap-3 rounded-xl border p-4 text-left transition hover:border-foreground/25 hover:bg-muted/40 hover:shadow-sm">
                 <span className="flex -space-x-2" aria-hidden>{topic.icons.slice(0, 4).map((icon, i) => <span key={`${icon}-${i}`} className="rounded-lg ring-2 ring-background"><AppIcon size="sm" icon={icon} /></span>)}</span>
                 <span className="min-w-0">
                     <span className="block truncate text-xs text-muted-foreground">{[TAB_LABELS[topic.target.tab], category].filter(Boolean).join(' · ')}</span>
@@ -119,12 +131,12 @@ export function Rankings({ home, tabs, stateOf, onOpen, onPrimary, onJump }: Sto
                         className="flex w-full items-center gap-1 rounded-md px-2 py-1.5 text-left text-sm font-medium hover:bg-muted">
                         {TAB_LABELS[tab]}<ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
                     </button>
-                    {rows.length ? <ol>{rows.map((card, i) => {
+                    {rows.length ? <ol key={sort} className="motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200">{rows.map((card, i) => {
                         const { action } = cardPresentation(card, stateOf(card));
                         return <li key={card.id} className="relative flex items-center gap-3 rounded-md px-2 py-2 hover:bg-muted/40">
                             <button type="button" aria-label={`查看 ${card.name}`} onClick={() => onOpen(card)} className="absolute inset-0 rounded-md" />
                             <span className="pointer-events-none w-4 shrink-0 text-center text-xs tabular-nums text-muted-foreground">{i + 1}</span>
-                            <span className="pointer-events-none"><AppIcon size="sm" official={{ icon: card.icon, icon_dark: card.icon_dark }} /></span>
+                            <span className="pointer-events-none"><AppIcon size="sm" official={card} catalogId={card.id} /></span>
                             <span className="pointer-events-none min-w-0 flex-1">
                                 <span className="block truncate text-sm">{card.name}</span>
                                 <span className="block truncate text-xs text-muted-foreground">{categoryNameOf(home, card) ?? card.publisher}</span>
@@ -172,8 +184,11 @@ export function StoreTabsSection({ home, generation, view, tabs, onViewChange, o
             : page.loading && !page.items.length
                 ? <CapabilityGrid>{[0, 1, 2].map(i => <Skeleton key={i} className="h-40 rounded-xl" />)}</CapabilityGrid>
                 : page.items.length
-                    ? <CapabilityGrid>{page.items.map(card => <CapabilityCard key={card.id} card={card} state={stateOf(card)} categoryName={categoryNameOf(home, card)}
-                        onOpen={() => onOpen(card)} onPrimary={onPrimary && (() => onPrimary(card))} />)}</CapabilityGrid>
+                    ? <div aria-busy={page.replacing} inert={page.replacing}
+                        className={cn('motion-safe:transition-opacity motion-safe:duration-200', page.replacing && 'opacity-40')}>
+                        <CapabilityGrid>{page.items.map(card => <CapabilityCard key={card.id} card={card} state={stateOf(card)} categoryName={categoryNameOf(home, card)}
+                            onOpen={() => onOpen(card)} onPrimary={onPrimary && (() => onPrimary(card))} />)}</CapabilityGrid>
+                    </div>
                     : <p className="rounded-xl border border-dashed py-10 text-center text-sm text-muted-foreground">这个分类下还没有内容</p>}
         {page.more && <div className="flex justify-center">
             <Button size="sm" variant="outline" disabled={page.loading} onClick={page.more}>{page.loading && <Loader2 className="h-4 w-4 animate-spin" />}加载更多</Button>

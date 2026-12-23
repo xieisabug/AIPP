@@ -58,6 +58,7 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
     const [apps, setApps] = useState<AppDefinition[]>([]);
     const [tools, setTools] = useState<Map<number, MCPServerTool[]>>(new Map());
     const [installing, setInstalling] = useState<string | null>(null);
+    const [skillSource, setSkillSource] = useState<StoreCard>();
     const [dialog, setDialog] = useState<Dialog>(null);
     /** 「⋯」菜单里选了 MCP 模板时预填的配置；直接添加自定义连接时为空。 */
     const [mcpTemplate, setMcpTemplate] = useState<Partial<MCPServerRequest>>();
@@ -129,7 +130,12 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
         try {
             const list = data.officialSkills ?? await invoke<OfficialSkill[]>("fetch_official_skills", { useProxy: false });
             const entry = list.find((skill) => skill.id === card.id);
-            if (!entry?.source || !entry.dirs?.length) throw new Error("这个技能暂时不能直接安装，请稍后再试");
+            if (!entry) throw new Error("没有找到这个技能，请刷新目录");
+            if (!entry.source || entry.dirs?.length !== 1 || entry.dirs.some(d => data.skills.some(s => s.identifier === "agents:" + d.to))) {
+                setSkillSource(card);
+                setDialog("skill");
+                return;
+            }
             await invoke("install_skill_archive_source", { source: entry.source, selections: entry.dirs.map(({ from, to }) => ({ from, to })), useProxy: false });
             await data.reload();
             toast.success(`已安装「${card.name}」，接着选择给哪些助手用`);
@@ -209,12 +215,13 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
         const skill = data.skills.find((item) => item.identifier === detail.identifier);
         const target = detail.card;
         return <SkillDetail key={detail.identifier ?? target?.id} skill={skill} card={target} onBack={closeDetail}
+            receipts={data.receipts} officialSkills={data.officialSkills}
             onInstall={target?.kind === "skill" ? () => void installOfficial(target) : undefined} installing={!!target && installing === target.id}
             onDeleted={() => { closeDetail(); void data.reload(); }} onOpenPack={() => openPackOf(skill)} />;
     };
 
     const needs = model.needs.length;
-    return <div ref={scroll} className="h-full overflow-y-auto bg-background" data-aipp-slot="capabilities-page">
+    return <div ref={scroll} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background [scrollbar-gutter:stable] [&_button:enabled]:cursor-pointer" data-aipp-slot="capabilities-page">
         <div className="config-page-top space-y-6 px-4 py-6 sm:px-6">
             <header className="flex flex-wrap items-center gap-3">
                 <h2 className="text-xl font-semibold tracking-tight">能力</h2>
@@ -225,7 +232,7 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
                                 route.view === view.id ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground")}>
                             {view.name}
                             {view.id === "installed" && needs > 0 && <span aria-label={`${needs} 项需要处理`}
-                                className="rounded-full bg-foreground px-1.5 text-[11px] leading-4 text-background">{needs}</span>}
+                                title={`${needs} 项需要处理`} className="size-2 rounded-full bg-orange-500" />}
                         </button>)}
                     </div>
                     <DropdownMenu>
@@ -276,7 +283,13 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
             setApps((old) => [...old.filter((item) => item.id !== app.id), app]); setDialog(null);
             openDetail({ kind: "app", selection: { kind: "app", appId: app.id } });
         }} />
-        {skillsAvailable && <SkillInstallGuideDialog isOpen={dialog === "skill"} onClose={() => setDialog(null)} onSkillInstalled={() => void data.reload()} />}
+        {skillsAvailable && <SkillInstallGuideDialog isOpen={dialog === "skill"} inspectOfficialId={skillSource?.id}
+            officialSkillIds={skillSource ? [skillSource.id] : undefined}
+            onClose={() => { setDialog(null); setSkillSource(undefined); }}
+            onSkillInstalled={identifiers => {
+                void data.reload();
+                if (skillSource && identifiers.length) openDetail({ kind: "skill", identifier: identifiers[0], card: skillSource });
+            }} />}
         <Sheet open={dialog === "plugins"} onOpenChange={(open) => setDialog(open ? "plugins" : null)}>
             <SheetContent className="w-full overflow-hidden sm:max-w-3xl">
                 <ConfigSheetBody>

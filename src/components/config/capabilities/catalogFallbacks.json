@@ -1,0 +1,244 @@
+{
+  "aipp-skills": {
+    "icon": "/capabilities/icons/aipp.png",
+    "repo": "xieisabug/AIPP-skills",
+    "examples": [
+      "把这组数据做成可以筛选的 AIPP Artifact。",
+      "帮我设计一个 AIPP 插件，给聊天消息加上快捷操作。"
+    ],
+    "skill_contents": {
+      "building-aipp-artifacts": "制作并发布可交互的 Artifact、图表和小工具",
+      "developing-aipp-plugins": "开发、安装与调试 AIPP 插件",
+      "managing-aipp-data": "查询本地数据、统计用量并备份维护数据库",
+      "running-aipp-butler": "在管家模式下配置助手、模型、工具和定时任务"
+    }
+  },
+  "plugins/superpowers": {
+    "icon": "/capabilities/icons/superpowers.png"
+  },
+  "anthropics-skills": {
+    "icon": "/brand-logos/anthropic.svg",
+    "repo": "anthropics/skills",
+    "examples": [
+      "把这份报告整理成一套演示文稿，保留关键图表。",
+      "从这几份 PDF 提取表格，整理到同一个电子表格中。"
+    ],
+    "skill_contents": {
+      "academy-guide": "查找 Anthropic Academy 课程和学习资料",
+      "algorithmic-art": "用 p5.js 和可重复的随机参数制作算法艺术",
+      "brand-guidelines": "应用 Anthropic 的品牌配色与字体规范",
+      "canvas-design": "设计可导出为 PNG 或 PDF 的视觉作品",
+      "claude-api": "使用 Claude API 和开发工具构建应用",
+      "discernment-nudge": "引导用户检查与 AI 协作时的判断和取舍",
+      "doc-coauthoring": "分步骤起草、修改和验证文档",
+      "docx": "创建、编辑和整理 Word 文档",
+      "frontend-design": "设计网页、组件和交互界面",
+      "internal-comms": "撰写内部通知、进展报告和团队简报",
+      "mcp-builder": "开发和测试 MCP 服务",
+      "pdf": "提取 PDF 内容、合并文件和处理表单",
+      "pptx": "制作和编辑演示文稿",
+      "skill-creator": "创建、改进并评估技能",
+      "slack-gif-creator": "为 Slack 制作动图",
+      "theme-factory": "为文档和演示内容应用统一主题",
+      "web-artifacts-builder": "构建由多个组件组成的交互网页",
+      "webapp-testing": "用 Playwright 测试本地网页",
+      "xlsx": "创建和编辑电子表格、公式及图表"
+    }
+  },
+  "vercel-labs-skills-find-skills": {
+    "icon": "/capabilities/icons/vercel.png",
+    "repo": "vercel-labs/skills",
+    "examples": [
+      "查找能检查 React 性能的技能，比较各自适用的场景。"
+    ],
+    "skill_contents": {
+      "find-skills": "根据任务检索技能，比较适用场景并查看安装方法"
+    }
+  },
+  "remotion-dev-skills": {
+    "icon": "/capabilities/icons/remotion.png",
+    "repo": "remotion-dev/skills",
+    "examples": [
+      "用 React 和 Remotion 做一段 15 秒的产品介绍，按旁白切换字幕。",
+      "检查这段视频中转场和音频的时间是否对齐。"
+    ],
+    "skill_contents": {
+      "remotion-best-practices": "按任务选择 Remotion 开发方法",
+      "remotion-captions": "添加字幕并调整样式",
+      "remotion-create": "新建视频项目",
+      "remotion-docs": "检索 Remotion 文档",
+      "remotion-elements": "查找并导入共享元素",
+      "remotion-interactivity": "让视频元素可在 Studio 中编辑",
+      "remotion-license": "了解授权方式和企业许可",
+      "remotion-maps": "制作地图动画",
+      "remotion-markup": "编写视频组件和布局",
+      "remotion-multimedia": "用 Mediabunny 处理媒体",
+      "remotion-render": "导出视频、音频或静帧",
+      "remotion-saas": "构建基于 Remotion 的应用",
+      "remotion-studio": "预览和编辑视频",
+      "remotion-upgrade": "升级 Remotion 及配套技能"
+    }
+  },
+  "papercraft": {
+    "icon": "/capabilities/icons/papercraft.svg",
+    "repo": "xikhar/papercraft",
+    "examples": [
+      "做一张能翻页的立体生日贺卡，打开时让蛋糕从纸面升起。",
+      "把这个故事做成三个可交互的纸艺场景。"
+    ],
+    "skill_contents": {
+      "papercraft": "用纸雕和折纸模板搭建场景，制作交互页面或导出动画"
+    }
+  },
+  "obsidian-skills": {
+    "icon": "/capabilities/icons/obsidian-skills.png",
+    "repo": "obsidianmd/obsidian-skills",
+    "examples": [
+      "把这些会议记录整理成带双向链接的 Obsidian 笔记。",
+      "用 Canvas 画出这个项目的任务依赖。"
+    ],
+    "skill_contents": {
+      "defuddle": "用 Defuddle 提取网页正文并转成 Markdown",
+      "json-canvas": "编辑画布节点、分组和连线",
+      "knap": "用 Knap 将模板和数据渲染为笔记",
+      "obsidian-bases": "创建带筛选、公式和视图的数据库",
+      "obsidian-cli": "通过 Obsidian 命令行读写笔记库",
+      "obsidian-headless": "从命令行同步和发布笔记库",
+      "obsidian-markdown": "编写双向链接、嵌入内容和提示框"
+    }
+  },
+  "weread-skills": {
+    "icon": "/capabilities/icons/weread-skills.png",
+    "repo": "Tencent/WeChatReading",
+    "examples": [
+      "列出我最近在读的书，按阅读时长排序。",
+      "把这本书的划线和想法按章节整理成读书笔记。"
+    ],
+    "skill_contents": {
+      "weread-skills": "检索书目和书架，按书籍整理阅读时长、划线和想法"
+    }
+  },
+  "grill-me": {
+    "icon": "/capabilities/icons/grill-me.png",
+    "repo": "mattpocock/skills",
+    "examples": [
+      "逐个追问我这个功能要解决的问题，先确定用户和使用场景。",
+      "帮我找出这个方案里还没有验证的假设。"
+    ],
+    "skill_contents": {
+      "grill-me": "围绕当前方案发起多轮提问",
+      "grilling": "按问题逐步核对假设、依赖和决策"
+    }
+  },
+  "marketing-skills": {
+    "icon": "/capabilities/icons/marketing-skills.svg",
+    "repo": "coreyhaines31/marketingskills",
+    "examples": [
+      "检查这篇文章的搜索关键词、标题和摘要，给出修改建议。",
+      "比较这两个竞品的定价页，提炼我们的产品卖点。"
+    ],
+    "skill_contents": {
+      "ab-testing": "设计 A/B 测试并解读结果",
+      "ad-creative": "编写和评估广告创意",
+      "ads": "规划和优化付费广告",
+      "ai-seo": "提高内容被 AI 搜索引用的机会",
+      "analytics": "配置和检查数据分析",
+      "aso": "优化应用商店页面",
+      "attribution": "分析渠道对转化的贡献",
+      "churn-prevention": "分析流失原因并改善留存",
+      "co-marketing": "策划联合推广",
+      "cold-email": "撰写面向潜在客户的开发邮件",
+      "community-marketing": "建设和运营线上社区",
+      "competitor-profiling": "整理竞品资料",
+      "competitors": "编写产品对比页面",
+      "content-strategy": "制定内容选题和发布策略",
+      "conversion-tracking": "配置和排查转化跟踪",
+      "copy-editing": "校对并精简营销文案",
+      "copywriting": "撰写产品页和落地页文案",
+      "cro": "提高页面转化率",
+      "customer-research": "设计用户调研并汇总反馈",
+      "directory-submissions": "将产品提交到相关目录",
+      "emails": "设计自动化邮件流程",
+      "events": "策划活动、赞助和演讲",
+      "free-tools": "设计用于获客的免费工具",
+      "image": "制作和优化营销图片",
+      "influencer-marketing": "规划创作者合作",
+      "launch": "筹备产品或功能发布",
+      "lead-magnets": "设计吸引客户留资的内容",
+      "link-building": "规划外链和品牌提及",
+      "marketing-council": "从多个专业角度评估营销方案",
+      "marketing-ideas": "寻找推广创意",
+      "marketing-loops": "安排周期性的营销工作",
+      "marketing-plan": "制定上市和推广计划",
+      "marketing-psychology": "分析影响用户决策的心理因素",
+      "offers": "优化产品卖点和优惠方案",
+      "onboarding": "改进新用户引导",
+      "paywalls": "设计付费提示和升级页面",
+      "popups": "改进弹窗和提示条",
+      "pricing": "规划定价和套餐",
+      "product-marketing": "梳理产品定位和目标用户",
+      "programmatic-seo": "用模板和数据批量生成搜索页面",
+      "prospecting": "筛选潜在客户",
+      "public-relations": "策划媒体报道和公关活动",
+      "referrals": "设计推荐和分销计划",
+      "reverse-engineer-marketing": "分析其他产品的增长路径",
+      "revops": "规划销售与营销协作流程",
+      "sales-enablement": "准备销售演示和沟通资料",
+      "schema": "检查网页结构化数据",
+      "seo-audit": "诊断搜索排名和收录问题",
+      "signup": "优化注册流程",
+      "site-architecture": "规划网站结构和导航",
+      "sms": "编写短信和即时消息推广内容",
+      "social": "策划社交平台内容",
+      "video": "制作营销视频"
+    }
+  },
+  "vercel-labs-agent-skills": {
+    "icon": "/capabilities/icons/vercel.png",
+    "repo": "vercel-labs/agent-skills",
+    "examples": [
+      "检查这个 React 页面有没有多余的渲染和串行请求。",
+      "按网页设计规范检查表单的键盘操作和错误提示。"
+    ],
+    "skill_contents": {
+      "composition-patterns": "设计可复用的 React 组件组合",
+      "deploy-to-vercel": "将网站和应用部署到 Vercel",
+      "react-best-practices": "排查 React 和 Next.js 性能问题",
+      "react-native-skills": "优化 React Native 移动应用",
+      "react-view-transitions": "用 React 视图过渡实现切换动画",
+      "vercel-cli-with-tokens": "用令牌认证的 Vercel CLI 管理项目",
+      "vercel-optimize": "分析已部署项目的性能与成本",
+      "web-design-guidelines": "检查网页交互和无障碍设计",
+      "writing-guidelines": "按写作规范审阅文档"
+    }
+  },
+  "taste-skill": {
+    "icon": "/capabilities/icons/taste-skill.png",
+    "repo": "Leonxlnx/taste-skill",
+    "examples": [
+      "重新排版这个产品首页，突出主标题和主要操作，保留现有配色。"
+    ],
+    "skill_contents": {
+      "taste-copywriting": "撰写和精简网站及界面文案",
+      "taste-skill": "设计、搭建或评审网页和数据看板，包含排版、图形与布局指导"
+    }
+  },
+  "plugins/adobe": {
+    "icon": "/capabilities/icons/adobe.svg"
+  },
+  "notion": {
+    "icon": "/capabilities/icons/notion.png"
+  },
+  "amap": {
+    "icon": "/capabilities/icons/amap.ico"
+  },
+  "plugins/consensus": {
+    "icon": "/capabilities/icons/consensus.png"
+  },
+  "plugins/higgsfield": {
+    "icon": "/capabilities/icons/higgsfield.png"
+  },
+  "plugins/lovable": {
+    "icon": "/capabilities/icons/lovable.svg"
+  }
+}
