@@ -4368,7 +4368,7 @@ fn try_fork_message_conflict_in_db(sync_conn: &Connection, data_conn: &Connectio
         new_id,
         &change.object_id,
     )?;
-    upsert_shadow_from_remote(sync_conn, change)?;
+    upsert_shadow_from_remote_with_fields(sync_conn, spec, change, &field_values)?;
     debug!(
         original_conversation_id = conversation_id,
         forked_conversation_id = forked_id,
@@ -5363,6 +5363,16 @@ fn upsert_shadow_from_remote_with_fields(
     let mut normalized = payload.clone();
     normalized["fields"] = JsonValue::Object(resolved_fields.clone());
     if let Some(refs) = normalized.get_mut("refs").and_then(JsonValue::as_object_mut) {
+        // A routed insert or an update on an existing fork keeps its local owner.
+        // Compare against the same UUID the next scan will emit. Normalizing the
+        // numeric field alone is insufficient: sync_payload_hash keeps the ref.
+        if spec.object_type == "conversation.message" {
+            if let Some(id) = field_as_i64(resolved_fields, "conversation_id") {
+                if let Some(owner) = find_object_id(conn, "conversation", id)? {
+                    refs.insert("conversation_id".into(), json!(owner));
+                }
+            }
+        }
         for fk in spec.foreign_keys {
             if fk.is_soft() && resolved_fields.get(fk.column).is_some_and(JsonValue::is_null) {
                 refs.remove(fk.column);

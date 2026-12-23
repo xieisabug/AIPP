@@ -397,6 +397,57 @@ fn test_sync_unconfirmed_same_ancestor_forks_once_and_unrelated_write_does_not()
     }
 }
 
+fn fork_device(id: &'static str) -> Device {
+    let device = Device::new(id);
+    device.data.execute_batch("INSERT INTO conversation(id,name) VALUES(1,'main'),(2,'fork')").unwrap();
+    for (local, remote) in [(1, "original"), (2, "fork")] {
+        save_object_map(&device.sync, "conversation", "conversation", local, remote).unwrap();
+    }
+    device
+}
+
+fn scan_messages(device: &Device) -> usize {
+    let spec = specs().into_iter().find(|s| s.object_type == "conversation.message").unwrap();
+    incremental::scan(&device.data, &device.sync, &spec, device.id, None,
+        &mut Default::default(), |_, _| Ok(true), |_| Ok(true)).unwrap()
+}
+
+#[test]
+fn test_sync_fork_insert_and_conflict_keep_local_owner_without_echo() {
+    let source = fork_device("device-a");
+    source.data.execute("INSERT INTO message(id,conversation_id,message_type,content,generation_group_id)
+        VALUES(10,1,'user','first','branch')", []).unwrap();
+    let remote = history(&source).into_iter().find(|c| c.object_type == "conversation.message").unwrap();
+    let spec = specs().into_iter().find(|s| s.object_type == "conversation.message").unwrap();
+    for conflict in [false, true] {
+        let receiver = fork_device("device-b");
+        let fields = json!({"generation_group_id":"branch"});
+        remember_sync_branch(&receiver.sync, 1, fields.as_object().unwrap(), 2).unwrap();
+        if conflict {
+            assert!(try_fork_message_conflict_in_db(&receiver.sync, &receiver.data, &spec, &remote).unwrap());
+        } else {
+            receiver.apply(&remote).unwrap();
+        }
+        assert_eq!(scan_messages(&receiver), 0, "routed insert, conflict={conflict}");
+        let mut update = remote.clone();
+        update.version += 1;
+        update.seq += 1;
+        update.event_id = "remote-edit".into();
+        update.payload.as_mut().unwrap()["fields"]["content"] = json!("second");
+        receiver.apply(&update).unwrap();
+        let row: (i64, String) = receiver.data.query_row(
+            "SELECT conversation_id,content FROM message", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(row, (2, "second".into()));
+        assert_eq!(scan_messages(&receiver), 0, "remote update must not echo");
+        receiver.data.execute("UPDATE message SET content='local edit'", []).unwrap();
+        assert_eq!(scan_messages(&receiver), 1);
+        let pending = load_pending_outbox_from_db(&receiver.sync, 10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1.base_version, Some(update.version));
+        assert_eq!(pending[0].1.payload.as_ref().unwrap()["fields"]["content"], "local edit");
+    }
+}
+
 #[test]
 fn test_sync_required_dependencies_remain_traceable_optional_refs_do_not_block() {
     let receiver = Device::new("device-b");
@@ -641,6 +692,34 @@ mod fixes_2_7 {
             assert_eq!(response["conflicts"],json!([]));assert_eq!(response["rejected"],json!([]));
             ack(device,&events,&response);
         }
+    }
+
+    #[test]
+    #[ignore = "requires sync-server Python test dependencies"]
+    fn test_sync_fork_distinct_placements_do_not_ping_pong() {
+        let mut server = ServerBridge::new();
+        let a = fork_device("device-a");
+        let b = fork_device("device-b");
+        for (device, owner) in [(&a, 1), (&b, 2)] {
+            device.data.execute("INSERT INTO message(id,conversation_id,message_type,content,finish_time)
+                VALUES(101,?1,'response','same','done')", [owner]).unwrap();
+            save_object_map(&device.sync, "conversation.message", "message", 101, "one-message").unwrap();
+        }
+        let mut cursor = 0;
+        for (sender, receiver, expected_owner, content) in [
+            (&a, &b, 2, "same"), (&b, &a, 1, "edited on b"), (&a, &b, 2, "edited on a"),
+        ] {
+            sender.data.execute("UPDATE message SET content=?1", [content]).unwrap();
+            assert_eq!(scan_messages(sender), 1);
+            accept_all(&mut server, sender);
+            assert_eq!(server.pull(receiver, &mut cursor, 10).len(), 1);
+            let row: (i64, String) = receiver.data.query_row(
+                "SELECT conversation_id,content FROM message", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!(row, (expected_owner, content.to_owned()));
+            assert_eq!(scan_messages(receiver), 0);
+            assert!(load_pending_outbox_from_db(&receiver.sync, 10).unwrap().is_empty());
+        }
+        assert_eq!(cursor, 3);
     }
 
     #[test]
