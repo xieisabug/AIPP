@@ -8,7 +8,6 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { withConsent, type Consent } from "@/utils/consent";
-import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { getErrorMessage } from "@/utils/error";
 
@@ -37,10 +36,10 @@ interface Props {
     lastSync?: string | null;
     onChanged: () => Promise<void>;
 }
-const defaultService = import.meta.env.VITE_AIPP_MEMBER_URL || "https://aipp.xiejingyang.com";
+const memberService = (import.meta.env.VITE_AIPP_MEMBER_URL || "https://aipp.xiejingyang.com")
+    .trim().replace(/\/+$/, "");
 
 export function EncryptedSyncPanel({official, connected, url, token, email, lastSync, onChanged}: Props) {
-    const [address, setAddress] = useState(connected ? url : defaultService);
     const [profile, setProfile] = useState<SpaceInfo>();
     const [setup, setSetup] = useState<Setup>();
     const [key, setKey] = useState("");
@@ -54,7 +53,7 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
     const generation = useRef(0);
     const login = useRef<string | undefined>(undefined);
     const file = useRef<HTMLInputElement>(null);
-    const service = official ? address.trim().replace(/\/+$/, "") : url.trim();
+    const service = official ? memberService : url.trim();
     const accessToken = connected ? reconnectToken.trim() : token.trim();
 
     useEffect(() => {
@@ -119,7 +118,7 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
     const shortfall = estimate != null && info?.capacity != null
         ? Math.max(0, estimate + info.used - info.capacity) : 0;
     return <div className="space-y-3 px-4 py-3 text-sm">
-        <div className="font-medium">{official ? info?.email || email || "登录 AIPP 账号" : "全量加密同步"}</div>
+        <div className="font-medium">{official ? info?.email || email || "登录AIPP账号" : "全量加密同步"}</div>
         {info?.capacity ? <div className="space-y-1.5">
             <p>{info.expires === -1 ? "永久会员" : (info.expires ?? 0) * 1000 > Date.now()
                 ? "会员至 " + new Date(info.expires! * 1000).toLocaleDateString() : "普通账号"}
@@ -129,12 +128,6 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
             </div>
             {info.used > info.capacity && <p>容量已超额。云端内容保留，新增内容暂存本机。</p>}
         </div> : null}
-        {!setup && !connected && official && <>
-            <p className="text-xs text-muted-foreground">浏览器只用于登录。聊天与配置在上传前由本机加密。</p>
-            <details><summary className="cursor-pointer text-xs text-muted-foreground">会员服务地址</summary>
-                <Input aria-label="会员服务地址" value={address} disabled={!!busy} onChange={e=>setAddress(e.target.value)} />
-            </details>
-        </>}
         {estimate != null && <p className="text-xs text-muted-foreground">
             首次导入预计占用 {(estimate / 1e6).toFixed(2)} MB，实际用量以同步后的密文为准。
         </p>}

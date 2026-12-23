@@ -12,6 +12,15 @@ describe("EncryptedSyncPanel", () => {
         clearAllMockHandlers();
         copy.mockResolvedValue(undefined);
     });
+    it("only shows the account title and login action before member sign-in", () => {
+        render(<EncryptedSyncPanel official connected={false} url="https://old.invalid" token="" onChanged={vi.fn()} />);
+        expect(screen.getByText("登录AIPP账号")).toBeInTheDocument();
+        expect(screen.getAllByRole("button")).toHaveLength(1);
+        expect(screen.getByRole("button", {name: "登录或注册"})).toBeEnabled();
+        expect(screen.queryByText("会员服务地址")).toBeNull();
+        expect(screen.queryByRole("textbox", {hidden: true})).toBeNull();
+        expect(screen.queryByText(/浏览器只用于登录/)).toBeNull();
+    });
     it("requires saving the generated key and confirming the import before connecting", async () => {
         const connect=vi.fn();
         const inspect=vi.fn().mockResolvedValue({...details,generated:"demo"});
