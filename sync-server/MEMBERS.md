@@ -60,4 +60,57 @@ python scripts/check_member_storage.py /path/to/restored/members.db --audit
 
 ## 自建升级
 
-升级所有参与设备并备份原库后，再启动新版自建服务。自建不开启 `AIPP_SYNC_MEMBERS`，仍然使用访问令牌。对空账号执行加密初始化后，旧版客户端不能读写该空间。具有旧版业务数据的账号拒绝直接初始化，须使用独立新空间，避免静默把旧版数据当成已加密数据。现有令牌与空间密钥不可互相替代。
+自建不开启 `AIPP_SYNC_MEMBERS`，仍然使用访问令牌。先备份原库，升级所有参与设备及服务器，核对所有设备已传完本机编辑。空账号可以直接初始化。旧空间必须由已同步且已解锁凭据的 AIPP 发起原地迁移。管理员在自建部署目录执行下面的命令，多账号实例在末尾加上要操作的账号 ID。
+
+```sh
+docker compose exec sync python -m app.member_admin transition-code
+```
+
+授权码仅限本空间、一次使用，15 分钟内有效。自建换钥使用相同命令，会员自行在账号中心验证密码后领取。用户在 AIPP 里生成、保存并确认新密钥，按[数据与同步说明](../docs/product/15-数据存储.md#自建空间迁移与更换空间密钥)开始操作。原访问令牌、一次性授权码、空间密钥三者用途不同。自建迁移时旧数据会从原服务器发往发起设备，使用可信内网、SSH 转发或 HTTPS。
+
+迁移前预留本地数据库备份、服务端暂存表、索引和 SQLite 事务日志所需磁盘空间。迁移按每页最多 128 个对象、目标 4 MiB 读取。大对象单独传输，默认 64 MiB 请求限制为外层结构预留 64 KiB，明文还需预留 Base64 编码开销。处理期间仅当前空间暂停同步写入。原设备可以在租约内继续已核验的批次。连续 15 分钟无请求后租约失效，原空间恢复可写，重新开始需要新授权码。接到错误时先检查是否已经完成最终切换，勿直接降级或覆盖数据库。
+
+服务端在一个事务中将全部已核验的对象替换为新密文，保留当前版本、序号和删除标记，移除旧中间变更。此操作不保证擦除旧磁盘块、WAL、主机快照和已有备份。旧密钥泄露时，单独撤销丢失设备的会话，并轮换可能已暴露的第三方凭据。
+
+## Windows 异机备份和恢复
+
+从本目录使用安装了 Python 3.13、cryptography 和 pywin32 的 Windows 电脑执行。先核对 SSH 主机指纹、免交互登录和远端 Docker 权限。脚本默认读取 `sync-server-sync-1` 的 `aipp-sync.db` 和 `aipp-member-member-1` 的 `members.db`，其他容器命名需先调整 `offsite.py` 中的 SERVICES。服务器在数据卷内生成临时一致快照，预检要求可用空间不少于主文件大小的两倍加 1 GiB。单个快照需小于 64 GiB，超限即停止。
+
+```powershell
+.\scripts\Install-Offsite.ps1 -SshHost user@server
+.\scripts\Install-Offsite.ps1 -SshHost user@server -Schedule
+$root = Join-Path $env:LOCALAPPDATA 'AIPP\SyncRecovery'
+$archives = Join-Path $root 'archives'
+python -E -B "$root\offsite.py" drill --folder $archives
+Get-ScheduledTaskInfo -TaskName AIPP-Sync-Offsite
+```
+
+首次手工备份成功后只需注册一次任务。每天本机时间 03:15 运行，依赖当前 Windows 用户已登录、电脑可用且 SSH 网络可达。错过后安排补跑，失败间隔 30 分钟重试两次。检查任务结果和 `last-backup.log`，定期演练。快照经 SSH 传输，在备份机使用 AES-256-GCM 加密，完整读回校验后每个实例保留最近七份。备份机不要与源服务器共用存储。
+
+独立备份密钥受当前 Windows 用户的 DPAPI 保护，位于 archives 下的 recovery.dpapi。请将它另行导出到受保护的离线介质，妥善保管，切勿随归档放在一起。下例需替换盘符、归档名和恢复目录。导出的文件含明文备份密钥，只能写入不存在的文件。它可以解开整份服务端备份，包括旧库明文和账号信息，不能代替用户的空间密钥。
+
+```powershell
+python -E -B "$root\offsite.py" export-key --folder $archives --destination "X:\aipp-recovery.key"
+python -E -B "$root\offsite.py" restore --folder $archives --archive "$archives\legacy-时间戳.aippbak" --destination "$root\quarantine"
+```
+
+更换备份电脑后将归档和脚本放入私有目录，使用 `--recovery-file "X:\aipp-recovery.key"` 进行 drill 或 restore。恢复目录使用支持硬链接的私有本地文件系统，例如 NTFS。drill 只验证临时副本，restore 校验后输出独立的隔离库，拒绝覆盖同名数据库或日志。令牌和设备全部撤销、会话和未完成的迁移清空、会员账号停用。先断开公网入口和邮件，在新卷上恢复，使用新的自建令牌，核对备份后发生的清空、冻结、换钥、设备撤销与权益变化。核对无误后逐个恢复账号访问，使用测试账号验证客户端同步，最后再切换流量。勿将旧服务和恢复副本同时开放写入。
+
+## Cloudflare Tunnel 和 Resend
+
+在[已有隧道](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/get-started/create-remote-tunnel/)添加 Published application，主机名例如 `sync.example.org`，服务地址为同一主机上的 `http://127.0.0.1:18080`。不要发布原自建 8080。会员与同步路径不缓存，避免在桌面同步 API 前添加交互式登录或挑战页面。核对 /health、浏览器登录、设备回调以及同步长连接。
+
+在 [Resend Domains](https://resend.com/domains) 添加专用发信子域，按 [Cloudflare DNS 指引](https://resend.com/docs/guides/dns/cloudflare)完成验证。创建只允许该子域发信的 [Sending access 密钥](https://resend.com/docs/dashboard/api-keys/permissions)。本部署可以用以下脚本安全输入密钥，域名不带协议，发件人只填邮箱。
+
+```powershell
+.\scripts\Configure-MemberMail.ps1 -SshHost user@server -SyncDomain sync.example.org -FromAddress no-reply@mail.example.org
+```
+
+脚本仅在远端用户的 `~/aipp/member-sync/mail.pending.env` 暂存配置，权限 0600。核对域名、镜像和数据卷后，在对应部署的 `~/aipp/member-sync/current` 目录运行以下命令。仅适用于已有镜像配置的部署。将生效的环境文件纳入后续部署，避免重建时丢失配置。请勿打印环境文件或展开后的 Compose 配置。
+
+```sh
+docker compose --env-file .env --env-file ../mail.pending.env -f compose.member.yaml config --quiet
+docker compose --env-file .env --env-file ../mail.pending.env -f compose.member.yaml up -d --no-build --wait
+```
+
+这一步仍关闭公开注册。将 AIPP 会员服务地址改为同一 HTTPS 地址，在指定测试邮箱验证投递和密码重置，再按上面的公开注册检查清单操作。
