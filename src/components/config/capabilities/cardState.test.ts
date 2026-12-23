@@ -45,6 +45,15 @@ describe("storeCardState", () => {
         }))).toEqual({ phase: "installed", inUse: 1 });
     });
 
+    it("offers review instead of a new connection when tools change", () => {
+        const target = card({});
+        const connection = { app_id: target.id, server_id: 8, status: "error", error: "服务工具已变化（新增 0、修改 2、移除 0）" };
+        const connections = [connection] as CardStateContext["connections"];
+        expect(storeCardState(target, ctx({ connections }))).toEqual({ phase: "update" });
+        connection.error = "网络超时";
+        expect(storeCardState(target, ctx({ connections }))).toEqual({ phase: "unconnected" });
+    });
+
     it("connector packs that are installed but not connected wait for a connection", () => {
         const target = card({ kind: "pack", tab: "apps", source: { repo: "acme/kit", git_ref: "main", path: "notion" } });
         expect(storeCardState(target, ctx())).toEqual({ phase: "available" });

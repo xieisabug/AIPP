@@ -5,6 +5,7 @@ import type { DisplayStatus, StatusTone } from './appStatus';
 const dot: Record<StatusTone, string> = {
     ok: 'bg-emerald-500',
     idle: 'bg-muted-foreground/40',
+    update: 'bg-sky-500',
     pending: 'bg-foreground/60 animate-pulse',
     warn: 'bg-amber-500',
     error: 'bg-destructive',

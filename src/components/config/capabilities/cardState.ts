@@ -61,10 +61,16 @@ export function storeCardState(card: StoreCard, ctx: CardStateContext): CardStat
     const connections = ctx.connections.filter((connection) =>
         (card.kind === "app" && connection.app_id === card.id) || sameSource(connection.definition.plugin_source, card.source));
     if (!connections.length) return { phase: receipt ? "waiting" : "available" };
-    const working = connections.filter((connection) => displayStatus(
-        ctx.servers.find((server) => server.id === connection.server_id), connection, true,
-        ctx.checks?.find((check) => check.server_id === connection.server_id),
-    ).tone === "ok");
-    if (!working.length) return { phase: "unconnected" };
-    return { phase: "connected", inUse: countAssistants(working.map((connection) => ctx.usage?.servers[String(connection.server_id)])) };
+    const working: number[] = [];
+    let hasToolUpdate = false;
+    for (const connection of connections) {
+        const id = connection.server_id;
+        const server = ctx.servers.find((item) => item.id === id);
+        const check = ctx.checks?.find((item) => item.server_id === id);
+        const { tone } = displayStatus(server, connection, true, check);
+        if (tone === "ok") working.push(id);
+        if (tone === "update") hasToolUpdate = true;
+    }
+    if (!working.length) return { phase: hasToolUpdate ? "update" : "unconnected" };
+    return { phase: "connected", inUse: countAssistants(working.map((id) => ctx.usage?.servers[String(id)])) };
 }

@@ -12,6 +12,16 @@ describe('displayStatus', () => {
         expect(displayStatus(disabled, connection('auth_required'))).toMatchObject({ label: '需要重新登录', attention: true });
         expect(displayStatus(disabled, connection('connecting'))).toMatchObject({ label: '等待授权', attention: true });
     });
+    it('treats tool changes as an update for both catalog and custom connections', () => {
+        const error = '服务工具已变化（新增 1、修改 0、移除 2），请刷新并查看变化。';
+        const expected = { label: '工具有更新', tone: 'update', attention: true, updateSummary: '新增 1 个、移除 2 个' };
+        expect(displayStatus(enabled, connection('error', error))).toEqual(expected);
+        expect(displayStatus(enabled, undefined, true, { server_id: 8, current: false, error })).toEqual(expected);
+        expect(displayStatus(enabled, connection('error', '已移除工具：旧工具')).tone).toBe('update');
+        expect(displayStatus(disabled, connection('error', error)).label).toBe('已停用');
+        expect(displayStatus(enabled, connection('auth_required', error)).tone).toBe('warn');
+        expect(displayStatus(enabled, connection('error', '网络超时')).tone).toBe('error');
+    });
     it('should report a disabled server as stopped when its last verification succeeded', () => {
         expect(displayStatus(disabled, connection('available'))).toMatchObject({ label: '已停用', attention: false });
     });

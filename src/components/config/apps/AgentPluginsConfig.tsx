@@ -1,3 +1,4 @@
+import { displayStatus } from './appStatus';
 import { useConnectionRefresh } from './useConnectionRefresh';
 
 import { CatalogEndpoints, CatalogSkills } from './CatalogCapabilities';
@@ -35,7 +36,12 @@ export interface PackOverview {
     actions?: ReactNode;
     notice?: ReactNode;
     contents?: ReactNode;
-    manage?: ReactNode;
+    manage?: {
+        busy: boolean;
+        check: () => void;
+        uninstall: () => void;
+        update?: () => void;
+    };
     settings?: ReactNode;
 }
 
@@ -79,6 +85,8 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
     const [revokeOnUninstall, setRevokeOnUninstall] = useState(true);
     const current = preview && installed.find(r => r.preview.key === preview.key);
     const connection = connections.find(c => c.server_id === serverId);
+
+    const toolUpdate = connection?.status === 'error' && displayStatus(servers.find(s => s.id === serverId), connection).tone === 'update';
 
     const reload = async () => {
         const [receipts, nextServers, nextConnections] = await Promise.all([invoke<Receipt[]>('list_agent_plugins'), invoke<MCPServer[]>('get_mcp_servers'), invoke<AppConnection[]>('list_app_connections')]);
@@ -223,7 +231,7 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
                     })}>启动并检测工具</Button></div>}
                 {matching.map(server => <Button key={server.id} variant={serverId === server.id ? 'secondary' : 'outline'} className="mr-2" onClick={() => { setServerId(server.id); setStdio(undefined); setEnvironment('{}'); setDefinition(undefined); }}>{server.name} · 使用已有连接</Button>)}
                 {definition && <AppConnectForm key={`${definition.id}:${editingConnection?.server_id ?? 'new'}:${formGeneration}`} app={definition} connection={editingConnection} onConnected={id => { setServerId(id); void reload().catch(e => setError(String(e))); onChanged(); }} />}
-                {connection && <div className="space-y-2 rounded-lg border p-3"><p className="text-sm">{connection.label} · {connectionStatus(connection.status)}</p>{connection.error && <p className="text-sm text-destructive">{connection.error}</p>}<div className="flex flex-wrap gap-2">
+                {connection && <div className="space-y-2 rounded-lg border p-3"><p className="text-sm">{connection.label} · {toolUpdate ? '工具有更新' : connectionStatus(connection.status)}</p>{connection.error && !toolUpdate && <p className="text-sm text-destructive">{connection.error}</p>}<div className="flex flex-wrap gap-2">
                     {connection.status === 'connecting' && <Button size="sm" variant="outline" onClick={() => void run('正在打开授权页面…', async () => { const url = await invoke<string | null>('get_app_authorization_url', { serverId }); if (!url) throw new Error('授权已结束，请重新登录'); await openUrl(url); })}>继续授权</Button>}
                     <Button size="sm" variant="outline" disabled={!!busy} onClick={() => {
                         if (connection.definition.connection.transport === 'stdio') {
@@ -287,19 +295,26 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
     </div>;
     if (!embedded) return management;
     // Inside a catalog app's detail the sheet header owns connecting; the plugin only contributes its skills.
+    const outdated = current && current.preview.digest !== preview.digest;
+    const install = () => void run(current ? '正在更新能力包…' : '正在安装配套技能…', async () => {
+        if (!preview) return;
+        await installPlugin(preview);
+        await reload(); onChanged();
+    });
+    const manage = current && preview ? {
+        busy: !!busy,
+        check: () => void inspect(preview.source),
+        uninstall: requestUninstall,
+        update: outdated ? install : undefined,
+    } : undefined;
     if (app) {
-        const outdated = !!current && current.preview.digest !== preview?.digest;
-        const install = () => void run(current ? '正在更新配套技能…' : '正在安装配套技能…', async () => {
-            if (!preview) return;
-            await installPlugin(preview);
-            await reload(); onChanged();
-        });
-        const actions = preview && (preview.skills.length > 0 || current) && (
+        const showInstall = preview && preview.skills.length > 0 && (!current || (outdated && !renderOverview));
+        const actions = preview && (showInstall || (current && !renderOverview)) && (
             <div className="flex items-center gap-1">
-                {preview.skills.length > 0 && (!current || outdated) && <Button size="sm" variant="outline" disabled={!!busy || preview.locally_modified} onClick={install}>
+                {showInstall && <Button size="sm" variant="outline" disabled={!!busy || preview.locally_modified} onClick={install}>
                     {busy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{current ? '更新能力包' : '安装能力包'}
                 </Button>}
-                {current && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8" aria-label="更多能力包操作" disabled={!!busy}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
+                {current && !renderOverview && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8" aria-label="更多能力包操作" disabled={!!busy}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                         <DropdownMenuItem onSelect={() => void inspect(preview.source)}>检查更新</DropdownMenuItem>
                         <DropdownMenuItem className="text-destructive" onSelect={requestUninstall}>卸载应用</DropdownMenuItem>
@@ -316,7 +331,7 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
             <CatalogSkills entries={preview.skills} title={renderOverview ? '包含的技能' : undefined} />
             {preview && preview.notices.length > 0 && <details className="rounded-lg border px-4 py-3 text-sm"><summary className="cursor-pointer text-muted-foreground">使用条件与兼容性</summary><div className="space-y-2 pt-3">{preview.notices.map(n => <p key={n} className="text-muted-foreground">{n}</p>)}</div></details>}
         </div>;
-        if (renderOverview) return renderOverview({ preview, installed: current, actions, notice, contents });
+        if (renderOverview) return renderOverview({ preview, installed: current, actions, notice, contents, manage });
         return <div className="space-y-6" data-testid="app-plugin-overview">
             {notice}
             {actions}
@@ -340,7 +355,7 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
     const actions = (
         <div className="flex flex-wrap items-center gap-2">
             {current && simpleLogin && !onConnect && !hasConnection && <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => setManaging(true)}>高级连接设置</Button>}
-            {current && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label="更多能力包操作" disabled={!!busy}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem className="text-destructive" onSelect={requestUninstall}>卸载应用</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}
+            {current && !renderOverview && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label="更多能力包操作" disabled={!!busy}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuItem className="text-destructive" onSelect={requestUninstall}>卸载应用</DropdownMenuItem></DropdownMenuContent></DropdownMenu>}
             <Button size="sm" disabled={!!busy || !preview || (!current && preview.locally_modified)} onClick={() => {
                 if (current && simpleLogin && !hasConnection && !onConnect) { void login(); return; }
                 if (current) { if (onConnect) onConnect(); else setManaging(true); return; }
@@ -369,10 +384,6 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
             {preview.notices.length > 0 && <details className="text-sm"><summary className="cursor-pointer text-muted-foreground">使用条件与兼容性</summary><div className="space-y-2 pt-3">{preview.notices.map(n => <p key={n} className="text-muted-foreground">{n}</p>)}</div></details>}
         </>}
     </div>;
-    const manage = preview && current && <div className="flex flex-wrap gap-2">
-        {current && <Button variant="outline" size="sm" disabled={!!busy} onClick={() => void inspect(preview.source)}><RefreshCw className="mr-2 h-4 w-4" />检查更新</Button>}
-        {current && current.preview.digest !== preview.digest && <Button size="sm" disabled={!!busy || preview.locally_modified} onClick={() => void run('正在更新能力包…', async () => { await installPlugin(preview); await reload(); onChanged(); })}>更新能力包</Button>}
-    </div>;
     if (renderOverview) return renderOverview({ preview, installed: current, description, actions, notice, contents, manage });
     return <div className="space-y-6">
         {actions}
@@ -383,7 +394,10 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
             <h3 className="font-medium">信息</h3>
             <p>{preview.publisher || preview.source.repo} · {preview.version}{current && ' · 已安装'}</p>
             {!!preview.servers.length && <p>连接后检测实际可用工具</p>}
-            {manage}
+            {manage && <div className="flex flex-wrap gap-2">
+                <Button variant="outline" size="sm" disabled={manage.busy} onClick={manage.check}><RefreshCw className="mr-2 h-4 w-4" />检查更新</Button>
+                {manage.update && <Button size="sm" disabled={manage.busy || preview.locally_modified} onClick={manage.update}>更新能力包</Button>}
+            </div>}
         </section>}
     </div>;
 }

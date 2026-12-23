@@ -2,8 +2,20 @@ import { AppConnection, missingCredentialHint } from '@/data/ConnectedApp';
 import type { MCPServer, MCPServerTool } from '@/data/MCP';
 
 import { checkFailure, type ConnectionCheck } from './connectionManagement';
-export type StatusTone = 'ok' | 'idle' | 'pending' | 'warn' | 'error';
-export interface DisplayStatus { label: string; tone: StatusTone; attention: boolean }
+export type StatusTone = 'ok' | 'update' | 'idle' | 'pending' | 'warn' | 'error';
+export interface DisplayStatus { label: string; tone: StatusTone; attention: boolean; updateSummary?: string }
+
+// 工具清单变化也会被检测接口记为 error，用户只需核对变化并更新。
+function checkStatus(detail: string): DisplayStatus {
+    if (/^(服务工具已变化|已移除工具)/.test(detail)) {
+        const counts = detail.match(/^服务工具已变化（新增 (\d+)、修改 (\d+)、移除 (\d+)）/);
+        const summary = counts && ['新增', '修改', '移除']
+            .flatMap((label, i) => Number(counts[i + 1]) > 0 ? [label + ' ' + counts[i + 1] + ' 个'] : [])
+            .join('、');
+        return { label: '工具有更新', tone: 'update', attention: true, updateSummary: summary || detail };
+    }
+    return { label: checkFailure(detail), tone: 'error', attention: true };
+}
 
 /**
  * One display status for a server row, catalog card and detail header.
@@ -29,11 +41,11 @@ export function displayStatus(server: Pick<MCPServer, 'is_enabled' | 'is_builtin
     if (connection?.status === 'auth_required') return { label: '需要重新登录', tone: 'warn', attention: true };
     if (server && !server.is_enabled) return { label: '已停用', tone: 'idle', attention: false };
     switch (connection?.status) {
-        case 'error': return { label: checkFailure(connection?.error ?? ''), tone: 'error', attention: true };
+        case 'error': return checkStatus(connection.error ?? '');
         case 'available': return { label: '可用', tone: 'ok', attention: false };
         case 'unchecked': return { label: '待验证', tone: 'idle', attention: false };
     }
-    if (!server?.is_builtin && check?.error) return { label: checkFailure(check.error), tone: 'error', attention: true };
+    if (!server?.is_builtin && check?.error) return checkStatus(check.error);
     if (!server?.is_builtin && check && !check.current) return { label: '待验证', tone: 'idle', attention: false };
     if (!server?.is_builtin && check?.current) return { label: '可用', tone: 'ok', attention: false };
     return { label: '已启用', tone: 'ok', attention: false };
@@ -49,7 +61,7 @@ export function toolSummary(tools: MCPServerTool[] | undefined, server?: Pick<MC
     return { known, enabled, total, label: known ? `${enabled} / ${total} 个工具` : '工具未检测' };
 }
 
-const severity: Record<StatusTone, number> = { error: 4, warn: 3, pending: 2, ok: 1, idle: 0 };
+const severity: Record<StatusTone, number> = { error: 5, warn: 4, pending: 3, update: 2, ok: 1, idle: 0 };
 
 /** Catalog card summary across every local connection of one app. */
 export function aggregateStatus(statuses: DisplayStatus[]): DisplayStatus | undefined {

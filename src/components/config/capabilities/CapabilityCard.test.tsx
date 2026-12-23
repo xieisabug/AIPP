@@ -14,6 +14,7 @@ describe("cardPresentation", () => {
     it("follows the design table for apps", () => {
         expect(cardPresentation(base, { phase: "available" })).toMatchObject({ typeLabel: "应用", note: "含 3 个技能", action: { label: "安装", style: "primary" } });
         expect(cardPresentation({ ...base, kind: "app", skill_count: 0 }, { phase: "available" }).action.label).toBe("连接");
+        expect(cardPresentation(base, { phase: "update" })).toMatchObject({ note: "工具有更新", action: { label: "查看更新", style: "outline" } });
         expect(cardPresentation(base, { phase: "unconnected" })).toMatchObject({ note: "未连接", action: { label: "连接", style: "primary" } });
         expect(cardPresentation(base, { phase: "connected", inUse: 2 })).toMatchObject({ note: "已连接 · 2 个助手在用", action: { label: "已连接", style: "done" } });
     });

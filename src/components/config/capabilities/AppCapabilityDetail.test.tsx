@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import AppCapabilityDetail from './AppCapabilityDetail';
 import type { AppDetailProps } from '../apps/AppDetailSheet';
@@ -52,6 +52,61 @@ describe('AppCapabilityDetail', () => {
         expect(screen.getByRole('button', { name: '复制分享配置' })).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: '删除连接' }));
         expect(await screen.findByText(/删除「公司知识库」的连接/)).toBeInTheDocument();
+    });
+
+    it('runs a connection test from the first management row and leaves the header clear', async () => {
+        const connection = { server_id: 8, app_id: definition.id, label: definition.name, definition, status: 'available', config: {} };
+        vi.mocked(invoke).mockImplementation(async command => command === 'preview_connection_refresh'
+            ? { token: 'check', added: [], changed: [], removed: [] } : []);
+        const { container } = renderDetail({ kind: 'server', serverId: 8 }, { connections: [connection] });
+        const test = screen.getByRole('button', { name: '测试连接' });
+        expect(container.querySelector('header button')).toBeNull();
+        expect(container.querySelector('aside section:last-child button')).toBe(test);
+        fireEvent.click(test);
+        expect(screen.getByRole('button', { name: '正在测试连接…' })).toBeDisabled();
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith('apply_connection_refresh', { serverId: 8, token: 'check' }));
+        expect(await screen.findByRole('button', { name: '测试连接' })).toBeEnabled();
+    });
+
+    it('keeps pack maintenance in the sidebar and previews tool changes without an error alert', async () => {
+        const source = { repo: 'simular-ai/box-plugin', git_ref: 'main', path: 'openai' };
+        const preview = { key: 'box', source, revision: 'abc', digest: 'old', files: [], name: 'Simular Box', version: '1.0',
+            servers: [], notices: [], skills: [{ id: 'box', name: 'box', description: '操作电脑', content: '', files: [] }] };
+        const app = { ...definition, id: 'box', name: preview.name, plugin_source: source };
+        const connection = { server_id: 8, app_id: app.id, label: app.name, definition: app, status: 'error', config: {},
+            error: '服务工具已变化（新增 0、修改 2、移除 0），请刷新并查看变化。' };
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === 'list_agent_plugins') return [{ preview, installed_at: 'now' }];
+            if (command === 'inspect_agent_plugin') return { ...preview, digest: 'new' };
+            if (command === 'preview_connection_refresh') return { token: 'review', added: [], changed: ['a', 'b'], removed: [] };
+            return [];
+        });
+        const { container } = renderDetail({ kind: 'server', serverId: 8 }, { connections: [connection] });
+        const check = await screen.findByRole('button', { name: '检查能力包更新' });
+        expect(check.closest('aside')).toBeTruthy();
+        expect(screen.getByRole('button', { name: '卸载应用' }).closest('aside')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: '更多能力包操作' })).toBeNull();
+        expect(container.querySelector('aside [data-tone="update"]')).toHaveTextContent('工具有更新');
+        expect(screen.getByRole('note')).toHaveTextContent('修改 2 个');
+        expect(screen.getByRole('note')).not.toHaveTextContent('新增 0');
+        expect(screen.queryByRole('button', { name: '重新测试' })).toBeNull();
+        expect(screen.queryByRole('button', { name: '测试连接' })).toBeNull();
+        fireEvent.click(check);
+        expect((await screen.findByRole('button', { name: '更新能力包' })).closest('aside')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: '查看更新' }));
+        expect(await screen.findByRole('dialog')).toHaveTextContent('确认工具更新');
+        expect(invoke).not.toHaveBeenCalledWith('apply_connection_refresh', expect.anything());
+        fireEvent.click(screen.getByRole('button', { name: '应用更新' }));
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith('apply_connection_refresh', { serverId: 8, token: 'review' }));
+    });
+
+    it('keeps the retry action for a real MCP connection failure', () => {
+        const { container } = renderDetail({ kind: 'server', serverId: 8 }, {
+            checks: [{ server_id: 8, current: false, error: '网络超时' }],
+        });
+        expect(container.querySelector('aside [data-tone="error"]')).toHaveTextContent('网络连接失败');
+        expect(screen.getByRole('button', { name: '重新测试' })).toBeEnabled();
+        expect(screen.queryByRole('button', { name: '查看更新' })).toBeNull();
     });
 
     it('should keep local app actions when the app also has a companion pack', async () => {

@@ -97,6 +97,7 @@ describe("SkillDetail", () => {
         expect([...container.querySelectorAll("[data-block]")].map((n) => n.getAttribute("data-block"))).toEqual(["intro"]);
         expect(screen.getAllByText(card.description)).toHaveLength(1);
         expect(screen.queryByText("管理")).toBeNull();
+        expect(screen.queryByText("已安装")).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "安装" }));
         expect(onInstall).toHaveBeenCalled();
         expect(invoke).not.toHaveBeenCalled();
@@ -129,6 +130,9 @@ describe("SkillDetail", () => {
         });
         const onDeleted = vi.fn();
         const { container } = render(<SkillDetail skill={skill} onBack={() => {}} onDeleted={onDeleted} />);
+        expect(container.querySelector("header button")).toBeNull();
+        expect(container.querySelector("aside dl dt")).toHaveTextContent("状态");
+        expect(container.querySelector("aside dl dd")).toHaveTextContent("已安装");
         expect(await screen.findByText("# PDF 技能")).toBeTruthy();
         expect(await screen.findByText("兼容性未验证")).toBeTruthy();
         expect([...container.querySelectorAll("[data-block]")].map((n) => n.getAttribute("data-block"))).toEqual(["intro", "usage", "settings"]);

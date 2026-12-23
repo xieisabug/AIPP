@@ -2,7 +2,7 @@ import { ToolGrantsButton } from "@/components/permission/ToolGrants";
 import { ConfigSheetBody } from "@/components/common/ConfigSaveFooter";
 import { useConnectionRefresh } from './useConnectionRefresh';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import { shareConfig, checkFailure, type ConnectionCheck } from './connectionManagement';
+import { shareConfig, type ConnectionCheck } from './connectionManagement';
 import { CatalogEndpoints } from './CatalogCapabilities';
 import { ReactNode, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -180,6 +180,14 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
     const notice = (() => {
         if (!server || connectView) return null;
         if (!deviceSupported) return <Notice icon={<CircleSlash />} title="此设备不能执行">此连接依赖本机进程。可以查看配置和授权，但只能在桌面端运行。</Notice>;
+        if (status?.tone === 'update') return <div role="note" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-muted/50 px-4 py-2 text-sm">
+            <RefreshCw className="size-4 shrink-0 text-muted-foreground" />
+            <span className="font-medium">{status.label}</span>
+            <span className="text-muted-foreground">{status.updateSummary}</span>
+            <Button className="ml-auto" size="sm" variant="outline" disabled={!!busy} onClick={() => void verify(server.id)}>
+                {busyIcon('正在测试连接…')}查看更新
+            </Button>
+        </div>;
         if (connection) {
             const error = connection.error && <p className="font-mono text-xs leading-5">{connection.error}</p>;
             // No re-login here on purpose: a new credential would replace the one the other device uses.
@@ -207,14 +215,14 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
             }
             if (!server.is_enabled) return <Notice icon={<Power />} title="连接已停用" actions={<Button size="sm" variant="outline" disabled={!!busy} onClick={() => void enable(server.id)}>{busyIcon('正在启用…')}启用</Button>}>
                 停用期间助手不会调用它的工具。</Notice>;
-            if (connection.status === 'error') return <Notice tone="error" icon={<AlertTriangle />} title={checkFailure(connection.error ?? "")} actions={<>
+            if (connection.status === 'error') return <Notice tone="error" icon={<AlertTriangle />} title={status?.label ?? '连接失败'} actions={<>
                 <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void verify(server.id)}>{busyIcon('正在测试连接…') ?? <RefreshCw className="h-4 w-4" />}重新测试</Button>
                 <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => reconnect(connection)}>重新配置</Button>
             </>}>{error}</Notice>;
         } else if (!server.is_enabled) {
             return <Notice icon={<Power />} title="已停用" actions={<Button size="sm" variant="outline" disabled={!!busy} onClick={() => void enable(server.id)}>{busyIcon('正在启用…')}启用</Button>}>停用期间助手不会调用它的工具。</Notice>;
         }
-        if (isCustom && check?.error) return <Notice tone="error" icon={<AlertTriangle />} title={checkFailure(check.error)}
+        if (isCustom && check?.error) return <Notice tone="error" icon={<AlertTriangle />} title={status?.label ?? '连接失败'}
             actions={<Button size="sm" disabled={!!busy} onClick={() => void verify(server.id)}>重新测试</Button>}>{check.error}</Notice>;
         if (justConnected === server.id && !server.is_builtin && tab !== 'access') return <Notice icon={<Users />} title="下一步：选择可以使用它的助手"
             actions={<Button size="sm" variant="outline" onClick={() => { setTab('access'); setJustConnected(undefined); }}>去授权</Button>}>
@@ -244,13 +252,15 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
         if (server?.is_deletable) menuActions.push({ key: 'delete', label: '删除连接', danger: true, disabled: !!busy, onSelect: () => setRemoving(server) });
     }
 
-    const primaryAction = connectView ? null : !server && app
+    const primaryAction = !connectView && !server && app
         ? app.connection.transport === 'stdio'
             ? <Button size="sm" variant="outline" onClick={() => void openPluginConnection(app)}>管理能力包本地连接</Button>
             : <Button size="sm" disabled={!appSupported(app)} onClick={() => startConnect()}><Plug className="h-4 w-4" />{matching.length ? '添加连接' : '连接'}</Button>
-        : connection && server?.is_enabled && !status?.attention && connection.status !== 'disconnected' && connection.credential_on_device !== false
-            ? <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void verify(server.id)}>{busyIcon('正在测试连接…') ?? <RefreshCw className="h-4 w-4" />}测试连接</Button>
-            : null;
+        : null;
+    const testConnection = !connectView && connection && server?.is_enabled && !status?.attention
+        && connection.status !== 'disconnected' && connection.credential_on_device !== false
+        ? () => void verify(server.id)
+        : undefined;
 
     const headerActions = (() => {
         if (connectView) return null;
@@ -260,6 +270,9 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
         ]);
         return <div className="flex shrink-0 items-center gap-1">
             {primaryAction}
+            {testConnection && <Button size="sm" variant="outline" disabled={!!busy} onClick={testConnection}>
+                {busyIcon('正在测试连接…') ?? <RefreshCw className="h-4 w-4" />}测试连接
+            </Button>}
             {menu.length > 0 && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8" aria-label="更多连接操作"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
                 <DropdownMenuContent align="end">{menu}</DropdownMenuContent></DropdownMenu>}
         </div>;
@@ -403,7 +416,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
         }} />;
 
     return { tab, setTab, connectView, setConnectView, busy, setBusy, removing, setRemoving, justConnected, setJustConnected, catalogApp, matching, serverId, server, connection, app, localCli, pluginSource, official, pluginOverview, deviceSupported, check, status, serverTools, summary, isCustom, appSupported, quickConnect, cancelConnect, reset, go, close, run, startConnect, openPluginConnection, reconnect, continueAuthorization, verify, disconnect, enable, onConnected, title, subtitle, busyIcon, notice, menuActions, headerActions, appInfo, serverInfo, description, overview, connectViewContent, refreshDialog,
-        primaryAction, descriptionNode, builtinNote, unsupportedNotice, connectionsList, endpoints, localActions, pluginProps, includesContent, relatedSkills,
+        primaryAction, testConnection, descriptionNode, builtinNote, unsupportedNotice, connectionsList, endpoints, localActions, pluginProps, includesContent, relatedSkills,
         toolsContent, accessContent, connectionSettings, disconnectDescription, disconnectPanel, removeDialog };
 }
 

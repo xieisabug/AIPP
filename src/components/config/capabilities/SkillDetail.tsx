@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { isPackSkill, skillSourceLabel, type ScannedSkill } from "@/data/Skill";
@@ -65,9 +65,12 @@ export default function SkillDetail({ skill, card, receipts, officialSkills, onB
     const repo = preview?.source.repo ?? card?.source?.repo ?? official?.source?.repo ?? fallback?.repo;
     const url = githubUrl(repo, preview?.revision ?? card?.source?.git_ref, preview?.source.path ?? card?.source?.path)
         ?? official?.source_url;
-    const actions: ReactNode = skill
-        ? <Button size="sm" variant="ghost" className="pointer-events-none text-muted-foreground"><Check className="h-4 w-4" />已安装</Button>
-        : onInstall && <Button size="sm" disabled={installing} onClick={onInstall}>{installing && <Loader2 className="h-4 w-4 animate-spin" />}{installing ? "正在安装…" : "安装"}</Button>;
+    const actions = skill
+        ? null
+        : onInstall && <Button size="sm" disabled={installing} onClick={onInstall}>
+            {installing && <Loader2 className="h-4 w-4 animate-spin" />}
+            {installing ? "正在安装…" : "安装"}
+        </Button>;
 
     const contents = card?.skill_contents && Object.keys(card.skill_contents).length ? card.skill_contents : fallback?.skill_contents;
     const entries = Object.entries(contents ?? {}).map(([id, description]) => ({ id, name: id, description }));
@@ -102,6 +105,7 @@ export default function SkillDetail({ skill, card, receipts, officialSkills, onB
     ];
 
     const info: [string, ReactNode][] = [
+        ...(skill ? [["状态", "已安装"] as [string, ReactNode]] : []),
         ["类型", pack ? "技能（能力包）" : "技能"],
         ["来源", source],
         ...(url ? [[skill && !pack && !card ? "相关仓库" : repo ? "仓库" : "网站",

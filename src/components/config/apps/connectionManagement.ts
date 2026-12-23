@@ -41,7 +41,6 @@ export async function reviewRefresh(serverId: number, confirm: (diff: RefreshPre
 export function checkFailure(detail: string) {
     if (/\b403\b|forbidden|permission denied|权限不足/i.test(detail)) return '权限不足，请检查账号权限';
     if (/\b401\b|invalid_grant|unauthorized|登录已过期/i.test(detail)) return '认证失败，请更新凭据';
-    if (/服务工具已变化|已移除工具/.test(detail)) return '工具已变化，请刷新';
     if (/不支持|unsupported|method not found/i.test(detail)) return '服务不支持，请检查协议';
     if (/timeout|timed out|connect|dns|network|网络|超时/i.test(detail)) return '网络连接失败，请检查地址和网络';
     return '连接失败';

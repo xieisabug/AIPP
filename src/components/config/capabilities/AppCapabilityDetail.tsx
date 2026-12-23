@@ -76,8 +76,6 @@ export default function AppCapabilityDetail(props: AppDetailProps) {
         ...(canDisconnect ? [<ManageItem key="disconnect" danger disabled={!!d.busy} onClick={() => setConfirmDisconnect(true)}>断开连接</ManageItem>] : []),
         ...danger.map(action => <ManageItem key={action.key} danger disabled={action.disabled} onClick={action.onSelect}>{action.label}</ManageItem>),
     ];
-    const manage = items.length ? items
-        : <ManageNote>{server?.is_builtin ? '内置，不需要管理' : !server ? '连接后可以在这里重新配置、断开和删除' : '没有可用的管理操作'}</ManageNote>;
 
     const icon = <AppIcon size="xl" catalogId={app?.id ?? d.pluginSource?.path} builtinCommand={server?.is_builtin ? server.command : undefined}
         icon={props.apps.find(entry => entry.id === app?.id)?.icon ?? app?.icon} official={d.official} />;
@@ -107,11 +105,24 @@ export default function AppCapabilityDetail(props: AppDetailProps) {
         if (standalone && pack.installed && !pack.settings && !pack.installed.preview.servers.length) {
             detailBlocks.unshift({ id: 'usage', title: '使用情况', content: <AppAssistantAccess pluginKey={pack.installed.preview.key} /> });
         }
+        const maintenance = pack?.manage;
+        const management = standalone && !maintenance ? null : <>
+            {d.testConnection && <ManageItem disabled={!!d.busy} onClick={d.testConnection}>
+                {d.busy === '正在测试连接…' ? d.busy : '测试连接'}
+            </ManageItem>}
+            {maintenance && <ManageItem disabled={maintenance.busy} onClick={maintenance.check}>检查能力包更新</ManageItem>}
+            {maintenance?.update && <ManageItem disabled={maintenance.busy || preview?.locally_modified} onClick={maintenance.update}>更新能力包</ManageItem>}
+            {!standalone && items}
+            {maintenance && <ManageItem danger disabled={maintenance.busy} onClick={maintenance.uninstall}>卸载应用</ManageItem>}
+            {!maintenance && !items.length && !d.testConnection && <ManageNote>
+                {server?.is_builtin ? '内置，不需要管理' : !server ? '连接后可以在这里重新配置、断开和删除' : '没有可用的管理操作'}
+            </ManageNote>}
+        </>;
         return <CapabilityDetail icon={icon} name={d.title} meta={standalone ? '能力包' : d.subtitle}
             tagline={standalone ? pack.description || d.official?.description : undefined}
             actions={pack?.actions ? <>{d.primaryAction}{pack.actions}</> : d.primaryAction}
             notice={<>{d.notice}{pack?.notice}</>} onBack={d.close} blocks={detailBlocks} info={rows}
-            manage={standalone ? pack.manage : manage} />;
+            manage={management} />;
     };
     return <>
         {d.pluginProps

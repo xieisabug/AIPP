@@ -5,7 +5,7 @@ import AppIcon from "../apps/AppIcon";
 import type { StoreCard } from "./storeTypes";
 
 /** 卡片在本机的状态：目录数据之外，由已安装列表、连接和在用统计算出。 */
-export type CardPhase = "available" | "installing" | "waiting" | "unconnected" | "connected" | "installed";
+export type CardPhase = "available" | "installing" | "waiting" | "update" | "unconnected" | "connected" | "installed";
 
 export interface CardState {
     phase: CardPhase;
@@ -41,6 +41,7 @@ export function cardPresentation(card: StoreCard, state: CardState): CardPresent
             : { typeLabel, note: inUse, action: { label: "已安装", style: "done", disabled: false } };
     }
     switch (state.phase) {
+        case "update": return { typeLabel, note: "工具有更新", action: { label: "查看更新", style: "outline", disabled: false } };
         case "connected": return { typeLabel, note: `已连接 · ${inUse}`, action: { label: "已连接", style: "done", disabled: false } };
         case "unconnected": case "installed": return { typeLabel, note: "未连接", action: { label: "连接", style: "primary", disabled: false } };
         default: return { typeLabel, note: includesNote(card), action: { label: card.kind === "pack" ? "安装" : "连接", style: "primary", disabled: false } };
