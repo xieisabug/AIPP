@@ -22,7 +22,9 @@ describe("EncryptedSyncPanel", () => {
         const checkbox = await screen.findByRole("checkbox");
         expect(checkbox).toBeDisabled();
         expect(inspect.mock.calls[0][0].token).toBeNull();
-        expect(inspect.mock.calls[0][0].serverUrl).not.toContain("old.invalid");
+        expect(inspect.mock.calls[0][0].serverUrl).toBe(
+            (import.meta.env.VITE_AIPP_MEMBER_URL || "https://aipp.xiejingyang.com").replace(/\/+$/, "")
+        );
         fireEvent.click(screen.getByText("复制密钥"));
         await waitFor(()=>expect(checkbox).not.toBeDisabled());
         expect(screen.getByText("确认并同步")).toBeDisabled();

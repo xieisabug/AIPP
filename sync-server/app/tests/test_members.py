@@ -30,6 +30,27 @@ def client():
         yield web
 
 
+def test_member_home_is_the_login_page_only_on_member_servers():
+    assert make_client().get("/").status_code == 404
+    origin = "https://sync.example.org"
+    settings = Settings(_env_file=None, database_url="sqlite:///:memory:", members=True,
+                        base_url=origin)
+    with TestClient(create_app(settings), base_url=origin) as web:
+        home = web.get("/")
+        assert home.status_code == 200 and home.content == web.get("/member").content
+        assert home.headers["cache-control"] == "no-store"
+        assert web.head("/").status_code == 200
+        assert web.get("/member/config").json() == {"registration": False, "mail": False}
+        with get_sessionmaker()() as db:
+            code = membership.issue(db, "owner@example.org", "invite", 600)
+            db.commit()
+        data = dict(email="owner@example.org", password="test-password", action="invite", code=code)
+        assert web.post("/member/login", json=data, headers=BROWSER).status_code == 403
+        accepted = web.post("/member/login", json=data, headers={"Origin": origin})
+        assert accepted.status_code == 200
+        assert "Secure" in accepted.headers["set-cookie"]
+
+
 def enroll(client, email="test@example.org"):
     with get_sessionmaker()() as db:
         invite = membership.issue(db, email, "invite", 600)

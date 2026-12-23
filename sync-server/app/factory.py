@@ -92,6 +92,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(space.router)
     app.include_router(transition.router)
     if settings.members:
+        app.add_api_route("/", member.page, methods=["GET", "HEAD"], include_in_schema=False)
         app.include_router(member.router)
     else:
         app.include_router(admin.router)

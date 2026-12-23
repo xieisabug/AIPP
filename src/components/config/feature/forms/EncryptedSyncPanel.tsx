@@ -37,7 +37,7 @@ interface Props {
     lastSync?: string | null;
     onChanged: () => Promise<void>;
 }
-const defaultService = import.meta.env.VITE_AIPP_MEMBER_URL || "http://127.0.0.1:18080";
+const defaultService = import.meta.env.VITE_AIPP_MEMBER_URL || "https://aipp.xiejingyang.com";
 
 export function EncryptedSyncPanel({official, connected, url, token, email, lastSync, onChanged}: Props) {
     const [address, setAddress] = useState(connected ? url : defaultService);
