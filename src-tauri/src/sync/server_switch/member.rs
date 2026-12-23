@@ -8,6 +8,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const BINDING: &str = "encrypted_binding_v1";
+pub mod transition;
 
 pub(super) fn backup(app: &AppHandle) -> Result<(), String> {
     let dir = app
@@ -92,6 +93,8 @@ struct Session {
 
 #[derive(Deserialize, Serialize)]
 pub struct Info {
+    #[serde(default)]
+    predecessors: Vec<String>,
     account_id: String,
     generation: Option<String>,
     proof: Option<String>,
@@ -103,6 +106,8 @@ pub struct Info {
 }
 
 struct Pending {
+    original_slot: Option<String>,
+    existing: bool,
     estimated_bytes: Option<i64>,
     id: String,
     token: String,
@@ -372,6 +377,16 @@ pub(in crate::sync) async fn refresh(
     Ok(())
 }
 
+// A second legacy device has a sync baseline but no encrypted binding yet.
+// Reusing its confirmed cursor also preserves unsent edits and branch routes.
+fn migrated_self_host(conn: &Connection, url: &str, info: &Info) -> Result<bool, String> {
+    if info.email.is_some() || info.generation.is_none() || info.proof.is_none() {
+        return Ok(false);
+    }
+    let saved = get_sync_meta(conn, "remote_account_scope")?;
+    Ok(saved.as_deref() == Some(remote_scope(url, &info.account_id).as_str()))
+}
+
 #[tauri::command]
 pub async fn inspect_encrypted_space(
     window: tauri::WebviewWindow,
@@ -394,9 +409,7 @@ pub async fn inspect_encrypted_space(
     let token = session.as_ref().map(|s| s.access.clone()).or(token).ok_or("缺少访问令牌")?;
     let info = describe(&url, &token).await?;
     if info.legacy {
-        return Err(
-            "目标已有旧版数据，不能直接覆盖。请先同步所有设备，再连接独立的空空间进行迁移。".into(),
-        );
+        return Err("目标已有旧版数据，请先完成自建同步，再选择「迁移到全量加密」。".into());
     }
     if session.as_ref().map(|s| &s.email) != info.email.as_ref()
         || session.as_ref().is_some_and(|s| s.account_id != info.account_id)
@@ -404,10 +417,12 @@ pub async fn inspect_encrypted_space(
         return Err("登录身份与同步空间不一致".into());
     }
     let generation = info.generation.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+    let same_account = previous.as_ref().filter(|p| p.url == url && p.account == info.account_id);
+    let rotated = same_account.is_some_and(|p| info.predecessors.contains(&p.generation));
     let old = previous
         .as_ref()
         .filter(|p| p.url == url && p.account == info.account_id && p.generation == generation);
-    if previous.is_some() && old.is_none() {
+    if previous.is_some() && old.is_none() && !rotated {
         return Err(
             "本机资料已绑定另一个加密空间。请切换到独立的本地资料后再登录，当前数据没有上传。"
                 .into(),
@@ -433,11 +448,14 @@ pub async fn inspect_encrypted_space(
     } else {
         None
     };
+    let existing = old.is_some()
+        || rotated
+        || migrated_self_host(&open_sync_db(&app_handle)?, &url, &info)?;
     let result = Setup {
         estimated_bytes,
         id: id.clone(),
         known,
-        existing: old.is_some(),
+        existing,
         generated: generated.as_ref().map(Cipher::export),
         conversations: counts.0,
         messages: counts.1,
@@ -451,6 +469,8 @@ pub async fn inspect_encrypted_space(
         slot: old.map(|p| p.slot.clone()).unwrap_or_else(|| Uuid::new_v4().to_string()),
     };
     *PENDING.lock().await = Some(Pending {
+        original_slot: previous.map(|p| p.slot),
+        existing,
         estimated_bytes,
         id,
         token,
@@ -505,7 +525,7 @@ pub async fn connect_encrypted_space(
         return Err("空间密钥不正确，本机资料未改动".into());
     }
     let old = binding(&app_handle)?;
-    if old.as_ref().is_some_and(|v| v.slot != profile.slot) {
+    if old.as_ref().map(|p| &p.slot) != item.original_slot.as_ref() {
         return Err("资料绑定已变，请重新检查".into());
     }
     let copy = cipher.clone();
@@ -528,7 +548,7 @@ pub async fn connect_encrypted_space(
         url: profile.url.clone(),
         token: item.token.clone(),
         account: profile.account.clone(),
-        mode: if old.is_some() { "migration" } else { "new" }.into(),
+        mode: if item.existing { "rejoin" } else { "new" }.into(),
         remote_key: None,
         key_known: true,
         credentials_only: false,
@@ -632,6 +652,33 @@ pub async fn copy_space_key(
 mod tests {
     use super::*;
     #[test]
+    fn legacy_device_continues_only_the_same_migrated_space() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE sync_meta(key TEXT PRIMARY KEY,value TEXT);
+            CREATE TABLE sync_cursor(server_cursor INTEGER);
+            CREATE TABLE sync_shadow(server_seq INTEGER);
+            INSERT INTO sync_cursor VALUES(40);
+            INSERT INTO sync_shadow VALUES(39);").unwrap();
+        let url = "https://sync.test";
+        let mut info = Info {
+            predecessors: vec![], account_id: "a".into(), generation: Some("next".into()),
+            proof: Some("check".into()), legacy: false, used: 20, capacity: None,
+            email: None, expires: None,
+        };
+        assert!(!migrated_self_host(&db, url, &info).unwrap());
+        set_sync_meta(&db, "remote_account_scope", &remote_scope(url, "a")).unwrap();
+        assert!(migrated_self_host(&db, url, &info).unwrap());
+        assert!(!migrated_self_host(&db, "https://other.test", &info).unwrap());
+        assert!(ensure_remote_history_is_compatible(&db, 39).is_err());
+        assert!(ensure_remote_history_is_compatible(&db, 40).is_ok());
+        info.account_id = "b".into();
+        assert!(!migrated_self_host(&db, url, &info).unwrap());
+        info.account_id = "a".into();
+        info.proof = None;
+        assert!(!migrated_self_host(&db, url, &info).unwrap());
+    }
+
+    #[test]
     fn import_size_counts_utf8_and_respects_archived_bytes() {
         let row = LocalObjectSnapshot {
             object_type: "conversation.message".into(),
@@ -645,6 +692,7 @@ mod tests {
             r#"["conversation.message","m1",{"fields":{"text":"你好"}}]"#.len() as i64 + 28
         );
         let mut info = Info {
+            predecessors: vec![],
             account_id: "a".into(),
             used: 9,
             capacity: Some(bytes + 9),

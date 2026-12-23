@@ -75,7 +75,7 @@ impl Cipher {
             .expect("serialize identity")
     }
 
-    fn seal(&self, item: &PushEvent) -> Result<PushEvent, String> {
+    pub(super) fn seal(&self, item: &PushEvent) -> Result<PushEvent, String> {
         let mut wire = item.clone();
         wire.object_id = self.identity(&item.object_type, &item.object_id);
         wire.object_type = TYPE.to_string();

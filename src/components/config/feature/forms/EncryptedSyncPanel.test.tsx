@@ -60,6 +60,18 @@ describe("EncryptedSyncPanel", () => {
         await waitFor(()=>expect(screen.getByText("登录或注册")).not.toBeDisabled());
         expect(screen.queryByPlaceholderText("粘贴已有空间密钥")).toBeNull();
     });
+    it("allows another self-hosted device to reauthenticate after rotation", async () => {
+        mockInvokeHandler("encrypted_space_info",()=>{throw new Error("空间已重置");});
+        const inspect = vi.fn().mockResolvedValue(details);
+        mockInvokeHandler("inspect_encrypted_space",inspect);
+        mockInvokeHandler("cancel_encrypted_space",vi.fn());
+        render(<EncryptedSyncPanel official={false} connected url="https://test.invalid" token="" onChanged={vi.fn()} />);
+        const input=await screen.findByPlaceholderText("重新输入自建服务器访问令牌");
+        fireEvent.change(input,{target:{value:"new-token"}});
+        fireEvent.click(screen.getByText("检查并启用加密空间"));
+        expect(await screen.findByPlaceholderText("粘贴已有空间密钥")).toBeInTheDocument();
+        expect(inspect.mock.calls[0][0].token).toBe("new-token");
+    });
     it("keeps a rejected key in the local unlock step and lets the user retry", async () => {
         mockInvokeHandler("inspect_encrypted_space",()=>details);
         mockInvokeHandler("connect_encrypted_space",()=>{throw new Error("密钥不正确");});

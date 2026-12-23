@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ChevronDown, FolderOpen } from "lucide-react";
 import { SyncServerSwitchDialog } from "./SyncServerSwitchDialog";
 import { EncryptedSyncPanel } from "./EncryptedSyncPanel";
+import { SpaceTransition } from "./SpaceTransition";
 import { SyncProfiles } from "./SyncProfiles";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
@@ -776,13 +777,18 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                         />
                     </div>
 
-                    {!isMobilePlatform && selected !== "local" && (
+                    {!isMobilePlatform && selected !== "local" && (memberMode || activeEncrypted ||
+                        savedMode !== "self_hosted" || hasUnsavedConnectionChanges) && (
                         <EncryptedSyncPanel key={selected + String(activeEncrypted)} official={memberMode}
                             connected={activeEncrypted} url={activeEncrypted ? savedServerUrl : watchedServerUrl}
                             email={activeEncrypted ? status?.member_email : undefined}
                             token={watchedToken} lastSync={status?.last_sync_at}
                             onChanged={async () => { setChoice(null); await loadStatus(true); }} />
                     )}
+                    {!isMobilePlatform && savedMode === "self_hosted" && selected !== "local" &&
+                        memberMode === Boolean(status?.member_email) && !hasUnsavedConnectionChanges &&
+                        <SpaceTransition encrypted={Boolean(status?.encrypted)} member={memberMode}
+                            url={savedServerUrl} onChanged={async()=>{setChoice(null);await loadStatus(true);}} />}
                     {showSelfHosted ? (
                         <>
                             <div className={stackedRowClassName}>

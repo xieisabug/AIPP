@@ -277,7 +277,16 @@ pub async fn commit_sync_server_switch(app_handle: AppHandle, feature_state: Sta
     let scope = remote_scope(&url, &candidate.account);
     let is_new = candidate.mode == "new";
     let profile = candidate.encrypted.as_ref().map(|(p,_)|p.clone());
-    if is_new && profile.is_some() {
+    let previous_binding = member::binding(&app_handle)?;
+    let changed_key = profile.as_ref().is_some_and(|p| previous_binding.as_ref().is_none_or(|old|old.generation!=p.generation));
+    if candidate.mode == "rejoin" && changed_key {
+        let sync = open_sync_db(&app_handle)?;
+        if get_sync_meta(&sync, "remote_account_scope")?.as_deref() != Some(scope.as_str()) {
+            return Err("本机同步账号已变更，请重新检查空间".into());
+        }
+        ensure_remote_history_is_compatible(&sync, status.latest_cursor)?;
+    }
+    if (is_new && profile.is_some()) || (candidate.mode == "rejoin" && changed_key) {
         let app = app_handle.clone();
         tauri::async_runtime::spawn_blocking(move || member::backup(&app)).await.map_err(|e|e.to_string())??;
     }
@@ -290,7 +299,7 @@ pub async fn commit_sync_server_switch(app_handle: AppHandle, feature_state: Sta
         let system = open_data_db(&get_db_path(&app_handle, "system.db")?)?;
         // A verified backup may still reference a device-local Vault key.
         // Pin just that slot in the transaction which retires it.
-        let backup_slot: Option<String> = if is_new && profile.is_some() {
+        let backup_slot: Option<String> = if changed_key {
             vault::init(&system)?;
             system.query_row("SELECT slot FROM credential_vault_key WHERE id=1", [], |row|row.get(0))
                 .optional().map_err(|e|e.to_string())?
@@ -302,7 +311,13 @@ pub async fn commit_sync_server_switch(app_handle: AppHandle, feature_state: Sta
                     .map_err(|e|e.to_string())?;
             }
             bind_target(&sync, &scope, is_new, &id)?;
-            if let Some(profile) = &profile { member::save_binding(&sync,profile)?; }
+            if let Some(profile) = &profile {
+                if !is_new && changed_key {
+                    sync.execute_batch("DELETE FROM sync_secret_server; DELETE FROM sync_meta WHERE key GLOB 'scan_v1:*';")
+                        .map_err(|e|e.to_string())?;
+                }
+                member::save_binding(&sync,profile)?;
+            }
             for (name, value) in [("mode", "self_hosted"), ("server_url", url.as_str())] {
                 system.execute("INSERT INTO feature_config (feature_code,key,value,data_type,description) VALUES ('data_sync',?1,?2,'string','')
                     ON CONFLICT(feature_code,key) DO UPDATE SET value=excluded.value", params![name, value]).map_err(|e| e.to_string())?;

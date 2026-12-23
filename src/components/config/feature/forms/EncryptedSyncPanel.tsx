@@ -44,6 +44,7 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
     const [profile, setProfile] = useState<SpaceInfo>();
     const [setup, setSetup] = useState<Setup>();
     const [key, setKey] = useState("");
+    const [reconnectToken, setReconnectToken] = useState("");
     const [saved, setSaved] = useState(false);
     const [confirmed, setConfirmed] = useState(false);
     const [busy, setBusy] = useState("");
@@ -54,6 +55,7 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
     const login = useRef<string | undefined>(undefined);
     const file = useRef<HTMLInputElement>(null);
     const service = official ? address.trim().replace(/\/+$/, "") : url.trim();
+    const accessToken = connected ? reconnectToken.trim() : token.trim();
 
     useEffect(() => {
         if (!connected) return;
@@ -84,7 +86,7 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
         let value: Setup;
         try {
             value = await invoke<Setup>("inspect_encrypted_space", {
-                serverUrl: service, token: official ? null : token.trim(), requestId,
+                serverUrl: service, token: official ? null : accessToken, requestId,
             });
         } catch (reason) {
             if (request === generation.current) throw reason;
@@ -96,7 +98,7 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
             await invoke("cancel_encrypted_space", {id:value.id});
             return;
         }
-        setKey(""); setSaved(false); setConfirmed(false); setSetup(value);
+        setReconnectToken(""); setKey(""); setSaved(false); setConfirmed(false); setSetup(value);
     });
     const connect = () => run("正在核对密钥、备份并连接…", async () => {
         await invoke("connect_encrypted_space", {id:setup!.id, key:key.trim() || null, confirmed});
@@ -183,8 +185,13 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
                 <Button type="button" variant="outline" onClick={()=>setLeaving(false)}>取消</Button>
             </div>
         </> : <div className="flex flex-wrap items-center gap-2">
+            {connected && !official && error && <div className="w-full space-y-2">
+                <p>如其他设备已换钥，请重新验证服务器身份，再导入新空间密钥。</p>
+                <PasswordInput autoComplete="off" value={reconnectToken} onChange={e=>setReconnectToken(e.target.value)}
+                    placeholder="重新输入自建服务器访问令牌"/>
+            </div>}
             {(!connected || error) && <Button type="button" variant={official ? "default" : "outline"}
-                disabled={!!busy || !service || (!official && !token.trim())} onClick={inspect}>
+                disabled={!!busy || !service || (!official && !accessToken)} onClick={inspect}>
                 {official ? "登录或注册" : "检查并启用加密空间"}</Button>}
             {connected && <>
                 <span className="text-xs text-muted-foreground">已启用端到端加密</span>
