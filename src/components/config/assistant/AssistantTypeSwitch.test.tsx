@@ -4,12 +4,31 @@ import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri
 import { AssistantTypeSwitch } from "./AssistantTypeSwitch";
 
 vi.mock("@/hooks/useFilteredModels", () => ({
-    useFilteredModels: () => ({ loading: false, error: null, models: [
+    useFilteredModels: (type: number) => ({ loading: false, error: null, models: type === 0 ? [
+        { id: 1, llm_provider_id: 7, code: "accounts/fireworks/routers/deepseek-v4p1-flash-1214-spot",
+            name: "Fireworks API / accounts/fireworks/routers/deepseek-v4p1-flash-1214-spot" },
+    ] : [
         { id: 0, llm_provider_id: 8, code: "acp", name: "Codex 默认模型" },
     ] }),
 }));
 
 beforeEach(clearAllMockHandlers);
+
+it("should wrap a long model label and submit the complete model code when switching to chat", async () => {
+    const code = "accounts/fireworks/routers/deepseek-v4p1-flash-1214-spot";
+    mockInvokeHandler("preview_assistant_type_switch", () => ({ provider_id: 7, model_code: code, blockers: [], settings: [] }));
+    const save = vi.fn();
+    mockInvokeHandler("switch_assistant_type", save);
+    render(<AssistantTypeSwitch assistantId={9} currentType={4} />);
+    fireEvent.click(screen.getByRole("button", { name: "切换类型" }));
+    await screen.findByText(`Fireworks API / ${code}`);
+    const trigger = screen.getByRole("combobox", { name: "目标模型或提供商" });
+    expect(trigger).toHaveClass("w-full", "whitespace-normal");
+    fireEvent.click(screen.getByRole("button", { name: "确认切换" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({
+        assistantId: 9, targetType: 0, providerId: 7, modelCode: code,
+    }));
+});
 
 it("should restore the saved provider default and keep the assistant ID when switching", async () => {
     mockInvokeHandler("preview_assistant_type_switch", () => ({ provider_id: 8, model_code: "", blockers: [], settings: [] }));

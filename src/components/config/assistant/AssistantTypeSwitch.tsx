@@ -107,12 +107,19 @@ function SwitchDialog({ assistantId, targetType, close }: { assistantId: number;
         }
     };
     return <Dialog open onOpenChange={value => { if (!value && !saving && !stopping) close(); }}>
-        <DialogContent>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] grid-cols-1 overflow-y-auto wrap-anywhere sm:max-w-[34rem]">
             <DialogTitle>切换为{targetName}</DialogTitle>
-            <DialogDescription>切换后从新聊天开始，旧聊天可查看。联系人、群成员身份和长期记忆保留。</DialogDescription>
+            <DialogDescription className="text-balance">切换后从新聊天开始，旧聊天可查看。联系人、群成员身份和长期记忆保留。</DialogDescription>
             <Select value={selected?.key ?? ""} onValueChange={setChoice} disabled={saving || loading || !preview}>
-                <SelectTrigger aria-label="目标模型或提供商"><SelectValue placeholder={loading ? "正在读取模型…" : "选择目标模型或提供商"} /></SelectTrigger>
-                <SelectContent>{options.map(m => <SelectItem key={m.key} value={m.key}>{m.label}</SelectItem>)}</SelectContent>
+                <SelectTrigger
+                    aria-label="目标模型或提供商"
+                    className="min-h-9 w-full min-w-0 py-1.5 text-left whitespace-normal data-[size=default]:h-auto [&>[data-slot=select-value]]:line-clamp-none"
+                >
+                    <SelectValue placeholder={loading ? "正在读取模型…" : "选择目标模型或提供商"} />
+                </SelectTrigger>
+                <SelectContent className="w-[var(--radix-select-trigger-width)] wrap-anywhere">
+                    {options.map(m => <SelectItem key={m.key} value={m.key}>{m.label}</SelectItem>)}
+                </SelectContent>
             </Select>
             {!loading && !modelError && options.length === 0 && <p>请先在提供商设置中添加可用的{targetType === 4 ? "智能体提供商" : "API 模型"}。</p>}
             {preview?.provider_id != null && !remembered && !loading && <p>上次使用的模型或提供商已不可用，请重新选择。</p>}
