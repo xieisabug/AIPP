@@ -43,6 +43,7 @@ class WebhookEvent(Base):
     hook: Mapped[str] = mapped_column(ForeignKey("webhook.id", ondelete="CASCADE"))
     delivery: Mapped[str] = mapped_column(String(64))
     digest: Mapped[str] = mapped_column(String(64))
+    queue_seq: Mapped[int] = mapped_column(BigInteger, index=True, server_default="0")
     created: Mapped[int] = mapped_column(BigInteger, index=True)
     status: Mapped[str] = mapped_column(String(24))
     payload: Mapped[bytes | None]

@@ -109,19 +109,23 @@ def devices(db: Session, account: str) -> list[SyncDevice]:
     ).order_by(SyncDevice.last_seen_at.desc(), SyncDevice.id)))
 
 
+def revoke_sessions(db: Session, account: str, device_id: str | None):
+    invalidate_after_commit(db, account, device_id)
+    tokens = update(SyncToken).where(SyncToken.account_id == account, SyncToken.revoked_at.is_(None))
+    if device_id is not None:
+        tokens = tokens.where(SyncToken.id.in_(
+            select(DeviceSession.token_id).where(DeviceSession.device_id == device_id)))
+    db.execute(tokens.values(revoked_at=datetime.now(UTC)))
+
+
 def revoke(db: Session, account: str, device_id: str | None = None):
     from app.routes.webhooks import pause_device
     pause_device(db, account, device_id)
-    invalidate_after_commit(db, account, device_id)
-    stamp = datetime.now(UTC)
-    tokens = update(SyncToken).where(SyncToken.account_id == account, SyncToken.revoked_at.is_(None))
+    revoke_sessions(db, account, device_id)
     entries = update(SyncDevice).where(SyncDevice.account_id == account)
     if device_id is not None:
         entries = entries.where(SyncDevice.id == device_id)
-        tokens = tokens.where(SyncToken.id.in_(
-            select(DeviceSession.token_id).where(DeviceSession.device_id == device_id)))
-    db.execute(tokens.values(revoked_at=stamp))
-    db.execute(entries.values(revoked_at=stamp))
+    db.execute(entries.values(revoked_at=datetime.now(UTC)))
 
 
 def authorize(db: Session, settings: Settings, code: str, verifier: str) -> dict:
@@ -138,7 +142,9 @@ def authorize(db: Session, settings: Settings, code: str, verifier: str) -> dict
     if limit and len(active) >= limit and device_id not in [d.id for d in active[:limit]]:
         raise HTTPException(409, "设备名额已满，请在账号中心移除旧设备后重新登录")
     stamp = datetime.now(UTC)
-    revoke(db, account, device_id)
+    # Replacing credentials must keep an active device's inbox and pause state.
+    # A previously revoked device stays paused until the owner resumes its hooks.
+    revoke_sessions(db, account, device_id)
     device = db.get(SyncDevice, (account, device_id))
     if not device:
         device = SyncDevice(account_id=account, id=device_id, created_at=stamp)

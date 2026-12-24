@@ -1,5 +1,7 @@
 import hashlib
 import hmac
+import time
+from uuid import UUID
 
 import pytest
 
@@ -79,6 +81,72 @@ def test_signatures_form_rotation_pause_revocation_and_delete(client, endpoint):
     client.post("/member/remove", headers=BROWSER, json={"device":"A"}).raise_for_status()
     assert not client.post("/hooks/"+other, headers=new_key, json={}).is_success
     assert client.get("/v1/webhooks", headers=headers).status_code == 401
+
+
+def test_reauthorize_keeps_queue_quota_and_paused_hooks(client, endpoint):
+    manage, old, hook, key = endpoint
+    other = manage("create", assistant="paused")["id"]
+    manage("pause", id=other)
+    url = "/hooks/" + hook
+    sender = {"X-Webhook-Token": key, "Idempotency-Key": "job-1"}
+    first = client.post(url, headers=sender, json={"job": 1}).raise_for_status().json()
+    session = exchange(client)
+    assert client.get("/v1/webhooks", headers=old).status_code == 401
+    current = auth_headers(exchange(client)["access"], "A")
+    assert client.post("/member/refresh", json={"refresh": session["refresh"]}).status_code == 401
+    assert client.post(url, headers=sender, json={"job": 1}).json() == first
+    listing = client.get("/v1/webhooks?summary=true", headers=current).json()
+    assert {h["id"]: h["enabled"] for h in listing["hooks"]} == {hook: True, other: False}
+    assert listing["quota"]["used"] == 1
+    assert client.get("/v1/webhooks/next", headers=current).json()["id"] == first["id"]
+    notification = client.get("/v1/sync/notify?sync=false&webhooks=true", headers=current)
+    assert notification.text == "event: webhook_ready\ndata: {}\n\n"
+    claimed = client.post("/v1/webhooks/events/" + first["id"], headers=current, json={"status": "running"})
+    assert claimed.json()["input"]["body"] == {"job": 1}
+    assert client.post(url, headers={"X-Webhook-Token": key}, json={"job": 2}).status_code == 202
+
+
+@pytest.mark.parametrize("remove", [True, False])
+def test_revoke_then_reauthorize_does_not_restore_pending_events(client, endpoint, remove):
+    _, headers, hook, key = endpoint
+    url = "/hooks/" + hook
+    sender = {"X-Webhook-Token": key}
+    client.post(url, headers=sender, json={}).raise_for_status()
+    if remove:
+        client.post("/member/remove", headers=BROWSER, json={"device": "A"}).raise_for_status()
+    else:
+        client.post("/member/disconnect", headers=headers).raise_for_status()
+    current = auth_headers(exchange(client)["access"], "A")
+    assert client.post(url, headers=sender, json={}).status_code == 404
+    assert client.get("/v1/webhooks", headers=current).json()[0]["events"][0]["status"] == "cancelled"
+    client.post("/v1/webhooks/manage", headers=current, json={"action": "resume", "id": hook}).raise_for_status()
+    assert client.get("/v1/webhooks/next", headers=current).json() is None
+
+
+def test_same_second_fifo_across_hooks_and_newest_first_in_list(client, endpoint, monkeypatch):
+    manage, headers, hook, key = endpoint
+    other = manage("create", assistant="another")["id"]
+    keys = {hook: key, other: manage("secret", id=other)["secret"]}
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    # Each request may also generate a fallback delivery ID.
+    ids = iter(UUID(int=n) for n in range(100, 0, -1))
+    monkeypatch.setattr("app.routes.webhooks.uuid4", lambda: next(ids))
+    expected = []
+    for i, target in enumerate([hook, other, hook, hook]):
+        sender = {"X-Webhook-Token": keys[target], "Idempotency-Key": str(i)}
+        result = client.post("/hooks/" + target, headers=sender, json={"seq": i}).raise_for_status()
+        expected.append(result.json()["id"])
+    for i, event_id in enumerate(expected):
+        assert client.get("/v1/webhooks/next", headers=headers).json()["id"] == event_id
+        path = "/v1/webhooks/events/" + event_id
+        claimed = client.post(path, headers=headers, json={"status": "running"}).raise_for_status()
+        assert claimed.json()["input"]["body"] == {"seq": i}
+        client.post(path, headers=headers, json={"status": "delivered"}).raise_for_status()
+    hooks = client.get("/v1/webhooks", headers=headers).json()
+    events = next(h["events"] for h in hooks if h["id"] == hook)
+    assert [e["id"] for e in events] == [expected[3], expected[2], expected[0]]
+    assert {e["created"] for e in events} == {int(now)}
 
 
 def test_self_hosted_has_no_public_inbox():

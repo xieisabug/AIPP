@@ -68,7 +68,7 @@ python scripts/check_member_storage.py /path/to/restored/members.db --audit
 
 ## 管家 Webhook
 
-升级会员服务时先备份数据库并安装 pyproject.toml 的依赖，运行 Alembic 到 `0013_webhook_usage` 或更高版本。公开接收地址为 `POST /hooks/{id}`，设备管理与领取走 `/v1/webhooks`。代理需保留原始请求正文和验证头，为 `/v1/sync/notify` 禁用缓冲，保持代理空闲超时大于两次心跳（默认心跳 60 秒，建议代理超时 180 秒），禁止记录请求正文、查询参数、验证头和密钥。提供 Content-Length。仅使用共享令牌的自建实例不注册这些路由。
+升级会员服务时先备份数据库并安装 pyproject.toml 的依赖，停止旧进程写入后运行 Alembic 到 `0014_webhook_queue` 或更高版本。迁移会给现有事件补入队序号，保留待领取的正文。公开接收地址为 `POST /hooks/{id}`，设备管理与领取走 `/v1/webhooks`。代理需保留原始请求正文和验证头，为 `/v1/sync/notify` 禁用缓冲，保持代理空闲超时大于两次心跳（默认心跳 60 秒，建议代理空闲超时 180 秒），禁止记录请求正文、查询参数、验证头和密钥。提供 Content-Length。仅使用共享令牌的自建实例不注册这些路由。
 
 会员服务用 Fernet 加密待领取的事件和入口密钥。可在初次启用前配置 `AIPP_SYNC_WEBHOOK_KEY`，使用 `cryptography.fernet.Fernet.generate_key()` 生成并通过部署环境注入。未指定时，SQLite 部署在数据库旁自动创建 `members.db.webhook-key`。单独保护和备份此文件或部署密钥，恢复时保持一致。不要直接换成另一把密钥。只复制数据库不能恢复原 Webhook 的验证密钥和待处理正文。
 

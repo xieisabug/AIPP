@@ -177,7 +177,7 @@ def test_device_migration_merges_both_deployed_branches(legacy_database, source)
     command.upgrade(config, "head")
     assert device_rows(connection) == original_devices
     assert connection.exec_driver_sql("SELECT * FROM vault_refresh_claim").all() == claims
-    assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0013_webhook_usage"
+    assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0014_webhook_queue"
     assert sa.inspect(connection).has_table("webhook")
     assert sa.inspect(connection).has_table("webhook_event")
     assert sa.inspect(connection).has_table("webhook_usage")
@@ -216,7 +216,7 @@ def test_proactive_owner_upgrade_preserves_a_row_created_before_the_revision():
         command.upgrade(config, "head")
 
         assert connection.execute(sa.select(ProactiveOwner.device_id)).scalar_one() == "existing-scheduler"
-        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0013_webhook_usage"
+        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0014_webhook_queue"
     engine.dispose()
 
 
@@ -246,3 +246,18 @@ def test_webhook_usage_upgrade_retains_existing_inbox_and_debits(legacy_database
     assert connection.exec_driver_sql("SELECT hex(payload) FROM webhook_event").scalar_one() == "1234"
     assert connection.exec_driver_sql("SELECT member, hook, created FROM webhook_usage").one() == (
         "test@example.org", "one", 100)
+
+
+def test_webhook_queue_upgrade_preserves_same_second_arrival_order(legacy_database):
+    connection, config = legacy_database
+    command.upgrade(config, "head")
+    command.downgrade(config, "0013_webhook_usage")
+    connection.exec_driver_sql("""INSERT INTO webhook(id,account_id,device,assistant,secret,enabled)
+        VALUES('one','x','active','a',X'00',1)""")
+    connection.exec_driver_sql("""INSERT INTO webhook_event(id,hook,delivery,digest,created,status,payload)
+        VALUES ('z','one','1','d',100,'queued',X'11'),('a','one','2','d',100,'queued',X'22')""")
+    connection.commit()
+    command.upgrade(config, "head")
+    assert connection.exec_driver_sql(
+        "SELECT id, status, hex(payload) FROM webhook_event ORDER BY queue_seq"
+    ).all() == [("z", "queued", "11"), ("a", "queued", "22")]

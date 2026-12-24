@@ -15,7 +15,7 @@ from uuid import uuid4
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -155,7 +155,7 @@ def listing(auth: AuthContext = Depends(owner), db: Session = Depends(get_db),
              status="expired" if e.created < now - DAY and e.status == "queued" else e.status)
         for e in db.execute(select(WebhookEvent.id, WebhookEvent.created, WebhookEvent.status)
                             .where(WebhookEvent.hook == h.id)
-                            .order_by(WebhookEvent.created.desc(), WebhookEvent.id).limit(20))
+                            .order_by(WebhookEvent.queue_seq.desc()).limit(20))
     ]) for h in hooks]
     return {"hooks": rows, "quota": totals} if summary else rows
 
@@ -252,8 +252,11 @@ def enqueue(hook_id: str, request: Request, db: Session, raw: bytes, settings: S
     event_id = str(uuid4())
     quota.charge(db, user, policy, now, event_id, hook_id)
     device_id = hook.device
+    # The account write lock serializes arrivals across all of its hooks. The
+    # indexed maximum can coincide across accounts, which never share a queue.
+    queue_seq = (db.scalar(select(func.max(WebhookEvent.queue_seq))) or 0) + 1
     db.add(WebhookEvent(id=event_id, hook=hook_id, delivery=delivery, digest=digest,
-                        created=now, status="queued", payload=box.encrypt(data)))
+                        queue_seq=queue_seq, created=now, status="queued", payload=box.encrypt(data)))
     db.commit()
     request.app.state.notify_hub.publish_threadsafe(account, 0, device_id, kind="webhook_ready")
     return {"id": event_id}
@@ -266,7 +269,7 @@ def next_event(auth: AuthContext = Depends(owner), settings: Settings = Depends(
     item = db.execute(select(WebhookEvent.id, Webhook.id.label("hook"), Webhook.assistant)
         .join(Webhook).where(*owned(auth), Webhook.enabled.is_(True),
             WebhookEvent.status == "queued", WebhookEvent.created >= int(time.time()) - DAY)
-        .order_by(WebhookEvent.created, WebhookEvent.id).limit(1)).first()
+        .order_by(WebhookEvent.queue_seq).limit(1)).first()
     return dict(item._mapping) if item else None
 
 

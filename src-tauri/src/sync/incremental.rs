@@ -93,9 +93,32 @@ pub(super) fn scan(
     if existing_columns(data, spec.table, &["id"])?.is_empty() { return Ok(0); }
     let epoch = capture(data,spec).map_err(sql_error)?;
     let checkpoint = format!("scan_v1:{}", spec.object_type);
-    let generation = format!("{epoch}/{}",key.map(|key| key.kid()).unwrap_or_default());
-    let full = get_sync_meta(sync,&checkpoint)?.as_deref() != Some(&generation);
-    let changes = changed_rows(data,sync,spec,full).map_err(sql_error)?;
+    let mut generation = format!("{epoch}/{}",key.map(|key| key.kid()).unwrap_or_default());
+    let previous = get_sync_meta(sync, &checkpoint)?;
+    // 旧版已经确认过 Webhook 记录的变更，但没有上传。仅补扫这些会话和消息，
+    // 成功入队后再推进各自的检查点，避免升级时重读全部聊天正文。
+    let mut backfill = None;
+    if matches!(spec.object_type, "conversation" | "conversation.message") {
+        if previous.as_deref() == Some(generation.as_str())
+            && !existing_columns(data, "conversation", &["channel_source"])?.is_empty()
+        {
+            backfill = Some(if spec.object_type == "conversation" {
+                "SELECT id FROM conversation WHERE channel_source='webhook'"
+            } else {
+                "SELECT id FROM message WHERE conversation_id IN
+                    (SELECT id FROM conversation WHERE channel_source='webhook')"
+            });
+        }
+        generation.push_str("/webhook");
+    }
+    let full = backfill.is_none() && previous.as_deref() != Some(generation.as_str());
+    let mut changes = changed_rows(data,sync,spec,full).map_err(sql_error)?;
+    if let Some(query) = backfill {
+        let mut statement = data.prepare(query).map_err(sql_error)?;
+        for id in statement.query_map([], |row| row.get(0)).map_err(sql_error)? {
+            changes.entry(id.map_err(sql_error)?).or_default();
+        }
+    }
     let ids: Vec<_> = changes.keys().copied().collect();
     let has_unique_key = !spec.unique_key_columns.is_empty() || spec.object_type == "conversation.butler_memory";
     let check_all_deletes = full || (!ids.is_empty() && (!spec.natural_key_columns.is_empty() || has_unique_key));
@@ -170,7 +193,7 @@ pub(super) fn scan(
     if check_all_deletes {
         queued += scan_local_deletes_in_db(sync,spec,&present,&mut exists)?;
     }
-    if full { set_sync_meta(sync,&checkpoint,&generation)?; }
+    if full || backfill.is_some() { set_sync_meta(sync,&checkpoint,&generation)?; }
     for batch in ids.chunks(BATCH_SIZE) {
         let tx = data.unchecked_transaction().map_err(sql_error)?;
         for id in batch {

@@ -2553,14 +2553,6 @@ fn read_snapshot_rows(
             filters.push("llm_provider_id NOT IN (SELECT provider_id FROM onboarding_draft_provider)".into());
         }
     }
-    if matches!(spec.object_type, "conversation" | "conversation.message")
-        && !existing_columns(conn, "conversation", &["channel_source"])?.is_empty() {
-        if spec.object_type == "conversation" {
-            filters.push("coalesce(channel_source,'') <> 'webhook'".into());
-        } else {
-            filters.push("conversation_id NOT IN (SELECT id FROM conversation WHERE channel_source='webhook')".into());
-        }
-    }
     if let Some(ids) = ids {
         filters.push(format!("id IN ({})", ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
     }

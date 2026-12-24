@@ -186,6 +186,34 @@ impl Device {
 }
 
 #[test]
+fn test_webhook_history_sync_preserves_hidden_run_and_private_reply() {
+    let source = Device::new();
+    let target = Device::new();
+    for device in [&source, &target] {
+        device.db.execute_batch("ALTER TABLE conversation ADD COLUMN channel_source TEXT;
+            ALTER TABLE conversation ADD COLUMN source_task_title TEXT;").unwrap();
+    }
+    source.db.execute_batch("INSERT INTO assistant VALUES(72,'CI');
+        INSERT INTO conversation(id,name,assistant_id,conversation_kind,is_hidden_from_normal_chat_list,channel_source,source_task_title)
+        VALUES(41,'流水线',72,'scheduled_run',1,'webhook','webhook:evt'),
+              (42,'私聊',72,'butler_contact',1,NULL,NULL);
+        INSERT INTO message(id,conversation_id,message_type,content,finish_time)
+        VALUES(1,41,'user','pipeline-123',NULL),(2,41,'response','检查完成','done'),
+              (3,42,'response','结果已送达','done'),(4,41,'response','未完成',NULL);").unwrap();
+    let changes = source.changes();
+    target.receive(&changes);
+    target.receive(&changes);
+    let count = |condition: &str| target.db.query_row(
+        &format!("SELECT count(*) FROM message m JOIN conversation c ON c.id=m.conversation_id WHERE {condition}"),
+        [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("c.conversation_kind='scheduled_run' AND c.channel_source='webhook'
+        AND c.source_task_title='webhook:evt' AND c.is_hidden_from_normal_chat_list=1
+        AND m.content IN ('pipeline-123','检查完成')"), 2);
+    assert_eq!(count("c.conversation_kind='butler_contact' AND m.content='结果已送达'"), 1);
+    assert_eq!(count("m.content='未完成'"), 0);
+}
+
+#[test]
 fn test_reset_history_sync_resolves_uuid_after_local_id_remap() {
     let source = Device::new();
     let target = Device::new();

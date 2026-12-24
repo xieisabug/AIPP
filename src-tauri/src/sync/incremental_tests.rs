@@ -60,6 +60,39 @@ fn scan_conversations(data: &Connection,sync: &Connection) -> Result<usize,Strin
 }
 
 #[test]
+fn test_webhook_backfill_after_previous_scan_and_new_delivery() {
+    let (data, sync) = databases();
+    data.execute_batch("ALTER TABLE conversation ADD COLUMN channel_source TEXT;
+        CREATE TABLE message(id INTEGER PRIMARY KEY,conversation_id INTEGER,message_type TEXT,content TEXT,finish_time TEXT);
+        INSERT INTO conversation VALUES(1,'old run','webhook'),(2,'other',NULL);
+        INSERT INTO message VALUES(10,1,'user','old event',NULL),(20,2,'user','other',NULL);").unwrap();
+    conversation_identity::initialize(&data, None).unwrap();
+    let scan = |kind: &str| {
+        let spec = specs().into_iter().find(|s| s.object_type == kind).unwrap();
+        incremental::scan(&data, &sync, &spec, "device", None, &mut Default::default(),
+            |_, _| Ok(true), |_| Ok(true)).unwrap()
+    };
+    // Simulate a clean pre-upgrade scan with no unacknowledged changes.
+    for kind in ["conversation", "conversation.message"] {
+        scan(kind);
+        let epoch: String = data.query_row("SELECT epoch FROM aipp_scan_epoch WHERE kind=?1",
+            [kind], |row| row.get(0)).unwrap();
+        set_sync_meta(&sync, &format!("scan_v1:{kind}"), &format!("{epoch}/")).unwrap();
+    }
+    sync.execute("DELETE FROM sync_outbox", []).unwrap();
+    for kind in ["conversation", "conversation.message"] {
+        assert_eq!(scan(kind), 1);
+        assert_eq!(scan(kind), 0);
+    }
+    assert_eq!(sync.query_row("SELECT count(*) FROM sync_outbox WHERE payload_json LIKE '%old event%'",
+        [], |row| row.get::<_, i64>(0)).unwrap(), 1);
+    data.execute_batch("INSERT INTO conversation VALUES(3,'new run','webhook');
+        INSERT INTO message VALUES(30,3,'user','new event',NULL);").unwrap();
+    assert_eq!(scan("conversation"), 1);
+    assert_eq!(scan("conversation.message"), 1);
+}
+
+#[test]
 fn test_conversation_identity_migrates_and_reads_during_sync_write() {
     let (data,sync) = databases();
     data.execute("INSERT INTO conversation VALUES(1,'old')", []).unwrap();
