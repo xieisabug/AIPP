@@ -458,6 +458,7 @@ mod tests {
                     ],
                     multi_select: false,
                     is_secret: false,
+                    answer_key: None, allow_other: None,
                 },
                 AskUserQuestionItem {
                     question: "选择输出格式".to_string(),
@@ -474,6 +475,7 @@ mod tests {
                     ],
                     multi_select: true,
                     is_secret: false,
+                    answer_key: None, allow_other: None,
                 },
             ],
             metadata: None,
@@ -581,6 +583,7 @@ mod tests {
                 ],
                 multi_select: false,
                 is_secret: false,
+                answer_key: None, allow_other: None,
             },
             AskUserQuestionItem {
                 question: "选择输出格式".to_string(),
@@ -597,6 +600,7 @@ mod tests {
                 ],
                 multi_select: true,
                 is_secret: false,
+                answer_key: None, allow_other: None,
             },
         ];
         let form_value = Map::from_iter([

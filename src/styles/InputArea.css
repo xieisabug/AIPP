@@ -770,6 +770,12 @@ button.input-area-attachment-name {
     font-weight: 500;
 }
 
+.input-area-footer .input-area-mode-pill[data-chat-review][data-risk="high"] {
+    color: hsl(var(--destructive));
+    border-color: hsl(var(--destructive) / 0.55);
+    background-color: hsl(var(--background));
+}
+
 .input-area-mode-pill-dot {
     width: 6px;
     height: 6px;

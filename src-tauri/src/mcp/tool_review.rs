@@ -910,7 +910,7 @@ fn normalize_review_mode(raw: Option<&str>) -> String {
     }
 }
 
-fn read_review_mode(app_handle: &tauri::AppHandle, assistant_id: i64) -> String {
+pub(super) fn read_review_mode(app_handle: &tauri::AppHandle, assistant_id: i64) -> String {
     match get_assistant_field_value(app_handle.clone(), assistant_id, "tool_review_mode") {
         Ok(value) => normalize_review_mode(Some(value.as_str())),
         Err(_) => normalize_review_mode(None),
@@ -1863,15 +1863,21 @@ async fn review_decision(
     conversation_id: i64,
     call_id: i64,
 ) -> ReviewDecision {
+    // Re-detecting an existing prompt tool call must not reopen a decision after a mode switch.
+    if crate::api::approval_attention::list_held_tool_call_ids(conversation_id).contains(&call_id)
+        || review_cancel_registry().lock().await.contains_key(&call_id)
+    {
+        return ReviewDecision::Skip;
+    }
     let mode = effective_review_mode(app_handle, assistant_id, conversation_id);
     // 使用持久化调用的 server_id 核实来源，禁止外部同名工具冒充免审核工具。
     let resolved = (|| -> Result<_, String> {
         let db = MCPDatabase::new(app_handle).map_err(|e| format!("打开审核数据库失败: {e}"))?;
         let call = db.get_mcp_tool_call(call_id).map_err(|e| format!("读取待审核调用失败: {e}"))?;
         let server = db.get_mcp_server(call.server_id).map_err(|e| format!("读取工具来源失败: {e}"))?;
-        Ok((call, server))
+        Ok((db, call, server))
     })();
-    let (call, server) = match resolved {
+    let (db, call, server) = match resolved {
         Ok(resolved) => resolved,
         Err(error) => {
             emit_tool_review_status(app_handle, conversation_id, call_id, "done", Some("error"),
@@ -1895,15 +1901,27 @@ async fn review_decision(
         emit_tool_review_status(app_handle,conversation_id,call_id,"done",Some("granted"),&reason);
         return ReviewDecision::Run;
     }
-    if review_exempt || mode != "auto_model" {
-        return run_or_hold(resolve_auto_execute(&mode, review_exempt, None));
+    if review_exempt {
+        return ReviewDecision::Run;
     }
-
-    if let Ok(db) = MCPDatabase::new(app_handle) {
-        if let Some(should_run) = existing_safe_pending(&db, call_id) {
-            return run_or_hold(should_run);
+    // Snapshot exactly once for this call, before any asynchronous review. Changing the
+    // composer mode never cancels a running review or resolves an existing approval.
+    match super::chat_review::decide(app_handle, &db, assistant_id, &call, &server, &mode) {
+        Ok(super::chat_review::Decision::Granted(reason)) => {
+            emit_tool_review_status(app_handle, conversation_id, call_id, "done", Some("granted"), reason);
+            return ReviewDecision::Run;
+        }
+        Ok(super::chat_review::Decision::Manual) => return ReviewDecision::Hold,
+        Ok(super::chat_review::Decision::Review) => {}
+        Err(error) => {
+            emit_tool_review_status(app_handle, conversation_id, call_id, "done", Some("error"), &error);
+            return ReviewDecision::Hold;
         }
     }
+    if let Some(should_run) = existing_safe_pending(&db, call_id) {
+        return run_or_hold(should_run);
+    }
+    drop(db);
 
     if needs_manual_review_without_model(app_handle).await {
         emit_tool_review_status(app_handle, conversation_id, call_id, "done", Some("manual"), REVIEW_SETUP_HINT);
@@ -1941,7 +1959,7 @@ async fn review_decision(
         draft.reason = detail.clone();
         draft.error_detail = Some(detail);
     }
-    let should_run = draft.verdict == "safe";
+    let should_run = resolve_auto_execute("auto_model", false, Some(draft.verdict == "safe"));
     match MCPDatabase::new(app_handle) {
         Ok(db) => {
             let record = NewToolReviewLog {

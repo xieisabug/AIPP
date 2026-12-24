@@ -50,6 +50,9 @@ pub(crate) struct CodexComposerDefaults {
 #[path = "codex_app_server_elicitation.rs"]
 mod elicitation;
 
+#[path = "codex_app_server_requests.rs"]
+mod requests;
+
 #[path = "codex_app_server_mcp.rs"]
 mod mcp_startup;
 
@@ -686,6 +689,7 @@ fn codex_permission_options(method: &str, params: &Value) -> Vec<AcpPermissionOp
             }
         }
     }
+    requests::extra_options(method, params, &mut options);
     options
 }
 
@@ -697,22 +701,19 @@ fn codex_approval_response(method: &str, params: &Value, decision: AcpPermission
         AcpPermissionDecision::Selected(value) => value,
         AcpPermissionDecision::Cancelled => "cancel".to_string(),
     };
+    if matches!(method, requests::EXEC | requests::PATCH) {
+        return requests::legacy_response(&selected);
+    }
     if method == "item/commandExecution/requestApproval" {
-        if let Some(index) = selected.strip_prefix("execpolicy:").and_then(|index| index.parse::<usize>().ok()) {
+        let index = selected.strip_prefix("execpolicy:").or_else(|| selected.strip_prefix("network:"));
+        if let Some(index) = index.and_then(|index| index.parse::<usize>().ok()) {
             if codex_permission_options(method, params).iter().any(|option| option.option_id == selected) {
                 return json!({"decision": params["availableDecisions"][index]});
             }
         }
     }
     if method == "item/permissions/requestApproval" {
-        if selected == "accept" || selected == "acceptForSession" {
-            json!({
-                "permissions": params.get("permissions").cloned().unwrap_or_else(|| json!({})),
-                "scope": if selected == "acceptForSession" { "session" } else { "turn" }
-            })
-        } else {
-            json!({"permissions": {}})
-        }
+        requests::permission_response(params, &selected)
     } else {
         // Unknown selections cancel the request.
         let supported_method = matches!(method,
@@ -732,6 +733,7 @@ fn codex_approval_response(method: &str, params: &Value, decision: AcpPermission
 /// Cancellation generations belong to the prompt at enqueue time, so an idle
 /// Stop cannot cancel a later prompt, and Stop during startup is not lost.
 struct CodexRequestCancellation {
+    session: requests::Session,
     mcp_prompt: Option<crate::acp_mcp_bridge::provenance::CapturedNativeMcpPrompt>,
     source_message_id: Option<i64>,
     instance_id: Option<i64>,
@@ -787,29 +789,19 @@ async fn wait_codex_approval_decision(
     }
 }
 
-async fn handle_approval_request(
+async fn resolve_approval(
     app_handle: &tauri::AppHandle,
     conversation_id: i64,
-    stdin: &mut tokio::process::ChildStdin,
     frame: &Value,
     cancellation: Option<&CodexRequestCancellation>,
     writes: Option<super::agent_driver::artifact_writes::Writes>,
-) -> Result<bool, String> {
-    let Some(method) = frame.get("method").and_then(Value::as_str) else {
-        return Ok(false);
-    };
-    if !matches!(
-        method,
-        "item/commandExecution/requestApproval"
-            | "item/fileChange/requestApproval"
-            | "item/permissions/requestApproval"
-    ) && !elicitation::is_tool_approval(frame)? {
-        return Ok(false);
-    }
+) -> Result<Value, String> {
+    let method = frame["method"].as_str().ok_or("Missing approval method")?;
     let rpc_id = frame.get("id").cloned().ok_or("Codex approval request missing id")?;
     let params = frame.get("params").cloned().unwrap_or(Value::Null);
     let item_id = params
         .get("itemId")
+        .or_else(|| params.get("callId"))
         .and_then(Value::as_str)
         .unwrap_or("unknown")
         .to_string();
@@ -825,12 +817,17 @@ async fn handle_approval_request(
         .or_else(|| params.get("message").and_then(Value::as_str).map(str::to_string))
         .or_else(|| {
             Some(match method {
-                "item/fileChange/requestApproval" => "允许 Codex 修改文件",
+                "item/fileChange/requestApproval" | requests::PATCH => "允许 Codex 修改文件",
                 "item/permissions/requestApproval" => "允许 Codex 扩展权限",
                 _ => "允许 Codex 执行命令",
             }
             .to_string())
         });
+    let title = match params["kind"].as_str() {
+        Some("writeStdin") => Some(format!("向正在运行的终端输入内容 · {}", title.unwrap_or_default())),
+        Some("humanCommand") => Some(format!("需要本人确认 · {}", title.unwrap_or_default())),
+        _ => title,
+    };
     let event = AcpPermissionRequestEvent {
         request_id: request_id.clone(),
         conversation_id: Some(conversation_id),
@@ -878,13 +875,17 @@ async fn handle_approval_request(
         };
         (unattended, review_turn)
     };
+    let human_only = method == "item/commandExecution/requestApproval" && requests::explicit_user(&params);
+    if human_only && unattended {
+        return Ok(json!({"decision":"decline"}));
+    }
     permission_state.store_request_guarded(event.clone(), decision_tx, scope.clone(), butler_guard.clone()).await?;
-    let exempt = super::agent_driver::native_agents::approve_exempt_call(
+    let exempt = !human_only && super::agent_driver::native_agents::approve_exempt_call(
         app_handle, &event, &scope, cancellation.and_then(|c| c.mcp_prompt.as_ref()),
         crate::acp_mcp_bridge::permission::codex_call(method, &params),
         writes.filter(|_| !unattended && cancellation.is_some_and(|c| *c.signal.borrow() == c.generation)),
     ).await;
-    if let Some(turn) = review_turn.filter(|_| !exempt) {
+    if let Some(turn) = review_turn.filter(|_| !exempt && !human_only) {
         if unattended {
             tauri::async_runtime::spawn(super::agent_driver::native_agents::review_unattended_permission(
                 app_handle.clone(), event.clone(), scope, turn, "Codex",
@@ -927,9 +928,7 @@ async fn handle_approval_request(
             AcpPermissionDecision::Cancelled
         }}
     } else { decision };
-    let result = codex_approval_response(method, &params, decision);
-    write_frame(stdin, &json!({"jsonrpc":"2.0","id":rpc_id,"result":result})).await?;
-    Ok(true)
+    Ok(codex_approval_response(method, &params, decision))
 }
 
 fn supported_reasoning_efforts(value: &Value) -> Vec<String> {
@@ -1557,6 +1556,7 @@ fn codex_user_input_request(
         .and_then(Value::as_array)
         .ok_or("Codex requestUserInput is missing questions")?;
     let mut mappings = Vec::with_capacity(questions.len());
+    let mut ids = std::collections::HashSet::new();
     let mut converted = Vec::with_capacity(questions.len());
     for question in questions {
         let id = question
@@ -1564,6 +1564,9 @@ fn codex_user_input_request(
             .and_then(Value::as_str)
             .ok_or("Codex requestUserInput question is missing id")?
             .to_string();
+        if id.is_empty() || !ids.insert(id.clone()) {
+            return Err("Invalid or duplicate question ID".into());
+        }
         let text = question
             .get("question")
             .and_then(Value::as_str)
@@ -1597,12 +1600,16 @@ fn codex_user_input_request(
             .get("multiSelect")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        mappings.push((id, text.clone(), multi_select));
+        let repeated = text.starts_with("codex-question:") || questions.iter().filter(|other| other["question"] == text).count() > 1;
+        let key = if repeated { format!("codex-question:{}", converted.len()) } else { text.clone() };
+        mappings.push((id, key.clone(), multi_select));
         converted.push(AskUserQuestionItem {
             question: text,
             header,
             options,
             multi_select,
+            answer_key: repeated.then_some(key),
+            allow_other: question["isOther"].as_bool(),
             is_secret: question
                 .get("isSecret")
                 .and_then(Value::as_bool)
@@ -1656,8 +1663,29 @@ async fn handle_server_request(
     cancellation: Option<&CodexRequestCancellation>,
     writes: Option<super::agent_driver::artifact_writes::Writes>,
 ) -> Result<bool, String> {
-    if handle_approval_request(app_handle, conversation_id, stdin, frame, cancellation, writes).await? {
+    let id = &frame["id"];
+    if let Some(error) = requests::unavailable(frame) {
+        write_frame(stdin, &error).await?;
         return Ok(true);
+    }
+    let method = frame["method"].as_str().unwrap_or_default();
+    if cancellation.is_some_and(|c| c.session.foreign_request(frame)) {
+        write_frame(stdin, &json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"Inactive Codex thread or turn"}})).await?;
+        return Ok(true);
+    }
+    if method == requests::DYNAMIC {
+        let result = Box::pin(requests::dynamic_call(app_handle, conversation_id, frame, cancellation)).await
+            .unwrap_or_else(|_| requests::dynamic_result(false, "AIPP could not run the requested tool in this turn."));
+        return requests::reply(stdin, id, result).await;
+    }
+    if matches!(method, "item/commandExecution/requestApproval" | "item/fileChange/requestApproval"
+        | "item/permissions/requestApproval" | requests::EXEC | requests::PATCH) || elicitation::is_tool_approval(frame) {
+        let result = Box::pin(resolve_approval(app_handle, conversation_id, frame, cancellation, writes)).await
+            .unwrap_or_else(|_| {
+                warn!(conversation_id, method, "Unable to present Codex approval");
+                codex_approval_response(method, &frame["params"], AcpPermissionDecision::Selected("decline".into()))
+            });
+        return requests::reply(stdin, id, result).await;
     }
     if elicitation::handle_form(app_handle, conversation_id, stdin, frame, cancellation).await? {
         return Ok(true);
@@ -1667,7 +1695,9 @@ async fn handle_server_request(
     }
     let rpc_id = frame.get("id").cloned().ok_or("Codex requestUserInput missing id")?;
     let params = frame.get("params").cloned().unwrap_or(Value::Null);
-    let (request, mappings) = codex_user_input_request(&params)?;
+    let Ok((request, mappings)) = codex_user_input_request(&params) else {
+        return requests::reply(stdin, id, json!({"answers":{}})).await;
+    };
     let interaction_state = app_handle.state::<InteractionState>();
     // Dropping the request future invokes its existing exact-request cleanup
     // guard; do not clear all conversation questions or consume control commands.
@@ -1801,7 +1831,7 @@ async fn initialize_codex_transport(
 ) -> Result<(), String> {
     write_frame(stdin, &json_rpc_request(1, "initialize", json!({
         "clientInfo":{"name":client_name,"title":"AIPP","version":env!("CARGO_PKG_VERSION")},
-        "capabilities":{"experimentalApi":true}
+        "capabilities":{"experimentalApi":true,"requiredHumanApproval":true,"mcpServerOpenaiFormElicitation":true}
     }))).await?;
     read_codex_rpc_response(requests, conversation_id, stdin, lines, 1, pending_notifications).await?;
     write_frame(stdin, &json!({"jsonrpc":"2.0","method":"initialized"})).await
@@ -1829,7 +1859,13 @@ async fn open_codex_thread(
     lines: &mut Lines<BufReader<ChildStdout>>,
     pending_notifications: &mut VecDeque<Value>,
 ) -> Result<Value, String> {
-    let (method, params) = if let Some(thread_id) = stored_thread {
+    let dynamic = requests::dynamic_specs(config, mcp_config_overrides.is_some())?;
+    let mut mcp_config_overrides = mcp_config_overrides;
+    if let Some(overrides) = mcp_config_overrides.as_mut().filter(|_| !dynamic.is_empty()) {
+        let names = dynamic.iter().map(|tool| &tool["name"]).collect::<Vec<_>>();
+        overrides.insert("mcp_servers.aipp.disabled_tools".into(), json!(names));
+    }
+    let (method, mut params) = if let Some(thread_id) = stored_thread {
         let reviewer = match config.approvals_reviewer.clone() {
             Some(value) => value,
             None => {
@@ -1861,6 +1897,9 @@ async fn open_codex_thread(
             "config": mcp_config_overrides,
         }))
     };
+    if stored_thread.is_none() && !dynamic.is_empty() {
+        params["dynamicTools"] = json!(dynamic);
+    }
     write_frame(stdin, &json_rpc_request(*request_id, method, params)).await?;
     read_codex_rpc_response(requests, conversation_id, stdin, lines, *request_id, pending_notifications)
         .await.map_err(|error| {
@@ -2569,6 +2608,7 @@ async fn run_session(
     failure_stage: &mut AgentFailureStage,
 ) -> Result<(), String> {
     let mut request_cancellation = CodexRequestCancellation {
+        session: requests::Session::default(),
         mcp_prompt: None,
         source_message_id: None,
         signal: cancellation, generation: 0, run_id: run_id.to_string(), instance_id: config.instance_id,
@@ -2592,6 +2632,7 @@ async fn run_session(
     let mut startup = mcp_startup::McpStartup::new(conversation_id, &config.env_vars);
     let bridge = codex_mcp_bridge_overrides(&app_handle, conversation_id, &config, &mcp_scope).await;
     let mcp_config_overrides = startup.prepare_bridge(bridge);
+    let dynamic_tools = requests::dynamic_specs(&config, mcp_config_overrides.is_some())?;
     *failure_stage = if stored_thread.is_some() { AgentFailureStage::Resume } else { AgentFailureStage::Initialize };
     let thread_result = open_codex_thread(
         &requests, conversation_id, &config, stored_thread.as_deref(), mcp_config_overrides,
@@ -2604,6 +2645,8 @@ async fn run_session(
         .map(|method| format!("{run_id}:{method}"));
     let thread_id = thread_id_from_result(&thread_result)
         .ok_or_else(|| format!("Codex thread response missing thread id: {thread_result}"))?;
+    request_cancellation.session.thread = Some(thread_id.clone());
+    request_cancellation.session.dynamic_tools = dynamic_tools;
     event_identity.native_session_id = Some(thread_id.clone());
     *failure_stage = AgentFailureStage::Configuration;
     request_id += 1;
@@ -2822,6 +2865,7 @@ async fn run_session(
                         sessions.get(&conversation_id).map(|entry| entry.run_id.as_str()), &thread_id)?;
                 }
                 *failure_stage = AgentFailureStage::SendPrompt;
+                request_cancellation.session.turn = native_turn.clone();
                 request_cancellation.generation = cancellation_generation;
                 request_cancellation.source_message_id = Some(message_id);
                 request_cancellation.mcp_prompt = mcp_scope.current_prompt()?;
@@ -2869,6 +2913,7 @@ async fn run_session(
                         .and_then(Value::as_str)
                         .map(str::to_string)
                 } else { native_turn };
+                request_cancellation.session.turn = turn_id.clone();
                 snapshot.current_turn_id = turn_id.clone();
                 event_identity.turn_id = turn_id.clone();
                 *failure_stage = AgentFailureStage::Stream;
@@ -3031,6 +3076,7 @@ async fn run_session(
                     match method {
                                 "turn/started" => {
                                     turn_id = params.pointer("/turn/id").and_then(Value::as_str).map(str::to_string).or(turn_id);
+                                    request_cancellation.session.turn = turn_id.clone();
                                     snapshot.current_turn_id = turn_id.clone();
                                     event_identity.turn_id = turn_id.clone();
                                 }

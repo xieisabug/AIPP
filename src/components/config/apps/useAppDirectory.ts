@@ -20,7 +20,7 @@ function cached(key: string): Cached | undefined {
 }
 
 export function useAppDirectory(nativeOnly: boolean, category: string, query: string, enabled: boolean, refresh: number) {
-    const key = 'aipp.directory.v3.' + nativeOnly;
+    const key = 'aipp.directory.v4.' + nativeOnly;
     const [home, setHome] = useState<Home>();
     const [items, setItems] = useState<DirectoryCard[]>([]);
     const [homeError, setHomeError] = useState('');

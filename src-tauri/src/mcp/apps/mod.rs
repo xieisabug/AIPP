@@ -399,7 +399,11 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
         if snapshot()? != before { return Err("连接状态已变化，请重新检测".into()); }
         (guard, Some(binding))
     } else { (_change, None) };
-    let (mut config, headers) = app.configuration(&request.values)?;
+    if app.fields.iter().any(|field| field.query_param.is_some()) {
+        catalog::validate_app(&app)?;
+    }
+    app.bind_instance(&request.values)?;
+    let (mut config, credentials::HttpBindings { headers, query }) = app.configuration(&request.values)?;
     if app.connection.transport == "managed_cli" {
         let expected = if request.values.get("mode").is_some_and(|mode| mode == "local") {
             config.insert("mode".into(), "local".into());
@@ -417,7 +421,7 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
     let needs_credentials = app.connection.auth != "none" || !headers.is_empty();
     if needs_credentials {
         let key = reference.clone();
-        let initial = credentials::Credential { server_id: 0, endpoint: app.connection.url.clone(), headers: headers.clone(), oauth: None };
+        let initial = credentials::Credential { server_id: 0, endpoint: app.connection.url.clone(), headers: headers.clone(), query: query.clone(), oauth: None };
         let vault_app = app_handle.clone();
         tokio::task::spawn_blocking(move || credentials::save(&vault_app, &key, &initial)).await.map_err(|_| "安全存储任务失败")??;
     }
@@ -525,7 +529,7 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
         Ok(ConnectResult { server_id: id, authorization_url: Some(url) })
     } else {
         if needs_credentials {
-            let credential = credentials::Credential { server_id: id, endpoint: app.connection.url, headers, oauth: None };
+            let credential = credentials::Credential { server_id: id, endpoint: app.connection.url, headers, query, oauth: None };
             let vault_app = app_handle.clone();
             let saved = tokio::task::spawn_blocking(move || credentials::save(&vault_app, &reference, &credential)).await.map_err(|_| "保存连接凭据任务失败".to_string()).and_then(|r| r);
             if let Err(e) = saved {

@@ -47,7 +47,7 @@ fn test_codex_command_structured_extensions_do_not_replace_supported_string_opti
     ]});
     let options = codex_permission_options("item/commandExecution/requestApproval", &params);
     assert_eq!(options.iter().map(|option| option.option_id.as_str()).collect::<Vec<_>>(),
-        vec!["accept", "acceptForSession", "decline", "cancel", "execpolicy:2"]);
+        vec!["accept", "acceptForSession", "decline", "cancel", "execpolicy:2", "network:3"]);
     assert_eq!(options.last().unwrap().kind, "allow_always");
     assert_eq!(codex_approval_response("item/commandExecution/requestApproval", &params,
         AcpPermissionDecision::Selected("execpolicy:2".into())), json!({"decision":params["availableDecisions"][2]}));
@@ -123,7 +123,7 @@ async fn test_codex_unified_cancel_unblocks_permission_wait_without_cancelling_p
     let state = AcpPermissionState::new();
     let (sender, mut receiver) = mpsc::unbounded_channel();
     let cancellation = watch::channel(0).0;
-    let context = CodexRequestCancellation { mcp_prompt: None, source_message_id: None, instance_id: None, signal: cancellation.clone(), generation: 0, run_id: "old-run".into() };
+    let context = CodexRequestCancellation { session: Default::default(), mcp_prompt: None, source_message_id: None, instance_id: None, signal: cancellation.clone(), generation: 0, run_id: "old-run".into() };
     let native = CodexSessionHandle {
         sender, cancellation, run_id: context.run_id.clone(),
         failure_context: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -162,7 +162,7 @@ async fn test_codex_unified_cancel_unblocks_permission_wait_without_cancelling_p
 async fn test_codex_permission_cancellation_is_latched_before_subscribe_and_beats_late_allow() {
     let state = AcpPermissionState::new();
     let cancellation = watch::channel(0).0;
-    let context = CodexRequestCancellation { mcp_prompt: None, source_message_id: None, instance_id: None, signal: cancellation.clone(), generation: 0, run_id: "run".into() };
+    let context = CodexRequestCancellation { session: Default::default(), mcp_prompt: None, source_message_id: None, instance_id: None, signal: cancellation.clone(), generation: 0, run_id: "run".into() };
     for allow_already_ready in [false, true] {
         let request_id = format!("codex:41:run:{allow_already_ready}");
         let rx = pending_native_permission(&state, &request_id, 41).await;
@@ -186,7 +186,7 @@ async fn test_codex_permission_new_prompt_generation_preserves_normal_decisions_
     let cancellation = watch::channel(0).0;
     // An earlier idle cancel is part of the new prompt's enqueue-time baseline.
     cancellation.send_modify(|generation| *generation += 1);
-    let context = CodexRequestCancellation { mcp_prompt: None, source_message_id: None, instance_id: None,
+    let context = CodexRequestCancellation { session: Default::default(), mcp_prompt: None, source_message_id: None, instance_id: None,
         signal: cancellation.clone(), generation: *cancellation.borrow(), run_id: "run".into(),
     };
     for option in ["accept", "acceptForSession", "decline", "cancel"] {
@@ -218,7 +218,7 @@ async fn test_codex_user_input_wait_cancels_and_drops_only_its_pending_future() 
     let peer_dropped = Arc::new(AtomicBool::new(false));
     let _peer = DropMarker(peer_dropped.clone());
     let cancellation = watch::channel(0).0;
-    let context = CodexRequestCancellation { mcp_prompt: None, source_message_id: None, instance_id: None, signal: cancellation.clone(), generation: 0, run_id: "run".into() };
+    let context = CodexRequestCancellation { session: Default::default(), mcp_prompt: None, source_message_id: None, instance_id: None, signal: cancellation.clone(), generation: 0, run_id: "run".into() };
     let interaction = async {
         let _cleanup = DropMarker(dropped.clone());
         std::future::pending::<Result<HashMap<String, String>, String>>().await

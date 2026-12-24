@@ -243,9 +243,9 @@ fn test_agent_plugin_confidential_oauth_definition_passes_validation() {
         assert!(secret.secret && secret.header.is_none());
         AppCatalog { schema_version: 1, version: "1".into(), apps: vec![definition.clone()] }.validate().unwrap();
         // The secret is never persisted as plain config nor sent as an MCP header.
-        let (config, headers) = definition.configuration(&std::collections::HashMap::from([(OAUTH_CLIENT_SECRET_FIELD.to_string(), "own-test-secret".to_string())])).unwrap();
+        let (config, bindings) = definition.configuration(&std::collections::HashMap::from([(OAUTH_CLIENT_SECRET_FIELD.to_string(), "own-test-secret".to_string())])).unwrap();
         assert!(!serde_json::to_string(&config).unwrap().contains("own-test-secret"));
-        assert!(headers.is_empty());
+        assert!(bindings.headers.is_empty() && bindings.query.is_empty());
     }
     // The exception is narrow: other header-less secrets, or the same key on a public client, still fail.
     let mut public = super::api::plugin_connection_definition(&preview, "key", "notion", "oauth".into(), None, None, None).unwrap();

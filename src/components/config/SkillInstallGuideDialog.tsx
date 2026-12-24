@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
+import type { OfficialSkill, SkillInstallRecipeDir, SkillInstallRecipeSource } from '@/data/Skill';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '../ui/card';
@@ -36,20 +37,7 @@ interface SkillInstallGuideDialogProps {
     isOpen: boolean;
     onClose: () => void;
     onSkillInstalled?: (identifiers: string[]) => void;
-    inspectOfficialId?: string;
-    officialSkillIds?: string[];
-}
-
-interface SkillInstallRecipeSource {
-    type: 'github' | 'zip';
-    repo?: string | null;
-    ref: string;
-    url?: string | null;
-}
-
-interface SkillInstallRecipeDir {
-    from: string;
-    to: string;
+    initialSkill?: OfficialSkill;
 }
 
 interface SkillMetadata {
@@ -86,17 +74,6 @@ interface SkillArchiveInstallResult {
     download_url: string;
     target_directory: string;
     installed_skills: SkillInstallPlanSkill[];
-}
-
-interface OfficialSkill {
-    id: string;
-    name: string;
-    description: string;
-    version?: string | null;
-    source?: SkillInstallRecipeSource | null;
-    dirs?: SkillInstallRecipeDir[] | null;
-    download_url?: string | null;
-    source_url?: string | null;
 }
 
 type FetchStatus = 'idle' | 'loading' | 'success' | 'error' | 'timeout';
@@ -276,8 +253,7 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
     isOpen,
     onClose,
     onSkillInstalled,
-    officialSkillIds,
-    inspectOfficialId,
+    initialSkill,
 }) => {
     const [activeTab, setActiveTab] = useState<InstallTab>('recommended');
     const [isOpeningFolder, setIsOpeningFolder] = useState(false);
@@ -296,7 +272,10 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
     const [pendingSourceKey, setPendingSourceKey] = useState<string | null>(null);
     const [actionError, setActionError] = useState<PendingActionError | null>(null);
 
+    const activeInspection = React.useRef<SourceRequest | null>(null);
+
     const resetTransientState = useCallback(() => {
+        activeInspection.current = null;
         setOfficialSearch('');
         setSourceInput('');
         setSourceInputError('');
@@ -342,10 +321,10 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
     }, []);
 
     useEffect(() => {
-        if (isOpen && officialSkills.length === 0 && fetchStatus === 'idle') {
+        if (isOpen && !initialSkill && officialSkills.length === 0 && fetchStatus === 'idle') {
             fetchOfficialSkills(false);
         }
-    }, [fetchOfficialSkills, fetchStatus, isOpen, officialSkills.length]);
+    }, [fetchOfficialSkills, fetchStatus, initialSkill, isOpen, officialSkills.length]);
 
     const handleRefreshOfficialSkills = useCallback(() => {
         void fetchOfficialSkills(isFetchingWithProxy);
@@ -363,6 +342,7 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
     }, []);
 
     const beginInspection = useCallback(async (request: SourceRequest) => {
+        activeInspection.current = request;
         setIsInspecting(true);
         setPendingSourceKey(buildSourceKey(request.source));
         setInspection(null);
@@ -376,15 +356,19 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
                 dirs: request.dirs ?? null,
                 useProxy: request.useProxy,
             });
+            if (activeInspection.current !== request) return;
             setInspection(result);
             setSelectedSkills(buildSelectionMap(result.skills));
         } catch (error) {
+            if (activeInspection.current !== request) return;
             const message = String(error);
             setActionError({ mode: 'inspect', request, message });
             toast.error('预览失败: ' + message);
         } finally {
-            setIsInspecting(false);
-            setPendingSourceKey(null);
+            if (activeInspection.current === request) {
+                setIsInspecting(false);
+                setPendingSourceKey(null);
+            }
         }
     }, []);
 
@@ -408,15 +392,12 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
         [beginInspection],
     );
 
-    const inspected = React.useRef<string | undefined>(undefined);
+    const missingSource = initialSkill && !resolveOfficialSkillSource(initialSkill);
     useEffect(() => {
-        if (!isOpen) { inspected.current = undefined; return; }
-        if (!inspectOfficialId || inspected.current === inspectOfficialId) return;
-        const entry = officialSkills.find(skill => skill.id === inspectOfficialId);
-        if (!entry) return;
-        inspected.current = inspectOfficialId;
-        void handleOfficialInspect(entry);
-    }, [isOpen, inspectOfficialId, officialSkills, handleOfficialInspect]);
+        if (isOpen && initialSkill && !missingSource && !activeInspection.current) {
+            void handleOfficialInspect(initialSkill);
+        }
+    }, [isOpen, initialSkill, missingSource, handleOfficialInspect]);
 
     const handleCustomInspect = useCallback(
         async (useProxy = false) => {
@@ -458,8 +439,8 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
     const selectedSkillCount = selectedSkillList.length;
     const allSelected = inspection ? selectedSkillCount === inspection.skills.length : false;
     const filteredOfficialSkills = useMemo(
-        () => officialSkills.filter((skill) => (!officialSkillIds || officialSkillIds.includes(skill.id)) && matchesOfficialSkillSearch(skill, officialSearch)),
-        [officialSkills, officialSearch, officialSkillIds],
+        () => officialSkills.filter((skill) => matchesOfficialSkillSearch(skill, officialSearch)),
+        [officialSkills, officialSearch],
     );
 
     const handleToggleSkill = useCallback((skill: SkillInstallPlanSkill, checked: boolean) => {
@@ -858,16 +839,18 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
         <div className="flex-1 min-h-0 flex flex-col gap-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 space-y-2">
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={handleBackToSourceList}
-                        disabled={isInspecting || isInstalling}
-                        className="-ml-2 w-fit gap-1"
-                    >
-                        <ArrowLeft className="h-4 w-4" />
-                        返回来源列表
-                    </Button>
+                    {!initialSkill && (
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={handleBackToSourceList}
+                            disabled={isInspecting || isInstalling}
+                            className="-ml-2 w-fit gap-1"
+                        >
+                            <ArrowLeft className="h-4 w-4" />
+                            返回来源列表
+                        </Button>
+                    )}
                     <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                             <h3 className="text-lg font-semibold">{inspectionRequest.title}</h3>
@@ -941,6 +924,7 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
                             >
                                 <div className="flex items-start gap-3">
                                     <Checkbox
+                                        aria-label={skill.display_name}
                                         checked={checked}
                                         onCheckedChange={(value) => handleToggleSkill(skill, Boolean(value))}
                                         onClick={(event) => event.stopPropagation()}
@@ -998,6 +982,17 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
         </div>
     ) : null;
 
+    const directPreview = initialSkill && !actionError && (
+        missingSource ? (
+            <p role="alert" className="text-sm text-destructive">{initialSkill.name} 缺少可用的下载源</p>
+        ) : (
+            <div role="status" className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                正在读取 {initialSkill.name} 的技能列表…
+            </div>
+        )
+    );
+
     return (
         <Dialog open={isOpen} onOpenChange={(open) => !open && !isInstalling && handleCloseDialog()}>
             <CompactDialogContent className="h-[min(780px,88dvh)] sm:max-w-3xl">
@@ -1005,14 +1000,17 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
                     icon={<BookOpen className="h-4 w-4" />}
                     title="Skills 安装"
                     subtitle={inspection ? `发现 ${inspection.skills.length} 个 Skills` : undefined}
-                    description="支持推荐来源、GitHub 仓库或 ZIP 链接。预览后可批量勾选要安装的 Skills，并在失败时切换代理重试。"
+                    description={initialSkill
+                        ? `选择要从 ${initialSkill.name} 安装的技能。`
+                        : '支持推荐来源、GitHub 仓库或 ZIP 链接。预览后可批量勾选要安装的 Skills，并在失败时切换代理重试。'}
                     closeDisabled={isInstalling}
                 />
 
                 <CompactDialogBody className="flex flex-col gap-3 overflow-hidden">
                     {!inspection && sharedErrorPanel}
-
-                    {previewContent ?? (
+                    {!inspection && directPreview}
+                    {previewContent}
+                    {!inspection && !initialSkill && (
                         <Tabs
                             value={activeTab}
                             onValueChange={(value) => setActiveTab(value as InstallTab)}
@@ -1061,10 +1059,10 @@ const SkillInstallGuideDialog: React.FC<SkillInstallGuideDialogProps> = ({
                                 type="button"
                                 variant="outline"
                                 className="min-h-11 px-4 sm:min-h-9"
-                                onClick={handleBackToSourceList}
+                                onClick={initialSkill ? handleCloseDialog : handleBackToSourceList}
                                 disabled={isInspecting || isInstalling}
                             >
-                                返回
+                                {initialSkill ? '取消' : '返回'}
                             </Button>
                             <Button
                                 type="button"

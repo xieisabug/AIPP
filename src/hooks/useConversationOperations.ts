@@ -49,6 +49,7 @@ export interface UseConversationOperationsProps {
     selectedAgentEffort?: string;
     codexOverrides?: { approval_policy?: string; sandbox?: string; collaboration_mode?: string };
     claudePermissionMode?: string;
+    initialReviewMode?: "off" | "auto_model" | "always";
     /** 管家会话中的引用回复：发送时携带稳定身份，发送后清除 */
     quote?: ButlerQuoteState["quote"];
     setQuote?: ButlerQuoteState["setQuote"];
@@ -113,6 +114,7 @@ export function useConversationOperations({
     selectedAgentEffort = "",
     codexOverrides,
     claudePermissionMode,
+    initialReviewMode,
     quote = null,
     setQuote,
     draftSubmission,
@@ -611,6 +613,8 @@ export function useConversationOperations({
                         quote: composerQuote ? { kind: composerQuote.kind, id: composerQuote.id } : undefined,
                         initial_workspaces: !conversationId && initialWorkspaces?.length ? initialWorkspaces : undefined,
                     },
+                    ...(!isMobilePlatform && !conversationId && initialReviewMode && parsedAssistantId === Number(selectedAssistant)
+                        ? { overrideMcpConfig: { initial_review_mode: initialReviewMode } } : {}),
                     overrideModelConfig: agentOverrides.overrideModelConfig,
                 })
                     .then((res) => {

@@ -119,7 +119,7 @@ async fn test_apps_oauth_declared_resource_survives_login_and_refresh() {
     assert_eq!(credential.endpoint, endpoint);
     assert_eq!(credential.oauth.as_ref().unwrap().resource.as_deref(), Some(provider.base.as_str()));
     let store = Arc::new(MemoryStore::default()); store.save("resource", &credential).unwrap();
-    assert_eq!(credentials::resolve_with(store, &http, "resource", &endpoint, 77).await.unwrap()["authorization"], "Bearer fresh-resource-test");
+    assert_eq!(credentials::resolve_with(store, &http, "resource", &endpoint, 77).await.unwrap().headers["authorization"], "Bearer fresh-resource-test");
 }
 
 #[tokio::test]
@@ -164,9 +164,9 @@ async fn test_apps_oauth_two_connections_refresh_once_and_keep_identity() {
         credentials::resolve_with(store.clone(), &http, "a", &endpoint, 11),
         credentials::resolve_with(store.clone(), &http, "a", &endpoint, 11),
         credentials::resolve_with(store.clone(), &http, "b", &endpoint, 12));
-    assert_eq!(first.unwrap()["authorization"], "Bearer fresh-account-a");
-    assert_eq!(second.unwrap()["authorization"], "Bearer fresh-account-a");
-    assert_eq!(other.unwrap()["authorization"], "Bearer fresh-account-b");
+    assert_eq!(first.unwrap().headers["authorization"], "Bearer fresh-account-a");
+    assert_eq!(second.unwrap().headers["authorization"], "Bearer fresh-account-a");
+    assert_eq!(other.unwrap().headers["authorization"], "Bearer fresh-account-b");
     assert_eq!(provider.state.lock().unwrap().refreshes["refresh-account-a"], 1);
     assert_eq!(provider.state.lock().unwrap().refreshes["refresh-account-b"], 1);
     assert!(credentials::resolve_with(store.clone(), &http, "a", &endpoint, 12).await.is_err());
@@ -174,7 +174,7 @@ async fn test_apps_oauth_two_connections_refresh_once_and_keep_identity() {
     let restarted = Arc::new(MemoryStore::default());
     let saved = serde_json::to_string(&store.load("a").unwrap()).unwrap();
     restarted.save("a", &serde_json::from_str(&saved).unwrap()).unwrap();
-    assert_eq!(credentials::resolve_with(restarted, &http, "a", &endpoint, 11).await.unwrap()["authorization"], "Bearer fresh-account-a");
+    assert_eq!(credentials::resolve_with(restarted, &http, "a", &endpoint, 11).await.unwrap().headers["authorization"], "Bearer fresh-account-a");
     assert_eq!(provider.state.lock().unwrap().refreshes["refresh-account-a"], 1);
 }
 
@@ -187,13 +187,13 @@ async fn test_apps_oauth_revocation_blocks_refresh_and_keeps_errors_secret_free(
     assert!(provider.state.lock().unwrap().revoked.contains(&"refresh-account-a".into()));
     assert!(provider.state.lock().unwrap().revoked.contains(&"access-account-a".into()));
     let store = Arc::new(MemoryStore::default()); store.save("a", &credential).unwrap();
-    let error = credentials::resolve_with(store.clone(), &http, "a", &credential.endpoint, 11).await.unwrap_err();
+    let error = credentials::resolve_with(store.clone(), &http, "a", &credential.endpoint, 11).await.err().unwrap();
     assert!(error.contains("invalid_grant"));
     assert!(!error.contains("refresh-account-a"));
     assert_eq!(store.load("a").unwrap().oauth.unwrap().access_token, "access-account-a");
     let relogged = login(&http, &provider, "account-b", 11).await;
     store.save("a", &relogged).unwrap();
-    assert_eq!(credentials::resolve_with(store, &http, "a", &credential.endpoint, 11).await.unwrap()["authorization"], "Bearer fresh-account-b");
+    assert_eq!(credentials::resolve_with(store, &http, "a", &credential.endpoint, 11).await.unwrap().headers["authorization"], "Bearer fresh-account-b");
 }
 
 #[tokio::test]
@@ -234,7 +234,7 @@ async fn test_apps_cancelled_refresh_keeps_write_serialized_with_disconnect() {
     let job = tokio::spawn(async move { credentials::resolve_with(store, &http, "a", &endpoint, 11).await });
     tokio::time::timeout(Duration::from_secs(5), started.notified()).await.unwrap();
     job.abort();
-    assert!(job.await.unwrap_err().is_cancelled());
+    assert!(job.await.err().unwrap().is_cancelled());
     assert!(credentials::CREDENTIAL_LOCK.try_lock().is_err(), "disconnect must wait until the in-flight credential write finishes");
     release.send(()).unwrap();
     let _guard = tokio::time::timeout(Duration::from_secs(5), credentials::CREDENTIAL_LOCK.lock()).await.unwrap();
@@ -252,7 +252,7 @@ async fn test_apps_oauth_confidential_client_login_refresh_and_revoke() {
         let (credential,response)=tokio::join!(finish_with(&http,pending),http.client.get(callback).send());
         assert!(response.unwrap().status().is_success());let mut credential=credential.unwrap();credential.server_id=71;
         let store=Arc::new(MemoryStore::default());store.save("own",&credential).unwrap();
-        assert_eq!(credentials::resolve_with(store.clone(),&http,"own",&endpoint,71).await.unwrap()["authorization"],"Bearer fresh-own-account");
+        assert_eq!(credentials::resolve_with(store.clone(),&http,"own",&endpoint,71).await.unwrap().headers["authorization"],"Bearer fresh-own-account");
         revoke_with(&http,&store.load("own").unwrap()).await.unwrap();
         let captured=provider.state.lock().unwrap();assert_eq!(captured.registrations,0);assert_eq!(captured.client_auth.len(),4);
         for (form,authorization) in &captured.client_auth {
@@ -287,7 +287,7 @@ async fn test_apps_oauth_refresh_survives_caller_cancellation() {
         if store.load("c").unwrap().oauth.unwrap().refresh_token.as_deref() == Some("rotated-account-c") { break; }
         tokio::time::sleep(Duration::from_millis(20)).await;
     } }).await.expect("the rotated refresh token must be stored even though the caller was cancelled");
-    assert_eq!(credentials::resolve_with(store, &http, "c", &endpoint, 31).await.unwrap()["authorization"], "Bearer fresh-account-c");
+    assert_eq!(credentials::resolve_with(store, &http, "c", &endpoint, 31).await.unwrap().headers["authorization"], "Bearer fresh-account-c");
     assert_eq!(provider.state.lock().unwrap().refreshes["refresh-account-c"], 1);
 }
 
@@ -326,7 +326,7 @@ async fn test_apps_oauth_refresh_uses_the_connection_network_settings() {
     let credential = login(&http, &provider, "account-p", 41).await;
     let store = Arc::new(MemoryStore::default()); store.save("p", &credential).unwrap();
     let proxied = OAuthHttp::loopback_with(reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap()));
-    let error = credentials::resolve_with(store, &proxied, "p", &credential.endpoint, 41).await.unwrap_err();
+    let error = credentials::resolve_with(store, &proxied, "p", &credential.endpoint, 41).await.err().unwrap();
     assert!(error.contains("OAuth 令牌请求失败"), "{error}");
     assert!(!provider.state.lock().unwrap().refreshes.contains_key("refresh-account-p"));
 }

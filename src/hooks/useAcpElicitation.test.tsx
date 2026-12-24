@@ -64,6 +64,23 @@ it("should keep a new execution free of errors from an earlier pending submissio
     expect(result.current.questionRequest?.request_id).toBe("new");
 });
 
+it("should restore a Codex URL prompt without opening a browser until confirmation", async () => {
+    mocks.invoke.mockResolvedValueOnce([{ ...form("web"), agent_kind: "codex_app_server",
+        schema: { type: "url", origin: "https://example.org", server: "Runway" },
+    }]);
+    const { result } = renderHook(() => useAcpElicitation({ conversationId: 200 }));
+    await waitFor(() => expect(result.current.questionRequest?.webRequest?.origin).toBe("https://example.org"));
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    await act(async () => {
+        await Promise.all([result.current.handleSubmit("web", {}), result.current.handleSubmit("web", {})]);
+    });
+    expect(mocks.invoke).toHaveBeenCalledTimes(2);
+    expect(mocks.invoke).toHaveBeenLastCalledWith("confirm_acp_elicitation", {
+        requestId: "web", action: "accept", values: {},
+    });
+    expect(result.current.questionRequest).toBeNull();
+});
+
 it("should display the question and omit redundant option labels for a single field", async () => {
     const request = form("format");
     mocks.invoke.mockResolvedValueOnce([{ ...request, schema: {

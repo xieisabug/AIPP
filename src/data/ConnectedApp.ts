@@ -1,7 +1,7 @@
 export interface AppField {
     key: string;
     label: string;
-    kind: 'text' | 'password' | 'select' | 'boolean' | 'number';
+    kind: 'text' | 'n8n_url' | 'password' | 'select' | 'boolean' | 'number';
     required?: boolean;
     secret?: boolean;
     help?: string;
@@ -9,6 +9,7 @@ export interface AppField {
     options?: { label: string; value: string }[];
     visible_when?: { field: string; equals: string } | null;
     header?: string | null;
+    query_param?: string | null;
     prefix?: string;
 }
 

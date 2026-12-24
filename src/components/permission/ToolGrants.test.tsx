@@ -65,6 +65,22 @@ describe("ToolGrants", () => {
         }) });
         expect(choose).toHaveBeenCalledTimes(1);
     });
+    it.each([false, true])("should expose the interactive shell whitelist only in the assistant's local command tab (task=%s)", async task => {
+        const user = userEvent.setup();
+        mockInvokeHandler("operation_commands", () => ({ rules: [], history: [] }));
+        mockInvokeHandler("shell_grants", () => [{ id: 8, command: "uv run report.py", conversation: 0, uses: 3 }]);
+        render(<ToolGrantsButton {...(task ? { taskId: 42 } : { assistantId: 1 })} />);
+        await user.click(screen.getByText("操作授权"));
+        await user.click(await screen.findByText("本地命令"));
+        expect(await screen.findByText("新增命令授权")).toBeVisible();
+        if (task) {
+            expect(screen.queryByText("命令白名单")).toBeNull();
+            expect(invoke).not.toHaveBeenCalledWith("shell_grants", expect.anything());
+        } else {
+            expect(await screen.findByText("uv run report.py")).toBeVisible();
+            expect(screen.getByText(/已放行 3 次/)).toBeVisible();
+        }
+    });
     it("should save exact parameters in task scope and reject unnamed parameters", async () => {
         const user = userEvent.setup();
         render(<ToolGrantsButton taskId={42} />);

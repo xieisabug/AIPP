@@ -228,7 +228,6 @@ async fn execute_proxy_tool(
         };
         return Ok(json!({"exempt": exempt, "confirmation": confirmation}));
     }
-    let cancel = prompt.cancellation();
     let server_id = request
         .get("server_id")
         .and_then(|value| value.as_i64())
@@ -242,6 +241,38 @@ async fn execute_proxy_tool(
         .cloned()
         .unwrap_or_else(|| json!({}));
 
+    execute_scoped_tool(app_handle, &prompt, conversation_id, server_id, tool_name, arguments).await
+}
+
+// Codex native dynamic tools opt in by exact registered names. Never resolve
+// a model-supplied MCP server ID, or expose unselected tools via this path.
+pub(crate) fn codex_dynamic_specs(payload: &str, names: &str) -> Result<Vec<serde_json::Value>, String> {
+    let names: HashSet<_> = names.split(',').map(str::trim).collect();
+    let mut specs = Vec::new();
+    for tool in parse_selected_mcp_tools(payload)? {
+        let mut spec = selected_tool_to_mcp_tool(&tool);
+        if spec["name"].as_str().is_some_and(|name| names.contains(name)) {
+            spec["type"] = json!("function");
+            specs.push(spec);
+        }
+    }
+    Ok(specs)
+}
+
+pub(crate) async fn execute_codex_tool(
+    app: &tauri::AppHandle, prompt: &provenance::CapturedNativeMcpPrompt,
+    registered: &str, arguments: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    prompt.ensure_active()?;
+    let (conversation, server, tool) = prompt.registered_call(registered).ok_or("Unregistered Codex tool")?;
+    execute_scoped_tool(app, prompt, conversation, server, tool, arguments).await
+}
+
+async fn execute_scoped_tool(
+    app_handle: &tauri::AppHandle, prompt: &provenance::CapturedNativeMcpPrompt,
+    conversation_id: i64, server_id: i64, tool_name: &str, arguments: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let cancel = prompt.cancellation();
     let db = MCPDatabase::new(app_handle).map_err(|error| error.to_string())?;
     let server = db.get_mcp_server(server_id).map_err(|error| error.to_string())?;
     let parameters = serde_json::to_string(&arguments).map_err(|error| error.to_string())?;

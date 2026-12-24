@@ -5,7 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import AppRelatedSkills from './AppRelatedSkills';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
-vi.mock('../SkillInstallGuideDialog', () => ({ default: ({ officialSkillIds }: { officialSkillIds: string[] }) => <div>安装向导 {officialSkillIds.join(',')}</div> }));
+vi.mock('../SkillInstallGuideDialog', () => ({ default: ({ initialSkill }: { initialSkill: { id: string } }) => <div>安装向导 {initialSkill.id}</div> }));
 
 describe('AppRelatedSkills', () => {
     beforeEach(() => vi.clearAllMocks());

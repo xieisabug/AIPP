@@ -61,7 +61,7 @@ impl BashOperations {
 
     /// Placeholders become references to environment variables (as with 1Password `op run`): the
     /// value never enters the command text, so shell metacharacters in it are not interpreted.
-    fn get_shell_command(app_handle: Option<&AppHandle>, command: &str, vault: Option<&ShellVault>) -> Result<ShellCommand, String> {
+    pub(crate) fn get_shell_command(app_handle: Option<&AppHandle>, command: &str, vault: Option<&ShellVault>) -> Result<ShellCommand, String> {
         let preferred_shell = Self::get_configured_default_shell(app_handle);
         let shell = resolve_shell(preferred_shell.as_deref())?;
         let command = match vault {

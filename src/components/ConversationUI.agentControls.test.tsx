@@ -30,6 +30,7 @@ beforeEach(() => {
     mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: "codex_app_server", working_directory: "." }));
     mockInvokeHandler("get_codex_agent_defaults", () => ({ approval_policy: "untrusted", sandbox: "read-only" }));
     mockInvokeHandler("get_conversation_runtime_state", () => ({ is_running: false }));
+    mockInvokeHandler("chat_review_state", () => ({ mode: "auto_model", persistent: false, butler: false }));
     mockInvokeHandler("get_shine_state", () => ({ primary_target: { target_type: "none" } }));
     mockInvokeHandler("get_conversation_with_messages", args => ({
         conversation: { id: args?.conversationId, assistant_id: args?.conversationId === 30 ? 3 : 2, name: "会话" }, messages: [],
@@ -151,7 +152,7 @@ it("私聊切换后恢复原会话附件和引用，迟到的发送失败也只�
     expect(screen.queryByLabelText("移除 封面.png")).toBeNull();
 });
 
-it("从总管家切到普通助手后，迟到的助手配置不能恢复按钮", async () => {
+it("从总管家切到普通助手后，迟到的助手配置不能覆盖普通审核菜单", async () => {
     let finish!: (defaults: { approval_policy: string; sandbox: string }) => void;
     mockInvokeHandler("get_assistants", () => [{ id: 3, name: "普通", assistant_type: 0 }]);
     mockInvokeHandler("get_codex_agent_defaults", () => new Promise(resolve => { finish = resolve; }));
@@ -160,7 +161,8 @@ it("从总管家切到普通助手后，迟到的助手配置不能恢复按钮"
     view.rerender(<ConversationUI {...props} conversationId="30" />);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("get_conversation_with_messages", { conversationId: 30 }));
     await act(async () => finish({ approval_policy: "never", sandbox: "read-only" }));
-    expect(screen.queryByRole("button", { name: /权限模式|Plan 模式/ })).toBeNull();
+    expect(await screen.findByRole("button", { name: "权限模式：模型自动审核" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /不问询|Plan 模式/ })).toBeNull();
 });
 
 it.each(["20", ""])("首次发送前采用助手默认值，发送用户实际选择的字段，入口 %s", async id => {
@@ -204,7 +206,7 @@ it("切换后会话仍在读取时，发送操作保留草稿，不能创建其�
     expect(composer).toHaveValue("给第二段会话");
 });
 
-it("同一助手的另一个会话独立显示默认值，连接后显示会话值，普通助手隐藏按钮", async () => {
+it("同一助手的另一个会话独立显示默认值，连接后显示会话值，普通助手显示自己的审核菜单", async () => {
     const user = userEvent.setup();
     const view = render(<ConversationUI {...props} />);
     const plan = await screen.findByRole("button", { name: "Plan 模式" });
@@ -227,7 +229,8 @@ it("同一助手的另一个会话独立显示默认值，连接后显示会话�
     expect(await screen.findByRole("button", { name: "权限模式：不问询" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "Plan 模式" })).toBeNull();
     view.rerender(<ConversationUI {...props} conversationId="30" />);
-    await waitFor(() => expect(screen.queryByRole("button", { name: /权限模式|Plan 模式/ })).toBeNull());
+    expect(await screen.findByRole("button", { name: "权限模式：模型自动审核" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /不问询|Plan 模式/ })).toBeNull();
 });
 
 it("会话连接返回前收到更新的快照，迟到的连接结果不能覆盖在线权限", async () => {
@@ -289,6 +292,28 @@ it.each(["antigravity", "cursor", "opencode", "claude_sdk"])("%s 在回复中更
             expect(screen.getByRole("img", { name: "已取消" })).toBeVisible();
         }
     } finally { off(); }
+});
+
+it("should change ordinary tool review while streaming without stopping or sending another message", async () => {
+    const user = userEvent.setup();
+    mockInvokeHandler("get_conversation_runtime_state", () => ({
+        conversation_id: 30, epoch: 1, revision: 1, is_running: true, phase: "assistant_streaming",
+    }));
+    let mode = "auto_model";
+    mockInvokeHandler("chat_review_state", () => ({ mode, persistent: false, butler: false }));
+    mockInvokeHandler("set_chat_review_mode", args => { mode = String(args?.mode); });
+    render(<ConversationUI {...props} windowLabel="chat_ui" conversationId="30" />);
+    await screen.findByRole("button", { name: "停止" });
+    await user.click(await screen.findByRole("button", { name: "权限模式：模型自动审核" }));
+    expect(screen.getAllByRole("menuitemradio")).toHaveLength(3);
+    await user.click(screen.getByRole("menuitemradio", { name: /一直允许/ }));
+    await user.click(screen.getByText("为本会话开启"));
+    expect(await screen.findByRole("button", {name: "权限模式：一直允许"})).toHaveAttribute("data-risk", "high");
+    expect(screen.getByRole("button", { name: "停止" })).toBeVisible();
+    expect(invoke).toHaveBeenCalledWith("set_chat_review_mode", {
+        assistantId: 3, conversationId: 30, mode: "always", persistent: false,
+    });
+    expect(invoke).not.toHaveBeenCalledWith("ask_ai", expect.anything());
 });
 
 it("should queue the file without stopping a running ordinary chat when only an attachment is sent", async () => {

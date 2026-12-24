@@ -1,4 +1,5 @@
 import { ToolGrantsButton } from "@/components/permission/ToolGrants";
+import { LocalReviewDefault } from "@/components/conversation/ChatReviewMode";
 import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { invoke } from "@tauri-apps/api/core";
@@ -56,6 +57,7 @@ const ROLE_KEYS = new Set([
 
 const TOOL_KEYS = new Set([
     "dynamic_mcp_loading_enabled",
+    "assistant_app_entry",
     "mcp_config",
     "skills_config",
     "use_native_toolcall",
@@ -270,6 +272,16 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
             assistantConfigApi={assistantConfigApi}
         />
     );
+    const renderPermission = (item: AssistantFormConfig) => {
+        if (!assistantId || assistantType !== 0 || mobile) return renderField(item);
+        if (item.key === "tool_review_model_hint") return null;
+        if (item.key !== "tool_review_mode") return renderField(item);
+        const hint = groupedFields.permissions.find(field => field.key === "tool_review_model_hint");
+        return <LocalReviewDefault key={assistantId} assistantId={assistantId}>
+            {renderField(item)}
+            {hint && renderField(hint)}
+        </LocalReviewDefault>;
+    };
 
     const roleNonPrompt = groupedFields.role.filter((item) => item.key !== "prompt" && item.key !== "assistantType");
     const promptItem = groupedFields.role.find((item) => item.key === "prompt");
@@ -504,7 +516,7 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
                                 </p>
                             ) : (
                                 <div className="space-y-5">
-                                    {groupedFields.permissions.map(renderField)}
+                                    {groupedFields.permissions.map(renderPermission)}
                                 </div>
                             )}
                         </TabsContent>

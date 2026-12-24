@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub const CATALOG_URL: &str = "https://aipp-helper.xiejingyang.com/api/apps";
-/// The only secret that is not a request header: a confidential OAuth client's secret, used for the
+/// A confidential OAuth client's secret is used for the
 /// token exchange/refresh/revoke and stored inside the encrypted OAuth credential.
 pub const OAUTH_CLIENT_SECRET_FIELD: &str = "oauth_client_secret";
 
@@ -82,6 +82,8 @@ pub struct ConfigField {
     /// A literal HTTP header name. Tokens are never substituted in arbitrary URLs or commands.
     #[serde(default)]
     pub header: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_param: Option<String>,
     #[serde(default)]
     pub prefix: String,
 }
@@ -94,7 +96,7 @@ pub struct FieldCondition { pub field: String, pub equals: String }
 
 pub fn public_https(raw: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(raw).map_err(|_| "服务地址格式无效".to_string())?;
-    let host = url.host_str().ok_or("服务地址缺少主机")?;
+    let host = url.host_str().ok_or("服务地址缺少主机")?.trim_end_matches('.');
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
         || url.fragment().is_some() || url.query().is_some() || host == "localhost"
         || host.ends_with(".localhost") || host.ends_with(".local")
@@ -185,14 +187,36 @@ pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
     }
     let confidential = app.connection.auth == "oauth" && app.connection.oauth_client_auth.as_deref().is_some_and(|m| m != "none");
     let mut keys = HashSet::new();
+    let mut query_names = HashSet::new();
+    let mut instance_field = false;
     for f in &app.fields {
-        if !keys.insert(&f.key) || f.key.is_empty() || !["text", "password", "select", "boolean", "number"].contains(&f.kind.as_str()) {
+        if !keys.insert(&f.key) || f.key.is_empty() || !["text", "password", "select", "boolean", "number", "n8n_url"].contains(&f.kind.as_str()) {
             return Err(format!("{} 的配置字段无效", app.name));
+        }
+        if f.kind == "n8n_url" {
+            if instance_field || app.connection.transport != "http" || app.connection.auth != "fields"
+                || !f.required || f.secret || f.header.is_some() || f.query_param.is_some()
+                || !f.default.is_empty() || f.visible_when.is_some() || !f.prefix.is_empty()
+            {
+                return Err("实例地址必须为唯一、必填、无默认值的独立 MCP 地址字段".into());
+            }
+            instance_field = true;
         }
         if f.secret && !f.default.is_empty() { return Err("秘密字段不允许提供默认值".into()); }
         if f.kind == "password" && !f.secret { return Err("密码字段必须声明为秘密".into()); }
-        if f.secret && f.header.is_none() && !(confidential && f.key == OAUTH_CLIENT_SECRET_FIELD) {
-            return Err(format!("{} 的秘密字段 {} 必须绑定请求头", app.name, f.key));
+        if let Some(name) = &f.query_param {
+            if app.connection.transport != "http" || app.connection.auth != "fields"
+                || !f.secret || f.header.is_some() || !f.prefix.is_empty()
+                || !matches!(f.kind.as_str(), "password" | "text") {
+                return Err("查询参数仅支持远程 MCP 的秘密字段，不能同时设置请求头或前缀".into());
+            }
+            if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'~'))
+                || !query_names.insert(name) {
+                return Err("应用凭据查询参数名无效或重复".into());
+            }
+        }
+        if f.secret && f.header.is_none() && f.query_param.is_none() && !(confidential && f.key == OAUTH_CLIENT_SECRET_FIELD) {
+            return Err(format!("{} 的秘密字段 {} 必须绑定请求头或查询参数", app.name, f.key));
         }
         if let Some(h) = &f.header {
             let lower = h.to_ascii_lowercase();
@@ -210,15 +234,36 @@ pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
 }
 
 impl AppDefinition {
+    /// Bind the exact user-supplied endpoint before creating the credential and installation snapshot.
+    pub fn bind_instance(&mut self, values: &HashMap<String, String>) -> Result<(), String> {
+        let Some(field) = self.fields.iter().find(|field| field.kind == "n8n_url") else {
+            return Ok(());
+        };
+        validate_app(self)?;
+        let raw = values.get(&field.key).ok_or("请填写实例 MCP 地址")?.trim();
+        if raw.len() > 2048 || raw.contains(['\\', '@', '%']) || raw.chars().any(char::is_whitespace) {
+            return Err("请使用不含凭据或转义字符的实例 HTTPS 地址".into());
+        }
+        let url = public_https(raw)?;
+        let host = url.domain().ok_or("请使用实例的公共域名")?.trim_end_matches('.');
+        if host.ends_with(".invalid") || host.ends_with(".internal")
+            || !url.path().trim_end_matches('/').ends_with("/mcp-server/http")
+        {
+            return Err("请从 n8n 复制以 /mcp-server/http 结尾的完整 MCP 地址".into());
+        }
+        self.connection.url = url.to_string();
+        Ok(())
+    }
+
     /// Header names (lower-case) whose values are credentials. Authorization is always secret.
     pub fn secret_headers(&self) -> HashSet<String> {
         self.fields.iter().filter(|f| f.secret).filter_map(|f| f.header.as_ref().map(|h| h.to_ascii_lowercase()))
             .chain(std::iter::once("authorization".to_string())).collect()
     }
 
-    pub fn configuration(&self, values: &HashMap<String, String>) -> Result<(HashMap<String, String>, HashMap<String, String>), String> {
+    pub fn configuration(&self, values: &HashMap<String, String>) -> Result<(HashMap<String, String>, super::credentials::HttpBindings), String> {
         let mut config = HashMap::new();
-        let mut headers = HashMap::new();
+        let mut bindings = super::credentials::HttpBindings::default();
         for f in &self.fields {
             if let Some(c) = &f.visible_when {
                 let parent = values.get(&c.field).cloned().or_else(|| self.fields.iter().find(|v| v.key == c.field).map(|v| v.default.clone())).unwrap_or_default();
@@ -234,10 +279,12 @@ impl AppDefinition {
                 if !value.is_empty() {
                     let value = format!("{}{value}", f.prefix);
                     reqwest::header::HeaderValue::from_str(&value).map_err(|_| format!("{} 包含无效字符", f.label))?;
-                    headers.insert(h.to_ascii_lowercase(), value);
+                    bindings.headers.insert(h.to_ascii_lowercase(), value);
                 }
+            } else if let Some(name) = &f.query_param {
+                if !value.is_empty() { bindings.query.insert(name.clone(), value.to_owned()); }
             }
         }
-        Ok((config, headers))
+        Ok((config, bindings))
     }
 }

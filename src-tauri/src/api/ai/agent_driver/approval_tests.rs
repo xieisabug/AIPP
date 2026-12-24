@@ -72,6 +72,7 @@ fn question_event(target: &AgentReplyTarget) -> AskUserQuestionRequestEvent {
         questions: vec![AskUserQuestionItem {
             question: "Which plan?".into(), header: "Plan".into(), options: vec![],
             multi_select: false, is_secret: false,
+            answer_key: None, allow_other: None,
         }], metadata: None,
     }
 }

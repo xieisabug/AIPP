@@ -263,7 +263,7 @@ pub(super) async fn finish_with(http: &OAuthHttp, pending: PendingLogin) -> Resu
         ("grant_type", "authorization_code"), ("code", &code), ("client_id", &pending.client_id),
         ("redirect_uri", &pending.redirect), ("code_verifier", &pending.verifier), ("resource", &pending.resource),
     ],&pending.client_auth_method,&pending.client_id,pending.client_secret.as_deref()).await?;
-    Ok(Credential { server_id: 0, endpoint: pending.endpoint, headers: HashMap::new(), oauth: Some(OAuthCredential {
+    Ok(Credential { query: Default::default(), server_id: 0, endpoint: pending.endpoint, headers: HashMap::new(), oauth: Some(OAuthCredential {
         client_secret:pending.client_secret,client_auth_method:Some(pending.client_auth_method),
         client_id: pending.client_id, token_endpoint: pending.token_endpoint,
         access_token: token.access_token, refresh_token: token.refresh_token,

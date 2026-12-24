@@ -39,6 +39,10 @@ pub struct AskUserQuestionItem {
     pub multi_select: bool,
     #[serde(default, rename = "isSecret", alias = "is_secret")]
     pub is_secret: bool,
+    #[serde(default, rename = "isOther", skip_serializing_if = "Option::is_none", skip_deserializing)]
+    pub allow_other: Option<bool>,
+    #[serde(default, rename = "answerKey", skip_serializing_if = "Option::is_none", skip_deserializing)]
+    pub answer_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

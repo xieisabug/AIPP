@@ -1,4 +1,5 @@
 import {CommandRules} from "../schedule/CommandRules";
+import { ShellGrants } from "./ShellGrants";
 import {useIsMobilePlatform} from "@/hooks/use-platform";
 import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -220,6 +221,7 @@ function GrantDialog({ scope, initial, close, pending }: {
                     <Button size="sm" variant={commands?"ghost":"secondary"} onClick={()=>setCommands(false)}>外部 MCP 工具</Button>
                     <Button size="sm" variant={commands?"secondary":"ghost"} onClick={()=>setCommands(true)}>本地命令</Button>
                 </div>}
+                {commands && assistant && !taskId && <ShellGrants key={assistant} assistantId={assistant} />}
                 {commands&&assistant&&<CommandRules scope={{assistantId:assistant,taskId}}/>}
                 {data && mode === "manage" && !commands && <>
                     <div className="flex flex-wrap items-center justify-between gap-2">

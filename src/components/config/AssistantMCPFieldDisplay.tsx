@@ -1,3 +1,4 @@
+import { AssistantCapabilityEntry, type SettingsNavigate } from './capabilities/AssistantCapabilityEntry';
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import { visibleSearchTools } from "@/lib/mobileUnsupported";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
@@ -10,7 +11,7 @@ import AssistantMCPConfigDialog from './AssistantMCPConfigDialog';
 interface AssistantMCPFieldDisplayProps {
     assistantId: number;
     onConfigChange?: () => void;
-    navigateTo: (menuKey: string) => void;
+    navigateTo: SettingsNavigate;
 }
 
 interface MCPSummary {
@@ -93,7 +94,7 @@ const AssistantMCPFieldDisplay: React.FC<AssistantMCPFieldDisplayProps> = ({
         } else {
             setConfigDialogOpen(true);
         }
-    }, [mcpSummary.totalServers]);
+    }, [mcpSummary.totalServers, navigateTo]);
 
     const handleCloseConfig = useCallback(() => {
         setConfigDialogOpen(false);
@@ -122,7 +123,7 @@ const AssistantMCPFieldDisplay: React.FC<AssistantMCPFieldDisplayProps> = ({
 
     return (
         <>
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-start gap-3">
                     
                     <div>
@@ -130,15 +131,18 @@ const AssistantMCPFieldDisplay: React.FC<AssistantMCPFieldDisplayProps> = ({
                     </div>
                 </div>
 
-                <Button
-                    variant={mcpSummary.totalServers === 0 ? "default" : "outline"}
-                    size="sm"
-                    onClick={handleOpenConfig}
-                    disabled={loading}
-                >
-                    <Settings className="h-4 w-4 mr-1" />
-                    {mcpSummary.totalServers === 0 ? "配置MCP" : "配置"}
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                    {!isMobilePlatform && <AssistantCapabilityEntry tab="apps" assistantId={assistantId} navigateTo={navigateTo} />}
+                    {(isMobilePlatform || mcpSummary.totalServers > 0 || assistantId <= 0) && <Button type="button"
+                        variant={mcpSummary.totalServers === 0 ? "default" : "outline"}
+                        size="sm"
+                        onClick={handleOpenConfig}
+                        disabled={loading}
+                    >
+                        <Settings className="h-4 w-4 mr-1" />
+                        {mcpSummary.totalServers === 0 ? "配置MCP" : "配置"}
+                    </Button>}
+                </div>
             </div>
 
             <AssistantMCPConfigDialog

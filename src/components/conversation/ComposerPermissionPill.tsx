@@ -31,6 +31,7 @@ interface ComposerPermissionPillProps {
     switching?: boolean;
     disabled?: boolean;
     agentName?: string;
+    scopeLabel?: string;
     onChange: (groupId: string, value: string) => void;
 }
 
@@ -38,7 +39,7 @@ interface ComposerPermissionPillProps {
  * 输入框上边框的权限胶囊（与「先规划」并排）。各 Agent 只列自己支持的选项，
  * 名称与说明来自统一词表或 Agent 会话返回的同名文案。
  */
-export function ComposerPermissionPill({ groups, planning = false, switching = false, disabled = false, agentName, onChange }: ComposerPermissionPillProps) {
+export function ComposerPermissionPill({ groups, planning = false, switching = false, disabled = false, agentName, scopeLabel, onChange }: ComposerPermissionPillProps) {
     if (groups.length === 0) return null;
     const selected = groups.map(group => group.choices.find(choice => choice.value === group.value));
     const risky = selected.some(choice => choice?.risk);
@@ -56,12 +57,14 @@ export function ComposerPermissionPill({ groups, planning = false, switching = f
                     data-theme-slot="input-area-permission-mode"
                     data-aipp-slot="chat-input-permission-mode"
                     data-risk={risky ? "high" : undefined}
+                    data-chat-review={groups[0]?.id === "chat_review" ? "true" : undefined}
                     aria-label={`${agentName ? `${agentName} ` : ""}权限模式：${summary}`}
                     title={title}
                 >
                     {planning ? <span className="input-area-mode-pill-prefix">确认后</span> : null}
                     <ShieldCheck aria-hidden="true" />
                     <span>{switching ? "正在切换…" : summary}</span>
+                    {!switching && scopeLabel && <span>· {scopeLabel}</span>}
                     {risky ? <span className="input-area-mode-pill-dot" aria-hidden="true" /> : null}
                     <ChevronDown aria-hidden="true" />
                 </button>
@@ -80,7 +83,10 @@ export function ComposerPermissionPill({ groups, planning = false, switching = f
                             {group.choices.map(choice => (
                                 <DropdownMenuRadioItem key={choice.value} value={choice.value} className="items-start">
                                     <span className="flex min-w-0 flex-col gap-0.5">
-                                        <span className={choice.risk ? "font-medium" : undefined}>{choice.label}</span>
+                                        <span className={choice.risk ? "font-medium" : undefined}>{choice.label}
+                                            {group.id === "chat_review" && choice.risk &&
+                                                <span className="ml-2 text-xs text-destructive">危险</span>}
+                                        </span>
                                         {choice.description ? (
                                             <span className="text-xs text-muted-foreground">{choice.description}</span>
                                         ) : null}

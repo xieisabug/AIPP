@@ -36,9 +36,9 @@ fn test_apps_catalog_rejects_unsafe_targets_and_headers() {
 fn test_apps_configuration_separates_secrets_from_persisted_config() {
     let app = &catalog().apps[1];
     assert!(app.configuration(&HashMap::new()).is_err());
-    let (config, headers) = app.configuration(&HashMap::from([("token".into(), "test-secret".into())])).unwrap();
+    let (config, bindings) = app.configuration(&HashMap::from([("token".into(), "test-secret".into())])).unwrap();
     assert!(!serde_json::to_string(&config).unwrap().contains("test-secret"));
-    assert_eq!(headers["authorization"], "Bearer test-secret");
+    assert_eq!(bindings.headers["authorization"], "Bearer test-secret");
     assert!(app.configuration(&HashMap::from([("token".into(), "test\r\nInjected: x".into())])).is_err());
 }
 
@@ -52,7 +52,7 @@ fn test_apps_oauth_callback_rejects_wrong_state_duplicate_code_and_denial() {
 
 #[test]
 fn test_apps_credential_binding_rejects_endpoint_change() {
-    let credential = credentials::Credential { server_id: 1, endpoint: "https://example.com/mcp".into(), headers: HashMap::new(), oauth: None };
+    let credential = credentials::Credential { query: Default::default(), server_id: 1, endpoint: "https://example.com/mcp".into(), headers: HashMap::new(), oauth: None };
     credentials::validate_binding(&credential, "https://example.com/mcp").unwrap();
     assert!(credentials::validate_binding(&credential, "https://other.example/mcp").is_err());
     assert!(credentials::validate_binding(&credential, "https://example.com/other").is_err());
@@ -136,15 +136,15 @@ fn test_apps_redaction_covers_only_secret_headers() {
     app.fields.push(serde_json::from_value(serde_json::json!({"key":"readonly","label":"只读","kind":"boolean","header":"X-MCP-Readonly","default":"true"})).unwrap());
     app.fields.push(serde_json::from_value(serde_json::json!({"key":"api_key","label":"API Key","kind":"password","secret":true,"header":"X-Api-Key"})).unwrap());
     AppCatalog { schema_version: 1, version: "1".into(), apps: vec![app.clone()] }.validate().unwrap();
-    let (_, headers) = app.configuration(&HashMap::from([("token".into(), "tok-123456".into()), ("api_key".into(), "key-abcdef".into())])).unwrap();
-    assert_eq!(headers["x-mcp-readonly"], "true");
+    let (_, bindings) = app.configuration(&HashMap::from([("token".into(), "tok-123456".into()), ("api_key".into(), "key-abcdef".into())])).unwrap();
+    assert_eq!(bindings.headers["x-mcp-readonly"], "true");
     let names = app.secret_headers();
     assert_eq!(names, std::collections::HashSet::from(["authorization".to_string(), "x-api-key".to_string()]));
     let result = r#"{"readonly":true,"note":"tok-123456 key-abcdef"}"#;
-    let scoped = ResponseRedactor::new(secret_header_values(&headers, Some(&names)).into_iter());
+    let scoped = ResponseRedactor::new(secret_header_values(&bindings.headers, Some(&names)).into_iter());
     assert_eq!(scoped.clean(result), r#"{"readonly":true,"note":"[REDACTED] [REDACTED]"}"#);
     // Unknown definition falls back to treating every credential header as secret.
-    let fallback = ResponseRedactor::new(secret_header_values(&headers, None).into_iter());
+    let fallback = ResponseRedactor::new(secret_header_values(&bindings.headers, None).into_iter());
     assert!(fallback.clean(result).contains("[REDACTED]"));
     assert!(!fallback.clean(result).contains("tok-123456"));
 }
@@ -216,4 +216,67 @@ fn test_catalog_cache_reads_existing_rows_and_retains_skipped_entries() {
     assert_eq!(read_catalog_cache(&conn).unwrap().unwrap().skipped, saved.skipped);
     conn.execute("UPDATE app_catalog_cache SET payload='{}'", []).unwrap();
     assert!(read_catalog_cache(&conn).is_err());
+}
+
+#[test]
+fn test_apps_query_credential_requires_unique_secret_binding_on_http_mcp() {
+    let mut app = catalog().apps[1].clone();
+    let field = &mut app.fields[0];
+    field.query_param = Some("key".into());
+    assert!(catalog::validate_app(&app).is_err());
+    app.fields[0].header = None;
+    assert!(catalog::validate_app(&app).is_err());
+    app.fields[0].prefix.clear();
+    catalog::validate_app(&app).unwrap();
+    for name in ["", "key&next", "key=", "key%00", "a b"] {
+        let mut bad = app.clone();
+        bad.fields[0].query_param = Some(name.into());
+        assert!(catalog::validate_app(&bad).is_err());
+    }
+    for auth in ["none", "oauth"] {
+        let mut bad = app.clone();
+        bad.connection.auth = auth.into();
+        assert!(catalog::validate_app(&bad).is_err());
+    }
+    let mut bad = app.clone();
+    bad.fields[0].kind = "text".into();
+    bad.fields[0].secret = false;
+    assert!(catalog::validate_app(&bad).is_err());
+    let mut duplicate = app.fields[0].clone();
+    duplicate.key = "second".into();
+    app.fields.push(duplicate);
+    assert!(catalog::validate_app(&app).is_err());
+}
+
+#[test]
+fn instance_mcp_binds_only_an_explicit_https_endpoint_and_keeps_token_separate() {
+    let mut app = catalog().apps[1].clone();
+    app.connection.url = "https://instance.invalid/mcp-server/http".into();
+    let token_key = app.fields[0].key.clone();
+    app.fields.push(serde_json::from_value(serde_json::json!({
+        "key":"instance", "kind":"n8n_url", "required":true, "label":"实例"
+    })).unwrap());
+    let mut values = HashMap::from([(token_key, "test-token".to_owned())]);
+    assert!(app.bind_instance(&values).is_err());
+    for bad in ["http://a.example.org", "https://127.0.0.1", "https://localhost",
+        "https://[::1]", "https://user@a.example.org", "https://instance.invalid",
+        "https://a.example.org/?key=secret", "https://a.example.org/#x"] {
+        values.insert("instance".into(), format!("{bad}/mcp-server/http"));
+        assert!(app.bind_instance(&values).is_err(), "{bad}");
+    }
+    values.insert("instance".into(), "https://a.example.org/other".into());
+    assert!(app.bind_instance(&values).is_err());
+    let target = "https://a.example.org/team/mcp-server/http";
+    values.insert("instance".into(), target.into());
+    app.bind_instance(&values).unwrap();
+    assert_eq!(app.connection.url, target);
+    let (config, bindings) = app.configuration(&values).unwrap();
+    assert_eq!(config, HashMap::from([("instance".into(), target.into())]));
+    assert_eq!(bindings.headers["authorization"], "Bearer test-token");
+    app.fields[1].default = target.into();
+    assert!(app.bind_instance(&values).is_err());
+    app.fields[1].default.clear();
+    app.fields.push(app.fields[1].clone());
+    app.fields[2].key = "other".into();
+    assert!(catalog::validate_app(&app).is_err());
 }

@@ -192,7 +192,7 @@ pub(super) fn map_ask_user_form_values_to_answers(
                 .ok_or_else(|| format!("飞书卡片回答字段 {} 结构无效", field_name))?,
             _ => return Err(format!("飞书卡片回答字段 {} 类型无效", field_name)),
         };
-        answers.insert(question.question.clone(), answer);
+        answers.insert(question.answer_key.clone().unwrap_or_else(||question.question.clone()), answer);
     }
     Ok(answers)
 }

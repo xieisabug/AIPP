@@ -1,5 +1,29 @@
 // Skill types - matches Rust types in src-tauri/src/skills/types.rs
 
+export interface SkillInstallRecipeSource {
+  type: 'github' | 'zip';
+  repo?: string | null;
+  ref: string;
+  url?: string | null;
+}
+
+export interface SkillInstallRecipeDir {
+  from: string;
+  to: string;
+}
+
+/** fetch_official_skills 返回的安装来源和可选目录。 */
+export interface OfficialSkill {
+  id: string;
+  name: string;
+  description: string;
+  version?: string | null;
+  source?: SkillInstallRecipeSource | null;
+  dirs?: SkillInstallRecipeDir[] | null;
+  download_url?: string | null;
+  source_url?: string | null;
+}
+
 /** Skill source type - identifies where the skill comes from */
 export type SkillSourceType =
   | 'agents'

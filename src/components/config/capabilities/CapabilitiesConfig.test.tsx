@@ -35,7 +35,6 @@ vi.mock("../MCPServerDialog", () => ({
         isOpen ? <div data-testid="mcp-dialog">{JSON.stringify(initialConfig ?? null)}</div> : null,
 }));
 vi.mock("../JSONImportDialog", () => ({ default: () => null }));
-vi.mock("../SkillInstallGuideDialog", () => ({ default: () => null }));
 vi.mock("../apps/AgentPluginsConfig", () => ({ default: () => null }));
 
 const card = (id: string, name: string, tab: "apps" | "skills", extra: Partial<StoreCard> = {}): StoreCard => ({
@@ -105,6 +104,59 @@ describe("CapabilitiesConfig", () => {
         expect(await screen.findByText("需要处理 1")).toBeVisible();
     });
 
+    it("adds only to the chosen assistant and returns to that assistant", async () => {
+        const navigateTo = vi.fn();
+        mockInvokeHandler("get_assistants", () => [{id:3,name:"小李"},{id:8,name:"小吴"}]);
+        mockInvokeHandler("bind_assistant_skills", () => null);
+        render(<CapabilitiesConfig subNav="discover-skills#assistant-8" navigateTo={navigateTo} />);
+        await screen.findByText("正在为「小吴」添加能力");
+        expect(screen.queryByText("排行榜")).toBeNull();
+        fireEvent.click(await screen.findByRole("button",{name:"安装并添加"}));
+        await waitFor(() => expect(calls("bind_assistant_skills")).toEqual([{assistantId:8,identifiers:["agents:remotion-dev"]}]));
+        expect(calls("set_skill_bindings")).toHaveLength(0);
+        fireEvent.click(screen.getByText("完成，回到助手"));
+        expect(navigateTo).toHaveBeenCalledWith("assistant-config","8");
+    });
+
+    it("keeps same-named skills from different sources distinct when adding to an assistant", async () => {
+        mockInvokeHandler("get_assistants", () => [{ id: 8, name: "小吴" }]);
+        mockInvokeHandler("bind_assistant_skills", () => null);
+        mockInvokeHandler("list_skills", () => [installedSkill, {
+            ...installedSkill, identifier: "codex:remotion-dev", source_type: "codex", source_display_name: "Codex",
+        }]);
+        render(<CapabilitiesConfig subNav="discover-skills#assistant-8" />);
+        const summary = await screen.findByText("已安装的技能（2）");
+        fireEvent.click(summary);
+        const installed = within(summary.closest("details")!);
+        fireEvent.click(installed.getByRole("button", { name: "Agents 1" }));
+        fireEvent.click(installed.getByRole("button", { name: "添加到这个助手" }));
+        await waitFor(() => expect(calls("bind_assistant_skills")).toEqual([{ assistantId: 8, identifiers: ["codex:remotion-dev"] }]));
+    });
+
+    it("requires choosing the exact connection and skips unavailable accounts", async () => {
+        mockInvokeHandler("get_assistants", () => [{ id: 8, name: "小吴" }]);
+        const accounts = [
+            { server_id: 11, label: "工作账号", status: "available" },
+            { server_id: 12, label: "个人账号", status: "available" },
+            { server_id: 13, label: "新账号", status: "unchecked" },
+            { server_id: 14, label: "其他设备", status: "available", credential_on_device: false },
+        ];
+        mockInvokeHandler("list_app_connections", () => accounts.map(row => ({ ...row, app_id: "notion", definition: notion })));
+        mockInvokeHandler("get_mcp_servers", () => accounts.map(row => ({ id: row.server_id, name: "Notion", is_enabled: true })));
+        mockInvokeHandler("update_assistant_mcp_config", () => null);
+        render(<CapabilitiesConfig subNav="discover-apps#assistant-8" />);
+        const card = (await screen.findByRole("button", { name: "查看 Notion" })).closest("article")!;
+        expect(within(card).getByRole("button", { name: "查看详情" })).toBeEnabled();
+        fireEvent.click(await screen.findByText(/已安装的应用与工具/));
+        const account = (label: string) => within(screen.getByText("Notion · " + label).closest("li")!);
+        expect(account("新账号").queryByText("添加到这个助手")).toBeNull();
+        expect(account("其他设备").queryByText("添加到这个助手")).toBeNull();
+        fireEvent.click(account("个人账号").getByText("添加到这个助手"));
+        await waitFor(() => expect(calls("update_assistant_mcp_config")).toEqual([
+            { assistantId: 8, mcpServerId: 12, isEnabled: true },
+        ]));
+    });
+
     it("groups search results by type with their own hit counts and shows the empty state", async () => {
         render(<CapabilitiesConfig />);
         expect(await screen.findByText("把笔记接进来")).toBeInTheDocument();
@@ -134,6 +186,33 @@ describe("CapabilitiesConfig", () => {
         search("notio");
         expect(screen.queryByTestId("app-detail")).not.toBeInTheDocument();
         expect(await screen.findByRole("button", { name: "查看 Notion" })).toBeVisible();
+    });
+
+    it("should preview the chosen library and install only checked skills when clicking install", async () => {
+        const dirs = [{ from: "skills/remotion", to: "remotion-dev" }, { from: "skills/audio", to: "audio" }];
+        mockInvokeHandler("fetch_official_skills", () => [{ ...remotion, source: remotionSource, dirs }]);
+        mockInvokeHandler("inspect_skill_archive_source", () => ({
+            source: remotionSource,
+            skills: dirs.map(dir => ({ ...dir, display_name: dir.to, metadata: { tags: [] } })),
+        }));
+        mockInvokeHandler("install_skill_archive_source", () => {
+            skillInstalled = true;
+            return { installed_skills: [dirs[0]] };
+        });
+        render(<CapabilitiesConfig />);
+        search("remotion");
+        const group = (await screen.findByRole("heading", { name: /^技能\s*1$/ })).closest("section")!;
+        fireEvent.click(within(group).getByRole("button", { name: "安装" }));
+        const audio = await screen.findByRole("checkbox", { name: "audio" });
+        expect(audio).toBeChecked();
+        expect(calls("fetch_official_skills")).toHaveLength(1);
+        expect(calls("inspect_skill_archive_source")).toEqual([{ source: remotionSource, dirs, useProxy: false }]);
+        expect(calls("install_skill_archive_source")).toHaveLength(0);
+        expect(screen.queryByText("返回来源列表")).not.toBeInTheDocument();
+        fireEvent.click(audio);
+        fireEvent.click(screen.getByRole("button", { name: "安装已选 (1)" }));
+        await waitFor(() => expect(screen.getByTestId("skill-detail")).toHaveTextContent("agents:remotion-dev|remotion"));
+        expect(calls("install_skill_archive_source")).toEqual([{ source: remotionSource, selections: [dirs[0]], useProxy: false }]);
     });
 
     it("installs an official skill from its card and opens the installed skill", async () => {

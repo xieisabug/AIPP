@@ -120,6 +120,17 @@ describe("AcpPermissionDialog", () => {
         expect(decide).toHaveBeenCalledWith(request.request_id, "always", false);
     });
 
+    it.each([
+        ["execCommandApproval", { command: ["git", "status"] }, "允许运行命令吗？"],
+        ["applyPatchApproval", { fileChanges: {} }, "允许修改文件吗？"],
+        ["item/commandExecution/requestApproval", { kind: "writeStdin" }, "允许向正在运行的终端输入内容吗？"],
+        ["item/commandExecution/requestApproval", { kind: "humanCommand" }, "此命令需要你本人确认，允许运行吗？"],
+    ] as const)("should show the matching question when Codex sends %s", (kind, params, text) => {
+        render(<AcpPermissionDialog request={{ ...request, agent_kind: "codex_app_server",
+            kind, parameters: JSON.stringify(params) }} isOpen onDecision={vi.fn()} />);
+        expect(screen.getByText(text)).toBeVisible();
+    });
+
     it("should distinguish Codex session approval, saved prefixes and both refusal outcomes", () => {
         const decide = vi.fn();
         const options = [

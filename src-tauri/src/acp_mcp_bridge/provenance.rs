@@ -132,6 +132,11 @@ impl Drop for NativeMcpPrompt {
 #[derive(Clone)]
 pub struct CapturedNativeMcpPrompt { conversation_id: i64, identity: Arc<PromptIdentity> }
 impl CapturedNativeMcpPrompt {
+    pub(super) fn registered_call(&self, name: &str) -> Option<(i64, i64, &str)> {
+        let registration = self.identity.catalog.get(name)?;
+        Some((self.conversation_id, registration.server, &registration.name))
+    }
+
     fn external(&self, app: &tauri::AppHandle, name: &str, args: &serde_json::Value)
         -> Option<(crate::db::mcp_db::MCPDatabase,super::dynamic::Target,crate::mcp::tool_grants::Context)> {
         self.ensure_active().ok()?;

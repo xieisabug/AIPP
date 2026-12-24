@@ -9,6 +9,8 @@ export type CardPhase = "available" | "installing" | "waiting" | "update" | "unc
 
 export interface CardState {
     phase: CardPhase;
+    assistantAction?: string;
+    disabled?: boolean;
     /** installing 时的进度，例如 2/3。 */
     progress?: { done: number; total: number };
     /** 已安装时，显式启用它的助手数。 */
@@ -27,6 +29,10 @@ export interface CardPresentation {
 export function cardPresentation(card: StoreCard, state: CardState): CardPresentation {
     const skillTab = card.tab === "skills";
     const typeLabel = skillTab ? "技能" : "应用";
+    if (state.assistantAction) {
+        return { typeLabel, note: card.publisher, action: { label: state.assistantAction,
+            style: state.assistantAction === "已添加" ? "done" : "primary", disabled: !!state.disabled } };
+    }
     const inUse = `${state.inUse ?? 0} 个助手在用`;
     if (state.phase === "installing") {
         const progress = state.progress && state.progress.total > 1 ? ` ${state.progress.done}/${state.progress.total}` : "";

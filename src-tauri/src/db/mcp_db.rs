@@ -448,6 +448,7 @@ impl MCPDatabase {
         self.create_dynamic_loading_tables()?;
         self.create_tool_review_log_table()?;
         crate::mcp::tool_grants::init(&self.conn)?;
+        crate::mcp::chat_review::init(&self.conn)?;
         let _ = self.rebuild_dynamic_mcp_catalog();
 
         Ok(())

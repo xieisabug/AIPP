@@ -1,3 +1,5 @@
+import { BindingContext, Impact } from "../capabilities/assistantBindings";
+import { useContext } from "react";
 import { ToolGrantsButton } from "@/components/permission/ToolGrants";
 import { ConfigSheetBody } from "@/components/common/ConfigSaveFooter";
 import { useConnectionRefresh } from './useConnectionRefresh';
@@ -165,7 +167,9 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
     const disconnect = (id: number, revokeRemote = true) => run('正在断开连接…', () => invoke<string>('disconnect_app_connection', { serverId: id, revokeRemote }));
     const enable = (id: number) => run('正在启用…', async () => { await invoke('toggle_mcp_server', { id, isEnabled: true }); });
 
+    const bindingContext = useContext(BindingContext);
     const onConnected = (id: number) => {
+        if (selection?.kind === 'app' && selection.connect) bindingContext?.connected(id);
         const isNew = !connectView?.connection;
         setConnectView(undefined); setTab('overview');
         if (isNew) setJustConnected(id);
@@ -206,7 +210,13 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
                 case 'connecting': return <Notice icon={<Loader2 className="animate-spin" />} title="等待浏览器授权"
                     actions={<Button size="sm" variant="outline" disabled={!!busy} onClick={() => continueAuthorization(connection)}>{busyIcon('正在打开授权页面…')}继续授权</Button>}>
                     在浏览器中完成登录后，这里会自动更新。没有看到授权页面时可以重新打开。</Notice>;
-                case 'auth_required': return <Notice tone="warn" icon={<AlertTriangle />} title="登录已失效，需要重新授权"
+                case 'auth_required':
+                    if (connection.definition.fields.some(field => field.query_param)) {
+                        return <Notice tone="warn" icon={<AlertTriangle />} title="需要重新填写凭据"
+                            actions={<Button size="sm" disabled={!!busy} onClick={() => reconnect(connection)}>重新填写</Button>}>
+                            {error ?? '连接已停用，保存新凭据后将重新验证。'}</Notice>;
+                    }
+                    return <Notice tone="warn" icon={<AlertTriangle />} title="登录已失效，需要重新授权"
                     actions={<Button size="sm" disabled={!!busy} onClick={() => reconnect(connection)}>{busyIcon('正在打开授权页面…') ?? <LogIn className="h-4 w-4" />}重新登录</Button>}>
                     {error ?? '连接已停用，助手暂时无法使用它的工具。'}</Notice>;
                 case 'disconnected': return connection.error
@@ -228,7 +238,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
         }
         if (isCustom && check?.error) return <Notice tone="error" icon={<AlertTriangle />} title={status?.label ?? '连接失败'}
             actions={<Button size="sm" disabled={!!busy} onClick={() => void verify(server.id)}>重新测试</Button>}>{check.error}</Notice>;
-        if (justConnected === server.id && !server.is_builtin && tab !== 'access') return <Notice icon={<Users />} title="下一步：选择可以使用它的助手"
+        if (!bindingContext?.targetId && justConnected === server.id && !server.is_builtin && tab !== 'access') return <Notice icon={<Users />} title="下一步：选择可以使用它的助手"
             actions={<Button size="sm" variant="outline" onClick={() => { setTab('access'); setJustConnected(undefined); }}>去授权</Button>}>
             请先在「工具」启用需要的工具，再选择允许使用它们的助手。</Notice>;
         return null;
@@ -315,7 +325,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
                 </button>;
             })}</div>
         </section>;
-    const endpoints = app && <CatalogEndpoints entries={[{ name: app.name, description: ['stdio','managed_cli','local_mcp'].includes(app.connection.transport) ? '本地程序' : app.connection.url }]} />;
+    const endpoints = app && <CatalogEndpoints entries={[{ name: app.name, description: ['stdio','managed_cli','local_mcp'].includes(app.connection.transport) ? '本地程序' : app.fields.some(field => field.kind === 'n8n_url') ? '连接时填写实例地址' : app.connection.url }]} />;
     const localActions = localMcp && app && server && !mobile && <div className="flex flex-wrap gap-2">
             {app.id === 'jianying' && server.is_enabled && !status?.attention && <Button size="sm" variant="outline" disabled={!!busy}
                 onClick={() => void run('正在查询草稿…', () => invoke<string>('check_jianying_drafts', { serverId: server.id }))}>
@@ -366,7 +376,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
 
     const accessContent = server && !server.is_builtin && <div className="flex flex-wrap gap-2">
         <ToolGrantsButton serverId={server.id} />
-        <AppAssistantAccess serverId={server.id} autoOpen={!mobile && tab === 'access'} />
+        {!bindingContext?.targetId && <AppAssistantAccess serverId={server.id} autoOpen={!mobile && tab === 'access'} />}
     </div>;
 
     const setAllTools = server && !server.is_builtin ? (enabled: boolean) => run('正在更新工具开关…', () =>
@@ -422,7 +432,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
             void invoke('delete_mcp_server', { id }).then(async () => { setRemoving(undefined); close(); await refresh(); toast.success('连接已删除'); })
                 .catch(e => { setRemoving(undefined); toast.error(String(e)); })
                 .finally(() => setBusy(''));
-        }} />;
+        }}>{removing && <Impact servers={[removing.id]} />}</ConfirmDialog>;
 
     return { tab, setTab, connectView, setConnectView, busy, setBusy, removing, setRemoving, justConnected, setJustConnected, catalogApp, matching, serverId, server, connection, app, localCli, pluginSource, official, pluginOverview, deviceSupported, check, status, serverTools, summary, isCustom, appSupported, quickConnect, cancelConnect, reset, go, close, run, startConnect, openPluginConnection, reconnect, continueAuthorization, verify, disconnect, enable, onConnected, title, subtitle, busyIcon, notice, menuActions, headerActions, appInfo, serverInfo, description, overview, connectViewContent, refreshDialog,
         primaryAction, testConnection, descriptionNode, builtinNote, unsupportedNotice, connectionsList, endpoints, localActions, pluginProps, includesContent, relatedSkills,

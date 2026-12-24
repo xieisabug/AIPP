@@ -111,7 +111,7 @@ export default function AppConnectForm({ app, connection, updateDefinition, onCo
                     : field.kind === 'boolean' ? null
                         : field.secret || field.kind === 'password'
                             ? <PasswordInput {...common} value={values[field.key] ?? ''} onChange={e => update(field.key, e.target.value)} autoComplete="off" />
-                            : <Input {...common} type={field.kind === 'number' ? 'number' : 'text'} value={values[field.key] ?? ''} onChange={e => update(field.key, e.target.value)} autoComplete="off" />}
+                            : <Input {...common} type={field.kind === 'number' ? 'number' : field.kind === 'n8n_url' ? 'url' : 'text'} value={values[field.key] ?? ''} onChange={e => update(field.key, e.target.value)} autoComplete="off" />}
                 {field.help && <p className="text-xs text-muted-foreground">{field.help}</p>}
             </div>;
         })}

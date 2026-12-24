@@ -2,7 +2,7 @@
 export const ASSISTANT_ADVANCED_FIELD_KEYS = [
     "max_tokens", "temperature", "top_p", "stream", "reasoning_effort",
     "dynamic_mcp_loading_enabled", "use_native_toolcall", "tool_review_mode",
-    "tool_review_model_hint", "workspace_config", "skills_config", "mcp_config",
+    "tool_review_model_hint", "workspace_config", "skills_config", "mcp_config", "assistant_app_entry",
     "acp_env_vars", "acp_additional_args", "codex_approval_policy", "codex_sandbox",
     "codex_approvals_reviewer", "claude_permission_mode", "antigravity_effort",
 ];

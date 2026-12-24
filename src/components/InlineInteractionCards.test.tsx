@@ -1,9 +1,38 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
-import { PreviewFileCard, type PreviewFileRequest } from "./InlineInteractionCards";
+import { AskUserQuestionCard, PreviewFileCard, type PreviewFileRequest } from "./InlineInteractionCards";
 import { MessageTurnContext } from "./conversation/messageTurnContext";
 import { clearMockHandler, mockInvokeHandler } from "@/__tests__/mocks/tauri";
+
+it.each(["打开浏览器", "拒绝"])("should send only the current web interaction decision when choosing %s", (label) => {
+    const onSubmit = vi.fn();
+    const onCancel = vi.fn();
+    render(<AskUserQuestionCard request={{ request_id: "web-id", questions: [],
+        webRequest: { origin: "https://example.org", server: "Runway", message: "确认账号" },
+    }} isOpen onSubmit={onSubmit} onCancel={onCancel} />);
+    expect(screen.getByText("https://example.org")).toBeVisible();
+    expect(screen.getByText("确认账号")).toBeVisible();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    if (label === "打开浏览器") {
+        expect(onSubmit).toHaveBeenCalledWith("web-id", {});
+        expect(onCancel).not.toHaveBeenCalled();
+    } else {
+        expect(onCancel).toHaveBeenCalledWith("web-id");
+        expect(onSubmit).not.toHaveBeenCalled();
+    }
+});
+
+it("should hide custom responses when the Codex question forbids them", () => {
+    render(<AskUserQuestionCard request={{ request_id: "q", questions: [{
+        header: "选项", question: "选哪个", multiSelect: false, isOther: false,
+        options: [{ label: "A", description: "" }, { label: "B", description: "" }],
+    }] }} isOpen onSubmit={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.queryByText("其他")).toBeNull();
+    expect(screen.getByText("A")).toBeVisible();
+});
 
 it.each(["tabs", "list", "grid"] as const)("should scroll a Markdown table and reveal its original file in %s mode", (viewMode) => {
     const report = {

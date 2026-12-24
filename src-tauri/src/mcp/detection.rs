@@ -59,6 +59,7 @@ mod auto_run_tests {
     #[test]
     fn test_builtin_ui_interaction_tools_auto_run_even_when_disabled_by_config() {
         let override_config = McpOverrideConfig {
+            initial_review_mode: None,
             all_tool_auto_run: Some(false),
             tool_auto_run: None,
             use_native_toolcall: None,

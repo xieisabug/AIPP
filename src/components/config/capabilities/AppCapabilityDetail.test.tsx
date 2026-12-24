@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
+import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import type { ContextType } from 'react';
+import { BindingContext } from './assistantBindings';
 import AppCapabilityDetail from './AppCapabilityDetail';
 import type { AppDetailProps } from '../apps/AppDetailSheet';
 
@@ -17,12 +20,12 @@ const builtin = { id: 7, name: '搜索工具', description: '搜索网页', comm
 const custom = { id: 8, name: '公司知识库', description: '已有配置', command: null, is_builtin: false, is_enabled: true, is_deletable: true, transport_type: 'http' };
 const definition = { id: 'notes', name: '笔记服务', version: '1', publisher: 'Example', category: '效率', description: '笔记', notice: '', platforms: ['windows'], fields: [], connection: { transport: 'http', url: 'https://example.com/mcp', auth: 'none' } };
 
-function renderDetail(selection: unknown, extra: Record<string, unknown> = {}) {
+function renderDetail(selection: unknown, extra: Record<string, unknown> = {}, context: ContextType<typeof BindingContext> = null) {
     const props = {
         checks: [], selection, onSelect: vi.fn(), apps: [], servers: [builtin, custom], connections: [], tools: new Map(),
         mobile: false, refresh: vi.fn(async () => {}), onOpenPluginManager: vi.fn(), ...extra,
     } as unknown as AppDetailProps;
-    return render(<AppCapabilityDetail {...props} />);
+    return render(<BindingContext.Provider value={context}><AppCapabilityDetail {...props} /></BindingContext.Provider>);
 }
 
 const blockOrder = (container: HTMLElement) => [...container.querySelectorAll('[data-block]')].map(node => node.getAttribute('data-block'));
@@ -52,6 +55,32 @@ describe('AppCapabilityDetail', () => {
         expect(screen.getByRole('button', { name: '复制分享配置' })).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: '删除连接' }));
         expect(await screen.findByText(/删除「公司知识库」的连接/)).toBeInTheDocument();
+    });
+
+    it('should copy only the catalog identity when sharing a query-authenticated connection', async () => {
+        const app = { ...definition, id: 'maps', connection: { ...definition.connection, auth: 'fields' },
+            fields: [{ key: 'api_key', label: 'Key', secret: true, kind: 'password', query_param: 'key' }] };
+        const connection = { server_id: 8, app_id: app.id, label: '地图', definition: app, status: 'available', config: {} };
+        renderDetail({ kind: 'server', serverId: 8 }, {
+            connections: [connection], servers: [{ ...custom, url: app.connection.url,
+                headers: JSON.stringify({ 'x-aipp-credential-ref': 'private-reference' }) }],
+        });
+        fireEvent.click(screen.getByRole('button', { name: '复制分享配置' }));
+        await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+        expect(JSON.parse(vi.mocked(writeText).mock.calls[0][0])).toEqual({ format: 'aipp.connection.v1', app: 'maps' });
+    });
+
+    it('shows only the assistants using this connection before a disconnect', async () => {
+        const connection = { server_id: 8, app_id: 'notes', label: '工作账号', definition, status: 'available', config: {} };
+        const context = {
+            assistants: [{ id: 1, name: '写作助手' }, { id: 2, name: '研究助手' }],
+            data: { connections: [connection], servers: [custom], checks: [], receipts: [],
+                usage: { servers: { 8: [2], 9: [1] }, skills: {} } },
+        } as unknown as ContextType<typeof BindingContext>;
+        renderDetail({ kind: 'server', serverId: 8 }, { connections: [connection] }, context);
+        fireEvent.click(screen.getByRole('button', { name: '断开连接' }));
+        expect(await screen.findByText('受影响的助手包括研究助手。')).toBeInTheDocument();
+        expect(invoke).not.toHaveBeenCalledWith('disconnect_app_connection', expect.anything());
     });
 
     it('renames the chosen connection without reconnecting, and allows retry after a failed save', async () => {

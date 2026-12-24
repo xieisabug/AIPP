@@ -9,7 +9,7 @@ async fn load(app: &AppHandle, reference: &str) -> Result<credentials::Credentia
 fn expired(value: &credentials::Credential) -> bool {
     value.oauth.as_ref().and_then(|o|o.expires_at).is_some_and(|t|t <= Utc::now().timestamp()+60)
 }
-pub(crate) async fn resolve(app: &AppHandle, reference: &str, endpoint: &str, server_id: i64) -> Result<HashMap<String,String>,String> {
+pub(crate) async fn resolve(app: &AppHandle, reference: &str, endpoint: &str, server_id: i64) -> Result<credentials::HttpBindings,String> {
     let credential = load(app,reference).await?;
     let settings = load_settings(app)?;
     if !expired(&credential) || settings.mode != SyncMode::SelfHosted {
@@ -76,7 +76,7 @@ pub(crate) async fn resolve(app: &AppHandle, reference: &str, endpoint: &str, se
         if pending { return Err("凭据已在本机刷新，但新密文上传尚未确认，请完成同步后重试".into()); }
     }
     let current = load(app,reference).await?;
-    if current.oauth.as_ref().is_some_and(|o| result.get("authorization") != Some(&format!("Bearer {}",o.access_token))) {
+    if current.oauth.as_ref().is_some_and(|o| result.headers.get("authorization") != Some(&format!("Bearer {}",o.access_token))) {
         return Err("刷新期间连接凭据已被另一设备更新，请重试".into());
     }
     Ok(result)

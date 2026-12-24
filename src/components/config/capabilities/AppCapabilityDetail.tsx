@@ -1,7 +1,9 @@
 import AgentPluginsConfig, { type PackOverview } from '../apps/AgentPluginsConfig';
 import SourceLink, { githubUrl } from './SourceLink';
 import AppAssistantAccess from '../apps/AppAssistantAccess';
-import { useEffect, useState, type ReactNode } from 'react';
+import AssistantList from './AssistantList';
+import { AddToAssistant, AssistantLink, BindingContext, connectionBinding, Impact } from './assistantBindings';
+import { useContext, useEffect, useState, type ReactNode } from 'react';
 import { Info, SlidersHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogTrigger, CompactDialogContent, CompactDialogHeader } from '@/components/ui/dialog';
@@ -17,6 +19,7 @@ import CapabilityDetail, { ManageItem, ManageNote, type DetailBlock } from './Ca
  */
 export default function AppCapabilityDetail(props: AppDetailProps) {
     const d = useAppDetail(props, { toolDialog: true });
+    const ctx = useContext(BindingContext);
     const [confirmDisconnect, setConfirmDisconnect] = useState(false);
     const { server, connection, app, tab, setTab } = d;
 
@@ -35,7 +38,15 @@ export default function AppCapabilityDetail(props: AppDetailProps) {
         ? <p className="flex items-center gap-2 text-sm text-muted-foreground"><Info className="h-4 w-4" />连接配置已移除。</p>
         : hasIntro && <div className="space-y-4">{d.descriptionNode}{d.builtinNote}{d.unsupportedNotice}{d.endpoints}{d.localActions}</div>;
 
-    const access = d.accessContent;
+    const enabled = server && ctx?.data.usage?.servers[server.id];
+    const access = server?.is_builtin && ctx && !ctx.targetId
+        ? <AssistantList title="查看助手" note="以下助手在普通聊天中显式启用了此工具。动态加载的助手也可能按需调用，管家模式沿用全局设置。"
+            rows={(enabled ?? []).map(id => ({ id, name: ctx.assistants.find(row => row.id === id)?.name ?? "助手 #" + id }))}>
+            {row => <div key={row.id} className="flex px-4 py-3 text-sm"><AssistantLink {...row} /></div>}
+        </AssistantList> : d.accessContent;
+    const binding = ctx && connectionBinding(ctx.data, server?.id, d.pluginSource);
+    const actions = ctx?.target && binding
+        ? <><AddToAssistant binding={binding} />{d.primaryAction}</> : d.primaryAction;
     const usage = (d.connectionsList || access) && <div className="space-y-6">{d.connectionsList}{access}</div>;
 
     const settings = server && <div className="space-y-4">
@@ -60,7 +71,7 @@ export default function AppCapabilityDetail(props: AppDetailProps) {
         { id: 'intro', title: '简介', content: intro },
         { id: 'usage', title: '使用情况', content: usage },
         { id: 'settings', title: '设置', content: settings },
-        { id: 'related', title: '相关', content: d.relatedSkills },
+        { id: 'related', title: '相关', content: !ctx?.targetId && d.relatedSkills },
     ];
 
     const info: [string, ReactNode][] = [
@@ -102,7 +113,7 @@ export default function AppCapabilityDetail(props: AppDetailProps) {
         const detailBlocks: DetailBlock[] = pack?.settings
             ? [{ id: 'settings', title: '设置', content: pack.settings }]
             : [...blocks, { id: 'includes', content: pack?.contents }];
-        if (standalone && pack.installed && !pack.settings && !pack.installed.preview.servers.length) {
+        if (standalone && pack.installed && !pack.settings && !pack.installed.preview.servers.length && !ctx?.targetId) {
             detailBlocks.unshift({ id: 'usage', title: '使用情况', content: <AppAssistantAccess pluginKey={pack.installed.preview.key} /> });
         }
         const maintenance = pack?.manage;
@@ -120,7 +131,7 @@ export default function AppCapabilityDetail(props: AppDetailProps) {
         </>;
         return <CapabilityDetail icon={icon} name={d.title} meta={standalone ? '能力包' : d.subtitle}
             tagline={standalone ? pack.description || d.official?.description : undefined}
-            actions={pack?.actions ? <>{d.primaryAction}{pack.actions}</> : d.primaryAction}
+            actions={pack?.actions ? <>{actions}{pack.actions}</> : actions}
             notice={<>{d.notice}{pack?.notice}</>} onBack={d.close} blocks={detailBlocks} info={rows}
             manage={management} />;
     };
@@ -130,7 +141,9 @@ export default function AppCapabilityDetail(props: AppDetailProps) {
             : renderDetail()}
         <ConfirmDialog isOpen={confirmDisconnect} title="断开连接" confirmText={d.disconnectDescription} confirmLabel="断开连接" busy={!!d.busy}
             onCancel={() => setConfirmDisconnect(false)}
-            onConfirm={() => { setConfirmDisconnect(false); if (connection) void d.disconnect(connection.server_id); }} />
+            onConfirm={() => { setConfirmDisconnect(false); if (connection) void d.disconnect(connection.server_id); }}>
+            {connection && <Impact servers={[connection.server_id]} />}
+        </ConfirmDialog>
         {d.renameDialog}
         {d.removeDialog}
         {d.refreshDialog}

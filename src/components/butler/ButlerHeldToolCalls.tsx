@@ -200,7 +200,7 @@ export function HeldToolCallCard({ call, review, showParameters = false }: { cal
 
             {review?.phase === "done" && review.verdict === "manual" && <ReviewModelHint />}
             <div className="mt-2">
-                <ApprovalActions source={{ call_id: call.call_id }} disabled={deciding !== null} actions={[
+                <ApprovalActions toolName={call.tool_name ?? undefined} source={{ call_id: call.call_id }} disabled={deciding !== null} actions={[
                     { role: "deny", busy: deciding === "reject", onClick: () => void decide("reject") },
                     { role: "allow", label: batchApprovalLabel(view.changes), busy: deciding === "execute", onClick: () => void decide("execute") },
                 ]} />

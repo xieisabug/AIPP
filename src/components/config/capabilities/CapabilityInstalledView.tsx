@@ -111,7 +111,8 @@ export default function CapabilityInstalledView({ model, searching = false, skil
                     <ul className="divide-y overflow-hidden rounded-xl border">
                         {model.apps.map((row) => (
                             <Row key={row.key} icon={<Icon item={row} />} name={row.name} badge={row.badge} onOpen={() => onOpenApp(row)}>
-                                {row.status.attention ? <AppStatusBadge status={row.status} /> : row.summary}
+                                {row.status.attention ? <AppStatusBadge status={row.status} /> : row.builtinCommand ?
+                                    `${row.status.label} · ${row.inUse} 个助手显式启用` : row.summary}
                             </Row>
                         ))}
                     </ul>

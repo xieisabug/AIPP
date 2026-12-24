@@ -1,3 +1,4 @@
+import { InstalledChoices, BindingContext, cardBinding, useAssistantBindings } from "./assistantBindings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { MoreHorizontal, Search } from "lucide-react";
@@ -5,7 +6,7 @@ import { toast } from "sonner";
 import type { AppDefinition } from "@/data/ConnectedApp";
 import type { MCPServerRequest, MCPServerTool } from "@/data/MCP";
 import { getQuickStartTemplates } from "@/data/MCPTemplates";
-import { skillSourceLabel, type ScannedSkill } from "@/data/Skill";
+import { skillSourceLabel, type OfficialSkill, type ScannedSkill } from "@/data/Skill";
 import { ConfigSheetBody } from "@/components/common/ConfigSaveFooter";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,7 +27,7 @@ import CapabilityStoreHome from "./CapabilityStoreHome";
 import SkillDetail from "./SkillDetail";
 import StoreSearchResults from "./StoreSearchResults";
 import { parseCapabilityRoute, type CapabilityRoute, type CapabilityView } from "./capabilityNav";
-import { officialIdentifiers, storeCardState, type OfficialSkill } from "./cardState";
+import { officialIdentifiers, storeCardState } from "./cardState";
 import { buildInstalledModel, type InstalledModel, type NeedItem } from "./installedModel";
 import type { StoreCard, StoreTab } from "./storeTypes";
 import { useCapabilityData } from "./useCapabilityData";
@@ -49,7 +50,7 @@ const VIEWS: { id: CapabilityView; name: string }[] = [{ id: "discover", name: "
 const matches = (query: string, ...texts: (string | undefined | null)[]) => texts.join(" ").toLowerCase().includes(query);
 
 /** 桌面端「能力」页（需求 306 P1）：发现 / 已安装两个视图，点开都是同一个详情。 */
-export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: CapabilitiesConfigProps) {
+export default function CapabilitiesConfig({ navigateTo, subNav, onSubNavConsumed }: CapabilitiesConfigProps) {
     const skillsAvailable = useFeatureAvailableOnPlatform("skills_manager");
     const tabs = useMemo<StoreTab[]>(() => skillsAvailable ? ["apps", "skills"] : ["apps"], [skillsAvailable]);
     const [route, setRoute] = useState<CapabilityRoute>(() => parseCapabilityRoute(subNav));
@@ -58,7 +59,7 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
     const [apps, setApps] = useState<AppDefinition[]>([]);
     const [tools, setTools] = useState<Map<number, MCPServerTool[]>>(new Map());
     const [installing, setInstalling] = useState<string | null>(null);
-    const [skillSource, setSkillSource] = useState<StoreCard>();
+    const [skillSource, setSkillSource] = useState<{ card: StoreCard; entry: OfficialSkill }>();
     const [dialog, setDialog] = useState<Dialog>(null);
     /** 「⋯」菜单里选了 MCP 模板时预填的配置；直接添加自定义连接时为空。 */
     const [mcpTemplate, setMcpTemplate] = useState<Partial<MCPServerRequest>>();
@@ -67,9 +68,13 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
     const listScroll = useRef(0);
     const detailRequest = useRef(0);
     const data = useCapabilityData(skillsAvailable);
+    const match = /^assistant-(\d+)$/.exec(route.anchor ?? "");
+    const targetId = match ? Number(match[1]) : undefined;
+    const bindings = useAssistantBindings(data, targetId, navigateTo);
 
     useEffect(() => {
         if (subNav === undefined) return;
+        setQuery("");
         setRoute(parseCapabilityRoute(subNav));
         setDetail(undefined);
         onSubNavConsumed?.();
@@ -94,14 +99,27 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
     const q = query.trim().toLowerCase();
     const visibleModel: InstalledModel = !q ? model : {
         needs: model.needs.filter((item) => matches(q, item.name, item.label)),
-        apps: model.apps.filter((row) => matches(q, row.name, row.description, row.badge)),
+        apps: model.apps.filter((row) => matches(q, row.name, row.description, row.badge, row.connection?.label, row.connection?.definition.name)),
         skills: model.skills.filter((row) => matches(q, row.name, row.description, skillSourceLabel(row))),
     };
 
-    const stateOf = useCallback((card: StoreCard) => storeCardState(card, {
+    const baseState = useCallback((card: StoreCard) => storeCardState(card, {
         servers: data.servers, connections: data.connections, checks: data.checks, receipts: data.receipts,
         skills: data.skills, usage: data.usage, officialSkills: data.officialSkills, installing,
     }), [data.servers, data.connections, data.checks, data.receipts, data.skills, data.usage, data.officialSkills, installing]);
+
+    const stateOf = (card: StoreCard) => {
+        const state = baseState(card);
+        if (!targetId || state.phase === "installing") return state;
+        const binding = cardBinding(card, data);
+        if (binding) {
+            const added = bindings.bound(binding);
+            return { ...state, assistantAction: added ? "已添加" : "添加到这个助手", disabled: added || !bindings.target || bindings.busy };
+        }
+        const label = card.kind === "skill" ? "安装并添加"
+            : card.kind === "app" && state.phase === "available" ? "连接并添加" : "查看详情";
+        return { ...state, assistantAction: label, disabled: !bindings.target || bindings.busy };
+    };
 
     const openCard = async (card: StoreCard, connect = false) => {
         if (card.kind === "skill") {
@@ -132,11 +150,16 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
             const entry = list.find((skill) => skill.id === card.id);
             if (!entry) throw new Error("没有找到这个技能，请刷新目录");
             if (!entry.source || entry.dirs?.length !== 1 || entry.dirs.some(d => data.skills.some(s => s.identifier === "agents:" + d.to))) {
-                setSkillSource(card);
+                setSkillSource({ card, entry });
                 setDialog("skill");
                 return;
             }
             await invoke("install_skill_archive_source", { source: entry.source, selections: entry.dirs.map(({ from, to }) => ({ from, to })), useProxy: false });
+            if (bindings.target) {
+                await bindings.bind({ skills: entry.dirs.map(d => `agents:${d.to}`) });
+                setDetail(undefined);
+                return;
+            }
             await data.reload();
             toast.success(`已安装「${card.name}」，接着选择给哪些助手用`);
             openDetail({ kind: "skill", identifier: `agents:${entry.dirs[0].to}`, card });
@@ -149,6 +172,13 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
 
     const primary = (card: StoreCard) => {
         const { phase } = stateOf(card);
+        if (targetId) {
+            const binding = cardBinding(card, data);
+            if (binding) { void bindings.bind(binding); return; }
+            if (card.kind === "skill") void installOfficial(card);
+            else void openCard(card, card.kind === "app" && phase === "available");
+            return;
+        }
         if (card.kind === "skill") { if (phase === "available") void installOfficial(card); else void openCard(card); return; }
         void openCard(card, card.kind === "app" && (phase === "available" || phase === "unconnected"));
     };
@@ -215,18 +245,24 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
         const skill = data.skills.find((item) => item.identifier === detail.identifier);
         const target = detail.card;
         return <SkillDetail key={detail.identifier ?? target?.id} skill={skill} card={target} onBack={closeDetail}
-            receipts={data.receipts} officialSkills={data.officialSkills}
             onInstall={target?.kind === "skill" ? () => void installOfficial(target) : undefined} installing={!!target && installing === target.id}
             onDeleted={() => { closeDetail(); void data.reload(); }} onOpenPack={() => openPackOf(skill)} />;
     };
 
     const needs = model.needs.length;
-    return <div ref={scroll} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background [scrollbar-gutter:stable] [&_button:enabled]:cursor-pointer" data-aipp-slot="capabilities-page">
+    return <BindingContext.Provider value={bindings}><div ref={scroll} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain bg-background [scrollbar-gutter:stable] [&_button:enabled]:cursor-pointer" data-aipp-slot="capabilities-page">
         <div className="config-page-top space-y-6 px-4 py-6 sm:px-6">
+            {targetId && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-foreground px-4 py-3 text-sm text-background">
+                <div>
+                    <p className="font-medium">{bindings.target ? `正在为「${bindings.target.name}」添加能力` : bindings.loadError || "正在核对助手信息"}</p>
+                    <p className="mt-1 text-xs opacity-80">可连续添加。普通聊天使用这里的授权，管家模式沿用全局设置。</p>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => navigateTo?.("assistant-config", String(targetId))}>完成，回到助手</Button>
+            </div>}
             <header className="flex flex-wrap items-center gap-3">
                 <h2 className="text-xl font-semibold tracking-tight">能力</h2>
                 <div className="ml-auto flex items-center gap-2">
-                    <div role="group" aria-label="视图" className="flex rounded-lg border p-0.5">
+                    {!targetId && <><div role="group" aria-label="视图" className="flex rounded-lg border p-0.5">
                         {VIEWS.map((view) => <button key={view.id} type="button" aria-pressed={route.view === view.id} onClick={() => switchView(view.id)}
                             className={cn("flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors",
                                 route.view === view.id ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground")}>
@@ -250,22 +286,25 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
                             <DropdownMenuItem onSelect={() => setDialog("json")}>从 JSON 导入连接</DropdownMenuItem>
                             <DropdownMenuItem onSelect={() => { setPluginSource(undefined); setDialog("plugins"); }}>管理能力包来源</DropdownMenuItem>
                         </DropdownMenuContent>
-                    </DropdownMenu>
+                    </DropdownMenu></>}
                 </div>
             </header>
             <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input className="pl-9" aria-label="搜索能力" placeholder={skillsAvailable ? "搜索应用和技能" : "搜索应用"} value={query}
+                <Input className="pl-9" aria-label="搜索能力" placeholder={bindings.target ? `搜索要添加给「${bindings.target.name}」的应用和技能` : skillsAvailable ? "搜索应用和技能" : "搜索应用"} value={query}
                     onChange={(e) => { setQuery(e.target.value); if (detail) closeDetail(); }} />
             </div>
             {data.error && <p role="alert" className="rounded-lg border border-destructive/30 px-4 py-3 text-sm text-destructive">{data.error}</p>}
 
+            {targetId && !detail && <InstalledChoices model={visibleModel} searching={!!q} skillsFirst={route.tab === "skills"}
+                onApp={serverId => openDetail({ kind: "app", selection: { kind: "server", serverId } })}
+                onSkill={identifier => openDetail({ kind: "skill", identifier })} />}
             {renderDetail()}
             <div className={cn(detail && "hidden")}>
                 {route.view === "discover"
                     ? q
                         ? <StoreSearchResults query={query} tabs={tabs} stateOf={stateOf} onOpen={(item) => void openCard(item)} onPrimary={primary} />
-                        : <CapabilityStoreHome key={route.tab ?? "home"} paused={!!detail || !!dialog} tabs={tabs} initialTab={route.tab}
+                        : <CapabilityStoreHome choosing={!!targetId} key={route.tab ?? "home"} paused={!!detail || !!dialog} tabs={tabs} initialTab={route.tab}
                             stateOf={stateOf} onOpen={(item) => void openCard(item)} onPrimary={primary} />
                     : data.loading
                         ? <div className="space-y-2" aria-busy>{[0, 1, 2].map((i) => <div key={i} className="h-16 animate-pulse rounded-lg bg-muted" />)}</div>
@@ -283,12 +322,16 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
             setApps((old) => [...old.filter((item) => item.id !== app.id), app]); setDialog(null);
             openDetail({ kind: "app", selection: { kind: "app", appId: app.id } });
         }} />
-        {skillsAvailable && <SkillInstallGuideDialog isOpen={dialog === "skill"} inspectOfficialId={skillSource?.id}
-            officialSkillIds={skillSource ? [skillSource.id] : undefined}
+        {skillsAvailable && <SkillInstallGuideDialog isOpen={dialog === "skill"} initialSkill={skillSource?.entry}
             onClose={() => { setDialog(null); setSkillSource(undefined); }}
             onSkillInstalled={identifiers => {
-                void data.reload();
-                if (skillSource && identifiers.length) openDetail({ kind: "skill", identifier: identifiers[0], card: skillSource });
+                if (skillSource && identifiers.length && bindings.target) {
+                    void bindings.bind({skills:identifiers});
+                    setDetail(undefined);
+                } else {
+                    void data.reload();
+                    if (skillSource && identifiers.length) openDetail({ kind: "skill", identifier: identifiers[0], card: skillSource.card });
+                }
             }} />}
         <Sheet open={dialog === "plugins"} onOpenChange={(open) => setDialog(open ? "plugins" : null)}>
             <SheetContent className="w-full overflow-hidden sm:max-w-3xl">
@@ -301,5 +344,5 @@ export default function CapabilitiesConfig({ subNav, onSubNavConsumed }: Capabil
                 </ConfigSheetBody>
             </SheetContent>
         </Sheet>
-    </div>;
+    </div></BindingContext.Provider>;
 }

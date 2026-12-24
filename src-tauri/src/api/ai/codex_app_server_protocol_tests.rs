@@ -102,7 +102,7 @@ fn handshake_steps() -> Vec<Value> {
     vec![
         json!({"expect":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
             "clientInfo":{"name":"aipp","title":"AIPP","version":env!("CARGO_PKG_VERSION")},
-            "capabilities":{"experimentalApi":true}
+            "capabilities":{"experimentalApi":true,"requiredHumanApproval":true,"mcpServerOpenaiFormElicitation":true}
         }}}),
         json!({"send":{"id":1,"result":{"userAgent":"fake-codex"}}}),
         json!({"expect":{"jsonrpc":"2.0","method":"initialized"}}),

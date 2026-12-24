@@ -129,6 +129,7 @@ fn enforce_butler_mcp_override(
 ) -> Option<McpOverrideConfig> {
     if is_butler_system_assistant_name(assistant_name) {
         let mut enforced = override_mcp_config.unwrap_or(McpOverrideConfig {
+            initial_review_mode: None,
             all_tool_auto_run: None,
             tool_auto_run: None,
             use_native_toolcall: None,
@@ -160,6 +161,7 @@ mod butler_mcp_override_tests {
     #[test]
     fn non_butler_override_is_left_unchanged() {
         let original = McpOverrideConfig {
+            initial_review_mode: None,
             all_tool_auto_run: Some(false),
             tool_auto_run: None,
             use_native_toolcall: Some(false),
@@ -2093,6 +2095,20 @@ pub async fn ask_ai(
         user_metadata.as_ref().map(|value| value.to_string()),
     )
     .await?;
+    #[cfg(desktop)]
+    if !remote_chat && relay_origin.is_none() && !confirmed_proposal
+        && assistant_detail.assistant.assistant_type.unwrap_or(0) == 0
+        && crate::mcp::chat_review::chat_window(window.label())
+    {
+        let initial = if request.conversation_id.is_empty() && request.assistant_id == actual_assistant_id {
+            override_mcp_config.as_ref().and_then(|c| c.initial_review_mode)
+        } else {
+            None
+        };
+        crate::mcp::chat_review::bind_local_turn(
+            &app_handle, actual_assistant_id, conversation_id, user_message_id, initial,
+        ).map_err(AppError::UnknownError)?;
+    }
     #[cfg(desktop)]
     if remote_chat {
         crate::host_bridge::chat::bind_message(&app_handle,conversation_id,user_message_id,request.conversation_id.is_empty()).await

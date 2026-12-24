@@ -33,7 +33,7 @@ interface AddAssistantDialogProps {
     /** 已加载插件：提供扩展配置字段与助手类型插件的自定义字段。 */
     pluginList?: LoadedPlugin[];
     /** 第三步里「去配置 MCP / Skills」的跳转；不传时打开设置窗口对应页面。 */
-    navigateTo?: (menuKey: string) => void;
+    navigateTo?: (menuKey: string, subNav?: string) => void;
 }
 
 type Step = 1 | 2 | 3;
@@ -59,11 +59,12 @@ async function saveAppearance(id: number, appearance: ButlerAppearance) {
     });
 }
 
-async function openConfigMenu(menu: string, mobile: boolean) {
+async function openConfigMenu(menu: string, mobile: boolean, subNav?: string) {
     if (mobile) {
         navigateMobileConfig(menu);
         return;
     }
+    if (subNav) return invoke("open_config_window", { navigation: { menu, subNav } });
     await invoke("open_config_window");
     window.setTimeout(() => { void emit("config-navigate-to", { menu }); }, 50);
 }
@@ -162,8 +163,8 @@ const WizardContent: React.FC<Omit<AddAssistantDialogProps, "triggerButtonProps"
     };
 
     // 第三步里的跳转先完成向导，避免离开页面时把助手当成未完成删掉
-    const navigateRef = useRef<(menu: string) => void>(() => {});
-    const stableNavigate = useCallback((menu: string) => navigateRef.current(menu), []);
+    const navigateRef = useRef<(menu: string, subNav?: string) => void>(() => {});
+    const stableNavigate = useCallback((menu: string, subNav?: string) => navigateRef.current(menu, subNav), []);
     const editor = useAssistantSetupEditor(draft?.detail ?? null, pluginList, stableNavigate);
 
     const goToAppearance = async () => {
@@ -236,11 +237,11 @@ const WizardContent: React.FC<Omit<AddAssistantDialogProps, "triggerButtonProps"
             setBusy(false);
         }
     };
-    navigateRef.current = (menu: string) => {
+    navigateRef.current = (menu: string, subNav?: string) => {
         void finish().then((done) => {
             if (!done) return;
-            if (navigateTo) navigateTo(menu);
-            else openConfigMenu(menu, isMobilePlatform).catch((error) => toast.error(`打开设置失败：${errorText(error)}`));
+            if (navigateTo) subNav ? navigateTo(menu, subNav) : navigateTo(menu);
+            else openConfigMenu(menu, isMobilePlatform, subNav).catch((error) => toast.error(`打开设置失败：${errorText(error)}`));
         });
     };
 

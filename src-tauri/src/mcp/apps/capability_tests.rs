@@ -23,6 +23,25 @@ fn rows_of(conn: &Connection, assistant: i64) -> i64 {
 }
 
 #[test]
+fn adding_skills_only_changes_target_and_preserves_priorities() {
+    let conn = conn();
+    conn.execute_batch("INSERT INTO assistant_skill_config(assistant_id,skill_identifier,is_enabled,priority)
+        VALUES(1,'agents:pdf',1,4),(2,'agents:pdf',0,9),(2,'agents:notes',1,3);").unwrap();
+    let skills = ids(&["agents:pdf", "agents:docx"]);
+    add_assistant_skills(&conn, 2, &skills).unwrap();
+    add_assistant_skills(&conn, 2, &skills).unwrap();
+    assert_eq!(enabled(&conn, &ids(&["agents:pdf"])), vec![1, 2]);
+    assert_eq!(enabled(&conn, &skills), vec![2]);
+    assert_eq!(enabled(&conn, &ids(&["agents:notes"])), vec![2]);
+    let priority: i64 = conn.query_row("SELECT priority FROM assistant_skill_config
+        WHERE assistant_id=2 AND skill_identifier='agents:pdf'", [], |row| row.get(0)).unwrap();
+    assert_eq!(priority, 9);
+    assert!(add_assistant_skills(&conn, 9, &skills).is_err());
+    assert!(add_assistant_skills(&conn, 3, &ids(&["agents:pdf", "bad"])).is_err());
+    assert_eq!(rows_of(&conn, 3), 0);
+}
+
+#[test]
 fn binding_replaces_selection_without_adding_rows_for_others() {
     let conn = conn();
     let skills = ids(&["aipp:pdf", "aipp:docx"]);
@@ -71,7 +90,7 @@ fn usage_counts_explicit_enabled_rows_of_existing_assistants() {
 
 #[test]
 fn store_urls_validate_tab_and_sort() {
-    let base_query = if cfg!(desktop) { "lang=zh-CN&local_mcp=1" } else { "lang=zh-CN" };
+    let base_query = if cfg!(desktop) { "lang=zh-CN&local_mcp=1&mcp_query=1&mcp_instance=1" } else { "lang=zh-CN" };
     let home = home_url().unwrap();
     assert_eq!(home.as_str(), format!("{STORE_URL}/home?{base_query}"));
     let url = page_url("skills", Some("creative"), Some("newest"), Some("  视频 剪辑 "), Some(24), Some("v9")).unwrap();

@@ -2431,7 +2431,8 @@ async fn execute_mcp_tool_call_on_current_thread(
     }
 
     if !is_retry {
-        if let Err(error) = super::tool_grants::verify_call(&app_handle,&db,&tool_call,&server) {
+        if let Err(error) = super::tool_grants::verify_call(&app_handle,&db,&tool_call,&server)
+            .and_then(|_| super::chat_review::verify(&app_handle, &db, &tool_call, &server)) {
             return handle_tool_execution_result(&app_handle,&state,&feature_config_state,&window,call_id,tool_call,
                 Err(error),is_retry,trigger_continuation).await;
         }

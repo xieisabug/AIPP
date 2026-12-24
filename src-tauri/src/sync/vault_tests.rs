@@ -18,7 +18,7 @@ fn db() -> Connection {
     init(&db).unwrap(); db
 }
 fn credential() -> crate::mcp::apps::credentials::Credential {
-    crate::mcp::apps::credentials::Credential { server_id: 17, endpoint:"https://example.com/mcp".into(),
+    crate::mcp::apps::credentials::Credential { query: [("key".into(), "test+&=%secret".into())].into(), server_id: 17, endpoint:"https://example.com/mcp".into(),
         headers: HashMap::from([("authorization".into(),"Bearer private-test-value".into()),
             ("x-workspace".into(),"workspace-test".into()), ("x-service-key".into(),"another-private-value".into())]), oauth: None }
 }
@@ -30,11 +30,12 @@ fn test_vault_rekeys_local_credentials_with_provider_key() {
     let reference = Uuid::new_v4().to_string();
     write_with(&db,&old,&reference,&credential()).unwrap();
     let before: String = db.query_row("SELECT value FROM credential_vault",[],|r|r.get(0)).unwrap();
-    assert!(!before.contains("private-test-value"));
+    assert!(!before.contains("private-test-value") && !before.contains("test+&=%secret"));
     let new = secrets::prepare_passphrase(&db,"shared-password",false).unwrap();
     switch(&db,&store,Some(&old),&new).unwrap();
     assert!(active(&db,&store).unwrap().unwrap().record == new.record);
     assert_eq!(read_with(&db,&new,&reference).unwrap().unwrap().headers,credential().headers);
+    assert_eq!(read_with(&db,&new,&reference).unwrap().unwrap().query,credential().query);
     assert!(read_with(&db,&old,&reference).is_err());
     let restored = secrets::prepare_passphrase(&db,"shared-password",false).unwrap();
     assert_eq!(read_with(&db,&restored,&reference).unwrap().unwrap().endpoint,credential().endpoint);

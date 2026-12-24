@@ -1,23 +1,12 @@
 import type { AppConnection } from "@/data/ConnectedApp";
 import type { MCPServer } from "@/data/MCP";
-import type { ScannedSkill } from "@/data/Skill";
+import type { OfficialSkill, ScannedSkill } from "@/data/Skill";
 import type { Receipt } from "../apps/AgentPluginsConfig";
 import { displayStatus } from "../apps/appStatus";
 import type { ConnectionCheck } from "../apps/connectionManagement";
 import type { CardState } from "./CapabilityCard";
 import { sameSource, type CapabilityUsage } from "./installedModel";
 import type { StoreCard } from "./storeTypes";
-
-/** `fetch_official_skills` 的条目：安装用 source + dirs。 */
-export interface OfficialSkill {
-    id: string;
-    name: string;
-    description: string;
-    version?: string | null;
-    source?: { type?: string; repo?: string | null; url?: string | null } | null;
-    source_url?: string | null;
-    dirs?: { from: string; to: string }[] | null;
-}
 
 /** 官方技能装到 `~/.agents/skills/<to>`，扫描出来的 identifier 是 `agents:<to>`；目录还没取到时按 id 猜。 */
 export function officialIdentifiers(id: string, official?: OfficialSkill[]): string[] {

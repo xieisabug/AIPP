@@ -33,8 +33,8 @@ async fn test_external_http_app_contract() {
     let values = def.fields.iter().filter(|f| f.secret).map(|f| (f.key.clone(), "mock-secret".to_owned())).collect();
     let (config, bound) = def.configuration(&values).unwrap();
     assert!(config.values().all(|v| v != "mock-secret"));
-    let redactor = http_transport::ResponseRedactor::new(http_transport::secret_header_values(&bound, Some(&def.secret_headers())).into_iter());
-    let header_map = reqwest::header::HeaderMap::try_from(&bound).unwrap();
+    let redactor = http_transport::ResponseRedactor::new(http_transport::secret_header_values(&bound.headers, Some(&def.secret_headers())).into_iter());
+    let header_map = reqwest::header::HeaderMap::try_from(&bound.headers).unwrap();
     let client = reqwest::Client::builder().default_headers(header_map).no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
     let api = def.connection.http_api.unwrap();
     let mut covered = HashSet::new();
@@ -58,7 +58,7 @@ async fn test_external_http_app_contract() {
                 let (name,value) = line.split_once(':').unwrap();
                 headers.insert(name.to_ascii_lowercase(),value.trim().to_owned());
             }
-            for (key, value) in &bound { assert_eq!(&headers[key], value); }
+            for (key, value) in &bound.headers { assert_eq!(&headers[key], value); }
             let len = headers.get("content-length").map(|v| v.parse().unwrap()).unwrap_or(0);
             let mut body = vec![0;len];
             reader.read_exact(&mut body).await.unwrap();

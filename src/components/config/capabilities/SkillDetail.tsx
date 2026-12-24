@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { AddToAssistant, BindingContext } from "./assistantBindings";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -11,16 +12,12 @@ import CapabilityDetail, { ManageItem, ManageNote, type DetailBlock } from "./Ca
 import SkillBindingEditor, { type AssistantBinding } from "./SkillBindingEditor";
 import { catalogFallback, installedSkillSource } from "./catalogFallbacks";
 import SourceLink, { githubUrl } from "./SourceLink";
-import type { Receipt } from "../apps/AgentPluginsConfig";
-import type { OfficialSkill } from "./cardState";
 import type { StoreCard } from "./storeTypes";
 
 export interface SkillDetailProps {
     /** 本机已安装的技能；没有时按目录条目显示未安装状态。 */
     skill?: ScannedSkill;
     card?: StoreCard;
-    receipts?: Receipt[];
-    officialSkills?: OfficialSkill[] | null;
     onBack: () => void;
     onInstall?: () => void;
     installing?: boolean;
@@ -30,7 +27,7 @@ export interface SkillDetailProps {
     onOpenPack?: () => void;
 }
 
-export default function SkillDetail({ skill, card, receipts, officialSkills, onBack, onInstall, installing = false, onDeleted, onOpenPack }: SkillDetailProps) {
+export default function SkillDetail({ skill, card, onBack, onInstall, installing = false, onDeleted, onOpenPack }: SkillDetailProps) {
     const [content, setContent] = useState<string>();
     const [compatibility, setCompatibility] = useState<string>();
     const [bindings, setBindings] = useState<AssistantBinding[]>();
@@ -58,18 +55,19 @@ export default function SkillDetail({ skill, card, receipts, officialSkills, onB
     const pack = isPackSkill(skill);
     const inUse = bindings?.filter((row) => row.enabled) ?? [];
 
-    const { preview, catalogId } = installedSkillSource(identifier ?? "", receipts);
+    const ctx = useContext(BindingContext);
+    const { preview, catalogId } = installedSkillSource(identifier ?? "", ctx?.data?.receipts);
     const id = card?.id ?? catalogId;
     const fallback = catalogFallback(id);
-    const official = officialSkills?.find(item => item.id === id);
+    const official = ctx?.data?.officialSkills?.find(item => item.id === id);
     const repo = preview?.source.repo ?? card?.source?.repo ?? official?.source?.repo ?? fallback?.repo;
     const url = githubUrl(repo, preview?.revision ?? card?.source?.git_ref, preview?.source.path ?? card?.source?.path)
         ?? official?.source_url;
-    const actions = skill
-        ? null
+    const titleAction = skill
+        ? ctx?.target && <AddToAssistant binding={{ skills: [skill.identifier] }} />
         : onInstall && <Button size="sm" disabled={installing} onClick={onInstall}>
             {installing && <Loader2 className="h-4 w-4 animate-spin" />}
-            {installing ? "正在安装…" : "安装"}
+            {installing ? "正在安装…" : ctx?.target ? "安装并添加" : "安装"}
         </Button>;
 
     const contents = card?.skill_contents && Object.keys(card.skill_contents).length ? card.skill_contents : fallback?.skill_contents;
@@ -91,7 +89,7 @@ export default function SkillDetail({ skill, card, receipts, officialSkills, onB
         },
         {
             id: "usage", title: "使用情况",
-            content: identifier && <SkillBindingEditor identifiers={[identifier]} onLoaded={setBindings} />,
+            content: !ctx?.targetId && identifier && <SkillBindingEditor identifiers={[identifier]} onLoaded={setBindings} />,
         },
         {
             id: "settings", title: "说明文件",
@@ -124,8 +122,8 @@ export default function SkillDetail({ skill, card, receipts, officialSkills, onB
             </>
             : <>
                 <ManageItem onClick={() => void invoke("open_skill_parent_folder", { filePath: skill.file_path }).catch((e) => toast.error(`打开文件夹失败：${e}`))}>打开目录</ManageItem>
-                <ManageItem danger disabled={deleting || !bindings} onClick={() => setConfirmDelete(true)}
-                    hint={inUse.length ? `${inUse.length} 个助手在用` : undefined}>删除</ManageItem>
+                {!ctx?.targetId && <ManageItem danger disabled={deleting || !bindings} onClick={() => setConfirmDelete(true)}
+                    hint={inUse.length ? `${inUse.length} 个助手在用` : undefined}>删除</ManageItem>}
             </>;
 
     const remove = async () => {
@@ -150,7 +148,7 @@ export default function SkillDetail({ skill, card, receipts, officialSkills, onB
                 name={name}
                 tagline={examples.length ? description : undefined}
                 meta={["技能", source].filter(Boolean).join(" · ")}
-                actions={actions}
+                titleAction={titleAction}
                 onBack={onBack}
                 blocks={blocks}
                 info={info}

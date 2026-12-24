@@ -763,7 +763,7 @@ const McpToolCall: React.FC<McpToolCallProps> = ({
             </div>
             {pendingApproval && (
                 <div className="mt-2">
-                    <ApprovalActions source={effectiveCallId && !isReviewing ? { call_id: effectiveCallId } : undefined} disabled={isRejecting} actions={[
+                    <ApprovalActions toolName={toolName} source={effectiveCallId && !isReviewing ? { call_id: effectiveCallId } : undefined} disabled={isRejecting} actions={[
                         canReject && { role: "deny", onClick: handleReject },
                         { role: "allow", label: batchApprovalLabel(approvalView?.changes), onClick: handleExecute },
                     ]} />

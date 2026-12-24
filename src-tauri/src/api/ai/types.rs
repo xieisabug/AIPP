@@ -4,6 +4,9 @@ use std::collections::HashMap;
 // MCP配置覆盖
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct McpOverrideConfig {
+    /// Only consumed when the desktop composer creates a new conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_review_mode: Option<crate::mcp::chat_review::Mode>,
     // 覆盖所有工具的自动运行配置（优先级高于tool_auto_run）
     pub all_tool_auto_run: Option<bool>,
     // 覆盖特定工具的自动运行配置

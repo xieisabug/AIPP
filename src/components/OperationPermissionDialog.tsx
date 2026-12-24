@@ -320,11 +320,13 @@ function permissionContent(request: AcpPermissionRequest): PermissionContent {
         return mcpContent(parsed.serverName, parsed._meta);
     }
     const { reason, message, threadId, turnId, itemId, approvalId, availableDecisions, ...args } = parsed;
-    const command = request.kind === "item/commandExecution/requestApproval" || typeof args.command === "string";
-    const file = request.kind === "item/fileChange/requestApproval";
+    const command = request.kind === "item/commandExecution/requestApproval" || request.kind === "execCommandApproval" || typeof args.command === "string";
+    const file = request.kind === "item/fileChange/requestApproval" || request.kind === "applyPatchApproval";
     const view = describeToolCall(command ? "执行命令" : file ? "文件变更" : "申请权限", args);
     const purpose = reason || message || request.title;
     if (typeof purpose === "string" && purpose !== args.command) view.purpose = purpose;
+    if (command && args.kind === "writeStdin") return { view, question: "允许向正在运行的终端输入内容吗？" };
+    if (command && args.kind === "humanCommand") return { view, question: "此命令需要你本人确认，允许运行吗？" };
     return { view, question: command ? "允许运行命令吗？" : file ? "允许修改文件吗？" : "允许授予这些权限吗？" };
 }
 

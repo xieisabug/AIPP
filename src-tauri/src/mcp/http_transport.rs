@@ -11,27 +11,31 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[path = "http_query.rs"]
+mod query;
+use query::QueryAuth;
+
 /// Raised when the MCP server rejects the request at the HTTP layer (401). It is a typed signal on the
 /// transport, so a tool result or JSON-RPC error that merely *mentions* "401" can never disable a connection.
 #[derive(Clone, Default)]
-pub(crate) struct AuthSignal(Arc<AtomicBool>);
+pub(crate) struct AuthSignal { rejected: Arc<AtomicBool>, query: bool }
 
 impl AuthSignal {
-    pub(crate) fn rejected(&self) -> bool { self.0.load(Ordering::SeqCst) }
+    pub(crate) fn rejected(&self) -> bool { self.rejected.load(Ordering::SeqCst) }
 }
 
 /// rmcp's reqwest client turns a 401 into an error that the transport worker only logs; callers just see
 /// "connection closed". Wrapping the client is the only place the status is still observable.
 #[derive(Clone)]
-pub(crate) struct AuthAwareClient { inner: reqwest::Client, signal: AuthSignal }
+pub(crate) struct AuthAwareClient { inner: reqwest::Client, signal: AuthSignal, query: Option<Arc<QueryAuth>> }
 
 impl AuthAwareClient {
     pub(crate) fn new(inner: reqwest::Client) -> (Self, AuthSignal) {
         let signal = AuthSignal::default();
-        (Self { inner, signal: signal.clone() }, signal)
+        (Self { inner, signal: signal.clone(), query: None }, signal)
     }
     fn observe<T>(&self, result: &Result<T, StreamableHttpError<reqwest::Error>>) {
-        if result.as_ref().err().is_some_and(is_auth_rejection) { self.signal.0.store(true, Ordering::SeqCst); }
+        if result.as_ref().err().is_some_and(is_auth_rejection) { self.signal.rejected.store(true, Ordering::SeqCst); }
     }
 }
 
@@ -47,17 +51,26 @@ impl StreamableHttpClient for AuthAwareClient {
     type Error = reqwest::Error;
     async fn post_message(&self, uri: Arc<str>, message: ClientJsonRpcMessage, session_id: Option<Arc<str>>, auth_header: Option<String>, custom_headers: HashMap<HeaderName, HeaderValue>)
         -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        if let Some(query) = &self.query {
+            return query.post(self, &uri, message, session_id, custom_headers).await;
+        }
         let result = self.inner.post_message(uri, message, session_id, auth_header, custom_headers).await;
         self.observe(&result);
         result
     }
     async fn delete_session(&self, uri: Arc<str>, session_id: Arc<str>, auth_header: Option<String>) -> Result<(), StreamableHttpError<Self::Error>> {
+        if let Some(query) = &self.query {
+            return query.delete(self, &uri, &session_id).await;
+        }
         let result = self.inner.delete_session(uri, session_id, auth_header).await;
         self.observe(&result);
         result
     }
     async fn get_stream(&self, uri: Arc<str>, session_id: Arc<str>, last_event_id: Option<String>, auth_header: Option<String>)
         -> Result<BoxedSseResponse, StreamableHttpError<Self::Error>> {
+        if let Some(query) = &self.query {
+            return query.get(self, &uri, &session_id, last_event_id).await;
+        }
         let result = self.inner.get_stream(uri, session_id, last_event_id, auth_header).await;
         self.observe(&result);
         result
@@ -74,8 +87,9 @@ pub(crate) const AUTH_REJECTED_MESSAGE: &str = "服务返回 HTTP 401，拒绝�
 /// front of the (already redacted) error. Without a 401 the error is returned unchanged and nothing is recorded.
 pub(crate) fn explain_failure(app: &tauri::AppHandle, server: &MCPServer, signal: &AuthSignal, error: String) -> String {
     if !signal.rejected() { return error; }
-    super::apps::record_auth_failure(app, server, AUTH_REJECTED_MESSAGE);
-    format!("{AUTH_REJECTED_MESSAGE}：{error}")
+    let reason = if signal.query { query::REJECTED } else { AUTH_REJECTED_MESSAGE };
+    super::apps::record_auth_failure(app, server, reason);
+    format!("{reason}：{error}")
 }
 
 pub(crate) async fn configured_http_builder(app: &tauri::AppHandle, server: &MCPServer) -> Result<reqwest::ClientBuilder, String> {
@@ -152,14 +166,30 @@ pub(crate) async fn create_authenticated_http_transport(
     server: &MCPServer,
     builder: reqwest::ClientBuilder,
 ) -> Result<(AppHttpTransport, ResponseRedactor, AuthSignal), String> {
-    let (client, url, redactor) = authenticated_client(app, server, builder).await?;
-    let (client, signal) = AuthAwareClient::new(client);
-    Ok((StreamableHttpClientTransport::with_client(client, StreamableHttpClientTransportConfig::with_uri(url)), redactor, signal))
+    let (client, url, redactor, query) = resolve_client(app, server, builder).await?;
+    Ok(transport(client, url, redactor, query))
+}
+
+fn transport(client: reqwest::Client, url: String, redactor: ResponseRedactor, query: Option<QueryAuth>)
+    -> (AppHttpTransport, ResponseRedactor, AuthSignal) {
+    let (mut client, _) = AuthAwareClient::new(client);
+    client.signal.query = query.is_some();
+    client.query = query.map(Arc::new);
+    let signal = client.signal.clone();
+    (StreamableHttpClientTransport::with_client(client, StreamableHttpClientTransportConfig::with_uri(url)), redactor, signal)
 }
 
 pub(crate) async fn authenticated_client(
     app: &tauri::AppHandle, server: &MCPServer, builder: reqwest::ClientBuilder,
 ) -> Result<(reqwest::Client, String, ResponseRedactor), String> {
+    let (client, url, redactor, query) = resolve_client(app, server, builder).await?;
+    if query.is_some() { return Err("查询凭据只能用于远程 MCP".into()); }
+    Ok((client, url, redactor))
+}
+
+async fn resolve_client(
+    app: &tauri::AppHandle, server: &MCPServer, builder: reqwest::ClientBuilder,
+) -> Result<(reqwest::Client, String, ResponseRedactor, Option<QueryAuth>), String> {
     let mut headers: std::collections::HashMap<String, String> = match server.headers.as_deref().filter(|v| !v.trim().is_empty()) {
         Some(raw) => serde_json::from_str(raw).map_err(|_| "Invalid MCP HTTP headers: expected string values")?,
         None => Default::default(),
@@ -171,7 +201,7 @@ pub(crate) async fn authenticated_client(
         let (server, secrets) = match &resolved { Some((server, secrets)) => (server, secrets.as_slice()), None => (server, &[][..]) };
         let (client, url) = build_plain_client(server, builder, secrets)?;
         let redactor = crate::vault::executor::redactor_for(secrets.iter().cloned());
-        return Ok((client, url, redactor));
+        return Ok((client, url, redactor, None));
     }
     if keys.len() != 1 { return Err("连接包含重复凭据引用".into()); }
     let reference = headers.remove(&keys[0]).unwrap();
@@ -185,8 +215,25 @@ pub(crate) async fn authenticated_client(
         }
     };
     let secret_names = super::apps::secret_header_names(app, server.id);
-    let redactor = ResponseRedactor::new(secret_header_values(&secrets, secret_names.as_ref()).into_iter());
-    for (key, value) in secrets {
+    let url = server.url.clone().ok_or("连接缺少服务地址")?;
+    if !secrets.query.is_empty() && server.transport_type != "http" {
+        return Err("查询凭据只能用于远程 MCP".into());
+    }
+    build_managed_client(builder, url, headers, secrets, secret_names.as_ref())
+}
+
+fn build_managed_client(
+    builder: reqwest::ClientBuilder, url: String, mut headers: HashMap<String, String>,
+    secrets: super::apps::credentials::HttpBindings, secret_names: Option<&HashSet<String>>,
+) -> Result<(reqwest::Client, String, ResponseRedactor, Option<QueryAuth>), String> {
+    let mut sensitive = secret_header_values(&secrets.headers, secret_names);
+    let query = if secrets.query.is_empty() {
+        None
+    } else {
+        Some(QueryAuth::new(&url, secrets.query, &mut sensitive)?)
+    };
+    let redactor = ResponseRedactor::new(sensitive.into_iter());
+    for (key, value) in secrets.headers {
         headers.retain(|existing, _| !existing.eq_ignore_ascii_case(&key));
         headers.insert(key, value);
     }
@@ -200,7 +247,7 @@ pub(crate) async fn authenticated_client(
     }
     let client = builder.redirect(reqwest::redirect::Policy::none()).default_headers(header_map).build()
         .map_err(|_| "无法创建应用 HTTP 客户端")?;
-    Ok((client, server.url.clone().ok_or("连接缺少服务地址")?, redactor))
+    Ok((client, url, redactor, query))
 }
 
 #[derive(Clone, Default)]
@@ -307,3 +354,7 @@ impl RedactionStream {
     pub(crate) fn finish(&mut self) -> String { self.redactor.clean(&std::mem::take(&mut self.pending)) }
     pub(crate) fn finish_truncated(&mut self) -> String { self.redactor.clean_truncated(&std::mem::take(&mut self.pending)) }
 }
+
+#[cfg(test)]
+#[path = "http_query_tests.rs"]
+mod http_query_tests;

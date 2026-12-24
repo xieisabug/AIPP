@@ -27,6 +27,7 @@ export interface StoreActions {
 export interface CapabilityStoreHomeProps extends StoreActions {
     /** 搜索中、从助手进入或有弹窗时暂停轮播。 */
     paused?: boolean;
+    choosing?: boolean;
     /** 可见的标签页；技能管理不可用时只剩应用。 */
     tabs?: StoreTab[];
     /** 深链接指定的标签页：打开时选中并滚到标签页区。 */
@@ -198,7 +199,7 @@ export function StoreTabsSection({ home, generation, view, tabs, onViewChange, o
 }
 
 /** 设计稿 §4.2「发现」首页：精选轮播 → 专题卡 → 排行榜 → 类型标签页。 */
-export default function CapabilityStoreHome({ paused = false, tabs = ['apps', 'skills'], initialTab, stateOf, onOpen, onPrimary }: CapabilityStoreHomeProps) {
+export default function CapabilityStoreHome({ paused = false, choosing = false, tabs = ['apps', 'skills'], initialTab, stateOf, onOpen, onPrimary }: CapabilityStoreHomeProps) {
     const { home, error, loading, reload, generation } = useStoreHome();
     const [view, setView] = useState<TabView>({ tab: initialTab && tabs.includes(initialTab) ? initialTab : tabs[0], sort: 'recommended' });
     const tabsRef = useRef<HTMLDivElement>(null);
@@ -206,10 +207,10 @@ export default function CapabilityStoreHome({ paused = false, tabs = ['apps', 's
     // 深链接指定了标签页（如旧「应用与工具」入口）：首页数据到了以后滚到标签页区。
     const scrolledToInitial = useRef(false);
     useEffect(() => {
-        if (!initialTab || !home || scrolledToInitial.current) return;
+        if (choosing || !initialTab || !home || scrolledToInitial.current) return;
         scrolledToInitial.current = true;
         tabsRef.current?.scrollIntoView?.({ block: 'start' });
-    }, [initialTab, home]);
+    }, [choosing, initialTab, home]);
 
     const jump = (next: TabView) => {
         setView(next);
@@ -228,9 +229,11 @@ export default function CapabilityStoreHome({ paused = false, tabs = ['apps', 's
     const featured = home.featured.filter(slide => tabs.includes(slide.item.tab));
     const topics = home.topics.filter(topic => tabs.includes(topic.target.tab));
     return <div className="space-y-8" data-aipp-slot="capability-store-home">
-        <FeaturedCarousel slides={featured} paused={paused} {...actions} />
-        <TopicRow topics={topics} home={home} onSelect={topic => jump({ tab: topic.target.tab, category: topic.target.category, sort: topic.target.sort ?? 'recommended' })} />
-        <Rankings home={home} tabs={tabs} {...actions} onJump={(tab, sort) => jump({ tab, sort })} />
+        {!choosing && <>
+            <FeaturedCarousel slides={featured} paused={paused} {...actions} />
+            <TopicRow topics={topics} home={home} onSelect={topic => jump({ tab: topic.target.tab, category: topic.target.category, sort: topic.target.sort ?? 'recommended' })} />
+            <Rankings home={home} tabs={tabs} {...actions} onJump={(tab, sort) => jump({ tab, sort })} />
+        </>}
         <div ref={tabsRef} className="scroll-mt-4">
             <StoreTabsSection home={home} generation={generation} view={tabs.includes(view.tab) ? view : { tab: tabs[0], sort: view.sort }} tabs={tabs}
                 onViewChange={setView} onCatalogChanged={() => void reload()} {...actions} />

@@ -23,6 +23,26 @@ describe('AppConnectForm', () => {
         expect(openUrl).toHaveBeenCalledWith(keyUrl);
         expect(invoke).not.toHaveBeenCalled();
     });
+    it('sends the user-entered instance address and a separate token to the connection command', async () => {
+        vi.mocked(invoke).mockResolvedValueOnce({ server_id: 43, authorization_url: null });
+        const fields: AppDefinition['fields'] = [
+            { key: 'instance', label: '实例 MCP 地址', kind: 'n8n_url', required: true },
+            ...app.fields,
+        ];
+        render(<AppConnectForm app={{ ...app, fields }} onConnected={vi.fn()} />);
+        const url = screen.getByLabelText('实例 MCP 地址 *');
+        expect(url).toHaveAttribute('type', 'url');
+        expect(url).toHaveValue('');
+        const instance = 'https://team.example.org/mcp-server/http';
+        fireEvent.change(url, { target: { value: instance } });
+        fireEvent.change(screen.getByLabelText('API Key *'), { target: { value: 'test-token' } });
+        fireEvent.click(screen.getByRole('button', { name: '保存并验证' }));
+        await waitFor(() => expect(screen.getByLabelText('API Key *')).toHaveValue(''));
+        expect(invoke).toHaveBeenCalledWith('connect_catalog_app', {
+            request: expect.objectContaining({ values: { instance, token: 'test-token' } }),
+        });
+        expect(url).toHaveValue(instance);
+    });
     it('should keep failure visible when connection fails', async () => {
         vi.mocked(invoke).mockRejectedValue('安全存储不可用');
         const completed = vi.fn();

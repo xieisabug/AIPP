@@ -37,6 +37,7 @@ export interface AskUserQuestionItem {
     options: AskUserQuestionOption[];
     multiSelect: boolean;
     isSecret?: boolean;
+    isOther?: boolean;
     /**
      * 结构化来源（如 ACP elicitation）的稳定答案键。
      * 缺省时答案以 question 文本为键，保持 ask_user_question 既有行为。
@@ -61,6 +62,8 @@ export interface AskUserQuestionRequest {
     conversation_id?: number;
     questions: AskUserQuestionItem[];
     metadata?: AskUserQuestionMetadata;
+    webRequest?: { origin: string; server: string; message: string };
+    confirmationMessage?: string;
 }
 
 export interface PreviewFileItem {
@@ -216,7 +219,7 @@ export function AskUserQuestionCard({
 
     const handleSubmit = () => {
         if (!request) return;
-        const answers: Record<string, string> = {};
+        const answers: Record<string, string> = Object.create(null);
 
         request.questions.forEach((question, index) => {
             // 选填且未作答的问题不上报，由提交方决定语义（如 ACP elicitation 直接省略该字段）
@@ -264,7 +267,7 @@ export function AskUserQuestionCard({
         const isFreeform = question.options.length === 0;
         const selected = selectedAnswers[index] ?? [];
         const includesOther = selected.includes(OTHER_OPTION_VALUE);
-        const options = [
+        const options = question.isOther === false ? question.options : [
             ...question.options,
             { label: OTHER_OPTION_VALUE, description: "" },
         ];
@@ -379,7 +382,7 @@ export function AskUserQuestionCard({
                             <div key={`${question.header}-answer-${index}`} className="space-y-0.5 px-3 py-2">
                                 <div className="text-xs leading-5 text-muted-foreground">{question.question}</div>
                                 <div className="text-sm leading-6 text-foreground whitespace-pre-wrap break-words">
-                                    {summaryAnswers[question.question] || (
+                                    {summaryAnswers[question.answerKey ?? question.question] || (
                                         <span className="text-muted-foreground">（无回答）</span>
                                     )}
                                 </div>
@@ -392,6 +395,7 @@ export function AskUserQuestionCard({
     }
 
     const activeQuestion = request.questions[activeQuestionIndex];
+    const web = request.webRequest;
 
     return (
         <div
@@ -402,7 +406,7 @@ export function AskUserQuestionCard({
         >
             <section data-reminder-card="" className={CARD_CLASS}>
                 <header className={CARD_HEADER_CLASS}>
-                    <MessageCircleQuestion className="h-3.5 w-3.5 shrink-0" />
+                    {web ? <Globe className="h-3.5 w-3.5 shrink-0" /> : <MessageCircleQuestion className="h-3.5 w-3.5 shrink-0" />}
                     {hasMultipleQuestions ? (
                         <nav className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" aria-label="问题列表">
                             {request.questions.map((question, index) => {
@@ -423,7 +427,7 @@ export function AskUserQuestionCard({
                         </nav>
                     ) : (
                         <span className="min-w-0 truncate font-medium text-foreground">
-                            {activeQuestion?.header || "需要你的确认"}
+                            {web ? `${web.server} 请求打开网页` : activeQuestion?.header || "需要你的确认"}
                         </span>
                     )}
                     {hasMultipleQuestions && (
@@ -433,9 +437,15 @@ export function AskUserQuestionCard({
                     )}
                 </header>
                 <div className="px-3 py-3">
-                    {activeQuestion
+                    {web ? (
+                        <div className="space-y-2 text-sm [overflow-wrap:anywhere]">
+                            <div>{web.message}</div>
+                            <div dir="ltr" className="rounded-md bg-muted px-2.5 py-2 font-mono text-xs">{web.origin}</div>
+                            <div className="text-xs text-muted-foreground">请核对网站地址，打开后在浏览器中完成操作。</div>
+                        </div>
+                    ) : activeQuestion
                         ? renderQuestionContent(activeQuestion, activeQuestionIndex)
-                        : <div className="text-sm text-muted-foreground">暂无可回答的问题。</div>}
+                        : <div className="text-sm">{request.confirmationMessage || "暂无可回答的问题。"}</div>}
                     {errorMessage && (
                         <div className="mt-2 text-xs text-destructive">{errorMessage}</div>
                     )}
@@ -451,7 +461,7 @@ export function AskUserQuestionCard({
                                 className="mr-auto text-muted-foreground"
                                 onClick={() => onCancel(request.request_id)}
                             >
-                                取消
+                                {web ? "拒绝" : "取消"}
                             </Button>
                             {hasMultipleQuestions && activeQuestionIndex > 0 && (
                                 <Button variant="ghost" size="sm" onClick={handlePrevious}>
@@ -464,7 +474,7 @@ export function AskUserQuestionCard({
                                 </Button>
                             ) : (
                                 <Button size="sm" onClick={handleSubmit} disabled={!canSubmit}>
-                                    提交
+                                    {web ? "打开浏览器" : request.confirmationMessage ? "确认" : "提交"}
                                 </Button>
                             )}
                         </>

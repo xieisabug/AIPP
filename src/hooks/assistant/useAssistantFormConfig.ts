@@ -8,6 +8,7 @@ import quickAssistantPrompt from "@/data/quick-assistant-prompt.txt?raw";
 import { AssistantDetail } from "@/data/Assistant";
 import { AssistantFormConfig } from "@/types/forms";
 import { validateConfig } from "@/utils/validate";
+import { AssistantCapabilityEntry, type SettingsNavigate } from "@/components/config/capabilities/AssistantCapabilityEntry";
 import AssistantMCPFieldDisplay from "@/components/config/AssistantMCPFieldDisplay";
 import AssistantSkillsFieldDisplay from "@/components/config/AssistantSkillsFieldDisplay";
 import MobileSkillsManager from "@/components/config/MobileSkillsManager";
@@ -55,7 +56,7 @@ interface UseAssistantFormConfigProps {
     assistantTypeCustomLabel: Map<string, string>;
     assistantTypeCustomTips: Map<string, string>;
     assistantTypeHideField: Array<string>;
-    navigateTo: (menuKey: string) => void;
+    navigateTo: SettingsNavigate;
     onConfigChange: (key: string, value: string | boolean, value_type: string) => void;
     onPromptChange: (value: string) => void;
     pluginAssistantFormFields: Array<
@@ -192,6 +193,15 @@ export const useAssistantFormConfig = ({
     const formConfig: AssistantFormConfig[] = useMemo(() => {
         if (!currentAssistant) return [];
 
+        const dynamicEntry = {
+            key: "assistant_app_entry",
+            config: {
+                type: "custom" as const, label: "应用",
+                customRender: () => React.createElement(AssistantCapabilityEntry, {
+                    assistantId: currentAssistant.assistant.id, tab: "apps", dynamic: true, navigateTo,
+                }),
+            },
+        };
         const dynamicMcpAvailable =
             currentAssistant.assistant.assistant_type === 4 ||
             getConfigValue("experimental", "dynamic_mcp_loading_enabled") === "true" ||
@@ -407,12 +417,25 @@ export const useAssistantFormConfig = ({
                         onChange: (value: string | boolean) => handleConfigChange("dynamic_mcp_loading_enabled", value, "boolean"),
                     },
                 },
+                ...(assistantDynamicEnabled && !isMobilePlatform ? [dynamicEntry] : []),
                 ...(!assistantDynamicEnabled ? [{
                     key: "mcp_config",
                     config: {
                         type: "custom" as const,
                         label: "MCP工具",
                         customRender: () => React.createElement(AssistantMCPFieldDisplay, {
+                            assistantId: currentAssistant.assistant.id,
+                            onConfigChange: () => {},
+                            navigateTo,
+                        }),
+                    },
+                }] : []),
+                ...(!isMobilePlatform ? [{
+                    key: "skills_config",
+                    config: {
+                        type: "custom" as const,
+                        label: "技能",
+                        customRender: () => React.createElement(AssistantSkillsFieldDisplay, {
                             assistantId: currentAssistant.assistant.id,
                             onConfigChange: () => {},
                             navigateTo,
@@ -583,7 +606,7 @@ export const useAssistantFormConfig = ({
                         { value: "auto_model", label: "模型自动审核" },
                     ],
                     tooltip:
-                        "安全的内置操作直接执行；其他操作（包括外部工具）必须审核，自动运行开关不能跳过审核。人工审核等待确认；模型自动审核由「设置 → AI 与自动化」中的模型判断能否执行。审核中仍可手动确认或拒绝。",
+                        "安全的内置操作和已授权的调用直接执行。其他操作按此设置审核。模型自动审核使用「设置 → AI 与自动化」中的默认决策模型。聊天中可为本会话单独切换，从下一次工具审核起生效。",
                     onChange: (value: string | boolean) =>
                         handleConfigChange("tool_review_mode", value, "string"),
                 },
@@ -600,6 +623,9 @@ export const useAssistantFormConfig = ({
             }
         }
 
+        if (assistantDynamicEnabled && !isMobilePlatform && !assistantTypeHideField.includes("mcp_config")) {
+            baseConfigs.push(dynamicEntry);
+        }
         if (!assistantTypeHideField.includes("mcp_config") && !assistantDynamicEnabled) {
             baseConfigs.push({
                 key: "mcp_config",

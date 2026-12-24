@@ -881,6 +881,7 @@ fn claude_ask_user_question_payload(input: &Value) -> Result<AskUserQuestionRequ
             options,
             multi_select,
             is_secret: false,
+            answer_key: None, allow_other: None,
         });
     }
     Ok(AskUserQuestionRequest {

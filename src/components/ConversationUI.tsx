@@ -128,6 +128,7 @@ import {
 import { drainMobileShares } from "@/mobile/mobileIntentQueue";
 import { mergeSharedTextIntoDraft } from "@/mobile/mobileShareDraft";
 import { ComposerPermissionPill, type PermissionPillGroup } from "./conversation/ComposerPermissionPill";
+import { useChatReviewMode } from "./conversation/ChatReviewMode";
 import { toast } from "sonner";
 import { cn } from "@/utils/utils";
 
@@ -1620,6 +1621,15 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             setAiIsResponsing,
         });
 
+        const listedAssistant = assistants.find(item => item.id === activeAssistantId);
+        const composerAssistantType = listedAssistant?.assistant_type
+            ?? (resolvedAssistant?.id === activeAssistantId ? resolvedAssistant?.type : undefined);
+        const chatReview = useChatReviewMode(
+            !readOnly && !isAsk && !isMobilePlatform && composerAssistantType === 0 && activeAssistantId
+                ? activeAssistantId : 0,
+            Number(conversationId || 0),
+        );
+
         const handleQueuedMessagePromote = useCallback((queueId: number) => {
             void invoke<QueuedConversationMessage>("promote_queued_conversation_message", {
                 queueId,
@@ -1703,6 +1713,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             selectedAgentModel,
             selectedAgentEffort,
             codexOverrides,
+            initialReviewMode: chatReview.initial,
             claudePermissionMode: isClaudeComposer ? initialOverride : undefined,
         });
 
@@ -2074,7 +2085,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         });
 
         // true/false：助手列表里查得到；null：助手列表未加载（如直接打开会话的窗口），无法判断
-        const listedAssistant = assistants.find(item => item.id === activeAssistantId);
         // 直接打开聊天时列表可能尚未加载，总管家也不在联系人列表。复用运行配置已读取的助手类型。
         const activeAssistantIsAgent = readOnly || !activeAssistantId || activeAssistantId < 0 ? false
             : listedAssistant ? listedAssistant.assistant_type === 4
@@ -3080,7 +3090,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 toast.success(command === "reload" ? "已重新加载系统提示词、工具和 Skills" : "上下文已压缩");
                             }}
                             acpAvailableCommands={acpSessionState?.available_commands ?? []}
-                            permissionControl={composerPermissionGroups.length > 0 && !isMobilePlatform ? (
+                            permissionControl={chatReview.control ?? (composerPermissionGroups.length > 0 && !isMobilePlatform ? (
                                 // 与规划互不影响：规划中选的是方案确认后执行时的权限模式
                                 <ComposerPermissionPill
                                     groups={composerPermissionGroups}
@@ -3089,7 +3099,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                     disabled={Boolean(acpMutationKey) || (!isClaudeComposer && !agentAllowsConfigMutation(acpSessionState?.agent_capabilities))}
                                     onChange={handleComposerPermissionChange}
                                 />
-                            ) : undefined}
+                            ) : undefined)}
                             planMode={isPlanMode}
                             planModeSwitching={planModeSwitching}
                             onPlanModeToggle={showPlanModeToggle

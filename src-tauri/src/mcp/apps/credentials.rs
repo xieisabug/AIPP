@@ -17,7 +17,15 @@ pub struct Credential {
     pub endpoint: String,
     #[serde(serialize_with = "serialize_headers")]
     pub headers: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub query: std::collections::BTreeMap<String, String>,
     pub oauth: Option<OAuthCredential>,
+}
+
+#[derive(Default)]
+pub struct HttpBindings {
+    pub headers: HashMap<String, String>,
+    pub query: std::collections::BTreeMap<String, String>,
 }
 
 // Stable plaintext ordering keeps deterministic sync envelopes from producing
@@ -150,12 +158,12 @@ pub fn validate_binding(value: &Credential, endpoint: &str) -> Result<(), String
 
 /// Runs detached from the caller: a tool timeout or user cancel must not drop an in-flight refresh after the
 /// provider rotated the refresh token, or a sync-mode refresh claim after it was granted.
-pub async fn resolve(app: &tauri::AppHandle, reference: &str, endpoint: &str, server_id: i64) -> Result<HashMap<String, String>, String> {
+pub async fn resolve(app: &tauri::AppHandle, reference: &str, endpoint: &str, server_id: i64) -> Result<HttpBindings, String> {
     let (app, reference, endpoint) = (app.clone(), reference.to_owned(), endpoint.to_owned());
     tokio::spawn(async move { crate::sync::vault_refresh::resolve(&app, &reference, &endpoint, server_id).await })
         .await.map_err(|e| format!("连接 {server_id} 的凭据解析任务失败：{e}"))?
 }
-pub(crate) async fn resolve_local(app: &tauri::AppHandle, reference: &str, endpoint: &str, server_id: i64) -> Result<HashMap<String, String>, String> {
+pub(crate) async fn resolve_local(app: &tauri::AppHandle, reference: &str, endpoint: &str, server_id: i64) -> Result<HttpBindings, String> {
     resolve_with(Arc::new(SystemStore(app.clone())), &oauth_http_for(app, server_id).await?, reference, endpoint, server_id).await
 }
 
@@ -181,7 +189,7 @@ impl CredentialStore for SystemStore {
     fn save(&self, reference: &str, credential: &Credential) -> Result<(), String> { save(&self.0, reference, credential) }
 }
 
-pub(super) async fn resolve_with(store: Arc<dyn CredentialStore>, http: &super::oauth::OAuthHttp, reference: &str, endpoint: &str, server_id: i64) -> Result<HashMap<String, String>, String> {
+pub(super) async fn resolve_with(store: Arc<dyn CredentialStore>, http: &super::oauth::OAuthHttp, reference: &str, endpoint: &str, server_id: i64) -> Result<HttpBindings, String> {
     let guard = CREDENTIAL_LOCK.clone().lock_owned().await;
     let reference = reference.to_owned();
     let key = reference.clone();
@@ -217,7 +225,7 @@ pub(super) async fn resolve_with(store: Arc<dyn CredentialStore>, http: &super::
         if token.is_empty() { return Err("尚未完成登录，请连接应用".into()); }
         credential.headers.insert("authorization".into(), format!("Bearer {token}"));
     }
-    Ok(credential.headers)
+    Ok(HttpBindings { headers: credential.headers, query: credential.query })
 }
 
 #[cfg(test)]

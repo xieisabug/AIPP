@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ScannedSkill } from "@/data/Skill";
+import { BindingContext } from "./assistantBindings";
+import type { ContextType } from "react";
 import SkillBindingEditor from "./SkillBindingEditor";
 import SkillDetail from "./SkillDetail";
 import type { StoreCard } from "./storeTypes";
@@ -31,6 +33,19 @@ function route(handlers: Record<string, unknown>) {
 
 describe("SkillBindingEditor", () => {
     beforeEach(() => vi.clearAllMocks());
+
+    it("opens the assistant from usage without changing its binding", async () => {
+        route({get_skill_bindings: rows});
+        const navigateTo = vi.fn();
+        const value = { navigateTo } as unknown as ContextType<typeof BindingContext>;
+        render(<BindingContext.Provider value={value}><SkillBindingEditor identifiers={["agents:pdf"]} /></BindingContext.Provider>);
+        expect(screen.queryByRole("checkbox")).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "助手授权" }));
+        fireEvent.click(await screen.findByRole("button",{name:"写作"}));
+        expect(navigateTo).toHaveBeenCalledWith("assistant-config","1");
+        expect(screen.getByRole("checkbox",{name:"给 写作 使用"})).toBeChecked();
+        expect(invoke).not.toHaveBeenCalledWith("set_skill_bindings",expect.anything());
+    });
 
     it("keeps selections outside the filter and preserves the system binding when searching", async () => {
         const users = Array.from({ length: 9 }, (_, id) => ({ id, name: "用户" + id, enabled: id === 0 }));
@@ -98,7 +113,9 @@ describe("SkillDetail", () => {
         expect(screen.getAllByText(card.description)).toHaveLength(1);
         expect(screen.queryByText("管理")).toBeNull();
         expect(screen.queryByText("已安装")).toBeNull();
-        fireEvent.click(screen.getByRole("button", { name: "安装" }));
+        const install = screen.getByRole("button", { name: "安装" });
+        expect(install.parentElement).toContainElement(screen.getByRole("heading", { name: card.name }));
+        fireEvent.click(install);
         expect(onInstall).toHaveBeenCalled();
         expect(invoke).not.toHaveBeenCalled();
     });

@@ -1,3 +1,4 @@
+import { AssistantCapabilityEntry, type SettingsNavigate } from './capabilities/AssistantCapabilityEntry';
 import React, { useCallback, useEffect, useState } from 'react';
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -8,7 +9,7 @@ import AssistantSkillsConfigDialog from './AssistantSkillsConfigDialog';
 interface AssistantSkillsFieldDisplayProps {
     assistantId: number;
     onConfigChange?: () => void;
-    navigateTo: (menuKey: string) => void;
+    navigateTo: SettingsNavigate;
 }
 
 interface SkillsSummary {
@@ -36,7 +37,7 @@ const AssistantSkillsFieldDisplay: React.FC<AssistantSkillsFieldDisplayProps> = 
             setError(null);
 
             // 获取所有可用的 skills
-            const allSkills = await invoke<any[]>('scan_skills');
+            const allSkills = await invoke<any[]>('list_skills');
             
             // 获取助手配置的 skills
             const assistantSkills = await invoke<any[]>('get_assistant_skills', { assistantId });
@@ -106,31 +107,34 @@ const AssistantSkillsFieldDisplay: React.FC<AssistantSkillsFieldDisplayProps> = 
 
     return (
         <>
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-start gap-3">
                     <div>
                         <div className="text-sm font-medium text-foreground">{getSummaryText()}</div>
                     </div>
                 </div>
 
-                <Button
-                    variant={skillsSummary.totalSkills === 0 ? "default" : "outline"}
-                    size="sm"
-                    onClick={handleOpenConfig}
-                    disabled={loading}
-                >
-                    {skillsSummary.totalSkills === 0 ? (
-                        <>
-                            <Sparkles className="h-4 w-4 mr-1" />
-                            扫描技能
-                        </>
-                    ) : (
-                        <>
-                            <Settings className="h-4 w-4 mr-1" />
-                            配置
-                        </>
-                    )}
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                    <AssistantCapabilityEntry tab="skills" assistantId={assistantId} navigateTo={navigateTo} />
+                    {(skillsSummary.totalSkills > 0 || assistantId <= 0) && <Button type="button"
+                        variant={skillsSummary.totalSkills === 0 ? "default" : "outline"}
+                        size="sm"
+                        onClick={handleOpenConfig}
+                        disabled={loading}
+                    >
+                        {skillsSummary.totalSkills === 0 ? (
+                            <>
+                                <Sparkles className="h-4 w-4 mr-1" />
+                                管理技能
+                            </>
+                        ) : (
+                            <>
+                                <Settings className="h-4 w-4 mr-1" />
+                                配置
+                            </>
+                        )}
+                    </Button>}
+                </div>
             </div>
 
             <AssistantSkillsConfigDialog

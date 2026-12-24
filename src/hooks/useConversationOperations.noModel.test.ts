@@ -51,6 +51,15 @@ describe.each([
         toastMock.error.mockClear();
     });
 
+    it("should send an explicit pre-chat review choice with the first desktop request only", async () => {
+        mockInvokeHandler("ask_ai", () => ({ conversation_id: 42, request_prompt_result_with_context: "" }));
+        const { result } = setup(false, "", { initialReviewMode: "always" });
+        await act(async () => { result.current.handleSend(); });
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("ask_ai", expect.anything()));
+        const args = vi.mocked(invoke).mock.calls.find(([command]) => command === "ask_ai")?.[1];
+        expect(args?.overrideMcpConfig).toEqual(mobile ? undefined : { initial_review_mode: "always" });
+    });
+
     it("switches to the new conversation immediately and shows the no-model error", async () => {
         mockInvokeHandler("ask_ai", () => ({
             conversation_id: 42,

@@ -27,6 +27,7 @@ export interface CapabilityDetailProps {
     tagline?: string;
     /** 类型 · 来源 */
     meta: string;
+    titleAction?: ReactNode;
     actions?: ReactNode;
     /** 页头下方的状态提示（需要授权、断开未完成等）。 */
     notice?: ReactNode;
@@ -37,7 +38,7 @@ export interface CapabilityDetailProps {
     manage: ReactNode;
 }
 
-export default function CapabilityDetail({ icon, name, tagline, meta, actions, notice, onBack, blocks, info, manage }: CapabilityDetailProps) {
+export default function CapabilityDetail({ icon, name, tagline, meta, titleAction, actions, notice, onBack, blocks, info, manage }: CapabilityDetailProps) {
     const visible = orderedBlocks(blocks);
     return (
         <div className="space-y-6 wrap-anywhere" data-aipp-slot="capability-detail">
@@ -45,13 +46,14 @@ export default function CapabilityDetail({ icon, name, tagline, meta, actions, n
                 <ArrowLeft className="h-4 w-4" />返回
             </Button>
             <header className="space-y-4">
-                <div className="flex items-start gap-4">
+                <div className={cn("flex gap-4", titleAction ? "items-center" : "items-start")}>
                     {icon}
                     <div className="min-w-0 flex-1 space-y-1">
                         <h2 className="truncate text-lg font-semibold">{name}</h2>
                         {tagline && <p className="line-clamp-2 text-sm text-muted-foreground">{tagline}</p>}
                         <p className="truncate text-xs text-muted-foreground">{meta}</p>
                     </div>
+                    {titleAction}
                 </div>
                 {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
                 {notice}

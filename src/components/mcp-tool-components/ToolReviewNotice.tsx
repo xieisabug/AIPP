@@ -52,7 +52,7 @@ export const ToolReviewNotice: React.FC<{ callId?: number | null }> = ({ callId 
     if (privacy?.enabled && !privacy.isRevealed && review.phase === "done") {
         return <span className="text-xs">{review.verdict === "granted" ? "已授权" : verdictLabel(review.verdict)}</span>;
     }
-    if (review.phase === "done" && review.verdict === "granted" && !review.reason.includes("定时任务")) {
+    if (review.phase === "done" && review.verdict === "granted" && !/定时任务|命令白名单|危险模式/.test(review.reason)) {
         return <GrantedTool key={review.callId} callId={review.callId} reason={review.reason} />;
     }
     if (review.phase === "done" && review.verdict === "granted") return <p className="text-xs">{review.reason}</p>;

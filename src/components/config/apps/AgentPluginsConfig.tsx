@@ -3,7 +3,7 @@ import { displayStatus } from './appStatus';
 import { useConnectionRefresh } from './useConnectionRefresh';
 
 import { CatalogEndpoints, CatalogSkills } from './CatalogCapabilities';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useContext, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Download, RefreshCw, ArrowLeft, Package, ExternalLink, Plus, MoreHorizontal } from 'lucide-react';
@@ -19,6 +19,7 @@ import { useDataRefresh } from '@/hooks/useDataRefresh';
 import { MCPServer, MCPServerTool } from '@/data/MCP';
 import { installPlugin, usePluginInstall } from './pluginInstallState';
 import AppConnectForm from './AppConnectForm';
+import { AddToAssistant, BindingContext, connectionBinding, Impact } from '../capabilities/assistantBindings';
 import AppAssistantAccess from './AppAssistantAccess';
 
 export interface PluginSource { repo: string; git_ref: string; path: string }
@@ -157,6 +158,7 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
         try { if (result.authorization_url) await openUrl(result.authorization_url); }
         finally { await reload(); onChanged(); }
     });
+    const bindingContext = useContext(BindingContext);
     const matching = current ? servers.filter(s => current.preview.servers.some(p => p.config.url && p.config.url === s.url) || connections.some(c => c.server_id === s.id && c.app_id.startsWith(`agent-plugin:${current.preview.key}:`))) : [];
     const templateKey = current?.preview.agents?.length ? current.preview.key : undefined;
     useDataRefresh({
@@ -189,6 +191,7 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
             <div className="space-y-3 px-4 py-4 sm:px-5">
                 <AlertDialogDescription className="text-sm leading-relaxed text-muted-foreground">
                     将删除应用文件、技能，以及此应用创建的连接和凭据。复用的已有连接会保留。有本地修改时会中止卸载。
+                    <Impact skills={current.preview.skills.map(s => s.id)} servers={matching.map(s => s.id)} />
                 </AlertDialogDescription>
                 <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm">
                     <Checkbox checked={revokeOnUninstall} disabled={!!busy} onCheckedChange={v => setRevokeOnUninstall(v === true)} />
@@ -243,7 +246,9 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
                     <Button size="sm" variant="outline" disabled={!!busy || connection.status === 'disconnected'} onClick={() => void run('正在断开连接…', async () => { await invoke('disconnect_app_connection', { serverId, revokeRemote: true }); await reload(); onChanged(); })}>断开连接</Button>
                 </div></div>}
                 {serverId && <><div className="rounded-lg border p-3"><div className="flex items-center justify-between"><h4 className="font-medium">{tools.length || connection?.status === 'available' ? `检测到的工具 · ${tools.length}` : '工具尚未检测'}</h4><Button size="sm" variant="outline" disabled={!!busy || (connection && ['connecting', 'disconnected', 'auth_required'].includes(connection.status))} onClick={() => void run('正在刷新工具…', async () => { if (!await refreshConnection(serverId)) return; setTools(await invoke<MCPServerTool[]>('get_mcp_server_tools', { serverId })); await reload(); onChanged(); })}>刷新工具</Button></div>{tools.map(t => <details key={t.id} className="border-b py-2"><summary className="cursor-pointer text-sm">{t.tool_name}</summary><p className="py-2 text-xs text-muted-foreground">{t.tool_description}</p></details>)}</div>
-                    <AppAssistantAccess key={`${preview.key}:${serverId}`} serverId={serverId} pluginKey={current?.preview.key} />
+                    {bindingContext?.targetId
+                        ? <AddToAssistant binding={connectionBinding(bindingContext.data, serverId, current?.preview.source)} />
+                        : <AppAssistantAccess key={`${preview.key}:${serverId}`} serverId={serverId} pluginKey={current?.preview.key} />}
                 </>}
             </section>;
 
@@ -282,7 +287,7 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
             {connectionPanel}
             {!!preview.agents?.length && <section className="space-y-3"><h4 className="font-medium">子助手定义 · {preview.agents.length}</h4><p className="text-sm text-muted-foreground">选择一个已有助手，继承它的模型、执行通道和工具授权；使用能力包的角色定义创建独立助手。创建后可在联系人中使用或参与协作。</p><Select value={templateId} onValueChange={setTemplateId}><SelectTrigger aria-label="子助手模板" className="w-full bg-background"><SelectValue placeholder="选择模板助手" /></SelectTrigger><SelectContent>{templates.map(t => <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>)}</SelectContent></Select>
                 {preview.agents.map(agent => <details key={agent.path} className="rounded border p-3"><summary>{agent.name}</summary><pre className="my-2 max-h-64 overflow-auto whitespace-pre-wrap text-xs">{agent.content}</pre><Button disabled={!current || !templateId || !!busy} onClick={() => void run('正在创建能力包助手…',async () => { const id = await invoke<number>('create_agent_plugin_assistant',{key: preview.key,agentPath: agent.path,templateId: Number(templateId)}); setAgentResult(`已创建 ${agent.name}（助手 ${id}），可在助手设置中调整并使用。`); onChanged(); })}>创建此助手</Button></details>)}{agentResult && <p role="status" className="text-sm">{agentResult}</p>}</section>}
-            {current && !preview.servers.length && <AppAssistantAccess pluginKey={current.preview.key} />}
+            {!bindingContext?.targetId && current && !preview.servers.length && <AppAssistantAccess pluginKey={current.preview.key} />}
             <details className="rounded-lg border p-3"><summary className="cursor-pointer text-sm">完整包文件 · {preview.files.length}</summary><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs">{preview.files.join('\n')}</pre></details>
         </> : <>
             <div className="flex flex-wrap gap-2"><Button variant={!showInstalled ? 'secondary' : 'outline'} onClick={() => setShowInstalled(false)}>GitHub 目录</Button><Button variant={showInstalled ? 'secondary' : 'outline'} onClick={() => setShowInstalled(true)}>已安装 {installed.length}</Button></div>

@@ -6,6 +6,7 @@ import {
     AskUserQuestionRequest,
 } from "@/components/InlineInteractionCards";
 import { getErrorMessage } from "@/utils/error";
+import { toast } from "sonner";
 
 interface UseAcpElicitationOptions {
     /** 当前会话 ID，用于过滤只处理当前会话的 elicitation 请求 */
@@ -55,6 +56,8 @@ export interface AcpElicitationFieldSchema {
 
 /** ACP ElicitationSchema 的 JSON 形态 */
 export interface AcpElicitationSchema {
+    origin?: string;
+    server?: string;
     type?: string;
     title?: string;
     description?: string;
@@ -110,6 +113,7 @@ function toAskUserQuestionItems(request: AcpElicitationRequest): AskUserQuestion
             options: [],
             multiSelect: false,
             answerKey: name,
+            isOther: request.agent_kind === "codex_app_server" ? false : undefined,
             required: requiredSet.has(name),
         };
 
@@ -183,11 +187,18 @@ export function useAcpElicitation(options: UseAcpElicitationOptions = {}) {
     const [decisionError, setDecisionError] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const scopeVersion = useRef(0);
+    const submitting = useRef<string | null>(null);
     const pendingRequest = requestQueue.find(request => shouldHandleConversationRequest(request.conversation_id, conversationId, conversationIds)) ?? null;
 
     const questionRequest: AskUserQuestionRequest | null = useMemo(() => {
         if (!pendingRequest) return null;
+        const { schema, message, agent_kind } = pendingRequest;
+        const webRequest = agent_kind === "codex_app_server" && schema.type === "url" && schema.origin && schema.server
+            ? { server: schema.server, origin: schema.origin, message }
+            : undefined;
         return {
+            webRequest,
+            confirmationMessage: !webRequest && !Object.keys(schema.properties ?? {}).length ? message : undefined,
             request_id: pendingRequest.request_id,
             conversation_id: pendingRequest.conversation_id,
             questions: toAskUserQuestionItems(pendingRequest),
@@ -211,6 +222,7 @@ export function useAcpElicitation(options: UseAcpElicitationOptions = {}) {
     useEffect(() => {
         let disposed = false;
         ++scopeVersion.current;
+        submitting.current = null;
         const unlisten: (() => void)[] = [];
         const resolved = new Set<string>();
         setRequestQueue([]);
@@ -241,6 +253,13 @@ export function useAcpElicitation(options: UseAcpElicitationOptions = {}) {
                 const stopRequests = await listen<AcpElicitationRequest>("acp-elicitation-request", event => enqueue([event.payload]));
                 if (disposed) { stopRequests(); return; }
                 unlisten.push(stopRequests);
+                const stopWarnings = await listen<{ conversation_id: number; reason: string }>("codex-interaction-warning", ({ payload }) => {
+                    if (!disposed && shouldHandleConversationRequest(payload.conversation_id, conversationId, conversationIds)) {
+                        toast.warning(payload.reason, { id: `codex-interaction-${payload.conversation_id}` });
+                    }
+                });
+                if (disposed) { stopWarnings(); return; }
+                unlisten.push(stopWarnings);
                 const ids = [...new Set([...(conversationIds ?? []), ...(conversationId ? [conversationId] : [])])];
                 const snapshots = await Promise.all(ids.map(id => invoke<AcpElicitationRequest[]>("list_acp_elicitation_requests", { conversationId: id })));
                 enqueue(snapshots.flat());
@@ -257,9 +276,10 @@ export function useAcpElicitation(options: UseAcpElicitationOptions = {}) {
             action: AcpElicitationAction,
             values?: Record<string, unknown>
         ) => {
-            if (!pendingRequest || pendingRequest.request_id !== requestId || isSubmitting) {
+            if (!pendingRequest || pendingRequest.request_id !== requestId || isSubmitting || submitting.current === requestId) {
                 return;
             }
+            submitting.current = requestId;
             setIsSubmitting(true);
             const version = scopeVersion.current;
             try {
@@ -283,6 +303,8 @@ export function useAcpElicitation(options: UseAcpElicitationOptions = {}) {
                 }
                 setDecisionError(message);
                 setIsSubmitting(false);
+            } finally {
+                if (version === scopeVersion.current && submitting.current === requestId) submitting.current = null;
             }
         },
         [isSubmitting, pendingRequest, removeRequestById]
@@ -295,7 +317,7 @@ export function useAcpElicitation(options: UseAcpElicitationOptions = {}) {
     const handleSubmit = useCallback(
         async (requestId: string, answers: Record<string, string>) => {
             if (!questionRequest || questionRequest.request_id !== requestId) return;
-            const values: Record<string, unknown> = {};
+            const values: Record<string, unknown> = Object.create(null);
 
             for (const question of questionRequest.questions) {
                 const key = question.answerKey ?? question.question;
@@ -305,8 +327,8 @@ export function useAcpElicitation(options: UseAcpElicitationOptions = {}) {
 
                 switch (question.valueType) {
                     case "number": {
-                        const parsed = parseFloat(raw);
-                        if (Number.isNaN(parsed)) {
+                        const parsed = Number(raw);
+                        if (!raw.trim() || !Number.isFinite(parsed)) {
                             setDecisionError(`「${label}」需要填写数字`);
                             return;
                         }
@@ -314,8 +336,8 @@ export function useAcpElicitation(options: UseAcpElicitationOptions = {}) {
                         break;
                     }
                     case "integer": {
-                        const parsed = parseInt(raw, 10);
-                        if (Number.isNaN(parsed)) {
+                        const parsed = Number(raw);
+                        if (!raw.trim() || !Number.isSafeInteger(parsed)) {
                             setDecisionError(`「${label}」需要填写整数`);
                             return;
                         }

@@ -205,14 +205,14 @@ pub(crate) fn plugin_connection_definition(preview: &Preview, key: &str, server_
     }
     let mut fields = Vec::new();
     let mut push_header = |header: &str, prefix: &str| {
-        fields.push(super::super::catalog::ConfigField { key:format!("header_{}",fields.len()),label:header.into(),kind:"password".into(),required:true,secret:true,help:"仅保存在加密凭据库，不写入插件文件".into(),default:String::new(),options:vec![],visible_when:None,header:Some(header.into()),prefix:prefix.into() });
+        fields.push(super::super::catalog::ConfigField { key:format!("header_{}",fields.len()),label:header.into(),kind:"password".into(),required:true,secret:true,help:"仅保存在加密凭据库，不写入插件文件".into(),default:String::new(),options:vec![],visible_when:None,query_param:None,header:Some(header.into()),prefix:prefix.into() });
     };
     if auth == "bearer" { push_header("Authorization","Bearer "); }
     if auth == "headers" {
         for header in server.config["headers"].as_object().ok_or("此插件没有声明请求头")?.keys() { push_header(header,""); }
     }
     if auth == "oauth" && oauth_client_auth.as_deref().is_some_and(|m|m!="none") {
-        fields.push(super::super::catalog::ConfigField {key:super::super::catalog::OAUTH_CLIENT_SECRET_FIELD.into(),label:"自己的 OAuth Client Secret".into(),kind:"password".into(),required:true,secret:true,help:"仅用于授权服务器的令牌交换与刷新，保存在加密 Vault".into(),default:String::new(),options:vec![],visible_when:None,header:None,prefix:String::new()});
+        fields.push(super::super::catalog::ConfigField {key:super::super::catalog::OAUTH_CLIENT_SECRET_FIELD.into(),label:"自己的 OAuth Client Secret".into(),kind:"password".into(),required:true,secret:true,help:"仅用于授权服务器的令牌交换与刷新，保存在加密 Vault".into(),default:String::new(),options:vec![],visible_when:None,query_param:None,header:None,prefix:String::new()});
     }
     let auth = if auth == "bearer" || auth == "headers" { "fields".to_string() } else { auth };
     let definition = AppDefinition { tool_summaries: Default::default(), plugin_source: Some(preview.source.clone()), id: format!("agent-plugin:{key}:{server_name}"), version: preview.version.clone(),
@@ -330,7 +330,7 @@ pub async fn connect_agent_plugin_stdio(app_handle: tauri::AppHandle, key: Strin
     transaction.commit().map_err(|e|e.to_string())?;
     drop(db);
     let vault_app = app_handle.clone(); let vault_reference = reference.clone();
-    let saved = tokio::task::spawn_blocking(move || super::super::credentials::save(&vault_app,&vault_reference,&super::super::credentials::Credential { server_id:id, endpoint,headers:values,oauth:None })).await.map_err(|e|e.to_string())?;
+    let saved = tokio::task::spawn_blocking(move || super::super::credentials::save(&vault_app,&vault_reference,&super::super::credentials::Credential { query: Default::default(), server_id:id, endpoint,headers:values,oauth:None })).await.map_err(|e|e.to_string())?;
     if let Err(error) = saved { super::super::set_status(&app_handle,id,"error",Some(&error))?; return Err(format!("连接 {id} 保存环境变量失败，未启用：{error}")); }
     super::super::db(&app_handle)?.toggle_mcp_server(id,true).map_err(|e|e.to_string())?;
     crate::sync::schedule_sync_after_local_change(&app_handle);

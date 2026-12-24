@@ -59,7 +59,7 @@ describe('ConnectedAppsConfig', () => {
         expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'connect_catalog_app')).toBe(false);
     });
     it('should show fresh local catalogs without network requests until manually refreshed', async () => {
-        localStorage.setItem('aipp.directory.v3.false', JSON.stringify({...response(),time:Date.now(),etag:'cached'}));
+        localStorage.setItem('aipp.directory.v4.false', JSON.stringify({...response(),time:Date.now(),etag:'cached'}));
         render(<ConnectedAppsConfig />);
         expect(await screen.findByText('笔记服务')).toBeInTheDocument();
         expect(vi.mocked(invoke).mock.calls.some(([cmd])=>cmd==='fetch_app_directory')).toBe(false);
@@ -67,7 +67,7 @@ describe('ConnectedAppsConfig', () => {
         await waitFor(()=>expect(invoke).toHaveBeenCalledWith('fetch_app_directory',expect.objectContaining({etag:'cached'})));
     });
     it('should retain cached categories when background refresh fails', async () => {
-        localStorage.setItem('aipp.directory.v3.false',JSON.stringify({...response(),time:0}));
+        localStorage.setItem('aipp.directory.v4.false',JSON.stringify({...response(),time:0}));
         render(<ConnectedAppsConfig />);
         expect(await screen.findByText('笔记服务')).toBeInTheDocument();
         expect(await screen.findByRole('status')).toHaveTextContent('正在显示缓存');
@@ -365,6 +365,31 @@ describe('ConnectedAppsConfig', () => {
         expect(screen.getByLabelText('Token *')).toHaveValue('');
         expect(screen.getByRole('button', { name: '保存并验证' })).toBeInTheDocument();
         expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === 'connect_catalog_app')).toBe(false);
+    });
+
+    it('should submit a replacement query credential through the same form when a key is rejected', async () => {
+        const maps = { ...definition, connection: { ...definition.connection, auth: 'fields' },
+            fields: [{ key: 'api_key', label: 'Key', kind: 'password', required: true, secret: true, query_param: 'key' }] };
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === 'get_mcp_servers') return [{ ...legacy, id: 21, is_enabled: false }];
+            if (command === 'list_app_connections') return [{ server_id: 21, app_id: maps.id, definition: maps,
+                label: '地图测试', config: {}, status: 'auth_required', error: '服务拒绝了当前凭据' }];
+            if (command === 'connect_catalog_app') return { server_id: 21, authorization_url: null };
+            return [];
+        });
+        const user = userEvent.setup();
+        render(<ConnectedAppsConfig />);
+        await user.click(screen.getByRole('tab', { name: /我的应用/ }));
+        await user.click(await screen.findByRole('button', { name: /地图测试/ }));
+        await user.click(screen.getByRole('button', { name: '重新填写' }));
+        const input = screen.getByLabelText('Key *');
+        expect(input).toHaveValue('');
+        expect(input).toHaveAttribute('type', 'password');
+        await user.type(input, 'new+&=%key');
+        await user.click(screen.getByRole('button', { name: '保存并验证' }));
+        expect(invoke).toHaveBeenCalledWith('connect_catalog_app', {
+            request: expect.objectContaining({ server_id: 21, values: { api_key: 'new+&=%key' } }),
+        });
     });
 
     it('should list connections that need attention first', async () => {

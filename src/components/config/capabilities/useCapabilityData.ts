@@ -2,11 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { AppConnection } from "@/data/ConnectedApp";
 import type { MCPServer } from "@/data/MCP";
-import type { ScannedSkill } from "@/data/Skill";
+import type { OfficialSkill, ScannedSkill } from "@/data/Skill";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 import type { PluginCatalog, Receipt } from "../apps/AgentPluginsConfig";
 import type { ConnectionCheck } from "../apps/connectionManagement";
-import type { OfficialSkill } from "./cardState";
 import type { CapabilityUsage } from "./installedModel";
 
 /**

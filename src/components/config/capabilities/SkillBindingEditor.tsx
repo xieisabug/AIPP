@@ -1,5 +1,6 @@
 import AssistantList, { isOrdinaryAssistant } from "./AssistantList";
-import { useEffect, useMemo, useState } from "react";
+import { AssistantLink, BindingContext } from "./assistantBindings";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ export default function SkillBindingEditor({ identifiers, onSaved, onLoaded }: {
     /** 读到当前绑定后回调，供详情页统计「N 个助手在用」。 */
     onLoaded?: (rows: AssistantBinding[]) => void;
 }) {
+    const ctx = useContext(BindingContext);
     const key = identifiers.join("\n");
     const [rows, setRows] = useState<AssistantBinding[]>();
     const [open, setOpen] = useState(false);
@@ -69,6 +71,7 @@ export default function SkillBindingEditor({ identifiers, onSaved, onLoaded }: {
             setOpen(false);
             onLoaded?.(next.filter(isOrdinaryAssistant));
             onSaved?.(assistantIds);
+            void ctx?.data.reload();
             toast.success(count ? `已给 ${count} 个助手使用` : "已取消所有助手的使用");
         } catch (e) {
             setError(String(e));
@@ -87,7 +90,7 @@ export default function SkillBindingEditor({ identifiers, onSaved, onLoaded }: {
         {row => <div key={row.id} className="flex items-center gap-3 px-4 py-3 text-sm">
             <Checkbox checked={selected.has(row.id)} disabled={saving} aria-label={`给 ${row.name} 使用`}
                 onCheckedChange={(checked) => toggle(row.id, checked === true)} />
-            <span className="min-w-0 flex-1 truncate">{row.name}</span>
+            <AssistantLink {...row} />
         </div>}
     </AssistantList>;
 }

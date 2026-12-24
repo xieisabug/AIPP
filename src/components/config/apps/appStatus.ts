@@ -38,7 +38,10 @@ export function displayStatus(server: Pick<MCPServer, 'is_enabled' | 'is_builtin
             ? { label: '凭据待解锁', tone: 'warn', attention: true }
             : { label: '此设备无凭据', tone: 'idle', attention: false };
     }
-    if (connection?.status === 'auth_required') return { label: '需要重新登录', tone: 'warn', attention: true };
+    if (connection?.status === 'auth_required') {
+        const query = connection.definition?.fields?.some(field => field.query_param);
+        return { label: query ? '需要重新填写凭据' : '需要重新登录', tone: 'warn', attention: true };
+    }
     if (server && !server.is_enabled) return { label: '已停用', tone: 'idle', attention: false };
     switch (connection?.status) {
         case 'error': return checkStatus(connection.error ?? '');

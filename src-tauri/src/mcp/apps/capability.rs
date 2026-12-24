@@ -24,7 +24,7 @@ fn base(segment: &str) -> Result<reqwest::Url, String> {
     url.query_pairs_mut().append_pair("lang", "zh-CN");
     // 与应用目录一致，首页和分页必须请求同一版本的本机应用目录。
     if cfg!(desktop) {
-        url.query_pairs_mut().append_pair("local_mcp", "1");
+        url.query_pairs_mut().append_pair("local_mcp", "1").append_pair("mcp_query", "1").append_pair("mcp_instance", "1");
     }
     Ok(url)
 }
@@ -101,6 +101,46 @@ pub(crate) fn read_skill_bindings(conn: &Connection, identifiers: &[String]) -> 
     }).collect())
 }
 
+fn enable_skill(conn: &Connection, assistant: i64, skill: &str) -> Result<(), String> {
+    sql(conn.execute(
+        "INSERT INTO assistant_skill_config(assistant_id,skill_identifier,is_enabled) VALUES(?1,?2,1)
+         ON CONFLICT(assistant_id,skill_identifier) DO UPDATE SET is_enabled=1",
+        params![assistant, skill],
+    ))?;
+    Ok(())
+}
+
+/// Adding skills from the assistant page only changes the selected assistant.
+fn add_assistant_skills(conn: &Connection, assistant_id: i64, identifiers: &[String]) -> Result<(), String> {
+    check_identifiers(identifiers)?;
+    let tx = sql(conn.unchecked_transaction())?;
+    if missing_assistant(&tx, &[assistant_id])?.is_some() {
+        return Err(format!("助手 {assistant_id} 不存在"));
+    }
+    for skill in identifiers {
+        enable_skill(&tx, assistant_id, skill)?;
+    }
+    sql(tx.commit())
+}
+
+#[tauri::command]
+pub fn bind_assistant_skills(app_handle: tauri::AppHandle, assistant_id: i64, identifiers: Vec<String>) -> Result<(), String> {
+    use crate::api::assistant_api::management;
+    check_identifiers(&identifiers)?;
+    let assistants = sql(crate::db::assistant_db::AssistantDatabase::new(&app_handle))?;
+    management::editable(&assistants, assistant_id)?;
+    let installed: HashSet<_> = crate::api::skill_api::create_scanner(&app_handle).scan_all()
+        .into_iter().filter(|skill| skill.exists).map(|skill| skill.identifier).collect();
+    if let Some(id) = identifiers.iter().find(|id| !installed.contains(*id)) {
+        return Err(format!("未找到已安装的技能 {id}，请刷新列表"));
+    }
+    crate::mcp::registry_api::ensure_agent_load_skill_for_assistant(&app_handle, assistant_id)?;
+    let db = sql(crate::db::skill_db::SkillDatabase::new(&app_handle))?;
+    add_assistant_skills(&db.conn, assistant_id, &identifiers)?;
+    management::notify(&app_handle);
+    Ok(())
+}
+
 /// Selected assistants get the skills enabled; others only have existing rows switched off.
 pub(crate) fn write_skill_bindings(conn: &Connection, identifiers: &[String], selected: &[i64]) -> Result<(), String> {
     check_identifiers(identifiers)?;
@@ -109,8 +149,7 @@ pub(crate) fn write_skill_bindings(conn: &Connection, identifiers: &[String], se
     let tx = sql(conn.unchecked_transaction())?;
     for skill in identifiers {
         for assistant in &selected {
-            sql(tx.execute("INSERT INTO assistant_skill_config(assistant_id,skill_identifier,is_enabled) VALUES(?1,?2,1)
-                ON CONFLICT(assistant_id,skill_identifier) DO UPDATE SET is_enabled=1", params![assistant, skill]))?;
+            enable_skill(&tx, *assistant, skill)?;
         }
         let bound: Vec<i64> = {
             let mut stmt = sql(tx.prepare("SELECT assistant_id FROM assistant_skill_config WHERE skill_identifier=?1 AND is_enabled=1"))?;

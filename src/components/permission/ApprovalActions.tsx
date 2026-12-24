@@ -2,6 +2,7 @@ import { useApprovalPrivacy } from "./useApprovalPrivacy";
 import { useContext } from "react";
 import { AskPresentationContext } from "../ask/AskPresentationContext";
 import { GrantApproval, type ApprovalSource } from "./ToolGrants";
+import { ShellGrantApproval } from "./ShellGrants";
 import { ChevronDown, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -54,7 +55,8 @@ function AllowMenu({ options, disabled, children }: { options: AllowOption[]; di
     );
 }
 
-export function ApprovalActions({ actions, disabled = false, source }: {
+export function ApprovalActions({ actions, disabled = false, source, toolName }: {
+    toolName?: string;
     source?: ApprovalSource;
     actions: (ApprovalAction | false)[];
     disabled?: boolean;
@@ -87,7 +89,7 @@ export function ApprovalActions({ actions, disabled = false, source }: {
     const allow = available.find(a => a.role === "allow")?.onClick;
     const positive = buttons(["session", "allow"]);
     const additional = buttons(["scope", "abort"]);
-    return (
+    const renderActions = (shellButton?: React.ReactNode) => (
         <div role="group" aria-label="审批操作" className="grid w-full min-w-0 gap-2">
             {(cancel.length > 0 || negative.length > 0 || positive.length > 0) && (
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -95,7 +97,9 @@ export function ApprovalActions({ actions, disabled = false, source }: {
                     {negative}
                     {positive.length > 0 && <div className={`flex max-w-full flex-wrap justify-end gap-2 ${cancel.length ? "" : "ml-auto"}`}>
                         {positive}
-                        {source && allow && <GrantApproval key={source.request_id ?? source.call_id} source={source} allow={allow} disabled={disabled} />}
+                        {shellButton}
+                        {source && allow && toolName !== "execute_bash" &&
+                            <GrantApproval key={source.request_id ?? source.call_id} source={source} allow={allow} disabled={disabled} />}
                     </div>}
                 </div>
             )}
@@ -107,4 +111,10 @@ export function ApprovalActions({ actions, disabled = false, source }: {
                 : <div className="flex min-w-0 flex-wrap justify-end gap-2">{additional}</div>) }
         </div>
     );
+    if (toolName === "execute_bash" && source?.call_id && allow) {
+        return <ShellGrantApproval key={source.call_id} callId={source.call_id} allow={allow} disabled={disabled}>
+            {renderActions}
+        </ShellGrantApproval>;
+    }
+    return renderActions();
 }

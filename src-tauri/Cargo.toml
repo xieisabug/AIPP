@@ -46,6 +46,7 @@ which = "6"
 rusqlite = { version = "0.31.0", features = ["bundled", "chrono", "functions", "hooks"] }
 config = "0.14.0"
 futures = "0.3.30"
+sse-stream = "0.2"
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1.10.5"
 aho-corasick = "1.1"
