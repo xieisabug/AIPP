@@ -960,9 +960,18 @@ class PluginRuntime {
         location: "chat.input.send-button-visual" | "chat.input.send-button-icon",
         context: Record<string, unknown> & { activeTheme: string },
     ): React.ReactNode {
+        return this.renderInputSlot(plugins, location, context);
+    }
+
+    renderInputSlot(
+        plugins: LoadedPlugin[],
+        location: "chat.input.send-button-visual" | "chat.input.send-button-icon" | "chat.input.decoration",
+        context: Record<string, unknown> & { activeTheme: string },
+    ): React.ReactNode {
         const themeOwner = this.pluginThemes.get(context.activeTheme)?.ownerCode;
         const entries = plugins
-            .filter((plugin) => !plugin.pluginType.includes("themeType") || plugin.code === themeOwner)
+            .filter((plugin) => plugin.code === themeOwner ||
+                (location !== "chat.input.decoration" && !plugin.pluginType.includes("themeType")))
             .flatMap((plugin) => (plugin.contributions?.slots ?? [])
                 .filter((slot) => slot.location === location)
                 .map((slot) => ({ plugin, slot })))

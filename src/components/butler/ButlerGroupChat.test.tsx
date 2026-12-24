@@ -488,12 +488,16 @@ describe("ButlerGroupChat", () => {
         });
         renderChat();
         const input = await screen.findByLabelText("群聊消息");
+        const sent = vi.fn();
+        input.closest('[data-theme-slot="input-area"]')!.addEventListener("aipp:input-sent", sent);
         fireEvent.change(input, { target: { value: "确认这一条" } });
         fireEvent.keyDown(input, { key: "Enter" });
         const row = screen.getByText("确认这一条").closest("[data-message-item]");
         expect(row).toHaveTextContent("发送中");
         fireEvent.change(input, { target: { value: "下一条" } });
+        expect(sent).not.toHaveBeenCalled();
         await act(async () => accept());
+        expect(sent).toHaveBeenCalledTimes(1);
         await waitFor(() => expect(row).not.toHaveTextContent("发送中"));
         expect(screen.getByText("确认这一条").closest("[data-message-item]")).toBe(row);
         expect(input).toHaveValue("下一条");

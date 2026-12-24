@@ -66,9 +66,31 @@ function privateChatFixture() {
     return Chat;
 }
 
+it.each(["chat_ui", "butler_experiment"])("%s 在保存回执后仅向当前输入区发送无正文的通知", async windowLabel => {
+    let accept!: () => void;
+    mockInvokeHandler("ask_ai", () => new Promise(resolve => {
+        accept = () => resolve({ conversation_id: 20, user_message_id: 631 });
+    }));
+    const { container } = render(<ConversationUI {...props} windowLabel={windowLabel} />);
+    const sent = vi.fn();
+    container.addEventListener("aipp:input-sent", sent);
+    const input = await screen.findByRole("textbox");
+    await screen.findByRole("button", { name: /权限模式/ });
+    fireEvent.change(input, { target: { value: "这段文字不进入事件" } });
+    fireEvent.click(container.querySelector('[data-aipp-slot="chat-input-send-button"]')!);
+    await waitFor(() => expect(accept).toBeDefined());
+    expect(sent).not.toHaveBeenCalled();
+    await act(async () => accept());
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0][0].target).toBe(input.closest('[data-theme-slot="input-area"]'));
+    expect(sent.mock.calls[0][0].detail).toBeUndefined();
+});
+
 it("管家私聊发送失败时保留独立的新草稿，附件和引用只跟随原消息", async () => {
     const Chat = privateChatFixture();
     const view = render(<Chat id="20" />);
+    const sent = vi.fn();
+    view.container.addEventListener("aipp:input-sent", sent);
     mockInvokeHandler("add_attachment", () => ({ attachment_id: 74, attachment_type: 1, path: "封面.png" }));
     let reject!: (error: Error) => void;
     mockInvokeHandler("ask_ai", () => new Promise((_resolve, fail) => { reject = fail; }));
@@ -82,6 +104,7 @@ it("管家私聊发送失败时保留独立的新草稿，附件和引用只跟�
     await waitFor(() => expect(reject).toBeDefined());
     fireEvent.change(input, { target: { value: "新问题" } });
     await act(async () => reject(new Error("未发送")));
+    expect(sent).not.toHaveBeenCalled();
     expect(input).toHaveValue("新问题");
     expect(screen.queryByLabelText("取消引用")).toBeNull();
     expect(screen.queryByLabelText("移除 封面.png")).toBeNull();
@@ -273,9 +296,12 @@ it("should queue the file without stopping a running ordinary chat when only an 
         conversation_id: 30, epoch: 1, revision: 1, is_running: true, phase: "assistant_streaming",
     }));
     mockInvokeHandler("add_attachment", () => ({ attachment_id: 37, attachment_type: 2, path: "附件.txt" }));
-    const queue = vi.fn(() => new Promise(() => {}));
+    let confirmQueue!: (receipt: unknown) => void;
+    const queue = vi.fn((_args: unknown) => new Promise(resolve => { confirmQueue = resolve; }));
     mockInvokeHandler("enqueue_conversation_message", queue);
-    render(<ConversationUI {...props} windowLabel="chat_ui" conversationId="30" />);
+    const { container } = render(<ConversationUI {...props} windowLabel="chat_ui" conversationId="30" />);
+    const sent = vi.fn();
+    container.addEventListener("aipp:input-sent", sent);
     await screen.findByRole("button", { name: "停止" });
     const input = screen.getByRole("textbox");
     fireEvent.paste(input, {
@@ -287,5 +313,12 @@ it("should queue the file without stopping a running ordinary chat when only an 
         request: expect.objectContaining({ conversation_id: "30", prompt: "", attachment_list: [37] }),
         queueKind: "normal",
     })));
+    expect(sent).not.toHaveBeenCalled();
+    const { request } = queue.mock.calls[0][0] as { request: { client_request_id: string } };
+    const receipt = { id: 21, conversation_id: 30, request_json: JSON.stringify(request), prompt: "", attachment_list: [] };
+    await act(() => emit("conversation_event_30", { type: "queued_message_add", data: receipt }));
+    await waitFor(() => expect(sent).toHaveBeenCalledOnce());
+    await act(async () => confirmQueue(receipt));
+    expect(sent).toHaveBeenCalledOnce();
     expect(invoke).not.toHaveBeenCalledWith("cancel_ai", expect.anything());
 });

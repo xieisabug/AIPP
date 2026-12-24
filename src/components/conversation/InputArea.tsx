@@ -99,6 +99,7 @@ import {
 // 暴露给外部的方法接口
 export interface InputAreaRef {
     focus: () => void;
+    notifyMessageSent: () => void;
 }
 
 interface InputAreaProps {
@@ -128,6 +129,7 @@ interface InputAreaProps {
     sidebarVisible?: boolean;
     sendButtonIcon?: ReactNode;
     sendButtonVisual?: ReactNode;
+    themeDecoration?: ReactNode;
     sendButtonPending?: boolean;
     commandMode?: "chat" | "butler";
     onContextCommand?: (command: ContextCommand) => Promise<void>;
@@ -193,6 +195,7 @@ const InputArea = React.memo(
                 sidebarVisible = false,
                 sendButtonIcon,
                 sendButtonVisual,
+                themeDecoration,
                 sendButtonPending,
                 commandMode,
                 onContextCommand,
@@ -267,6 +270,9 @@ const InputArea = React.memo(
             useImperativeHandle(
                 ref,
                 () => ({
+                    notifyMessageSent: () => {
+                        rootRef.current?.dispatchEvent(new Event("aipp:input-sent", { bubbles: true }));
+                    },
                     focus: () => {
                         textareaRef.current?.focus();
                     },
@@ -1603,6 +1609,7 @@ const InputArea = React.memo(
                     data-aipp-slot="chat-input-area"
                     data-attachment-count={attachmentCount}
                 >
+                    {themeDecoration}
                     {permissionConversationIds ? (
                         <ComposerPermissionSlot conversationIds={permissionConversationIds} placement={placement} />
                     ) : null}

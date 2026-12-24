@@ -511,21 +511,32 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             setRenderingConversationId(null);
         }
         // Only the initiating composer may adopt a newly allocated conversation ID.
-        const submitting = useRef(new Map<string, { conversationId: number; accepted: boolean }>());
+        const inputAreaRef = useRef<InputAreaRef>(null);
+        const submitting = useRef(new Map<string, { conversationId: number; accepted: boolean; notified: boolean }>());
+        // Persistence events and the command reply may arrive in either order.
+        // Keep animation delivery separate from the existing row reconciliation flag.
+        const notifyInputSent = useCallback((key: string, id: number) => {
+            const request = submitting.current.get(key);
+            if (!request || request.notified) return;
+            request.notified = true;
+            const view = Number(currentView.current || 0);
+            if (view === id || view === request.conversationId) inputAreaRef.current?.notifyMessageSent();
+        }, []);
         useEffect(() => {
             const subscription = listen<{client_request_id: string; conversation_id: number}>("composer_conversation_created", ({payload}) => {
                 const request = submitting.current.get(payload.client_request_id);
                 if (!request || request.conversationId !== 0) return;
                 request.accepted = true;
+                notifyInputSent(payload.client_request_id, payload.conversation_id);
                 setComposerRows(rows => rows.map(row => row.clientRequestId === payload.client_request_id
                     ? { ...row, conversation_id: payload.conversation_id } : row));
                 if (!currentView.current) onChangeConversationId(String(payload.conversation_id));
             });
             return () => { void subscription.then(stop => stop()); };
-        }, [onChangeConversationId]);
+        }, [onChangeConversationId, notifyInputSent]);
         const beginComposerMessage = useCallback((row: Message) => {
             syncScrollPositionRef.current = null;
-            submitting.current.set(row.clientRequestId!, {conversationId: row.conversation_id, accepted: false});
+            submitting.current.set(row.clientRequestId!, {conversationId: row.conversation_id, accepted: false, notified: false});
             setComposerRows(previous => [...previous.filter(item => item.conversation_id !== row.conversation_id
                 || item.sendStatus !== "failed"), row]);
         }, []);
@@ -582,7 +593,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             conversationId: string;
             scrollTop: number;
         } | null>(null);
-        const inputAreaRef = useRef<InputAreaRef>(null);
         // 管家会话的引用回复状态（普通聊天没有 Provider，为 null）
         const butlerQuote = useButlerQuote();
         const butlerQuoteAvailable = !!butlerQuote;
@@ -813,6 +823,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 const key = composerKey(row);
                 const request = key ? submitting.current.get(key) : undefined;
                 if (request) request.accepted = true;
+                if (key) notifyInputSent(key, row.conversation_id);
                 if (snapshotInFlight.current) snapshotDeltas.current.set(id, row);
                 syncScrollPositionRef.current = null;
                 setPersistedSnapshot(previous => {
@@ -830,7 +841,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                     rowReads.current.delete(id);
                     toast.error(`读取会话 ${conversationId} 的消息 #${id} 失败：${error}`);
                 });
-        }, [conversationId]);
+        }, [conversationId, notifyInputSent]);
 
         const handleMessageAdd = useCallback(
             (messageAddData: Partial<MessageAddEvent>, confirmedByCommand = false) => {
@@ -895,6 +906,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 return true;
             }
             if (!error) {
+                notifyInputSent(key, id);
                 savedComposerKeys.current.add(key);
                 const view = Number(currentView.current || 0);
                 // Confirmed after the user left: nothing on screen changes, but a motion may run elsewhere.
@@ -920,7 +932,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 handleMessageAdd({ message_id: messageId, message_type: "user" }, true);
             });
             return false;
-        }, [handleMessageAdd]);
+        }, [handleMessageAdd, notifyInputSent]);
 
         const handleGroupMerge = useCallback((groupMergeData: GroupMergeEvent) => {
             // 设置组合并关系
@@ -959,6 +971,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             if (key) {
                 const request = submitting.current.get(key);
                 if (request) request.accepted = true;
+                notifyInputSent(key, queued.conversation_id);
                 setComposerRows(rows => rows.filter(row => row.clientRequestId !== key));
             }
             if (String(queued.conversation_id) !== currentView.current || removedQueueIds.current.has(queued.id)) return;
@@ -969,7 +982,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                 setCachedQueuedMessages(queued.conversation_id, next);
                 return next;
             });
-        }, []);
+        }, [notifyInputSent]);
         // The enqueue receipt swaps the sending row for its queued row; keep that out of the send motion.
         const acceptQueuedReceipt = useCallback((queued: QueuedConversationMessage) => {
             afterSendMotion(() => upsertQueuedMessage(queued));
@@ -2870,7 +2883,8 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                         />
                     )}
                     {/* Main content area：min-h-0 防止嵌套 flex（如总管家）把滚动区撑破导致占位过高 */}
-                    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-aipp-slot="chat-conversation-main">
+                    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-aipp-slot="chat-conversation-main"
+                        data-theme-slot="chat-main" data-chat-empty={!visibleTranscript.length && !isLoadingShow}>
                         {isMobilePlatform && conversationId && <MobileRecoveryNotice conversationId={conversationId} />}
                         {/* 移动端不显示 ConversationHeader，因为顶部已有菜单栏；整会话导出对话框仍需挂载供顶栏入口调用 */}
                         {isMobile && conversationId ? (

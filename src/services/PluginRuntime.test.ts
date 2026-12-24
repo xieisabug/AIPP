@@ -99,7 +99,7 @@ describe("plugin script loading", () => {
     it("should switch send button slots even when the enabled theme plugin always returns its leaf", async () => {
         const visual = "chat.input.send-button-visual";
         const icon = "chat.input.send-button-icon";
-        const slots = [visual, icon].map((location) => ({ id: location, location, order: 10 }));
+        const slots = [visual, icon, "chat.input.decoration"].map((location) => ({ id: location, location, order: 10 }));
         mockInvokeHandler("get_enabled_plugins", () => ["fixture", "second-theme"].map((code, index) => ({
             pluginId: index + 1, code, version: "1", name: code,
             isActive: true, permissions: [], pluginType: ["themeType", "interfaceType"], contributions: { slots },
@@ -120,6 +120,9 @@ describe("plugin script loading", () => {
             return node;
         });
         const plugins = await pluginRuntime.reloadPlugins();
+        expect(pluginRuntime.renderInputSlot(plugins, "chat.input.decoration", { activeTheme: "default" })).toBeNull();
+        expect(pluginRuntime.renderInputSlot(plugins, "chat.input.decoration", { activeTheme: "guofeng" })).toBe("leaf");
+        expect(pluginRuntime.renderInputSlot(plugins, "chat.input.decoration", { activeTheme: "ocean" })).toBe("wave");
         for (const location of [visual, icon] as const) {
             const render = (activeTheme: string) => pluginRuntime.renderSendButtonSlot(plugins, location, { activeTheme });
             expect(render("guofeng")).toBe("leaf");

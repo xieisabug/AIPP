@@ -120,7 +120,7 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
     const revision = useRef(0);
     const reactionStore = useMemo(() => createGroupReactionStore(groupId), [groupId]);
     const replying = !!detail && (detail.routing || detail.turns.length > 0);
-    const { sendButtonVisual, sendButtonIcon, sendButtonPending } = useSendButtonSlots(detail ? pluginList : undefined, {
+    const { sendButtonVisual, sendButtonIcon, sendButtonPending, themeDecoration } = useSendButtonSlots(detail ? pluginList : undefined, {
         conversationId: groupId,
         conversationName: detail?.name ?? "",
         assistantId: null,
@@ -392,6 +392,7 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
         clearFileInfoList();
         try {
             const message = await groups.postButlerGroupMessage(groupId, requestKey, finalBody, replyTo, ids);
+            inputRef.current?.notifyMessageSent();
             if (composer.groupPost?.key === requestKey) composer.groupPost = null;
             // 用同一 request_key 将正式序号交给已经上屏的气泡；等发送动画结束再换，避免整表重渲染掉帧。
             afterSendMotion(() => {
@@ -503,7 +504,8 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
 
     return <div ref={dropRef} className="relative flex h-full min-h-0 min-w-0" data-aipp-slot="butler-group-chat">
         {isDragging && <FileDropArea onDragChange={setIsDragging} onFilesSelect={handleDropFiles} />}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+            data-theme-slot="chat-main" data-chat-empty={!displayMessages.length}>
             <div className="grid flex-none select-none grid-cols-[minmax(0,1fr)_minmax(0,auto)_minmax(max-content,1fr)] items-center gap-2 border-b border-border px-3" style={{ height: WINDOW_HEADER_HEIGHT }}
                 {...drag} data-aipp-slot="butler-group-header">
                 <div className="self-stretch" {...drag} />
@@ -538,6 +540,7 @@ function GroupChatContent({ ref, groupId, pluginList, chiefName, assistants, onD
 
             <InputArea
                 ref={inputRef}
+                themeDecoration={themeDecoration}
                 sidebarVisible
                 permissionConversationIds={members.map(member => member.conversation_id)}
                 allowAttachmentOnlySend
