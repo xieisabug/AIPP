@@ -2,6 +2,8 @@ use super::*;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+mod public_baseline_tests;
+
 const TEST_TYPES: &[&str] = &[
     "llm.provider", "llm.model", "assistant", "assistant.prompt", "assistant.model", "assistant.model_config",
     "conversation", "conversation.message", "conversation.message_attachment", "conversation.summary", "conversation.todo",
