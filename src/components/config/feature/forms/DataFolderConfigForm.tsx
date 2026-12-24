@@ -2,20 +2,26 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Controller, UseFormReturn, useWatch } from "react-hook-form";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ChevronDown, FolderOpen } from "lucide-react";
+import { ChevronDown, FolderOpen, Lock, MoreHorizontal, RefreshCw, Square } from "lucide-react";
 import { SyncServerSwitchDialog } from "./SyncServerSwitchDialog";
 import { EncryptedSyncPanel } from "./EncryptedSyncPanel";
+import { MemberAccountMenu } from "./MemberAccountMenu";
 import { SpaceTransition } from "./SpaceTransition";
 import { SyncProfiles } from "./SyncProfiles";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
 import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName } from "@/components/config/SettingsGroup";
 import { Button } from "@/components/ui/button";
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/utils/error";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
@@ -82,6 +88,12 @@ interface SyncStatus {
 const STATUS_FALLBACK_POLL_MS = 30_000;
 // Survives settings panel remounts; lifetime counters are never fresh conflicts.
 const conflictNotices = new Map<string, { count: number; pending: number }>();
+
+const SYNC_MODE_DESCRIPTIONS: Record<string, string> = {
+    local: "仅在本机保存，停止后台同步。",
+    self_hosted: "连接自己的同步服务器。",
+    member: "登录账号，使用端到端加密同步。",
+};
 
 const SYNC_ACTIONS_HINT =
     "开启自动同步后，本地变更会防抖推送并定期/经服务器通知拉取。关闭后后台 worker 持久暂停；仍可用「立即同步一次」手动跑一轮。无论自动开或关，同步进行中都可「停止同步」取消本轮（不会关自动同步）。「立即同步一次」也会重试失败项。";
@@ -155,6 +167,8 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
     const [replaceConfirmOpen, setReplaceConfirmOpen] = useState(false);
     const [maintenanceOpen, setMaintenanceOpen] = useState(false);
     const maintenanceUserToggled = useRef(false);
+    const [detailOpen, setDetailOpen] = useState(false);
+    const [transitionOpen, setTransitionOpen] = useState(false);
 
     const watchedMode = useWatch({ control: form.control, name: "mode" });
     const mode = watchedMode || "local";
@@ -605,22 +619,29 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
         }
     }, [hasMaintenanceIssues]);
 
+    useEffect(() => {
+        if (hasMaintenanceIssues) {
+            setDetailOpen(true);
+        }
+    }, [hasMaintenanceIssues]);
+
     const secretState = status?.secret_sync_state;
     const secretTone = secretSyncTone(secretState);
     const conflictNotice = providerConflictNotice(status?.duplicate_provider_conflicts);
 
-    const summaryItems = [
-        { label: "上次同步时间", value: formatLastSyncAt(status?.last_sync_at) },
-        {
-            label: "最近错误",
-            detail: status?.last_error,
-            value: formatRecentSyncError({
-                last_error: status?.last_error,
-                failed_outbox_count: status?.failed_outbox_count,
-                syncing: Boolean(status?.syncing) || syncing,
-            }),
-        },
-    ];
+    const lastSyncText = formatLastSyncAt(status?.last_sync_at);
+    const queueMetrics = statusMetrics.filter(metric => metric.label !== "游标");
+    const cursorValue = status?.server_cursor ?? 0;
+    const queueClear = queueMetrics.every(metric => metric.value === 0);
+    const recentError = formatRecentSyncError({
+        last_error: status?.last_error,
+        failed_outbox_count: status?.failed_outbox_count,
+        syncing: Boolean(status?.syncing) || syncing,
+    });
+    const syncNowLabel = status?.token_configured ? "立即同步一次" : "保存并同步";
+    const syncNowBusy = syncing || saving || stopping || togglingAutoSync || Boolean(status?.syncing);
+    const canTransition = !isMobilePlatform && savedMode === "self_hosted" && selected !== "local" &&
+        memberMode === Boolean(status?.member_email) && !hasUnsavedConnectionChanges;
 
     return (
         <>
@@ -681,53 +702,30 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                             control={form.control}
                             name="mode"
                             render={({ field }) => (
-                                <RadioGroup
-                                    value={selected}
-                                    onValueChange={value => {
-                                        setChoice(value);
-                                        field.onChange(value === "member" ? savedMode : value);
-                                    }}
-                                    className="grid grid-cols-1 gap-2 sm:grid-cols-3"
-                                >
-                                    <Label
-                                        htmlFor="sync-mode-local"
-                                        className="flex cursor-pointer items-start gap-2.5 rounded-md border p-3 font-normal hover:bg-muted/40"
+                                <div className="space-y-1.5">
+                                    <Tabs
+                                        value={selected}
+                                        onValueChange={value => {
+                                            setChoice(value);
+                                            field.onChange(value === "member" ? savedMode : value);
+                                        }}
                                     >
-                                        <RadioGroupItem value="local" id="sync-mode-local" className="mt-0.5" />
-                                        <span className="space-y-0.5">
-                                            <span className="block text-sm font-medium text-foreground">本地模式</span>
-                                            <span className="block text-xs text-muted-foreground">
-                                                仅在本机保存，停止后台同步。
-                                            </span>
-                                        </span>
-                                    </Label>
-                                    <Label
-                                        htmlFor="sync-mode-self-hosted"
-                                        className="flex cursor-pointer items-start gap-2.5 rounded-md border p-3 font-normal hover:bg-muted/40"
-                                    >
-                                        <RadioGroupItem
-                                            value="self_hosted"
-                                            id="sync-mode-self-hosted"
-                                            className="mt-0.5"
-                                        />
-                                        <span className="space-y-0.5">
-                                            <span className="block text-sm font-medium text-foreground">自建同步</span>
-                                            <span className="block text-xs text-muted-foreground">
-                                                连接自己的同步服务器。
-                                            </span>
-                                        </span>
-                                    </Label>
-                                    {!isMobilePlatform && (
-                                        <Label htmlFor="sync-mode-member"
-                                            className="flex cursor-pointer items-start gap-2.5 rounded-md border p-3 font-normal hover:bg-muted/40">
-                                            <RadioGroupItem value="member" id="sync-mode-member" className="mt-0.5" />
-                                            <span className="space-y-0.5">
-                                                <span className="block text-sm font-medium text-foreground">AIPP 会员</span>
-                                                <span className="block text-xs text-muted-foreground">登录账号，使用端到端加密同步。</span>
-                                            </span>
-                                        </Label>
-                                    )}
-                                </RadioGroup>
+                                        <TabsList
+                                            className={`grid h-9 w-full p-1 ${
+                                                isMobilePlatform ? "grid-cols-2" : "grid-cols-3"
+                                            }`}
+                                        >
+                                            <TabsTrigger value="local">本地模式</TabsTrigger>
+                                            <TabsTrigger value="self_hosted">自建同步</TabsTrigger>
+                                            {!isMobilePlatform ? (
+                                                <TabsTrigger value="member">AIPP 会员</TabsTrigger>
+                                            ) : null}
+                                        </TabsList>
+                                    </Tabs>
+                                    <p className="text-xs text-muted-foreground">
+                                        {SYNC_MODE_DESCRIPTIONS[selected] ?? ""}
+                                    </p>
+                                </div>
                             )}
                         />
                     </div>
@@ -788,128 +786,212 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                             token={watchedToken} lastSync={status?.last_sync_at}
                             onChanged={async () => { setChoice(null); await loadStatus(true); }} />
                     )}
-                    {!isMobilePlatform && savedMode === "self_hosted" && selected !== "local" &&
-                        memberMode === Boolean(status?.member_email) && !hasUnsavedConnectionChanges &&
-                        <SpaceTransition encrypted={Boolean(status?.encrypted)} member={memberMode}
-                            url={savedServerUrl} onChanged={async()=>{setChoice(null);await loadStatus(true);}} />}
                     {showSelfHosted ? (
-                        <>
-                            <div className={stackedRowClassName}>
-                                <div className="space-y-3">
-                                    <div className="min-w-0 space-y-2">
-                                        <div className="text-sm font-medium text-foreground">连接状态</div>
-                                        <div className="rounded-md bg-muted px-3 py-2">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                                                    <span
-                                                        className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${connectionStateDotClass(connectionState)}`}
-                                                        aria-hidden
-                                                    />
-                                                    {connectionState}
-                                                </div>
-                                                {statusMetrics.map((metric) => (
-                                                    <span
-                                                        key={metric.label}
-                                                        className="inline-flex items-center gap-1 rounded-md bg-background px-2 py-1 text-xs"
-                                                    >
-                                                        <span className="text-muted-foreground">{metric.label}</span>
-                                                        <span
-                                                            className={`font-medium tabular-nums ${metricValueClass(metric)}`}
-                                                        >
-                                                            {metric.value.toLocaleString("zh-CN")}
-                                                        </span>
-                                                    </span>
-                                                ))}
-                                            </div>
+                        <div className="py-3">
+                            <div className="flex items-center gap-3 px-4">
+                                {memberMode && activeEncrypted ? (
+                                    <MemberAccountMenu
+                                        email={status?.member_email}
+                                        url={savedServerUrl}
+                                        lastSync={status?.last_sync_at}
+                                        onChanged={async () => {
+                                            setChoice(null);
+                                            await loadStatus(true);
+                                        }}
+                                    />
+                                ) : null}
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                                        <span>{memberMode ? "AIPP 会员" : "自建同步"}</span>
+                                        {activeEncrypted ? (
+                                            <Lock
+                                                className="h-3 w-3 text-muted-foreground"
+                                                aria-label="已启用端到端加密"
+                                            />
+                                        ) : null}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        className="inline-flex max-w-full items-center gap-1.5 rounded-md text-xs text-muted-foreground hover:text-foreground"
+                                        aria-expanded={detailOpen}
+                                        aria-label="查看同步详情"
+                                        title="查看同步详情"
+                                        onClick={() => setDetailOpen(prev => !prev)}
+                                    >
+                                        <span
+                                            className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${connectionStateDotClass(connectionState)}`}
+                                            aria-hidden
+                                        />
+                                        <span className="truncate tabular-nums">
+                                            {connectionState} · {lastSyncText}
+                                            {status?.paused ? " · 自动同步已关闭" : ""}
+                                        </span>
+                                    </button>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-0.5">
+                                    {showSyncNow ? (
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="icon"
+                                            className="size-8"
+                                            iconLabel={syncNowLabel}
+                                            disabled={syncNowBusy}
+                                            onClick={handleSyncNow}
+                                        >
+                                            <RefreshCw
+                                                className={`h-4 w-4 ${
+                                                    syncing || status?.syncing ? "animate-spin" : ""
+                                                }`}
+                                            />
+                                        </Button>
+                                    ) : null}
+                                    {stopEnabled ? (
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="icon"
+                                            className="size-8"
+                                            iconLabel={stopping ? "停止中..." : "停止同步"}
+                                            disabled={stopping || saving}
+                                            onClick={handleStopSync}
+                                        >
+                                            <Square className="h-3.5 w-3.5" />
+                                        </Button>
+                                    ) : null}
+                                    <DropdownMenu>
+                                        <DropdownMenuTrigger asChild>
+                                            <Button
+                                                type="button"
+                                                variant="ghost"
+                                                size="icon"
+                                                className="size-8"
+                                                iconLabel="更多操作"
+                                            >
+                                                <MoreHorizontal className="h-4 w-4" />
+                                            </Button>
+                                        </DropdownMenuTrigger>
+                                        <DropdownMenuContent align="end">
+                                            <DropdownMenuItem onSelect={() => setDetailOpen(true)}>
+                                                同步详情
+                                            </DropdownMenuItem>
+                                            {canTransition ? (
+                                                <DropdownMenuItem
+                                                    onSelect={() => {
+                                                        setDetailOpen(true);
+                                                        setTransitionOpen(true);
+                                                    }}
+                                                >
+                                                    更换空间密钥
+                                                </DropdownMenuItem>
+                                            ) : null}
+                                            <DropdownMenuItem
+                                                onSelect={() => {
+                                                    maintenanceUserToggled.current = true;
+                                                    setMaintenanceOpen(true);
+                                                }}
+                                            >
+                                                故障排查与维护
+                                            </DropdownMenuItem>
+                                        </DropdownMenuContent>
+                                    </DropdownMenu>
+                                </div>
+                            </div>
+
+                            {statusReadError ? (
+                                <p className="mt-2 break-words px-4 text-xs text-destructive">{statusReadError}</p>
+                            ) : null}
+
+                            {detailOpen ? (
+                                <div className="mt-3 space-y-2.5 border-t px-4 pt-3 text-xs text-muted-foreground">
+                                    <div className="flex flex-wrap gap-x-5 gap-y-1 tabular-nums">
+                                        <span>
+                                            上次同步{" "}
+                                            <span className="font-medium text-foreground">{lastSyncText}</span>
+                                        </span>
+                                        <span>
+                                            游标{" "}
+                                            <span className="font-medium text-foreground">
+                                                {cursorValue.toLocaleString("zh-CN")}
+                                            </span>
+                                        </span>
+                                    </div>
+                                    {queueClear ? (
+                                        <div>
+                                            同步队列{" "}
+                                            <span className="font-medium text-foreground">没有待处理的变更</span>
                                         </div>
-                                    </div>
-                                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                                        {summaryItems.map((item) => (
-                                            <div key={item.label} className="min-w-0 space-y-1.5">
-                                                <div className="text-xs font-medium text-muted-foreground">
-                                                    {item.label}
-                                                </div>
-                                                <div className="break-words whitespace-pre-wrap rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
-                                                    {item.value}
-                                                    {item.detail && item.detail !== item.value && item.detail.startsWith("推送同步变更失败") && (
-                                                        <details className="mt-1 text-xs">
-                                                            <summary className="cursor-pointer">技术详情</summary>
-                                                            <p className="mt-1 break-all">{item.detail}</p>
-                                                        </details>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                    {statusReadError ? (
-                                        <p className="break-words text-sm text-destructive">{statusReadError}</p>
+                                    ) : (
+                                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
+                                            {queueMetrics.map((metric) => (
+                                                <span key={metric.label}>
+                                                    {metric.label}{" "}
+                                                    <span
+                                                        className={`font-medium ${metricValueClass(metric)}`}
+                                                    >
+                                                        {metric.value.toLocaleString("zh-CN")}
+                                                    </span>
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
+                                    {recentError !== "无" ? (
+                                        <div className="break-words text-foreground">
+                                            <span className="text-muted-foreground">最近错误 </span>
+                                            {recentError}
+                                            {status?.last_error && status.last_error !== recentError &&
+                                                status.last_error.startsWith("推送同步变更失败") ? (
+                                                    <details className="mt-1 text-muted-foreground">
+                                                        <summary className="cursor-pointer">技术详情</summary>
+                                                        <p className="mt-1 break-all">{status.last_error}</p>
+                                                    </details>
+                                                ) : null}
+                                        </div>
                                     ) : null}
                                     {status?.dead_letter_summary ? (
-                                        <details className="break-words text-sm text-destructive">
+                                        <details className="break-words text-destructive">
                                             <summary className="cursor-pointer">
                                                 无法应用的原因（{status.dead_letter_count} 条）
                                             </summary>
-                                            <p className="mt-2 whitespace-pre-wrap">{status.dead_letter_summary}</p>
+                                            <p className="mt-1 whitespace-pre-wrap">{status.dead_letter_summary}</p>
                                         </details>
                                     ) : null}
                                     {danglingText ? (
-                                        <div className="break-words rounded-md border border-border bg-muted px-3 py-2 text-sm text-foreground">
+                                        <div className="break-words text-foreground">
                                             {danglingText}
                                             {danglingCount > 0
                                                 ? " 如需把本机对应字段也清空，可在下方「故障排查与维护」中点击「清理失效引用」。"
                                                 : ""}
                                         </div>
                                     ) : null}
-                                </div>
-                            </div>
-
-                            <div className={stackedRowClassName}>
-                                <div className="flex flex-wrap items-center justify-between gap-3">
-                                    <SettingRowText label="同步操作" description={SYNC_ACTIONS_HINT} />
-                                    <div className="flex shrink-0 items-center gap-2">
-                                        <Switch
-                                            aria-label="自动同步"
-                                            checked={autoSyncOn}
-                                            disabled={togglingAutoSync || saving || mode !== "self_hosted"}
-                                            onCheckedChange={(value) => void handleSetAutoSync(value)}
-                                        />
-                                        <span className="text-sm text-foreground">
-                                            {autoSyncOn ? "自动同步：开" : "自动同步：关"}
-                                        </span>
+                                    <div className="flex items-center justify-between gap-3">
+                                        <span title={SYNC_ACTIONS_HINT}>自动同步</span>
+                                        <div className="flex items-center gap-2">
+                                            <Switch
+                                                aria-label="自动同步"
+                                                checked={autoSyncOn}
+                                                disabled={togglingAutoSync || saving || mode !== "self_hosted"}
+                                                onCheckedChange={(value) => void handleSetAutoSync(value)}
+                                            />
+                                            <span className="w-4 text-foreground">{autoSyncOn ? "开" : "关"}</span>
+                                        </div>
                                     </div>
-                                </div>
-                                <div className="flex flex-wrap items-center gap-2 pt-1">
-                                    {showSyncNow ? (
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            className="hover:border-border hover:bg-muted"
-                                            disabled={
-                                                syncing ||
-                                                saving ||
-                                                stopping ||
-                                                togglingAutoSync ||
-                                                Boolean(status?.syncing)
-                                            }
-                                            onClick={handleSyncNow}
-                                        >
-                                            {status?.token_configured ? "立即同步一次" : "保存并同步"}
-                                        </Button>
-                                    ) : null}
-                                    {stopEnabled ? (
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            className="hover:border-border hover:bg-muted"
-                                            disabled={stopping || saving}
-                                            onClick={handleStopSync}
-                                        >
-                                            {stopping ? "停止中..." : "停止同步"}
-                                        </Button>
+                                    {canTransition && transitionOpen ? (
+                                        <div className="rounded-md border">
+                                            <SpaceTransition
+                                                encrypted={Boolean(status?.encrypted)}
+                                                member={memberMode}
+                                                url={savedServerUrl}
+                                                onChanged={async () => {
+                                                    setChoice(null);
+                                                    await loadStatus(true);
+                                                }}
+                                            />
+                                        </div>
                                     ) : null}
                                 </div>
-                            </div>
-                        </>
+                            ) : null}
+                        </div>
                     ) : null}
                 </SettingsGroup>
 

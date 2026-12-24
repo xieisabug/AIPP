@@ -146,6 +146,8 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
     const estimate = setup?.estimated_bytes;
     const shortfall = estimate != null && info?.capacity != null
         ? Math.max(0, estimate + info.used - info.capacity) : 0;
+    // Connected members are represented by the compact account popover in the sync status row.
+    if (official && connected && !setup && !leaving && !progress && !error) return null;
     return <div className="space-y-3 px-4 py-3 text-sm">
         <div className="font-medium">{official ? info?.email || email || "登录AIPP账号" : "全量加密同步"}</div>
         {info?.capacity ? <div className="space-y-1.5">
