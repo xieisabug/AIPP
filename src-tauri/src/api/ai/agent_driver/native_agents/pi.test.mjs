@@ -10,6 +10,18 @@ import { lightText } from './common.mjs';
 import { openPi } from './pi.mjs';
 import { piFixture } from './test-helpers.mjs';
 
+test('Pi preserves its RPC extension and appends literal assistant arguments', async () => {
+  const f = piFixture();
+  const additionalArgs = ['--offline', '--skill', 'folder with spaces/README.md'];
+  const runtime = await openPi({ cwd: process.cwd(), additionalArgs }, () => {}, f);
+  try {
+    const args = f.launches[0][1];
+    assert.deepEqual(args.slice(0, 3), ['--mode', 'rpc', '--extension']);
+    assert.match(args[3], /pi-extension\.mjs$/);
+    assert.deepEqual(args.slice(4), additionalArgs);
+  } finally { await runtime.close(); }
+});
+
 test('should skip Pi confirmation only for a registered bridge tool cleared with its actual arguments', async () => {
   const root = await mkdtemp(join(tmpdir(), 'aipp-pi-permission-'));
   const previous = process.env.AIPP_PI_MCP;

@@ -15,6 +15,7 @@ export interface FieldConfig {
     tooltip?: string;
     hint?: React.ReactNode;
     className?: string;
+    fullWidth?: boolean;
     disabled?: boolean;
     hidden?: boolean;
     onChange?: (value: string | boolean) => void;

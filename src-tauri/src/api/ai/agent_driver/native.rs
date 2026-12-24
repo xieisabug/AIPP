@@ -58,6 +58,7 @@ fn prepare_selected_config(
     model_choices: Vec<AcpSessionConfigChoicePayload>,
 ) -> Result<PreparedAgentSession, AppError> {
     let assistant_detail = request.assistant;
+    let model_configs = super::launch_args::configs_for_provider(assistant_detail, selected.provider_id);
     let conversation_id = request.conversation_id;
     let override_model_config = request.overrides;
     let provider_configs = &selected.configs;
@@ -68,7 +69,7 @@ fn prepare_selected_config(
         info!(conversation_id, "Codex app-server provider detected");
         let model_code = assistant_detail.model.first().map(|model| model.model_code.clone()).filter(|value| !value.trim().is_empty());
         let mut codex_config = extract_codex_app_server_config(
-            &assistant_detail.model_configs,
+            &model_configs,
             provider_configs,
             model_code,
         )?;
@@ -111,7 +112,8 @@ fn prepare_selected_config(
         let model_code = assistant_detail.model.first().map(|model| model.model_code.clone()).filter(|value| !value.trim().is_empty());
         let selected_model = selected.model_override.clone().or(model_code);
         let selected_model = selected_model.filter(|model| model != CLAUDE_CODE_DEFAULT_MODEL);
-        let mut config = extract_claude_sdk_config(&assistant_detail.model_configs, provider_configs, selected_model, model_choices)?;
+        let mut config = extract_claude_sdk_config(&model_configs, provider_configs, selected_model, model_choices)?;
+        config.additional_args = super::launch_args::assistant_args(driver.api_type(), &model_configs)?;
         if let Some(overrides) = override_model_config.as_ref() {
             if let Some(effort) = overrides.get("claude_effort").and_then(|value| value.as_str()) { config.effort = (effort != "default").then_some(effort.to_string()); }
             if let Some(mode) = overrides.get("permission_mode").and_then(|value| value.as_str()).filter(|value| !value.trim().is_empty()) {
@@ -127,7 +129,7 @@ fn prepare_selected_config(
 
     // 从 assistant_model_configs 和 llm_provider_configs 提取 ACP 配置
     let mut acp_config =
-        extract_acp_config(&assistant_detail.model_configs, provider_configs)?;
+        extract_acp_config(&model_configs, provider_configs)?;
     acp_config.model = selected.model_override.clone()
         .or_else(|| {
             assistant_detail

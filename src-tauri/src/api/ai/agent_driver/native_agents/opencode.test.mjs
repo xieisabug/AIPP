@@ -5,6 +5,14 @@ import { openOpenCode } from './opencode.mjs';
 import { tick, openCodeFixture } from './test-helpers.mjs';
 import workspacePermissions from './opencode-workspaces.mjs';
 
+test('OpenCode appends assistant arguments to the local serve command on resume', async () => {
+  const f = openCodeFixture();
+  const runtime = await openOpenCode({ cwd: '/repo', session: 's1', additionalArgs: ['--log-level', 'WARN'] }, () => {}, f);
+  try {
+    assert.deepEqual(f.launches[0][1], ['serve', '--hostname=127.0.0.1', '--port=0', '--log-level', 'WARN']);
+  } finally { await runtime.close(); }
+});
+
 test('OpenCode sends each todo.updated snapshot during its own active session', async () => {
   const f = openCodeFixture(), events = [];
   const runtime = await openOpenCode({ cwd: '/repo', session: 's1' }, e => events.push(e), f);

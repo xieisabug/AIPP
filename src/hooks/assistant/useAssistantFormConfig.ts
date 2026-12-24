@@ -223,6 +223,8 @@ export const useAssistantFormConfig = ({
             const isNativeAgentProvider = ["pi", "cursor", "opencode", "kiro", "antigravity"].includes(agentApiType);
             // Legacy ACP providers can launch the official CLI directly. The claude-code-acp adapter uses ACP permissions.
             const usesClaudeCli = usesClaudePermissionMode(agentApiType, providerConfigMap);
+            const supportsLaunchArgs = agentApiType !== "cursor";
+            const usesLegacyArgs = isCodexProvider || (agentApiType === "acp" && !usesClaudeCli);
             const workspaceHints: Record<string, string> = {
                 claude_sdk: "Claude Code 启动时通过 --add-dir 载入这些目录",
                 codex_app_server: "Codex 在 workspace-write 模式下将这些目录加入可写范围",
@@ -375,10 +377,31 @@ export const useAssistantFormConfig = ({
                     },
                 }] : []),
                 {
+                    key: "acp_additional_args",
+                    config: {
+                        label: "附加启动参数",
+                        fullWidth: true,
+                        ...(supportsLaunchArgs ? {
+                            type: "input" as const,
+                            value: getAcpConfigValue("acp_additional_args", ""),
+                            tooltip: usesLegacyArgs
+                                ? "传递给命令行程序的额外参数，空格分隔"
+                                : "只填写额外参数，多个参数用空格分隔，含空格的值用引号包裹。保存后在下次启动助手进程时生效。",
+                            onChange: (value: string | boolean) =>
+                                handleConfigChange("acp_additional_args", value, "string"),
+                        } : {
+                            type: "static" as const,
+                            value: "该类型的助手无法设置附加启动参数",
+                            className: "bg-transparent! p-0!",
+                        }),
+                    },
+                },
+                {
                     key: "acp_env_vars",
                     config: {
                         type: "custom" as const,
                         label: "环境变量",
+                        fullWidth: true,
                         value: getAcpConfigValue("acp_env_vars", ""),
                         tooltip: "启动该智能体助手时覆盖注入的环境变量；支持粘贴 .env 或 JSON",
                         customRender: (field?: { value?: string; onChange?: (value: string) => void }) =>
@@ -391,18 +414,6 @@ export const useAssistantFormConfig = ({
                                 format: "dotenv",
                                 ariaLabel: "智能体环境变量",
                             }),
-                    },
-                },
-                {
-                    key: "acp_additional_args",
-                    config: {
-                        type: "input" as const,
-                        label: "附加启动参数",
-                        disabled: isNativeAgentProvider,
-                        value: getAcpConfigValue("acp_additional_args", ""),
-                        tooltip: "传递给命令行程序的额外参数，空格分隔",
-                        onChange: (value: string | boolean) =>
-                            handleConfigChange("acp_additional_args", value, "string"),
                     },
                 },
                 ...(isCodexProvider ? buildCodexApprovalFields(getAcpConfigValue, handleConfigChange, providerConfigMap) : []),

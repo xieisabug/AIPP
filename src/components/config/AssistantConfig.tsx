@@ -369,6 +369,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         [applyAgentModelSelection, commitFormBaseline]
     );
 
+    const launchArgsDrafts = useRef(new Map<number, string>());
     const handleAgentProviderChange = useCallback(
         (providerValue: string, apiType?: string) => {
             const providerId = Number.parseInt(providerValue, 10);
@@ -376,6 +377,15 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
             setAgentModelLoading(false);
             form.setValue("agent_model", "");
             form.setValue("acp_provider", providerValue);
+            // Drafts live only for this edit. Never send one CLI's options to another provider.
+            const previousId = currentAssistant?.model[0]?.provider_id;
+            if (previousId && previousId !== providerId) {
+                launchArgsDrafts.current.set(previousId, form.getValues("acp_additional_args") ?? "");
+            }
+            if (apiType === "cursor" || previousId !== providerId) {
+                const args = apiType === "cursor" ? "" : launchArgsDrafts.current.get(providerId) ?? "";
+                form.setValue("acp_additional_args", args);
+            }
             setAgentModelOptions([]);
             setAgentModelError(null);
             setCurrentAssistant((previous) => {
@@ -452,6 +462,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
                 const isSelectionCurrent = () => request === selectionRequestRef.current && isCurrent();
                 return loadAssistantForm(assistant.id).then(async ([assistantDetail, pluginConfigValues]) => {
                     if (!isSelectionCurrent()) return;
+                    launchArgsDrafts.current.clear();
                     form.reset(buildAssistantFormValues(assistantDetail, assistantTypeCustomField, pluginConfigValues));
                     commitFormBaseline(form.getValues());
                     setCurrentAssistant(assistantDetail);
@@ -734,13 +745,18 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         const canRefreshSavedValues = () => isSameSelection() && !isAssistantFormDirty(form.getValues(), values);
 
         try {
-            await saveAssistant(buildAssistantSaveDetail(currentAssistant, values, assistantTypeCustomField));
+            // Older Cursor assistants can still contain a hidden CLI option.
+            const payload = agentProvider?.api_type === "cursor" && values.acp_additional_args
+                ? { ...values, acp_additional_args: "" }
+                : values;
+            await saveAssistant(buildAssistantSaveDetail(currentAssistant, payload, assistantTypeCustomField));
             await savePluginAssistantConfigValues(pluginAssistantFormFields, currentAssistant.assistant.id, values);
             toast.success("保存成功");
             // Only the submitted values were persisted. Later edits stay dirty and must
             // not be replaced by a delayed detail/plugin refresh.
             if (isSameSelection()) commitFormBaseline(values);
             if (canRefreshSavedValues()) {
+                launchArgsDrafts.current.clear();
                 const [detail, pluginValues] = await loadAssistantForm(currentAssistant.assistant.id);
                 if (!canRefreshSavedValues()) return;
                 setCurrentAssistant(detail);
@@ -750,7 +766,7 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
             toast.error("保存失败: " + error);
             throw error;
         }
-    }, [currentAssistant, form, saveAssistant, assistantTypeCustomField, loadAssistantForm, setCurrentAssistant, pluginAssistantFormFields, commitFormBaseline]);
+    }, [currentAssistant, agentProvider, form, saveAssistant, assistantTypeCustomField, loadAssistantForm, setCurrentAssistant, pluginAssistantFormFields, commitFormBaseline]);
 
     // Every save entry point shares one in-flight operation, including leave-save.
     const handleAssistantFormSave = useCallback((): Promise<void> => {
@@ -847,14 +863,25 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
         }
     }, [handleAssistantFormSave, isFormDirtyNow, setLeavePrompt]);
 
-    const handleLeaveDiscard = useCallback(() => {
-        const proceed = leavePrompt?.proceed;
-        setLeavePrompt(null);
+    const handleDiscardForm = useCallback(() => {
+        launchArgsDrafts.current.clear();
         // Fresh clone: RHF can mutate the values object passed into reset().
         form.reset(cloneFormSnapshot(loadedFormSnapshotRef.current));
         scheduleDirtyCheck();
+        // The provider also determines visible fields and the asynchronous model list.
+        if (currentAssistant?.assistant.assistant_type === 4
+            && String(currentAssistant.model[0]?.provider_id) !== loadedFormSnapshotRef.current.acp_provider) {
+            ++modelRequest.current;
+            void handleChooseAssistant(currentAssistant.assistant, true, () => !isFormDirtyNow());
+        }
+    }, [form, scheduleDirtyCheck, currentAssistant, handleChooseAssistant, isFormDirtyNow]);
+
+    const handleLeaveDiscard = useCallback(() => {
+        const proceed = leavePrompt?.proceed;
+        setLeavePrompt(null);
+        handleDiscardForm();
         proceed?.();
-    }, [leavePrompt, form, scheduleDirtyCheck]);
+    }, [leavePrompt, handleDiscardForm]);
 
     // 新增按钮组件
     const addButton = useMemo(
@@ -933,11 +960,6 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
                 <p className="py-4 text-center text-sm text-muted-foreground">没有匹配的助手</p>}
         </SidebarList>
     );
-
-    const handleDiscardForm = useCallback(() => {
-        form.reset(cloneFormSnapshot(loadedFormSnapshotRef.current));
-        scheduleDirtyCheck();
-    }, [form, scheduleDirtyCheck]);
 
     // 右侧内容 - 使用 useMemo 避免重复创建（必须在条件返回之前）
     const content = useMemo(() => currentAssistant ? (

@@ -138,6 +138,100 @@ describe("assistant configuration save button", () => {
         await waitFor(() => expect(button).toBeDisabled());
     });
 
+    it.each([
+        ["antigravity", "", true],
+        ["kiro", "", true],
+        ["pi", "", true],
+        ["opencode", "", true],
+        ["claude_sdk", "", true],
+        ["cursor", "", false],
+        ["codex_app_server", "", true],
+        ["acp", "claude.exe", true],
+        ["acp", "claude-code-acp", true],
+    ] as const)("should show launch argument support above editable environment variables for %s %s", async (apiType, command, editable) => {
+        const agent = assistant(1);
+        agent.assistant.assistant_type = 4;
+        mockInvokeHandler("get_assistants", () => [agent.assistant]);
+        mockInvokeHandler("get_assistant", () => structuredClone(agent));
+        mockInvokeHandler("get_filtered_providers", () => [{ id: 3, name: "Provider", api_type: apiType }]);
+        mockInvokeHandler("get_llm_provider_config", () => [{ name: "acp_cli_command", value: command }]);
+        mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: apiType }));
+        mockInvokeHandler("get_agent_model_options", () => []);
+        const save = vi.fn();
+        mockInvokeHandler("save_assistant", save);
+        const user = userEvent.setup();
+        render(<AssistantConfig pluginList={[]} navigateTo={() => undefined} />);
+        await screen.findByText("Provider");
+        await user.click(screen.getByRole("tab", { name: "参数与高级" }));
+        const args = screen.getByText("附加启动参数").closest('[data-slot="form-item"]')!;
+        const env = screen.getByText("环境变量").closest('[data-slot="form-item"]')!;
+        expect(args).toHaveClass("col-span-full");
+        expect(env).toHaveClass("col-span-full");
+        expect(args.nextElementSibling).toBe(env);
+        expect(screen.getByRole("button", { name: "保存配置" })).toBeDisabled();
+        if (editable) {
+            await user.type(screen.getByRole("textbox", { name: /附加启动参数/ }), "--profile work");
+        } else {
+            expect(args).toHaveTextContent("该类型的助手无法设置附加启动参数");
+            expect(args.querySelector("input")).toBeNull();
+        }
+        await user.click(screen.getByRole("button", { name: "纯文本" }));
+        await user.type(screen.getByLabelText("智能体环境变量"), "LANG=test");
+        await user.click(screen.getByRole("button", { name: "保存配置" }));
+        await waitFor(() => expect(save).toHaveBeenCalledOnce());
+        const configs = (save.mock.calls[0][0].assistantDetail as AssistantDetail).model_configs;
+        expect(configs.find(item => item.name === "acp_env_vars")?.value).toBe("LANG=test");
+        const launchArgs = configs.find(item => item.name === "acp_additional_args");
+        if (editable) expect(launchArgs?.value).toBe("--profile work");
+        else expect(launchArgs).toBeUndefined();
+    });
+
+    it("should keep launch drafts separate until saving a provider change to Cursor", async () => {
+        const agent = assistant(1);
+        agent.assistant.assistant_type = 4;
+        agent.model_configs = [{
+            id: 7, assistant_id: 1, assistant_model_id: 1, name: "acp_additional_args",
+            value: "--disable-telemetry", value_type: "string",
+        }];
+        mockInvokeHandler("get_assistants", () => [agent.assistant]);
+        mockInvokeHandler("get_assistant", () => structuredClone(agent));
+        mockInvokeHandler("get_filtered_providers", () => [
+            { id: 3, name: "Antigravity", api_type: "antigravity" },
+            { id: 4, name: "Cursor", api_type: "cursor" },
+            { id: 5, name: "Pi", api_type: "pi" },
+        ]);
+        mockInvokeHandler("get_llm_provider_config", () => []);
+        mockInvokeHandler("get_agent_runtime_info", () => ({ agent_kind: "antigravity" }));
+        mockInvokeHandler("get_agent_model_options", () => []);
+        const save = vi.fn();
+        mockInvokeHandler("save_assistant", save);
+        const user = userEvent.setup();
+        render(<AssistantConfig pluginList={[]} navigateTo={() => undefined} />);
+        const switchProvider = async (from: string, to: string) => {
+            await user.click(screen.getByRole("tab", { name: "角色与模型" }));
+            await chooseOption((await screen.findByText(from)).closest("button")!, to);
+            await user.click(screen.getByRole("tab", { name: "参数与高级" }));
+        };
+        await screen.findByText("Antigravity");
+        await user.click(screen.getByRole("tab", { name: "参数与高级" }));
+        await user.type(screen.getByDisplayValue("--disable-telemetry"), " --verbose");
+        await switchProvider("Antigravity", "Pi");
+        expect(screen.getByRole("textbox", { name: /附加启动参数/ })).toHaveValue("");
+        await switchProvider("Pi", "Cursor");
+        expect(screen.getByText("该类型的助手无法设置附加启动参数")).toBeVisible();
+        await switchProvider("Cursor", "Antigravity");
+        expect(screen.getByDisplayValue("--disable-telemetry --verbose")).toBeVisible();
+        await switchProvider("Antigravity", "Cursor");
+        await user.click(screen.getByRole("button", { name: "放弃更改" }));
+        expect(await screen.findByDisplayValue("--disable-telemetry")).toBeVisible();
+        await switchProvider("Antigravity", "Cursor");
+        await user.click(screen.getByRole("button", { name: "保存配置" }));
+        await waitFor(() => expect(save).toHaveBeenCalledOnce());
+        expect(save.mock.calls[0][0].assistantDetail.model_configs).toContainEqual(
+            expect.objectContaining({ id: 7, name: "acp_additional_args", value: "" }),
+        );
+    });
+
     it("refreshes Codex options without committing or overwriting unsaved edits", async () => {
         const agent = assistant(1);
         agent.assistant.assistant_type = 4;

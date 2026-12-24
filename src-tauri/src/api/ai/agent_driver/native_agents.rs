@@ -67,8 +67,13 @@ impl AgentDriver for NativeDriver {
     fn capabilities(&self) -> AgentCapabilities { AgentCapabilities::baseline(self.0, self.declaration()) }
     fn prepare(&self, request: &AgentTurnRequest<'_>, instance: &AgentInstanceConfig, model_override: Option<&str>) -> Result<Box<dyn PreparedAgentSession>, AppError> {
         let model = model_override.map(str::to_owned).or_else(|| request.assistant.model.first().map(|model| model.model_code.clone())).filter(|s| !s.is_empty() && s != DEFAULT_MODEL);
-        let mut config = configuration_with_review_default(&request.assistant.model_configs, &instance.configs, model,
+        let model_configs = super::launch_args::configs_for_provider(request.assistant, instance.provider_id);
+        let mut config = configuration_with_review_default(&model_configs, &instance.configs, model,
             crate::mcp::tool_review::has_configured_review_model(request.feature_configs))?;
+        let args = super::launch_args::assistant_args(self.0, &model_configs)?;
+        if !args.is_empty() {
+            config.wire["additionalArgs"] = json!(args);
+        }
         let assistant_model = request.assistant.model.first().map(|saved| saved.model_code.as_str())
             .filter(|code| !code.is_empty() && *code != DEFAULT_MODEL);
         if self.0 == "antigravity" && model_override.is_some() && config.wire["model"].as_str() != assistant_model {
@@ -246,7 +251,9 @@ fn configuration_with_review_default(models: &[AssistantModelConfig], providers:
     if !cwd.is_dir() { return Err(error(format!("Agent working directory does not exist: {}", cwd.display()))); }
     let node = get("agent_node_command").map(|value| value.trim().to_string()).unwrap_or_else(|| "node".into());
     let mut env = agent_environment(models, providers, &node)?;
-    if get("acp_additional_args").is_some() { return Err(error("Dedicated native agent adapters do not accept generic ACP additional arguments; remove acp_additional_args")); }
+    if setting(&[], providers, "acp_additional_args").is_some() {
+        return Err(error("此通道不支持提供商级 acp_additional_args，请在助手的「参数与高级」中设置启动参数"));
+    }
     if let Some(key) = get("antigravity_api_key") { env.insert("AIPP_ANTIGRAVITY_API_KEY".into(), key); }
     let mode = setting(models, &[], "tool_review_mode").or_else(|| setting(&[], providers, "tool_review_mode"));
     let review = crate::mcp::tool_review::agent_permission_uses_model(mode.as_deref(), review_model_configured);

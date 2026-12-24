@@ -57,7 +57,7 @@ export async function openPi(config, emit, dependencies = {}) {
     ['--extension', fileURLToPath(new URL('./pi-extension.mjs', import.meta.url))];
   // Distinguish our builtin-tool hook from arbitrary extension confirmation dialogs.
   const fileMarker = randomUUID();
-  const child = (dependencies.launch || launch)(config.command || 'pi', ['--mode', 'rpc', ...args],
+  const child = (dependencies.launch || launch)(config.command || 'pi', ['--mode', 'rpc', ...args, ...(config.additionalArgs ?? [])],
     { cwd: config.cwd, env: { ...process.env, AIPP_PI_APPROVAL: approval, AIPP_PI_FILE_MARKER: fileMarker,
       AIPP_PI_CONTEXT_FILE: contextFile, ...(config.mcp ? { AIPP_PI_MCP: JSON.stringify(config.mcp) } : {}) } });
   let sequence = 0, turn = null, failure, session, closing = false;

@@ -100,6 +100,39 @@ fn signature(config: &PreparedAgentSession) -> &str {
     }
 }
 
+#[test]
+fn test_launch_args_per_turn_selection_keeps_arguments_on_the_bound_provider() {
+    let mut fixture = Fixture::new();
+    fixture.assistant.model_configs.push(model_config("acp_additional_args", "--example value"));
+    for (provider, expected) in [(1, vec!["--example", "value"]), (2, vec![])] {
+        fixture.override_model_id = Some(format!("other-model%%{provider}"));
+        for api in ["claude_sdk", "codex_app_server", "acp"] {
+            let actual = match fixture.prepare(api, provider_configs()).unwrap() {
+                PreparedAgentSession::Claude(config) => config.additional_args,
+                PreparedAgentSession::Codex(config) => config.additional_args,
+                PreparedAgentSession::Acp(config) => config.additional_args,
+            };
+            assert_eq!(actual, expected, "{api} provider {provider}");
+        }
+    }
+}
+
+#[test]
+fn test_launch_args_claude_native_and_legacy_change_session_identity() {
+    for api in ["claude_sdk", "acp"] {
+        let mut fixture = Fixture::new();
+        let providers = vec![provider_config("acp_cli_command", "claude")];
+        let mut initial = fixture.prepare(api, providers.clone()).unwrap();
+        initial.finalize_mcp_tools("[]".into());
+        fixture.assistant.model_configs.push(model_config("acp_additional_args", r#"--debug-file "my folder/debug.log""#));
+        let mut changed = fixture.prepare(api, providers).unwrap();
+        changed.finalize_mcp_tools("[]".into());
+        assert_ne!(signature(&initial), signature(&changed));
+        let PreparedAgentSession::Claude(config) = changed else { panic!("expected native Claude") };
+        assert_eq!(config.additional_args, ["--debug-file", "my folder/debug.log"]);
+    }
+}
+
 fn model(config: &PreparedAgentSession) -> Option<&str> {
     match config {
         PreparedAgentSession::Acp(config) => config.model.as_deref(),

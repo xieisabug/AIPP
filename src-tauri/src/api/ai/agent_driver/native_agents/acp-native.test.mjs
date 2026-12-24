@@ -7,6 +7,27 @@ import { tick } from './test-helpers.mjs';
 
 import { acpFixture as fixture, select } from './acp-native-test-helpers.mjs';
 
+test('Kiro appends assistant arguments after the managed ACP options', async () => {
+  const f = fixture();
+  const runtime = await f.open('kiro', { additionalArgs: ['--example', 'two words'] });
+  try {
+    assert.deepEqual(f.launches[0][1], ['acp', '--agent-engine=v3', '--auth-method=cli', '--example', 'two words']);
+  } finally { await runtime.close(); }
+});
+
+test('Antigravity appends assistant arguments on CLI and standalone launches only for conversations', async () => {
+  const fs = { mkdir: async () => {}, writeFile: async () => {}, mkdtemp: async path => path };
+  const additionalArgs = ['--disable-telemetry', '--log-file', 'log folder/output.log'];
+  const config = { profile: resolve('profile'), additionalArgs, antigravity_mode: 'yolo' };
+  const cli = await antigravityLaunch(config, {}, fs);
+  assert.deepEqual(cli.args, ['acp', '--dangerously-skip-permissions', ...additionalArgs]);
+  const standalone = await antigravityLaunch({ ...config, runtime: 'standalone', harness: resolve('harness') }, {}, fs);
+  assert.deepEqual(standalone.args, [...(process.platform === 'linux' ? ['--uid='] : []), ...additionalArgs]);
+  for (const action of ['login', 'logout', 'probe']) {
+    assert.deepEqual((await antigravityLaunch({ ...config, [action]: true }, {}, fs)).args, ['acp']);
+  }
+});
+
 test('Kiro and Antigravity send workspace roots on negotiated session lifecycle requests', async () => {
   const dirs = [resolve('shared folder'), resolve('lib')];
   for (const driver of ['kiro', 'antigravity']) {

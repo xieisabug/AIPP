@@ -349,6 +349,7 @@ pub struct ClaudeSdkConfig {
     /// Provider-row identity captured when this native runtime is prepared.
     pub instance_id: Option<i64>,
     pub cli_command: String,
+    pub additional_args: Vec<String>,
     pub working_directory: PathBuf,
     pub additional_directories: Vec<PathBuf>,
     pub env_vars: HashMap<String, String>,
@@ -637,6 +638,7 @@ pub fn extract_claude_sdk_config(
     let mut config = ClaudeSdkConfig {
         instance_id: None,
         cli_command,
+        additional_args: Vec::new(),
         working_directory,
         additional_directories: Vec::new(),
         env_vars,
@@ -661,7 +663,7 @@ pub fn extract_claude_sdk_config(
 pub fn refresh_claude_session_signature(config: &mut ClaudeSdkConfig) {
     config.session_signature = serde_json::to_string(&json!({
         "instance_id": config.instance_id, "cli": config.cli_command, "cwd": config.working_directory,
-        "additional_dirs": config.additional_directories, "model": config.model,
+        "additional_dirs": config.additional_directories, "args": config.additional_args, "model": config.model,
         "interactive_permissions": config.interactive_permissions, "effort": config.effort, "env": config.env_vars,
         "selected_mcp": config.selected_mcp_tools_payload,
         "instructions": config.butler_instructions,
@@ -1470,6 +1472,7 @@ fn build_claude_command(
     for dir in &config.additional_directories {
         command.arg("--add-dir").arg(dir);
     }
+    command.args(&config.additional_args);
     command.current_dir(&config.working_directory).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     command
 }
@@ -2816,6 +2819,7 @@ mod tests {
         let mut config = ClaudeSdkConfig {
             instance_id: Some(1),
             cli_command: "claude".to_string(),
+            additional_args: Vec::new(),
             working_directory: PathBuf::from("/repo/main"),
             additional_directories: vec![PathBuf::from("/repo/lib"), PathBuf::from("/repo/shared")],
             env_vars: HashMap::new(),

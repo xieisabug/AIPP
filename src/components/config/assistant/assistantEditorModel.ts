@@ -215,6 +215,7 @@ export function buildAssistantSaveDetail(
         .filter(([key]) => {
             const config = currentAssistant.model_configs.find((config) => config.name === key);
             if (key === "use_native_toolcall" && !config && values[key] === false) return false;
+            if (isAgent && key === "acp_additional_args" && !config && !values[key]) return false;
             if (isAgent && key === "tool_review_mode" && !values[key]) return false;
             if ((key === "claude_effort" || key === "claude_permission_mode") && values[key] === "inherit" && !config) return false;
             // ACP/Codex 助手专用字段（assistant_type === 4）

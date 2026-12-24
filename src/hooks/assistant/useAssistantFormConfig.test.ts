@@ -309,6 +309,7 @@ describe("useAssistantFormConfig Codex fields", () => {
         });
         expect(result.current.formConfig.some((item) => item.key === "reasoning_effort")).toBe(true);
         expect(result.current.formConfig.some((item) => item.key === "codex_sandbox")).toBe(true);
+        expect(result.current.formConfig.find(field => field.key === "acp_additional_args")?.config.type).toBe("input");
 
         result.current.formConfig.find((item) => item.key === "acp_provider")?.config.onChange?.("7");
         expect(onAgentProviderChange).toHaveBeenCalledWith("7", "codex_app_server");
@@ -338,7 +339,13 @@ describe("native agent model selection", () => {
         await waitFor(() => expect(result.current.formConfig.some(field => field.key === "agent_model")).toBe(true));
         expect(result.current.formConfig.some(field => field.key === "codex_sandbox")).toBe(false);
         expect(result.current.formConfig.some(field => field.key === "reasoning_effort")).toBe(false);
-        expect(result.current.formConfig.find(field => field.key === "acp_additional_args")?.config.disabled).toBe(apiType !== "claude_sdk");
+        const launchArgs = result.current.formConfig.find(field => field.key === "acp_additional_args")?.config;
+        if (apiType === "cursor") {
+            expect(launchArgs).toMatchObject({ type: "static", value: "该类型的助手无法设置附加启动参数" });
+        } else {
+            expect(launchArgs?.type).toBe("input");
+            expect(launchArgs?.disabled).toBeFalsy();
+        }
         const workspace = result.current.formConfig.find(field => field.key === "workspace_config");
         const manager = workspace?.config.customRender?.() as React.ReactElement<React.ComponentProps<typeof AssistantWorkspaceFieldDisplay>>;
         expect(manager.type).toBe(AssistantWorkspaceFieldDisplay);

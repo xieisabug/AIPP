@@ -58,7 +58,8 @@ export async function openOpenCode(config, emit, dependencies = {}) {
   }
   if (config.mcp) nativeConfig.mcp = { ...nativeConfig.mcp, aipp: { type: 'local', command: [config.mcp.command, ...config.mcp.args], environment: config.mcp.env, enabled: true,
     ...(config.mcpAnswerTimeoutMs ? { timeout: config.mcpAnswerTimeoutMs } : {}) } };
-  const child = (dependencies.launch || launch)(config.command || 'opencode', ['serve', '--hostname=127.0.0.1', '--port=0'], {
+  const args = ['serve', '--hostname=127.0.0.1', '--port=0', ...(config.additionalArgs ?? [])];
+  const child = (dependencies.launch || launch)(config.command || 'opencode', args, {
     cwd: config.cwd,
     env: { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify(nativeConfig) },
   });

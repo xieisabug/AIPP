@@ -18,6 +18,7 @@ pub(crate) mod events;
 pub(crate) mod registry;
 
 pub(crate) mod lifecycle;
+pub(crate) mod launch_args;
 mod native;
 pub(crate) mod native_agents;
 

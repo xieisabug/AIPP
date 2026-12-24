@@ -712,12 +712,21 @@ pub async fn save_assistant(
             .filter(|provider_id| *provider_id > 0)
             .ok_or_else(|| "Agent 助手尚未选择提供商，请先选择后再保存".to_string())?;
         let llm_db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-        llm_db.get_llm_provider(provider_id).map_err(|error| match error {
+        let provider = llm_db.get_llm_provider(provider_id).map_err(|error| match error {
             rusqlite::Error::QueryReturnedNoRows => format!(
                 "Agent 助手引用的提供商 ID {provider_id} 不存在，请重新选择提供商后再保存"
             ),
             other => other.to_string(),
         })?;
+        let api = provider.api_type.as_str();
+        let settings = if api == "acp" {
+            llm_db.get_llm_provider_config(provider_id).map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
+        let driver = if is_claude_code_provider(api, &settings) { CLAUDE_SDK_API_TYPE } else { api };
+        crate::api::ai::agent_driver::launch_args::assistant_args(driver, &assistant_detail.model_configs)
+            .map_err(|e| e.to_string())?;
         Some(provider_id)
     } else {
         None

@@ -4,6 +4,19 @@
 use super::*;
 
 #[test]
+fn test_launch_args_claude_command_new_and_resumed() {
+    let mut config = extract_claude_sdk_config(&[], &[], None, vec![]).unwrap();
+    config.additional_args = vec!["--debug-file".into(), "logs/file name.log".into()];
+    for session in [None, Some("existing")] {
+        let command = build_claude_command(&config, session, std::path::Path::new("claude"));
+        let args: Vec<_> = command.as_std().get_args().map(|v| v.to_str().unwrap()).collect();
+        assert!(args.ends_with(&["--debug-file", "logs/file name.log"]));
+        assert_eq!(args.contains(&"--resume"), session.is_some());
+        assert!(args.windows(2).any(|pair| pair == ["--input-format", "stream-json"]));
+    }
+}
+
+#[test]
 fn test_claude_effort_uses_reported_model_levels_and_passes_assistant_choice_to_cli() {
     let mut config = extract_claude_sdk_config(&[], &[], Some("opus".into()), vec![]).unwrap();
     config.instance_id = Some(794);

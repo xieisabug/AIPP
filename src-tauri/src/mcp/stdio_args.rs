@@ -4,6 +4,22 @@ pub(crate) fn split_command_line(input: &str) -> Vec<String> {
 }
 
 fn parse(input: &str, windows: bool) -> Vec<String> {
+    tokenize(input, windows).0
+}
+
+/// Interactive launch settings can report an unfinished quote before starting a process.
+pub(crate) fn split_checked(input: &str) -> Result<Vec<String>, &'static str> {
+    if input.contains('\0') {
+        return Err("参数不能包含空字符");
+    }
+    let (args, quote) = tokenize(input, cfg!(windows));
+    if quote.is_some() {
+        return Err("引号未闭合，请检查带空格的参数");
+    }
+    Ok(args)
+}
+
+fn tokenize(input: &str, windows: bool) -> (Vec<String>, Option<char>) {
     let mut args = Vec::new();
     let mut word = String::new();
     let mut quote = None;
@@ -50,7 +66,7 @@ fn parse(input: &str, windows: bool) -> Vec<String> {
         }
     }
     if started { args.push(word); }
-    args
+    (args, quote)
 }
 
 #[cfg(test)]

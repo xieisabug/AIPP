@@ -49,6 +49,7 @@ interface ConfigField {
     | "inline-buttons";
     label: string;
     className?: string;
+    fullWidth?: boolean;
     options?: { value: string; label: string; tooltip?: string; description?: string }[];
     inheritedValue?: string;
     value?: string | boolean;
@@ -282,6 +283,7 @@ export const ConfigFormField = ({ field, name, control, data, assistantConfigApi
                         enterKeyHint="done"
                         inputMode={field.inputMode}
                         {...fieldRenderData}
+                        value={fieldRenderData.value ?? ""}
                     />
                 );
             case "folder-picker":
@@ -427,7 +429,7 @@ export const ConfigFormField = ({ field, name, control, data, assistantConfigApi
             control={control}
             name={name}
             render={({ field: fieldRenderData }: { field: any }) => (
-                <FormItem className={`mb-6 ${field.hidden ? "hidden" : ""}`}>
+                <FormItem className={`mb-6 ${field.fullWidth ? "col-span-full min-w-0" : ""} ${field.hidden ? "hidden" : ""}`}>
                     <FormLabel className="flex items-center font-semibold text-sm text-foreground">
                         {field.label}
                         {field.tooltip && !isMobilePlatform && (

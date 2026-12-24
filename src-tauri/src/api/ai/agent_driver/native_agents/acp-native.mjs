@@ -61,6 +61,7 @@ export async function antigravityLaunch(config, environment = process.env, fs = 
   if (runtime === 'standalone') env.ANTIGRAVITY_HARNESS_PATH = config.harness;
   const args = runtime === 'cli' ? ['acp'] : process.platform === 'linux' ? ['--uid='] : [];
   if (cliAutoApproval(config)) args.push('--dangerously-skip-permissions');
+  if (!config.probe && !config.login && !config.logout) args.push(...(config.additionalArgs ?? []));
   return { command: config.command || (runtime === 'cli' ? 'agy' : 'antigravity-acp'), args, env,
     cleanup: () => fs.rm(temporary, { recursive: true, force: true }) };
 }
@@ -119,7 +120,7 @@ const snapshotOptions = options => options.filter(option => option.type === 'sel
 export async function openAcpNative(driver, config, emit, dependencies = {}) {
   if (!['kiro', 'antigravity'].includes(driver)) throw new Error(`Unknown native ACP driver: ${driver}`);
   const plan = driver === 'kiro'
-    ? { command: config.command || 'kiro-cli', args: ['acp', '--agent-engine=v3', '--auth-method=cli'], env: process.env, cleanup: async () => {} }
+    ? { command: config.command || 'kiro-cli', args: ['acp', '--agent-engine=v3', '--auth-method=cli', ...(config.additionalArgs ?? [])], env: process.env, cleanup: async () => {} }
     : await (dependencies.antigravityLaunch || antigravityLaunch)(config);
   let child;
   try { child = (dependencies.launch || launch)(plan.command, plan.args, { cwd: config.cwd, env: plan.env }); }
