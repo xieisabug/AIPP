@@ -2,8 +2,9 @@ import { useApprovalPrivacy } from "./useApprovalPrivacy";
 import { useContext } from "react";
 import { AskPresentationContext } from "../ask/AskPresentationContext";
 import { GrantApproval, type ApprovalSource } from "./ToolGrants";
-import { Loader2 } from "lucide-react";
+import { ChevronDown, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { approvalLabels } from "./approvalLabels";
 
 const defaultLabels = {
@@ -14,13 +15,44 @@ const defaultLabels = {
 };
 
 type ApprovalRole = keyof typeof defaultLabels | "scope" | "abort";
+type AllowOption = { label: string; description: string; onSelect: () => void };
 export type ApprovalAction = {
     id?: string;
     disabled?: boolean;
     busy?: boolean;
     onClick?: () => void;
     type?: "button" | "submit";
-} & ({ role: keyof typeof defaultLabels; label?: string } | { role: "scope" | "abort"; label: string });
+} & (
+    | { role: "allow"; label?: string; options?: AllowOption[] }
+    | { role: "cancel" | "deny" | "session"; label?: string }
+    | { role: "scope" | "abort"; label: string }
+);
+
+function AllowMenu({ options, disabled, children }: { options: AllowOption[]; disabled?: boolean; children: React.ReactNode }) {
+    return (
+        <div className="inline-flex max-w-full [&>button:first-child]:rounded-r-none">
+            {children}
+            <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                    <Button type="button" size="icon" iconLabel="更多授权方式" disabled={disabled}
+                        className="h-auto rounded-l-none border-l border-primary-foreground/25 max-sm:w-11 pointer-coarse:w-11">
+                        <ChevronDown />
+                    </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" collisionPadding={12} className="z-[200] max-w-[calc(100vw-1.5rem)]">
+                    {options.map(option => (
+                        <DropdownMenuItem key={option.label} disabled={disabled} onSelect={option.onSelect}
+                            aria-label={option.label} aria-description={option.description}
+                            className="flex-col items-start gap-0.5 px-3 py-2">
+                            <span className="font-medium">{option.label}</span>
+                            <span className="text-xs text-muted-foreground">{option.description}</span>
+                        </DropdownMenuItem>
+                    ))}
+                </DropdownMenuContent>
+            </DropdownMenu>
+        </div>
+    );
+}
 
 export function ApprovalActions({ actions, disabled = false, source }: {
     source?: ApprovalSource;
@@ -33,9 +65,10 @@ export function ApprovalActions({ actions, disabled = false, source }: {
     const available = actions.filter((action): action is ApprovalAction => action !== false);
     const buttons = (roles: ApprovalRole[]) => roles.flatMap(role => available
         .filter(action => action.role === role)
-        .map(action => (
-            <Button
-                key={`${role}:${action.id ?? ""}`}
+        .map(action => {
+            const key = `${role}:${action.id ?? ""}`;
+            const button = <Button
+                key={key}
                 type={action.type ?? "button"}
                 size="sm"
                 variant={role === "allow" ? "default" : role === "cancel" ? "ghost" : "outline"}
@@ -45,8 +78,10 @@ export function ApprovalActions({ actions, disabled = false, source }: {
             >
                 {action.busy && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
                 {action.role === "scope" || action.role === "abort" ? action.label : action.label ?? defaultLabels[action.role]}
-            </Button>
-        )));
+            </Button>;
+            if (action.role !== "allow" || !action.options?.length) return button;
+            return <AllowMenu key={key} options={action.options} disabled={disabled || action.disabled}>{button}</AllowMenu>;
+        }));
     const cancel = buttons(["cancel"]);
     const negative = buttons(["deny"]);
     const allow = available.find(a => a.role === "allow")?.onClick;

@@ -1,8 +1,43 @@
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
 import { ComposerPermissionSlot } from "./conversation/ComposerPermissionSlot";
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { AcpPermissionDialog } from "./OperationPermissionDialog";
+import { AcpPermissionDialog, OperationPermissionDialog } from "./OperationPermissionDialog";
+
+describe("OperationPermissionDialog", () => {
+    const file = { request_id: "file", operation: "read_file", path: "/docs/notes.txt" };
+
+    it.each([
+        ["本会话允许", "allow_for_conversation"],
+        ["添加到助手工作区", "allow_for_assistant"],
+        ["加入全局白名单", "allow_and_save"],
+    ])("should submit only the selected scope when choosing %s", async (label, decision) => {
+        const user = userEvent.setup();
+        const decide = vi.fn();
+        render(<OperationPermissionDialog request={file} isOpen onDecision={decide} />);
+        expect(screen.getAllByRole("button")).toHaveLength(3);
+        await user.click(screen.getByRole("button", { name: "更多授权方式" }));
+        expect(decide).not.toHaveBeenCalled();
+        await user.click(await screen.findByRole("menuitem", { name: label }));
+        expect(decide.mock.calls).toEqual([[file.request_id, decision]]);
+    });
+
+    it("should keep one-time approval independent when closing the menu", async () => {
+        const user = userEvent.setup();
+        const decide = vi.fn();
+        const { rerender } = render(<OperationPermissionDialog request={file} isOpen inline onDecision={decide} />);
+        await user.click(screen.getByRole("button", { name: "更多授权方式" }));
+        await user.keyboard("{Escape}");
+        expect(screen.queryByRole("menu")).toBeNull();
+        expect(decide).not.toHaveBeenCalled();
+        await user.click(screen.getByRole("button", { name: "允许一次" }));
+        expect(decide.mock.calls).toEqual([[file.request_id, "allow"]]);
+        rerender(<OperationPermissionDialog request={file} isOpen inline isSubmitting onDecision={decide} />);
+        expect(screen.getByRole("button", { name: "更多授权方式" })).toBeDisabled();
+        expect(screen.getByRole("button", { name: "允许一次" })).toBeDisabled();
+    });
+});
 
 const request = {
     request_id: "pi:1:run:2:req",

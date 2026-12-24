@@ -207,19 +207,38 @@ export function OperationPermissionDialog({
             question={oneTimeOnly ? management?.question ?? "允许执行管理操作吗？" : operationLabels[request.operation] ? `允许${operationLabel}吗？` : "允许执行此操作吗？"}
             actions={<ApprovalActions disabled={isSubmitting} actions={[
                 { role: "deny", onClick: () => decide("deny") },
-                { role: "allow", onClick: () => decide("allow") },
-                !oneTimeOnly && { role: "session", onClick: () => decide("allow_for_conversation") },
-                !oneTimeOnly && { role: "scope", id: "assistant", label: "添加到助手工作区", onClick: () => decide("allow_for_assistant") },
-                !oneTimeOnly && { role: "scope", id: "global", label: "加入全局白名单", onClick: () => decide("allow_and_save") },
+                {
+                    role: "allow",
+                    onClick: () => decide("allow"),
+                    options: oneTimeOnly ? undefined : [
+                        {
+                            label: approvalLabels.allowSession,
+                            description: "本会话可访问上一级目录及其内容",
+                            onSelect: () => decide("allow_for_conversation"),
+                        },
+                        {
+                            label: "添加到助手工作区",
+                            description: "允许此助手在其他会话中访问该目录",
+                            onSelect: () => decide("allow_for_assistant"),
+                        },
+                        {
+                            label: "加入全局白名单",
+                            description: "允许所有助手访问该目录",
+                            onSelect: () => decide("allow_and_save"),
+                        },
+                    ],
+                },
             ]} />}>
             <div className="min-w-0 space-y-3">
                 {management?.body ?? <ToolPanel title={operationLabel} kind={request.operation}>
                     <div className="whitespace-pre-wrap p-3.5 font-mono text-[13px] [overflow-wrap:anywhere]">{request.path}</div>
                 </ToolPanel>}
-                <p className="flex gap-2 text-xs leading-relaxed text-muted-foreground">
-                    <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-                    <span>{oneTimeOnly ? "仅批准本次操作。请求在发起 5 分钟后失效，目标或参数变化时需重新批准。" : "选择「本会话允许」后，本会话可访问上述路径的上一级目录及其内容。"}</span>
-                </p>
+                {oneTimeOnly && (
+                    <p className="flex gap-2 text-xs leading-relaxed text-muted-foreground">
+                        <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+                        <span>仅批准本次操作。请求在发起 5 分钟后失效，目标或参数变化时需重新批准。</span>
+                    </p>
+                )}
                 {errorMessage ? (
                     <p className="text-xs text-destructive">{errorMessage}</p>
                 ) : null}
