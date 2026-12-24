@@ -6,6 +6,7 @@ import { ChevronDown, FolderOpen, Lock, MoreHorizontal, RefreshCw, Square } from
 import { SyncServerSwitchDialog } from "./SyncServerSwitchDialog";
 import { EncryptedSyncPanel } from "./EncryptedSyncPanel";
 import { MemberAccountMenu } from "./MemberAccountMenu";
+import { SyncTransferProgress, type TransferSnapshot } from "./SyncTransferProgress";
 import { SpaceTransition } from "./SpaceTransition";
 import { SyncProfiles } from "./SyncProfiles";
 import ConfirmDialog from "@/components/ConfirmDialog";
@@ -58,6 +59,7 @@ interface DataFolderConfigFormProps {
 }
 
 interface SyncStatus {
+    transfer?: TransferSnapshot | null;
     encrypted?: boolean;
     member_email?: string;
     mode: "local" | "self_hosted";
@@ -239,9 +241,13 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
         const unlistenPromise = listen<SyncStatus>("sync_status_changed", (event) => {
             acceptStatus(event.payload);
         });
+        const unlistenProgress = listen<TransferSnapshot>("sync_transfer_progress", ({ payload }) => {
+            setStatus(previous => previous?.syncing ? { ...previous, transfer: payload } : previous);
+        });
         return () => {
             statusRevision.current += 1;
             void unlistenPromise.then((unlisten) => unlisten());
+            void unlistenProgress.then((unlisten) => unlisten());
         };
     }, [loadStatus, acceptStatus]);
 
@@ -630,6 +636,9 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
     const conflictNotice = providerConflictNotice(status?.duplicate_provider_conflicts);
 
     const lastSyncText = formatLastSyncAt(status?.last_sync_at);
+    const transfer = status?.syncing ? status.transfer : null;
+    const uploading = transfer?.phase === "upload" || transfer?.phase === "upload_parts";
+    const pending = status?.pending_outbox_count ?? 0;
     const queueMetrics = statusMetrics.filter(metric => metric.label !== "游标");
     const cursorValue = status?.server_cursor ?? 0;
     const queueClear = queueMetrics.every(metric => metric.value === 0);
@@ -823,7 +832,9 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                                             aria-hidden
                                         />
                                         <span className="truncate tabular-nums">
-                                            {connectionState} · {lastSyncText}
+                                            {connectionState}
+                                            {!transfer && ` · ${lastSyncText}`}
+                                            {uploading && pending > 0 && ` · 待推送 ${pending.toLocaleString("zh-CN")} 条`}
                                             {status?.paused ? " · 自动同步已关闭" : ""}
                                         </span>
                                     </button>
@@ -898,6 +909,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                                 </div>
                             </div>
 
+                            {transfer && <SyncTransferProgress snapshot={transfer} />}
                             {statusReadError ? (
                                 <p className="mt-2 break-words px-4 text-xs text-destructive">{statusReadError}</p>
                             ) : null}

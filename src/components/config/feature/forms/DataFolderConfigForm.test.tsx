@@ -86,6 +86,49 @@ describe.each(viewports)("DataFolderConfigForm encrypted API Key sync ($name)", 
         expect(screen.getByTestId("secret-sync-status").closest(".hidden")).toBeNull();
     });
 
+    it("shows resumed transfer progress without opening details and clears it when stopped", async () => {
+        const transfer = {
+            phase: "upload_parts", done: 6_000_000, resumed: 4_000_000, total: 10_000_000,
+            elapsed_ms: 4000, idle_ms: 0, rows: 0, batch_bytes: 0, attempt: 1,
+        };
+        await renderWith({ syncing: true, pending_outbox_count: 1126, transfer });
+        expect(screen.getByText(/待推送 1,126 条/)).toBeInTheDocument();
+        expect(screen.getByRole("progressbar", { name: "上传当前记录" })).toHaveAttribute("aria-valuenow", "60");
+        expect(screen.getByText("平均 500.0 KB/s")).toBeInTheDocument();
+        expect(screen.getByText("预计还需 8 秒")).toBeInTheDocument();
+        await act(async () => {
+            await emit("sync_transfer_progress", { ...transfer, phase: "download_parts", done: 4_000_000, attempt: 2 });
+        });
+        expect(screen.getByRole("progressbar", { name: "下载当前记录" })).toHaveAttribute("aria-valuenow", "40");
+        expect(screen.queryByText(/待推送 1,126 条/)).not.toBeInTheDocument();
+        expect(screen.getByText("第 2 次尝试")).toBeInTheDocument();
+        expect(screen.queryByText(/预计还需/)).not.toBeInTheDocument();
+        await act(async () => {
+            await emit("sync_status_changed", status({ syncing: false }));
+            await emit("sync_transfer_progress", transfer);
+        });
+        expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    });
+
+    it("does not estimate unknown totals or show a stale speed while waiting", async () => {
+        const transfer = {
+            phase: "download", done: 800_000, resumed: 0, total: null,
+            elapsed_ms: 1000, idle_ms: 0, rows: 0, batch_bytes: 0, attempt: 1,
+        };
+        await renderWith({ syncing: true, transfer });
+        expect(screen.getByText("平均 800.0 KB/s")).toBeInTheDocument();
+        expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+        expect(screen.queryByText(/预计还需/)).not.toBeInTheDocument();
+        await act(async () => {
+            await emit("sync_transfer_progress", {
+                ...transfer, phase: "upload", batch_bytes: 2_000_000, rows: 20, idle_ms: 18000, elapsed_ms: 19000,
+            });
+        });
+        expect(screen.getByText(/已确认 20 条/)).toBeInTheDocument();
+        expect(screen.getByText(/等待确认.*18 秒/)).toBeInTheDocument();
+        expect(screen.queryByText(/平均 .*\/s/)).not.toBeInTheDocument();
+    });
+
     it("should keep the latest event status when an older resume read finishes", async () => {
         await renderWith({});
         let resolveRead: (value: unknown) => void = () => {};

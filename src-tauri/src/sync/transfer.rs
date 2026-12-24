@@ -63,6 +63,7 @@ pub(super) fn needs_parts(event: &PushEvent) -> bool {
 }
 
 pub(super) struct Link<'a> {
+    pub app: Option<&'a AppHandle>,
     pub base: &'a str,
     pub token: &'a str,
     pub device: &'a str,
@@ -83,6 +84,7 @@ impl<'a> Link<'a> {
         cancel: &'a CancellationToken,
     ) -> Self {
         Self {
+            app: None,
             base,
             token,
             device,
@@ -95,7 +97,7 @@ impl<'a> Link<'a> {
         }
     }
 
-    async fn send(&self, stage: &str, req: RequestBuilder, sent: usize) -> Result<Vec<u8>, String> {
+    async fn send(&self, stage: &str, req: RequestBuilder, sent: usize, offset: usize) -> Result<Vec<u8>, String> {
         let req = req
             .bearer_auth(self.token)
             .header("X-AIPP-Space", self.generation)
@@ -103,6 +105,11 @@ impl<'a> Link<'a> {
         for attempt in 1..=3 {
             ensure_not_cancelled(self.cancel)?;
             let request = req.try_clone().ok_or("无法重试同步分块")?;
+            if stage != "chunk_status" {
+                if let Some(app) = self.app {
+                    progress::part_attempt(app, offset, attempt);
+                }
+            }
             let started = std::time::Instant::now();
             let mut code = 0;
             let mut edge = false;
@@ -119,6 +126,11 @@ impl<'a> Link<'a> {
                         return Err(INVALID.to_owned());
                     }
                     data.extend_from_slice(&bytes);
+                    if stage == "chunk_pull" {
+                        if let Some(app) = self.app {
+                            progress::advance(app, offset + data.len());
+                        }
+                    }
                 }
                 if stage == "chunk_pull" {
                     let header =
@@ -165,10 +177,13 @@ impl<'a> Link<'a> {
         let hash = digest(&raw);
         let url = format!("{}/v1/sync/chunks/upload/{hash}?total={}", self.base, raw.len());
         let client = sync_http_client()?;
-        let progress = self.send("chunk_status", client.get(&url), 0).await?;
+        let progress = self.send("chunk_status", client.get(&url), 0, 0).await?;
         let mut pos = offset(&progress)?;
         if pos > raw.len() || (pos != raw.len() && pos % PART != 0) {
             return Err(INVALID.into());
+        }
+        if let Some(app) = self.app {
+            progress::begin(app, progress::Phase::UploadParts, pos, Some(raw.len()));
         }
         #[cfg(test)]
         if let Some(f) = self.observe {
@@ -181,11 +196,14 @@ impl<'a> Link<'a> {
                 .timeout(push_timeout(end - pos))
                 .header("Content-Type", "application/octet-stream")
                 .body(raw[pos..end].to_vec());
-            let ack = self.send("chunk_push", req, end - pos).await?;
+            let ack = self.send("chunk_push", req, end - pos, pos).await?;
             if offset(&ack)? != end {
                 return Err(INVALID.into());
             }
             pos = end;
+            if let Some(app) = self.app {
+                progress::advance(app, pos);
+            }
             #[cfg(test)]
             if self.interrupt && pos == PART && pos < raw.len() {
                 return Err("test interrupt".into());
@@ -236,6 +254,9 @@ impl<'a> Link<'a> {
     ) -> Result<Vec<u8>, String> {
         let tag = format!("{}:{}", self.generation, info.sha256);
         let mut data = resume(db, &tag, info.bytes)?;
+        if let Some(app) = self.app {
+            progress::begin(app, progress::Phase::DownloadParts, data.len(), Some(info.bytes));
+        }
         #[cfg(test)]
         if let Some(f) = self.observe {
             f(json!({"stage":"download_start","offset":data.len(),"bytes":info.bytes}));
@@ -244,7 +265,7 @@ impl<'a> Link<'a> {
         while data.len() < info.bytes {
             let pos = data.len();
             let url = format!("{}/v1/sync/chunks/download/{seq}?offset={pos}", self.base);
-            let bytes = self.send("chunk_pull", client.get(url), 0).await?;
+            let bytes = self.send("chunk_pull", client.get(url), 0, pos).await?;
             if bytes.len() != (info.bytes - pos).min(PART) {
                 return Err(INVALID.into());
             }

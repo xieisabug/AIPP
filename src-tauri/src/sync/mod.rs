@@ -30,6 +30,7 @@ pub(crate) mod butler_order;
 #[cfg(test)]
 mod incremental_tests;
 mod persistence;
+mod progress;
 mod quick_assistant;
 mod seed;
 mod secrets;
@@ -120,6 +121,7 @@ struct SyncRuntimeStatus {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SyncStatusDto {
+    transfer: Option<progress::Snapshot>,
     encrypted: bool,
     member_email: Option<String>,
     mode: SyncMode,
@@ -160,6 +162,7 @@ pub struct SaveSyncSettingsRequest {
 }
 
 pub struct SyncState {
+    progress: progress::Progress,
     switching: std::sync::atomic::AtomicBool,
     switch_session: Mutex<Option<server_switch::SwitchSession>>,
     worker_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
@@ -176,6 +179,7 @@ pub struct SyncState {
 impl Default for SyncState {
     fn default() -> Self {
         Self {
+            progress: progress::Progress::default(),
             switching: std::sync::atomic::AtomicBool::new(false),
             switch_session: Mutex::new(None),
             worker_task: Mutex::new(None),
@@ -1301,10 +1305,12 @@ async fn run_sync_once_with_options(app_handle: &AppHandle, allow_when_paused: b
         runtime.syncing = true;
         runtime.last_error = None;
     }
+    progress::begin(app_handle, progress::Phase::Preparing, 0, None);
     emit_status_changed(app_handle).await;
 
     let cancel = current_cancel_token(app_handle).await;
     let result = run_sync_once_inner(app_handle, &cancel).await;
+    state.progress.clear();
     let mut runtime = state.status.lock().await;
     match result {
         Ok(()) => {
@@ -1665,19 +1671,23 @@ async fn push_event_batch_once(
     let client = sync_http_client()?;
     let url = format!("{}/v1/sync/push", settings.server_url);
     let mut http = client.post(url).bearer_auth(token);
+    let mut staged = false;
     if let Some(cipher) = &settings.cipher {
         cipher.seal_request(&mut request, &compressed)?;
         if cipher.transfers && request.events.iter().any(transfer::needs_parts) {
             if request.events.len() > 1 {
                 return Ok(PushBatchOutcome::Split);
             }
-            let link = transfer::Link::new(&settings.server_url, token, device_id, cipher.generation(), cancel);
+            let mut link = transfer::Link::new(&settings.server_url, token, device_id, cipher.generation(), cancel);
+            link.app = Some(app_handle);
             if let Err(error) = link.stage(&mut request.events[0]).await {
                 if !is_sync_stopped_error(&error) {
                     mark_events_failed(app_handle, events, &error)?;
                 }
                 return Err(sync_stage_error("推送密文分块失败", error));
             }
+            staged = true;
+            progress::begin(app_handle, progress::Phase::Confirming, 0, None);
         }
         http = http.header("X-AIPP-Space", cipher.generation());
     }
@@ -1686,6 +1696,9 @@ async fn push_event_batch_once(
         let mut upload = http.json(&request).build()?;
         if let Some(bytes) = upload.body().and_then(reqwest::Body::as_bytes) {
             let timeout = push_timeout(bytes.len());
+            if !staged {
+                progress::batch(app_handle, bytes.len());
+            }
             *upload.timeout_mut() = Some(timeout);
         }
         client.execute(upload).await
@@ -1742,7 +1755,11 @@ async fn push_event_batch_once(
         mark_events_failed(app_handle, events, &error)?;
         return Err(error);
     }
+    let accepted = body.accepted.len();
     let conflicts = handle_push_response(app_handle, events, body).await?;
+    if !staged {
+        progress::acknowledged(app_handle, accepted);
+    }
     emit_status_changed(app_handle).await;
     Ok(PushBatchOutcome::Done { conflicts })
 }
@@ -1803,6 +1820,7 @@ async fn pull_remote(
         let url = transfer::pull_url(&settings.server_url, cursor,
             settings.cipher.as_ref().is_some_and(|c| c.transfers));
         let mut http = sync_pull_http_client()?.get(url).bearer_auth(token);
+        progress::begin(app_handle, progress::Phase::Download, 0, None);
         if let Some(cipher) = &settings.cipher {
             http = http.header("X-AIPP-Space", cipher.generation());
         }
@@ -1820,14 +1838,18 @@ async fn pull_remote(
         if !response.status().is_success() {
             return Err(format!("同步服务器 pull 返回 {}", response.status()));
         }
-        let mut body = await_or_cancel(cancel, response.json::<PullResponse>()).await
+        let mut body = progress::read_page(app_handle, cancel, response).await
             .map_err(|e| sync_stage_error("读取拉取响应失败", e))?;
         if let Some(cipher) = &settings.cipher {
             if cipher.transfers {
-                let link = transfer::Link::new(&settings.server_url, token, device_id, cipher.generation(), cancel);
+                let mut link = transfer::Link::new(&settings.server_url, token, device_id, cipher.generation(), cancel);
+                link.app = Some(app_handle);
                 let mut db = open_sync_db(app_handle)?;
                 link.hydrate(&mut db, &mut body.changes).await?;
             }
+        }
+        progress::begin(app_handle, progress::Phase::Applying, 0, None);
+        if let Some(cipher) = &settings.cipher {
             cipher.restore_pull(&mut body.changes)?;
         }
         // 每页复用同一个 sync.db 连接应用所有变更
@@ -6385,6 +6407,11 @@ async fn sync_status(app_handle: &AppHandle) -> Result<SyncStatusDto, String> {
     );
     let profile = member::binding(app_handle)?;
     Ok(SyncStatusDto {
+        transfer: if runtime.syncing {
+            app_handle.try_state::<SyncState>().and_then(|state| state.progress.snapshot())
+        } else {
+            None
+        },
         encrypted: profile.is_some(),
         member_email: profile.and_then(|p|p.email),
         mode: settings.mode,
