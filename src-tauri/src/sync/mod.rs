@@ -34,6 +34,7 @@ mod quick_assistant;
 mod seed;
 mod secrets;
 mod space;
+mod transfer;
 pub(crate) mod profiles;
 mod server_switch;
 pub use server_switch::member;
@@ -337,6 +338,8 @@ struct PullChange {
 
 #[derive(Debug, Clone, Deserialize)]
 struct RemoteStatus {
+    #[serde(default)]
+    transfer_version: u32,
     #[serde(default)]
     encrypted_generation: Option<String>,
     #[serde(default)]
@@ -1362,6 +1365,9 @@ async fn run_sync_once_inner(
     reset_pushing_events(app_handle)?;
     let remote_status =
         fetch_remote_status(&settings.server_url, token, &device_id, cancel).await?;
+    if let Some(cipher) = settings.cipher.as_mut() {
+        cipher.transfers = remote_status.transfer_version >= 1;
+    }
     if remote_status.encrypted_generation.as_deref() != settings.cipher.as_ref().map(space::Cipher::generation) {
         return Err("加密空间发生变化，请重新登录并核对密钥。已暂停上传。".into());
     }
@@ -1644,6 +1650,8 @@ async fn push_event_batch_once(
         return Ok(PushBatchOutcome::Done { conflicts: 0 });
     }
     ensure_not_cancelled(cancel)?;
+    let enabled = settings.cipher.as_ref().is_some_and(|c| c.transfers);
+    let compressed = transfer::pin(&open_sync_db(app_handle)?, events, enabled)?;
     let prepared = prepare_push_batch(app_handle, events)?;
     let events = prepared.as_slice();
     if events.is_empty() {
@@ -1658,7 +1666,19 @@ async fn push_event_batch_once(
     let url = format!("{}/v1/sync/push", settings.server_url);
     let mut http = client.post(url).bearer_auth(token);
     if let Some(cipher) = &settings.cipher {
-        cipher.seal_request(&mut request)?;
+        cipher.seal_request(&mut request, &compressed)?;
+        if cipher.transfers && request.events.iter().any(transfer::needs_parts) {
+            if request.events.len() > 1 {
+                return Ok(PushBatchOutcome::Split);
+            }
+            let link = transfer::Link::new(&settings.server_url, token, device_id, cipher.generation(), cancel);
+            if let Err(error) = link.stage(&mut request.events[0]).await {
+                if !is_sync_stopped_error(&error) {
+                    mark_events_failed(app_handle, events, &error)?;
+                }
+                return Err(sync_stage_error("推送密文分块失败", error));
+            }
+        }
         http = http.header("X-AIPP-Space", cipher.generation());
     }
     emit_status_changed(app_handle).await;
@@ -1780,7 +1800,8 @@ async fn pull_remote(
     loop {
         ensure_not_cancelled(cancel)?;
         let cursor = get_cursor(app_handle)?;
-        let url = format!("{}/v1/sync/pull?cursor={cursor}&limit=500", settings.server_url);
+        let url = transfer::pull_url(&settings.server_url, cursor,
+            settings.cipher.as_ref().is_some_and(|c| c.transfers));
         let mut http = sync_pull_http_client()?.get(url).bearer_auth(token);
         if let Some(cipher) = &settings.cipher {
             http = http.header("X-AIPP-Space", cipher.generation());
@@ -1802,6 +1823,11 @@ async fn pull_remote(
         let mut body = await_or_cancel(cancel, response.json::<PullResponse>()).await
             .map_err(|e| sync_stage_error("读取拉取响应失败", e))?;
         if let Some(cipher) = &settings.cipher {
+            if cipher.transfers {
+                let link = transfer::Link::new(&settings.server_url, token, device_id, cipher.generation(), cancel);
+                let mut db = open_sync_db(app_handle)?;
+                link.hydrate(&mut db, &mut body.changes).await?;
+            }
             cipher.restore_pull(&mut body.changes)?;
         }
         // 每页复用同一个 sync.db 连接应用所有变更
@@ -5575,6 +5601,10 @@ const SYNC_SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS sync_object_map (
             server_cursor INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS sync_download_part (
+            tag TEXT NOT NULL, offset INTEGER NOT NULL, data BLOB NOT NULL,
+            PRIMARY KEY(tag, offset)
+        );
         CREATE TABLE IF NOT EXISTS sync_outbox (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             event_id TEXT NOT NULL UNIQUE,
@@ -5590,6 +5620,7 @@ const SYNC_SCHEMA_SQL: &str = "CREATE TABLE IF NOT EXISTS sync_object_map (
                 CHECK(status IN ('pending', 'pushing', 'acked', 'failed')),
             retry_count INTEGER NOT NULL DEFAULT 0,
             sent_once INTEGER NOT NULL DEFAULT 0,
+            use_compression INTEGER NOT NULL DEFAULT 0,
             outcome_known INTEGER NOT NULL DEFAULT 0,
             provider_conflict_version INTEGER,
             last_error TEXT,
@@ -5696,6 +5727,7 @@ fn ensure_sync_db_columns(conn: &Connection) -> Result<(), String> {
     ensure_column(conn, "sync_shadow", "server_seq", "ALTER TABLE sync_shadow ADD COLUMN server_seq INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "sync_outbox", "next_retry_at", "ALTER TABLE sync_outbox ADD COLUMN next_retry_at INTEGER")?;
     ensure_column(conn, "sync_outbox", "outcome_known", "ALTER TABLE sync_outbox ADD COLUMN outcome_known INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "sync_outbox", "use_compression", "ALTER TABLE sync_outbox ADD COLUMN use_compression INTEGER NOT NULL DEFAULT 0")?;
     // Existing events may already have reached the server before an interrupted push.
     ensure_column(conn, "sync_outbox", "sent_once", "ALTER TABLE sync_outbox ADD COLUMN sent_once INTEGER NOT NULL DEFAULT 1")
 }

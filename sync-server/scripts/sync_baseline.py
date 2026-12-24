@@ -138,7 +138,7 @@ def summarize(events):
         "confirmed": max((r["objects"] for r in events if r["stage"] == "confirmed"), default=0),
         "restored": max((r["objects"] for r in events if r["stage"] == "restored"), default=0),
     }
-    for stage in ("push", "pull", "replay"):
+    for stage in ("push", "pull", "replay", "chunk_push", "chunk_pull", "chunk_status"):
         calls = [r for r in events if r["stage"] == stage]
         if not calls:
             continue
@@ -149,7 +149,13 @@ def summarize(events):
             "response_bytes": sum(r.get("response_bytes", 0) for r in calls),
         }
     sizes = [r["request_bytes"] for r in events if r["stage"] == "sending"]
+    sizes.extend(r["request_bytes"] for r in events if r["stage"] == "chunk_push" and r["attempt"] == 1)
     summary["push_request_bytes"] = sum(sizes)
+    summary["compressed"] = sum(r.get("compressed", 0) for r in events if r["stage"] == "sending")
+    summary["pull_response_bytes"] = sum(r.get("response_bytes", 0) for r in events
+                                          if r["stage"] in ("pull", "chunk_pull"))
+    summary["max_page_bytes"] = max((r["response_bytes"] for r in events
+                                     if r["stage"] == "pull" and "response_bytes" in r), default=0)
     summary["largest_push_bytes"] = max(sizes, default=0)
     return summary
 
@@ -164,6 +170,7 @@ def main():
     parser.add_argument("--single", action="store_true", help="one large synthetic message")
     parser.add_argument("--one-conversation", action="store_true", help="stress one long history")
     parser.add_argument("--replay-ack", action="store_true")
+    parser.add_argument("--interrupt-parts", action="store_true", help="simulate interruption after first upload and download parts")
     parser.add_argument("--deadline", type=int, default=3600, help="overall seconds after setup")
     parser.add_argument("--binary", type=Path, help="pre-built AIPP lib test executable")
     parser.add_argument("--report-dir", type=Path, default=ROOT / "tmp" / "sync-baseline")
@@ -203,12 +210,12 @@ def main():
 
         record({"stage": "started", "url": url, "run": run_id, "size_mb": args.size_mb,
                 "single": args.single, "one_conversation": args.one_conversation,
-                "replay_ack": args.replay_ack, "deadline": args.deadline})
+                "replay_ack": args.replay_ack, "interrupt_parts": args.interrupt_parts, "deadline": args.deadline})
         try:
             config = {"url": url, "email": f"sync-p0-{run_id}@example.invalid",
                       "invite": fixture("invite", run_id), "size_mb": args.size_mb,
                       "single": args.single, "one_conversation": args.one_conversation,
-                      "replay_ack": args.replay_ack}
+                      "replay_ack": args.replay_ack, "interrupt_parts": args.interrupt_parts}
             result = execute(binary, config, args.deadline, record)
             if result and not any(e["stage"] == "failed" for e in events):
                 record({"stage": "failed", "reason": "test process exited", "exit_code": result})
@@ -220,6 +227,11 @@ def main():
                 raise
             record({"stage": "cleanup", "ok": True})
         passed = result == 0 and any(e["stage"] == "verified" for e in events)
+        if args.interrupt_parts and passed:
+            for direction in ("upload_start", "download_start"):
+                if not any(e["stage"] == direction and e["offset"] == 4 * 1024 * 1024 for e in events):
+                    record({"stage": "failed", "reason": f"{direction} did not resume from first part"})
+                    passed = False
         record({"stage": "summary", "passed": passed, "exit_code": result, **summarize(events)})
         return 0 if passed else 1
 

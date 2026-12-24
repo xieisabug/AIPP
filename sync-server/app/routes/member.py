@@ -25,7 +25,7 @@ from app.db import get_db, token_hash
 from app.models import (ArchivedSpace, DeviceSession, Member, ProactiveOwner, Space, SyncAccount,
                         SyncChange, SyncObject, Ticket, VaultRefreshClaim)
 from app.schemas import SyncId
-from app.models import FormerGeneration, MemberAudit, SpaceTransition
+from app.models import FormerGeneration, MemberAudit, SpaceTransition, UploadPart
 
 router = APIRouter(prefix="/member")
 assets = Path(__file__).parent.parent / "web"
@@ -360,6 +360,7 @@ def restart_space(body: Clear, user: Member = Depends(web_user), db: Session = D
         db.flush()
         db.add(Space(account_id=target, generation=str(uuid4())))
     db.execute(delete(SpaceTransition).where(SpaceTransition.account_id == user.account_id))
+    db.execute(delete(UploadPart).where(UploadPart.account_id == user.account_id))
     accounts.revoke(db, user.account_id)
     db.execute(delete(Ticket).where(Ticket.email == user.email))
     db.add(ArchivedSpace(account_id=user.account_id, email=user.email, archived=accounts.now()))
@@ -380,7 +381,7 @@ def clear(body: Clear, user: Member = Depends(web_user), db: Session = Depends(g
     if body.current != user.account_id:
         raise HTTPException(409, "空间已变化，请刷新")
     accounts.revoke(db, user.account_id)
-    for model in (SpaceTransition, FormerGeneration, VaultRefreshClaim, ProactiveOwner, SyncChange, SyncObject):
+    for model in (UploadPart, SpaceTransition, FormerGeneration, VaultRefreshClaim, ProactiveOwner, SyncChange, SyncObject):
         db.execute(delete(model).where(model.account_id == user.account_id))
     db.execute(delete(Ticket).where(Ticket.email == user.email))
     space = db.get(Space, user.account_id)

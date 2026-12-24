@@ -12,7 +12,7 @@ from app.db import configure_database, get_sessionmaker, init_db
 from app.member_admin import compact
 from app.routes import admin, inspect, member, notify, proactive, pull, push, space, status, vault
 from app.services.notify import NotifyHub
-from app.routes import transition
+from app.routes import chunks, transition
 
 
 def compact_batch():
@@ -86,6 +86,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(status.router)
     app.include_router(inspect.router)
     app.include_router(push.router)
+    app.include_router(chunks.router)
     app.include_router(pull.router)
     app.include_router(proactive.router)
     app.include_router(notify.router)

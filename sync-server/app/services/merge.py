@@ -69,7 +69,11 @@ def valid_envelope(event: PushEvent, payload: dict | None) -> bool:
     if not payload or set(payload) != {"fields", "refs"} or payload["refs"]:
         return False
     fields = payload["fields"]
-    if set(fields) != {"box", "event"} or fields["event"] != event.event_id:
+    if set(fields) != {"box", "event"} and not (
+        set(fields) == {"box", "event", "codec"} and fields["codec"] == "zlib1" and event.operation == "upsert"
+    ):
+        return False
+    if fields["event"] != event.event_id:
         return False
     if not re.fullmatch("[0-9a-f]{64}", event.object_id) or not isinstance(fields["box"], str):
         return False

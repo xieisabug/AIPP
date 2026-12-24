@@ -10,6 +10,19 @@ class Base(DeclarativeBase):
     pass
 
 
+class UploadPart(Base):
+    """Temporary ciphertext only. No change, quota debit or cursor until push commits."""
+    __tablename__ = "sync_upload_part"
+    account_id: Mapped[str] = mapped_column(ForeignKey("sync_account.id", ondelete="CASCADE"), primary_key=True)
+    generation: Mapped[str] = mapped_column(String(36), primary_key=True)
+    device_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    offset: Mapped[int] = mapped_column(Integer, primary_key=True)
+    total: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes]
+    expires: Mapped[int] = mapped_column(BigInteger, index=True)
+
+
 class SpaceTransition(Base):
     __tablename__ = "space_transition"
     account_id: Mapped[str] = mapped_column(ForeignKey("sync_account.id"), primary_key=True)

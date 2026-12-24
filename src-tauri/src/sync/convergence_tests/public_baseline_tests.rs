@@ -17,6 +17,7 @@ struct Run {
     single: bool,
     one_conversation: bool,
     replay_ack: bool,
+    interrupt_parts: bool,
 }
 
 fn check(ok: bool, reason: &str) -> Result<(), String> {
@@ -312,10 +313,12 @@ async fn upload(
     source: &Device,
     key: &space::Cipher,
     replay: bool,
+    interrupt_parts: bool,
 ) -> Result<(usize, i64), String> {
     let mut total = 0;
     let mut latest = 0;
     let mut replayed = false;
+    let mut interrupted = false;
     loop {
         let selected = Instant::now();
         let rows = load_pending_outbox_from_db(&source.sync, (PUSH_BATCH_MAX_EVENTS * 4) as i64)?;
@@ -326,13 +329,35 @@ async fn upload(
         let mut queue = build_push_batch_queue(&rows, PUSH_BATCH_MAX_EVENTS, PUSH_BATCH_MAX_BYTES);
         drop(rows);
         while let Some(batch) = queue.pop_front() {
+            let compressed = transfer::pin(&source.sync, &batch, key.transfers)?;
             mark_events_pushing_in_db(&source.sync, &batch)?;
             let mut body = PushRequest {
                 device_id: source.id.into(),
                 device_name: "AIPP P0".into(),
                 events: batch.iter().map(|(_, e)| e.clone()).collect(),
             };
-            key.seal_request(&mut body)?;
+            key.seal_request(&mut body, &compressed)?;
+            if key.transfers && body.events.iter().any(transfer::needs_parts) {
+                if body.events.len() > 1 {
+                    requeue_split_batch_front(&mut queue, batch);
+                    continue;
+                }
+                let cancel = CancellationToken::new();
+                let mut link = transfer::Link::new(&net.base, session.token(net).await?, source.id, key.generation(), &cancel);
+                link.observe = Some(report);
+                link.interrupt = interrupt_parts && !interrupted;
+                match link.stage(&mut body.events[0]).await {
+                    Err(e) if e == "test interrupt" => {
+                        interrupted = true;
+                        queue.push_front(batch);
+                        continue;
+                    }
+                    other => other?,
+                }
+            }
+            let compressed_rows = body.events.iter().filter(|event| {
+                event.payload.as_ref().is_some_and(|p| p["fields"]["codec"] == "zlib1")
+            }).count();
             let bytes = serde_json::to_vec(&body).map_err(|_| "serialize")?;
             drop(body);
             let size = bytes.len();
@@ -345,7 +370,8 @@ async fn upload(
                 .timeout(push_timeout(size))
                 .body(bytes);
             report(
-                json!({"stage":"sending","request_bytes":size,"rows":batch.len(),"confirmed":total}),
+                json!({"stage":"sending","request_bytes":size,"rows":batch.len(),
+                       "compressed":compressed_rows,"confirmed":total}),
             );
             let reply = match net.send("push", req.try_clone().ok_or("body")?, true).await {
                 Err(e)
@@ -391,32 +417,50 @@ async fn upload(
         }
     }
     check(queued(source) == 0 && (!replay || replayed), "blocked outbox or replay not exercised")?;
+    check(!interrupt_parts || interrupted, "upload interruption not exercised")?;
     Ok((total, latest))
 }
 
 async fn restore(
     net: &Network,
     session: &mut Session,
-    receiver: &Device,
+    receiver: &mut Device,
     key: &space::Cipher,
     latest: i64,
+    interrupt_parts: bool,
 ) -> Result<usize, String> {
     let client = sync_pull_http_client()?;
     let mut cursor = 0;
     let mut received = 0;
+    let mut interrupted = false;
     loop {
         let request = client
-            .get(format!("{}/v1/sync/pull?cursor={cursor}&limit=500", net.base))
+            .get(transfer::pull_url(&net.base, cursor, key.transfers))
             .header("X-AIPP-Space", key.generation())
             .header("X-AIPP-Device-ID", receiver.id)
             .bearer_auth(session.token(net).await?);
-        let mut page: PullResponse = net.send("pull", request, true).await?.parse()?;
+        let reply = net.send("pull", request, true).await?;
+        check(!key.transfers || reply.bytes.len() <= transfer::PART, "page budget exceeded")?;
+        let mut page: PullResponse = reply.parse()?;
         check(
             page.cursor > cursor
                 && page.cursor <= latest
                 && page.changes.last().map(|r| r.seq) == Some(page.cursor),
             "invalid pull cursor",
         )?;
+        if key.transfers {
+            let cancel = CancellationToken::new();
+            let mut link = transfer::Link::new(&net.base, session.token(net).await?, receiver.id, key.generation(), &cancel);
+            link.observe = Some(report);
+            link.interrupt = interrupt_parts && !interrupted;
+            match link.hydrate(&mut receiver.sync, &mut page.changes).await {
+                Err(e) if e == "test interrupt" => {
+                    interrupted = true;
+                    continue;
+                }
+                other => other?,
+            }
+        }
         key.restore_pull(&mut page.changes)?;
         receiver.receive(&page.changes);
         cursor = page.cursor;
@@ -430,6 +474,7 @@ async fn restore(
         cursor == latest && receiver.replay().1 == 0,
         "missing changes or unresolved dependencies",
     )?;
+    check(!interrupt_parts || interrupted, "download interruption not exercised")?;
     Ok(received)
 }
 
@@ -463,7 +508,7 @@ async fn run(input: Run) -> Result<(), String> {
     let login = json!({"action":"invite","email":input.email,"password":Uuid::new_v4().to_string(),"code":input.invite});
     let cookie = net.browser("login", None, login).await?.cookie.ok_or("missing web session")?;
     let mut a = net.authorize(&cookie, source.id).await?;
-    let receiver = device("p0-target", conversations);
+    let mut receiver = device("p0-target", conversations);
     let mut b = net.authorize(&cookie, receiver.id).await?;
     check(a.account_id == b.account_id, "devices registered to different accounts")?;
     let url = format!("{}/v1/space", net.base);
@@ -474,11 +519,15 @@ async fn run(input: Run) -> Result<(), String> {
         "expected empty disposable space",
     )?;
     let generation = info["generation"].as_str().ok_or("generation missing")?;
-    let key = space::Cipher::generate(generation);
+    let mut key = space::Cipher::generate(generation);
     let init = json!({"generation":generation,"proof":key.proof()});
     net.send("initialize", net.client.post(&url).bearer_auth(&a.access).json(&init), true).await?;
+    let status: RemoteStatus = net.send("capabilities", net.client.get(format!("{}/v1/sync/status",net.base))
+        .bearer_auth(&a.access), true).await?.parse()?;
+    key.transfers = status.transfer_version >= 1;
+    report(json!({"stage":"protocol", "transfers":key.transfers}));
     let uploading = Instant::now();
-    let (count, latest) = upload(&net, &mut a, &source, &key, input.replay_ack).await?;
+    let (count, latest) = upload(&net, &mut a, &source, &key, input.replay_ack, input.interrupt_parts).await?;
     let upload_ms = uploading.elapsed().as_millis();
     check(count == expected.len(), "incomplete upload")?;
     drop(source);
@@ -486,13 +535,14 @@ async fn run(input: Run) -> Result<(), String> {
         .send("quota", net.client.get(&url).bearer_auth(b.token(&net).await?), true)
         .await?
         .parse()?;
-    let target_key = space::Cipher::import(generation, &key.export())?;
+    let mut target_key = space::Cipher::import(generation, &key.export())?;
+    target_key.transfers = key.transfers;
     check(
         remote["proof"] == target_key.proof() && remote["used"].as_u64().unwrap_or_default() > 0,
         "space mismatch",
     )?;
     let pulling = Instant::now();
-    let restored = restore(&net, &mut b, &receiver, &target_key, latest).await?;
+    let restored = restore(&net, &mut b, &mut receiver, &target_key, latest, input.interrupt_parts).await?;
     let download_ms = pulling.elapsed().as_millis();
     check(
         restored == count && receiver.count("message") == lengths.len() as i64,

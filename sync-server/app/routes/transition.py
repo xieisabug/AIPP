@@ -13,7 +13,7 @@ from app.auth import AuthContext, require_auth
 from app.db import get_db
 from app.membership import lock_account, now, ticket
 from app.models import (FormerGeneration, Member, Space, SpaceTransition, StagedObject,
-                        SyncChange, SyncDevice, SyncObject, SyncToken, VaultRefreshClaim)
+                        SyncChange, SyncDevice, SyncObject, SyncToken, UploadPart, VaultRefreshClaim)
 from app.schemas import PushEvent
 from app.services.cursor import latest_cursor
 from app.services.merge import payload_hash, payload_to_dict, sealed_size, valid_envelope
@@ -173,7 +173,7 @@ def finish(db, job, space):
         space = Space(account_id=account)
         db.add(space)
     space.generation, space.proof, space.used = job.generation, job.proof, used
-    for model in (VaultRefreshClaim, SyncChange, SyncObject):
+    for model in (UploadPart, VaultRefreshClaim, SyncChange, SyncObject):
         db.execute(delete(model).where(model.account_id == account))
     # Preserve each object's version and the original global sequence so other
     # accounts and offline devices retain their cursor and merge base.

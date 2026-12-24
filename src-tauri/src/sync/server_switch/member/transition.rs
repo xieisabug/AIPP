@@ -138,6 +138,9 @@ fn convert(
     before: Option<&secrets::SecretKey>,
     after: &secrets::SecretKey,
 ) -> Result<Vec<JsonValue>, String> {
+    let compressed: HashSet<_> = changes.iter().filter(|row| {
+        old.is_some() && row.payload.as_ref().is_some_and(|p| p["fields"]["codec"] == "zlib1")
+    }).map(|row| row.seq).collect();
     if let Some(cipher) = old {
         cipher.restore_pull(changes)?;
     }
@@ -160,7 +163,7 @@ fn convert(
             client_schema_version: 2,
             object_schema_version: 1,
         };
-        let wire = next.seal(&event)?;
+        let wire = next.seal_with_codec(&event, compressed.contains(&row.seq))?;
         rows.push(json!({"seq":row.seq,"event":wire}));
     }
     Ok(rows)

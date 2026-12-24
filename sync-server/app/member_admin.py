@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app import membership as a
 from app.config import get_settings
 from app.db import configure_database, get_sessionmaker
-from app.models import Member, MemberAudit, Space, SyncChange, SyncObject, Ticket, SpaceTransition, SyncAccount
+from app.models import Member, MemberAudit, Space, SyncChange, SyncObject, Ticket, SpaceTransition, SyncAccount, UploadPart
 
 
 def compact(db: Session, batch: int = 5000) -> int:
@@ -28,6 +28,7 @@ def compact(db: Session, batch: int = 5000) -> int:
                          .execution_options(synchronize_session=False)).rowcount
     db.execute(delete(Ticket).where(Ticket.expires <= a.now()))
     db.execute(delete(SpaceTransition).where(SpaceTransition.expires <= a.now()))
+    db.execute(delete(UploadPart).where(UploadPart.expires <= a.now()))
     db.commit()
     return removed
 

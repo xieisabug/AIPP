@@ -14,6 +14,7 @@ from app.db import get_db
 from app.models import Space, SyncChange, SyncObject, SyncToken
 from app.membership import lock_account
 from app.routes.transition import check_writable
+from app.routes.chunks import assemble
 from app.schemas import AcceptedEvent, ConflictEvent, PushEvent, PushRequest, PushResponse, RejectedEvent
 from app.services.merge import process_push_event, replay_existing_change
 from app.services.notify import NotifyHub
@@ -84,6 +85,13 @@ def push_events(
 
     incoming = request.events
     if space:
+        references = sum(
+            isinstance(e, dict) and isinstance(e.get("payload"), dict)
+            and isinstance(e["payload"].get("fields"), dict) and "upload" in e["payload"]["fields"]
+            for e in incoming
+        )
+        if references and len(incoming) != 1:
+            raise HTTPException(413, "分块对象须单独提交")
         incoming = sorted(incoming, key=lambda item: not (isinstance(item, dict) and item.get("operation") == "delete"))
     for raw_event in incoming:
         try:
@@ -96,6 +104,8 @@ def push_events(
         if space and event.object_type != "sealed.v1":
             rejected.append(RejectedEvent(event_id=event.event_id, reason="encrypted_payload_required"))
             continue
+        if space:
+            assemble(db, space, request.device_id, event)
         # A bad event or concurrent duplicate must not roll back the entire batch.
         try:
             with db.begin_nested():

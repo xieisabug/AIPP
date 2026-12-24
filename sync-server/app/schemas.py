@@ -89,6 +89,7 @@ class PullResponse(BaseModel):
 
 
 class StatusResponse(BaseModel):
+    transfer_version: int = 1
     encrypted_generation: str | None = None
     vault_protocol: int = 1
     account_id: str

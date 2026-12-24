@@ -168,7 +168,7 @@ def restore(archive, key, dest, *, drill=False):
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("UPDATE sync_token SET revoked_at=CURRENT_TIMESTAMP WHERE revoked_at IS NULL")
             db.execute("UPDATE sync_device SET revoked_at=CURRENT_TIMESTAMP WHERE revoked_at IS NULL")
-            for table in ("member_ticket","member_device_session","space_staging","space_transition"):
+            for table in ("member_ticket","member_device_session","space_staging","space_transition","sync_upload_part"):
                 if table in tables:
                     db.execute("DELETE FROM "+table)
             # Quarantine accounts pending reconciliation of post-backup

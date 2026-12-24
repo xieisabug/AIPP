@@ -596,7 +596,7 @@ fn test_encrypted_space_real_server_roundtrip_and_retry() {
         let events=load_pending_outbox_from_db(&source.sync,100).unwrap();
         if events.is_empty(){break;}
         let mut req=PushRequest{device_id:"A".into(),device_name:"A".into(),events:events.iter().map(|(_,e)|e.clone()).collect()};
-        key.seal_request(&mut req).unwrap();
+        key.seal_request(&mut req, &HashSet::new()).unwrap();
         let payload=json!({"method":"POST","path":"/v1/sync/push","space":generation,"body":req});
         let reply=server.request(payload.clone());
         assert_eq!(reply,server.request(payload));
