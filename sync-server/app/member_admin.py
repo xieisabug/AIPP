@@ -1,5 +1,6 @@
 """Trusted operator console. Run inside the member container through SSH."""
 import argparse
+from app.services.notify import invalidate_after_commit
 import getpass
 import json
 from datetime import UTC, datetime, timedelta
@@ -69,6 +70,7 @@ def manage(db: Session, email: str, action: str, days: int | None, actor: str, r
             if not user.enabled:
                 a.revoke(db, user.account_id)
                 db.execute(delete(Ticket).where(Ticket.email == email))
+        invalidate_after_commit(db, user.account_id)
         detail["after"] = [user.enabled, user.expires]
     db.add(MemberAudit(email=email, created=a.now(), action=action,
                        actor=actor, detail=detail))

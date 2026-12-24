@@ -374,7 +374,9 @@ event: sync
 data: {"cursor":12,"device_id":"device-a"}
 ```
 
-客户端应立即 pull，再用新 cursor 重连。约每 20s 发送 keepalive 注释；单连接约 5 分钟后回收。同源 `X-AIPP-Device-ID` 的事件会跳过，避免被自己的 push 唤醒。
+旧版订阅在收到一次变更后结束。桌面使用 `continuous=true&sync=true&webhooks=true` 订阅同一条长连接，按需关闭其中一个主题。`webhooks` 仅限有效会员设备，默认关闭。新连接先发送 `ready`（数据是心跳秒数），随后根据游标和本设备待领取队列补发提示。收到 `sync` 后拉取变化，同源推送跳过。收到 `webhook_ready` 后调用 `GET /v1/webhooks/next`，按事件编号领取并处理，直到队列为空。提示不含正文或密钥。
+
+默认每 60 秒发送 SSE 注释心跳，无业务时不访问数据库。代理需禁用缓冲并将读取超时设为大于两次心跳，例如 180 秒。取消固定回收，凭据失效、过期和设备撤销时重新鉴权。单进程部署使用内存分发通知。具体参数见[会员部署](./MEMBERS.md#管家-webhook)。
 
 ### Admin：Token 与 Device
 

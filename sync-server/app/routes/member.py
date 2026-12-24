@@ -25,7 +25,7 @@ from app.db import get_db, token_hash
 from app.models import (ArchivedSpace, DeviceSession, Member, ProactiveOwner, Space, SyncAccount,
                         SyncChange, SyncObject, Ticket, VaultRefreshClaim)
 from app.schemas import SyncId
-from app.models import FormerGeneration, MemberAudit, SpaceTransition, UploadPart
+from app.models import FormerGeneration, MemberAudit, SpaceTransition, UploadPart, Webhook
 
 router = APIRouter(prefix="/member")
 assets = Path(__file__).parent.parent / "web"
@@ -381,7 +381,7 @@ def clear(body: Clear, user: Member = Depends(web_user), db: Session = Depends(g
     if body.current != user.account_id:
         raise HTTPException(409, "空间已变化，请刷新")
     accounts.revoke(db, user.account_id)
-    for model in (UploadPart, SpaceTransition, FormerGeneration, VaultRefreshClaim, ProactiveOwner, SyncChange, SyncObject):
+    for model in (Webhook, UploadPart, SpaceTransition, FormerGeneration, VaultRefreshClaim, ProactiveOwner, SyncChange, SyncObject):
         db.execute(delete(model).where(model.account_id == user.account_id))
     db.execute(delete(Ticket).where(Ticket.email == user.email))
     space = db.get(Space, user.account_id)

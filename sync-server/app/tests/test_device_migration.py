@@ -177,7 +177,10 @@ def test_device_migration_merges_both_deployed_branches(legacy_database, source)
     command.upgrade(config, "head")
     assert device_rows(connection) == original_devices
     assert connection.exec_driver_sql("SELECT * FROM vault_refresh_claim").all() == claims
-    assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0011_upload_parts"
+    assert connection.execute(sa.text("SELECT version_num FROM alembic_version")).scalar_one() == "0013_webhook_usage"
+    assert sa.inspect(connection).has_table("webhook")
+    assert sa.inspect(connection).has_table("webhook_event")
+    assert sa.inspect(connection).has_table("webhook_usage")
     assert sa.inspect(connection).has_table("sync_upload_part")
     assert sa.inspect(connection).has_table("encrypted_space")
     assert sa.inspect(connection).get_pk_constraint("sync_device")["constrained_columns"] == ["account_id", "id"]
@@ -213,7 +216,7 @@ def test_proactive_owner_upgrade_preserves_a_row_created_before_the_revision():
         command.upgrade(config, "head")
 
         assert connection.execute(sa.select(ProactiveOwner.device_id)).scalar_one() == "existing-scheduler"
-        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0011_upload_parts"
+        assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar_one() == "0013_webhook_usage"
     engine.dispose()
 
 
@@ -223,3 +226,23 @@ def test_proactive_owner_migration_can_emit_offline_sql():
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
     command.upgrade(config, "0006_provider_settings:0007_proactive_owner", sql=True)
     assert "CREATE TABLE proactive_owner" in output.getvalue()
+
+
+def test_webhook_usage_upgrade_retains_existing_inbox_and_debits(legacy_database):
+    connection, config = legacy_database
+    command.upgrade(config, "0012_webhooks")
+    # Emulate a database created with the original 0012 metadata.
+    if "created_us" in {c["name"] for c in sa.inspect(connection).get_columns("webhook")}:
+        connection.exec_driver_sql("ALTER TABLE webhook DROP COLUMN created_us")
+    connection.exec_driver_sql("""INSERT INTO member(email,account_id,password,enabled,expires,created)
+        VALUES('test@example.org','x','synthetic',1,0,1)""")
+    connection.exec_driver_sql("""INSERT INTO webhook(id,account_id,device,assistant,secret,enabled)
+        VALUES('one','x','active','a',X'00',1),('two','x','active','b',X'00',1)""")
+    connection.exec_driver_sql("""INSERT INTO webhook_event(id,hook,delivery,digest,created,status,payload)
+        VALUES ('evt','one','id','digest',100,'queued',X'1234')""")
+    connection.commit()
+    command.upgrade(config, "head")
+    assert connection.exec_driver_sql("SELECT id FROM webhook ORDER BY created_us").scalars().all() == ["one", "two"]
+    assert connection.exec_driver_sql("SELECT hex(payload) FROM webhook_event").scalar_one() == "1234"
+    assert connection.exec_driver_sql("SELECT member, hook, created FROM webhook_usage").one() == (
+        "test@example.org", "one", 100)

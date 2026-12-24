@@ -1081,6 +1081,7 @@ pub fn run() {
 
             crate::feishu::refresh_runtime_async(&app_handle);
             crate::sync::start_worker_from_config(app_handle.clone());
+            crate::sync::webhooks::start(app_handle.clone());
 
             Ok(())
         })
@@ -1200,6 +1201,7 @@ pub fn run() {
             cancel_sync_server_switch,
             commit_sync_server_switch,
             sync::member::inspect_encrypted_space,
+            sync::webhooks::butler_webhooks,
             sync::member::transition::prepare_space_transition,
             sync::member::transition::perform_space_transition,
             sync::member::transition::cancel_space_transition,

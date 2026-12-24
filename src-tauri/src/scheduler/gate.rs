@@ -88,7 +88,11 @@ pub async fn admit(ctx: &GateContext<'_>, call_id: i64, progress: &str) -> Admis
         if ctx.cancel.is_cancelled() {
             return Admission::Refuse("本轮已停止".into());
         }
-        if let Err(reason) = super::automation::check_ai_run(ctx.app, ctx.task) {
+        if ctx.task.is_webhook() {
+            if let Err(reason) = crate::api::butler_api::ensure_butler_enabled(ctx.app).await {
+                return Admission::Refuse(reason);
+            }
+        } else if let Err(reason) = super::automation::check_ai_run(ctx.app, ctx.task) {
             return Admission::Refuse(reason);
         }
     }
@@ -120,7 +124,11 @@ async fn review_call(ctx: &GateContext<'_>, call_id: i64, progress: &str) -> Adm
     if call.conversation_id != ctx.conversation_id {
         return Admission::Refuse("调用与运行会话不匹配".into());
     }
-    if let Some(reason) = crate::mcp::tool_grants::admit_call(ctx.app, &call, &server, Some(ctx.task)) {
+    if ctx.task.is_webhook() {
+        if matches!(call.tool_name.as_str(), "schedule_task" | "run_authorized_operation") {
+            return Admission::Refuse("Webhook 不允许管理定时任务或使用定时任务授权".into());
+        }
+    } else if let Some(reason) = crate::mcp::tool_grants::admit_call(ctx.app, &call, &server, Some(ctx.task)) {
         log(ctx, "tool_grant", format!("{} / {}：{reason}", call.server_name, call.tool_name));
         return Admission::Run(reason);
     }

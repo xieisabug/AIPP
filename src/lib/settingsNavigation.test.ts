@@ -74,6 +74,7 @@ describe("settingsSearchIndex", () => {
         const feishu = searchSettings("飞书", { isMobilePlatform: false });
         expect(feishu[0]?.menu).toBe("butler-config");
         expect(feishu[0]?.subNav).toBe("feishu#butler-feishu");
+        expect(searchSettings("Webhook", { isMobilePlatform: false })[0]?.subNav).toBe("webhook#butler-webhook");
 
         const proxy = searchSettings("proxy", { isMobilePlatform: false });
         expect(proxy.some((item) => item.menu === "network-config")).toBe(true);

@@ -108,6 +108,7 @@ pub async fn begin_sync_server_switch(app_handle: AppHandle) -> Result<SwitchSta
         Ok(value) => value,
         Err(error) => {
             state.switching.store(false, Ordering::SeqCst);
+            super::notifications::subscriptions_changed();
             drop(_guard);
             drop(slot);
             if resume { start_worker(app_handle).await; }
@@ -127,6 +128,7 @@ pub async fn cancel_sync_server_switch(app_handle: AppHandle, id: String) -> Res
     let resume = session.resume;
     *slot = None;
     state.switching.store(false, Ordering::SeqCst);
+    super::notifications::subscriptions_changed();
     drop(slot);
     if resume { start_worker(app_handle).await; }
     Ok(())
@@ -351,6 +353,7 @@ pub async fn commit_sync_server_switch(app_handle: AppHandle, feature_state: Sta
     }
     *slot = None;
     state.switching.store(false, Ordering::SeqCst);
+    super::notifications::subscriptions_changed();
     drop(_guard);
     drop(slot);
     let _ = app_handle.emit("feature_config_changed", ());

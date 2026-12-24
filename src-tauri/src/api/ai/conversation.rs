@@ -1298,6 +1298,18 @@ pub fn init_conversation(
     messages: &[(String, String, Vec<MessageAttachment>)],
     user_metadata: Option<&str>,
 ) -> Result<(Conversation, Vec<Message>), AppError> {
+    init_run_conversation(app_handle, assistant_id, llm_model_id, llm_model_code, messages, user_metadata, false)
+}
+
+pub(crate) fn init_run_conversation(
+    app_handle: &tauri::AppHandle,
+    assistant_id: i64,
+    llm_model_id: i64,
+    llm_model_code: String,
+    messages: &[(String, String, Vec<MessageAttachment>)],
+    user_metadata: Option<&str>,
+    webhook: bool,
+) -> Result<(Conversation, Vec<Message>), AppError> {
     let db = ConversationDatabase::new(app_handle).map_err(AppError::from)?;
     let conversation = db
         .conversation_repo()
@@ -1308,11 +1320,11 @@ pub fn init_conversation(
             assistant_id: Some(assistant_id),
             created_time: chrono::Utc::now(),
             updated_time: chrono::Utc::now(),
-            conversation_kind: "normal".to_string(),
+            conversation_kind: if webhook { crate::db::message_preview::SCHEDULED_RUN_KIND } else { "normal" }.into(),
             parent_butler_conversation_id: None,
             source_task_title: None,
-            is_hidden_from_normal_chat_list: false,
-            channel_source: None,
+            is_hidden_from_normal_chat_list: webhook,
+            channel_source: webhook.then(|| "webhook".into()),
             butler_task_status: None,
             butler_task_summary: None,
             butler_task_finalized_at: None,

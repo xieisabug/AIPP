@@ -1,4 +1,5 @@
 import { TrustedWorkspaceEditor } from "@/components/butler/TrustedWorkspaceEditor";
+import { ButlerWebhooks } from "./ButlerWebhooks";
 import { FeishuPermissionCheck } from "@/components/butler/FeishuPermissionPrompt";
 import { MainWorkspaceFields } from "@/components/butler/steps/StepWorkspaceConfig";
 import { FeishuConnectionGuide, FeishuPermissionNotes, feishuAppConsoleUrl } from "@/components/butler/steps/StepFeishuGuide";
@@ -88,6 +89,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     const proactive = useButlerProactiveConfig();
 
     const [tab, setTab] = useState<ButlerTabId>("basic");
+    const [external, setExternal] = useState("feishu");
     const [anchor, setAnchor] = useState<string | null>(null);
     const [initialLoaded, setInitialLoaded] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
@@ -105,6 +107,11 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     useEffect(() => {
         if (!subNav) return;
         const parsed = parseSubNav(subNav);
+        if (parsed.tab === "feishu" || parsed.anchor === "butler-feishu") setExternal("feishu");
+        if (parsed.tab === "webhook" || parsed.anchor === "butler-webhook") {
+            setExternal("webhook");
+            setTab("feishu");
+        }
         const validTabs: ButlerTabId[] = ["basic", "workspaces", "proactive", "feishu", "advanced", "memory"];
         if (parsed.tab && validTabs.includes(parsed.tab as ButlerTabId)) {
             setTab(parsed.tab as ButlerTabId);
@@ -400,7 +407,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                     ) : null}
                 </div>
                 <p className="mt-1 text-sm text-muted-foreground">
-                    管理桌面管家工作台、模型、可信工作区、主动整理与关怀、飞书接入及长期记忆。
+                    管理桌面管家工作台、模型、可信工作区、主动整理与关怀、外部接入及长期记忆。
                 </p>
             </div>
             {initialLoaded && (
@@ -452,7 +459,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
             </TabsTrigger>
             <TabsTrigger value="feishu" className={tabTriggerClassName}>
                 <MessageSquareCode className="size-3.5" />
-                飞书接入
+                外部接入
             </TabsTrigger>
             <TabsTrigger value="advanced" className={tabTriggerClassName}>
                 <Sliders className="size-3.5" />
@@ -481,7 +488,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                         <div className="rounded-xl border border-dashed border-border bg-muted/20 p-6 text-center space-y-3">
                             <p className="text-sm font-medium">总管家模式尚未启用</p>
                             <p className="mx-auto max-w-md text-xs text-muted-foreground">
-                                开启后将启用独立的总管家工作台、联系人长期私聊、多助手群聊协作、主动整理与关怀以及飞书接入能力。
+                                开启后可以使用管家工作台、联系人私聊、群聊协作、主动整理、飞书和 Webhook。
                             </p>
                             <Button
                                 type="button"
@@ -683,8 +690,19 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                             </div>
                         </TabsContent>
 
-                        {/* Tab 4: 飞书接入 */}
+                        {/* 保留原飞书深链接，外部接入的两个板块独立使用。 */}
                         <TabsContent value="feishu" className="mt-0 space-y-5">
+                            <Tabs value={external} onValueChange={setExternal} className="gap-4">
+                            <TabsList>
+                                <TabsTrigger value="feishu">飞书</TabsTrigger>
+                                <TabsTrigger value="webhook">Webhook</TabsTrigger>
+                            </TabsList>
+                            <TabsContent value="webhook">
+                                {isEnabledValue(featureConfig.get("experimental")?.get("butler_experiment_enabled")) ?
+                                    <ButlerWebhooks onLogin={() => navigateTo?.("data-sync-config")} /> :
+                                    <p className="text-sm text-muted-foreground">请先保存设置以启用总管家模式。</p>}
+                            </TabsContent>
+                            <TabsContent value="feishu" className="space-y-5">
                             <SettingsGroup id="butler-feishu" title="飞书机器人" description="在飞书里和总管家对话，并收到它的答复和重要提醒。">
                                 <div className={stackedRowClassName}>
                                     <FeishuConnectionGuide connection={feishuConnection} />
@@ -758,6 +776,8 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                     </CollapsibleContent>
                                 </Collapsible>
                             </>}
+                            </TabsContent>
+                            </Tabs>
                         </TabsContent>
 
                         {/* Tab 5: 高级控制 */}
@@ -781,7 +801,8 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                     </div>
                 )}
 
-                {initialLoaded && tab !== "memory" ? <ConfigSaveFooter>{footerActions}</ConfigSaveFooter> : null}
+                {initialLoaded && tab !== "memory" && (tab !== "feishu" || external !== "webhook" || isDirty || !butlerEnabled)
+                    ? <ConfigSaveFooter>{footerActions}</ConfigSaveFooter> : null}
             </Tabs>
 
             <ButlerOnboardingWizard

@@ -302,6 +302,7 @@ pub async fn save_feature_config(
     let _ = app_handle.emit("feature_config_changed", ());
 
     if feature_code == "experimental" {
+        crate::sync::webhooks::configuration_changed(&app_handle, butler_enabled);
         crate::feishu::refresh_runtime_async(&app_handle);
     }
 

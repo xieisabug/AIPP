@@ -177,6 +177,10 @@ pub(crate) async fn review_native_permission(
             if run.cancel.is_cancelled() {
                 return Err((reject, "本轮已停止".into()));
             }
+            if run.task.is_webhook() {
+                return crate::api::butler_api::ensure_butler_enabled(app).await
+                    .map(|_| option_id).map_err(|reason| (reject, reason));
+            }
             super::automation::check_ai_run(app, &run.task)
                 .map(|_| option_id)
                 .map_err(|reason| (reject, reason))

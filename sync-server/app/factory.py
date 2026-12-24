@@ -12,11 +12,13 @@ from app.db import configure_database, get_sessionmaker, init_db
 from app.member_admin import compact
 from app.routes import admin, inspect, member, notify, proactive, pull, push, space, status, vault
 from app.services.notify import NotifyHub
-from app.routes import chunks, transition
+from app.routes import chunks, transition, webhooks
 
 
 def compact_batch():
     with get_sessionmaker()() as db:
+        webhooks.expire(db)
+        db.commit()
         return compact(db)
 
 
@@ -52,7 +54,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="AIPP Sync Server", version="0.1.0", lifespan=lifespan)
     app.dependency_overrides[get_settings] = lambda: settings
+    app.state.settings = settings
     app.state.notify_hub = NotifyHub()
+    get_sessionmaker().configure(info={"notify_hub": app.state.notify_hub})
 
     max_body = settings.max_request_body_bytes
 
@@ -95,6 +99,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if settings.members:
         app.add_api_route("/", member.page, methods=["GET", "HEAD"], include_in_schema=False)
         app.include_router(member.router)
+        app.state.hook_cipher = webhooks.cipher(settings)
+        app.include_router(webhooks.router)
     else:
         app.include_router(admin.router)
     app.include_router(vault.router)

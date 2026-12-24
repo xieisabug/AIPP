@@ -32,6 +32,9 @@ pub enum ScheduledRunKind {
 
 /// 会话是否为管家模式创建的定时任务的运行会话（与管家会话享有同样的工具权限）。
 pub fn is_butler_mode_run(app: &tauri::AppHandle, conversation_id: i64) -> bool {
+    if agent_run::active_task(conversation_id).is_some_and(|task| task.is_webhook()) {
+        return true;
+    }
     let Ok(db) = crate::db::scheduled_task_db::ScheduledTaskDatabase::new(app) else { return false };
     db.conn
         .query_row(

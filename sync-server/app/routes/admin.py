@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.services.notify import invalidate_after_commit
+
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -104,6 +106,7 @@ def revoke_token(
 ) -> TokenInfo:
     row = _get_account_token(db, auth.account_id, token_id)
     if row.revoked_at is None:
+        invalidate_after_commit(db, row.account_id)
         row.revoked_at = datetime.now(UTC)
         db.commit()
     return _to_token_info(row)
@@ -119,6 +122,7 @@ def rotate_token(
     row = _get_account_token(db, auth.account_id, token_id)
     created = _create_token(db, settings, auth.account_id, f"{row.name} (rotated)")
     if row.revoked_at is None:
+        invalidate_after_commit(db, row.account_id)
         row.revoked_at = datetime.now(UTC)
     db.commit()
     return created
@@ -151,6 +155,7 @@ def revoke_device(
     if row is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="device not found")
     if row.revoked_at is None:
+        invalidate_after_commit(db, row.account_id)
         row.revoked_at = datetime.now(UTC)
         db.commit()
     return DeviceInfo(

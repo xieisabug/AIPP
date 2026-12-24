@@ -1,4 +1,4 @@
-"""In-process account-scoped change notify hub for SSE / long-poll subscribers."""
+"""In-process account-scoped change notifications for SSE subscribers."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 class NotifyPayload:
     cursor: int
     device_id: str | None = None
+    kind: str = "sync"
 
 
 class NotifyHub:
@@ -56,25 +57,25 @@ class NotifyHub:
             if not buckets:
                 self._subs.pop(account_id, None)
 
-    async def publish(self, account_id: str, cursor: int, device_id: str | None = None) -> None:
-        payload = NotifyPayload(cursor=cursor, device_id=device_id)
+    async def publish(self, account_id: str, cursor: int, device_id: str | None = None, *, kind: str = "sync") -> None:
+        payload = NotifyPayload(cursor=cursor, device_id=device_id, kind=kind)
         async with self._lock:
             queues = list(self._subs.get(account_id, ()))
         for queue in queues:
             try:
                 queue.put_nowait(payload)
             except asyncio.QueueFull:
-                # Drop oldest then retry once so a slow client still sees a newer cursor.
+                # A lost hint could be the only one for a topic. Reconnect and catch up.
                 try:
                     queue.get_nowait()
                 except asyncio.QueueEmpty:
                     pass
                 try:
-                    queue.put_nowait(payload)
+                    queue.put_nowait(NotifyPayload(0, kind="invalidate"))
                 except asyncio.QueueFull:
                     logger.debug("notify queue still full for account %s", account_id)
 
-    def publish_threadsafe(self, account_id: str, cursor: int, device_id: str | None = None) -> None:
+    def publish_threadsafe(self, account_id: str, cursor: int, device_id: str | None = None, *, kind: str = "sync") -> None:
         loop = self._ensure_loop()
         if loop is None or not loop.is_running():
             logger.debug("notify hub has no running loop; skip publish")
@@ -83,7 +84,18 @@ class NotifyHub:
             asyncio.get_running_loop()
         except RuntimeError:
             # Called from a worker thread (sync push handler).
-            asyncio.run_coroutine_threadsafe(self.publish(account_id, cursor, device_id), loop)
+            asyncio.run_coroutine_threadsafe(self.publish(account_id, cursor, device_id, kind=kind), loop)
             return
         # Already on the event loop thread — schedule without blocking.
-        loop.create_task(self.publish(account_id, cursor, device_id))
+        loop.create_task(self.publish(account_id, cursor, device_id, kind=kind))
+
+
+def invalidate_after_commit(db, account: str, device: str | None = None):
+    """Wake only after the credential change is visible to reconnecting clients."""
+    from sqlalchemy import event
+
+    hub = db.info.get("notify_hub")
+    if hub is not None:
+        def notify(_session):
+            hub.publish_threadsafe(account, 0, device, kind="invalidate")
+        event.listen(db, "after_commit", notify, once=True)

@@ -45,6 +45,8 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 管家跨设备同步见 `sync/butler.rs`。群身份沿用父会话 UUID，公开消息位置、引用和已读记录按稳定身份转换本机编号。只同步已结束的成员轮次，拉取历史不得启动执行。助手自定义形象绑定助手，保留总管家的固定配置键。
 
+**管家 Webhook**：设置 → 总管家 → 外部接入。会员服务 `routes/webhooks.py` 接收事件，`services/webhook_quota.py` 按会员身份计量，设备共用 `sync/notifications.rs` 的 SSE 连接，创建设备 `sync/webhooks/worker.rs` 按通知领取。外部参数不能作为工具授权依据。复用无人值守执行和私聊投递，`channel_source=webhook` 的运行会话仅保存在本机。见[外部接入与 Webhook](./docs/product/18-Butler任务系统.md#外部接入与-webhook)。
+
 **管家引用展示**：`preview_message`（Agent 工具，归入协作工具，只在管家非群聊会话注入、免审核）按 `message_id` 或 `work_ref`（`exchange:`/`task:`/`scheduled_run:`）原样展示另一条助手回复，代替转述；模型拿到的只是小回执。句柄由系统在交给模型的地方附上：协作答复首行「引用：」、`<butler_task_result>`/`<butler_scheduled_task_result>` 的 `final_message_id`。可引用范围与管家历史检索一致，工具与界面取数共用 `db/message_preview.rs` + `api/message_preview.rs`。管家定时任务不通知的运行会话以隐藏 `scheduled_run` 保留（每任务最近 20 次，删任务连带删除）供引用。管家简洁聊天直接显示 `preview_file` 的文件内容、`preview_code` 的代码预览与 `ask_user_question` 的问答卡；三者共用 `ButlerInteractionResult` 展示已保存的结果，实时问答由原会话接收。前端卡片 `MessagePreviewToolCall` 是交付结果，简洁聊天也保留（`butlerTranscript`、`McpToolCallRenderer` 的结果类工具白名单）；飞书投递时展开原文。
 
 **管家交付与展示**：交付载体、聊天内展示（preview_file/preview_code/Artifact）与外部渠道限制由 `api/butler_delivery.rs` 按本轮实际注入的工具生成：管家会话在 `compose_conversation_instructions` 追加（原生 Agent 同步进 `native_butler_role`），管家定时任务追加无人值守版（只保留文件交付）。静态模板只写「见文末「交付与展示」」，不要再把工具用法写死进模板。`show_artifact` 是结果类工具，成果卡 `ArtifactToolCall` 在管家简洁聊天与群聊（`butlerGroupResults`）都显示。

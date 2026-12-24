@@ -15,12 +15,24 @@ class Settings(BaseSettings):
     bootstrap_account_id: str = "default"
     bootstrap_token: str | None = None
     members: bool = False
+    webhook_key: str | None = Field(default=None, repr=False)
     public_registration: bool = False
     resend_key: str | None = None
     mail_from: str | None = None
     free_bytes: int = Field(default=1_000_000_000, gt=0)
     member_bytes: int = Field(default=20_000_000_000, gt=0)
     free_devices: int = Field(default=3, gt=0)
+    notify_heartbeat_seconds: int = Field(default=60, ge=5, le=300)
+    free_webhook_hooks: int = Field(default=3, gt=0)
+    member_webhook_hooks: int = Field(default=20, gt=0)
+    free_webhook_monthly: int = Field(default=1000, gt=0)
+    member_webhook_monthly: int = Field(default=20000, gt=0)
+    free_webhook_minute: int = Field(default=15, gt=0)
+    member_webhook_minute: int = Field(default=60, gt=0)
+    free_webhook_pending: int = Field(default=30, gt=0)
+    member_webhook_pending: int = Field(default=200, gt=0)
+    free_webhook_bytes: int = Field(default=262144, gt=0)
+    member_webhook_bytes: int = Field(default=1048576, gt=0)
 
     @property
     def email_ready(self) -> bool:

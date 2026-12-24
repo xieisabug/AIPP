@@ -22,7 +22,7 @@ use crate::api::conversation_api::strip_mcp_tool_call_segments;
 use crate::db::butler_execution::agent_final_text;
 use crate::db::conversation_db::{Conversation, ConversationDatabase, Repository};
 use crate::db::scheduled_task_db::{ScheduledTask, ScheduledTaskDatabase, RUN_CANCELLED};
-use crate::scheduler::{agent_run, expr};
+use crate::scheduler::agent_run;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 
@@ -95,24 +95,26 @@ pub(super) async fn execute(run: AgentRun<'_>, mut system_prompt: String, task_p
         .map_err(|e| failed(e.to_string()))?
         .create(&Conversation {
             id: 0,
-            name: format!("定时任务：{} · {}", run.task.name, expr::format_local(run.scheduled_for)),
+            name: run.task.run_title(run.scheduled_for),
             assistant_id: Some(run.task.assistant_id),
             created_time: now,
             updated_time: now,
             conversation_kind: crate::db::message_preview::SCHEDULED_RUN_KIND.to_string(),
             parent_butler_conversation_id: None,
-            source_task_title: None,
+            source_task_title: run.task.is_webhook().then(|| run.run_id.to_owned()),
             is_hidden_from_normal_chat_list: true,
-            channel_source: None,
+            channel_source: run.task.is_webhook().then(|| "webhook".into()),
             butler_task_status: None,
             butler_task_summary: None,
             butler_task_finalized_at: None,
         })
         .map_err(|e| failed(format!("登记运行会话失败: {e}")))?;
     let conversation_id = conversation.id;
-    ScheduledTaskDatabase::new(app)
-        .and_then(|db| db.set_run_conversation(run.run_id, conversation_id))
-        .map_err(|e| failed(format!("关联运行 {} 与会话 {conversation_id} 失败：{e}", run.run_id)))?;
+    if !run.task.is_webhook() {
+        ScheduledTaskDatabase::new(app)
+            .and_then(|db| db.set_run_conversation(run.run_id, conversation_id))
+            .map_err(|e| failed(format!("关联运行 {} 与会话 {conversation_id} 失败：{e}", run.run_id)))?;
+    }
     let _registration = agent_run::register(
         conversation_id,
         agent_run::ActiveRun {

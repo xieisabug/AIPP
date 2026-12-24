@@ -35,6 +35,7 @@ def require_auth(request: Request, db: Session = Depends(get_db),
     if row.expires_at is not None:
         now = datetime.now(UTC)
         expires_at = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=UTC)
+        db.info["auth_until"] = expires_at.timestamp()
         if expires_at <= now:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="token expired")
     if settings.members:
@@ -42,6 +43,10 @@ def require_auth(request: Request, db: Session = Depends(get_db),
         user = db.scalar(select(Member).where(Member.account_id == row.account_id))
         if not session or not user or not user.enabled or session.expires <= int(datetime.now(UTC).timestamp()):
             raise HTTPException(401, "会话不可用")
+        deadline = min(db.info.get("auth_until", session.expires), session.expires)
+        if user.expires > datetime.now(UTC).timestamp():
+            deadline = min(deadline, user.expires)
+        db.info["auth_until"] = deadline
         limit = benefits(user, settings)[1]
         active = devices(db, row.account_id)
         if session.device_id not in [d.id for d in active]:

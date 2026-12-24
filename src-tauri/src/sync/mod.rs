@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::db::get_db_path;
 use crate::db::system_db::{FeatureConfig, SecureConfigEntry, SystemDatabase};
 
+mod notifications;
 mod divergence;
 mod incremental;
 mod butler;
@@ -36,6 +37,7 @@ mod seed;
 mod secrets;
 mod space;
 mod transfer;
+pub(crate) mod webhooks;
 pub(crate) mod profiles;
 mod server_switch;
 pub use server_switch::member;
@@ -60,7 +62,7 @@ const KEYRING_SERVICE: &str = "com.xieisabug.aipp";
 const KEYRING_MASTER_KEY_USER: &str = "sync-secure-master-key";
 const DEFAULT_SCOPE: &str = "default";
 const CLIENT_SCHEMA_VERSION: i64 = 2;
-const SYNC_INTERVAL_SECS: u64 = 45;
+const SYNC_INTERVAL_SECS: u64 = 30 * 60;
 const DEBOUNCE_MS: u64 = 1200;
 const HTTP_TIMEOUT_SECS: u64 = 30;
 /// Soft per-request event cap (server allows up to 500 by default).
@@ -70,7 +72,6 @@ const PUSH_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
 const OVERSIZED_PUSH_REASON: &str =
     "变更过大被服务器拒绝（HTTP 413），已跳过并记入失败项；请缩小该对象后重试";
 const NOTIFY_CONNECT_TIMEOUT_SECS: u64 = 10;
-const NOTIFY_RECONNECT_SECS: u64 = 3;
 /// Cooperative cancel / user stop — not a hard sync failure.
 const SYNC_STOPPED_MSG: &str = "同步已停止";
 /// Hard abort after cooperative cancel timed out; next run self-heals.
@@ -166,12 +167,11 @@ pub struct SyncState {
     switching: std::sync::atomic::AtomicBool,
     switch_session: Mutex<Option<server_switch::SwitchSession>>,
     worker_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-    notify_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
-    debounce_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    local_change: tokio::sync::Notify,
     sync_lock: Mutex<()>,
     /// Cooperative cancel for the in-flight `run_sync_once` (HTTP + between units).
     cancel: Mutex<CancellationToken>,
-    /// Wakes the poll loop early when SSE reports a remote cursor advance.
+    /// A notification arriving during a transfer stays pending for the next round.
     wake: Arc<tokio::sync::Notify>,
     status: Mutex<SyncRuntimeStatus>,
 }
@@ -183,8 +183,7 @@ impl Default for SyncState {
             switching: std::sync::atomic::AtomicBool::new(false),
             switch_session: Mutex::new(None),
             worker_task: Mutex::new(None),
-            notify_task: Mutex::new(None),
-            debounce_task: Mutex::new(None),
+            local_change: tokio::sync::Notify::new(),
             sync_lock: Mutex::new(()),
             cancel: Mutex::new(CancellationToken::new()),
             wake: Arc::new(tokio::sync::Notify::new()),
@@ -734,33 +733,17 @@ pub fn start_worker_from_config(app_handle: AppHandle) {
         }
         if matches!(load_settings(&app_handle).map(|s| s.mode), Ok(SyncMode::SelfHosted)) {
             apply_persisted_auto_sync_to_runtime(&app_handle).await;
-            start_worker(app_handle).await;
+            start_worker(app_handle.clone()).await;
         }
+        notifications::run(app_handle).await;
     });
 }
 
 pub fn schedule_sync_after_local_change(app_handle: &AppHandle) {
-    let app = app_handle.clone();
-    tauri::async_runtime::spawn(async move {
-        if !matches!(load_settings(&app).map(|s| s.mode), Ok(SyncMode::SelfHosted)) {
-            return;
-        }
-        let Some(state) = app.try_state::<SyncState>() else {
-            return;
-        };
-        if state.status.lock().await.paused {
-            return;
-        }
-        let mut task = state.debounce_task.lock().await;
-        if let Some(existing) = task.take() {
-            existing.abort();
-        }
-        let sync_app = app.clone();
-        *task = Some(tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(DEBOUNCE_MS)).await;
-            run_sync_once(&sync_app).await;
-        }));
-    });
+    // Producers never cancel a running transfer. Coalesce edits in the same worker as SSE.
+    if let Some(state) = app_handle.try_state::<SyncState>() {
+        state.local_change.notify_one();
+    }
 }
 
 pub fn flush_before_exit(app_handle: &AppHandle) -> tauri::async_runtime::JoinHandle<()> {
@@ -855,6 +838,7 @@ pub async fn save_sync_settings(
                 set_sync_meta(&conn, META_NEEDS_RESET, "1")?;
                 warn!("Sync server/account changed with existing local state; a separate data directory is required");
             }
+            notifications::subscriptions_changed();
             // Respect persisted auto_sync (default on). Saving config does not force-enable.
             apply_persisted_auto_sync_to_runtime(&app_handle).await;
             if load_auto_sync_enabled(&app_handle) {
@@ -1102,32 +1086,36 @@ async fn start_worker(app_handle: AppHandle) {
                     break;
                 }
             }
+            let state = app.state::<SyncState>();
             run_sync_once(&app).await;
             if let Some(state) = app.try_state::<SyncState>() {
                 if state.status.lock().await.paused {
                     break;
                 }
             }
-            // Wait for either the poll interval or an SSE wake (remote push).
+            let failed = state.status.lock().await.last_error.is_some();
+            let delay = if failed { 60 } else { SYNC_INTERVAL_SECS };
             tokio::select! {
-                _ = wake.notified() => {
-                    debug!("Sync worker woken by notify channel");
+                _ = wake.notified() => {}
+                _ = state.local_change.notified() => {
+                    // Batch a burst but do not starve sync during continuous editing.
+                    let deadline = tokio::time::sleep(Duration::from_secs(10));
+                    tokio::pin!(deadline);
+                    loop {
+                        tokio::select! {
+                            _ = state.local_change.notified() => {}
+                            _ = tokio::time::sleep(Duration::from_millis(DEBOUNCE_MS)) => break,
+                            _ = &mut deadline => break,
+                            _ = wake.notified() => break,
+                        }
+                    }
                 }
-                _ = tokio::time::sleep(Duration::from_secs(SYNC_INTERVAL_SECS)) => {}
+                _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
             }
         }
     }));
     drop(task);
-
-    {
-        let mut notify_task = state.notify_task.lock().await;
-        if notify_task.is_none() {
-            let notify_app = app_handle.clone();
-            *notify_task = Some(tauri::async_runtime::spawn(async move {
-                run_notify_listener(notify_app).await;
-            }));
-        }
-    }
+    notifications::subscriptions_changed();
 
     let mut runtime = state.status.lock().await;
     runtime.running = true;
@@ -1140,12 +1128,7 @@ async fn abort_background_tasks(app_handle: &AppHandle) {
         if let Some(task) = state.worker_task.lock().await.take() {
             task.abort();
         }
-        if let Some(task) = state.notify_task.lock().await.take() {
-            task.abort();
-        }
-        if let Some(task) = state.debounce_task.lock().await.take() {
-            task.abort();
-        }
+        notifications::subscriptions_changed();
     }
 }
 
@@ -2225,85 +2208,6 @@ fn sync_notify_http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("初始化同步通知客户端失败: {}", sync_http_error(e)))
 }
 
-/// Subscribe to `GET /v1/sync/notify` and wake the poll worker when the account cursor advances.
-async fn run_notify_listener(app_handle: AppHandle) {
-    loop {
-        if !matches!(load_settings(&app_handle).map(|s| s.mode), Ok(SyncMode::SelfHosted)) {
-            break;
-        }
-        if let Some(state) = app_handle.try_state::<SyncState>() {
-            if state.status.lock().await.paused {
-                break;
-            }
-        }
-        match listen_notify_once(&app_handle).await {
-            Ok(()) => {
-                debug!("Sync notify stream ended; reconnecting");
-            }
-            Err(err) => {
-                debug!(error = %err, "Sync notify listener error; will retry");
-            }
-        }
-        tokio::time::sleep(Duration::from_secs(NOTIFY_RECONNECT_SECS)).await;
-    }
-}
-
-async fn listen_notify_once(app_handle: &AppHandle) -> Result<(), String> {
-    let settings = load_settings(app_handle)?;
-    if settings.mode != SyncMode::SelfHosted {
-        return Ok(());
-    }
-    let token = settings
-        .token
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| "missing sync token".to_string())?;
-    let device_id = {
-        let conn = open_sync_db(app_handle)?;
-        ensure_device_id(&conn)?
-    };
-    let cursor = get_cursor(app_handle).unwrap_or(0);
-    let url = format!(
-        "{}/v1/sync/notify?cursor={}",
-        settings.server_url.trim_end_matches('/'),
-        cursor
-    );
-    let response = sync_notify_http_client()?
-        .get(url)
-        .bearer_auth(token)
-        .header("X-AIPP-Device-ID", &device_id)
-        .header("Accept", "text/event-stream")
-        .send()
-        .await
-        .map_err(|e| format!("notify connect failed: {}", sync_http_error(e)))?;
-    if !response.status().is_success() {
-        return Err(format!("notify HTTP {}", response.status()));
-    }
-
-    let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
-    use futures::StreamExt;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("notify read failed: {}", sync_http_error(e)))?;
-        buffer.push_str(&String::from_utf8_lossy(&chunk));
-        while let Some(idx) = buffer.find("
-
-") {
-            let raw = buffer[..idx].to_string();
-            buffer = buffer[idx + 2..].to_string();
-            if let Some(cursor_hint) = parse_sse_sync_cursor(&raw) {
-                debug!(cursor = cursor_hint, "Sync notify received remote cursor");
-                if let Some(state) = app_handle.try_state::<SyncState>() {
-                    state.wake.notify_one();
-                }
-                // Server recycles after one actionable event; reconnect with fresh cursor.
-                return Ok(());
-            }
-        }
-    }
-    Ok(())
-}
-
 fn parse_sse_sync_cursor(block: &str) -> Option<i64> {
     let mut event_name: Option<&str> = None;
     let mut data_line: Option<&str> = None;
@@ -2647,6 +2551,14 @@ fn read_snapshot_rows(
             filters.push("id NOT IN (SELECT provider_id FROM onboarding_draft_provider)".into());
         } else if columns.iter().any(|c| c == "llm_provider_id") {
             filters.push("llm_provider_id NOT IN (SELECT provider_id FROM onboarding_draft_provider)".into());
+        }
+    }
+    if matches!(spec.object_type, "conversation" | "conversation.message")
+        && !existing_columns(conn, "conversation", &["channel_source"])?.is_empty() {
+        if spec.object_type == "conversation" {
+            filters.push("coalesce(channel_source,'') <> 'webhook'".into());
+        } else {
+            filters.push("conversation_id NOT IN (SELECT id FROM conversation WHERE channel_source='webhook')".into());
         }
     }
     if let Some(ids) = ids {

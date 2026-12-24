@@ -10,6 +10,44 @@ class Base(DeclarativeBase):
     pass
 
 
+class Webhook(Base):
+    __tablename__ = "webhook"
+    __table_args__ = (UniqueConstraint("account_id", "assistant"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("sync_account.id", ondelete="CASCADE"))
+    device: Mapped[str] = mapped_column(String(128))
+    assistant: Mapped[str] = mapped_column(String(256))
+    created_us: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
+    secret: Mapped[bytes]
+    enabled: Mapped[bool] = mapped_column(default=True)
+
+
+class WebhookUsage(Base):
+    """No payload or FK to deletable hooks/spaces. Count receipts for the member."""
+    __tablename__ = "webhook_usage"
+    __table_args__ = (Index("ix_webhook_usage_member_time", "member", "created"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    member: Mapped[str] = mapped_column(ForeignKey("member.email", ondelete="CASCADE"))
+    hook: Mapped[str] = mapped_column(String(36))
+    warning: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    created: Mapped[int] = mapped_column(BigInteger, index=True)
+
+
+class WebhookEvent(Base):
+    __tablename__ = "webhook_event"
+    __table_args__ = (
+        UniqueConstraint("hook", "delivery"),
+        Index("ix_webhook_queue", "hook", "status", "created"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    hook: Mapped[str] = mapped_column(ForeignKey("webhook.id", ondelete="CASCADE"))
+    delivery: Mapped[str] = mapped_column(String(64))
+    digest: Mapped[str] = mapped_column(String(64))
+    created: Mapped[int] = mapped_column(BigInteger, index=True)
+    status: Mapped[str] = mapped_column(String(24))
+    payload: Mapped[bytes | None]
+
+
 class UploadPart(Base):
     """Temporary ciphertext only. No change, quota debit or cursor until push commits."""
     __tablename__ = "sync_upload_part"

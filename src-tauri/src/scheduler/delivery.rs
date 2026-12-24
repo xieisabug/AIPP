@@ -33,6 +33,7 @@ pub struct DeliveryContent<'a> {
 pub(crate) fn delivery_metadata(task: &ScheduledTask, content: &DeliveryContent<'_>, role: &str) -> String {
     serde_json::json!({
         "origin": DELIVERY_ORIGIN,
+        "webhook": task.is_webhook(),
         "role": role,
         "scheduled_task_id": task.id,
         "scheduled_task_name": task.name,
@@ -46,6 +47,9 @@ pub(crate) fn delivery_metadata(task: &ScheduledTask, content: &DeliveryContent<
 /// 投递结果前的一条用户侧触发消息：保持用户/助手交替（部分模型接口不接受连续两条助手消息），
 /// 也让之后的对话知道这条回复来自定时任务。界面不把它显示成用户发言。
 pub(crate) fn trigger_text(task: &ScheduledTask, scheduled_for: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    if task.is_webhook() {
+        return "[Webhook] 收到外部事件".to_string();
+    }
     match scheduled_for {
         Some(at) => format!("[定时任务] 《{}》（计划 {}）", task.name, crate::scheduler::expr::format_local(at)),
         None => format!("[定时任务] 《{}》", task.name),
@@ -147,6 +151,7 @@ pub fn deliver(app: &tauri::AppHandle, task: &ScheduledTask, content: &DeliveryC
         );
         delivered
     };
+    // The Butler window also listens here for private-chat refresh and unread counts.
     let _ = app.emit(
         SCHEDULED_TASK_DELIVERED_EVENT,
         serde_json::json!({
@@ -158,6 +163,8 @@ pub fn deliver(app: &tauri::AppHandle, task: &ScheduledTask, content: &DeliveryC
             "assistantId": task.assistant_id,
         }),
     );
+    // Background deliveries may happen with no chat window or foreground edit to wake sync.
+    crate::sync::schedule_sync_after_local_change(app);
     notify(app, task, delivered.conversation_id, content.text);
     Ok(delivered)
 }
@@ -218,7 +225,11 @@ fn notify(app: &tauri::AppHandle, task: &ScheduledTask, conversation_id: i64, te
         return;
     }
     let body = crate::api::approval_attention::truncate_chars(text, NOTIFICATION_BODY_LIMIT);
-    let title = format!("{} · 定时任务《{}》", assistant_name(app, task.assistant_id), task.name);
+    let title = if task.is_webhook() {
+        format!("{} · Webhook", assistant_name(app, task.assistant_id))
+    } else {
+        format!("{} · 定时任务《{}》", assistant_name(app, task.assistant_id), task.name)
+    };
     crate::conversation_notification::show(app, Some(conversation_id), title, body, false);
 }
 

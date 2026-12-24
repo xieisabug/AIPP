@@ -65,6 +65,16 @@ pub struct ScheduledTask {
 }
 
 impl ScheduledTask {
+    /// Webhooks share the unattended execution context, never a stored schedule or its grants.
+    pub(crate) fn is_webhook(&self) -> bool {
+        self.id == 0 && self.schedule_expr == "webhook"
+    }
+
+    pub(crate) fn run_title(&self, at: DateTime<Utc>) -> String {
+        let title = if self.is_webhook() { self.name.clone() } else { format!("定时任务：{}", self.name) };
+        format!("{title} · {}", expr::format_local(at))
+    }
+
     pub fn schedule(&self) -> std::result::Result<Schedule, String> {
         expr::parse(&self.schedule_expr, self.schedule_anchor)
     }

@@ -412,6 +412,7 @@ const MessageItem = React.memo<MessageItemProps>(
         }, [message.metadata_json]);
 
         // 定时任务投递的结果：标出来源，点击可打开该任务
+        const fromWebhook = readScheduledTaskMetadata(message.metadata_json)?.webhook === true;
         const scheduledTaskOrigin = useMemo(() => {
             const metadata = readScheduledTaskMetadata(message.metadata_json);
             if (!metadata) return null;
@@ -561,6 +562,7 @@ const MessageItem = React.memo<MessageItemProps>(
         </>;
 
         // 定时任务结果前的触发消息：显示成一行分隔提示，不当成用户发言
+        if (message.message_type === "user" && fromWebhook) return null;
         if (message.message_type === "user" && scheduledTaskOrigin) {
             return (
                 <div className="flex justify-center py-1" data-aipp-slot="message-scheduled-task-trigger">
@@ -672,6 +674,7 @@ const MessageItem = React.memo<MessageItemProps>(
                 )}
 
                 <ButlerMessageQuoteLabel message={message} />
+                {fromWebhook && <div className="mb-2 text-xs text-muted-foreground">来自 Webhook</div>}
                 {scheduledTaskOrigin && (
                     <button
                         type="button"

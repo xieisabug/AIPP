@@ -160,6 +160,12 @@ The application includes built-in MCP tools in `mcp/builtin_mcp/`:
 17. Self-Hosted Data Sync（server-wins 冲突、删除传播、死信重放）
 
 
+### 管家 Webhook
+
+会员服务 `app/routes/webhooks.py` 用 `/hooks/{id}` 接收外部事件，通过 `/v1/webhooks` 管理入口和领取状态。事件队列独立于跨设备同步，服务端能读取请求原文，落库时使用独立密钥加密。每个账号按助手稳定身份唯一绑定，只有创建设备能领取。
+
+桌面 `sync/webhooks.rs` 管理本机的预处理提示词和绑定，`sync/notifications.rs` 统一订阅同步和 Webhook 的 SSE 提示。`sync/webhooks/worker.rs` 收到提示后领取事件并调用 `scheduled_task_api::execute_webhook`。每次调用使用独立的 `scheduled_run` 会话，`channel_source=webhook`，不注册定时器。外部输入与本机指令分离，工具沿用无人值守审核。执行会话保留在本机，`scheduler/delivery.rs` 将最终结果按事件编号去重后交给当前私聊。详见[外部接入与 Webhook](./product/18-Butler任务系统.md#外部接入与-webhook)。
+
 ### 管家联系人分组
 
 桌面侧栏由 `ButlerContactList` 汇总两个标签的待处理、已完成和工作中会话，`ContactDirectory` 管理助手、群聊及特别关心。`ButlerSortableList` 沿用设置页共用的排序，组内移动只调整对应槽位。分组和特别关心单独保存在 `butler_contacts.folders`，由 `sync/butler_folders.rs` 在本机编号和同步身份之间转换，保存时核对上次读取的分组并保留尚未下载的成员。`list_assistants` 和 `message_bot` 复用同一份本机助手分组。带分组的协作按具体收件人校验归属，仍走原有协作队列，不改变群成员关系或会话权限。

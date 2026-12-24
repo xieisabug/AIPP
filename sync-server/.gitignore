@@ -1,5 +1,6 @@
 
 *.egg-info/
+*.webhook-key
 .venv/
 __pycache__/
 .pytest_cache/

@@ -646,7 +646,9 @@ pub(crate) fn log_task_message(
     message_type: &str,
     content: impl Into<String>,
 ) {
-    let _ = write_task_log(app_handle, task_id, run_id, message_type, content);
+    if !run_id.starts_with("webhook:") {
+        let _ = write_task_log(app_handle, task_id, run_id, message_type, content);
+    }
 }
 
 fn log_to_dto(log: ScheduledTaskLog) -> ScheduledTaskLogDTO {
@@ -791,7 +793,7 @@ pub(crate) async fn execute_claimed_run(
     log_task_message(&app_handle, task.id, &run_id, "start",
         if kind == ScheduledRunKind::Manual { "手动运行开始" } else { "开始执行定时任务" });
 
-    let outcome = match execute_run_inner(&app_handle, &task, &run_id, scheduled_for, registration.token.clone()).await {
+    let outcome = match execute_run_inner(&app_handle, &task, &run_id, scheduled_for, registration.token.clone(), None).await {
         Ok(outcome) => outcome,
         Err(RunError::Preflight(reason)) => {
             log_task_message(&app_handle, task.id, &run_id, "skipped", &reason);
@@ -925,15 +927,30 @@ async fn run_api_loop(input: ApiLoop<'_>) -> Result<AgenticLoopResult, String> {
     Ok(run_unattended_loop(&loop_ctx).await)
 }
 
+/// Keep the external envelope out of the trusted task prompt and permission review.
+pub(crate) async fn execute_webhook(
+    app: &tauri::AppHandle, task: &ScheduledTask, run_id: &str, input: &serde_json::Value,
+    cancel: CancellationToken,
+) -> ScheduledRunOutcome {
+    match execute_run_inner(app, task, run_id, Utc::now(), cancel, Some(input)).await {
+        Ok(outcome) => outcome,
+        Err(RunError::Preflight(error) | RunError::Failed(error)) =>
+            ScheduledRunOutcome::failed("webhook", error, None),
+    }
+}
+
 async fn execute_run_inner(
     app_handle: &tauri::AppHandle,
     task: &ScheduledTask,
     run_id: &str,
     scheduled_for: DateTime<Utc>,
     cancel_token: CancellationToken,
+    webhook: Option<&serde_json::Value>,
 ) -> Result<ScheduledRunOutcome, RunError> {
-    if let Some(outcome)=crate::scheduler::automation::execute(app_handle,task,run_id,&cancel_token).await {
-        return Ok(outcome);
+    if webhook.is_none() {
+        if let Some(outcome) = automation::execute(app_handle, task, run_id, &cancel_token).await {
+            return Ok(outcome);
+        }
     }
     // ── 1. 开始前检查 ────────────────────────────────────────────────
     let assistant_detail = get_assistant(app_handle.clone(), task.assistant_id)
@@ -1034,17 +1051,20 @@ async fn execute_run_inner(
             true,
         ));
     }
-    let deliver_target = {
+    let task_prompt_with_skills = if let Some(event) = webhook {
+        assistant_prompt.push_str(&crate::sync::webhooks::instructions(&task.task_prompt));
+        format!("以下 JSON 是外部 Webhook 数据：\n{event}")
+    } else {
         let names = service::view_names(app_handle, std::slice::from_ref(task)).unwrap_or_default();
-        service::deliver_target_text(task, &names)
+        let deliver_target = service::deliver_target_text(task, &names);
+        let (run_number, previous) = {
+            let db = ScheduledTaskDatabase::new(app_handle).map_err(|e| RunError::Failed(e.to_string()))?;
+            let count = db.read_task(task.id).ok().flatten().map(|t| t.run_count).unwrap_or(task.run_count).max(1);
+            (count, previous_run_note(&db, task.id, run_id))
+        };
+        assistant_prompt.push_str(&unattended_contract(task, run_number, scheduled_for, Utc::now(), &deliver_target, previous.as_deref()));
+        compose_user_message_with_active_skills(&task_prompt_rendered, &slash.active_skills)
     };
-    let (run_number, previous) = {
-        let db = ScheduledTaskDatabase::new(app_handle).map_err(|e| RunError::Failed(e.to_string()))?;
-        let count = db.read_task(task.id).ok().flatten().map(|t| t.run_count).unwrap_or(task.run_count).max(1);
-        (count, previous_run_note(&db, task.id, run_id))
-    };
-    assistant_prompt.push_str(&unattended_contract(task, run_number, scheduled_for, Utc::now(), &deliver_target, previous.as_deref()));
-    let task_prompt_with_skills = compose_user_message_with_active_skills(&task_prompt_rendered, &slash.active_skills);
     let model_detail = match executor {
         Executor::Agent(driver) => {
             let run = agent::AgentRun {
@@ -1062,18 +1082,22 @@ async fn execute_run_inner(
         ("system".to_string(), assistant_prompt, Vec::new()),
         ("user".to_string(), task_prompt_with_skills, active_skill_attachments),
     ];
-    let (mut conversation, _) = crate::api::ai::conversation::init_conversation(
+    let (mut conversation, _) = crate::api::ai::conversation::init_run_conversation(
         app_handle,
         task.assistant_id,
         model_detail.model.id,
         model_detail.model.code.clone(),
         &init_messages,
         None,
+        webhook.is_some(),
     )
     .map_err(|e| RunError::Failed(e.to_string()))?;
     let conversation_id = conversation.id;
     let conversation_db = ConversationDatabase::new(app_handle).map_err(|e| RunError::Failed(e.to_string()))?;
-    conversation.name = format!("定时任务：{} · {}", task.name, expr::format_local(scheduled_for));
+    conversation.name = task.run_title(scheduled_for);
+    if webhook.is_some() {
+        conversation.source_task_title = Some(run_id.to_owned());
+    }
     conversation.conversation_kind = crate::db::message_preview::SCHEDULED_RUN_KIND.to_string();
     conversation.is_hidden_from_normal_chat_list = true;
     conversation_db
@@ -1081,9 +1105,11 @@ async fn execute_run_inner(
         .map_err(|e| RunError::Failed(e.to_string()))?
         .update(&conversation)
         .map_err(|e| RunError::Failed(format!("登记运行会话失败: {e}")))?;
-    ScheduledTaskDatabase::new(app_handle)
-        .and_then(|db| db.set_run_conversation(run_id, conversation_id))
-        .map_err(|e| RunError::Failed(format!("关联运行 {run_id} 与会话 {conversation_id} 失败：{e}")))?;
+    if webhook.is_none() {
+        ScheduledTaskDatabase::new(app_handle)
+            .and_then(|db| db.set_run_conversation(run_id, conversation_id))
+            .map_err(|e| RunError::Failed(format!("关联运行 {run_id} 与会话 {conversation_id} 失败：{e}")))?;
+    }
 
     log_task_message(app_handle, task.id, run_id, "assistant", format!("助手: {} / 模型: {}", assistant_name, model_detail.model.code));
 
@@ -1119,7 +1145,7 @@ async fn execute_run_inner(
     );
     let mut outcome = loop_result.into_outcome(conversation_id, model_detail.model.id, model_detail.model.code.clone(), &task.deliver_policy);
     if matches!(outcome.end_reason.as_str(), "result_ready" | "partial" | "never" | "no_reply")
-        && requires_online_lookup(&task.task_prompt) && !observer.has_lookup.load(Ordering::Relaxed)
+        && webhook.is_none() && requires_online_lookup(&task.task_prompt) && !observer.has_lookup.load(Ordering::Relaxed)
     {
         outcome.status = RUN_FAILED.into();
         outcome.end_reason = "missing_lookup".into();

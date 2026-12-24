@@ -18,13 +18,28 @@ it.each([false, true])("opens Feishu onboarding from Butler settings with Butler
     ]);
     render(<ButlerConfigCenter />);
     if (enabled) {
-        fireEvent.mouseDown(await screen.findByRole("tab", { name: "飞书接入" }), { button: 0 });
+        fireEvent.mouseDown(await screen.findByRole("tab", { name: "外部接入" }), { button: 0 });
     } else {
         expect(await screen.findByText("总管家模式尚未启用")).toBeVisible();
     }
     expect(await screen.findByRole("button", { name: "扫码创建机器人" })).toBeEnabled();
     fireEvent.click(screen.getByRole("button", { name: "使用已有应用" }));
     expect(screen.getByLabelText("App ID")).toBeVisible();
+});
+
+it.each([false, true])("should allow Webhook only when Butler is enabled=%s", async enabled => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "butler_experiment_enabled", value: String(enabled) },
+    ]);
+    mockInvokeHandler("butler_webhooks", () => ({ hooks: [], assistants: [{ key: "main", name: "总管家" }] }));
+    render(<ButlerConfigCenter subNav="webhook#butler-webhook" />);
+    if (enabled) {
+        expect(await screen.findByRole("combobox", { name: "执行助手" })).toBeVisible();
+        expect(screen.getByRole("tab", { name: "外部接入" })).toHaveAttribute("aria-selected", "true");
+    } else {
+        await screen.findByText("总管家模式尚未启用");
+        expect(screen.queryByRole("tab", { name: "Webhook" })).toBeNull();
+    }
 });
 
 it("connects the active settings tab to its panel", async () => {

@@ -1117,6 +1117,30 @@ impl MessageRepository {
         let source = metadata["final_message_id"].as_i64().ok_or_else(invalid)?;
         let conversation = metadata["run_conversation_id"].as_i64().ok_or_else(invalid)?;
         let parent = message.parent_id.ok_or_else(invalid)?;
+        // Webhooks have no clock schedule. Bind the actual hidden run, assistant, source and
+        // trigger instead of accepting a synthetic scheduled_task_run or trusting a UI flag.
+        if metadata["webhook"] == true {
+            let valid: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversation c
+                 JOIN conversation dest ON dest.id=?6 AND dest.assistant_id=c.assistant_id
+                 JOIN message s ON s.id=?3 AND s.conversation_id=c.id AND s.message_type IN ('response','assistant')
+                 JOIN message t ON t.id=?5 AND t.conversation_id=dest.id AND t.message_type='user'
+                 WHERE ?1=0 AND ?2 LIKE 'webhook:%' AND c.source_task_title=?2 AND c.id=?4
+                 AND c.conversation_kind='scheduled_run' AND c.channel_source='webhook'
+                 AND c.is_hidden_from_normal_chat_list=1 AND dest.conversation_kind IN ('butler_main','butler_contact')
+                 AND json_valid(t.metadata_json) AND json_extract(t.metadata_json,'$.webhook')=1
+                 AND json_extract(t.metadata_json,'$.origin')='scheduled_task'
+                 AND json_extract(t.metadata_json,'$.role')='trigger'
+                 AND json_extract(t.metadata_json,'$.scheduled_task_id')=?1
+                 AND json_extract(t.metadata_json,'$.scheduled_run_id')=?2
+                 AND json_extract(t.metadata_json,'$.run_conversation_id')=?4
+                 AND json_extract(t.metadata_json,'$.final_message_id')=?3)",
+                rusqlite::params![task, run, source, conversation, parent, message.conversation_id], |r| r.get(0))?;
+            if !valid {
+                return Err(anyhow::anyhow!("Webhook {run} 投递来源与执行会话 {conversation} 或私聊不匹配"));
+            }
+            return Ok(self.insert_message(message, true, false)?);
+        }
         let valid: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM scheduled_task_run r
              JOIN message s ON s.id=?3 AND s.conversation_id=?4 AND s.message_type IN ('response','assistant')

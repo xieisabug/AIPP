@@ -5,6 +5,7 @@ import hmac
 import re
 import secrets
 import time
+from app.services.notify import invalidate_after_commit
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -109,6 +110,9 @@ def devices(db: Session, account: str) -> list[SyncDevice]:
 
 
 def revoke(db: Session, account: str, device_id: str | None = None):
+    from app.routes.webhooks import pause_device
+    pause_device(db, account, device_id)
+    invalidate_after_commit(db, account, device_id)
     stamp = datetime.now(UTC)
     tokens = update(SyncToken).where(SyncToken.account_id == account, SyncToken.revoked_at.is_(None))
     entries = update(SyncDevice).where(SyncDevice.account_id == account)
@@ -174,4 +178,5 @@ def refresh_session(db: Session, raw: str) -> dict:
     user = db.scalar(select(Member).where(Member.account_id == token.account_id))
     if not user or not user.enabled:
         raise HTTPException(403, "账号不可用")
+    invalidate_after_commit(db, user.account_id, row.device_id)
     return rotate(db, token, row, user)
