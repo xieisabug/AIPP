@@ -6,8 +6,9 @@ import { ChevronRight, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 
 import { ApprovalActions } from "../permission/ApprovalActions";
+import { PermissionSurface } from "../OperationPermissionDialog";
 import { PendingMcpDetails } from "../permission/ToolCallDetails";
-import { batchApprovalLabel, describeToolCall, parseJson } from "../permission/toolCallView";
+import { batchApprovalLabel, describeToolCall, parseJson, permissionQuestion } from "../permission/toolCallView";
 import { useAntiLeakage } from "@/contexts/AntiLeakageContext";
 import type { MCPToolCallUpdateEvent } from "@/data/Conversation";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
@@ -93,7 +94,7 @@ function FloatingDock({ children }: { children: ReactNode }) {
 
 function HeldToolCall({ call }: { call: MCPToolCallUpdateEvent }) {
     const visible = useIsToolCallHeld(call.conversation_id, call.call_id);
-    const review = useToolReview(call.call_id);
+    const review = useToolReview(call.call_id, visible);
     if (!visible) return null;
     return <HeldToolCallCard call={call} review={review} />;
 }
@@ -129,11 +130,17 @@ export function summarizeParameters(parameters: string): string {
 
 type Decision = "execute" | "reject";
 
-export function HeldToolCallCard({ call, review, showParameters = false }: { call: MCPToolCallUpdateEvent; review: ToolReviewView | null; showParameters?: boolean }) {
+export function HeldToolCallCard({ call, review, showParameters = false, dialogAssistant }: {
+    call: MCPToolCallUpdateEvent;
+    review: ToolReviewView | null;
+    showParameters?: boolean;
+    dialogAssistant?: string;
+}) {
     const isMobile = useIsMobilePlatform();
     const { enabled: antiLeakageEnabled, isRevealed } = useAntiLeakage();
     const [expanded, setExpanded] = useState(showParameters);
     const [deciding, setDeciding] = useState<Decision | null>(null);
+    const [errorMessage, setErrorMessage] = useState("");
     const decidingRef = useRef(false);
 
     const raw = {
@@ -154,6 +161,7 @@ export function HeldToolCallCard({ call, review, showParameters = false }: { cal
         if (decidingRef.current) return;
         decidingRef.current = true;
         setDeciding(decision);
+        setErrorMessage("");
         try {
             // 卡片在后端推送新状态后自然卸载；失败时卡片仍在，可直接重试。
             if (decision === "execute") {
@@ -163,12 +171,31 @@ export function HeldToolCallCard({ call, review, showParameters = false }: { cal
             }
         } catch (error) {
             const action = decision === "execute" ? "执行" : "拒绝";
-            toast.error(`${action}工具 ${call.tool_name ?? "未知工具"} 失败（调用 #${call.call_id}）：${getErrorMessage(error) || "后端未返回错误原因"}`);
+            const message = `${action}工具 ${call.tool_name ?? "未知工具"} 失败（调用 #${call.call_id}）：${getErrorMessage(error) || "后端未返回错误原因"}`;
+            if (dialogAssistant) setErrorMessage(message);
+            else toast.error(message);
         } finally {
             decidingRef.current = false;
             setDeciding(null);
         }
-    }, [call.call_id, call.tool_name]);
+    }, [call.call_id, call.tool_name, dialogAssistant]);
+
+    const actions = <ApprovalActions toolName={call.tool_name ?? undefined} source={{ call_id: call.call_id }} disabled={deciding !== null} actions={[
+        { role: "deny", busy: deciding === "reject", onClick: () => void decide("reject") },
+        { role: "allow", label: batchApprovalLabel(view.changes), busy: deciding === "execute", onClick: () => void decide("execute") },
+    ]} />;
+    const hint = review?.phase === "done" && review.verdict === "manual" && <ReviewModelHint />;
+    if (dialogAssistant) {
+        return <PermissionSurface open assistant={dialogAssistant} channel="" question={permissionQuestion(view)} actions={actions}>
+            <div className="min-w-0 space-y-3">
+                {review?.phase === "done" && (review.verdict === "risky" || review.verdict === "error") &&
+                    <p className="[overflow-wrap:anywhere]">{hold.title}{hold.reason && `：${hold.reason}`}</p>}
+                <PendingMcpDetails view={view} parameters={display.parameters} />
+                {hint}
+                {errorMessage && <p role="alert" className="text-xs text-destructive [overflow-wrap:anywhere]">{errorMessage}</p>}
+            </div>
+        </PermissionSurface>;
+    }
 
     return (
         <div data-aipp-slot="butler-held-tool-call" data-aipp-state="held" role="group"
@@ -198,13 +225,8 @@ export function HeldToolCallCard({ call, review, showParameters = false }: { cal
             </button>
             {expanded && <div className="mt-1"><PendingMcpDetails view={view} parameters={display.parameters} /></div>}
 
-            {review?.phase === "done" && review.verdict === "manual" && <ReviewModelHint />}
-            <div className="mt-2">
-                <ApprovalActions toolName={call.tool_name ?? undefined} source={{ call_id: call.call_id }} disabled={deciding !== null} actions={[
-                    { role: "deny", busy: deciding === "reject", onClick: () => void decide("reject") },
-                    { role: "allow", label: batchApprovalLabel(view.changes), busy: deciding === "execute", onClick: () => void decide("execute") },
-                ]} />
-            </div>
+            {hint}
+            <div className="mt-2">{actions}</div>
         </div>
     );
 }

@@ -16,7 +16,7 @@ use crate::api::operation_api::{
 };
 use crate::db::assistant_db::AssistantDatabase;
 use crate::db::conversation_db::{ConversationDatabase, Repository};
-use crate::db::mcp_db::MCPDatabase;
+use crate::db::mcp_db::{MCPDatabase, MCPToolCall};
 use crate::db::system_db::FeatureConfig;
 use crate::mcp::builtin_mcp::OperationState;
 use crate::FeatureConfigState;
@@ -36,8 +36,10 @@ const BODY_CHAR_LIMIT: usize = 80;
 pub(crate) enum ApprovalKind {
     /// 窗口级审批弹窗：操作权限、Agent 权限。
     Permission,
-    /// 消息流里的工具调用确认卡片，只有正在看这个会话时才看得到。
+    /// 当前会话显示工具卡，管家窗口还接管后台会话的工具弹窗。
     ToolCall,
+    /// 保险箱确认和填写只在原会话展示。
+    Vault,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,7 +60,10 @@ impl ApprovalSurface {
     fn shows(&self, kind: ApprovalKind, conversation_id: i64) -> bool {
         match kind {
             ApprovalKind::Permission => self.permissions.contains(&conversation_id),
-            ApprovalKind::ToolCall => self.conversations.contains(&conversation_id),
+            ApprovalKind::ToolCall => {
+                self.conversations.contains(&conversation_id) || self.permissions.contains(&conversation_id)
+            }
+            ApprovalKind::Vault => self.conversations.contains(&conversation_id),
         }
     }
 }
@@ -296,7 +301,7 @@ pub(crate) fn vault_use_requested(app: &AppHandle, conversation_id: Option<i64>,
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        notify(&app, ApprovalKind::ToolCall, conversation_id, detail, Some(ticket)).await;
+        notify(&app, ApprovalKind::Vault, conversation_id, detail, Some(ticket)).await;
     });
 }
 
@@ -344,31 +349,50 @@ pub(crate) fn tool_call_settled(app: &AppHandle, call_id: i64) {
     }
 }
 
-/// 停住的工具调用里仍处于 pending 的会话；已经被别的路径处理掉的记录顺手清理。
+fn pending_call(db: &MCPDatabase, id: i64, owner: i64) -> Result<Option<MCPToolCall>, String> {
+    use rusqlite::OptionalExtension;
+    let call = db.get_mcp_tool_call(id).optional().map_err(|error| error.to_string())?;
+    Ok(call.filter(|call| call.status == "pending" && call.conversation_id == owner))
+}
+
+/// 只读取已经转人工的调用，避免为每个联系人扫描工具历史。
+fn pending_calls(app: &AppHandle, held: &[(i64, i64)]) -> Result<Vec<MCPToolCall>, String> {
+    if held.is_empty() {
+        return Ok(Vec::new());
+    }
+    let db = MCPDatabase::new(app).map_err(|error| error.to_string())?;
+    let mut calls = Vec::new();
+    for &(call_id, conversation_id) in held {
+        if let Some(call) = pending_call(&db, call_id, conversation_id)? {
+            calls.push(call);
+        } else {
+            // 读取可能先于执行路径的状态广播，清理时也要通知已打开的弹窗。
+            tool_call_settled(app, call_id);
+        }
+    }
+    Ok(calls)
+}
+
 fn held_conversation_ids(app: &AppHandle) -> BTreeSet<i64> {
     let held = book().held_calls();
-    if held.is_empty() {
-        return BTreeSet::new();
-    }
-    let db = match MCPDatabase::new(app) {
-        Ok(db) => db,
+    match pending_calls(app, &held) {
+        Ok(calls) => calls.into_iter().map(|call| call.conversation_id).collect(),
         Err(error) => {
-            warn!(error = %error, "failed to open MCP database for held tool calls; keeping previous state");
-            return held.into_iter().map(|(_, conversation)| conversation).collect();
-        }
-    };
-    let mut ids = BTreeSet::new();
-    for (call_id, conversation_id) in held {
-        match db.get_mcp_tool_call(call_id) {
-            Ok(call) if call.status == "pending" => {
-                ids.insert(conversation_id);
-            }
-            _ => {
-                book().release(call_id);
-            }
+            warn!(%error, "failed to read held tool calls; keeping previous state");
+            held.into_iter().map(|(_, conversation)| conversation).collect()
         }
     }
-    ids
+}
+
+#[tauri::command]
+pub async fn list_held_tool_calls(
+    app_handle: AppHandle,
+    conversation_ids: BTreeSet<i64>,
+) -> Result<Vec<MCPToolCall>, String> {
+    let mut held = book().held_calls();
+    held.retain(|(_, owner)| conversation_ids.contains(owner));
+    held.sort_unstable_by_key(|&(id, _)| id);
+    pending_calls(&app_handle, &held)
 }
 
 /// Only calls already handed to the user can supply approval controls in a group.

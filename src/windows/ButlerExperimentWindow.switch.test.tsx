@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { emit } from "@tauri-apps/api/event";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
+import { noteToolReview } from "@/hooks/toolReviewStore";
 import ButlerExperimentWindow from "./ButlerExperimentWindow";
 import {
     clearConversationSnapshotCache,
@@ -136,7 +137,7 @@ beforeEach(() => {
     for (const command of ["list_butler_groups", "list_butler_contact_previews", "list_butler_contact_activity",
         "list_scheduled_tasks", "list_butler_contact_task_questions", "get_all_feature_config", "get_enabled_plugins",
         "list_presented_agent_permissions", "list_pending_operation_permissions", "list_acp_elicitation_requests",
-        "list_pending_approval_conversations", "vault_list_input_requests", "vault_list_use_requests",
+        "list_pending_approval_conversations", "list_held_tool_calls", "vault_list_input_requests", "vault_list_use_requests",
         "get_mcp_tool_calls_by_conversation", "list_recoverable_butler_questions"]) {
         mockInvokeHandler(command, () => []);
     }
@@ -189,6 +190,44 @@ it("在联系人列表中切换和返回时保留同一个聊天视图", async (
     expect(await screen.findByText("20", { selector: "output" })).toBe(main);
     fireEvent.click(screen.getByRole("button", { name: "总管家" }));
     expect(await screen.findByText("10", { selector: "output" })).toBe(main);
+});
+
+it("should present a background ordinary assistant's tool approval without leaving the current private chat", async () => {
+    const people = [{ id: 2, name: "开发助手", assistant_type: 0 }, { id: 3, name: "写作助手", assistant_type: 0 }];
+    mockInvokeHandler("get_assistants", () => people);
+    mockInvokeHandler("list_butler_contact_previews", () => people.map(({ id }) =>
+        ({ assistantId: id, conversationId: id * 10, unread: false, preview: "" })));
+    const execute = vi.fn();
+    mockInvokeHandler("execute_mcp_tool_call", execute);
+    mockInvokeHandler("shell_grant_preview", () => null);
+    mockInvokeHandler("get_tool_review", () => ({ verdict: "risky", reason: "请确认工作目录" }));
+    const call = { id: 720, conversation_id: 20, status: "pending", server_name: "aipp-operation",
+        tool_name: "execute_bash", parameters: JSON.stringify({ command: "git status" }) };
+    let held = false;
+    noteToolReview(call.id, { phase: "reviewing", callId: call.id });
+    const list = vi.fn((args?: Record<string, unknown>) =>
+        held && (args?.conversationIds as number[]).includes(20) ? [call] : []);
+    mockInvokeHandler("list_held_tool_calls", list);
+    render(<ButlerExperimentWindow />);
+    fireEvent.click(await screen.findByRole("button", { name: /开发助手/ }));
+    await screen.findByText("20", { selector: "output" });
+    fireEvent.click(screen.getByRole("button", { name: /写作助手/ }));
+    await screen.findByText("30", { selector: "output" });
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith({ conversationIds: [10, 20] }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+
+    held = true;
+    await act(() => emit("approval_attention_changed", { conversation_id: 20 }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("开发助手");
+    expect(dialog).toHaveTextContent("git status");
+    expect(await screen.findByText(/请确认工作目录/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "允许一次" }));
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ callId: 720, pendingOnly: true, triggerContinuation: true });
+    held = false;
+    await act(() => emit("approval_attention_changed", { conversation_id: 20 }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByLabelText("聊天视图")).toHaveTextContent("30");
 });
 
 it("从群聊切到联系人时保留群聊直到目标私聊就绪", async () => {

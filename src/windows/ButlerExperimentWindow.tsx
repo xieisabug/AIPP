@@ -97,6 +97,7 @@ import { useColdStartHold } from "@/hooks/useColdStartReveal";
 import { useAcpPermission, useOperationPermission } from "@/hooks/useOperationPermission";
 import { GroupAgentCard, GroupOperationCard } from "@/components/butler/GroupPermissionCard";
 import { useApprovalSurface } from "@/hooks/useApprovalAttention";
+import { ButlerToolApprovalDialog } from "@/components/butler/ButlerToolApprovalDialog";
 import { useNotificationDestination } from "@/hooks/useNotificationDestination";
 import { useAcpElicitation } from "@/hooks/useAcpElicitation";
 import { AntiLeakageProvider } from "@/contexts/AntiLeakageContext";
@@ -635,7 +636,20 @@ function ButlerExperimentWindow() {
     }, [chatConversationIds, groups]);
     const activeGroupMembers = groups.find(group => group.id === groupId)?.members;
     const inlineConversationIds = activeGroupMembers?.map(member => member.conversation_id) ?? [];
-    useApprovalSurface(groupId === null ? [Number(activeConversationId)] : inlineConversationIds, permissionConversationIds);
+    const visibleApprovalIds = groupId === null ? [Number(activeConversationId)] : inlineConversationIds;
+    useApprovalSurface(visibleApprovalIds, permissionConversationIds);
+
+    function approvalAssistantName(id: number) {
+        if (id === conversationIdNumber) return butlerDisplayName;
+        for (const group of groups) {
+            const member = group.members.find(item => item.conversation_id === id);
+            if (member) return `${member.name} · ${group.name}`;
+        }
+        const task = tasks.find(item => item.task_conversation_id === id);
+        if (task) return task.executor_assistant_name || task.title;
+        const assistantId = previews.find(row => row.conversationId === id)?.assistantId;
+        return assistants.find(item => item.id === assistantId)?.name || `会话 #${id}`;
+    }
 
     const {
         pendingRequest,
@@ -1449,6 +1463,13 @@ function ButlerExperimentWindow() {
                     )}
                 </div>
 
+                <ButlerToolApprovalDialog
+                    conversationIds={permissionConversationIds}
+                    visibleIds={visibleApprovalIds}
+                    assistantName={approvalAssistantName}
+                    blocked={[pendingRequest, pendingAcpRequest].some(request =>
+                        request && !visibleApprovalIds.includes(request.conversation_id ?? 0))}
+                />
                 <OperationPermissionDialog
                     request={pendingRequest}
                     isOpen={isDialogOpen}

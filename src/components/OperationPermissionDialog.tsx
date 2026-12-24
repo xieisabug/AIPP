@@ -91,7 +91,7 @@ const operationLabels: Record<string, string> = {
     list_directory: "列出目录",
 };
 
-function PermissionSurface({ conversationId, open, inline, assistant, channel, question, actions, children }: {
+export function PermissionSurface({ conversationId, open, inline, assistant, channel, question, actions, children }: {
     conversationId?: number;
     open: boolean;
     inline?: boolean;

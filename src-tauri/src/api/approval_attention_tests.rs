@@ -38,6 +38,22 @@ fn test_approval_book_hold_and_release() {
 }
 
 #[test]
+fn test_pending_call_requires_original_owner_and_pending_status() {
+    let db = MCPDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    db.conn.execute(
+        "INSERT INTO mcp_server (id, name, transport_type, url) VALUES (42, 'test', 'http', 'http://test')",
+        [],
+    ).unwrap();
+    let call = db.create_mcp_tool_call(7, None, 42, "test", "tool", "{}").unwrap();
+    assert_eq!(pending_call(&db, call.id, 7).unwrap().unwrap().id, call.id);
+    assert!(pending_call(&db, call.id, 8).unwrap().is_none());
+    assert!(pending_call(&db, call.id + 1, 7).unwrap().is_none());
+    assert!(db.fail_pending_mcp_tool_call(call.id, "rejected").unwrap());
+    assert!(pending_call(&db, call.id, 7).unwrap().is_none());
+}
+
+#[test]
 fn test_approval_surface_distinguishes_dialogs_and_tool_cards() {
     let mut book = AttentionBook::default();
     // 管家窗口为所有管家会话弹审批，但消息流只显示当前联系人。
@@ -45,7 +61,10 @@ fn test_approval_surface_distinguishes_dialogs_and_tool_cards() {
     book.set_surface("chat_ui", ApprovalSurface { conversations: vec![20], permissions: vec![20] });
 
     assert_eq!(book.windows_showing(ApprovalKind::Permission, 7), vec!["butler_experiment".to_string()]);
-    assert!(book.windows_showing(ApprovalKind::ToolCall, 7).is_empty());
+    assert_eq!(book.windows_showing(ApprovalKind::ToolCall, 7), vec!["butler_experiment".to_string()]);
+    assert!(book.windows_showing(ApprovalKind::Vault, 7).is_empty());
+    assert_eq!(book.windows_showing(ApprovalKind::Vault, 3), vec!["butler_experiment".to_string()]);
+    assert!(book.windows_showing(ApprovalKind::ToolCall, 21).is_empty());
     assert_eq!(book.windows_showing(ApprovalKind::ToolCall, 3), vec!["butler_experiment".to_string()]);
     assert_eq!(book.windows_showing(ApprovalKind::ToolCall, 20), vec!["chat_ui".to_string()]);
     assert!(book.windows_showing(ApprovalKind::Permission, 21).is_empty());
