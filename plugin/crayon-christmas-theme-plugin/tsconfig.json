@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "preserve",
+    "lib": [
+      "ES2020",
+      "DOM"
+    ],
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmitOnError": true,
+    "types": [
+      "react"
+    ],
+    "rootDir": "src",
+    "outDir": "dist/.build"
+  },
+  "files": [
+    "../../docs/plugin-template/shared/aipp-plugin-sdk.d.ts",
+    "src/main.ts"
+  ]
+}

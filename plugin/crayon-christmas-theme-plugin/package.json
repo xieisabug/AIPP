@@ -1,0 +1,8 @@
+{
+  "name": "@aipp/crayon-christmas-theme-plugin",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node ../../scripts/build-script-plugin.mjs"
+  }
+}

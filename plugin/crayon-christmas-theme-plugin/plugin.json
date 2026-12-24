@@ -1,0 +1,39 @@
+{
+  "id": "crayon-christmas-theme-plugin",
+  "code": "crayon-christmas-theme-plugin",
+  "name": "蜡笔圣诞",
+  "version": "1.0.0",
+  "description": "奶油色画纸与手绘丝带圣诞树。雪落在树上，积满后滑落，发送消息时吹散输入框上的雪。适用于浅色模式。",
+  "author": "AIPP",
+  "minAippVersion": "1.11.0",
+  "entry": "dist/main.js",
+  "runtime": {
+    "type": "js",
+    "entry": "dist/main.js"
+  },
+  "pluginTypes": [
+    "themeType",
+    "interfaceType"
+  ],
+  "permissions": [],
+  "preview": [
+    "preview/tree.webp"
+  ],
+  "contributions": {
+    "slots": [
+      {
+        "id": "crayon-snow",
+        "location": "chat.input.decoration",
+        "title": "蜡笔圣诞树和落雪"
+      }
+    ],
+    "views": [
+      {
+        "id": "crayon-settings",
+        "location": "config.plugin-center",
+        "title": "蜡笔圣诞",
+        "description": "设置圣诞主题的落雪动画。"
+      }
+    ]
+  }
+}
