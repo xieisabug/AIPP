@@ -76,6 +76,40 @@ describe("ConversationUI instant switching & loading overlay", () => {
         mockInvokeHandler("get_shine_state", () => ({ primary_target: { target_type: "none" } }));
     });
 
+    it.each([
+        { windowLabel: "chat_ui", empty: false },
+        { windowLabel: "chat_ui", empty: true },
+        { windowLabel: "ask", empty: false },
+        { windowLabel: "ask", empty: true },
+    ])("should wait for the assistant list before suggesting creation in $windowLabel (empty=$empty)", async ({ windowLabel, empty }) => {
+        const assistant = { id: 1, name: "快速使用助手", assistant_type: 0 };
+        let finish!: (list: typeof assistant[]) => void;
+        const pending = new Promise<typeof assistant[]>(resolve => { finish = resolve; });
+        mockInvokeHandler("get_assistants", () => pending);
+        mockInvokeHandler("get_default_new_chat_assistant", () => 1);
+        mockInvokeHandler("get_llm_providers", () => [{ id: 1, is_enabled: true, api_type: "ollama" }]);
+        const models = [{ code: "m1", llm_provider_id: 1 }];
+        mockInvokeHandler("get_models_for_select", () => models);
+        mockInvokeHandler("get_filtered_models_for_select", () => models);
+        mockInvokeHandler("onboarding_provider_endpoints", () => ({}));
+        mockInvokeHandler("get_assistant", () => ({ assistant, model: [{ provider_id: 1, model_code: "m1" }] }));
+        mockInvokeHandler("get_assistant_workspaces_preview", () => ({ workspaces: [] }));
+
+        await act(async () => {
+            render(<ConversationUI windowLabel={windowLabel} conversationId="" onChangeConversationId={vi.fn()}
+                pluginList={[]} hideHeader hideSidebar />);
+        });
+        expect(screen.queryByText("还没有可用的助手")).toBeNull();
+
+        await act(async () => finish(empty ? [] : [assistant]));
+        if (empty) {
+            expect(screen.getByRole("button", { name: "创建助手" })).toBeVisible();
+        } else {
+            expect(screen.getByRole("button", { name: assistant.name })).toBeVisible();
+            expect(screen.queryByText("还没有可用的助手")).toBeNull();
+        }
+    });
+
     it.each([false, true])("should isolate every render of a switch when execution details are %s", async (showExecutionDetails) => {
         const first = makeConversationSnapshot(401, 4);
         const cached = makeConversationSnapshot(402, 4);

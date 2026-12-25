@@ -51,7 +51,7 @@ export interface ConversationContentProps {
     // NewChatComponent props
     mobileAssistantTarget?: HTMLElement | null;
     selectedAssistant: number;
-    assistants: AssistantListItem[];
+    assistants: AssistantListItem[] | null;
     setSelectedAssistant: (assistantId: number) => void;
     selectedModel?: string;
     selectedEffort?: string;

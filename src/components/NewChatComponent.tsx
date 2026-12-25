@@ -143,7 +143,7 @@ interface NewChatComponentProps {
     mobileAssistantTarget?: HTMLElement | null;
     selectedAssistant: number;
     setSelectedAssistant: (assistantId: number) => void;
-    assistants: AssistantListItem[];
+    assistants: AssistantListItem[] | null;
     selectedModel: string;
     selectedEffort: string;
     onAgentConfigChange: (model: string, effort: string) => void;
@@ -178,7 +178,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     const [wtPopoverSlot, setWtPopoverSlot] = useState<number | null>(null);
     const [repoWorktrees, setRepoWorktrees] = useState<RepoWorktreeList | null>(null);
     const [createWtTarget, setCreateWtTarget] = useState<{ idx: number; repoPath: string; repoName: string } | null>(null);
-    const selectedAssistantInfo = assistants.find((assistant) => assistant.id === selectedAssistant);
+    const selectedAssistantInfo = assistants?.find((assistant) => assistant.id === selectedAssistant);
 
     const emitDraftWorkspaces = (list: WorkspaceEntryInfo[]) => {
         draftRef.current = list;
@@ -359,10 +359,11 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
     const selectedAssistantType = selectedAssistantInfo?.assistant_type;
     useDataRefresh({
         events: ["llm_provider_changed", "assistant_list_changed"],
-        identity: `${selectedAssistant}:${selectedAssistantType ?? ""}:${assistants.length}`,
+        identity: `${selectedAssistant}:${selectedAssistantType ?? ""}:${assistants?.length ?? "pending"}`,
         initial: true,
         onError: () => setSetupGuide(null),
         refresh: async (isCurrent) => {
+            if (assistants === null) return;
             const [providers, models] = await Promise.all([
                 invoke<Array<{ id: number; is_enabled?: boolean }>>("get_llm_providers"),
                 invoke<Array<{ code: string; llm_provider_id: number }>>("get_models_for_select"),
@@ -427,7 +428,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
 
     const assistantPicker = (
         <NewChatAssistantPicker
-            assistants={assistants}
+            assistants={assistants ?? []}
             selectedAssistant={selectedAssistant}
             onSelect={setSelectedAssistant}
             onCreate={createAssistant}
@@ -510,7 +511,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                 </div>
             )}
             {configError && <p role="status" className="mt-2 max-w-full text-xs text-muted-foreground wrap-anywhere">{configError}</p>}
-            {setupGuide ? (
+            {setupGuide && (setupGuide.kind !== "no_assistant" || assistants?.length === 0) ? (
                 <SetupGuideNotice
                     guide={setupGuide}
                     touchFriendly={isMobilePlatform}

@@ -308,6 +308,7 @@ function AcpConfigSelect({ option, disabled, onChange }: AcpConfigSelectProps) {
 
 const EMPTY_STREAMS = new Map();
 const EMPTY_PLUGINS: LoadedPlugin[] = [];
+const EMPTY_ASSISTANTS: AssistantListItem[] = [];
 
 const EMPTY_ASK_ACTIVITIES = new Map<string, AgentActivityEvent>();
 
@@ -429,8 +430,10 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         const typeArchived = conversation?.id === Number(conversationId) && conversation?.conversation_kind === "normal_archive";
         const readOnly = externalReadOnly || typeArchived;
         const newChatAssistant = useRef<number | null>(null);
-        const [localAssistants, setAssistants] = useState<AssistantListItem[]>([]);
-        const assistants = assistantRoster ?? localAssistants;
+        // 只有成功读到的空列表才表示需要创建助手。
+        const [localAssistants, setAssistants] = useState<AssistantListItem[] | null>(null);
+        const loadedAssistants = assistantRoster ?? localAssistants;
+        const assistants = loadedAssistants ?? EMPTY_ASSISTANTS;
         const [selectedAssistant, setSelectedAssistant] = useState(isAsk ? 1 : -1);
         const [initialWorkspaces, setInitialWorkspaces] = useState<ConversationWorkspaceInput[]>([]);
         const [normalHasWorkspaces, setNormalHasWorkspaces] = useState(false);
@@ -1857,6 +1860,9 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                         setSelectedAssistant(assistantList.find(a => a.id === (newChatAssistant.current ?? defaultId))?.id ?? assistantList[0].id);
                         newChatAssistant.current = null;
                     }
+                }).catch(error => {
+                    if (loadRequestIdRef.current !== requestId) return;
+                    toast.error(`读取助手列表失败：${String(error)}`);
                 });
                 return;
             }
@@ -2987,7 +2993,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 // NewChatComponent props
                                 mobileAssistantTarget={mobileAssistantTarget}
                                 selectedAssistant={selectedAssistant}
-                                assistants={assistants}
+                                assistants={loadedAssistants}
                                 setSelectedAssistant={setSelectedAssistant}
                                 selectedModel={selectedAgentModel}
                                 selectedEffort={selectedAgentEffort}
