@@ -1245,11 +1245,13 @@ class PluginRuntime {
             document.head.appendChild(styleElement);
         }
         styleElement.textContent = this.buildThemeCss(theme);
+        document.getElementById(`aipp-plugin-theme-preload-${theme.id}`)?.remove();
     }
 
     private removeThemeStyleElement(themeId: string): void {
         const styleElement = document.getElementById(this.getThemeStyleElementId(themeId));
         styleElement?.remove();
+        document.getElementById(`aipp-plugin-theme-preload-${themeId}`)?.remove();
     }
 
     private getThemeStyleElementId(themeId: string): string {

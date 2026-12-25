@@ -214,8 +214,8 @@ export default function ContactDirectory({ rows, selected, jump, onCreateGroup, 
     });
     return <div ref={directory} data-contact-directory="" className="flex min-h-40 flex-1 flex-col">
         <div className="mb-1 flex items-center gap-1">
-            <div className="flex min-w-0 flex-1 rounded-lg bg-muted p-0.5">
-                {(["assistant", "group"] as const).map(tab => <button key={tab} type="button" aria-pressed={kind === tab}
+            <div data-slot="tabs-list" className="flex min-w-0 flex-1 rounded-lg bg-muted p-0.5">
+                {(["assistant", "group"] as const).map(tab => <button key={tab} type="button" data-slot="tabs-trigger" data-state={kind === tab ? "active" : "inactive"} aria-pressed={kind === tab}
                     aria-label={tab === "assistant" ? "助手" : "群聊"}
                     className="flex min-h-7 flex-1 items-center justify-center gap-1 rounded-md text-[13px] text-muted-foreground aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-xs [@media(hover:none)]:min-h-11"
                     onClick={() => { setLocate(undefined); showTab(tab); }}>

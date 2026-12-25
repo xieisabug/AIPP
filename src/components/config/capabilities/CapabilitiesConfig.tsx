@@ -262,8 +262,8 @@ export default function CapabilitiesConfig({ navigateTo, subNav, onSubNavConsume
             <header className="flex flex-wrap items-center gap-3">
                 <h2 className="text-xl font-semibold tracking-tight">能力</h2>
                 <div className="ml-auto flex items-center gap-2">
-                    {!targetId && <><div role="group" aria-label="视图" className="flex rounded-lg border p-0.5">
-                        {VIEWS.map((view) => <button key={view.id} type="button" aria-pressed={route.view === view.id} onClick={() => switchView(view.id)}
+                    {!targetId && <><div role="group" aria-label="视图" data-slot="tabs-list" className="flex rounded-lg border p-0.5">
+                        {VIEWS.map((view) => <button key={view.id} type="button" data-slot="tabs-trigger" data-state={route.view === view.id ? "active" : "inactive"} aria-pressed={route.view === view.id} onClick={() => switchView(view.id)}
                             className={cn("flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors",
                                 route.view === view.id ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:text-foreground")}>
                             {view.name}

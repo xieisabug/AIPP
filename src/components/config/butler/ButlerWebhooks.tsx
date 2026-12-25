@@ -50,9 +50,9 @@ function Usage({ quota, count }: { quota: Quota; count: number }) {
             <span>{quota.paid ? "会员" : "普通用户"} · 已创建 {count} / {quota.hooks} 个</span>
             <span>本月已调用 {formatCount(quota.used)} / {formatCount(quota.monthly)} 次</span>
         </div>
-        <div role="progressbar" aria-label="本月调用额度" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}
+        <div role="progressbar" data-slot="progress" data-tone={percent >= 80 ? "warning" : undefined} aria-label="本月调用额度" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}
             className="h-1 overflow-hidden rounded-full bg-muted">
-            <div style={{ width: percent + "%" }} className={`h-full rounded-full ${percent >= 80 ? "bg-amber-500" : "bg-primary"}`} />
+            <div data-slot="progress-indicator" style={{ width: percent + "%" }} className={`h-full rounded-full ${percent >= 80 ? "bg-amber-500" : "bg-primary"}`} />
         </div>
         {percent >= 80 && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">
             {percent >= 100 ? "本月额度已用完，已接收的事件继续处理。" : `本月已使用 ${percent}% 的额度。`}北京时间下月 1 日重置。

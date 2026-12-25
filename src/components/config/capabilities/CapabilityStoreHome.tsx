@@ -41,8 +41,8 @@ export const categoryNameOf = (home: StoreHome | undefined, card: StoreCard) =>
 
 /** 分段切换：普通按钮 + aria-pressed（不用 ToggleGroup，避免和 Tooltip 抢 data-state）。 */
 function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: [T, ReactNode][]; onChange: (value: T) => void; label: string }) {
-    return <div role="group" aria-label={label} className="inline-flex shrink-0 rounded-lg border p-0.5 text-xs">
-        {options.map(([key, text]) => <button key={key} type="button" aria-pressed={value === key} onClick={() => onChange(key)}
+    return <div role="group" aria-label={label} data-slot="tabs-list" className="inline-flex shrink-0 rounded-lg border p-0.5 text-xs">
+        {options.map(([key, text]) => <button key={key} type="button" data-slot="tabs-trigger" data-state={value === key ? "active" : "inactive"} aria-pressed={value === key} onClick={() => onChange(key)}
             className={cn('rounded-md px-2.5 py-1 transition-colors', value === key ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground')}>{text}</button>)}
     </div>;
 }

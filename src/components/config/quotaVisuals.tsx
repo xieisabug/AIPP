@@ -285,6 +285,8 @@ function QuotaWindowRow({ window, expectedRemaining, compact = false }: QuotaWin
             {percent != null && (
                 <div
                     role="progressbar"
+                    data-slot="progress"
+                    data-tone={percent < 20 ? "danger" : undefined}
                     aria-label={window.label}
                     aria-valuenow={Math.max(0, Math.min(100, percent))}
                     aria-valuetext={paceLabel && `${remaining}，${paceLabel}`}
@@ -292,6 +294,7 @@ function QuotaWindowRow({ window, expectedRemaining, compact = false }: QuotaWin
                     className={cn("relative h-1.5 rounded-full bg-muted/80", quotaColorClass(percent))}
                 >
                     <div
+                        data-slot="progress-indicator"
                         className="h-full rounded-full bg-current transition-[width] duration-300 ease-out"
                         style={{
                             width: `${Math.max(0, Math.min(100, percent))}%`,

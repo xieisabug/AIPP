@@ -24,8 +24,8 @@ export function ConfigSaveFooter({ children }: { children: ReactNode }) {
     const footer = <div
         data-aipp-slot="config-form-save-footer"
         className={cn("[&_button]:h-11", target
-            ? "border-t border-border bg-card px-4 pt-3 pb-[max(.75rem,env(safe-area-inset-bottom,0px))]"
-            : "sticky bottom-0 z-20 mt-6 border-t border-border bg-card py-3")}
+            ? "border-t border-border bg-background px-4 pt-3 pb-[max(.75rem,env(safe-area-inset-bottom,0px))]"
+            : "sticky bottom-0 z-20 mt-6 border-t border-border bg-background py-3")}
     >
         {children}
     </div>;

@@ -8,6 +8,18 @@
         return () => (seed = seed * 16807 % 2147483647) / 2147483647;
     }
 
+    function releaseCanvas(cv: HTMLCanvasElement) {
+        cv.width = 0;
+        cv.height = 0;
+    }
+
+    function encodeAndRelease(cv: HTMLCanvasElement, quality = .84): string {
+        let url = cv.toDataURL("image/webp", quality);
+        if (!url.startsWith("data:image/webp")) url = cv.toDataURL("image/png");
+        releaseCanvas(cv);
+        return url;
+    }
+
     function mixHex(a: string, b: string, t: number) {
         const k = Math.max(0, Math.min(1, t));
         const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
@@ -341,11 +353,12 @@
     }
 
     function drawSendButtonArt(kind: "send" | "stop", darkMode: boolean): string {
-        const size = 160;
+        const size = 128;
         const out = document.createElement("canvas");
         out.width = out.height = size;
         const octx = out.getContext("2d")!;
-        octx.scale(2, 2);
+        const s = size / 80;
+        octx.scale(s, s);
         octx.lineCap = octx.lineJoin = "round";
 
         // Soft warm shadow underneath the wax button (disc radius ~32.5 in 80x80).
@@ -364,7 +377,7 @@
         const disc = document.createElement("canvas");
         disc.width = disc.height = size;
         const dc = disc.getContext("2d")!;
-        dc.scale(2, 2);
+        dc.scale(s, s);
         dc.lineCap = dc.lineJoin = "round";
         const rand = prng(kind === "send" ? 51209 : 77419);
         const jitter = () => rand() - .5;
@@ -438,15 +451,16 @@
         dc.stroke();
         dc.restore();
 
-        applyCrayonGrain(dc, size, size, kind === "send" ? 61091 : 88231, 80, 80, 56, 12, .055, 36);
+        applyCrayonGrain(dc, size, size, kind === "send" ? 61091 : 88231, size / 2, size / 2, size * .35, size * .075, .055, 36);
         octx.drawImage(disc, 0, 0, 80, 80);
+        releaseCanvas(disc);
 
         // Stop state adds a delicate hand-drawn warm gold crayon dashed halo around the rim.
         if (kind === "stop") {
             const halo = document.createElement("canvas");
             halo.width = halo.height = size;
             const hc = halo.getContext("2d")!;
-            hc.scale(2, 2);
+            hc.scale(s, s);
             hc.lineCap = hc.lineJoin = "round";
             const hrand = prng(43917);
             const hj = () => hrand() - .5;
@@ -462,15 +476,16 @@
                     hc.stroke();
                 }
             }
-            applyCrayonGrain(hc, size, size, 43991, 80, 80, 66, 12, .12, 22);
+            applyCrayonGrain(hc, size, size, 43991, size / 2, size / 2, size * .41, size * .075, .12, 22);
             octx.drawImage(halo, 0, 0, 80, 80);
+            releaseCanvas(halo);
         }
 
         // Layer 2: hand-drawn cream chalk icon (upward arrow for send, rounded square for stop).
         const icon = document.createElement("canvas");
         icon.width = icon.height = size;
         const ic = icon.getContext("2d")!;
-        ic.scale(2, 2);
+        ic.scale(s, s);
         ic.lineCap = ic.lineJoin = "round";
         const irand = prng(kind === "send" ? 31415 : 27182);
         if (kind === "send") {
@@ -490,18 +505,19 @@
             chalkOn(ic, irand, "M31 34L49 32M30 41L50 39M31 47L49 46", "#fffef9", 4.6, .5, 4);
             chalkOn(ic, irand, "M34 29Q40 28 46 29Q51 30 51 35Q52 40 51 46Q50 51 45 51Q40 52 34 51Q29 50 29 45Q28 40 29 35Q29 29 34 29", "#fffef9", 3.3, .5, 8);
         }
-        applyCrayonGrain(ic, size, size, kind === "send" ? 19283 : 98213, 80, 80, 120, 0, .065, 16);
+        applyCrayonGrain(ic, size, size, kind === "send" ? 19283 : 98213, size / 2, size / 2, size, 0, .065, 16);
         octx.drawImage(icon, 0, 0, 80, 80);
+        releaseCanvas(icon);
 
-        return out.toDataURL("image/png");
+        return encodeAndRelease(out, .86);
     }
 
     function drawAddRingArt(body: string, core: string, seed: number): string {
-        const size = 80;
+        const size = 72;
         const cv = document.createElement("canvas");
         cv.width = cv.height = size;
         const c = cv.getContext("2d")!;
-        c.scale(2, 2);
+        c.scale(size / 40, size / 40);
         c.lineCap = c.lineJoin = "round";
         const rand = prng(seed);
         const jitter = () => rand() - .5;
@@ -514,8 +530,344 @@
             c.stroke(buildOrganicCircle(20, 20, 17.5 + jitter() * .75, .85, i * 1.1 + .4, 28));
             c.restore();
         }
-        applyCrayonGrain(c, size, size, seed + 17, 40, 40, 29, 9, .1, 26);
-        return cv.toDataURL("image/png");
+        applyCrayonGrain(c, size, size, seed + 17, size / 2, size / 2, size * .36, size * .11, .1, 26);
+        return encodeAndRelease(cv, .85);
+    }
+
+    type BorderAssets = {
+        boxLg: string;
+        boxSm: string;
+        boxSmFocus: string;
+        divider: string;
+        dividerFocus: string;
+        progressTrack: string;
+        progressFill: string;
+        progressDanger: string;
+    };
+
+    function drawCrayonProgressTrack(darkMode: boolean): string {
+        const w = 120, h = 10, scale = 1.5;
+        const cv = document.createElement("canvas");
+        cv.width = Math.round(w * scale);
+        cv.height = Math.round(h * scale);
+        const c = cv.getContext("2d")!;
+        c.scale(scale, scale);
+        c.lineCap = c.lineJoin = "round";
+        const textures = getCrayonTextures();
+        const toothPattern = c.createPattern(textures.tooth, "repeat");
+        const rand = prng(darkMode ? 44109 : 44019);
+        const j = () => rand() - .5;
+
+        // Soft paper groove fill.
+        c.fillStyle = darkMode ? "rgba(220, 232, 248, 0.08)" : "rgba(155, 114, 82, 0.13)";
+        c.beginPath();
+        c.roundRect(1, 1.5, w - 2, h - 3, 3.5);
+        c.fill();
+
+        // Subtle dry-crayon sketch lines along top and bottom of the track.
+        const strokeColor = darkMode ? "#6d5b52" : "#c5a287";
+        for (const yBase of [1.8, h - 1.8]) {
+            for (let p = 0; p < 3; p++) {
+                c.save();
+                c.strokeStyle = strokeColor;
+                c.globalAlpha = .24 + rand() * .14;
+                c.lineWidth = .7 + rand() * .55;
+                c.beginPath();
+                const steps = 24;
+                for (let i = 0; i <= steps; i++) {
+                    const t = i / steps;
+                    const x = t * w;
+                    const a = t * Math.PI * 2;
+                    const y = yBase + j() * .3 + (Math.sin(a * 3 + p * 1.4) * .32 + Math.cos(a * 6 - p) * .18);
+                    if (i === 0) c.moveTo(x, y);
+                    else c.lineTo(x, y);
+                }
+                c.stroke();
+                c.restore();
+            }
+        }
+        if (toothPattern) {
+            c.globalCompositeOperation = "destination-out";
+            c.globalAlpha = .72;
+            c.fillStyle = toothPattern;
+            c.fillRect(0, 0, w, h);
+        }
+        c.globalCompositeOperation = "source-over";
+        return encodeAndRelease(cv, .82);
+    }
+
+    function drawCrayonProgressFill(
+        colors: { base: string; light: string; deep: string; gold?: string },
+        seed: number,
+    ): string {
+        const w = 120, h = 10, scale = 1.5;
+        const cv = document.createElement("canvas");
+        cv.width = Math.round(w * scale);
+        cv.height = Math.round(h * scale);
+        const c = cv.getContext("2d")!;
+        c.scale(scale, scale);
+        c.lineCap = c.lineJoin = "round";
+        const textures = getCrayonTextures();
+        const toothPattern = c.createPattern(textures.tooth, "repeat");
+        const shadePattern = c.createPattern(textures.shade, "repeat");
+        const rand = prng(seed);
+        const j = () => rand() - .5;
+
+        // Slightly organic horizontal wax band.
+        c.save();
+        c.fillStyle = colors.base;
+        c.globalAlpha = .86;
+        c.beginPath();
+        c.moveTo(0, 1.8);
+        for (let i = 0; i <= 24; i++) {
+            const t = i / 24;
+            const a = t * Math.PI * 2;
+            c.lineTo(t * w, 1.5 + Math.sin(a * 3 + .4) * .4 + Math.cos(a * 7) * .2);
+        }
+        for (let i = 24; i >= 0; i--) {
+            const t = i / 24;
+            const a = t * Math.PI * 2;
+            c.lineTo(t * w, h - 1.5 + Math.sin(a * 3 + 2.1) * .4 + Math.cos(a * 6 + .8) * .2);
+        }
+        c.closePath();
+        c.fill();
+        c.clip();
+
+        // Diagonal back-and-forth crayon scribble strokes (seamless wrap across x = 0 / w).
+        for (let x = -14; x < w + 14; x += 3.8) {
+            for (const dx of [0, w, -w]) {
+                const sx = x + dx;
+                if (sx < -18 || sx > w + 18) continue;
+                c.strokeStyle = rand() < .35 ? colors.light : rand() < .68 ? colors.base : colors.deep;
+                c.globalAlpha = .34 + rand() * .24;
+                c.lineWidth = 1.9 + rand() * 1.2;
+                c.beginPath();
+                c.moveTo(sx - 4 + j() * 1.4, h + 1);
+                c.lineTo(sx + 4.5 + j() * 1.4, -1);
+                c.stroke();
+            }
+        }
+
+        // Horizontal wax drag passes + subtle warm gleam along upper ridge.
+        for (let p = 0; p < 4; p++) {
+            c.strokeStyle = p === 0 && colors.gold ? colors.gold : p % 2 === 0 ? colors.light : colors.deep;
+            c.globalAlpha = p === 0 && colors.gold ? .22 : .26 + rand() * .16;
+            c.lineWidth = 1.3 + rand() * 1.1;
+            c.beginPath();
+            const y0 = p === 0 ? 2.5 : 2.2 + (p / 3) * (h - 4.4);
+            for (let i = 0; i <= 24; i++) {
+                const t = i / 24;
+                const a = t * Math.PI * 2;
+                const y = y0 + Math.sin(a * 2 + p * 1.3) * .48 + Math.cos(a * 5 + p) * .22;
+                if (i === 0) c.moveTo(t * w, y);
+                else c.lineTo(t * w, y);
+            }
+            c.stroke();
+        }
+        c.restore();
+
+        // Apply wax pigment shade and dry-paper tooth texture.
+        if (shadePattern) {
+            c.globalCompositeOperation = "source-atop";
+            c.globalAlpha = .9;
+            c.fillStyle = shadePattern;
+            c.fillRect(0, 0, w, h);
+        }
+        if (toothPattern) {
+            c.globalCompositeOperation = "destination-out";
+            c.globalAlpha = .72;
+            c.fillStyle = toothPattern;
+            c.fillRect(0, 0, w, h);
+        }
+        c.globalCompositeOperation = "source-over";
+        return encodeAndRelease(cv, .82);
+    }
+
+    function drawCrayonBoxFrame(
+        logicalSize: number,
+        margin: number,
+        radius: number,
+        colors: { under: string; bodyA: string; bodyB: string; core: string; gold?: string },
+        seed: number,
+        weight = 1,
+    ): string {
+        const scale = 2;
+        const px = logicalSize * scale;
+        const cv = document.createElement("canvas");
+        cv.width = cv.height = px;
+        const c = cv.getContext("2d")!;
+        c.scale(scale, scale);
+        c.lineCap = c.lineJoin = "round";
+        const textures = getCrayonTextures();
+        const toothPattern = c.createPattern(textures.tooth, "repeat");
+        const shadePattern = c.createPattern(textures.shade, "repeat");
+        const pts = sampleCapsulePerimeter(margin, margin, logicalSize - margin * 2, logicalSize - margin * 2, radius);
+        const rand = prng(seed);
+        const j = () => rand() - .5;
+        const amp = logicalSize > 64 ? .64 : .52;
+
+        // Soft waxy under-rub passes.
+        for (let i = 0; i < 2; i++) {
+            c.save();
+            c.translate(j() * 1.1, j() * 1.1);
+            c.strokeStyle = i === 1 && colors.gold ? colors.gold : colors.under;
+            c.globalAlpha = i === 1 && colors.gold ? .22 : .16 + rand() * .07;
+            c.lineWidth = (2.4 + rand() * .85) * weight;
+            c.stroke(buildOrganicLoop(pts, amp * 1.12, .7 + i * 1.6, j() * .65));
+            c.restore();
+        }
+
+        // Layered crayon fibers.
+        for (let i = 0; i < 6; i++) {
+            c.save();
+            c.translate(j() * .95, j() * .95);
+            c.strokeStyle = i % 2 === 0 ? colors.bodyA : colors.bodyB;
+            c.globalAlpha = .24 + rand() * .15;
+            c.lineWidth = (1.3 + rand() * .9) * weight;
+            c.stroke(buildOrganicLoop(pts, amp, 1.4 + i * 1.17, j() * .6));
+            c.restore();
+        }
+
+        // Crisp wax-core passes with subtle dry-drag break.
+        for (let i = 0; i < 2; i++) {
+            c.save();
+            c.translate(j() * .55, j() * .55);
+            c.strokeStyle = colors.core;
+            c.globalAlpha = .30 + rand() * .14;
+            c.lineWidth = (.85 + rand() * .5) * weight;
+            if (i === 1) c.setLineDash([14, 4, 22, 3, 10, 3]);
+            c.stroke(buildOrganicLoop(pts, amp * .65, 2.9 + i * 1.8, j() * .3));
+            c.restore();
+        }
+
+        if (shadePattern) {
+            c.globalCompositeOperation = "source-atop";
+            c.globalAlpha = 1;
+            c.fillStyle = shadePattern;
+            c.fillRect(0, 0, logicalSize, logicalSize);
+        }
+        if (toothPattern) {
+            c.globalCompositeOperation = "destination-out";
+            c.globalAlpha = 1;
+            c.fillStyle = toothPattern;
+            c.fillRect(0, 0, logicalSize, logicalSize);
+        }
+        c.globalCompositeOperation = "source-over";
+        return encodeAndRelease(cv, .82);
+    }
+
+    function drawCrayonDividerSprite(
+        colors: { under: string; bodyA: string; bodyB: string; core: string },
+        seed: number,
+    ): string {
+        const logicalSize = 72;
+        const scale = 2;
+        const px = logicalSize * scale;
+        const cv = document.createElement("canvas");
+        cv.width = cv.height = px;
+        const c = cv.getContext("2d")!;
+        c.scale(scale, scale);
+        c.lineCap = c.lineJoin = "round";
+        const textures = getCrayonTextures();
+        const toothPattern = c.createPattern(textures.tooth, "repeat");
+        const shadePattern = c.createPattern(textures.shade, "repeat");
+        const rand = prng(seed);
+        const j = () => rand() - .5;
+
+        function strokeStrip(horizontal: boolean, pos: number, phaseBase: number) {
+            const steps = 28;
+            const buildLine = (amp: number, phase: number, offset: number) => {
+                const path = new Path2D();
+                for (let i = 0; i <= steps; i++) {
+                    const t = i / steps;
+                    const coord = t * logicalSize;
+                    const a = t * Math.PI * 2;
+                    // Strictly periodic harmonics so border-image tiling has zero seam.
+                    const wave = Math.sin(a * 2 + phase) * .52
+                        + Math.sin(a * 4 + phase * 1.6 + .9) * .31
+                        + Math.cos(a * 6 + phase * .7 + .3) * .17;
+                    const cross = pos + offset + wave * amp;
+                    const x = horizontal ? coord : cross;
+                    const y = horizontal ? cross : coord;
+                    if (i === 0) path.moveTo(x, y);
+                    else path.lineTo(x, y);
+                }
+                return path;
+            };
+            // Under-rub
+            c.save();
+            c.strokeStyle = colors.under;
+            c.globalAlpha = .17;
+            c.lineWidth = 2.5;
+            c.stroke(buildLine(.64, phaseBase, j() * .45));
+            c.restore();
+            // Primary fibers
+            for (let i = 0; i < 5; i++) {
+                c.save();
+                c.strokeStyle = i % 2 === 0 ? colors.bodyA : colors.bodyB;
+                c.globalAlpha = .24 + rand() * .14;
+                c.lineWidth = 1.15 + rand() * .85;
+                c.stroke(buildLine(.52, phaseBase + i * 1.23, j() * .55));
+                c.restore();
+            }
+            // Wax core
+            c.save();
+            c.strokeStyle = colors.core;
+            c.globalAlpha = .34;
+            c.lineWidth = 1.0;
+            c.setLineDash([12, 3, 18, 3, 10, 2]);
+            c.stroke(buildLine(.38, phaseBase + 2.8, j() * .28));
+            c.restore();
+        }
+
+        // Top, bottom, left, right strips centered inside each 7px logical (14px physical) slice.
+        strokeStrip(true, 3.5, .4);
+        strokeStrip(true, logicalSize - 3.5, 2.1);
+        strokeStrip(false, 3.5, 3.7);
+        strokeStrip(false, logicalSize - 3.5, 5.2);
+
+        if (shadePattern) {
+            c.globalCompositeOperation = "source-atop";
+            c.globalAlpha = 1;
+            c.fillStyle = shadePattern;
+            c.fillRect(0, 0, logicalSize, logicalSize);
+        }
+        if (toothPattern) {
+            c.globalCompositeOperation = "destination-out";
+            c.globalAlpha = 1;
+            c.fillStyle = toothPattern;
+            c.fillRect(0, 0, logicalSize, logicalSize);
+        }
+        c.globalCompositeOperation = "source-over";
+        return encodeAndRelease(cv, .82);
+    }
+
+    const cachedBorderAssets: Partial<Record<"light" | "dark", BorderAssets>> = {};
+    function getBorderAssets(darkMode: boolean): BorderAssets {
+        const key = darkMode ? "dark" : "light";
+        if (cachedBorderAssets[key]) return cachedBorderAssets[key]!;
+        cachedBorderAssets[key] = darkMode
+            ? {
+                boxLg: drawCrayonBoxFrame(72, 3.5, 9, { under: "#5a463d", bodyA: "#7d6052", bodyB: "#6b5247", core: "#947362" }, 31013, .95),
+                boxSm: drawCrayonBoxFrame(56, 3, 6.5, { under: "#6e5144", bodyA: "#966956", bodyB: "#825949", core: "#b07c67" }, 31081, 1.0),
+                boxSmFocus: drawCrayonBoxFrame(56, 3, 6.5, { under: "#b84e35", bodyA: "#db5b3e", bodyB: "#c94c31", core: "#f07c5c", gold: "#f3c046" }, 31121, 1.08),
+                divider: drawCrayonDividerSprite({ under: "#534139", bodyA: "#735a4e", bodyB: "#634d43", core: "#8a6c5d" }, 31193),
+                dividerFocus: drawCrayonDividerSprite({ under: "#a9432d", bodyA: "#db5b3e", bodyB: "#c94c31", core: "#f07c5c" }, 31247),
+                progressTrack: drawCrayonProgressTrack(true),
+                progressFill: drawCrayonProgressFill({ base: "#d65639", light: "#ef7a59", deep: "#a93b22", gold: "#f3c046" }, 31307),
+                progressDanger: drawCrayonProgressFill({ base: "#ef4444", light: "#f87171", deep: "#b91c1c" }, 31391),
+            }
+            : {
+                boxLg: drawCrayonBoxFrame(72, 3.5, 9, { under: "#d6b99c", bodyA: "#bd9172", bodyB: "#ad7e60", core: "#96674b" }, 21013, .95),
+                boxSm: drawCrayonBoxFrame(56, 3, 6.5, { under: "#cda485", bodyA: "#b3775a", bodyB: "#a26549", core: "#8a5038" }, 21081, 1.0),
+                boxSmFocus: drawCrayonBoxFrame(56, 3, 6.5, { under: "#c96842", bodyA: red, bodyB: "#b8452a", core: "#822917", gold }, 21121, 1.08),
+                divider: drawCrayonDividerSprite({ under: "#d8bda2", bodyA: "#c1987a", bodyB: "#b38769", core: "#9e7054" }, 21193),
+                dividerFocus: drawCrayonDividerSprite({ under: "#c96842", bodyA: red, bodyB: "#b8452a", core: "#822917" }, 21247),
+                progressTrack: drawCrayonProgressTrack(false),
+                progressFill: drawCrayonProgressFill({ base: "#a53821", light: "#c65232", deep: "#812716", gold }, 21307),
+                progressDanger: drawCrayonProgressFill({ base: "#dc2626", light: "#ef4444", deep: "#991b1b" }, 21391),
+            };
+        return cachedBorderAssets[key]!;
     }
 
     type ButtonAssets = { send: string; stop: string; addIdle: string; addHover: string };
@@ -591,13 +943,15 @@
 
         // Input-box crayon frame state (redrawn only on resize or focus/hover change).
         const pad = 10;
-        let boxW = 0, boxH = 0, frameRatio = 1;
+        let boxW = 0, boxH = 0, frameRatio = 1, lastFrameKey = "";
         let focused = capsule.matches(":focus-within"), hovered = capsule.matches(":hover");
         let focusMix = focused ? 1 : hovered ? .35 : 0;
-        let focusRaf = 0, focusLast = 0;
 
         function paintInputFrame() {
             if (!active || boxW <= 0 || boxH <= 0) return;
+            const frameKey = `${Math.round(boxW)}|${Math.round(boxH)}|${frameRatio}|${dark ? 1 : 0}|${focusMix}`;
+            if (frameKey === lastFrameKey && frameCanvas.width > 0) return;
+            lastFrameKey = frameKey;
             const cw = boxW + pad * 2, ch = boxH + pad * 2;
             const pw = Math.ceil(cw * frameRatio), ph = Math.ceil(ch * frameRatio);
             if (frameCanvas.width !== pw || frameCanvas.height !== ph) {
@@ -715,42 +1069,14 @@
             sctx.globalCompositeOperation = "source-over";
 
             fctx.drawImage(scratch, 0, 0, cw, ch);
-        }
-
-        function stepFocus(now: number) {
-            focusRaf = 0;
-            if (!active) return;
-            const target = focused ? 1 : hovered ? .35 : 0;
-            const dt = focusLast ? Math.min(.05, (now - focusLast) / 1000) : .016;
-            focusLast = now;
-            if (motion.matches) {
-                focusMix = target;
-                paintInputFrame();
-                return;
-            }
-            const diff = target - focusMix;
-            if (Math.abs(diff) < .015) {
-                focusMix = target;
-                paintInputFrame();
-                return;
-            }
-            focusMix += diff * Math.min(1, dt * 14);
-            paintInputFrame();
-            focusRaf = requestAnimationFrame(stepFocus);
+            releaseCanvas(scratch);
         }
 
         function kickFocus() {
             const target = focused ? 1 : hovered ? .35 : 0;
             if (Math.abs(target - focusMix) < .01) return;
-            if (motion.matches) {
-                focusMix = target;
-                paintInputFrame();
-                return;
-            }
-            if (!focusRaf) {
-                focusLast = 0;
-                focusRaf = requestAnimationFrame(stepFocus);
-            }
+            focusMix = target;
+            paintInputFrame();
         }
 
         function spawn(initial: boolean) {
@@ -1043,12 +1369,11 @@
         }
 
         function clearFrameState() {
-            cancelAnimationFrame(focusRaf);
-            focusRaf = 0;
             frameCanvas.hidden = true;
+            lastFrameKey = "";
+            releaseCanvas(frameCanvas);
+            releaseCanvas(scratch);
             delete input.dataset.crayonFrame;
-            input.style.removeProperty("--crayon-add-ring");
-            input.style.removeProperty("--crayon-add-ring-hover");
         }
 
         function layout() {
@@ -1057,18 +1382,20 @@
             active = root.matches(".theme-" + theme);
             dark = root.classList.contains("dark");
             canvas.hidden = !active;
-            if (!active) {
-                clearFrameState();
+            if (!active || !visible || document.hidden) {
+                if (!active) clearFrameState();
+                releaseCanvas(canvas);
+                width = 0;
                 return;
             }
             snow = (localStorage.getItem(preference) ?? (motion.matches ? "off" : "on")) === "on";
-            const assets = getButtonAssets(dark);
             const box = capsule.getBoundingClientRect();
             const base = input.getBoundingClientRect();
-            const ratio = Math.min(2, window.devicePixelRatio || 1);
+            const ratio = Math.min(1.5, window.devicePixelRatio || 1);
+            const isTop = input.classList.contains("top");
 
-            // Position & paint the hand-drawn crayon frame around the input capsule.
-            if (box.width > 8 && box.height > 8) {
+            // Position & paint the hand-drawn crayon frame around the floating bottom input capsule.
+            if (!isTop && box.width > 8 && box.height > 8) {
                 boxW = box.width;
                 boxH = box.height;
                 frameRatio = ratio;
@@ -1081,8 +1408,6 @@
                 });
                 paintInputFrame();
                 input.dataset.crayonFrame = "ready";
-                input.style.setProperty("--crayon-add-ring", `url("${assets.addIdle}")`);
-                input.style.setProperty("--crayon-add-ring-hover", `url("${assets.addHover}")`);
             } else {
                 clearFrameState();
             }
@@ -1097,6 +1422,7 @@
             if (!width || top <= 0 || right <= left) {
                 width = 0;
                 canvas.hidden = true;
+                releaseCanvas(canvas);
                 return;
             }
             const w = Math.ceil(width*ratio), h = Math.ceil((top+5)*ratio);
@@ -1182,6 +1508,7 @@
             active = visible = false;
             cancelAnimationFrame(frame);
             clearFrameState();
+            releaseCanvas(canvas);
             sizes.disconnect();
             changes.disconnect();
             visibility.disconnect();
@@ -1298,30 +1625,34 @@
 
     class CrayonChristmas implements AippPlugin {
         onPluginLoad(api: SystemApi) {
+            const lightBorders = getBorderAssets(false);
+            const darkBorders = getBorderAssets(true);
+            const lightButtons = getButtonAssets(false);
+            const darkButtons = getButtonAssets(true);
             api.registerTheme({
                 id: theme, label: "蜡笔圣诞", mode: "both",
-                description: "奶油画纸与冬夜黑卡纸双模式丝带圣诞树，搭配蜡笔画笔质感的输入框与发送按钮。雪落在树梢和输入框上，发送消息时轻轻吹散。",
+                description: "奶油画纸与冬夜黑卡纸双模式丝带圣诞树，搭配全界面手绘蜡笔边框、画笔质感输入框与发送按钮。雪落在树梢和输入框上，发送消息时轻轻吹散。",
                 variables: {
                     background: "48 54% 96%", foreground: "22 28% 21%",
-                    card: "48 68% 98%", "card-foreground": "22 28% 21%",
-                    popover: "48 68% 98%", "popover-foreground": "22 28% 21%",
+                    card: "48 54% 96%", "card-foreground": "22 28% 21%",
+                    popover: "48 64% 98%", "popover-foreground": "22 28% 21%",
                     primary: "8 57% 39%", "primary-foreground": "48 70% 98%",
                     action: "8 57% 39%", "action-foreground": "48 70% 98%",
                     secondary: "30 45% 90%", "secondary-foreground": "14 42% 25%",
                     muted: "40 38% 92%", "muted-foreground": "23 17% 38%",
                     accent: "44 42% 89%", "accent-foreground": "133 24% 24%",
-                    border: "35 30% 82%", input: "35 27% 76%", ring: "8 51% 44%",
-                    icon: "22 22% 36%", "icon-selected": "8 57% 39%",
-                    sidebar: "43 46% 93%", "sidebar-foreground": "22 28% 21%",
-                    "sidebar-primary": "8 57% 39%", "sidebar-primary-foreground": "48 70% 98%",
-                    "sidebar-accent": "36 43% 87%", "sidebar-accent-foreground": "14 45% 26%",
-                    "sidebar-border": "35 30% 82%", "sidebar-ring": "8 51% 44%"
+                    border: "31 33% 77%", input: "28 32% 72%", ring: "8 51% 44%",
+                    icon: "8 57% 39%", "icon-selected": "8 64% 30%",
+                    sidebar: "hsl(43 46% 93%)", "sidebar-foreground": "hsl(22 28% 21%)",
+                    "sidebar-primary": "hsl(8 57% 39%)", "sidebar-primary-foreground": "hsl(48 70% 98%)",
+                    "sidebar-accent": "hsl(36 43% 87%)", "sidebar-accent-foreground": "hsl(14 45% 26%)",
+                    "sidebar-border": "hsl(31 33% 77%)", "sidebar-ring": "hsl(8 51% 44%)",
                 },
                 extraCss: `
 :scope.dark {
   --background: 215 22% 11%;
   --foreground: 34 30% 90%;
-  --card: 215 21% 14%;
+  --card: 215 22% 11%;
   --card-foreground: 34 30% 90%;
   --popover: 215 21% 14%;
   --popover-foreground: 34 30% 90%;
@@ -1335,19 +1666,194 @@
   --muted-foreground: 215 16% 64%;
   --accent: 138 22% 20%;
   --accent-foreground: 135 40% 78%;
-  --border: 215 17% 24%;
-  --input: 215 17% 26%;
+  --border: 215 17% 26%;
+  --input: 215 17% 28%;
   --ring: 11 65% 56%;
-  --icon: 30 16% 74%;
-  --icon-selected: 11 68% 58%;
-  --sidebar: 216 24% 9%;
-  --sidebar-foreground: 34 30% 90%;
-  --sidebar-primary: 11 68% 55%;
-  --sidebar-primary-foreground: 38 60% 97%;
-  --sidebar-accent: 215 19% 16%;
-  --sidebar-accent-foreground: 20 68% 82%;
-  --sidebar-border: 215 17% 21%;
-  --sidebar-ring: 11 65% 56%;
+  --icon: 11 68% 58%;
+  --icon-selected: 11 76% 68%;
+  --sidebar: hsl(216 24% 9%);
+  --sidebar-foreground: hsl(34 30% 90%);
+  --sidebar-primary: hsl(11 68% 55%);
+  --sidebar-primary-foreground: hsl(38 60% 97%);
+  --sidebar-accent: hsl(215 19% 16%);
+  --sidebar-accent-foreground: hsl(20 68% 82%);
+  --sidebar-border: hsl(215 17% 23%);
+  --sidebar-ring: hsl(11 65% 56%);
+}
+:scope .border-t:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope .border-r:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope .border-b:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope .border-l:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope .border-x:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope .border-y:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope .divide-y > :not(.border):not([data-slot="card"]):not(.rounded-full),
+:scope .divide-x > :not(.border):not([data-slot="card"]):not(.rounded-full) {
+  border-image-source: url("${lightBorders.divider}");
+  border-image-slice: 14;
+  border-image-width: 5.5;
+  border-image-outset: 2;
+  border-image-repeat: repeat;
+}
+:scope.dark .border-t:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope.dark .border-r:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope.dark .border-b:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope.dark .border-l:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope.dark .border-x:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope.dark .border-y:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope.dark .divide-y > :not(.border):not([data-slot="card"]):not(.rounded-full),
+:scope.dark .divide-x > :not(.border):not([data-slot="card"]):not(.rounded-full) {
+  border-image-source: url("${darkBorders.divider}");
+}
+:scope .rounded-lg.border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not(th):not(td),
+:scope .rounded-xl.border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not(th):not(td),
+:scope .rounded-2xl.border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not(th):not(td),
+:scope [class*="rounded-["].border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not(th):not(td),
+:scope [data-aipp-slot="chat-new-conversation-controls"],
+:scope [data-slot="card"]:not(.border-0):not(.border-none):not(.border-dashed),
+:scope [data-slot="dialog-content"]:not(.border-0):not(.border-none),
+:scope [data-slot="alert-dialog-content"]:not(.border-0):not(.border-none),
+:scope [data-slot="popover-content"]:not(.border-0):not(.border-none),
+:scope [data-slot="select-content"]:not(.border-0):not(.border-none),
+:scope [data-slot="dropdown-menu-content"]:not(.border-0):not(.border-none) {
+  border-color: transparent;
+  border-image-source: url("${lightBorders.boxLg}");
+  border-image-slice: 28;
+  border-image-width: 14px;
+  border-image-outset: 2px;
+  border-image-repeat: repeat;
+}
+:scope.dark .rounded-lg.border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not(th):not(td),
+:scope.dark .rounded-xl.border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not(th):not(td),
+:scope.dark .rounded-2xl.border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not(th):not(td),
+:scope.dark [class*="rounded-["].border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not(th):not(td),
+:scope.dark [data-aipp-slot="chat-new-conversation-controls"],
+:scope.dark [data-slot="card"]:not(.border-0):not(.border-none):not(.border-dashed),
+:scope.dark [data-slot="dialog-content"]:not(.border-0):not(.border-none),
+:scope.dark [data-slot="alert-dialog-content"]:not(.border-0):not(.border-none),
+:scope.dark [data-slot="popover-content"]:not(.border-0):not(.border-none),
+:scope.dark [data-slot="select-content"]:not(.border-0):not(.border-none),
+:scope.dark [data-slot="dropdown-menu-content"]:not(.border-0):not(.border-none) {
+  border-image-source: url("${darkBorders.boxLg}");
+}
+:scope .rounded-md.border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not([data-slot="select-content"]):not([data-slot="popover-content"]):not([data-slot="dropdown-menu-content"]):not(th):not(td),
+:scope .rounded.border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not(th):not(td),
+:scope [data-slot="input"]:not(.border-0):not(.border-none),
+:scope [data-slot="textarea"]:not(.border-0):not(.border-none):not([data-theme-slot="input-area-textarea"]),
+:scope [data-slot="select-trigger"]:not(.border-0):not(.border-none),
+:scope [data-slot="button"].border:not(.border-0):not(.border-none):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]) {
+  border-color: transparent;
+  border-image-source: url("${lightBorders.boxSm}");
+  border-image-slice: 22;
+  border-image-width: 11px;
+  border-image-outset: 1.5px;
+  border-image-repeat: repeat;
+}
+:scope.dark .rounded-md.border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not([data-slot="select-content"]):not([data-slot="popover-content"]):not([data-slot="dropdown-menu-content"]):not(th):not(td),
+:scope.dark .rounded.border:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]):not([data-slot="switch"]):not([data-slot="checkbox"]):not([data-slot="tabs-trigger"]):not(th):not(td),
+:scope.dark [data-slot="input"]:not(.border-0):not(.border-none),
+:scope.dark [data-slot="textarea"]:not(.border-0):not(.border-none):not([data-theme-slot="input-area-textarea"]),
+:scope.dark [data-slot="select-trigger"]:not(.border-0):not(.border-none),
+:scope.dark [data-slot="button"].border:not(.border-0):not(.border-none):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]) {
+  border-image-source: url("${darkBorders.boxSm}");
+}
+:scope [data-slot="tabs-trigger"],
+:scope [data-contact-directory] button[aria-pressed] {
+  border: 1px solid transparent;
+  border-image: none;
+  color: hsl(var(--muted-foreground));
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+:scope [data-slot="tabs-trigger"]:hover:not([data-state="active"]),
+:scope [data-contact-directory] button[aria-pressed="false"]:hover {
+  color: hsl(var(--foreground));
+  background-color: rgba(162, 55, 32, 0.06);
+}
+:scope.dark [data-slot="tabs-trigger"]:hover:not([data-state="active"]),
+:scope.dark [data-contact-directory] button[aria-pressed="false"]:hover {
+  background-color: rgba(219, 91, 62, 0.1);
+}
+:scope [data-slot="tabs-trigger"][data-state="active"],
+:scope [data-contact-directory] button[aria-pressed="true"] {
+  background-color: #f6e1d6 !important;
+  color: #8c2a15 !important;
+  font-weight: 600;
+  border-color: transparent !important;
+  border-image-source: url("${lightBorders.boxSmFocus}");
+  border-image-slice: 22;
+  border-image-width: 11px;
+  border-image-outset: 1.5px;
+  border-image-repeat: repeat;
+  box-shadow: 0 1px 3px rgba(162, 55, 32, 0.12);
+}
+:scope.dark [data-slot="tabs-trigger"][data-state="active"],
+:scope.dark [data-contact-directory] button[aria-pressed="true"] {
+  background-color: rgba(219, 91, 62, 0.24) !important;
+  color: #fff2e8 !important;
+  border-image-source: url("${darkBorders.boxSmFocus}");
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+:scope [data-slot="input"]:focus-visible:not(.border-0):not(.border-none),
+:scope [data-slot="textarea"]:focus-visible:not(.border-0):not(.border-none):not([data-theme-slot="input-area-textarea"]),
+:scope [data-slot="select-trigger"]:focus-visible:not(.border-0):not(.border-none),
+:scope [data-slot="select-trigger"][data-state="open"]:not(.border-0):not(.border-none),
+:scope [data-aipp-slot="chat-new-conversation-controls"]:focus-within,
+:scope [data-slot="button"].border:hover:not(:disabled):not(.border-0):not(.border-none):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope .rounded-md.border:focus-within:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-slot="tabs-trigger"]) {
+  border-image-source: url("${lightBorders.boxSmFocus}");
+  box-shadow: 0 0 0 2px rgba(162, 55, 32, 0.12);
+}
+:scope.dark [data-slot="input"]:focus-visible:not(.border-0):not(.border-none),
+:scope.dark [data-slot="textarea"]:focus-visible:not(.border-0):not(.border-none):not([data-theme-slot="input-area-textarea"]),
+:scope.dark [data-slot="select-trigger"]:focus-visible:not(.border-0):not(.border-none),
+:scope.dark [data-slot="select-trigger"][data-state="open"]:not(.border-0):not(.border-none),
+:scope.dark [data-aipp-slot="chat-new-conversation-controls"]:focus-within,
+:scope.dark [data-slot="button"].border:hover:not(:disabled):not(.border-0):not(.border-none):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]),
+:scope.dark .rounded-md.border:focus-within:not(.border-0):not(.border-none):not(.border-dashed):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-container"]):not([data-slot="tabs-trigger"]) {
+  border-image-source: url("${darkBorders.boxSmFocus}");
+  box-shadow: 0 0 0 2px rgba(219, 91, 62, 0.2);
+}
+:scope [data-slot="progress"],
+:scope [role="progressbar"],
+:scope .h-1\\.5.bg-muted.rounded-full.overflow-hidden:has(> .h-full.bg-primary) {
+  background-color: transparent !important;
+  background-image: url("${lightBorders.progressTrack}");
+  background-size: 120px 100%;
+  background-repeat: repeat-x;
+  min-height: 9px;
+}
+:scope.dark [data-slot="progress"],
+:scope.dark [role="progressbar"],
+:scope.dark .h-1\\.5.bg-muted.rounded-full.overflow-hidden:has(> .h-full.bg-primary) {
+  background-image: url("${darkBorders.progressTrack}");
+}
+:scope [data-slot="progress-indicator"],
+:scope [role="progressbar"] > div:first-child,
+:scope .h-1\\.5.bg-muted.rounded-full.overflow-hidden > .h-full.bg-primary {
+  background-color: transparent !important;
+  background-image: url("${lightBorders.progressFill}");
+  background-size: 120px 100%;
+  background-repeat: repeat-x;
+}
+:scope.dark [data-slot="progress-indicator"],
+:scope.dark [role="progressbar"] > div:first-child,
+:scope.dark .h-1\\.5.bg-muted.rounded-full.overflow-hidden > .h-full.bg-primary {
+  background-image: url("${darkBorders.progressFill}");
+}
+:scope [data-slot="progress"][data-tone="danger"] [data-slot="progress-indicator"],
+:scope [role="progressbar"].text-red-600 > div:first-child {
+  background-image: url("${lightBorders.progressDanger}");
+}
+:scope.dark [data-slot="progress"][data-tone="danger"] [data-slot="progress-indicator"],
+:scope.dark [role="progressbar"].dark\\:text-red-400 > div:first-child {
+  background-image: url("${darkBorders.progressDanger}");
+}
+:scope [data-aipp-window="config"] [data-aipp-slot="config-content"] {
+  background-image: radial-gradient(#8255320e .55px,transparent .8px), radial-gradient(#81542b0a .5px,transparent .8px);
+  background-size: 13px 17px, 19px 11px;
+  background-position: 0 0, 6px 3px;
+}
+:scope.dark [data-aipp-window="config"] [data-aipp-slot="config-content"] {
+  background-image: radial-gradient(rgba(220,232,248,0.045) .55px,transparent .85px), radial-gradient(rgba(240,189,66,0.03) .5px,transparent .85px);
 }
 :scope [data-theme-slot="chat-main"]:has(.crayon-snow) {
   background-color: #faf8ee;
@@ -1403,17 +1909,34 @@
 :scope.dark .bottom [data-theme-slot="input-area-container"]:focus-within {
   box-shadow: 0 4px 12px rgba(219, 91, 62, 0.18), inset 0 0 0 1px rgba(219, 91, 62, 0.34);
 }
+:scope .top [data-theme-slot="input-area-container"] {
+  background-color: transparent;
+}
 :scope .top [data-theme-slot="input-area-textarea"] {
-  border-bottom-color: #c79a7d;
+  border-bottom: 1px solid transparent;
+  border-image-source: url("${lightBorders.divider}");
+  border-image-slice: 14;
+  border-image-width: 0 0 5.5 0;
+  border-image-outset: 0 0 2 0;
+  border-image-repeat: repeat;
 }
 :scope.dark .top [data-theme-slot="input-area-textarea"] {
-  border-bottom-color: #8e5b48;
+  border-image-source: url("${darkBorders.divider}");
 }
 :scope .top [data-theme-slot="input-area-textarea"]:focus {
-  border-bottom-color: #a23720;
+  border-image-source: url("${lightBorders.dividerFocus}");
 }
 :scope.dark .top [data-theme-slot="input-area-textarea"]:focus {
-  border-bottom-color: #db5b3e;
+  border-image-source: url("${darkBorders.dividerFocus}");
+}
+:scope [data-aipp-slot="ask-footer-bar"] button {
+  color: hsl(var(--icon));
+}
+:scope [data-aipp-slot="ask-footer-bar"] button:hover:not(:disabled) {
+  color: hsl(var(--icon-selected));
+}
+:scope [data-slot="button"].border:not(.bg-primary):not(.bg-destructive) svg {
+  color: hsl(var(--icon));
 }
 :scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-container"],
 :scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-container"]:focus-within,
@@ -1427,28 +1950,31 @@
 :scope [data-theme-slot="input-area-textarea"] {
   background-color: transparent;
 }
-:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"] {
+:scope [data-theme-slot="input-area-add-button"] {
   border-color: transparent !important;
-  background-color: transparent;
-  background-image: var(--crayon-add-ring);
+  border-image: none !important;
+  background-color: transparent !important;
+  background-image: url("${lightButtons.addIdle}");
   background-size: 100% 100%;
   background-repeat: no-repeat;
   z-index: 3;
   transition: transform 0.16s ease, filter 0.16s ease, color 0.16s ease;
 }
-:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:hover:not(:disabled) {
-  background-image: var(--crayon-add-ring-hover);
-  color: #a23720;
+:scope.dark [data-theme-slot="input-area-add-button"] {
+  background-image: url("${darkButtons.addIdle}");
+}
+:scope [data-theme-slot="input-area-add-button"]:hover:not(:disabled) {
+  background-image: url("${lightButtons.addHover}");
+  color: hsl(var(--icon-selected));
   transform: scale(1.07) rotate(-4deg);
 }
-:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:hover:not(:disabled) svg {
-  color: #a23720;
+:scope.dark [data-theme-slot="input-area-add-button"]:hover:not(:disabled) {
+  background-image: url("${darkButtons.addHover}");
 }
-:scope.dark [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:hover:not(:disabled),
-:scope.dark [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:hover:not(:disabled) svg {
-  color: #eb6f52;
+:scope [data-theme-slot="input-area-add-button"]:hover:not(:disabled) svg {
+  color: hsl(var(--icon-selected));
 }
-:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:active:not(:disabled) {
+:scope [data-theme-slot="input-area-add-button"]:active:not(:disabled) {
   transform: scale(0.95);
 }
 :scope [data-aipp-slot="chat-input-send-button"][data-custom-visual="true"] {
@@ -1484,7 +2010,7 @@
 @media (prefers-reduced-motion: reduce) {
   :scope .crayon-send-button-visual,
   :scope .crayon-send-button-visual.responding,
-  :scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"] {
+  :scope [data-theme-slot="input-area-add-button"] {
     transition: none;
     animation: none;
   }

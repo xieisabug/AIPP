@@ -448,7 +448,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
             </div>
             {isMobilePlatform ? assistantPicker : (
                 <div
-                    className="mt-6.5 flex max-w-full shrink-0 items-center gap-0.75 rounded-[10px] border bg-background p-0.75 @max-[480px]:grid @max-[480px]:grid-cols-[minmax(0,auto)_minmax(0,auto)]"
+                    className="mt-6.5 flex max-w-full shrink-0 items-center gap-0.75 rounded-xl border bg-background p-0.75 @max-[480px]:grid @max-[480px]:grid-cols-[minmax(0,auto)_minmax(0,auto)]"
                     data-aipp-slot="chat-new-conversation-controls"
                 >
                     {assistantPicker}

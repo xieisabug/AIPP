@@ -1,5 +1,6 @@
 import React from 'react';
 import { CheckCircle2, Circle, CircleMinus, Loader2 } from 'lucide-react';
+import { Progress } from '@/components/ui/progress';
 import { TodoItem } from './types';
 import { cn } from '@/utils/utils';
 
@@ -40,12 +41,11 @@ const Plan: React.FC<TodoListProps> = ({ todos, className }) => {
         <div className={cn("flex flex-col gap-2", className)}>
             {/* Progress bar */}
             <div className="flex items-center gap-2 px-3 pt-2">
-                <div className="flex-1 h-1.5 bg-muted rounded-full overflow-hidden">
-                    <div 
-                        className="h-full bg-primary transition-all duration-300"
-                        style={{ width: `${progressPercent}%` }}
-                    />
-                </div>
+                <Progress
+                    value={progressPercent}
+                    aria-label="规划进度"
+                    className="flex-1 h-1.5 bg-muted"
+                />
                 <span className="text-xs text-muted-foreground whitespace-nowrap">
                     {completed}/{total}
                 </span>

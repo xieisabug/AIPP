@@ -4,6 +4,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { ChevronRight } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { withConsent, type Consent } from "@/utils/consent";
@@ -110,12 +111,11 @@ export function MemberAccountMenu({ email, url, lastSync, onChanged }: Props) {
 
                     {profile?.capacity ? (
                         <div className="space-y-1.5">
-                            <div className="h-1 overflow-hidden rounded-full bg-muted">
-                                <div
-                                    className="h-full bg-primary"
-                                    style={{ width: Math.min(100, 100 * profile.used / profile.capacity) + "%" }}
-                                />
-                            </div>
+                            <Progress
+                                value={Math.min(100, (100 * profile.used) / profile.capacity)}
+                                aria-label="空间用量"
+                                className="h-1 bg-muted"
+                            />
                             <div className="flex justify-between text-xs text-muted-foreground tabular-nums">
                                 <span>空间用量</span>
                                 <span>
