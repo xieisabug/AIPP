@@ -4,6 +4,32 @@
     const preference = "aipp.crayon-christmas.snow";
     const red = "#a23720", green = "#315935", gold = "#d29920";
 
+    function prng(seed: number) {
+        return () => (seed = seed * 16807 % 2147483647) / 2147483647;
+    }
+
+    function mixHex(a: string, b: string, t: number) {
+        const k = Math.max(0, Math.min(1, t));
+        const pa = parseInt(a.slice(1), 16), pb = parseInt(b.slice(1), 16);
+        const r = Math.round(((pa >> 16) & 255) * (1 - k) + ((pb >> 16) & 255) * k);
+        const g = Math.round(((pa >> 8) & 255) * (1 - k) + ((pb >> 8) & 255) * k);
+        const bl = Math.round((pa & 255) * (1 - k) + (pb & 255) * k);
+        return `rgb(${r},${g},${bl})`;
+    }
+
+    function chalkOn(c: CanvasRenderingContext2D, rand: () => number, path: string, color: string, width: number, scatter = 1, passes = 12) {
+        const jitter = () => rand() - .5;
+        c.strokeStyle = color;
+        for (let i = 0; i < passes; i++) {
+            c.save();
+            c.translate(jitter() * width * .4 * scatter, jitter() * width * .42 * scatter);
+            c.globalAlpha = i === 0 ? .62 : .28;
+            c.lineWidth = width * (i === 0 ? .69 : rand() * .65 + .22);
+            c.stroke(new Path2D(path.replace(/[0-9]+/g, s => String(+s + jitter() * scatter * 2.6))));
+            c.restore();
+        }
+    }
+
     // Draw once in the same 241 × 370 coordinates used by the snow ledges.
     function drawTree() {
         const art = document.createElement("canvas");
@@ -12,20 +38,9 @@
         const c = art.getContext("2d")!;
         c.scale(2, 2);
         c.lineCap = c.lineJoin = "round";
-        let seed = 34711;
-        const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+        const random = prng(34711);
         const jitter = () => random() - .5;
-        function chalk(path: string, color: string, width: number, scatter = 1) {
-            c.strokeStyle = color;
-            for (let i = 0; i < 12; i++) {
-                c.save();
-                c.translate(jitter() * width * .4 * scatter, jitter() * width * .42 * scatter);
-                c.globalAlpha = i === 0 ? .62 : .28;
-                c.lineWidth = width * (i === 0 ? .69 : random() * .65 + .22);
-                c.stroke(new Path2D(path.replace(/[0-9]+/g, s => String(+s + jitter() * scatter * 2.6))));
-                c.restore();
-            }
-        }
+        const chalk = (path: string, color: string, width: number, scatter = 1) => chalkOn(c, random, path, color, width, scatter);
         function star(x: number, y: number, size: number, angle: number) {
             c.save();
             c.translate(x, y);
@@ -70,6 +85,363 @@
         return art;
     }
 
+    // Tileable paper-tooth, wax shade, and cotton-paper patterns built once per window.
+    type CrayonTextures = {
+        tooth: HTMLCanvasElement;
+        shade: HTMLCanvasElement;
+        paper: HTMLCanvasElement;
+    };
+    let cachedTextures: CrayonTextures | null = null;
+    function getCrayonTextures(): CrayonTextures {
+        if (cachedTextures) return cachedTextures;
+        const size = 128, coarseSize = 28;
+        const rand = prng(91813);
+        const grid = new Float32Array(coarseSize * coarseSize);
+        for (let i = 0; i < grid.length; i++) grid[i] = rand();
+        const sampleCoarse = (x: number, y: number) => {
+            const gx = (x / size) * coarseSize, gy = (y / size) * coarseSize;
+            const x0 = Math.floor(gx) % coarseSize, y0 = Math.floor(gy) % coarseSize;
+            const x1 = (x0 + 1) % coarseSize, y1 = (y0 + 1) % coarseSize;
+            const fx = gx - Math.floor(gx), fy = gy - Math.floor(gy);
+            const a = grid[y0 * coarseSize + x0] * (1 - fx) + grid[y0 * coarseSize + x1] * fx;
+            const b = grid[y1 * coarseSize + x0] * (1 - fx) + grid[y1 * coarseSize + x1] * fx;
+            return a * (1 - fy) + b * fy;
+        };
+
+        const make = (fill: (d: Uint8ClampedArray, x: number, y: number, idx: number) => void) => {
+            const cv = document.createElement("canvas");
+            cv.width = cv.height = size;
+            const ctx = cv.getContext("2d")!;
+            const img = ctx.createImageData(size, size);
+            for (let y = 0; y < size; y++) {
+                for (let x = 0; x < size; x++) {
+                    fill(img.data, x, y, (y * size + x) * 4);
+                }
+            }
+            ctx.putImageData(img, 0, 0);
+            return cv;
+        };
+
+        const tooth = make((d, x, y, idx) => {
+            const g = sampleCoarse(x, y) * .48 + rand() * .52;
+            // Dry paper valleys lift wax pigment off the stroke.
+            let cut = 0;
+            if (g < .14) cut = Math.round(178 + (.14 - g) * 560);
+            else if (g < .28) cut = Math.round(58 + (.28 - g) * 410);
+            d[idx] = d[idx + 1] = d[idx + 2] = 0;
+            d[idx + 3] = Math.min(244, cut);
+        });
+
+        const shade = make((d, x, y, idx) => {
+            const v = (sampleCoarse(x, y) * .35 + rand() * .65) - .5;
+            if (v > 0) {
+                d[idx] = 255; d[idx + 1] = 250; d[idx + 2] = 236;
+                d[idx + 3] = Math.round(v * 68);
+            } else {
+                d[idx] = 74; d[idx + 1] = 24; d[idx + 2] = 12;
+                d[idx + 3] = Math.round(-v * 72);
+            }
+        });
+
+        const paper = make((d, x, y, idx) => {
+            const g = sampleCoarse(x, y) * .5 + rand() * .5;
+            d[idx] = 138; d[idx + 1] = 94; d[idx + 2] = 58;
+            d[idx + 3] = g < .18 ? Math.round((.18 - g) * 58) : 0;
+        });
+
+        cachedTextures = { tooth, shade, paper };
+        return cachedTextures;
+    }
+
+    type LoopPoint = { x: number; y: number; nx: number; ny: number; s: number; isTop: boolean };
+
+    function sampleCapsulePerimeter(x: number, y: number, w: number, h: number, r: number): LoopPoint[] {
+        const pts: LoopPoint[] = [];
+        const rad = Math.max(4, Math.min(r, w / 2, h / 2));
+        let s = 0;
+        const pushLine = (x0: number, y0: number, x1: number, y1: number, nx: number, ny: number, isTop: boolean) => {
+            const len = Math.hypot(x1 - x0, y1 - y0);
+            if (len < 1) return;
+            const steps = Math.max(2, Math.round(len / 8));
+            for (let i = 0; i < steps; i++) {
+                const t = i / steps;
+                pts.push({ x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, nx, ny, s: s + len * t, isTop });
+            }
+            s += len;
+        };
+        const pushArc = (cx: number, cy: number, a0: number, a1: number) => {
+            const arcLen = Math.abs(a1 - a0) * rad;
+            const steps = Math.max(5, Math.round(arcLen / 6));
+            for (let i = 0; i < steps; i++) {
+                const a = a0 + (a1 - a0) * (i / steps);
+                const nx = Math.cos(a), ny = Math.sin(a);
+                pts.push({ x: cx + nx * rad, y: cy + ny * rad, nx, ny, s: s + arcLen * (i / steps), isTop: false });
+            }
+            s += arcLen;
+        };
+        pushLine(x + rad, y, x + w - rad, y, 0, -1, true);
+        pushArc(x + w - rad, y + rad, -Math.PI / 2, 0);
+        pushLine(x + w, y + rad, x + w, y + h - rad, 1, 0, false);
+        pushArc(x + w - rad, y + h - rad, 0, Math.PI / 2);
+        pushLine(x + w - rad, y + h, x + rad, y + h, 0, 1, false);
+        pushArc(x + rad, y + h - rad, Math.PI / 2, Math.PI);
+        pushLine(x, y + h - rad, x, y + rad, -1, 0, false);
+        pushArc(x + rad, y + rad, Math.PI, Math.PI * 1.5);
+        return pts;
+    }
+
+    function buildOrganicLoop(pts: LoopPoint[], amp: number, phase: number, offset = 0) {
+        const n = pts.length;
+        const shifted = new Array<{ x: number; y: number }>(n);
+        for (let i = 0; i < n; i++) {
+            const p = pts[i];
+            const topScale = p.isTop ? .55 : 1;
+            const wave = Math.sin(p.s * .035 + phase) * .54
+                + Math.sin(p.s * .091 + phase * 1.7 + 1.1) * .30
+                + Math.cos(p.s * .185 + phase * .6 + .4) * .16;
+            const d = offset + wave * amp * topScale;
+            shifted[i] = { x: p.x + p.nx * d, y: p.y + p.ny * d };
+        }
+        const path = new Path2D();
+        const last = shifted[n - 1], first = shifted[0];
+        path.moveTo((last.x + first.x) / 2, (last.y + first.y) / 2);
+        for (let i = 0; i < n; i++) {
+            const curr = shifted[i], next = shifted[(i + 1) % n];
+            path.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) / 2, (curr.y + next.y) / 2);
+        }
+        path.closePath();
+        return path;
+    }
+
+    function buildOrganicCircle(cx: number, cy: number, radius: number, amp: number, phase: number, steps = 40) {
+        const pts: { x: number; y: number }[] = [];
+        for (let i = 0; i < steps; i++) {
+            const a = (i / steps) * Math.PI * 2;
+            const r = radius + (Math.sin(a * 3 + phase) * .52 + Math.cos(a * 5 - phase * 1.4) * .31 + Math.sin(a * 7 + phase * .8) * .17) * amp;
+            pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+        }
+        const path = new Path2D();
+        const last = pts[steps - 1], first = pts[0];
+        path.moveTo((last.x + first.x) / 2, (last.y + first.y) / 2);
+        for (let i = 0; i < steps; i++) {
+            const curr = pts[i], next = pts[(i + 1) % steps];
+            path.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) / 2, (curr.y + next.y) / 2);
+        }
+        path.closePath();
+        return path;
+    }
+
+    function applyCrayonGrain(ctx: CanvasRenderingContext2D, width: number, height: number, seed: number,
+                              cx: number, cy: number, edgeStart: number, edgeSpan: number, interiorTooth = .055, shadeStrength = 34) {
+        const rand = prng(seed);
+        const img = ctx.getImageData(0, 0, width, height);
+        const d = img.data;
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) {
+                const idx = (y * width + x) * 4;
+                if (!d[idx + 3]) continue;
+                const grain = rand();
+                const shade = (rand() - .5) * shadeStrength;
+                d[idx] = Math.max(0, Math.min(255, d[idx] + shade));
+                d[idx + 1] = Math.max(0, Math.min(255, d[idx + 1] + shade));
+                d[idx + 2] = Math.max(0, Math.min(255, d[idx + 2] + shade));
+                const dist = Math.hypot(x - cx, y - cy);
+                const edge = edgeSpan > 0 ? Math.max(0, Math.min(1, (dist - edgeStart) / edgeSpan)) : 0;
+                const holeCut = interiorTooth + edge * .28;
+                const softCut = holeCut + .11 + edge * .12;
+                if (grain < holeCut) {
+                    d[idx + 3] = Math.round(d[idx + 3] * (edge > .15 ? grain * 1.7 : .28 + grain * 4.5));
+                } else if (grain < softCut) {
+                    d[idx + 3] = Math.round(d[idx + 3] * (.72 - edge * .18));
+                }
+            }
+        }
+        ctx.putImageData(img, 0, 0);
+    }
+
+    function drawSendButtonArt(kind: "send" | "stop"): string {
+        const size = 160;
+        const out = document.createElement("canvas");
+        out.width = out.height = size;
+        const octx = out.getContext("2d")!;
+        octx.scale(2, 2);
+        octx.lineCap = octx.lineJoin = "round";
+
+        // Soft warm shadow underneath the wax button (disc radius ~32.5 in 80x80).
+        octx.save();
+        octx.translate(.7, 2.8);
+        octx.fillStyle = "rgba(128, 42, 22, 0.14)";
+        octx.fill(buildOrganicCircle(40, 40, 32.2, 1.1, .4));
+        octx.restore();
+        octx.save();
+        octx.translate(.2, 1.4);
+        octx.fillStyle = "rgba(128, 42, 22, 0.09)";
+        octx.fill(buildOrganicCircle(40, 40, 31.8, .95, 1.2));
+        octx.restore();
+
+        // Layer 1: hand-colored crimson crayon disc with diagonal hatching + outer chalk rim.
+        const disc = document.createElement("canvas");
+        disc.width = disc.height = size;
+        const dc = disc.getContext("2d")!;
+        dc.scale(2, 2);
+        dc.lineCap = dc.lineJoin = "round";
+        const rand = prng(kind === "send" ? 51209 : 77419);
+        const jitter = () => rand() - .5;
+        const baseColor = kind === "send" ? "#a53821" : "#95311c";
+        const lightColor = kind === "send" ? "#c44f30" : "#b24227";
+        const deepColor = kind === "send" ? "#842917" : "#752212";
+
+        const bodyLoop = buildOrganicCircle(40, 40, 31.8, 1.2, kind === "send" ? .6 : 1.9);
+        dc.save();
+        dc.globalAlpha = .86;
+        dc.fillStyle = baseColor;
+        dc.fill(bodyLoop);
+
+        // Diagonal back-and-forth crayon strokes inside the disc.
+        dc.clip(buildOrganicCircle(40, 40, 32.6, 1.25, kind === "send" ? 1.1 : 2.3));
+        for (const [angle, spacing, alpha, width] of [[-.56, 3.2, .36, 4.8], [-.40, 4.4, .24, 3.6]] as const) {
+            dc.save();
+            dc.translate(40, 40);
+            dc.rotate(angle);
+            for (let y = -36; y <= 36; y += spacing) {
+                const tone = y < -9 ? lightColor : y > 11 ? deepColor : red;
+                dc.strokeStyle = tone;
+                dc.globalAlpha = alpha * (.82 + rand() * .38);
+                dc.lineWidth = width * (.72 + rand() * .46);
+                dc.beginPath();
+                const y0 = y + jitter() * 1.8;
+                const yc = y + jitter() * 2.3;
+                const y1 = y + jitter() * 1.8;
+                dc.moveTo(-38, y0);
+                dc.quadraticCurveTo(jitter() * 7, yc, 38, y1);
+                dc.stroke();
+            }
+            dc.restore();
+        }
+        // Subtle warm gold crayon gleam along the upper-left arc.
+        dc.strokeStyle = gold;
+        for (let i = 0; i < 4; i++) {
+            dc.globalAlpha = .17 + rand() * .09;
+            dc.lineWidth = 2.3 + rand() * 1.5;
+            dc.beginPath();
+            dc.arc(39.4 + jitter() * 1.6, 39.4 + jitter() * 1.6, 25.2 + jitter() * 2.4, Math.PI * 1.06, Math.PI * 1.46);
+            dc.stroke();
+        }
+        dc.restore();
+
+        // Multi-pass hand-sketched outer crayon contour.
+        for (let i = 0; i < 12; i++) {
+            dc.save();
+            dc.translate(jitter() * 1.6, jitter() * 1.6);
+            dc.strokeStyle = i % 3 === 0 ? deepColor : i % 3 === 1 ? red : lightColor;
+            dc.globalAlpha = i === 0 ? .52 : .24 + rand() * .15;
+            dc.lineWidth = i === 0 ? 2.7 : 1.4 + rand() * 2.2;
+            dc.stroke(buildOrganicCircle(40, 40, 32.1 + jitter() * 1.2, 1.3, i * .9 + .3));
+            dc.restore();
+        }
+        // Extra dry-crayon end-loop flick on the rim for authentic handmade character.
+        dc.save();
+        dc.strokeStyle = deepColor;
+        dc.globalAlpha = .36;
+        dc.lineWidth = 1.7;
+        dc.beginPath();
+        dc.arc(40.5, 39.8, 32.8, -1.15, -.28);
+        dc.stroke();
+        dc.restore();
+
+        applyCrayonGrain(dc, size, size, kind === "send" ? 61091 : 88231, 80, 80, 56, 12, .055, 36);
+        octx.drawImage(disc, 0, 0, 80, 80);
+
+        // Stop state adds a delicate hand-drawn warm gold crayon dashed halo around the rim.
+        if (kind === "stop") {
+            const halo = document.createElement("canvas");
+            halo.width = halo.height = size;
+            const hc = halo.getContext("2d")!;
+            hc.scale(2, 2);
+            hc.lineCap = hc.lineJoin = "round";
+            const hrand = prng(43917);
+            const hj = () => hrand() - .5;
+            for (let k = 0; k < 10; k++) {
+                const a0 = (k / 10) * Math.PI * 2 + .08 + hj() * .07;
+                const a1 = a0 + .34 + hj() * .06;
+                for (let p = 0; p < 5; p++) {
+                    hc.strokeStyle = p === 0 ? gold : "#b97f18";
+                    hc.globalAlpha = p === 0 ? .56 : .25;
+                    hc.lineWidth = 1.4 + hrand() * 1.2;
+                    hc.beginPath();
+                    hc.arc(40 + hj() * .8, 40 + hj() * .8, 36.4 + hj() * .7, a0, a1);
+                    hc.stroke();
+                }
+            }
+            applyCrayonGrain(hc, size, size, 43991, 80, 80, 66, 12, .12, 22);
+            octx.drawImage(halo, 0, 0, 80, 80);
+        }
+
+        // Layer 2: hand-drawn cream chalk icon (upward arrow for send, rounded square for stop).
+        const icon = document.createElement("canvas");
+        icon.width = icon.height = size;
+        const ic = icon.getContext("2d")!;
+        ic.scale(2, 2);
+        ic.lineCap = ic.lineJoin = "round";
+        const irand = prng(kind === "send" ? 31415 : 27182);
+        if (kind === "send") {
+            chalkOn(ic, irand, "M40 55Q39 40 40 25", "#f3e6cf", 5.2, .68, 5);
+            chalkOn(ic, irand, "M27 38Q34 31 40 24Q46 31 53 38", "#f3e6cf", 5.2, .68, 5);
+            chalkOn(ic, irand, "M40 55Q40 40 40 25", "#fffef9", 4.3, .54, 9);
+            chalkOn(ic, irand, "M27 38Q34 31 40 24Q46 31 53 38", "#fffef9", 4.3, .54, 9);
+        } else {
+            // Hand-colored cream chalk rounded square.
+            ic.save();
+            ic.fillStyle = "#fffef9";
+            ic.globalAlpha = .86;
+            ic.beginPath();
+            ic.roundRect(29.5, 29.5, 21, 21, 4.5);
+            ic.fill();
+            ic.restore();
+            chalkOn(ic, irand, "M31 34L49 32M30 41L50 39M31 47L49 46", "#fffef9", 4.6, .5, 4);
+            chalkOn(ic, irand, "M34 29Q40 28 46 29Q51 30 51 35Q52 40 51 46Q50 51 45 51Q40 52 34 51Q29 50 29 45Q28 40 29 35Q29 29 34 29", "#fffef9", 3.3, .5, 8);
+        }
+        applyCrayonGrain(ic, size, size, kind === "send" ? 19283 : 98213, 80, 80, 120, 0, .065, 16);
+        octx.drawImage(icon, 0, 0, 80, 80);
+
+        return out.toDataURL("image/png");
+    }
+
+    function drawAddRingArt(body: string, core: string, seed: number): string {
+        const size = 80;
+        const cv = document.createElement("canvas");
+        cv.width = cv.height = size;
+        const c = cv.getContext("2d")!;
+        c.scale(2, 2);
+        c.lineCap = c.lineJoin = "round";
+        const rand = prng(seed);
+        const jitter = () => rand() - .5;
+        for (let i = 0; i < 10; i++) {
+            c.save();
+            c.translate(jitter() * 1.1, jitter() * 1.1);
+            c.strokeStyle = i < 3 ? core : body;
+            c.globalAlpha = i === 0 ? .55 : .25 + rand() * .16;
+            c.lineWidth = i < 2 ? 1.6 : 1.15 + rand() * 1.65;
+            c.stroke(buildOrganicCircle(20, 20, 17.5 + jitter() * .75, .85, i * 1.1 + .4, 28));
+            c.restore();
+        }
+        applyCrayonGrain(c, size, size, seed + 17, 40, 40, 29, 9, .1, 26);
+        return cv.toDataURL("image/png");
+    }
+
+    type ButtonAssets = { send: string; stop: string; addIdle: string; addHover: string };
+    let cachedButtonAssets: ButtonAssets | null = null;
+    function getButtonAssets(): ButtonAssets {
+        if (cachedButtonAssets) return cachedButtonAssets;
+        cachedButtonAssets = {
+            send: drawSendButtonArt("send"),
+            stop: drawSendButtonArt("stop"),
+            addIdle: drawAddRingArt("#b37356", "#8f5139", 14091),
+            addHover: drawAddRingArt(red, "#822917", 14197),
+        };
+        return cachedButtonAssets;
+    }
+
     // Each strip carries a local snow height profile. Only a full strip slides.
     function ledge(x0:number, y0:number, cx:number, cy:number, x1:number, y1:number,
                    start:number, end:number, depth:number, limit:number) {
@@ -88,8 +460,16 @@
     const random = Math.random;
     const clamp = (value:number, max:number) => Math.max(0, Math.min(max, value));
 
-    function scene(canvas: HTMLCanvasElement, main: HTMLElement, capsule: HTMLElement, input: HTMLElement) {
+    function scene(canvas: HTMLCanvasElement, frameCanvas: HTMLCanvasElement, main: HTMLElement, capsule: HTMLElement, input: HTMLElement) {
         const ctx = canvas.getContext("2d")!;
+        const fctx = frameCanvas.getContext("2d")!;
+        const scratch = document.createElement("canvas");
+        const sctx = scratch.getContext("2d")!;
+        const textures = getCrayonTextures();
+        const toothPattern = sctx.createPattern(textures.tooth, "repeat");
+        const shadePattern = sctx.createPattern(textures.shade, "repeat");
+        const paperPattern = fctx.createPattern(textures.paper, "repeat");
+        const assets = getButtonAssets();
         const art = drawTree();
         const strips = [
             ledge(64,24,72,10,109,35,.01,.92,2.6,8),
@@ -109,6 +489,161 @@
         let time = 0, nextSlide = 2, sentAt = -2, frame = 0, last = 0;
         let active = false, visible = false, snow = true;
         let flakes: ReturnType<typeof spawn>[] = [];
+
+        // Input-box crayon frame state (redrawn only on resize or focus/hover change).
+        const pad = 10;
+        let boxW = 0, boxH = 0, frameRatio = 1;
+        let focused = capsule.matches(":focus-within"), hovered = capsule.matches(":hover");
+        let focusMix = focused ? 1 : hovered ? .35 : 0;
+        let focusRaf = 0, focusLast = 0;
+
+        function paintInputFrame() {
+            if (!active || boxW <= 0 || boxH <= 0) return;
+            const cw = boxW + pad * 2, ch = boxH + pad * 2;
+            const pw = Math.ceil(cw * frameRatio), ph = Math.ceil(ch * frameRatio);
+            if (frameCanvas.width !== pw || frameCanvas.height !== ph) {
+                frameCanvas.width = pw;
+                frameCanvas.height = ph;
+                fctx.setTransform(frameRatio, 0, 0, frameRatio, 0, 0);
+            }
+            if (scratch.width !== pw || scratch.height !== ph) {
+                scratch.width = pw;
+                scratch.height = ph;
+                sctx.setTransform(frameRatio, 0, 0, frameRatio, 0, 0);
+            }
+            fctx.clearRect(0, 0, cw, ch);
+            const r = Math.min(28, boxH / 2);
+            const pts = sampleCapsulePerimeter(pad + 1.5, pad + 1.5, boxW - 3, boxH - 3, Math.max(4, r - 1.5));
+            const baseLoop = buildOrganicLoop(pts, .85, .55, 0);
+
+            // Soft warm paper lift shadow underneath.
+            fctx.save();
+            fctx.translate(0, 2.3);
+            fctx.fillStyle = `rgba(130, 74, 42, ${(0.055 + focusMix * 0.03).toFixed(3)})`;
+            fctx.fill(baseLoop);
+            fctx.restore();
+            fctx.save();
+            fctx.translate(0, 1.1);
+            fctx.fillStyle = "rgba(130, 82, 48, 0.04)";
+            fctx.fill(baseLoop);
+            fctx.restore();
+
+            // Opaque cream drawing-paper fill with delicate warm fiber texture.
+            fctx.save();
+            fctx.fillStyle = "#fffef9";
+            fctx.fill(baseLoop);
+            fctx.clip(baseLoop);
+            if (paperPattern) {
+                fctx.fillStyle = paperPattern;
+                fctx.fillRect(pad - 2, pad - 2, boxW + 4, boxH + 4);
+            }
+            const rimShade = fctx.createLinearGradient(0, pad + boxH - 14, 0, pad + boxH);
+            rimShade.addColorStop(0, "rgba(162, 55, 32, 0)");
+            rimShade.addColorStop(1, `rgba(162, 55, 32, ${(0.028 + focusMix * 0.022).toFixed(3)})`);
+            fctx.fillStyle = rimShade;
+            fctx.fillRect(pad, pad + boxH - 14, boxW, 16);
+            fctx.restore();
+
+            // Multi-pass waxy crayon border drawn to scratch, then textured with dry paper tooth.
+            sctx.clearRect(0, 0, cw, ch);
+            sctx.globalCompositeOperation = "source-over";
+            sctx.lineCap = sctx.lineJoin = "round";
+
+            const underColor = mixHex("#cca07c", "#c8653f", focusMix);
+            const bodyColorA = mixHex("#b36f52", red, focusMix);
+            const bodyColorB = mixHex("#a15b40", "#b8452a", focusMix);
+            const coreColor = mixHex("#8c4f38", "#822917", focusMix);
+
+            const brand = prng(241225);
+            const bj = () => brand() - .5;
+
+            // Soft waxy under-rub passes.
+            for (let i = 0; i < 3; i++) {
+                sctx.save();
+                sctx.translate(bj() * 1.9, bj() * 1.9);
+                sctx.strokeStyle = i === 2 && focusMix > .15 ? gold : underColor;
+                sctx.globalAlpha = i === 2 && focusMix > .15 ? .18 * focusMix : .16 + brand() * .08;
+                sctx.lineWidth = 3.8 + brand() * 1.4;
+                sctx.stroke(buildOrganicLoop(pts, 1.32, .9 + i * 1.4, bj() * 1.25));
+                sctx.restore();
+            }
+
+            // Primary layered crayon strokes with individual weaving fibers.
+            for (let i = 0; i < 8; i++) {
+                sctx.save();
+                sctx.translate(bj() * 1.65, bj() * 1.65);
+                sctx.strokeStyle = i % 2 === 0 ? bodyColorA : bodyColorB;
+                sctx.globalAlpha = (.25 + brand() * .16) * (.94 + focusMix * .16);
+                sctx.lineWidth = (2.1 + brand() * 1.65) * (.95 + focusMix * .10);
+                sctx.stroke(buildOrganicLoop(pts, 1.12, 1.7 + i * 1.13, bj() * 1.1));
+                sctx.restore();
+            }
+
+            // Crisp wax-core passes (subtle broken drag on one pass for authentic crayon feel).
+            for (let i = 0; i < 3; i++) {
+                sctx.save();
+                sctx.translate(bj() * .95, bj() * .95);
+                sctx.strokeStyle = coreColor;
+                sctx.globalAlpha = (.30 + brand() * .16) * (.90 + focusMix * .20);
+                sctx.lineWidth = 1.1 + brand() * .8;
+                if (i === 2) sctx.setLineDash([22, 6, 38, 5, 16, 4]);
+                sctx.stroke(buildOrganicLoop(pts, .76, 3.1 + i * 1.7, bj() * .6));
+                sctx.restore();
+            }
+
+            // Modulate wax pigment shade and punch dry-paper tooth holes into only the strokes.
+            if (shadePattern) {
+                sctx.globalCompositeOperation = "source-atop";
+                sctx.globalAlpha = 1;
+                sctx.fillStyle = shadePattern;
+                sctx.fillRect(0, 0, cw, ch);
+            }
+            if (toothPattern) {
+                sctx.globalCompositeOperation = "destination-out";
+                sctx.globalAlpha = 1;
+                sctx.fillStyle = toothPattern;
+                sctx.fillRect(0, 0, cw, ch);
+            }
+            sctx.globalCompositeOperation = "source-over";
+
+            fctx.drawImage(scratch, 0, 0, cw, ch);
+        }
+
+        function stepFocus(now: number) {
+            focusRaf = 0;
+            if (!active) return;
+            const target = focused ? 1 : hovered ? .35 : 0;
+            const dt = focusLast ? Math.min(.05, (now - focusLast) / 1000) : .016;
+            focusLast = now;
+            if (motion.matches) {
+                focusMix = target;
+                paintInputFrame();
+                return;
+            }
+            const diff = target - focusMix;
+            if (Math.abs(diff) < .015) {
+                focusMix = target;
+                paintInputFrame();
+                return;
+            }
+            focusMix += diff * Math.min(1, dt * 14);
+            paintInputFrame();
+            focusRaf = requestAnimationFrame(stepFocus);
+        }
+
+        function kickFocus() {
+            const target = focused ? 1 : hovered ? .35 : 0;
+            if (Math.abs(target - focusMix) < .01) return;
+            if (motion.matches) {
+                focusMix = target;
+                paintInputFrame();
+                return;
+            }
+            if (!focusRaf) {
+                focusLast = 0;
+                focusRaf = requestAnimationFrame(stepFocus);
+            }
+        }
 
         function spawn(initial: boolean) {
             const z = random()**1.5;
@@ -308,15 +843,49 @@
             if (snow) animate(dt);
         }
 
+        function clearFrameState() {
+            cancelAnimationFrame(focusRaf);
+            focusRaf = 0;
+            frameCanvas.hidden = true;
+            delete input.dataset.crayonFrame;
+            input.style.removeProperty("--crayon-add-ring");
+            input.style.removeProperty("--crayon-add-ring-hover");
+        }
+
         function layout() {
             cancelAnimationFrame(frame);
             frame = last = 0;
             active = root.matches(".theme-" + theme + ":not(.dark)");
             canvas.hidden = !active;
-            if (!active) return;
+            if (!active) {
+                clearFrameState();
+                return;
+            }
             snow = (localStorage.getItem(preference) ?? (motion.matches ? "off" : "on")) === "on";
             const box = capsule.getBoundingClientRect();
             const base = input.getBoundingClientRect();
+            const ratio = Math.min(2, window.devicePixelRatio || 1);
+
+            // Position & paint the hand-drawn crayon frame around the input capsule.
+            if (box.width > 8 && box.height > 8) {
+                boxW = box.width;
+                boxH = box.height;
+                frameRatio = ratio;
+                frameCanvas.hidden = false;
+                Object.assign(frameCanvas.style, {
+                    left: box.left - base.left - pad + "px",
+                    top: box.top - base.top - pad + "px",
+                    width: boxW + pad * 2 + "px",
+                    height: boxH + pad * 2 + "px",
+                });
+                paintInputFrame();
+                input.dataset.crayonFrame = "ready";
+                input.style.setProperty("--crayon-add-ring", `url("${assets.addIdle}")`);
+                input.style.setProperty("--crayon-add-ring-hover", `url("${assets.addHover}")`);
+            } else {
+                clearFrameState();
+            }
+
             const viewport = (scroll ?? main).getBoundingClientRect();
             const origin = viewport.top;
             width = viewport.width;
@@ -329,7 +898,6 @@
                 canvas.hidden = true;
                 return;
             }
-            const ratio = Math.min(2,window.devicePixelRatio || 1);
             const w = Math.ceil(width*ratio), h = Math.ceil((top+5)*ratio);
             if (canvas.width !== w || canvas.height !== h) {
                 canvas.width = w;
@@ -363,9 +931,7 @@
                 treeX = (width-241*scale)/2;
                 treeY = (top-370*scale)/2+16;
             } else {
-                scale = Math.max(0,Math.min(.18,(box.left-viewport.left-18)/241,(top-15)/370));
-                treeX = 8;
-                treeY = top-370*scale+4;
+                scale = 0;
             }
             if (snow && !flakes.length) {
                 flakes = Array.from({length: Math.min(250,Math.round(width*top/1900)+18)}, () => spawn(true));
@@ -374,6 +940,22 @@
         }
         function onSend() {
             if (active && visible && snow && !document.hidden) sentAt = time;
+        }
+        function onFocusIn() {
+            focused = true;
+            kickFocus();
+        }
+        function onFocusOut(e: FocusEvent) {
+            focused = capsule.contains(e.relatedTarget as Node | null) || capsule.matches(":focus-within");
+            kickFocus();
+        }
+        function onMouseEnter() {
+            hovered = true;
+            kickFocus();
+        }
+        function onMouseLeave() {
+            hovered = false;
+            kickFocus();
         }
         const sizes = new ResizeObserver(layout);
         [main, input, capsule].forEach(element => sizes.observe(element));
@@ -396,6 +978,10 @@
         }
         scroll?.addEventListener("scroll",scrollHint);
         input.addEventListener("aipp:input-sent",onSend);
+        capsule.addEventListener("focusin",onFocusIn);
+        capsule.addEventListener("focusout",onFocusOut);
+        capsule.addEventListener("mouseenter",onMouseEnter);
+        capsule.addEventListener("mouseleave",onMouseLeave);
         document.addEventListener("visibilitychange",layout);
         motion.addEventListener("change",layout);
         window.addEventListener("storage",preferenceChanged);
@@ -404,12 +990,17 @@
         return () => {
             active = visible = false;
             cancelAnimationFrame(frame);
+            clearFrameState();
             sizes.disconnect();
             changes.disconnect();
             visibility.disconnect();
             main.style.removeProperty("--crayon-clearance");
             scroll?.removeEventListener("scroll",scrollHint);
             input.removeEventListener("aipp:input-sent",onSend);
+            capsule.removeEventListener("focusin",onFocusIn);
+            capsule.removeEventListener("focusout",onFocusOut);
+            capsule.removeEventListener("mouseenter",onMouseEnter);
+            capsule.removeEventListener("mouseleave",onMouseLeave);
             document.removeEventListener("visibilitychange",layout);
             motion.removeEventListener("change",layout);
             window.removeEventListener("storage",preferenceChanged);
@@ -418,17 +1009,74 @@
     }
 
     const Decoration = React.memo(function Decoration() {
-        const ref = React.useRef<HTMLCanvasElement>(null);
+        const snowRef = React.useRef<HTMLCanvasElement>(null);
+        const frameRef = React.useRef<HTMLCanvasElement>(null);
         React.useLayoutEffect(() => {
-            const canvas = ref.current!;
-            const main = canvas.closest<HTMLElement>('[data-theme-slot="chat-main"]');
-            const input = canvas.closest<HTMLElement>('[data-theme-slot="input-area"]');
+            const snowCanvas = snowRef.current!;
+            const frameCanvas = frameRef.current!;
+            const main = snowCanvas.closest<HTMLElement>('[data-theme-slot="chat-main"]');
+            const input = snowCanvas.closest<HTMLElement>('[data-theme-slot="input-area"]');
             const capsule = input?.querySelector<HTMLElement>('[data-theme-slot="input-area-container"]');
-            if (main && input && capsule) return scene(canvas,main,capsule,input);
+            if (main && input && capsule) return scene(snowCanvas, frameCanvas, main, capsule, input);
         }, []);
-        return React.createElement("canvas", { ref, "aria-hidden": true, className: "crayon-snow",
-            style: { position: "absolute", pointerEvents: "none", zIndex: 1 } });
+        return React.createElement(
+            React.Fragment,
+            null,
+            React.createElement("canvas", {
+                ref: frameRef,
+                "aria-hidden": true,
+                className: "crayon-input-frame",
+                style: { position: "absolute", pointerEvents: "none", zIndex: 0 },
+            }),
+            React.createElement("canvas", {
+                ref: snowRef,
+                "aria-hidden": true,
+                className: "crayon-snow",
+                style: { position: "absolute", pointerEvents: "none", zIndex: 2 },
+            }),
+        );
     });
+
+    function renderSendButtonVisual(context?: Record<string, unknown>) {
+        const activeTheme = context && typeof context.activeTheme === "string" ? context.activeTheme : "";
+        if (activeTheme !== theme) return null;
+        const hasDraft = Boolean(
+            (typeof context?.inputText === "string" && context.inputText.trim()) ||
+            (typeof context?.fileCount === "number" && context.fileCount > 0),
+        );
+        const isStop = Boolean(context?.isResponding) && !hasDraft;
+        const placement = context?.placement === "top" ? "top" : "bottom";
+        const isMobile = Boolean(context?.isMobile);
+        const size = placement === "top" ? 40 : isMobile ? 54 : 68;
+        const assets = getButtonAssets();
+        return React.createElement(
+            "span",
+            {
+                className: `crayon-send-button-visual ${isStop ? "responding" : "idle"}`,
+                "data-aipp-slot": isStop ? "crayon-stop-visual" : "crayon-send-visual",
+                style: {
+                    width: size,
+                    height: size,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                    pointerEvents: "none",
+                },
+            },
+            React.createElement("img", {
+                src: isStop ? assets.stop : assets.send,
+                alt: "",
+                draggable: false,
+                style: {
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "contain",
+                    userSelect: "none",
+                },
+            }),
+        );
+    }
 
     function SnowSetting() {
         const [enabled, setEnabled] = React.useState(() =>
@@ -448,7 +1096,7 @@
         onPluginLoad(api: SystemApi) {
             api.registerTheme({
                 id: theme, label: "蜡笔圣诞", mode: "light",
-                description: "奶油纸上的丝带圣诞树。雪落在树梢和输入框上，发送消息时轻轻吹散。",
+                description: "奶油纸上的丝带圣诞树，搭配蜡笔画笔质感的输入框与发送按钮。雪落在树梢和输入框上，发送消息时轻轻吹散。",
                 variables: {
                     background: "48 54% 96%", foreground: "22 28% 21%",
                     card: "48 68% 98%", "card-foreground": "22 28% 21%",
@@ -488,16 +1136,96 @@
 }
 :scope [data-theme-slot="input-area-container"] {
   background-color: #fffef9;
-  border-color: #d2bfaa;
+  border-color: #c79a7d;
   opacity: 1;
 }
-:scope [data-theme-slot="input-area-container"]:focus-within { border-color: #a65a44; }
+:scope .bottom [data-theme-slot="input-area-container"] {
+  box-shadow: 0 2px 6px rgba(130, 82, 48, 0.08), inset 0 0 0 1px rgba(207, 168, 136, 0.35);
+}
+:scope [data-theme-slot="input-area-container"]:focus-within {
+  border-color: #a23720;
+}
+:scope .bottom [data-theme-slot="input-area-container"]:focus-within {
+  box-shadow: 0 3px 10px rgba(162, 55, 32, 0.12), inset 0 0 0 1px rgba(162, 55, 32, 0.28);
+}
+:scope .top [data-theme-slot="input-area-textarea"] {
+  border-bottom-color: #c79a7d;
+}
+:scope .top [data-theme-slot="input-area-textarea"]:focus {
+  border-bottom-color: #a23720;
+}
+:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-container"] {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  z-index: 1;
+}
+:scope [data-theme-slot="input-area-textarea"] {
+  background-color: transparent;
+}
+:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"] {
+  border-color: transparent !important;
+  background-color: transparent;
+  background-image: var(--crayon-add-ring);
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  z-index: 3;
+  transition: transform 0.16s ease, filter 0.16s ease, color 0.16s ease;
+}
+:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:hover:not(:disabled) {
+  background-image: var(--crayon-add-ring-hover);
+  color: #a23720;
+  transform: scale(1.07) rotate(-4deg);
+}
+:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:hover:not(:disabled) svg {
+  color: #a23720;
+}
+:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:active:not(:disabled) {
+  transform: scale(0.95);
+}
+:scope [data-aipp-slot="chat-input-send-button"][data-custom-visual="true"] {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: visible;
+  z-index: 3;
+}
+:scope .crayon-send-button-visual {
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), filter 0.18s ease;
+}
+:scope [data-aipp-slot="chat-input-send-button"][data-custom-visual="true"]:hover:not(:disabled) .crayon-send-button-visual {
+  animation: none;
+  transform: scale(1.07) rotate(-3deg);
+  filter: drop-shadow(0 4px 8px rgba(130, 41, 23, 0.22));
+}
+:scope [data-aipp-slot="chat-input-send-button"][data-custom-visual="true"]:active:not(:disabled) .crayon-send-button-visual {
+  animation: none;
+  transform: scale(0.94) rotate(1.5deg);
+}
+:scope .crayon-send-button-visual.responding {
+  animation: crayon-stop-breathe 2.2s ease-in-out infinite;
+}
+@keyframes crayon-stop-breathe {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  50% { transform: scale(1.04) rotate(-2deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :scope .crayon-send-button-visual,
+  :scope .crayon-send-button-visual.responding,
+  :scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"] {
+    transition: none;
+    animation: none;
+  }
+}
 :scope .user-message { color: #653224; background-color: #f2e7db; }
 `
             });
         }
-        renderSlot(id: string) {
-            return id === "crayon-snow" ? React.createElement(Decoration) : null;
+        renderSlot(id: string, context?: Record<string, unknown>) {
+            if (id === "crayon-snow") return React.createElement(Decoration);
+            if (id === "crayon-send-button") return renderSendButtonVisual(context);
+            return null;
         }
         renderView(id: string) {
             return id === "crayon-settings" ? React.createElement(SnowSetting) : null;
