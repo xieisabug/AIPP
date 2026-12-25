@@ -26,7 +26,7 @@ function Transcript({ running, calls, messages = history, live = [liveReport], i
 }) {
     const rows = useButlerTranscript({ conversationId, compact: true, running, messages, calls, activities: observed, interactions });
     return rows.map(row => {
-        if (row.message_type === "user") return <div key={row.id}>{row.content}</div>;
+        if (row.message_type === "user" || row.message_type === "error") return <div key={row.id}>{row.content}</div>;
         if (row.message_type === "butler_report") return <ReportBubble key={row.id} text={row.content} />;
         if (row.message_type === "butler_processing") return <div key={row.id} role="status">
             <LiveReportBubbles reports={live} published={row.butler_published_reports} />
@@ -36,6 +36,29 @@ function Transcript({ running, calls, messages = history, live = [liveReport], i
 }
 
 afterEach(() => vi.useRealTimers());
+
+it("should keep a native progress report before the failure when the turn ends and when reopened", () => {
+    vi.useFakeTimers();
+    const activity: AgentActivityEvent = {
+        conversation_id: conversationId, response_message_id: 2, agent_kind: "claude_sdk", item_id: "tool-1",
+        sequence: 1, kind: "tool", status: "success", title: "mcp__aipp__aipp_t331_report_progress",
+        input: { text }, started_at: new Date(3).toISOString(),
+    };
+    const props = { calls: new Map<number, MCPToolCallUpdateEvent>(), activities: new Map([[activity.item_id, activity]]) };
+    const failure = { ...message(2, "error", "执行失败"), finish_time: new Date(4) };
+    const messages = [history[0], failure];
+    const expected = [history[0].content, text, failure.content];
+    const view = render(<Transcript {...props} running />);
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    view.rerender(<Transcript {...props} running={false} messages={messages} />);
+    act(() => vi.advanceTimersByTime(2000));
+    expect(Array.from(view.container.children, row => row.textContent)).toEqual(expected);
+    view.unmount();
+
+    const saved: InteractionRow = { kind: "report", id: 1, anchor: 2, request_id: "first", occurred_ms: 3, request: { text } };
+    const reopened = render(<Transcript {...props} running={false} messages={messages} interactions={[saved]} />);
+    expect(Array.from(reopened.container.children, row => row.textContent)).toEqual(expected);
+});
 
 it("should show the pre-tool answer once the silent turn settles and when opening its saved history", () => {
     vi.useFakeTimers();

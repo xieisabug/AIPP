@@ -13,6 +13,17 @@ const display = (messages: Message[], posts: PeerPost[]) =>
     withPeerTimeline(messages, new Set(), posts, 20).map(m => m.butler_posts?.map(p => p.id) ?? m.content);
 
 describe("Butler peer timeline", () => {
+    it("should keep an older error without a finish time in place and hide it after a successful retry", () => {
+        const user = raw(1, "user", "请复核");
+        const error = { ...raw(2, "error", "执行失败"), finish_time: null };
+        const posts = [post(10, 2, false, 30, 3)];
+        expect(display([user, error], posts)).toEqual(["请复核", "执行失败", [10]]);
+
+        const retry = { ...raw(4, "response", "已复核"), finish_time: at(6) };
+        expect(display([user, { ...error, isSupersededError: true }, retry], [post(11, 4, false, 30, 5)]))
+            .toEqual(["请复核", [11], "已复核"]);
+    });
+
     it("should append a transient processing row without changing stored history", () => {
         const messages = [raw(1,"user","请确认")];
         const active = withButlerProcessing(messages,20,true);

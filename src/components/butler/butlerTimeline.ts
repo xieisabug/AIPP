@@ -134,14 +134,13 @@ export function withPeerTimeline(messages: Message[], unpublished: Set<number>, 
             live?.content ?? storedCallContent(call), call.call_id, call.tool_name === "ask_user_question", live);
     }
     const visible = butlerTranscript(messages, unpublished, questionIds, calls, reports, ownerRows, positionedCalls, toolOwners);
-    // Replies become public when they finish. Tools and peer posts can occur anywhere between
-    // the start and finish of the same native response. Use its position only to break ties.
+    // 失败时原回复会改为 error，创建时间仍是开工时间。成功和失败都按结束时间展示。
     const entries: Array<{ time: number; position: number; message?: Message; post?: PeerPost }> = [];
     for (const message of [...visible, ...otherRows]) {
         const event = message.message_type === "butler_report" || message.message_type === "butler_interaction";
         const anchor = positions.get(event ? message.parent_id! : message.id);
         const owner = anchor == null ? undefined : messages[anchor];
-        const reply = message.message_type === "response" || message.message_type === "assistant";
+        const reply = message.message_type === "response" || message.message_type === "assistant" || message.message_type === "error";
         const stamp = (reply && message.finish_time) || message.created_time;
         const time = stamp ? parseGroupTime(stamp).getTime() : NaN;
         const start = owner?.created_time ? parseGroupTime(owner.created_time).getTime() : NaN;
