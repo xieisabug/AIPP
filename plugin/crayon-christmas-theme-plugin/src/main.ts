@@ -30,8 +30,15 @@
         }
     }
 
-    // Draw once in the same 241 × 370 coordinates used by the snow ledges.
-    function drawTree() {
+    // Draw once per color mode in the same 241 × 370 coordinates used by the snow ledges.
+    const cachedTrees: Partial<Record<"light" | "dark", HTMLCanvasElement>> = {};
+    function drawTree(darkMode: boolean) {
+        const key = darkMode ? "dark" : "light";
+        if (cachedTrees[key]) return cachedTrees[key]!;
+        const treeRed = darkMode ? "#db5b3e" : red;
+        const treeGreen = darkMode ? "#4e8d58" : green;
+        const treeGold = darkMode ? "#f3c046" : gold;
+        const trunk = darkMode ? "#a6452b" : "#822917";
         const art = document.createElement("canvas");
         art.width = 482;
         art.height = 740;
@@ -46,43 +53,110 @@
             c.translate(x, y);
             c.rotate(angle);
             c.scale(size / 24, size / 24);
-            chalk("M12 1L18 25L1 10L26 8L5 24Z", gold, 3);
+            chalk("M12 1L18 25L1 10L26 8L5 24Z", treeGold, darkMode ? 3.2 : 3);
             c.restore();
         }
-        chalk("M115 323L109 356L130 354L125 326L119 353L121 333", "#822917", 7);
-        chalk("M112 47C110 73 94 75 100 89Q104 94 116 83", red, 5);
-        chalk("M131 79C168 106 60 116 74 135C89 155 174 98 151 96M134 84C152 104 77 114 83 134Q94 144 140 112", red, 5, 1.4);
-        chalk("M88 125Q55 154 114 137C174 116 181 120 163 147C133 184 46 174 47 201C48 226 155 182 179 157", red, 5.5, 1.6);
-        chalk("M169 130C163 165 42 181 57 201C72 221 194 170 172 154M58 183C7 232 117 211 161 175", red, 3, 1.6);
-        chalk("M75 210C29 224 15 252 53 256C83 259 227 204 186 184M53 222C6 275 178 217 181 189", red, 5, 1.4);
-        chalk("M170 189C220 170 231 203 190 231C131 271 13 266 19 301C24 330 218 275 220 248Q222 218 179 247", red, 5.5, 1.6);
-        chalk("M198 195C221 222 128 253 78 266Q12 283 29 301C68 321 210 267 211 248M47 268C12 277 4 313 43 314", red, 3.2, 2);
-        chalk("M43 313C13 334 55 344 134 320C204 299 240 267 215 263M66 315C2 351 207 310 221 273M48 332Q95 354 198 305", red, 5.3, 1.7);
-        chalk("M145 96Q156 119 68 144Q92 172 179 174Q163 221 29 255Q111 299 224 274", green, 10, 1.35);
-        chalk("M143 91C146 110 108 127 69 136M67 146Q102 185 182 180Q144 237 33 262Q116 303 218 283", gold, 4.6);
-        chalk("M70 140Q111 172 181 170M173 187Q141 228 27 251Q135 292 219 269", green, 2.8);
+        chalk("M115 323L109 356L130 354L125 326L119 353L121 333", trunk, 7);
+        chalk("M112 47C110 73 94 75 100 89Q104 94 116 83", treeRed, 5);
+        chalk("M131 79C168 106 60 116 74 135C89 155 174 98 151 96M134 84C152 104 77 114 83 134Q94 144 140 112", treeRed, 5, 1.4);
+        chalk("M88 125Q55 154 114 137C174 116 181 120 163 147C133 184 46 174 47 201C48 226 155 182 179 157", treeRed, 5.5, 1.6);
+        chalk("M169 130C163 165 42 181 57 201C72 221 194 170 172 154M58 183C7 232 117 211 161 175", treeRed, 3, 1.6);
+        chalk("M75 210C29 224 15 252 53 256C83 259 227 204 186 184M53 222C6 275 178 217 181 189", treeRed, 5, 1.4);
+        chalk("M170 189C220 170 231 203 190 231C131 271 13 266 19 301C24 330 218 275 220 248Q222 218 179 247", treeRed, 5.5, 1.6);
+        chalk("M198 195C221 222 128 253 78 266Q12 283 29 301C68 321 210 267 211 248M47 268C12 277 4 313 43 314", treeRed, 3.2, 2);
+        chalk("M43 313C13 334 55 344 134 320C204 299 240 267 215 263M66 315C2 351 207 310 221 273M48 332Q95 354 198 305", treeRed, 5.3, 1.7);
+        chalk("M145 96Q156 119 68 144Q92 172 179 174Q163 221 29 255Q111 299 224 274", treeGreen, 10, 1.35);
+        chalk("M143 91C146 110 108 127 69 136M67 146Q102 185 182 180Q144 237 33 262Q116 303 218 283", treeGold, 4.6);
+        chalk("M70 140Q111 172 181 170M173 187Q141 228 27 251Q135 292 219 269", treeGreen, 2.8);
         star(87,91,19,-.27);
         star(134,139,21,.13);
         star(91,203,23,.15);
         star(165,242,22,-.22);
         star(60,295,24,-.1);
         [[127,70,7],[60,166,7],[114,192,8],[198,169,6],[37,216,6],[121,247,8],[155,303,8],[216,231,7],[82,345,5]]
-            .forEach(([x,y,s],i) => chalk("M" + x + " " + y + "l1 1", i === 1 || i === 4 ? green : gold, s, .6));
-        chalk("M110 42Q83 11 66 24Q52 51 67 55Q86 58 111 42M119 39C153 8 173 4 170 43Q167 56 122 43M110 47L76 82L91 76L94 85L115 49M124 44L154 73L141 70L141 82L117 49", red, 4.1);
-        chalk("M112 37C48 2 64 29 66 55Q80 67 112 42M122 39C158 10 180 29 169 47Q148 62 122 41M110 45L90 71M122 48L139 67", green, 3);
-        chalk("M107 35Q113 28 122 34L121 46L108 47L108 37L114 40L119 35", red, 6);
+            .forEach(([x,y,s],i) => chalk("M" + x + " " + y + "l1 1", i === 1 || i === 4 ? treeGreen : treeGold, s, .6));
+        chalk("M110 42Q83 11 66 24Q52 51 67 55Q86 58 111 42M119 39C153 8 173 4 170 43Q167 56 122 43M110 47L76 82L91 76L94 85L115 49M124 44L154 73L141 70L141 82L117 49", treeRed, 4.1);
+        chalk("M112 37C48 2 64 29 66 55Q80 67 112 42M122 39C158 10 180 29 169 47Q148 62 122 41M110 45L90 71M122 48L139 67", treeGreen, 3);
+        chalk("M107 35Q113 28 122 34L121 46L108 47L108 37L114 40L119 35", treeRed, 6);
         const pixels = c.getImageData(0, 0, art.width, art.height);
         const d = pixels.data;
         for (let i = 0; i < d.length; i += 4) {
             if (!d[i + 3]) continue;
-            const grain = random(), shade = jitter() * 39;
-            d[i] += shade;
-            d[i + 1] += shade;
-            d[i + 2] += shade;
+            const grain = random(), shade = jitter() * (darkMode ? 34 : 39);
+            d[i] = Math.max(0, Math.min(255, d[i] + shade));
+            d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + shade));
+            d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + shade));
             d[i + 3] *= grain < .1 ? grain * 2 : grain < .22 ? .64 : 1;
         }
         c.putImageData(pixels, 0, 0);
+        cachedTrees[key] = art;
         return art;
+    }
+
+    type FlakeSprites = {
+        lightDot: HTMLCanvasElement;
+        darkDot: HTMLCanvasElement;
+        lightCrystal: HTMLCanvasElement;
+        darkCrystal: HTMLCanvasElement;
+    };
+    let cachedFlakeSprites: FlakeSprites | null = null;
+    function getFlakeSprites(): FlakeSprites {
+        if (cachedFlakeSprites) return cachedFlakeSprites;
+        const makeDot = (stops: [number, string][]) => {
+            const cv = document.createElement("canvas");
+            cv.width = cv.height = 36;
+            const g = cv.getContext("2d")!;
+            const grad = g.createRadialGradient(18, 17, 1, 18, 18, 15.5);
+            for (const [offset, color] of stops) grad.addColorStop(offset, color);
+            g.fillStyle = grad;
+            g.fillRect(0, 0, 36, 36);
+            return cv;
+        };
+        const makeCrystal = (darkMode: boolean) => {
+            const cv = document.createElement("canvas");
+            cv.width = cv.height = 36;
+            const g = cv.getContext("2d")!;
+            g.translate(18, 18);
+            g.lineCap = "round";
+            g.strokeStyle = darkMode ? "rgba(232,244,255,0.94)" : "rgba(116,149,178,0.88)";
+            g.lineWidth = darkMode ? 2.1 : 2.3;
+            for (let a = 0; a < 6; a++) {
+                g.save();
+                g.rotate((a * Math.PI) / 3);
+                g.beginPath();
+                g.moveTo(0, 0);
+                g.lineTo(0, -12.5);
+                g.moveTo(0, -7.2);
+                g.lineTo(-3.4, -10.2);
+                g.moveTo(0, -7.2);
+                g.lineTo(3.4, -10.2);
+                g.stroke();
+                g.restore();
+            }
+            g.fillStyle = darkMode ? "#ffffff" : "#f5fafe";
+            g.beginPath();
+            g.arc(0, 0, 2.7, 0, Math.PI * 2);
+            g.fill();
+            return cv;
+        };
+        cachedFlakeSprites = {
+            lightDot: makeDot([
+                [0, "#ffffff"],
+                [.36, "#e3eef7"],
+                [.66, "rgba(128,158,184,0.82)"],
+                [.84, "rgba(128,158,184,0.28)"],
+                [1, "rgba(128,158,184,0)"],
+            ]),
+            darkDot: makeDot([
+                [0, "#ffffff"],
+                [.42, "rgba(222,239,255,0.92)"],
+                [.74, "rgba(155,198,236,0.34)"],
+                [1, "rgba(155,198,236,0)"],
+            ]),
+            lightCrystal: makeCrystal(false),
+            darkCrystal: makeCrystal(true),
+        };
+        return cachedFlakeSprites;
     }
 
     // Tileable paper-tooth, wax shade, and cotton-paper patterns built once per window.
@@ -90,6 +164,7 @@
         tooth: HTMLCanvasElement;
         shade: HTMLCanvasElement;
         paper: HTMLCanvasElement;
+        darkPaper: HTMLCanvasElement;
     };
     let cachedTextures: CrayonTextures | null = null;
     function getCrayonTextures(): CrayonTextures {
@@ -149,7 +224,13 @@
             d[idx + 3] = g < .18 ? Math.round((.18 - g) * 58) : 0;
         });
 
-        cachedTextures = { tooth, shade, paper };
+        const darkPaper = make((d, x, y, idx) => {
+            const g = sampleCoarse(x, y) * .5 + rand() * .5;
+            d[idx] = 218; d[idx + 1] = 228; d[idx + 2] = 244;
+            d[idx + 3] = g < .16 ? Math.round((.16 - g) * 34) : 0;
+        });
+
+        cachedTextures = { tooth, shade, paper, darkPaper };
         return cachedTextures;
     }
 
@@ -259,7 +340,7 @@
         ctx.putImageData(img, 0, 0);
     }
 
-    function drawSendButtonArt(kind: "send" | "stop"): string {
+    function drawSendButtonArt(kind: "send" | "stop", darkMode: boolean): string {
         const size = 160;
         const out = document.createElement("canvas");
         out.width = out.height = size;
@@ -270,12 +351,12 @@
         // Soft warm shadow underneath the wax button (disc radius ~32.5 in 80x80).
         octx.save();
         octx.translate(.7, 2.8);
-        octx.fillStyle = "rgba(128, 42, 22, 0.14)";
+        octx.fillStyle = darkMode ? "rgba(6, 10, 16, 0.34)" : "rgba(128, 42, 22, 0.14)";
         octx.fill(buildOrganicCircle(40, 40, 32.2, 1.1, .4));
         octx.restore();
         octx.save();
         octx.translate(.2, 1.4);
-        octx.fillStyle = "rgba(128, 42, 22, 0.09)";
+        octx.fillStyle = darkMode ? "rgba(6, 10, 16, 0.2)" : "rgba(128, 42, 22, 0.09)";
         octx.fill(buildOrganicCircle(40, 40, 31.8, .95, 1.2));
         octx.restore();
 
@@ -287,9 +368,17 @@
         dc.lineCap = dc.lineJoin = "round";
         const rand = prng(kind === "send" ? 51209 : 77419);
         const jitter = () => rand() - .5;
-        const baseColor = kind === "send" ? "#a53821" : "#95311c";
-        const lightColor = kind === "send" ? "#c44f30" : "#b24227";
-        const deepColor = kind === "send" ? "#842917" : "#752212";
+        const baseColor = darkMode
+            ? (kind === "send" ? "#cb4d32" : "#b54229")
+            : (kind === "send" ? "#a53821" : "#95311c");
+        const lightColor = darkMode
+            ? (kind === "send" ? "#e66b4c" : "#d65d40")
+            : (kind === "send" ? "#c44f30" : "#b24227");
+        const deepColor = darkMode
+            ? (kind === "send" ? "#a3361f" : "#8f2f1b")
+            : (kind === "send" ? "#842917" : "#752212");
+        const midColor = darkMode ? "#db5b3e" : red;
+        const gleamGold = darkMode ? "#f3c046" : gold;
 
         const bodyLoop = buildOrganicCircle(40, 40, 31.8, 1.2, kind === "send" ? .6 : 1.9);
         dc.save();
@@ -304,7 +393,7 @@
             dc.translate(40, 40);
             dc.rotate(angle);
             for (let y = -36; y <= 36; y += spacing) {
-                const tone = y < -9 ? lightColor : y > 11 ? deepColor : red;
+                const tone = y < -9 ? lightColor : y > 11 ? deepColor : midColor;
                 dc.strokeStyle = tone;
                 dc.globalAlpha = alpha * (.82 + rand() * .38);
                 dc.lineWidth = width * (.72 + rand() * .46);
@@ -319,7 +408,7 @@
             dc.restore();
         }
         // Subtle warm gold crayon gleam along the upper-left arc.
-        dc.strokeStyle = gold;
+        dc.strokeStyle = gleamGold;
         for (let i = 0; i < 4; i++) {
             dc.globalAlpha = .17 + rand() * .09;
             dc.lineWidth = 2.3 + rand() * 1.5;
@@ -333,7 +422,7 @@
         for (let i = 0; i < 12; i++) {
             dc.save();
             dc.translate(jitter() * 1.6, jitter() * 1.6);
-            dc.strokeStyle = i % 3 === 0 ? deepColor : i % 3 === 1 ? red : lightColor;
+            dc.strokeStyle = i % 3 === 0 ? deepColor : i % 3 === 1 ? midColor : lightColor;
             dc.globalAlpha = i === 0 ? .52 : .24 + rand() * .15;
             dc.lineWidth = i === 0 ? 2.7 : 1.4 + rand() * 2.2;
             dc.stroke(buildOrganicCircle(40, 40, 32.1 + jitter() * 1.2, 1.3, i * .9 + .3));
@@ -365,7 +454,7 @@
                 const a0 = (k / 10) * Math.PI * 2 + .08 + hj() * .07;
                 const a1 = a0 + .34 + hj() * .06;
                 for (let p = 0; p < 5; p++) {
-                    hc.strokeStyle = p === 0 ? gold : "#b97f18";
+                    hc.strokeStyle = p === 0 ? gleamGold : (darkMode ? "#d89c2a" : "#b97f18");
                     hc.globalAlpha = p === 0 ? .56 : .25;
                     hc.lineWidth = 1.4 + hrand() * 1.2;
                     hc.beginPath();
@@ -430,16 +519,21 @@
     }
 
     type ButtonAssets = { send: string; stop: string; addIdle: string; addHover: string };
-    let cachedButtonAssets: ButtonAssets | null = null;
-    function getButtonAssets(): ButtonAssets {
-        if (cachedButtonAssets) return cachedButtonAssets;
-        cachedButtonAssets = {
-            send: drawSendButtonArt("send"),
-            stop: drawSendButtonArt("stop"),
-            addIdle: drawAddRingArt("#b37356", "#8f5139", 14091),
-            addHover: drawAddRingArt(red, "#822917", 14197),
+    const cachedButtonAssets: Partial<Record<"light" | "dark", ButtonAssets>> = {};
+    function getButtonAssets(darkMode = false): ButtonAssets {
+        const key = darkMode ? "dark" : "light";
+        if (cachedButtonAssets[key]) return cachedButtonAssets[key]!;
+        cachedButtonAssets[key] = {
+            send: drawSendButtonArt("send", darkMode),
+            stop: drawSendButtonArt("stop", darkMode),
+            addIdle: darkMode
+                ? drawAddRingArt("#a87059", "#c98b70", 14091)
+                : drawAddRingArt("#b37356", "#8f5139", 14091),
+            addHover: darkMode
+                ? drawAddRingArt("#e06245", "#f3c046", 14197)
+                : drawAddRingArt(red, "#822917", 14197),
         };
-        return cachedButtonAssets;
+        return cachedButtonAssets[key]!;
     }
 
     // Each strip carries a local snow height profile. Only a full strip slides.
@@ -459,6 +553,10 @@
     type Particle = { x:number; y:number; radius:number; vx:number; vy:number; age:number; life:number };
     const random = Math.random;
     const clamp = (value:number, max:number) => Math.max(0, Math.min(max, value));
+    const smoothstep = (e0:number, e1:number, x:number) => {
+        const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+        return t * t * (3 - 2 * t);
+    };
 
     function scene(canvas: HTMLCanvasElement, frameCanvas: HTMLCanvasElement, main: HTMLElement, capsule: HTMLElement, input: HTMLElement) {
         const ctx = canvas.getContext("2d")!;
@@ -469,8 +567,8 @@
         const toothPattern = sctx.createPattern(textures.tooth, "repeat");
         const shadePattern = sctx.createPattern(textures.shade, "repeat");
         const paperPattern = fctx.createPattern(textures.paper, "repeat");
-        const assets = getButtonAssets();
-        const art = drawTree();
+        const darkPaperPattern = fctx.createPattern(textures.darkPaper, "repeat");
+        const sprites = getFlakeSprites();
         const strips = [
             ledge(64,24,72,10,109,35,.01,.92,2.6,8),
             ledge(124,33,161,-1,169,24,.02,.97,2,9),
@@ -485,9 +583,10 @@
         const particles: Particle[] = [];
         const height = new Float32Array(161);
         for (let i = 0; i < height.length; i++) height[i] = 3 + Math.sin(i*.16) + random();
-        let width = 0, top = 0, left = 0, right = 0, scale = 0, treeX = 0, treeY = 0;
+        let width = 0, origin = 0, top = 0, left = 0, right = 0, scale = 0, treeX = 0, treeY = 0, treeAlpha = 1, treeClipTop = 0;
+        let lastScrollTop = -1, lastScrollHeight = -1;
         let time = 0, nextSlide = 2, sentAt = -2, frame = 0, last = 0;
-        let active = false, visible = false, snow = true;
+        let active = false, dark = false, visible = false, snow = true;
         let flakes: ReturnType<typeof spawn>[] = [];
 
         // Input-box crayon frame state (redrawn only on resize or focus/hover change).
@@ -516,30 +615,38 @@
             const pts = sampleCapsulePerimeter(pad + 1.5, pad + 1.5, boxW - 3, boxH - 3, Math.max(4, r - 1.5));
             const baseLoop = buildOrganicLoop(pts, .85, .55, 0);
 
-            // Soft warm paper lift shadow underneath.
+            // Soft paper lift shadow underneath.
             fctx.save();
             fctx.translate(0, 2.3);
-            fctx.fillStyle = `rgba(130, 74, 42, ${(0.055 + focusMix * 0.03).toFixed(3)})`;
+            fctx.fillStyle = dark
+                ? `rgba(6, 10, 16, ${(0.28 + focusMix * 0.12).toFixed(3)})`
+                : `rgba(130, 74, 42, ${(0.055 + focusMix * 0.03).toFixed(3)})`;
             fctx.fill(baseLoop);
             fctx.restore();
             fctx.save();
             fctx.translate(0, 1.1);
-            fctx.fillStyle = "rgba(130, 82, 48, 0.04)";
+            fctx.fillStyle = dark ? "rgba(6, 10, 16, 0.16)" : "rgba(130, 82, 48, 0.04)";
             fctx.fill(baseLoop);
             fctx.restore();
 
-            // Opaque cream drawing-paper fill with delicate warm fiber texture.
+            // Opaque drawing-paper fill with delicate fiber texture.
             fctx.save();
-            fctx.fillStyle = "#fffef9";
+            fctx.fillStyle = dark ? "#1f252e" : "#fffef9";
             fctx.fill(baseLoop);
             fctx.clip(baseLoop);
-            if (paperPattern) {
-                fctx.fillStyle = paperPattern;
+            const fillPattern = dark ? darkPaperPattern : paperPattern;
+            if (fillPattern) {
+                fctx.fillStyle = fillPattern;
                 fctx.fillRect(pad - 2, pad - 2, boxW + 4, boxH + 4);
             }
             const rimShade = fctx.createLinearGradient(0, pad + boxH - 14, 0, pad + boxH);
-            rimShade.addColorStop(0, "rgba(162, 55, 32, 0)");
-            rimShade.addColorStop(1, `rgba(162, 55, 32, ${(0.028 + focusMix * 0.022).toFixed(3)})`);
+            if (dark) {
+                rimShade.addColorStop(0, "rgba(219, 91, 62, 0)");
+                rimShade.addColorStop(1, `rgba(219, 91, 62, ${(0.05 + focusMix * 0.045).toFixed(3)})`);
+            } else {
+                rimShade.addColorStop(0, "rgba(162, 55, 32, 0)");
+                rimShade.addColorStop(1, `rgba(162, 55, 32, ${(0.028 + focusMix * 0.022).toFixed(3)})`);
+            }
             fctx.fillStyle = rimShade;
             fctx.fillRect(pad, pad + boxH - 14, boxW, 16);
             fctx.restore();
@@ -549,10 +656,11 @@
             sctx.globalCompositeOperation = "source-over";
             sctx.lineCap = sctx.lineJoin = "round";
 
-            const underColor = mixHex("#cca07c", "#c8653f", focusMix);
-            const bodyColorA = mixHex("#b36f52", red, focusMix);
-            const bodyColorB = mixHex("#a15b40", "#b8452a", focusMix);
-            const coreColor = mixHex("#8c4f38", "#822917", focusMix);
+            const underColor = dark ? mixHex("#7c5749", "#c45c3c", focusMix) : mixHex("#cca07c", "#c8653f", focusMix);
+            const bodyColorA = dark ? mixHex("#9e634d", "#db5b3e", focusMix) : mixHex("#b36f52", red, focusMix);
+            const bodyColorB = dark ? mixHex("#8a5340", "#c94c31", focusMix) : mixHex("#a15b40", "#b8452a", focusMix);
+            const coreColor = dark ? mixHex("#b87960", "#f07c5c", focusMix) : mixHex("#8c4f38", "#822917", focusMix);
+            const focusGold = dark ? "#f3c046" : gold;
 
             const brand = prng(241225);
             const bj = () => brand() - .5;
@@ -561,8 +669,8 @@
             for (let i = 0; i < 3; i++) {
                 sctx.save();
                 sctx.translate(bj() * 1.9, bj() * 1.9);
-                sctx.strokeStyle = i === 2 && focusMix > .15 ? gold : underColor;
-                sctx.globalAlpha = i === 2 && focusMix > .15 ? .18 * focusMix : .16 + brand() * .08;
+                sctx.strokeStyle = i === 2 && focusMix > .15 ? focusGold : underColor;
+                sctx.globalAlpha = i === 2 && focusMix > .15 ? .22 * focusMix : .18 + brand() * .08;
                 sctx.lineWidth = 3.8 + brand() * 1.4;
                 sctx.stroke(buildOrganicLoop(pts, 1.32, .9 + i * 1.4, bj() * 1.25));
                 sctx.restore();
@@ -573,7 +681,7 @@
                 sctx.save();
                 sctx.translate(bj() * 1.65, bj() * 1.65);
                 sctx.strokeStyle = i % 2 === 0 ? bodyColorA : bodyColorB;
-                sctx.globalAlpha = (.25 + brand() * .16) * (.94 + focusMix * .16);
+                sctx.globalAlpha = (.27 + brand() * .16) * (.94 + focusMix * .16);
                 sctx.lineWidth = (2.1 + brand() * 1.65) * (.95 + focusMix * .10);
                 sctx.stroke(buildOrganicLoop(pts, 1.12, 1.7 + i * 1.13, bj() * 1.1));
                 sctx.restore();
@@ -584,7 +692,7 @@
                 sctx.save();
                 sctx.translate(bj() * .95, bj() * .95);
                 sctx.strokeStyle = coreColor;
-                sctx.globalAlpha = (.30 + brand() * .16) * (.90 + focusMix * .20);
+                sctx.globalAlpha = (.32 + brand() * .16) * (.90 + focusMix * .20);
                 sctx.lineWidth = 1.1 + brand() * .8;
                 if (i === 2) sctx.setLineDash([22, 6, 38, 5, 16, 4]);
                 sctx.stroke(buildOrganicLoop(pts, .76, 3.1 + i * 1.7, bj() * .6));
@@ -646,14 +754,17 @@
         }
 
         function spawn(initial: boolean) {
-            const z = random()**1.5;
-            const x = scale > .38 && random() < .28 ? treeX + (22 + random()*200)*scale : random()*width;
-            return { x, y: initial ? random()*top : 0, z, radius: .55+z*2.15,
-                speed: 29+z*58+random()*18, phase: random()*6.28 };
+            const z = random()**1.35;
+            const crystal = z > .58 && random() < .3;
+            const x = scale > .38 && treeAlpha > .4 && random() < .28 ? treeX + (22 + random()*200)*scale : random()*width;
+            return { x, y: initial ? random()*top : -4, z, crystal,
+                radius: crystal ? 3.4+z*3.0 : .85+z*2.35,
+                speed: 26+z*50+random()*16, phase: random()*6.28,
+                rot: random()*6.28, rotSpeed: (random()-.5)*1.1 };
         }
 
         function catchFlake(f: ReturnType<typeof spawn>, oldY: number) {
-            if (!scale || f.z > .94) return false;
+            if (!scale || treeAlpha < .35 || f.z > .94) return false;
             const x = (f.x-treeX)/scale;
             if (x < 20 || x > 226) return false;
             for (const strip of strips) {
@@ -665,8 +776,9 @@
                 while (k < 32 && p[k].x < x) k++;
                 const a = p[k-1], b = p[k], u = (x-a.x)/(b.x-a.x);
                 const surface = treeY + scale*((a.y-a.depth)*(1-u)+(b.y-b.depth)*u) - f.radius*.6;
+                if (surface < treeClipTop || surface > top) continue;
                 if (oldY > surface || f.y < surface) continue;
-                const gain = (.84+.68*f.radius)*(scale < .4 ? 2 : 1)*(p[16].y < 40 ? .5 : 1);
+                const gain = (.84+.68*Math.min(f.radius, 3.2))*(scale < .4 ? 2 : 1)*(p[16].y < 40 ? .5 : 1);
                 let sum = 0, capacity = 0;
                 p.forEach((point, i) => {
                     const added = gain*point.shape*(.24+.76*Math.exp(-(i-k)*(i-k)/68));
@@ -703,6 +815,9 @@
                 ready.shift()!.slip = .001;
                 nextSlide = time + 1.2 + random()*.8;
             }
+            const shadowFill = dark ? "#7f9bb5" : "#b8ccd9";
+            const shadowStroke = dark ? "rgba(140,176,208,0.48)" : "rgba(122,150,174,0.58)";
+            const topFill = dark ? "#f2f8ff" : "#ffffff";
             ctx.save();
             ctx.translate(treeX, treeY);
             ctx.scale(scale, scale);
@@ -727,10 +842,10 @@
                     }
                     ctx.closePath();
                     if (shadow) {
-                        ctx.strokeStyle = "#998e7e88";
+                        ctx.strokeStyle = shadowStroke;
                         ctx.stroke();
                     }
-                    ctx.fillStyle = shadow ? "#d5dce0" : "#fff";
+                    ctx.fillStyle = shadow ? shadowFill : topFill;
                     ctx.fill();
                 }
                 ctx.restore();
@@ -745,7 +860,7 @@
                 const i = k+j;
                 if (i < 0 || i >= height.length) continue;
                 const cap = 12+2.2*Math.sin(i*.081)+1.7*Math.cos(i*.23)+.84*Math.sin(i*.59);
-                height[i] = Math.min(cap, height[i]+Math.exp(-j*j/7)*(.42+.78*radius));
+                height[i] = Math.min(cap, height[i]+Math.exp(-j*j/7)*(.42+.62*Math.min(radius, 3)));
             }
         }
         const index = (x: number) => clamp(Math.round(160*(x-left)/(right-left)),160);
@@ -759,34 +874,33 @@
                     const h = depth(i);
                     for (let j = 0; j < h*.33; j++) {
                         particles.push({ x: at(i), y: top-random()*h, vx: -22-random()*98, vy: -38-random()*130,
-                            radius: .55+random()*2.15, age: 0, life: .43+random()*.5 });
+                            radius: .85+random()*2.2, age: 0, life: .43+random()*.5 });
                     }
                     height[i] = 0;
                 }
             }
+            const shadowCol = dark ? "#7690a8" : "#aec3d4";
+            const strokeCol = dark ? "rgba(130,168,200,0.4)" : "rgba(132,160,184,0.42)";
+            const snowCol = dark ? "#edf5fc" : "#ffffff";
             for (const shadow of [true,false]) {
                 ctx.beginPath();
                 for (let i = 0; i <= 160; i++) ctx.lineTo(at(i),top-depth(i));
                 for (let i = 160; i >= 0; i--) {
-                    ctx.lineTo(at(i),top+(shadow ? Math.min(depth(i),1.6+.6*Math.sin(i*.4)) : -depth(i)*.24));
+                    ctx.lineTo(at(i),top+(shadow ? Math.min(depth(i),1.8+.6*Math.sin(i*.4)) : -depth(i)*.24));
                 }
                 ctx.closePath();
-                ctx.fillStyle = shadow ? "#c7c5bf" : "#fff";
+                if (shadow) {
+                    ctx.strokeStyle = strokeCol;
+                    ctx.lineWidth = .75;
+                    ctx.stroke();
+                }
+                ctx.fillStyle = shadow ? shadowCol : snowCol;
                 ctx.fill();
             }
         }
-        const flake = document.createElement("canvas");
-        flake.width = flake.height = 32;
-        const brush = flake.getContext("2d")!;
-        const gradient = brush.createRadialGradient(16,14,1,16,16,16);
-        gradient.addColorStop(0,"#fff");
-        gradient.addColorStop(.38,"#f6f6f3");
-        gradient.addColorStop(.6,"#c4c0b977");
-        gradient.addColorStop(1,"#b1aea800");
-        brush.fillStyle = gradient;
-        brush.fillRect(0,0,32,32);
         function dust(x:number, y:number, r:number) {
-            ctx.drawImage(flake,x-r*1.6,y-r*1.6,r*3.2,r*3.2);
+            const sp = dark ? sprites.darkDot : sprites.lightDot;
+            ctx.drawImage(sp,x-r*1.7,y-r*1.7,r*3.4,r*3.4);
         }
         function animate(dt: number) {
             time += dt;
@@ -795,18 +909,35 @@
                 const phase = f.phase + time*(.67+f.z*.32);
                 f.x += dt*(12*Math.cos(time*.62)+Math.sin(phase)*14);
                 f.y += dt*(f.speed+6*Math.sin(phase*2));
+                f.rot += dt*f.rotSpeed;
                 const hit = f.x >= left && f.x <= right && f.y >= top-depth(index(f.x))-f.radius*.55;
                 if (catchFlake(f,oldY)) Object.assign(f,spawn(false));
-                else if (hit || f.y > top+2 || f.x < 0 || f.x > width) {
+                else if (hit || f.y > top+2 || f.x < -12 || f.x > width+12) {
                     if (hit) settle(f.x,f.radius);
                     Object.assign(f,spawn(false));
+                } else if (f.crystal) {
+                    ctx.save();
+                    ctx.globalAlpha = dark ? .54+.38*f.z : .58+.34*f.z;
+                    ctx.translate(f.x, f.y);
+                    ctx.rotate(f.rot);
+                    const s = f.radius*2.2;
+                    ctx.drawImage(dark ? sprites.darkCrystal : sprites.lightCrystal, -s/2, -s/2, s, s);
+                    ctx.restore();
                 } else {
-                    ctx.globalAlpha = .24+.29*f.z;
+                    ctx.globalAlpha = dark ? .44+.46*f.z : .50+.38*f.z;
                     dust(f.x,f.y,f.radius);
                 }
             }
             ctx.globalAlpha = 1;
-            if (scale) drawTreeSnow(dt);
+            if (scale && treeAlpha > .01) {
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(0, treeClipTop, width, Math.max(0, top - treeClipTop + 1));
+                ctx.clip();
+                ctx.globalAlpha = treeAlpha;
+                drawTreeSnow(dt);
+                ctx.restore();
+            }
             drawPile();
             for (let i = particles.length-1; i >= 0; i--) {
                 const p = particles[i];
@@ -820,7 +951,7 @@
                     particles.splice(i,1);
                     continue;
                 }
-                ctx.globalAlpha = p.life ? 1-p.age/p.life : .9;
+                ctx.globalAlpha = p.life ? (1-p.age/p.life)*.92 : .9;
                 dust(p.x,p.y,p.radius);
             }
             ctx.globalAlpha = 1;
@@ -831,15 +962,83 @@
         const root = document.documentElement;
         const motion = matchMedia("(prefers-reduced-motion: reduce)");
 
+        function updateTreeMetrics() {
+            if (!width || top <= 0) {
+                scale = 0;
+                treeAlpha = 0;
+                return;
+            }
+            if (scroll) {
+                lastScrollTop = scroll.scrollTop;
+                lastScrollHeight = scroll.scrollHeight;
+            }
+            const empty = main.dataset.chatEmpty === "true";
+            treeClipTop = 0;
+            if (hint) {
+                // Only draw into the free space above the keyboard hints.
+                const content = hint.firstElementChild;
+                const reserved = content ? content.getBoundingClientRect().top - hint.getBoundingClientRect().top : 0;
+                treeY = hint.getBoundingClientRect().top-origin;
+                scale = Math.max(0, Math.min((reserved-6)/370, width/300, (top-treeY-12)/370));
+                treeX = (width-241*scale)/2;
+                treeAlpha = scale > 0 ? 1 : 0;
+            } else if (empty) {
+                const resets = scroll ? scroll.querySelectorAll<HTMLElement>('[data-aipp-slot="butler-context-reset"]') : null;
+                const resetDivider = resets && resets.length ? resets[resets.length - 1] : null;
+                const hasResetRows = Boolean(scroll?.querySelector('[data-reset-row]'));
+                const distFromBottom = scroll ? Math.max(0, scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight) : 0;
+                if (resetDivider) {
+                    const divRect = resetDivider.getBoundingClientRect();
+                    const dividerBottom = divRect.bottom - origin;
+                    const baseScale = Math.max(0, Math.min(1, (top - 92) / 370, width / 340));
+                    const scrollPadTop = scroll ? parseFloat(getComputedStyle(scroll).paddingTop) || 24 : 24;
+                    const restingDividerBottom = scrollPadTop + divRect.height;
+                    const restingY = Math.max(restingDividerBottom + 12, (top - 370 * baseScale) / 2 + 16);
+                    const offsetFromDivider = Math.max(12, restingY - restingDividerBottom);
+                    scale = baseScale;
+                    treeX = (width - 241 * scale) / 2;
+                    treeY = dividerBottom + offsetFromDivider;
+                    treeClipTop = Math.max(0, dividerBottom + 4);
+                    const visibleH = top - treeY;
+                    const ratioVisible = scale > 0 ? visibleH / (370 * scale) : 0;
+                    treeAlpha = motion.matches ? (ratioVisible > .55 ? 1 : 0) : smoothstep(.18, .78, ratioVisible);
+                    if (treeAlpha < .01 || treeY >= top - 4) treeAlpha = 0;
+                } else if (hasResetRows || distFromBottom > 48) {
+                    scale = 0;
+                    treeAlpha = 0;
+                } else {
+                    scale = Math.max(0, Math.min(1,(top-92)/370,width/340));
+                    treeX = (width-241*scale)/2;
+                    treeY = (top-370*scale)/2+16;
+                    treeAlpha = scale > 0 ? 1 : 0;
+                }
+            } else {
+                scale = 0;
+                treeAlpha = 0;
+            }
+        }
+
         function paint(now: number) {
             frame = 0;
             if (!active || !visible || document.hidden || !width) return;
             if (snow) frame = requestAnimationFrame(paint);
             if (last && now-last < 30 && snow) return;
+            if (!hint && main.dataset.chatEmpty === "true" && scroll &&
+                (scroll.scrollTop !== lastScrollTop || scroll.scrollHeight !== lastScrollHeight)) {
+                updateTreeMetrics();
+            }
             const dt = last ? Math.min(.065,(now-last)/1000) : 0;
             last = now;
             ctx.clearRect(0,0,width,top+5);
-            if (scale) ctx.drawImage(art,treeX,treeY,241*scale,370*scale);
+            if (scale && treeAlpha > .01) {
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(0, treeClipTop, width, Math.max(0, top - treeClipTop + 1));
+                ctx.clip();
+                ctx.globalAlpha = treeAlpha;
+                ctx.drawImage(drawTree(dark),treeX,treeY,241*scale,370*scale);
+                ctx.restore();
+            }
             if (snow) animate(dt);
         }
 
@@ -855,13 +1054,15 @@
         function layout() {
             cancelAnimationFrame(frame);
             frame = last = 0;
-            active = root.matches(".theme-" + theme + ":not(.dark)");
+            active = root.matches(".theme-" + theme);
+            dark = root.classList.contains("dark");
             canvas.hidden = !active;
             if (!active) {
                 clearFrameState();
                 return;
             }
             snow = (localStorage.getItem(preference) ?? (motion.matches ? "off" : "on")) === "on";
+            const assets = getButtonAssets(dark);
             const box = capsule.getBoundingClientRect();
             const base = input.getBoundingClientRect();
             const ratio = Math.min(2, window.devicePixelRatio || 1);
@@ -887,7 +1088,7 @@
             }
 
             const viewport = (scroll ?? main).getBoundingClientRect();
-            const origin = viewport.top;
+            origin = viewport.top;
             width = viewport.width;
             top = box.top-origin;
             const inset = Math.min(20,box.width/5);
@@ -918,21 +1119,7 @@
                 hint = next;
                 if (hint) sizes.observe(hint);
             }
-            const empty = main.dataset.chatEmpty === "true";
-            if (hint) {
-                // Only draw into the free space above the keyboard hints.
-                const content = hint.firstElementChild;
-                const reserved = content ? content.getBoundingClientRect().top - hint.getBoundingClientRect().top : 0;
-                treeY = hint.getBoundingClientRect().top-origin;
-                scale = Math.max(0, Math.min((reserved-6)/370, width/300, (top-treeY-12)/370));
-                treeX = (width-241*scale)/2;
-            } else if (empty) {
-                scale = Math.max(0, Math.min(1,(top-92)/370,width/340));
-                treeX = (width-241*scale)/2;
-                treeY = (top-370*scale)/2+16;
-            } else {
-                scale = 0;
-            }
+            updateTreeMetrics();
             if (snow && !flakes.length) {
                 flakes = Array.from({length: Math.min(250,Math.round(width*top/1900)+18)}, () => spawn(true));
             }
@@ -970,13 +1157,17 @@
             layout();
         });
         visibility.observe(main);
-        function scrollHint() {
-            if (hint) layout();
+        function onScroll() {
+            if (!active) return;
+            if (hint || main.dataset.chatEmpty === "true") {
+                updateTreeMetrics();
+                if (!snow) paint(performance.now());
+            }
         }
         function preferenceChanged(e: StorageEvent) {
             if (e.key === preference) layout();
         }
-        scroll?.addEventListener("scroll",scrollHint);
+        scroll?.addEventListener("scroll",onScroll,{passive:true});
         input.addEventListener("aipp:input-sent",onSend);
         capsule.addEventListener("focusin",onFocusIn);
         capsule.addEventListener("focusout",onFocusOut);
@@ -995,7 +1186,7 @@
             changes.disconnect();
             visibility.disconnect();
             main.style.removeProperty("--crayon-clearance");
-            scroll?.removeEventListener("scroll",scrollHint);
+            scroll?.removeEventListener("scroll",onScroll);
             input.removeEventListener("aipp:input-sent",onSend);
             capsule.removeEventListener("focusin",onFocusIn);
             capsule.removeEventListener("focusout",onFocusOut);
@@ -1037,18 +1228,17 @@
         );
     });
 
-    function renderSendButtonVisual(context?: Record<string, unknown>) {
-        const activeTheme = context && typeof context.activeTheme === "string" ? context.activeTheme : "";
-        if (activeTheme !== theme) return null;
-        const hasDraft = Boolean(
-            (typeof context?.inputText === "string" && context.inputText.trim()) ||
-            (typeof context?.fileCount === "number" && context.fileCount > 0),
-        );
-        const isStop = Boolean(context?.isResponding) && !hasDraft;
-        const placement = context?.placement === "top" ? "top" : "bottom";
-        const isMobile = Boolean(context?.isMobile);
-        const size = placement === "top" ? 40 : isMobile ? 54 : 68;
-        const assets = getButtonAssets();
+    const SendButtonVisual = React.memo(function SendButtonVisual({ isStop, size }: { isStop: boolean; size: number }) {
+        const [darkMode, setDarkMode] = React.useState(() => document.documentElement.classList.contains("dark"));
+        React.useEffect(() => {
+            const root = document.documentElement;
+            const sync = () => setDarkMode(root.classList.contains("dark"));
+            sync();
+            const observer = new MutationObserver(sync);
+            observer.observe(root, { attributes: true, attributeFilter: ["class"] });
+            return () => observer.disconnect();
+        }, []);
+        const assets = getButtonAssets(darkMode);
         return React.createElement(
             "span",
             {
@@ -1076,6 +1266,20 @@
                 },
             }),
         );
+    });
+
+    function renderSendButtonVisual(context?: Record<string, unknown>) {
+        const activeTheme = context && typeof context.activeTheme === "string" ? context.activeTheme : "";
+        if (activeTheme !== theme) return null;
+        const hasDraft = Boolean(
+            (typeof context?.inputText === "string" && context.inputText.trim()) ||
+            (typeof context?.fileCount === "number" && context.fileCount > 0),
+        );
+        const isStop = Boolean(context?.isResponding) && !hasDraft;
+        const placement = context?.placement === "top" ? "top" : "bottom";
+        const isMobile = Boolean(context?.isMobile);
+        const size = placement === "top" ? 40 : isMobile ? 54 : 68;
+        return React.createElement(SendButtonVisual, { isStop, size });
     }
 
     function SnowSetting() {
@@ -1095,8 +1299,8 @@
     class CrayonChristmas implements AippPlugin {
         onPluginLoad(api: SystemApi) {
             api.registerTheme({
-                id: theme, label: "蜡笔圣诞", mode: "light",
-                description: "奶油纸上的丝带圣诞树，搭配蜡笔画笔质感的输入框与发送按钮。雪落在树梢和输入框上，发送消息时轻轻吹散。",
+                id: theme, label: "蜡笔圣诞", mode: "both",
+                description: "奶油画纸与冬夜黑卡纸双模式丝带圣诞树，搭配蜡笔画笔质感的输入框与发送按钮。雪落在树梢和输入框上，发送消息时轻轻吹散。",
                 variables: {
                     background: "48 54% 96%", foreground: "22 28% 21%",
                     card: "48 68% 98%", "card-foreground": "22 28% 21%",
@@ -1114,9 +1318,46 @@
                     "sidebar-border": "35 30% 82%", "sidebar-ring": "8 51% 44%"
                 },
                 extraCss: `
+:scope.dark {
+  --background: 215 22% 11%;
+  --foreground: 34 30% 90%;
+  --card: 215 21% 14%;
+  --card-foreground: 34 30% 90%;
+  --popover: 215 21% 14%;
+  --popover-foreground: 34 30% 90%;
+  --primary: 11 68% 55%;
+  --primary-foreground: 38 60% 97%;
+  --action: 11 68% 55%;
+  --action-foreground: 38 60% 97%;
+  --secondary: 215 18% 19%;
+  --secondary-foreground: 34 36% 88%;
+  --muted: 215 18% 17%;
+  --muted-foreground: 215 16% 64%;
+  --accent: 138 22% 20%;
+  --accent-foreground: 135 40% 78%;
+  --border: 215 17% 24%;
+  --input: 215 17% 26%;
+  --ring: 11 65% 56%;
+  --icon: 30 16% 74%;
+  --icon-selected: 11 68% 58%;
+  --sidebar: 216 24% 9%;
+  --sidebar-foreground: 34 30% 90%;
+  --sidebar-primary: 11 68% 55%;
+  --sidebar-primary-foreground: 38 60% 97%;
+  --sidebar-accent: 215 19% 16%;
+  --sidebar-accent-foreground: 20 68% 82%;
+  --sidebar-border: 215 17% 21%;
+  --sidebar-ring: 11 65% 56%;
+}
 :scope [data-theme-slot="chat-main"]:has(.crayon-snow) {
   background-color: #faf8ee;
   background-image: radial-gradient(#82553214 .55px,transparent .8px), radial-gradient(#81542b10 .5px,transparent .8px);
+  background-size: 13px 17px, 19px 11px;
+  background-position: 0 0, 6px 3px;
+}
+:scope.dark [data-theme-slot="chat-main"]:has(.crayon-snow) {
+  background-color: #161b22;
+  background-image: radial-gradient(rgba(220,232,248,0.06) .55px,transparent .85px), radial-gradient(rgba(240,189,66,0.04) .5px,transparent .85px);
   background-size: 13px 17px, 19px 11px;
   background-position: 0 0, 6px 3px;
 }
@@ -1139,22 +1380,45 @@
   border-color: #c79a7d;
   opacity: 1;
 }
+:scope.dark [data-theme-slot="input-area-container"] {
+  background-color: #1f252e;
+  border-color: #8e5b48;
+  opacity: 1;
+}
 :scope .bottom [data-theme-slot="input-area-container"] {
   box-shadow: 0 2px 6px rgba(130, 82, 48, 0.08), inset 0 0 0 1px rgba(207, 168, 136, 0.35);
+}
+:scope.dark .bottom [data-theme-slot="input-area-container"] {
+  box-shadow: 0 3px 10px rgba(6, 10, 16, 0.32), inset 0 0 0 1px rgba(184, 121, 96, 0.25);
 }
 :scope [data-theme-slot="input-area-container"]:focus-within {
   border-color: #a23720;
 }
+:scope.dark [data-theme-slot="input-area-container"]:focus-within {
+  border-color: #db5b3e;
+}
 :scope .bottom [data-theme-slot="input-area-container"]:focus-within {
   box-shadow: 0 3px 10px rgba(162, 55, 32, 0.12), inset 0 0 0 1px rgba(162, 55, 32, 0.28);
+}
+:scope.dark .bottom [data-theme-slot="input-area-container"]:focus-within {
+  box-shadow: 0 4px 12px rgba(219, 91, 62, 0.18), inset 0 0 0 1px rgba(219, 91, 62, 0.34);
 }
 :scope .top [data-theme-slot="input-area-textarea"] {
   border-bottom-color: #c79a7d;
 }
+:scope.dark .top [data-theme-slot="input-area-textarea"] {
+  border-bottom-color: #8e5b48;
+}
 :scope .top [data-theme-slot="input-area-textarea"]:focus {
   border-bottom-color: #a23720;
 }
-:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-container"] {
+:scope.dark .top [data-theme-slot="input-area-textarea"]:focus {
+  border-bottom-color: #db5b3e;
+}
+:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-container"],
+:scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-container"]:focus-within,
+:scope.dark [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-container"],
+:scope.dark [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-container"]:focus-within {
   background-color: transparent;
   border-color: transparent;
   box-shadow: none;
@@ -1180,6 +1444,10 @@
 :scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:hover:not(:disabled) svg {
   color: #a23720;
 }
+:scope.dark [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:hover:not(:disabled),
+:scope.dark [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:hover:not(:disabled) svg {
+  color: #eb6f52;
+}
 :scope [data-theme-slot="input-area"][data-crayon-frame="ready"] [data-theme-slot="input-area-add-button"]:active:not(:disabled) {
   transform: scale(0.95);
 }
@@ -1198,6 +1466,9 @@
   animation: none;
   transform: scale(1.07) rotate(-3deg);
   filter: drop-shadow(0 4px 8px rgba(130, 41, 23, 0.22));
+}
+:scope.dark [data-aipp-slot="chat-input-send-button"][data-custom-visual="true"]:hover:not(:disabled) .crayon-send-button-visual {
+  filter: drop-shadow(0 4px 10px rgba(219, 91, 62, 0.34));
 }
 :scope [data-aipp-slot="chat-input-send-button"][data-custom-visual="true"]:active:not(:disabled) .crayon-send-button-visual {
   animation: none;
@@ -1219,6 +1490,7 @@
   }
 }
 :scope .user-message { color: #653224; background-color: #f2e7db; }
+:scope.dark .user-message { color: #f6e7dc; background-color: #302220; }
 `
             });
         }
