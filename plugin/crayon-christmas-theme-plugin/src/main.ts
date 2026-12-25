@@ -1629,6 +1629,8 @@
             const darkBorders = getBorderAssets(true);
             const lightButtons = getButtonAssets(false);
             const darkButtons = getButtonAssets(true);
+            const shine = '[class~="motion-safe:animate-shine"]';
+            const chatFrame = ':where([data-bubble-entry-id], [data-mcp-motion="card"], [data-merged-segment] > .border-x)';
             api.registerTheme({
                 id: theme, label: "蜡笔圣诞", mode: "both",
                 description: "奶油画纸与冬夜黑卡纸双模式丝带圣诞树，搭配全界面手绘蜡笔边框、画笔质感输入框与发送按钮。雪落在树梢和输入框上，发送消息时轻轻吹散。",
@@ -1755,6 +1757,51 @@
 :scope.dark [data-slot="select-trigger"]:not(.border-0):not(.border-none),
 :scope.dark [data-slot="button"].border:not(.border-0):not(.border-none):not(.border-transparent):not(.rounded-full):not([data-theme-slot="input-area-add-button"]):not([data-aipp-slot="chat-input-send-button"]) {
   border-image-source: url("${darkBorders.boxSm}");
+}
+/* 把蜡笔线单独画在伪元素上，保留原边框占位。只有流光退出才渐显，重新高亮立即隐藏。 */
+:scope ${chatFrame} {
+  border-image-width: 0 !important;
+  border-color: transparent !important;
+}
+:scope ${chatFrame}::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  border: inherit;
+  border-image: inherit;
+  border-image-width: 14px;
+  transition: opacity 360ms ease-out;
+}
+:scope [data-mcp-motion="card"]::after {
+  inset: 0;
+  border-image-width: 11px;
+}
+:scope [data-merged-segment] > .border-x::after {
+  border-image-width: 5.5;
+}
+:scope ${chatFrame}:has(> ${shine})::after {
+  opacity: 0;
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :scope ${chatFrame}::after { transition: none; }
+}
+/* 插件与应用详情原本使用下划线，恢复与市场页相同的分段布局和留白。 */
+:scope [data-slot="tabs-list"]:has(> [data-slot="tabs-trigger"].border-b-2) {
+  height: 2.25rem;
+  gap: 0;
+  padding: 3px;
+  margin-bottom: 1rem;
+  border-radius: var(--radius);
+  background-color: hsl(var(--muted));
+}
+:scope [data-slot="tabs-trigger"].border-b-2 {
+  flex: 1;
+  height: calc(100% - 1px);
+  padding-inline: 1rem;
+  margin-bottom: 0;
+  border-radius: calc(var(--radius) - 2px);
 }
 :scope [data-slot="tabs-trigger"],
 :scope [data-contact-directory] button[aria-pressed] {
