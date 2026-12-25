@@ -210,7 +210,7 @@ function GrantDialog({ scope, initial, close, pending }: {
     const description = taskId ? "仅对这个定时任务生效。修改任务指令或更换助手后需重新授权。"
         : "仅在本机生效。已授权的工具在交互会话中免审核，仍受工具开关和访问权限限制。";
     return <Dialog open onOpenChange={value => { if (!value && !busy) close(); }}>
-        <DialogContent className="z-[200] grid max-h-[90dvh] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-xl">
+        <DialogContent positionerClassName="z-[200]" className="grid max-h-[90dvh] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-xl">
             <DialogHeader>
                 <DialogTitle>{taskId ? "定时任务操作授权" : "操作授权"}</DialogTitle>
                 <DialogDescription>{description}</DialogDescription>

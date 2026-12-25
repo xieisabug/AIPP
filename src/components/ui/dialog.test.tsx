@@ -15,8 +15,14 @@ import {
     AlertDialogTitle,
 } from "./alert-dialog";
 
-describe("Dialog centering without subpixel percentage translate", () => {
-    it("centers DialogContent with inset + auto margins instead of translate(-50%)", () => {
+function expectCenteredContent(content: Element | null) {
+    expect(content?.parentElement).toHaveClass("fixed", "inset-0", "flex", "items-start", "pointer-events-none");
+    expect(content).toHaveClass("relative", "pointer-events-auto", "mx-auto", "my-auto");
+    expect(content?.className).not.toMatch(/\b(fixed|h-fit|translate-[xy])\b/);
+}
+
+describe("Dialog centering", () => {
+    it("should keep the grid in normal flow when a dialog sizes to its content", () => {
         render(
             <Dialog open>
                 <DialogContent aria-describedby={undefined}>
@@ -26,17 +32,16 @@ describe("Dialog centering without subpixel percentage translate", () => {
         );
 
         const content = document.querySelector("[data-slot='dialog-content']");
-        expect(content).toBeTruthy();
-        expect(content).toHaveClass("inset-x-0", "top-0", "bottom-0", "mx-auto", "my-auto", "h-fit");
-        expect(content?.className).not.toContain("translate-x-[-50%]");
-        expect(content?.className).not.toContain("translate-y-[-50%]");
+        expectCenteredContent(content);
+        expect(content).toHaveClass("grid");
     });
 
-    it("lets explicit height classes override h-fit on DialogContent", () => {
+    it("should preserve explicit height and stacking order when a dialog overrides them", () => {
         render(
             <Dialog open>
                 <DialogContent
                     aria-describedby={undefined}
+                    positionerClassName="z-[200]"
                     className="flex h-[90dvh] w-[94vw] max-w-none flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl"
                 >
                     <DialogTitle>文件预览</DialogTitle>
@@ -45,11 +50,12 @@ describe("Dialog centering without subpixel percentage translate", () => {
         );
 
         const content = document.querySelector("[data-slot='dialog-content']");
-        expect(content).toHaveClass("h-[90dvh]", "inset-x-0", "top-0", "bottom-0", "mx-auto", "my-auto");
-        expect(content).not.toHaveClass("h-fit");
+        expectCenteredContent(content);
+        expect(content).toHaveClass("h-[90dvh]", "flex");
+        expect(content?.parentElement).toHaveClass("z-[200]");
     });
 
-    it("centers CompactDialogContent on desktop without percentage translate", () => {
+    it("should align a compact dialog at the top when narrow and center it on desktop", () => {
         render(
             <Dialog open>
                 <CompactDialogContent aria-describedby={undefined}>
@@ -59,7 +65,7 @@ describe("Dialog centering without subpixel percentage translate", () => {
         );
 
         const content = document.querySelector("[data-slot='dialog-content']");
-        expect(content).toHaveClass("inset-x-0", "mx-auto", "bottom-auto", "my-0", "sm:top-0", "sm:bottom-0", "sm:my-auto");
+        expect(content).toHaveClass("relative", "mx-auto", "my-0", "sm:top-0", "sm:my-auto");
         expect(content?.className).not.toContain("translate-x-[-50%]");
         expect(content?.className).not.toContain("translate-y-[-50%]");
     });
@@ -79,7 +85,7 @@ describe("Dialog centering without subpixel percentage translate", () => {
         expect(body).not.toHaveClass("flex-1");
     });
 
-    it("centers AlertDialogContent with inset + auto margins instead of translate(-50%)", () => {
+    it("should keep the grid in normal flow when a confirmation sizes to its content", () => {
         render(
             <AlertDialog open>
                 <AlertDialogContent>
@@ -90,9 +96,7 @@ describe("Dialog centering without subpixel percentage translate", () => {
         );
 
         const content = document.querySelector("[data-slot='alert-dialog-content']");
-        expect(content).toBeTruthy();
-        expect(content).toHaveClass("inset-x-0", "top-0", "bottom-0", "mx-auto", "my-auto", "h-fit");
-        expect(content?.className).not.toContain("translate-x-[-50%]");
-        expect(content?.className).not.toContain("translate-y-[-50%]");
+        expectCenteredContent(content);
+        expect(content).toHaveClass("grid");
     });
 });
