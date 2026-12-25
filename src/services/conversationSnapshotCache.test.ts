@@ -162,4 +162,58 @@ describe("conversationSnapshotCache", () => {
         expect(intHandler).toHaveBeenCalledTimes(1);
         expect(peerHandler).toHaveBeenCalledTimes(1);
     });
+
+    it("caps concurrent background prefetches while still allowing explicit opens", async () => {
+        const resolvers = new Map<number, (v: ConversationWithMessages) => void>();
+        const handler = vi.fn((args?: { conversationId?: number }) => new Promise<ConversationWithMessages>((resolve) => {
+            resolvers.set(args?.conversationId ?? 0, resolve);
+        }));
+        mockInvokeHandler("get_conversation_with_messages", handler);
+        mockInvokeHandler("get_mcp_tool_calls_by_conversation", () => Promise.resolve([]));
+
+        prefetchConversation(101);
+        prefetchConversation(102);
+        prefetchConversation(103);
+        prefetchConversation(104);
+        expect(handler).toHaveBeenCalledTimes(2);
+
+        // Explicit open bypasses the background prefetch cap.
+        const openPromise = fetchConversationWithMessages(103);
+        expect(handler).toHaveBeenCalledTimes(3);
+
+        resolvers.get(101)?.(makeSnapshot(101, "a"));
+        resolvers.get(102)?.(makeSnapshot(102, "b"));
+        resolvers.get(103)?.(makeSnapshot(103, "c"));
+        await openPromise;
+        await Promise.resolve();
+
+        // Once in-flight prefetches settle, background prefetch can proceed again.
+        prefetchConversation(104);
+        expect(handler).toHaveBeenCalledTimes(4);
+        resolvers.get(104)?.(makeSnapshot(104, "d"));
+    });
+
+    it("applies a cooldown before re-prefetching recently evicted snapshots", async () => {
+        const handler = vi.fn((args?: { conversationId?: number }) =>
+            Promise.resolve(makeSnapshot(args?.conversationId ?? 0, "x".repeat(3_500_000))));
+        mockInvokeHandler("get_conversation_with_messages", handler);
+        mockInvokeHandler("get_mcp_tool_calls_by_conversation", () => Promise.resolve([]));
+
+        // Store 4 x 3.5M = 14M > 12M cache budget so conv 201 gets evicted.
+        await fetchConversationWithMessages(201);
+        await fetchConversationWithMessages(202);
+        await fetchConversationWithMessages(203);
+        await fetchConversationWithMessages(204);
+        expect(getCachedConversationSnapshot(201)).toBeUndefined();
+        expect(handler).toHaveBeenCalledTimes(4);
+
+        // Immediate hover re-prefetch on evicted conv 201 is throttled to prevent thrashing.
+        prefetchConversation(201);
+        expect(handler).toHaveBeenCalledTimes(4);
+
+        // Invalidating clears the cooldown and allows prefetch again.
+        invalidateConversationSnapshot(201);
+        prefetchConversation(201);
+        await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(5));
+    });
 });

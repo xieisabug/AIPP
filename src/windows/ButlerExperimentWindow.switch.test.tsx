@@ -312,3 +312,33 @@ it("已知联系人直接同步切换且不重复调用 open_butler_contact 和�
     expect(previews).toHaveBeenCalledTimes(1);
     console.log(`[PERF-TEST] Butler known-contact click switch time: ${dt.toFixed(2)}ms`);
 });
+
+it("后台 30s 定时任务轮询内容未变时不重复刷新且隐藏时跳过轮询", async () => {
+    const tasks = [{ id: 1, butlerMode: true, needsAttention: false }];
+    const listTasks = vi.fn(() => tasks.map(item => ({ ...item })));
+    mockInvokeHandler("list_scheduled_tasks", listTasks);
+    const hiddenSpy = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    render(<ButlerExperimentWindow />);
+    await screen.findByText("10", { selector: "output" });
+    await waitFor(() => expect(listTasks).toHaveBeenCalled());
+    const baselineCalls = listTasks.mock.calls.length;
+
+    vi.useFakeTimers();
+    try {
+        // 隐藏态 60 秒内跳过 30s 定时任务轮询
+        hiddenSpy.mockReturnValue(true);
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(listTasks).toHaveBeenCalledTimes(baselineCalls);
+
+        // 恢复可见后触发一次刷新
+        hiddenSpy.mockReturnValue(false);
+        await act(async () => {
+            document.dispatchEvent(new Event("visibilitychange"));
+            await Promise.resolve();
+        });
+        expect(listTasks).toHaveBeenCalledTimes(baselineCalls + 1);
+    } finally {
+        vi.useRealTimers();
+        hiddenSpy.mockRestore();
+    }
+});

@@ -77,4 +77,24 @@ describe("avatar action lifecycle", () => {
         unmount();
         expect(disconnect).toHaveBeenCalledOnce();
     });
+
+    it("should pause idle avatars when window loses focus while keeping working avatars active", () => {
+        const { result, rerender } = setup();
+        expect(result.current.active).toBe(true);
+        expect(result.current.focused).toBe(true);
+
+        act(() => window.dispatchEvent(new Event("blur")));
+        expect(result.current.focused).toBe(false);
+        expect(result.current.active).toBe(false);
+
+        rerender({ state: "working", enabled: true, request: undefined });
+        expect(result.current.active).toBe(true);
+
+        rerender({ state: "idle", enabled: true, request: undefined });
+        expect(result.current.active).toBe(false);
+
+        act(() => window.dispatchEvent(new Event("focus")));
+        expect(result.current.focused).toBe(true);
+        expect(result.current.active).toBe(true);
+    });
 });

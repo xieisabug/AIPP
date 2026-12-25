@@ -335,7 +335,7 @@ function ButlerExperimentWindow() {
         let idleId: number | null = null;
         let timerId: ReturnType<typeof setTimeout> | null = null;
         const pump = () => {
-            if (cancelled || index >= candidates.length) return;
+            if (cancelled || document.hidden || index >= candidates.length) return;
             prefetchConversation(candidates[index++], { butler: true });
             if (index < candidates.length) {
                 timerId = setTimeout(scheduleNext, 120);
@@ -921,7 +921,21 @@ function ButlerExperimentWindow() {
         try {
             // 管家模式下各助手创建的任务（结果发到助手私聊）都在这里列出
             const result = await invoke<ButlerScheduledTask[]>("list_scheduled_tasks");
-            setScheduledTasks(result.filter((task) => task.butlerMode));
+            const next = result.filter((task) => task.butlerMode);
+            setScheduledTasks((prev) => {
+                if (
+                    prev.length === next.length
+                    && prev.every((item, index) => {
+                        const candidate = next[index];
+                        return item.id === candidate.id
+                            && item.needsAttention === candidate.needsAttention
+                            && item.butlerMode === candidate.butlerMode;
+                    })
+                ) {
+                    return prev;
+                }
+                return next;
+            });
         } catch (error) {
             console.error("[ButlerExperimentWindow] Failed to load scheduled tasks:", error);
         }
@@ -952,8 +966,13 @@ function ButlerExperimentWindow() {
 
         void loadButlerScheduledTasks();
         const intervalId = window.setInterval(() => {
+            if (document.hidden) return;
             void loadButlerScheduledTasks();
         }, 30000);
+        const onVisibilityChange = () => {
+            if (!document.hidden) void loadButlerScheduledTasks();
+        };
+        document.addEventListener("visibilitychange", onVisibilityChange);
         const listeners = [
             listen("scheduled_task_run_created", () => {
                 void loadButlerScheduledTasks();
@@ -968,6 +987,7 @@ function ButlerExperimentWindow() {
 
         return () => {
             window.clearInterval(intervalId);
+            document.removeEventListener("visibilitychange", onVisibilityChange);
             listeners.forEach((listener) => {
                 listener.then((unlisten) => unlisten()).catch(console.warn);
             });
@@ -991,6 +1011,7 @@ function ButlerExperimentWindow() {
 
         let active = true;
         const refreshBinding = async () => {
+            if (document.hidden) return;
             try {
                 const isBound = await invoke<boolean>("conversation_has_feishu_target", {
                     conversationId: conversationIdNumber,
@@ -1004,9 +1025,14 @@ function ButlerExperimentWindow() {
         };
         void refreshBinding();
         const intervalId = window.setInterval(refreshBinding, 5000);
+        const onVisible = () => {
+            if (!document.hidden) void refreshBinding();
+        };
+        document.addEventListener("visibilitychange", onVisible);
         return () => {
             active = false;
             window.clearInterval(intervalId);
+            document.removeEventListener("visibilitychange", onVisible);
         };
     }, [butlerFeishuEnabled, conversationIdNumber]);
 

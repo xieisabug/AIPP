@@ -180,6 +180,13 @@ const ConversationItem = memo(function ConversationItem({
     } | null>(null);
     const suppressNextClickRef = useRef(false);
     const menuTriggerTouchRef = useRef(false);
+    const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    useEffect(() => () => {
+        if (hoverPrefetchTimerRef.current !== null) {
+            clearTimeout(hoverPrefetchTimerRef.current);
+            hoverPrefetchTimerRef.current = null;
+        }
+    }, []);
 
     const openMenu = useCallback(() => {
         onSwipeOpenChange(null);
@@ -314,6 +321,10 @@ const ConversationItem = memo(function ConversationItem({
                 data-aipp-slot="chat-conversation-item-row"
                 {...longPress.handlers}
                 onPointerDown={(event) => {
+                    if (hoverPrefetchTimerRef.current !== null) {
+                        clearTimeout(hoverPrefetchTimerRef.current);
+                        hoverPrefetchTimerRef.current = null;
+                    }
                     if (!isSelected) prefetchConversation(conversation.id);
                     longPress.handlers.onPointerDown?.(event);
                 }}
@@ -323,7 +334,20 @@ const ConversationItem = memo(function ConversationItem({
                     openMenu();
                 }}
                 onPointerEnter={() => {
-                    if (!isSelected) prefetchConversation(conversation.id);
+                    if (isSelected) return;
+                    if (hoverPrefetchTimerRef.current !== null) {
+                        clearTimeout(hoverPrefetchTimerRef.current);
+                    }
+                    hoverPrefetchTimerRef.current = setTimeout(() => {
+                        hoverPrefetchTimerRef.current = null;
+                        prefetchConversation(conversation.id);
+                    }, 200);
+                }}
+                onPointerLeave={() => {
+                    if (hoverPrefetchTimerRef.current !== null) {
+                        clearTimeout(hoverPrefetchTimerRef.current);
+                        hoverPrefetchTimerRef.current = null;
+                    }
                 }}
                 onClick={() => {
                     if (suppressNextClickRef.current) {

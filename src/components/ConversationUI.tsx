@@ -416,11 +416,28 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
 
         const [viewId, setViewId] = useState(conversationId);
         const switching = viewId !== conversationId;
-        const cachedSnapshot = conversationId ? getCachedConversationSnapshot(Number(conversationId)) : undefined;
-        const [storedConversation, setConversation] = useState<Conversation | undefined>(cachedSnapshot?.conversation);
-        const [storedMessages, setMessages] = useState<Message[]>(() => cachedSnapshot?.messages ?? []);
+        const initialSnapshotRef = useRef<ConversationWithMessages | undefined | null>(null);
+        if (initialSnapshotRef.current === null) {
+            initialSnapshotRef.current = conversationId
+                ? getCachedConversationSnapshot(Number(conversationId))
+                : undefined;
+        }
+        const cachedSnapshot = switching && conversationId
+            ? getCachedConversationSnapshot(Number(conversationId))
+            : undefined;
+        const [storedConversation, setConversation] = useState<Conversation | undefined>(
+            () => initialSnapshotRef.current?.conversation,
+        );
+        const [storedMessages, setMessages] = useState<Message[]>(
+            () => initialSnapshotRef.current?.messages ?? [],
+        );
         // 简洁聊天只展示已持久化的快照，常规列表还会合入流式消息。
-        const [storedSnapshot, setPersistedSnapshot] = useState<ConversationWithMessages | undefined>(cachedSnapshot);
+        const [storedSnapshot, setPersistedSnapshot] = useState<ConversationWithMessages | undefined>(
+            () => initialSnapshotRef.current ?? undefined,
+        );
+        useEffect(() => {
+            initialSnapshotRef.current = undefined;
+        }, []);
 
         // 切换时 setState 要到下一次渲染才生效。本次创建的回调可能被复用，
         // 所以从第一遍渲染起就只允许它们引用目标会话，避免逐次保留旧消息。

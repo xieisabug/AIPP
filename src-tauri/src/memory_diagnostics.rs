@@ -4,13 +4,14 @@ use crate::db::conversation_db::MessageDetail;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{mpsc::{self, SyncSender}, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
-use tauri::{Manager, Runtime};
+use tauri::{Emitter, Manager, Runtime};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
 use windows_core::Interface;
 use windows_sys::Win32::{
@@ -22,6 +23,10 @@ const SAMPLE: Duration = Duration::from_secs(30);
 const SEGMENT: u64 = 2 * 1024 * 1024;
 const LIMIT: u64 = 50 * 1024 * 1024;
 const KEEP: Duration = Duration::from_secs(7 * 86400);
+const HIGH_WATERMARK_BYTES: u64 = 1536 * 1024 * 1024;
+const SPIKE_DELTA_BYTES: u64 = 150 * 1024 * 1024;
+const WATERMARK_PROBE_COOLDOWN: Duration = Duration::from_secs(60);
+const SPIKE_PROBE_COOLDOWN: Duration = Duration::from_secs(10);
 static LOG: OnceLock<SyncSender<Value>> = OnceLock::new();
 
 fn record(mut event: Value) {
@@ -46,8 +51,25 @@ fn window_kind(label: &str) -> &'static str {
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SnapshotAction {
-    Heap, Open, Refresh, Prefetch, SkipOversized, Hit, Store, Oversized, Evict,
-    Invalidate, Clear, Failed, Received,
+    Heap, Open, Refresh, Prefetch, SkipOversized, SkipThrottled, Hit, Store, Oversized, Evict,
+    Invalidate, Clear, Failed, Received, Probe,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProbeMetrics {
+    hidden: bool,
+    focused: bool,
+    dom_nodes: u32,
+    svg_nodes: u32,
+    canvases: u32,
+    iframes: u32,
+    active_avatars: u32,
+    alerting_avatars: u32,
+    pending_approvals: u32,
+    in_flight_snapshots: u32,
+    in_flight_prefetches: u32,
+    oversized_conversations: u32,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -61,6 +83,8 @@ pub(crate) struct SnapshotEvent {
     elapsed_ms: Option<u64>,
     heap_used: Option<u64>,
     heap_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    probe: Option<ProbeMetrics>,
 }
 
 #[tauri::command]
@@ -218,25 +242,182 @@ fn system_memory() -> Option<Value> {
         "commitLimit":m.CommitLimit * m.PageSize}))
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RendererSample {
+    pid: u32,
+    private: u64,
+    working_set: u64,
+    peak_commit: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MemoryAlert {
+    reason: &'static str,
+    pid: u32,
+    private: u64,
+    prev_private: Option<u64>,
+    delta: i64,
+    working_set: u64,
+    peak_commit: u64,
+}
+
+#[derive(Default)]
+struct SpikeDetector {
+    last_private: HashMap<u32, u64>,
+    last_spike_at: Option<Instant>,
+    last_watermark_at: Option<Instant>,
+}
+
+impl SpikeDetector {
+    fn observe(&mut self, renderers: &[RendererSample], now: Instant) -> Option<MemoryAlert> {
+        let mut best_spike: Option<MemoryAlert> = None;
+        let mut best_watermark: Option<MemoryAlert> = None;
+        let mut seen = HashSet::with_capacity(renderers.len());
+
+        for sample in renderers {
+            seen.insert(sample.pid);
+            let prev = self.last_private.insert(sample.pid, sample.private);
+            let delta = prev
+                .map(|p| sample.private as i128 - p as i128)
+                .unwrap_or(0)
+                .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+            if let Some(prev_val) = prev {
+                if sample.private.saturating_sub(prev_val) >= SPIKE_DELTA_BYTES {
+                    let candidate = MemoryAlert {
+                        reason: "spike",
+                        pid: sample.pid,
+                        private: sample.private,
+                        prev_private: Some(prev_val),
+                        delta,
+                        working_set: sample.working_set,
+                        peak_commit: sample.peak_commit,
+                    };
+                    if best_spike.map_or(true, |cur| candidate.delta > cur.delta) {
+                        best_spike = Some(candidate);
+                    }
+                }
+            }
+            if sample.private >= HIGH_WATERMARK_BYTES {
+                let candidate = MemoryAlert {
+                    reason: "watermark",
+                    pid: sample.pid,
+                    private: sample.private,
+                    prev_private: prev,
+                    delta,
+                    working_set: sample.working_set,
+                    peak_commit: sample.peak_commit,
+                };
+                if best_watermark.map_or(true, |cur| candidate.private > cur.private) {
+                    best_watermark = Some(candidate);
+                }
+            }
+        }
+        self.last_private.retain(|pid, _| seen.contains(pid));
+
+        if let Some(alert) = best_spike {
+            if self.last_spike_at.map_or(true, |t| now.duration_since(t) >= SPIKE_PROBE_COOLDOWN) {
+                self.last_spike_at = Some(now);
+                return Some(alert);
+            }
+        }
+        if let Some(alert) = best_watermark {
+            if self.last_watermark_at.map_or(true, |t| now.duration_since(t) >= WATERMARK_PROBE_COOLDOWN) {
+                self.last_watermark_at = Some(now);
+                return Some(alert);
+            }
+        }
+        None
+    }
+}
+
+fn renderer_samples_from_json(processes: &[Value]) -> Vec<RendererSample> {
+    processes
+        .iter()
+        .filter_map(|item| {
+            Some(RendererSample {
+                pid: item.get("pid")?.as_u64()? as u32,
+                private: item.get("private")?.as_u64()?,
+                working_set: item.get("workingSet").and_then(Value::as_u64).unwrap_or(0),
+                peak_commit: item.get("peakCommit").and_then(Value::as_u64).unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+fn schedule_window_states_snapshot<R: Runtime>(app: &tauri::AppHandle<R>, reason: &'static str, pid: u32) {
+    let handle = app.clone();
+    // Never block the diagnostics worker thread on main-thread dispatch if the UI is stalled.
+    let _ = app.run_on_main_thread(move || {
+        let windows: Vec<Value> = handle
+            .webview_windows()
+            .into_iter()
+            .map(|(label, win)| {
+                json!({
+                    "window": window_kind(&label),
+                    "visible": win.is_visible().ok(),
+                    "focused": win.is_focused().ok(),
+                    "minimized": win.is_minimized().ok(),
+                })
+            })
+            .collect();
+        record(json!({
+            "event": "window_states",
+            "reason": reason,
+            "pid": pid,
+            "windows": windows,
+        }));
+    });
+}
+
 fn run<R: Runtime>(app: tauri::AppHandle<R>, dir: PathBuf, rx: mpsc::Receiver<Value>) {
     let mut sink = LogFiles::new(dir);
+    let mut detector = SpikeDetector::default();
     let mut next = Instant::now() + Duration::from_secs(3);
     let mut last = Instant::now();
     loop {
         let mut sample_now = false;
         match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(mut event) => {
+                let mut alert: Option<MemoryAlert> = None;
+                let mut sys_mem: Option<Value> = None;
                 if event["event"] == "memory" {
                     let processes = event["pids"].as_array().map(|ids| {
                         ids.iter().filter_map(Value::as_u64).map(|id| process_memory(id as u32)).collect::<Vec<_>>()
                     });
+                    if let Some(ref list) = processes {
+                        let samples = renderer_samples_from_json(list);
+                        alert = detector.observe(&samples, Instant::now());
+                    }
+                    sys_mem = system_memory();
                     event["renderers"] = json!(processes);
-                    event["system"] = json!(system_memory());
+                    event["system"] = json!(sys_mem);
                 }
                 sample_now = event["event"] == "process_failed"
                     || (event["event"] == "snapshot" && last.elapsed() >= Duration::from_secs(1));
                 if let Err(error) = sink.write(&event) {
                     tracing::warn!(kind = ?error.kind(), "memory diagnostics unavailable");
+                }
+                if let Some(alert) = alert {
+                    let mut alert_event = json!({
+                        "event": "memory_alert",
+                        "reason": alert.reason,
+                        "pid": alert.pid,
+                        "private": alert.private,
+                        "prevPrivate": alert.prev_private,
+                        "delta": alert.delta,
+                        "workingSet": alert.working_set,
+                        "peakCommit": alert.peak_commit,
+                        "system": sys_mem,
+                    });
+                    alert_event["time"] = json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                    if let Err(error) = sink.write(&alert_event) {
+                        tracing::warn!(kind = ?error.kind(), "memory alert diagnostics unavailable");
+                    }
+                    schedule_window_states_snapshot(&app, alert.reason, alert.pid);
+                    let _ = app.emit(
+                        "memory-diagnostics-probe",
+                        json!({"reason": alert.reason, "pid": alert.pid, "privateBytes": alert.private}),
+                    );
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,

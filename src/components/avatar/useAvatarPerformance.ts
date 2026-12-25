@@ -7,8 +7,14 @@ import { avatarRecipes, restPose, resolveRecipeState, type AvatarPose, type Avat
 const morphKeys = ["amount", "swap", "spin", "kindTime", "outgoingTime", "scale", "dx", "dy", "sx", "sy", "opacity"] as const;
 const morphRest: Record<(typeof morphKeys)[number], number> = { amount: 0, swap: 1, spin: 0, kindTime: 0, outgoingTime: 0, scale: 1, dx: 0, dy: 0, sx: 1, sy: 1, opacity: 1 };
 type Values<K extends string> = { [P in K]: ReturnType<typeof motionValue<number>> };
+const VALUE_EPSILON = 1e-4;
+const setIfChanged = (mv: ReturnType<typeof motionValue<number>>, next: number) => {
+    if (Math.abs(mv.get() - next) > VALUE_EPSILON) {
+        mv.set(next);
+    }
+};
 
-export function useAvatarPerformance(state: AvatarState, active: boolean, compact: boolean, seed: string) {
+export function useAvatarPerformance(state: AvatarState, active: boolean, compact: boolean, seed: string, targetFps = 30) {
     const values = useMemo(() => Object.fromEntries(Object.entries(restPose).map(([key, value]) => [key, motionValue(value)])) as Values<keyof AvatarPose>, []);
     const morph = useMemo(() => Object.fromEntries(morphKeys.map(key => [key, motionValue(morphRest[key])])) as Values<(typeof morphKeys)[number]>, []);
     const time = useMemo(() => motionValue(0), []);
@@ -21,24 +27,30 @@ export function useAvatarPerformance(state: AvatarState, active: boolean, compac
     useEffect(() => { player.current!.setState(state); setPlayingState(resolveRecipeState(state)); setSegmentInfo({ segment: "morph", bodyVisit: 0 }); }, [state]);
     useEffect(() => {
         if (!active) {
-            for (const key of Object.keys(restPose) as (keyof AvatarPose)[]) values[key].set(restPose[key]);
-            for (const key of morphKeys) morph[key].set(morphRest[key]);
+            for (const key of Object.keys(restPose) as (keyof AvatarPose)[]) setIfChanged(values[key], restPose[key]);
+            for (const key of morphKeys) setIfChanged(morph[key], morphRest[key]);
             setKinds({ kind: null, outgoing: null });
             setSegmentInfo({ segment: "morph", bodyVisit: 0 });
             return;
         }
-        let frame = 0, last = 0, lastState = player.current!.state;
+        const minFrameMs = targetFps > 0 ? 1000 / targetFps : 0;
+        let frame = 0, last = -Infinity, lastState = player.current!.state;
         let lastKind: MorphKind | null = null, lastOutgoing: MorphKind | null = null;
         let lastSegment: "morph" | "body" = "morph", lastBodyVisit = 0;
         const tick = (now: number) => {
-            const sampled = player.current!.advance(last ? (now - last) / 1000 : 0, compact);
+            // 限帧避免高刷屏（如 240Hz）每帧写入 CSS transform 撑大 Blink 托管堆；首帧立即采样。
+            if (last > -Infinity && minFrameMs > 0 && now - last < minFrameMs - 1) {
+                frame = requestAnimationFrame(tick);
+                return;
+            }
+            const sampled = player.current!.advance(last > -Infinity ? (now - last) / 1000 : 0, compact);
             last = now;
-            for (const key of Object.keys(restPose) as (keyof AvatarPose)[]) values[key].set(sampled.pose[key]);
+            for (const key of Object.keys(restPose) as (keyof AvatarPose)[]) setIfChanged(values[key], sampled.pose[key]);
             const m = sampled.morph;
-            morph.amount.set(m.amount); morph.swap.set(m.swap); morph.spin.set(m.spin);
-            morph.kindTime.set(m.kindTime); morph.outgoingTime.set(m.outgoingTime);
-            for (const key of ["scale", "dx", "dy", "sx", "sy", "opacity"] as const) morph[key].set(m.core[key]);
-            time.set(sampled.time);
+            setIfChanged(morph.amount, m.amount); setIfChanged(morph.swap, m.swap); setIfChanged(morph.spin, m.spin);
+            setIfChanged(morph.kindTime, m.kindTime); setIfChanged(morph.outgoingTime, m.outgoingTime);
+            for (const key of ["scale", "dx", "dy", "sx", "sy", "opacity"] as const) setIfChanged(morph[key], m.core[key]);
+            setIfChanged(time, sampled.time);
             if (m.kind !== lastKind || m.outgoing !== lastOutgoing) {
                 lastKind = m.kind; lastOutgoing = m.outgoing;
                 setKinds({ kind: m.kind, outgoing: m.outgoing });
@@ -52,7 +64,7 @@ export function useAvatarPerformance(state: AvatarState, active: boolean, compac
         };
         frame = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(frame);
-    }, [active, compact, values, morph, time]);
+    }, [active, compact, targetFps, values, morph, time]);
     const recipe: StateRecipe = avatarRecipes[playingState];
     return { values, morph, time, ...kinds, ...segmentInfo, overlay: recipe.effect === "confetti" ? "confetti" as const : null, playingState };
 }

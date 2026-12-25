@@ -7,7 +7,9 @@ import type { PeerPost } from "@/components/butler/butlerTimeline";
 const MAX_CACHED_CONVERSATIONS = 24;
 const MAX_APPROX_CACHE_CHARS = 12_000_000;
 const MAX_SINGLE_SNAPSHOT_CACHE_CHARS = 4_000_000;
-const PREFETCH_FRESH_MS = 3_000;
+const PREFETCH_FRESH_MS = 15_000;
+const MAX_CONCURRENT_PREFETCHES = 2;
+const EVICT_PREFETCH_COOLDOWN_MS = 10_000;
 const MCP_INFLIGHT_DEDUPE_MS = 150;
 
 interface CachedConversationEntry {
@@ -26,15 +28,36 @@ interface CachedConversationEntry {
 const cache = new Map<number, CachedConversationEntry>();
 let totalApproxChars = 0;
 
-type SnapshotAction = "heap" | "open" | "refresh" | "prefetch" | "skip_oversized" | "hit"
-    | "store" | "oversized" | "evict" | "invalidate" | "clear" | "failed" | "received";
+type SnapshotAction = "heap" | "open" | "refresh" | "prefetch" | "skip_oversized" | "skip_throttled"
+    | "hit" | "store" | "oversized" | "evict" | "invalidate" | "clear" | "failed" | "received" | "probe";
+
+export interface WindowMemoryProbeMetrics {
+    hidden: boolean;
+    focused: boolean;
+    domNodes: number;
+    svgNodes: number;
+    canvases: number;
+    iframes: number;
+    activeAvatars: number;
+    alertingAvatars: number;
+    pendingApprovals: number;
+    inFlightSnapshots: number;
+    inFlightPrefetches: number;
+    oversizedConversations: number;
+}
 
 // Windows only. Never pass a snapshot or an exception across the diagnostics boundary.
 const diagnostics = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
     && /Windows NT/.test(navigator.userAgent);
 let lastHit: { id: number; at: number } | undefined;
 
-function recordSnapshot(action: SnapshotAction, conversationId?: number, snapshotChars?: number, elapsedMs?: number) {
+function recordSnapshot(
+    action: SnapshotAction,
+    conversationId?: number,
+    snapshotChars?: number,
+    elapsedMs?: number,
+    probe?: WindowMemoryProbeMetrics,
+) {
     if (!diagnostics) return;
     // Cache lookups also happen during render, sometimes on every stream update.
     if (action === "hit" && conversationId !== undefined) {
@@ -50,16 +73,55 @@ function recordSnapshot(action: SnapshotAction, conversationId?: number, snapsho
             action, conversationId, snapshotChars, elapsedMs,
             entries: cache.size, cacheChars: totalApproxChars,
             heapUsed: heap?.usedJSHeapSize, heapLimit: heap?.jsHeapSizeLimit,
+            ...(probe ? { probe } : {}),
         },
     }).catch(() => {});
 }
 
-if (diagnostics && "memory" in performance) {
-    const timer = window.setInterval(() => recordSnapshot("heap"), 30_000);
-    import.meta.hot?.dispose(() => window.clearInterval(timer));
+export function collectWindowMemoryProbe(): WindowMemoryProbeMetrics {
+    const doc = typeof document !== "undefined" ? document : undefined;
+    return {
+        hidden: doc ? doc.hidden : false,
+        focused: doc && typeof doc.hasFocus === "function" ? doc.hasFocus() : false,
+        domNodes: doc ? doc.getElementsByTagName("*").length : 0,
+        svgNodes: doc ? doc.getElementsByTagName("svg").length : 0,
+        canvases: doc ? doc.getElementsByTagName("canvas").length : 0,
+        iframes: doc ? doc.getElementsByTagName("iframe").length : 0,
+        activeAvatars: doc ? doc.querySelectorAll('[data-avatar-active="true"]').length : 0,
+        alertingAvatars: doc ? doc.querySelectorAll('[data-avatar-state="alerting"]').length : 0,
+        pendingApprovals: doc ? doc.querySelectorAll('[aria-label="待审批"]').length : 0,
+        inFlightSnapshots: snapshotInFlight.size,
+        inFlightPrefetches: prefetchInFlight.size,
+        oversizedConversations: oversizedSnapshots.size,
+    };
+}
+
+if (diagnostics) {
+    const timer = "memory" in performance
+        ? window.setInterval(() => recordSnapshot("heap"), 30_000)
+        : null;
+    let stopProbe: (() => void) | undefined;
+    let disposed = false;
+    void import("@tauri-apps/api/event")
+        .then(({ listen }) => listen("memory-diagnostics-probe", () => {
+            if (!disposed) {
+                recordSnapshot("probe", undefined, undefined, undefined, collectWindowMemoryProbe());
+            }
+        }))
+        .then((unlisten) => {
+            if (disposed) unlisten();
+            else stopProbe = unlisten;
+        })
+        .catch(() => {});
+    import.meta.hot?.dispose(() => {
+        disposed = true;
+        if (timer !== null) window.clearInterval(timer);
+        stopProbe?.();
+    });
 }
 
 const snapshotInFlight = new Map<number, Promise<ConversationWithMessages>>();
+const prefetchInFlight = new Set<number>();
 const mcpInFlight = new Map<number, Promise<MCPToolCall[]>>();
 const interactionsInFlight = new Map<number, Promise<InteractionRow[]>>();
 const peerPostsInFlight = new Map<number, Promise<PeerPost[]>>();
@@ -67,6 +129,8 @@ const peerPostsInFlight = new Map<number, Promise<PeerPost[]>>();
 const snapshotEpochs = new Map<number, number>();
 /** Conversations whose last snapshot was too large to cache; background prefetch skips them until invalidated. */
 const oversizedSnapshots = new Set<number>();
+/** Conversations recently evicted under memory pressure; skip rapid re-prefetch to prevent hover thrashing. */
+const recentlyEvicted = new Map<number, number>();
 const mcpEpochs = new Map<number, number>();
 const interactionsEpochs = new Map<number, number>();
 const peerPostsEpochs = new Map<number, number>();
@@ -127,6 +191,7 @@ function evictIfNeeded(protectedId?: number): void {
         }
         totalApproxChars = Math.max(0, totalApproxChars - entry.approxChars);
         cache.delete(id);
+        recentlyEvicted.set(id, Date.now());
         recordSnapshot("evict", id, entry.approxChars);
     }
 }
@@ -162,6 +227,7 @@ export function setCachedConversationSnapshot(
         return;
     }
     oversizedSnapshots.delete(conversationId);
+    recentlyEvicted.delete(conversationId);
     const entry = getOrCreateEntry(conversationId);
     totalApproxChars = Math.max(0, totalApproxChars - entry.approxChars) + approxChars;
     entry.snapshot = snapshot;
@@ -181,7 +247,9 @@ export function fetchConversationWithMessages(
     }
     const epoch = snapshotEpochs.get(conversationId) ?? 0;
     const start = performance.now();
-    recordSnapshot(options?.prefetch ? "prefetch" : options?.force ? "refresh" : "open", conversationId);
+    const isPrefetch = Boolean(options?.prefetch);
+    if (isPrefetch) prefetchInFlight.add(conversationId);
+    recordSnapshot(isPrefetch ? "prefetch" : options?.force ? "refresh" : "open", conversationId);
     const request = invoke<ConversationWithMessages>("get_conversation_with_messages", {
         conversationId,
     })
@@ -196,6 +264,7 @@ export function fetchConversationWithMessages(
             throw error;
         })
         .finally(() => {
+            if (isPrefetch) prefetchInFlight.delete(conversationId);
             if (snapshotInFlight.get(conversationId) === request) {
                 snapshotInFlight.delete(conversationId);
             }
@@ -352,17 +421,21 @@ export function invalidateConversationSnapshot(conversationId?: number): void {
     bumpEpoch(peerPostsEpochs, conversationId);
     if (conversationId === undefined) {
         snapshotInFlight.clear();
+        prefetchInFlight.clear();
         mcpInFlight.clear();
         interactionsInFlight.clear();
         peerPostsInFlight.clear();
         oversizedSnapshots.clear();
+        recentlyEvicted.clear();
         cache.clear();
         totalApproxChars = 0;
         recordSnapshot("clear");
         return;
     }
     oversizedSnapshots.delete(conversationId);
+    recentlyEvicted.delete(conversationId);
     snapshotInFlight.delete(conversationId);
+    prefetchInFlight.delete(conversationId);
     mcpInFlight.delete(conversationId);
     interactionsInFlight.delete(conversationId);
     peerPostsInFlight.delete(conversationId);
@@ -381,11 +454,24 @@ export function prefetchConversation(
     if (!Number.isSafeInteger(conversationId) || conversationId <= 0) return;
     const now = Date.now();
     const entry = cache.get(conversationId);
+    const evictedAt = recentlyEvicted.get(conversationId);
+    if (evictedAt !== undefined) {
+        if (now - evictedAt < EVICT_PREFETCH_COOLDOWN_MS) {
+            recordSnapshot("skip_throttled", conversationId);
+            return;
+        }
+        recentlyEvicted.delete(conversationId);
+    }
 
     // A snapshot that was already too large to cache would only be pulled again and thrown away.
+    const needsSnapshot = !entry?.snapshot || now - entry.snapshotAt > PREFETCH_FRESH_MS;
     if (oversizedSnapshots.has(conversationId)) {
         recordSnapshot("skip_oversized", conversationId);
-    } else if (!entry?.snapshot || now - entry.snapshotAt > PREFETCH_FRESH_MS) {
+    } else if (needsSnapshot) {
+        if (!snapshotInFlight.has(conversationId) && prefetchInFlight.size >= MAX_CONCURRENT_PREFETCHES) {
+            recordSnapshot("skip_throttled", conversationId);
+            return;
+        }
         void fetchConversationWithMessages(conversationId, { prefetch: true }).catch(() => {});
     }
     if (!entry?.mcpToolCalls || now - entry.mcpToolCallsAt > PREFETCH_FRESH_MS) {
@@ -409,8 +495,10 @@ export function getConversationSnapshotEpoch(conversationId: number): number {
 export function clearConversationSnapshotCache(): void {
     cache.clear();
     oversizedSnapshots.clear();
+    recentlyEvicted.clear();
     totalApproxChars = 0;
     snapshotInFlight.clear();
+    prefetchInFlight.clear();
     mcpInFlight.clear();
     interactionsInFlight.clear();
     peerPostsInFlight.clear();

@@ -78,9 +78,9 @@ export default function AnimatedAvatar({ appearance, definitionOverride, size = 
 
     const id = useId().replace(/:/g, "");
     const ref = useRef<HTMLSpanElement>(null);
-    const { active, action: externalAction, sequence: externalSequence } = useAvatarMotion(ref, animated && appearance.motion, state, actionRequest, `${appearance.accessories.eyes}-${appearance.accessories.head}`, appearance.shape);
+    const { active, focused, action: externalAction, sequence: externalSequence } = useAvatarMotion(ref, animated && appearance.motion, state, actionRequest, `${appearance.accessories.eyes}-${appearance.accessories.head}`, appearance.shape);
     const full = !(compact ?? size < 48);
-    const performance = useAvatarPerformance(externalAction ? "idle" : state, active, !full, id);
+    const performance = useAvatarPerformance(externalAction ? "idle" : state, active, !full, id, focused ? 30 : 15);
     const v = performance.values;
     const m = performance.morph;
 

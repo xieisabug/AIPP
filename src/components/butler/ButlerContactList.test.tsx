@@ -364,4 +364,44 @@ describe("ButlerContactList", () => {
         await waitFor(() => expect(screen.getByRole("button", { name: "群聊" })).toHaveAttribute("aria-pressed", "true"));
         expect(active()).toContain("group:1");
     });
+
+    it("debounces pointer hover prefetch and cancels when pointer leaves quickly", async () => {
+        const onPrefetch = vi.fn();
+        render(<ButlerContactList chief="总管家" ready
+            contacts={[
+                { id: 1, name: "助手A", assistant_type: 0 },
+                { id: 2, name: "助手B", assistant_type: 0 },
+            ]}
+            previews={[]} groups={[]} plugins={[]} error=""
+            onRefresh={vi.fn()} onSelect={vi.fn()} onPrefetch={onPrefetch}
+            onSearch={vi.fn()} onOpenSettings={vi.fn()} onAssistantAction={vi.fn()}
+            onSelectGroup={vi.fn()} onCreateGroup={vi.fn()} onDeleteGroup={vi.fn()}
+            activity={{ visuals: new Map(), approvals: new Set(), error: "", acknowledge: undefined }} />);
+
+        const btnA = await screen.findByRole("button", { name: /^助手A/ });
+        const btnB = await screen.findByRole("button", { name: /^助手B/ });
+
+        vi.useFakeTimers();
+        try {
+            // Fast pointer sweep across A -> leave cancels A's pending prefetch.
+            fireEvent.pointerEnter(btnA);
+            act(() => { vi.advanceTimersByTime(100); });
+            fireEvent.pointerLeave(btnA);
+            act(() => { vi.advanceTimersByTime(300); });
+            expect(onPrefetch).not.toHaveBeenCalled();
+
+            // Resting on B for 200ms fires prefetch once.
+            fireEvent.pointerEnter(btnB);
+            act(() => { vi.advanceTimersByTime(200); });
+            expect(onPrefetch).toHaveBeenCalledTimes(1);
+            expect(onPrefetch).toHaveBeenCalledWith(expect.objectContaining({ id: 2 }));
+
+            // PointerDown fires immediately without waiting for hover debounce.
+            fireEvent.pointerDown(btnA);
+            expect(onPrefetch).toHaveBeenCalledTimes(2);
+            expect(onPrefetch).toHaveBeenLastCalledWith(expect.objectContaining({ id: 1 }));
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

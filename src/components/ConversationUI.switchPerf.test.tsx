@@ -260,4 +260,30 @@ describe("ConversationUI instant switching & loading overlay", () => {
             vi.useRealTimers();
         }
     });
+
+    it("does not re-query conversationSnapshotCache on ordinary non-switching re-renders", async () => {
+        const snap = makeConversationSnapshot(501, 5);
+        mockInvokeHandler("get_conversation_with_messages", () => Promise.resolve(snap));
+        const cacheMod = await import("@/services/conversationSnapshotCache");
+        cacheMod.setCachedConversationSnapshot(501, snap);
+        const hitSpy = vi.spyOn(cacheMod, "getCachedConversationSnapshot");
+
+        const props = {
+            windowLabel: "butler_experiment",
+            onChangeConversationId: vi.fn(),
+            pluginList: [],
+            hideHeader: true,
+            hideSidebar: true,
+        };
+        const view = render(<ConversationUI {...props} conversationId="501" />);
+        await screen.findByText("最新消息-501");
+        const callsAfterMount = hitSpy.mock.calls.length;
+
+        // Re-rendering with the SAME conversationId must NOT hit the snapshot cache again.
+        view.rerender(<ConversationUI {...props} conversationId="501" showExecutionDetails={false} />);
+        view.rerender(<ConversationUI {...props} conversationId="501" showExecutionDetails={false} />);
+        expect(hitSpy).toHaveBeenCalledTimes(callsAfterMount);
+        hitSpy.mockRestore();
+        view.unmount();
+    });
 });

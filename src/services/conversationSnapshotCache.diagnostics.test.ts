@@ -41,3 +41,34 @@ it("should skip the Windows diagnostic command on Android", async () => {
     cache.invalidateConversationSnapshot(17);
     expect(invoke).not.toHaveBeenCalled();
 });
+
+it("should report structured numeric probe metrics on memory-diagnostics-probe", async () => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    vi.stubGlobal("navigator", { userAgent: "Windows NT 10.0" });
+    const { emit } = await import("@tauri-apps/api/event");
+    mockInvokeHandler("record_snapshot_event", () => undefined);
+    await import("./conversationSnapshotCache");
+    // Let lazy listen() registration resolve.
+    await vi.waitFor(async () => {
+        await emit("memory-diagnostics-probe", { reason: "spike", pid: 1234, privateBytes: 2_000_000_000 });
+        const probeCalls = invoke.mock.calls.filter(
+            ([cmd, args]) => cmd === "record_snapshot_event" && (args?.event as { action?: string })?.action === "probe",
+        );
+        expect(probeCalls.length).toBeGreaterThanOrEqual(1);
+        const event = probeCalls[0][1]!.event as { probe: Record<string, unknown> };
+        expect(event.probe).toMatchObject({
+            hidden: expect.any(Boolean),
+            focused: expect.any(Boolean),
+            domNodes: expect.any(Number),
+            svgNodes: expect.any(Number),
+            canvases: expect.any(Number),
+            iframes: expect.any(Number),
+            activeAvatars: expect.any(Number),
+            alertingAvatars: expect.any(Number),
+            pendingApprovals: expect.any(Number),
+            inFlightSnapshots: expect.any(Number),
+            inFlightPrefetches: expect.any(Number),
+            oversizedConversations: expect.any(Number),
+        });
+    });
+});

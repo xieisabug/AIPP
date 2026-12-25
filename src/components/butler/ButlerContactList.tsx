@@ -1,6 +1,6 @@
 import AssistantItemContextMenu, { type AssistantItemAction } from "@/components/config/assistant/AssistantItemContextMenu";
 import { CalendarClock, CalendarHeart, ChevronDown, PackageOpen, Search, Settings, UsersRound } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type { AssistantListItem } from "@/data/Assistant";
 import type { ButlerGroupSummary } from "@/data/ButlerGroup";
@@ -38,6 +38,7 @@ function BusyDot() {
 type ButlerContactActivity = Omit<ReturnType<typeof useContactAvatarActivity>, "unread"> & { unread?: Set<number> };
 
 const LABEL_FADE = 0.15;
+const HOVER_PREFETCH_DELAY_MS = 200;
 interface ActivityOrder {
     key: string;
     since: number;
@@ -142,6 +143,26 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
     const state = (id: number) => visuals.get(id)?.state ?? "idle";
     const {assistantTypes} = useAssistantTypePlugin(plugins);
     const AVATAR_SIZE = 36;
+    const hoverPrefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const cancelHoverPrefetch = useCallback(() => {
+        if (hoverPrefetchTimerRef.current !== null) {
+            clearTimeout(hoverPrefetchTimerRef.current);
+            hoverPrefetchTimerRef.current = null;
+        }
+    }, []);
+    const scheduleHoverPrefetch = useCallback((assistant?: AssistantListItem) => {
+        if (!ready || !onPrefetch) return;
+        cancelHoverPrefetch();
+        hoverPrefetchTimerRef.current = setTimeout(() => {
+            hoverPrefetchTimerRef.current = null;
+            onPrefetch(assistant);
+        }, HOVER_PREFETCH_DELAY_MS);
+    }, [ready, onPrefetch, cancelHoverPrefetch]);
+    const triggerImmediatePrefetch = useCallback((assistant?: AssistantListItem) => {
+        cancelHoverPrefetch();
+        if (ready) onPrefetch?.(assistant);
+    }, [ready, onPrefetch, cancelHoverPrefetch]);
+    useEffect(() => cancelHoverPrefetch, [cancelHoverPrefetch]);
 
     interface ActiveEntry {
         id: string;
@@ -225,7 +246,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
         const previous = activityOrder.current.get(rowId);
         const awaitingReply = finishing && !completed && !hasApproval && !(focused && selected === assistant.id)
             && previous?.key === "working" && (!previous.waitingForPreview || previous.waitingForPreview === previews);
-        const render = (actions: ReactNode) => <AssistantItemContextMenu contactActions={actions} assistant={assistant} onAction={onAssistantAction} canReset><button onClick={() => { acknowledge?.(assistant.id); onSelect(assistant); }} onPointerEnter={() => ready && onPrefetch?.(assistant)} onPointerDown={() => ready && onPrefetch?.(assistant)} disabled={!ready}
+        const render = (actions: ReactNode) => <AssistantItemContextMenu contactActions={actions} assistant={assistant} onAction={onAssistantAction} canReset><button onClick={() => { acknowledge?.(assistant.id); onSelect(assistant); }} onPointerEnter={() => scheduleHoverPrefetch(assistant)} onPointerLeave={cancelHoverPrefetch} onPointerDown={() => triggerImmediatePrefetch(assistant)} disabled={!ready}
             aria-pressed={selected === assistant.id} className="butler-contact">
             <ButlerAvatar id={assistant.id} size={AVATAR_SIZE} compact figure animated={currentState !== "idle"} state={currentState} />
             <span className="min-w-0 flex-1">
@@ -314,7 +335,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 <div className="flex items-center gap-1.5">{listActions}</div>
             </div>}
         <div className="mb-3 flex shrink-0 justify-center" {...dragRegionProps(framelessTitleBar)}>
-            <button onClick={() => { acknowledge?.(0); onSelect(); }} onPointerEnter={() => ready && onPrefetch?.()} onPointerDown={() => ready && onPrefetch?.()} aria-pressed={selected === undefined && selectedGroup === undefined}
+            <button onClick={() => { acknowledge?.(0); onSelect(); }} onPointerEnter={() => scheduleHoverPrefetch()} onPointerLeave={cancelHoverPrefetch} onPointerDown={() => triggerImmediatePrefetch()} aria-pressed={selected === undefined && selectedGroup === undefined}
                 className="flex max-w-full flex-col items-center gap-1.5 rounded-xl px-5 py-2 text-xs font-medium hover:bg-muted aria-pressed:bg-muted">
                 <ButlerAvatar id={0} chief size={50} compact figure animated={chiefState !== "idle"} state={chiefState}/>
                 <span className="inline-flex max-w-full items-center gap-1.5">{chief}{chiefApproval ? <ApprovalDot/> : null}</span>

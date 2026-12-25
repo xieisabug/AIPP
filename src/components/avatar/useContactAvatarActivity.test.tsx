@@ -226,4 +226,40 @@ describe("contact activity subscriptions", () => {
         await act(async () => { await emit("butler_task_updated", {}); });
         await waitFor(() => expect(result.current.visuals.get(8)).toEqual({ state: "working", label: "测试报错，正在排查原因" }));
     });
+
+    it("throttles idle background polling when unfocused and skips polling when hidden", async () => {
+        vi.useFakeTimers();
+        const hiddenSpy = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+        const focusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+        const handler = vi.fn(() => [row()]);
+        mockInvokeHandler("list_butler_contact_activity", handler);
+        try {
+            const { unmount } = renderHook(() => useContactAvatarActivity("1", []));
+            await act(async () => { await Promise.resolve(); });
+            expect(handler).toHaveBeenCalledTimes(1);
+
+            // Unfocused & idle: 8 seconds (4 x 2s ticks) stay throttled; 10th second (5th tick) polls once.
+            await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
+            expect(handler).toHaveBeenCalledTimes(1);
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(handler).toHaveBeenCalledTimes(2);
+
+            // When hidden: 20 seconds passes with zero background polls.
+            hiddenSpy.mockReturnValue(true);
+            await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+            expect(handler).toHaveBeenCalledTimes(2);
+
+            // Returning to focus refreshes immediately.
+            hiddenSpy.mockReturnValue(false);
+            focusSpy.mockReturnValue(true);
+            await act(async () => {
+                window.dispatchEvent(new Event("focus"));
+                await Promise.resolve();
+            });
+            expect(handler).toHaveBeenCalledTimes(3);
+            unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

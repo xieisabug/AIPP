@@ -278,12 +278,45 @@ export function useContactAvatarActivity(main: string, previews: ContactPreview[
         void progressListener.catch(e => { if (!disposed) setError(`进度摘要订阅失败: ${String(e)}`); });
         const globalListeners = ["butler_task_updated", "butler_peer_changed", "conversation_list_activity", APPROVAL_ATTENTION_EVENT].map(name => listen(name, () => void refresh()));
         globalListeners.forEach(p => void p.catch(e => { if (!disposed) setError(`联系人活动订阅失败: ${String(e)}`); }));
-        const timer = setInterval(() => { emit(); void refresh(); }, 2000);
-        const onVisible = () => void refresh();
+        const hasActiveWork = () => {
+            if (feedback.size > 0 || lastBusy.size > 0 || moodOverlays.size > 0) return true;
+            for (const row of rows.values()) {
+                if (row.runtime.is_running || row.permission || row.question || row.waiting_peer
+                    || row.status === "accepted" || row.status === "running") {
+                    return true;
+                }
+            }
+            return false;
+        };
+        let idleUnfocusedTicks = 0;
+        const timer = setInterval(() => {
+            if (document.hidden) return;
+            const focused = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+            if (!focused && !hasActiveWork()) {
+                idleUnfocusedTicks += 1;
+                if (idleUnfocusedTicks < 5) return;
+            }
+            idleUnfocusedTicks = 0;
+            emit();
+            void refresh();
+        }, 2000);
+        const onVisible = () => {
+            if (!document.hidden) {
+                idleUnfocusedTicks = 0;
+                void refresh();
+            }
+        };
+        const onFocus = () => {
+            idleUnfocusedTicks = 0;
+            void refresh();
+        };
         document.addEventListener("visibilitychange", onVisible);
+        window.addEventListener("focus", onFocus);
         void refresh();
         return () => {
-            disposed = true; clearInterval(timer); clearTimeout(gapTimer); document.removeEventListener("visibilitychange", onVisible);
+            disposed = true; clearInterval(timer); clearTimeout(gapTimer);
+            document.removeEventListener("visibilitychange", onVisible);
+            window.removeEventListener("focus", onFocus);
             [...listeners.values(), ...globalListeners, progressListener].forEach(p => void p.then(off => off()).catch(() => {}));
         };
     }, [main]);

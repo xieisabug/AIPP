@@ -8,7 +8,10 @@ import {
 type Pieces = SVGElement[];
 const set = (node: Element | undefined, attrs: Record<string, string | number>) => {
     if (!node) return;
-    for (const key in attrs) node.setAttribute(key, typeof attrs[key] === "number" ? (attrs[key] as number).toFixed(2) : attrs[key] as string);
+    for (const key in attrs) {
+        const value = typeof attrs[key] === "number" ? (attrs[key] as number).toFixed(2) : (attrs[key] as string);
+        if (node.getAttribute(key) !== value) node.setAttribute(key, value);
+    }
 };
 const PROGRESS_R = 150, PROGRESS_C = 2 * Math.PI * PROGRESS_R;
 const powerArc = (() => {
@@ -135,14 +138,19 @@ const morphParts: Record<MorphKind, { nodes: ReactNode; update: (n: Pieces, t: n
 
 export function MorphParts({ kind, time, weight, color }: { kind: MorphKind; time: MotionValue<number>; weight: MotionValue<number>; color: string }) {
     const root = useRef<SVGGElement>(null);
+    const piecesRef = useRef<Pieces>([]);
     const update = (t: number) => {
-        const nodes = root.current ? [...root.current.querySelectorAll<SVGElement>("[data-piece]")] : [];
-        morphParts[kind].update(nodes, t, clamp01(weight.get()));
+        if (!piecesRef.current.length) return;
+        morphParts[kind].update(piecesRef.current, t, clamp01(weight.get()));
     };
     useMotionValueEvent(time, "change", update);
-    // 挂载/换种类时先按当前时刻摆好，避免第一帧图元堆在原点闪一下。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    useLayoutEffect(() => update(time.get()), [kind]);
+    // 挂载/换种类时缓存图元引用并按当前时刻摆好，避免每帧 querySelectorAll。
+    useLayoutEffect(() => {
+        piecesRef.current = root.current ? [...root.current.querySelectorAll<SVGElement>("[data-piece]")] : [];
+        update(time.get());
+        return () => { piecesRef.current = []; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [kind]);
     return <g ref={root} data-avatar-effect={kind} fill={color} stroke={color} strokeWidth="9" strokeLinecap="round" strokeLinejoin="round">
         {morphParts[kind].nodes}
     </g>;
@@ -151,11 +159,18 @@ export function MorphParts({ kind, time, weight, color }: { kind: MorphKind; tim
 /** 庆祝彩带：唯一不让身体变形的装饰，叠加在形象上方。 */
 export function ConfettiOverlay({ time, opacity }: { time: MotionValue<number>; opacity: MotionValue<number> }) {
     const root = useRef<SVGGElement>(null);
+    const piecesRef = useRef<Pieces>([]);
+    useLayoutEffect(() => {
+        piecesRef.current = root.current ? [...root.current.querySelectorAll<SVGElement>("[data-piece]")] : [];
+        return () => { piecesRef.current = []; };
+    }, []);
     useMotionValueEvent(time, "change", t => {
-        root.current?.querySelectorAll<SVGElement>("[data-piece]").forEach((node, i) => {
+        piecesRef.current.forEach((node, i) => {
             const f = (t * 0.45 + i / 10) % 1, angle = i * 2.399;
-            node.setAttribute("transform", `translate(${Math.cos(angle) * (90 + f * 160)} ${Math.sin(angle) * (90 + f * 140) + f * f * 100}) rotate(${f * 300})`);
-            node.setAttribute("opacity", String(Math.sin(f * Math.PI)));
+            set(node, {
+                transform: `translate(${(Math.cos(angle) * (90 + f * 160)).toFixed(1)} ${(Math.sin(angle) * (90 + f * 140) + f * f * 100).toFixed(1)}) rotate(${(f * 300).toFixed(1)})`,
+                opacity: Math.sin(f * Math.PI),
+            });
         });
     });
     return <motion.g ref={root} data-avatar-effect="confetti" style={{ opacity }}>
