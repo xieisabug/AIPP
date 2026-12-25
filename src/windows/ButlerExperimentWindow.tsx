@@ -51,6 +51,7 @@ import ConversationUI, {
     type PreviewFileContextSelection,
 } from "@/components/ConversationUI";
 import IconButton from "@/components/IconButton";
+import CuaEntry from "@/components/butler/cua/CuaEntry";
 import {
     AcpPermissionDialog,
     OperationPermissionDialog,
@@ -1322,6 +1323,9 @@ function ButlerExperimentWindow() {
                                         assistantId={contact?.assistantId ?? null}
                                         className="mr-1"
                                     />
+                                    {import.meta.env.DEV && groupId === null && !!activeConversationId && (
+                                        <CuaEntry key={activeConversationId} conversationId={Number(activeConversationId)} />
+                                    )}
                                     <IconButton
                                         icon={detailsConversation === activeConversationId
                                             ? <MessageSquareText className="h-4 w-4 text-icon" />

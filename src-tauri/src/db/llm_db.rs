@@ -65,6 +65,9 @@ fn copilot_prefers_responses_by_default(model_code: &str) -> bool {
 }
 
 pub fn default_request_mode_for_model(api_type: &str, model_code: &str) -> &'static str {
+    if crate::modelbest::is_duplex(api_type, model_code) {
+        return crate::modelbest::DUPLEX;
+    }
     if let Some(decision_mode) = crate::decision::default_decision_mode_for_model(api_type, model_code) {
         return decision_mode;
     }
@@ -89,6 +92,9 @@ pub fn resolve_request_mode_or_default(
     model_code: &str,
     request_mode: Option<&str>,
 ) -> &'static str {
+    if api_type.eq_ignore_ascii_case("modelbest") {
+        return default_request_mode_for_model(api_type, model_code);
+    }
     if api_type.eq_ignore_ascii_case("vertex") {
         let mode = default_request_mode_for_model(api_type, model_code);
         // Older Vertex clients assigned all Gemini IDs the chat protocol.
@@ -848,7 +854,7 @@ impl LLMDatabase {
             let mode =
                 resolve_request_mode_or_default(&api_type, &code, saved_mode.as_deref()).to_string();
             let is_decision = crate::decision::is_decision_mode(&mode);
-            if is_local_agent_api_type(&api_type) || mode == PROVIDER_MODE_MISMATCH || (!include_decision && is_decision) {
+            if mode == crate::modelbest::DUPLEX || is_local_agent_api_type(&api_type) || mode == PROVIDER_MODE_MISMATCH || (!include_decision && is_decision) {
                 continue;
             }
             result.push((name, code, id, provider_id, mode, is_decision));
@@ -945,7 +951,7 @@ impl LLMDatabase {
             match model {
                 Ok((name, code, id, provider_id, api_type, saved_mode)) => {
                     let mode = resolve_request_mode_or_default(&api_type, &code, saved_mode.as_deref());
-                    if mode == PROVIDER_MODE_MISMATCH || crate::decision::is_decision_mode(mode) {
+                    if mode == crate::modelbest::DUPLEX || mode == PROVIDER_MODE_MISMATCH || crate::decision::is_decision_mode(mode) {
                         continue;
                     }
                     result.push((name, code, id, provider_id));

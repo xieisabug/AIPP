@@ -121,6 +121,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
         'cohere': 'Cohere API',
         'deepseek': 'DeepSeek API',
         'opencode_go': 'OpenCode Go',
+        'modelbest': '面壁智能 ModelBest',
         'magpie': 'Magpie',
         'github_copilot': 'GitHub Copilot',
         'acp': 'ACP(Agent Client Protocol)',
@@ -342,6 +343,9 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             ]);
             if (!isCurrent()) return;
             const config = Object.fromEntries(configArray.map((item) => [item.name, item.value]));
+            if (apiType === "modelbest" && config.endpoint == null) {
+                config.endpoint = "https://api.modelbest.cn/v1/";
+            }
             if (supportsQuota) {
                 const identity = apiType === "antigravity" ? JSON.stringify([id, config.proxy_enabled])
                     : JSON.stringify([id, config.api_key, config.cursor_api_key, config.codex_cli_command,

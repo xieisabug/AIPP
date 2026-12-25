@@ -118,6 +118,27 @@ const configWrites = () => invoke.mock.calls
     .map(([, args]) => [(args as { name: string }).name, (args as { value: string }).value]);
 
 describe("NewProviderWizard", () => {
+    it("should use normal model discovery and identify duplex rows for ModelBest", async () => {
+        const { onCreated } = setup({ vaultAvailable: true });
+        mockInvokeHandler("preview_model_list", () => ({
+            available_models: [model("MiniCPM5-2B"), model("MiniCPM-o-5.5", { request_mode: "fc_duplex" })],
+            missing_models: [],
+        }));
+        fireEvent.click(screen.getByRole("button", { name: /面壁智能/ }));
+        expect(screen.getByTestId("wizard-step")).toHaveTextContent("2/3");
+        expect(screen.getByLabelText("接口地址")).toHaveValue("https://api.modelbest.cn/v1/");
+        fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture" } });
+        fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+        const duplex = await screen.findByRole("checkbox", { name: "MiniCPM-o-5.5" });
+        expect(duplex.closest("label")).toHaveTextContent("全双工");
+        expect(screen.getByRole("checkbox", { name: "MiniCPM5-2B" }).closest("label")).not.toHaveTextContent("全双工");
+        expect(configWrites()).toContainEqual(["api_key", "fixture"]);
+        expect(configWrites()).toContainEqual(["endpoint", "https://api.modelbest.cn/v1/"]);
+        fireEvent.click(duplex);
+        fireEvent.click(screen.getByRole("button", { name: "完成" }));
+        await waitFor(() => expect(onCreated).toHaveBeenCalledWith(DRAFT_ID));
+    });
+
     beforeEach(() => {
         clearAllMockHandlers();
         invoke.mockClear();
@@ -142,6 +163,25 @@ describe("NewProviderWizard", () => {
         expect(await screen.findByLabelText("提供商名称")).toHaveValue("OpenAI API 2");
         expect(screen.getByLabelText("接口地址")).toHaveValue("https://api.openai.com/v1/");
         expect(screen.getByTestId("wizard-step")).toHaveTextContent("2/3 · 填写连接信息");
+    });
+
+    it("should clear credentials when switching between ModelBest and other providers", async () => {
+        setup({vaultAvailable: true});
+        fireEvent.click(screen.getByRole("button", {name: /OpenAI API/}));
+        fireEvent.change(await screen.findByLabelText("API Key"), {target:{value:"temporary-fixture"}});
+        fireEvent.click(screen.getByRole("button", {name:"更换"}));
+        fireEvent.click(screen.getByRole("button", {name: /面壁智能/}));
+        expect(screen.getByLabelText("接口地址")).toHaveValue("https://api.modelbest.cn/v1/");
+        expect(screen.getByLabelText("API Key")).toHaveValue("");
+        fireEvent.click(screen.getByRole("button", {name:"更换"}));
+        fireEvent.click(screen.getByRole("button", {name: /OpenAI API/}));
+        expect(await screen.findByLabelText("API Key")).toHaveValue("");
+        expect(screen.getByLabelText("接口地址")).toHaveValue("https://api.openai.com/v1/");
+    });
+
+    it("should include ModelBest during provider onboarding", () => {
+        setup({embedded:"expert"});
+        expect(screen.getByRole("button", {name:/面壁智能/})).toBeVisible();
     });
 
     it.each(["global", "us-central1"])("should save a Vertex model without offering or running a probe when using %s", async region => {

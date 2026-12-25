@@ -1,4 +1,6 @@
 pub mod butler_control;
+#[cfg(windows)]
+pub mod cua;
 pub mod butler_group;
 pub mod group_apps;
 pub mod butler_group_runtime;

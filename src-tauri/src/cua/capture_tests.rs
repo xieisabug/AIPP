@@ -1,0 +1,138 @@
+use super::*;
+
+fn area(x: i32, y: i32, width: i32, height: i32) -> Bounds {
+    Bounds { x, y, width, height }
+}
+
+#[test]
+fn test_cua_transform_rejects_bars_and_overflow() {
+    let view = Transform::new(area(-1600, 20, 1600, 1200)).unwrap();
+    // 1280x720 canvas with 4:3 bounds -> 960x720 centered at left=160
+    assert_eq!(view.point([159, 40]), None);
+    assert_eq!(view.point([1120, 40]), None);
+    assert_eq!(view.rect([160, 0, 960, 720]), Some([-1600, 20, 1600, 1200]));
+    assert_eq!(view.point([640, 360]), Some([-800, 620]));
+    assert_eq!(view.norm_point([500.0, 500.0]), Some([-800, 620]));
+    assert_eq!(view.rect([160, 0, i32::MAX, 10]), None);
+    assert_eq!(view.rect([i32::MIN, i32::MAX, 10, 10]), None);
+    assert!(Transform::new(area(0, 0, 0, 10)).is_err());
+}
+
+#[test]
+fn test_cua_wide_desktop_transform_both_edges() {
+    let view = Transform::new(area(-1280, -720, 3840, 1080)).unwrap();
+    // 3840x1080 inside 1280x720 -> 1280x360 centered at top=180
+    assert_eq!(view.rect([0, 180, 1280, 360]), Some([-1280, -720, 3840, 1080]));
+    assert_eq!(view.point([640, 360]), Some([640, -180]));
+    assert_eq!(view.norm_point([500.0, 500.0]), Some([640, -180]));
+    assert_eq!(view.point([640, 540]), None);
+    assert_eq!(view.rect([0, 180, 100, 361]), None);
+}
+
+// Opt-in, non-activating. Never use a desktop or another process as a fallback.
+#[test]
+#[ignore = "requires an interactive Windows desktop and D3D11"]
+fn test_cua_native_wgc_only_own_window() {
+    use ::windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+    use windows_core::w;
+    struct Owned(HWND);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+    let _apartment = Apartment::open().unwrap();
+    unsafe {
+        let own = Owned(
+            CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("AIPP 421 WGC"),
+                WS_POPUP | WINDOW_STYLE(6),
+                40,
+                40,
+                320,
+                180,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let _ = ShowWindow(own.0, SW_SHOWNOACTIVATE);
+        assert_eq!(crate::cua::source::pid(own.0), std::process::id());
+        // Only validate monitor bounds here. The WGC fixture below captures just our window.
+        let display = crate::cua::source::enumerate(&[]).unwrap().into_iter()
+            .find(|item| item.monitor.is_some_and(|area| area.contains(80, 80)))
+            .expect("primary display");
+        assert_eq!(display.capture_bounds().unwrap(), display.monitor.unwrap());
+        assert!(crate::cua::input::can_annotate(&display, [80, 80]));
+        SetWindowDisplayAffinity(own.0, WDA_EXCLUDEFROMCAPTURE).unwrap();
+        assert_eq!(display.capture_bounds().unwrap(), display.monitor.unwrap());
+        SetWindowDisplayAffinity(own.0, WDA_NONE).unwrap();
+        let source = Source {
+            id: "own".into(),
+            name: "test".into(),
+            handle: own.0 .0 as isize,
+            window: Some((std::process::id(), 0)),
+            monitor: None,
+            additional: vec![],
+            artifacts: vec![],
+            listed: Instant::now(),
+        };
+        assert!(source.bounds().is_err(), "normal picker must reject AIPP itself");
+        let handle = source.handle;
+        let mut artifact = source.clone();
+        artifact.artifacts.push(handle);
+        artifact.window = crate::cua::source::identity(own.0, &artifact.artifacts);
+        assert!(artifact.window.is_some() && artifact.bounds().is_ok());
+        let mut capture = Capture::open(&source).unwrap();
+        let mut msg = MSG::default();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(4) {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if let Ok(frame) = capture.pool.TryGetNextFrame() {
+                let size = frame.ContentSize().unwrap();
+                let map = Transform::new(area(40, 40, size.Width, size.Height)).unwrap();
+                let rgb = capture.copy(&frame, map, true).unwrap();
+                let _ = frame.Close();
+                if rgb.get_pixel((FRAME_W / 2) as u32, (FRAME_H / 2) as u32).0.iter().all(|v| *v > 210) {
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        panic!("WGC did not return the fixture's white rectangle");
+    }
+}
+
+#[test]
+fn test_cua_selected_monitors_compose_only_their_pixels_and_map_back() {
+    let full = Transform::new(area(-1600, -900, 3520, 1980)).unwrap();
+    let mut combined = image::RgbImage::new(FRAME_W as u32, FRAME_H as u32);
+    for (bounds, color) in
+        [(area(-1600, -900, 1600, 900), [180, 1, 1]), (area(0, 0, 1920, 1080), [1, 1, 190])]
+    {
+        let part = full.tile(bounds).unwrap();
+        paint_tile(&mut combined, &image::RgbImage::from_pixel(FRAME_W as u32, FRAME_H as u32, image::Rgb(color)), part);
+    }
+    for y in 0..FRAME_H {
+        for x in 0..FRAME_W {
+            let [px, py] = full.point([x, y]).unwrap();
+            let expected = if px < 0 && py < 0 {
+                [180, 1, 1]
+            } else if px >= 0 && py >= 0 {
+                [1, 1, 190]
+            } else {
+                [0; 3]
+            };
+            assert_eq!(combined.get_pixel(x as u32, y as u32).0, expected);
+        }
+    }
+}

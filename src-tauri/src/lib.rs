@@ -3,6 +3,9 @@
 pub mod acp_mcp_bridge;
 mod api;
 mod artifacts;
+#[cfg(windows)]
+mod cua;
+mod modelbest;
 mod db;
 pub mod decision;
 mod errors;
@@ -715,6 +718,12 @@ pub extern "system" fn Java_com_xieisabug_aipp_MainActivity_initCertificateVerif
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(all(windows, debug_assertions))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--cua-model-probe")) {
+        ensure_rustls_crypto_provider();
+        let ok = cua::live::probe::run();
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     // 初始化 tracing 日志 (RUST_LOG 环境变量可覆盖)
     // dev 构建默认 debug，release 构建默认 info
     if std::env::var("RUST_LOG").is_err() {
@@ -1119,8 +1128,38 @@ pub fn run() {
         .manage(crate::api::chat_file_preview::LinkedFiles::default())
         .register_asynchronous_uri_scheme_protocol("aipp-file", crate::api::chat_file_preview::serve);
     let app = app.manage(CopilotTokenManagerState::new());
-    let app = app
-        .invoke_handler(tauri::generate_handler![
+    #[cfg(windows)]
+    let app = app.manage(cua::Runtime::default());
+    let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+            modelbest::get_duplex_models_for_select,
+            #[cfg(windows)]
+            cua::vision::get_vision_models_for_select,
+            #[cfg(windows)]
+            api::cua::cua_snapshot,
+            #[cfg(windows)]
+            api::cua::cua_list_sources,
+            #[cfg(windows)]
+            api::cua::cua_change_source,
+            #[cfg(windows)]
+            api::cua::cua_start,
+            #[cfg(windows)]
+            api::cua::cua_set_voice,
+            #[cfg(windows)]
+            api::cua::cua_submit_text,
+            #[cfg(windows)]
+            api::cua::cua_stop_action,
+            #[cfg(windows)]
+            api::cua::cua_reconnect,
+            #[cfg(windows)]
+            api::cua::cua_end,
+            #[cfg(windows)]
+            api::cua::cua_bar_width,
+            #[cfg(windows)]
+            api::cua::cua_test_layout,
+            #[cfg(windows)]
+            api::cua::cua_test_disconnect,
+            #[cfg(windows)]
+            api::cua::cua_return,
             onboarding::get_onboarding_state,
             onboarding::open_onboarding_window,
             onboarding::choose_onboarding_path,
@@ -1827,7 +1866,19 @@ pub fn run() {
             read_office_edit_job_source,
             complete_office_edit_job,
             fail_office_edit_job,
-        ])
+        ];
+    let app = app
+        .invoke_handler(move |invoke| {
+            // Capabilities cover plugin commands. Keep the fixture out of all other app APIs too.
+            #[cfg(windows)]
+            if cua::is_cua_window(invoke.message.webview().label())
+                && !invoke.message.command().starts_with("cua_")
+                && invoke.message.command() != "get_platform"
+            {
+                return false;
+            }
+            commands(invoke)
+        })
         .build(tauri::generate_context!())
         .expect("error while running tauri application");
 

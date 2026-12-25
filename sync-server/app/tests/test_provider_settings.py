@@ -17,9 +17,11 @@ def helper(model, ref=None):
     }, {"value_provider_id": ref} if ref else {})
 
 
-def test_global_reference_storage_replay_and_clear():
+@pytest.mark.parametrize("key", ["butler_helper_model_id", "butler_duplex_model_id", "butler_cua_vision_model_id"])
+def test_global_reference_storage_replay_and_clear(key):
     client = memory_client()
     record = helper("flash%%41", "global-provider")
+    record["payload"]["fields"]["key"] = key
     ack = push(client, [record])["accepted"]
     assert push(client, [record])["accepted"] == ack
     assert client.get("/v1/sync/pull", headers={

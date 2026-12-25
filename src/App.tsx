@@ -17,6 +17,11 @@ const ReleaseNotice = lazy(() => import("./components/ReleaseNotes"));
 
 // 按需加载各个窗口，避免一次性打包全部页面导致移动端首屏加载过慢
 const windowLoaders: Record<string, () => Promise<{ default: React.ComponentType<any> }>> = {
+    cua_bar: () => import("./windows/CuaBarWindow"),
+    cua_overlay: () => import("./windows/CuaOverlayWindow"),
+    ...(import.meta.env.DEV ? {
+        cua_test: () => import("./windows/CuaTestWindow"),
+    } : {}),
     onboarding: () => import("./windows/OnboardingWindow"),
     ask: () => import("./windows/AskWindow"),
     config: () => import("./windows/ConfigWindow"),
@@ -50,14 +55,21 @@ function App() {
     const [winLabel] = useState<string>(resolveInitialWindowLabel);
 
     // 助手的 office_edit 在应用窗口里的 Office 组件中执行；任一窗口认领即可
-    useEffect(() => startOfficeEditRunner(), []);
+    const cua = winLabel.startsWith("cua_");
+    useEffect(() => {
+        if (!cua) return startOfficeEditRunner();
+    }, [cua]);
 
     const WindowComponent = useMemo(() => {
-        const loader = windowLoaders[winLabel];
+        const loader = windowLoaders[winLabel]
+            ?? (winLabel.startsWith("cua_overlay_") ? windowLoaders.cua_overlay : undefined);
         return loader ? lazy(loader) : null;
     }, [winLabel]);
 
     const coldStartEnabled = isMobilePlatform || COLD_START_WINDOW_LABELS.has(winLabel);
+    if (cua && WindowComponent) {
+        return <Suspense fallback={null}><WindowComponent /></Suspense>;
+    }
 
     return (
         <ColdStartProvider enabled={coldStartEnabled}>

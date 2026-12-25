@@ -32,6 +32,7 @@ const ModelTagBadge: React.FC<ModelTagBadgeProps> = ({
             <span className={cn(withMode && "min-w-0 flex-1 truncate")} title={model.name}>
                 {model.name}
             </span>
+            {model.request_mode === "fc_duplex" && <span className="ml-1 text-xs text-primary">全双工</span>}
             {withMode && (
                 <ModelRequestModeToggle
                     requestMode={model.request_mode}

@@ -5,6 +5,9 @@ import ButlerConfigCenter from "./ButlerConfigCenter";
 
 beforeEach(() => {
     clearAllMockHandlers();
+    mockInvokeHandler("get_platform", () => "windows");
+    mockInvokeHandler("get_duplex_models_for_select", () => []);
+    mockInvokeHandler("get_vision_models_for_select", () => []);
     mockInvokeHandler("get_butler_feishu_runtime_status", () => ({ configured: false }));
     mockInvokeHandler("get_butler_proactive_status", () => null);
     mockInvokeHandler("get_butler_proactive_config", () => null);
@@ -83,4 +86,39 @@ it("keeps manual Open ID entry in advanced settings even when an app needs accou
     render(<ButlerConfigCenter subNav="feishu" />);
     expect(await screen.findByText("给机器人发一句「你好」")).toBeVisible();
     expect(screen.queryByText("允许的用户 Open ID")).toBeNull();
+});
+
+it("should show the saved duplex and vision models directly below the helper model", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
+        { feature_code: "experimental", key: "butler_duplex_model_id", value: "MiniCPM-o-5.5%%2" },
+        { feature_code: "experimental", key: "butler_cua_vision_model_id", value: "deepseek-vl%%7" },
+    ]);
+    mockInvokeHandler("get_duplex_models_for_select", () => [
+        { name: "工作 / MiniCPM-o-5.5", llm_provider_id: 1, code: "MiniCPM-o-5.5" },
+        { name: "个人 / MiniCPM-o-5.5", llm_provider_id: 2, code: "MiniCPM-o-5.5" },
+    ]);
+    mockInvokeHandler("get_vision_models_for_select", () => [
+        { name: "DeepSeek / deepseek-vl", llm_provider_id: 7, code: "deepseek-vl" },
+    ]);
+    render(<ButlerConfigCenter />);
+    const row = await screen.findByRole("combobox", { name: "全双工模型" });
+    const visionRow = await screen.findByRole("combobox", { name: "实时协助视觉模型" });
+    expect(await screen.findByText("个人 / MiniCPM-o-5.5")).toBeVisible();
+    expect(await screen.findByText("DeepSeek / deepseek-vl")).toBeVisible();
+    const helper = screen.getByRole("combobox", { name: "小型辅助模型" });
+    const selects = screen.getAllByRole("combobox");
+    expect(selects[selects.indexOf(helper) + 1]).toBe(row);
+    expect(selects[selects.indexOf(row) + 1]).toBe(visionRow);
+});
+
+it("should link to providers when there are no duplex or vision models", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
+    ]);
+    render(<ButlerConfigCenter />);
+    expect(await screen.findByText("在模型提供商中添加全双工模型")).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "全双工模型" })).toBeDisabled();
+    expect(await screen.findByText("在模型提供商中开启任意模型的视觉能力")).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "实时协助视觉模型" })).toBeDisabled();
 });

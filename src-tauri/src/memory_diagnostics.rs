@@ -29,7 +29,7 @@ const WATERMARK_PROBE_COOLDOWN: Duration = Duration::from_secs(60);
 const SPIKE_PROBE_COOLDOWN: Duration = Duration::from_secs(10);
 static LOG: OnceLock<SyncSender<Value>> = OnceLock::new();
 
-fn record(mut event: Value) {
+pub(crate) fn record(mut event: Value) {
     if let Some(tx) = LOG.get() {
         event["time"] = json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
         // Never stall the UI or hold up a response if disk I/O falls behind.
@@ -370,6 +370,7 @@ fn schedule_window_states_snapshot<R: Runtime>(app: &tauri::AppHandle<R>, reason
 }
 
 fn run<R: Runtime>(app: tauri::AppHandle<R>, dir: PathBuf, rx: mpsc::Receiver<Value>) {
+    let mut cua = LogFiles::with_prefix(dir.clone(), "cua-");
     let mut sink = LogFiles::new(dir);
     let mut detector = SpikeDetector::default();
     let mut next = Instant::now() + Duration::from_secs(3);
@@ -394,7 +395,8 @@ fn run<R: Runtime>(app: tauri::AppHandle<R>, dir: PathBuf, rx: mpsc::Receiver<Va
                 }
                 sample_now = event["event"] == "process_failed"
                     || (event["event"] == "snapshot" && last.elapsed() >= Duration::from_secs(1));
-                if let Err(error) = sink.write(&event) {
+                let writer = if event["event"] == "cua" { &mut cua } else { &mut sink };
+                if let Err(error) = writer.write(&event) {
                     tracing::warn!(kind = ?error.kind(), "memory diagnostics unavailable");
                 }
                 if let Some(alert) = alert {
@@ -432,6 +434,7 @@ fn run<R: Runtime>(app: tauri::AppHandle<R>, dir: PathBuf, rx: mpsc::Receiver<Va
 }
 
 struct LogFiles {
+    prefix: &'static str,
     dir: PathBuf,
     current: Option<File>,
     bytes: u64,
@@ -440,7 +443,11 @@ struct LogFiles {
 
 impl LogFiles {
     fn new(dir: PathBuf) -> Self {
-        Self { dir, current: None, bytes: 0, day: chrono::Utc::now().date_naive() }
+        Self::with_prefix(dir, "memory-")
+    }
+
+    fn with_prefix(dir: PathBuf, prefix: &'static str) -> Self {
+        Self { dir, prefix, current: None, bytes: 0, day: chrono::Utc::now().date_naive() }
     }
 
     fn write(&mut self, event: &Value) -> io::Result<()> {
@@ -450,8 +457,8 @@ impl LogFiles {
         if self.current.is_none() || self.day != now.date_naive() || self.bytes + line.len() as u64 > SEGMENT {
             self.current = None;
             fs::create_dir_all(&self.dir)?;
-            prune(&self.dir)?;
-            let path = self.dir.join(format!("memory-{}-{}.jsonl", now.timestamp_millis(), std::process::id()));
+            prune(&self.dir, self.prefix)?;
+            let path = self.dir.join(format!("{}{}-{}.jsonl", self.prefix, now.timestamp_millis(), std::process::id()));
             self.current = Some(OpenOptions::new().create_new(true).write(true).open(path)?);
             self.bytes = 0;
             self.day = now.date_naive();
@@ -465,13 +472,13 @@ impl LogFiles {
 }
 
 // Reserve a full segment on rotation, so no directory scan is needed on the hot path.
-fn prune(dir: &Path) -> io::Result<()> {
+fn prune(dir: &Path, prefix: &str) -> io::Result<()> {
     let mut files = Vec::new();
     for item in fs::read_dir(dir)? {
         let item = item?;
         let name = item.file_name();
         let name = name.to_string_lossy();
-        let Some(stem) = name.strip_prefix("memory-").and_then(|s| s.strip_suffix(".jsonl")) else { continue };
+        let Some(stem) = name.strip_prefix(prefix).and_then(|s| s.strip_suffix(".jsonl")) else { continue };
         let Some((ts, pid)) = stem.split_once('-') else { continue };
         if ts.parse::<u64>().is_err() || pid.parse::<u32>().is_err() || !item.file_type()?.is_file() {
             continue;

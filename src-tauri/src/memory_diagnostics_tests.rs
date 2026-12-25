@@ -46,6 +46,13 @@ fn test_diagnostics_retention_and_immediate_readback() {
     let raw = fs::read_to_string(current.path()).unwrap();
     assert!(raw.ends_with('\n'));
     assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), fault);
+    let mut cua = LogFiles::with_prefix(dir.to_owned(), "cua-");
+    let entry = json!({"event":"cua","stage":"locate"});
+    cua.write(&entry).unwrap();
+    assert!(current.path().exists());
+    let path = fs::read_dir(dir).unwrap().flatten()
+        .find(|item| item.file_name().to_string_lossy().starts_with("cua-")).unwrap().path();
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap(), entry);
 }
 
 #[test]

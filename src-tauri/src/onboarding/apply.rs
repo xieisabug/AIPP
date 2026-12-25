@@ -162,7 +162,7 @@ fn role_allowed(llm: &LLMDatabase, role: &Role, purpose: ModelRole) -> Result<()
             return Err(format!("提供商「{}」缺少 API Key，请检查配置", p.name));
         }
         let mode = llm.effective_model_mode(&p.api_type, p.id, &role.code).map_err(err)?;
-        if p.api_type == "typesafe_jev" || crate::decision::is_decision_mode(&mode) {
+        if mode == crate::modelbest::DUPLEX || p.api_type == "typesafe_jev" || crate::decision::is_decision_mode(&mode) {
             return Err(format!("模型 {} 不能用于聊天角色", role.code));
         }
     }

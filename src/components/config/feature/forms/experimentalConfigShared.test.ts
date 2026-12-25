@@ -71,3 +71,30 @@ describe("conversation summary model selection", () => {
         expect(changes).not.toHaveProperty("conversation_summary_provider_id");
     });
 });
+
+it("should save and clear duplex and vision selections independently of the helper model", async () => {
+    const save = vi.fn();
+    const settings = buildExperimentalConfigFormValues(new Map([["experimental", new Map([
+        ["butler_helper_model_id", "normal%%12"],
+        ["butler_duplex_model_id", "MiniCPM-o-5.5%%22"],
+        ["butler_cua_vision_model_id", "deepseek-vl%%7"],
+    ])]]));
+    expect(settings.butler_duplex_model_id).toBe("MiniCPM-o-5.5%%22");
+    expect(settings.butler_cua_vision_model_id).toBe("deepseek-vl%%7");
+    for (const value of ["MiniCPM-o-5.5%%33", ""]) {
+        await saveExperimentalConfigValues(save, { ...settings, butler_duplex_model_id: value }, "butler");
+        expect(save).toHaveBeenLastCalledWith("experimental", expect.objectContaining({
+            butler_duplex_model_id: value,
+            butler_cua_vision_model_id: "deepseek-vl%%7",
+            butler_helper_model_id: "normal%%12",
+        }), true);
+    }
+    for (const value of ["qwen-vl%%9", ""]) {
+        await saveExperimentalConfigValues(save, { ...settings, butler_cua_vision_model_id: value }, "butler");
+        expect(save).toHaveBeenLastCalledWith("experimental", expect.objectContaining({
+            butler_duplex_model_id: "MiniCPM-o-5.5%%22",
+            butler_cua_vision_model_id: value,
+            butler_helper_model_id: "normal%%12",
+        }), true);
+    }
+});

@@ -56,6 +56,7 @@ pub fn infer_adapter_kind(
         "infer_adapter_kind called"
     );
     match api_type.to_lowercase().as_str() {
+        "modelbest" => AdapterKind::OpenAI,
         "openai" | "openai_api" => match request_mode {
             "responses" => AdapterKind::OpenAIResp,
             "anthropic_messages" => AdapterKind::Anthropic,
@@ -134,6 +135,9 @@ pub fn provider_destination(api_type: &str, endpoint_raw: Option<&str>) -> Resul
 // Vertex uses either the fixed Express base or a project-scoped URL. Use the same validation for
 // vault binding and transport, before any adapter default (or process environment) can apply.
 fn resolve_api_endpoint(api_type: &str, raw: Option<&str>) -> Result<ProviderEndpointResolution, AppError> {
+    if api_type.eq_ignore_ascii_case("modelbest") && raw.unwrap_or_default().trim().is_empty() {
+        return Ok(ProviderEndpointResolution::Custom(crate::modelbest::ENDPOINT.into()));
+    }
     if !api_type.eq_ignore_ascii_case("vertex") {
         return resolve_provider_endpoint(raw);
     }
@@ -248,6 +252,9 @@ pub fn create_client_with_config(
         std::collections::HashMap<String, crate::db::system_db::FeatureConfig>,
     >,
 ) -> Result<Client, AppError> {
+    if crate::modelbest::is_duplex(api_type, model_name) {
+        return Err(AppError::ProviderError("全双工模型仅用于管家实时协助，请选择普通对话模型".into()));
+    }
     let vertex_auth = if api_type.eq_ignore_ascii_case("vertex") {
         let proxy = if proxy_enabled { network_proxy } else { None };
         Some(vertex::configured_auth(configs, model_name, proxy).map_err(AppError::ProviderError)?)

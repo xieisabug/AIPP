@@ -1,0 +1,7 @@
+{
+  "identifier": "cua",
+  "description": "Windows 本地协助窗口仅监听自身状态和标注",
+  "platforms": ["windows"],
+  "windows": ["cua_bar", "cua_overlay*", "cua_test"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

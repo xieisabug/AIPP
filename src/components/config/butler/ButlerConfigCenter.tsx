@@ -58,6 +58,9 @@ import { decisionModelPatch } from "@/lib/decisionModel";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { ButlerModelOptions, saveButlerModel } from "@/components/butler/ButlerModelOptions";
 import { useFilteredModels } from "@/hooks/useFilteredModels";
+import { usePlatform } from "@/hooks/use-platform";
+import DuplexModelRow from "./DuplexModelRow";
+import VisionModelRow from "./VisionModelRow";
 import { useModels } from "@/hooks/useModels";
 import { useUnsavedLeaveGuard } from "@/hooks/useUnsavedLeaveGuard";
 import { parseSubNav, useSettingsAnchorHighlight } from "@/lib/settingsNavigation";
@@ -155,6 +158,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
     }, [initialLoaded, loadFailed, onPageReady]);
 
     const watched = form.watch();
+    const platform = usePlatform();
     const butlerEnabled = isEnabledValue(watched.butler_experiment_enabled);
     const butlerModelId = String(watched.butler_model_id || "");
     const butlerDisplayName = String(watched.butler_display_name || "总管家").trim() || "总管家";
@@ -621,6 +625,33 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                         </FormItem>
                                     )}
                                 />
+
+                                {platform === "windows" && <>
+                                    <Controller
+                                        control={form.control}
+                                        name="butler_duplex_model_id"
+                                        render={({ field }) => (
+                                            <DuplexModelRow
+                                                value={String(field.value || "")}
+                                                onChange={field.onChange}
+                                                disabled={isSaving}
+                                                navigateTo={navigateTo}
+                                            />
+                                        )}
+                                    />
+                                    <Controller
+                                        control={form.control}
+                                        name="butler_cua_vision_model_id"
+                                        render={({ field }) => (
+                                            <VisionModelRow
+                                                value={String(field.value || "")}
+                                                onChange={field.onChange}
+                                                disabled={isSaving}
+                                                navigateTo={navigateTo}
+                                            />
+                                        )}
+                                    />
+                                </>}
 
                                 <Controller
                                     control={form.control}
