@@ -1,10 +1,57 @@
 import { render, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { accessoryDefinitions } from "./avatarDefinition";
+import { accessoriesOf, accessoryDefinitions } from "./avatarDefinition";
 import AnimatedAvatar from "./AnimatedAvatar";
 import { defaultAppearance } from "@/components/butler/butlerAppearance";
 
 describe("avatar rendering", () => {
+    it("should scale the alert dot independently of the avatar and its accessories", async () => {
+        const outfits = [
+            ...accessoriesOf("eyes").map(eyes => ({ eyes, head: null })),
+            ...accessoriesOf("head").map(head => ({ eyes: null, head })),
+            { eyes: "eyepatch", head: "crown" } as const,
+        ];
+        const { container } = render(<>{outfits.map(accessories => (
+            <AnimatedAvatar key={`${accessories.eyes}-${accessories.head}`} animated compact size={36} state="alerting"
+                appearance={{ ...defaultAppearance, shape: "whale", accessories }} />
+        ))}</>);
+        await waitFor(() => {
+            const cores = container.querySelectorAll<SVGGElement>("[data-avatar-core]");
+            expect(cores).toHaveLength(outfits.length);
+            for (const core of cores) expect(core.style.transform).toContain("scaleX");
+        });
+        const avatars = container.querySelectorAll("svg");
+        outfits.forEach(({ eyes, head }, index) => {
+            const avatar = avatars[index];
+            const core = avatar.querySelector("[data-avatar-core]")!;
+            // SVG fill-box 会把透明的配饰也算进去，缩放圆点的组不能同时缩放头像。
+            expect(core.parentElement).toHaveAttribute("transform", "translate(255 255)");
+            expect(core.querySelector("circle")).toBeInTheDocument();
+            expect(avatar.querySelector('[data-avatar-effect="alert"]')).toBeInTheDocument();
+            for (const id of [eyes, head]) {
+                if (!id) continue;
+                const item = avatar.querySelector<SVGElement>(`[data-avatar-accessory="${id}"]`);
+                expect(item).toBeInTheDocument();
+                expect(core).not.toContainElement(item);
+            }
+        });
+    });
+
+    it("should keep the same accessories mounted when entering and leaving a morph", async () => {
+        const appearance = { ...defaultAppearance, shape: "pebble", accessories: { eyes: "eyepatch", head: "baseball-cap" } } as const;
+        const { container, rerender } = render(<AnimatedAvatar animated size={90} appearance={appearance} />);
+        const accessories = Array.from(container.querySelectorAll("[data-avatar-accessory]"));
+        expect(accessories).toHaveLength(2);
+
+        rerender(<AnimatedAvatar animated size={90} appearance={appearance} state="computing" />);
+        await waitFor(() => expect(container.querySelector("[data-avatar-core]")).toBeInTheDocument());
+        for (const item of accessories) expect(item).toBeInTheDocument();
+
+        rerender(<AnimatedAvatar animated size={90} appearance={appearance} state="idle" />);
+        await waitFor(() => expect(container.querySelector("[data-avatar-core]")).toBeNull());
+        for (const item of accessories) expect(item).toBeInTheDocument();
+    });
+
     it("should show the terminal expression only while the blossom is coding", () => {
         const appearance = { ...defaultAppearance, shape: "blossom" as const };
         const { container, rerender } = render(<AnimatedAvatar animated appearance={appearance} state="coding" />);

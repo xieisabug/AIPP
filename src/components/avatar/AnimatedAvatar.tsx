@@ -12,6 +12,7 @@ import { MustacheArtwork, BandageArtwork, EyepatchStrap, EyepatchArtwork, RotorA
 import AvatarEye from "./AvatarEye";
 import { SvgPose } from "./SvgPose";
 import { ConfettiOverlay, MorphParts } from "./AvatarEffects";
+import { BODY_RADIUS } from "./avatarMorphs";
 
 export interface AnimatedAvatarProps {
     appearance: ButlerAppearance;
@@ -125,6 +126,7 @@ export default function AnimatedAvatar({ appearance, definitionOverride, size = 
     const bodyScaleY = useTransform(() => v.sy.get()*v.zoom.get()*m.scale.get()*m.sy.get());
     const bodyX = useTransform(() => v.x.get()+m.dx.get());
     const bodyY = useTransform(() => v.y.get()+m.dy.get()+(morphCenterY-255)*m.amount.get());
+    const bodyTransform = { x: bodyX, y: bodyY, rotate: v.roll, scaleX: bodyScaleX, scaleY: bodyScaleY, opacity: m.opacity };
     // 形象 ⇄ 圆盘在转到侧面（amount≈0.5）时交接，交接瞬间几乎看不见，读起来就是「转身变形」。
     const logoOpacity = useTransform(() => 1-smoothstep(0.4, 0.6, m.amount.get()));
     const discOpacity = useTransform(() => smoothstep(0.4, 0.6, m.amount.get()));
@@ -234,10 +236,11 @@ export default function AnimatedAvatar({ appearance, definitionOverride, size = 
         }}>
         <svg viewBox={full ? "-55 -100 620 620" : "-12 -12 534 534"} className="h-full w-full overflow-visible" focusable="false">
             <g transform="translate(255 255)">
-                <motion.g style={{ x: bodyX, y: bodyY, rotate: v.roll, scaleX: bodyScaleX, scaleY: bodyScaleY, opacity: m.opacity, transformOrigin: "0px 0px" }}>
-                    {performance.kind && <motion.g data-avatar-core="" style={{ opacity: discOpacity }}>
-                        <circle r="250" fill={coreColor} />
-                    </motion.g>}
+                {/* 共用动作，分开缩放。透明的头像和配饰仍会改变 SVG fill-box 的中心。 */}
+                {performance.kind && <motion.g data-avatar-core="" style={bodyTransform}>
+                    <motion.circle r={BODY_RADIUS} fill={coreColor} style={{ opacity: discOpacity }} />
+                </motion.g>}
+                <motion.g style={{ ...bodyTransform, transformOrigin: "0px 0px" }}>
                     <motion.g style={{ opacity: logoOpacity }}><g transform="translate(0 140)">
                     <SvgPose pose={flying ? { y: [0, 0, -24, -24, 0, 0] } : dozing ? { rotate: [0, 3, 9, 9, -5, 0] } :
                         swayingSprout ? { rotate: [0, -5, 4, 0] } : { y: 0, ...sway }}
