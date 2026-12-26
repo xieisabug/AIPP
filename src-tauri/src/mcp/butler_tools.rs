@@ -32,7 +32,7 @@ pub fn is_direct_tool(kind: &str, command: Option<&str>, tool: &str) -> bool {
     }
 }
 
-fn is_superadmin_tool(tool: &str) -> bool {
+pub(super) fn is_superadmin_tool(tool: &str) -> bool {
     matches!(tool, "superadmin_catalog" | "superadmin_inspect" | "superadmin_execute" | "superadmin_batch" | "superadmin_undo" | "superadmin_audit_query")
 }
 

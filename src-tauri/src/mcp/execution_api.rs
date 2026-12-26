@@ -3682,6 +3682,20 @@ fn builtin_response_payload(raw: &str, redactor: &crate::mcp::http_transport::Re
     Ok((is_error, content))
 }
 
+fn builtin_error_message(tool_name: &str, content: &serde_json::Value) -> String {
+    // 加载卡片已有“错误原因”标签，只展示经过脱敏的错误正文。
+    if matches!(tool_name, "load_mcp_server" | "load_mcp_tool") {
+        if let Some([item]) = content.as_array().map(Vec::as_slice) {
+            if item["type"] == "text" {
+                if let Some(text) = item["text"].as_str().filter(|s| !s.trim().is_empty()) {
+                    return text.to_owned();
+                }
+            }
+        }
+    }
+    format!("工具执行错误: {content}")
+}
+
 /// 执行内置（aipp:*）工具：不经网络，直接在本地实现。
 /// cancel_token 用于支持取消操作，当收到取消信号时立即终止执行。
 #[instrument(skip(app_handle,server,parameters,cancel_token), fields(server_id=server.id, tool_name=%tool_name))]
@@ -3798,7 +3812,7 @@ async fn execute_builtin_tool(
     let (is_error, content) = builtin_response_payload(&raw, &redactor)?;
     if is_error {
         error!(tool_name=%tool_name, "builtin tool returned error flag");
-        bail!("工具执行错误: {}", content);
+        bail!("{}", builtin_error_message(tool_name, &content));
     }
     info!(
         server_id = server.id,

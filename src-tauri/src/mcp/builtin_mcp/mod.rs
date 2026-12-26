@@ -747,6 +747,38 @@ fn collect_dynamic_discovery_servers(
     Ok(result)
 }
 
+const SUPERADMIN_BUTLER_ONLY: &str =
+    "只有管家模式才能使用 SuperAdmin 管理工具。请切换到管家模式后重试。";
+const SUPERADMIN_DIRECT: &str =
+    "管家模式已提供 SuperAdmin 管理工具，无需加载。请直接调用 superadmin_catalog 查看可用操作。";
+
+fn is_superadmin_server(name: &str) -> bool {
+    matches!(
+        dynamic_search::normalize_identifier(name).as_str(),
+        "superadmin" | "aippsuperadmin" | "superadmin管理工具"
+    )
+}
+
+// 只识别明确的内置名称。保留外部服务的同名工具和普通关键词搜索。
+fn targets_superadmin(
+    selector: &str,
+    server_filter: Option<&str>,
+    servers: &[ResolvedDynamicServer],
+) -> bool {
+    let (prefix, name) = dynamic_search::parse_tool_selector(selector);
+    if let Some(server) = prefix.as_deref().or(server_filter) {
+        return is_superadmin_server(server)
+            && !servers.iter().any(|s| s.server_name.eq_ignore_ascii_case(server));
+    }
+    if !is_superadmin_server(&name) && !super::butler_tools::is_superadmin_tool(&name.to_ascii_lowercase()) {
+        return false;
+    }
+    !servers.iter().any(|s| {
+        s.server_name.eq_ignore_ascii_case(&name)
+            || s.tools.iter().any(|t| t.tool_name.eq_ignore_ascii_case(&name))
+    })
+}
+
 pub(crate) fn execute_dynamic_mcp_tool_with_db(
     db: &MCPDatabase,
     access: &crate::mcp::assistant_access::Restrictions,
@@ -765,20 +797,33 @@ pub(crate) fn execute_dynamic_mcp_tool_with_db(
     let available_server_names: Vec<String> =
         servers.iter().map(|s| s.server_name.clone()).collect();
 
+    let mut names: Vec<String> = if let Some(values) = args.get("names").and_then(|v| v.as_array()) {
+        values.iter().filter_map(|v| v.as_str()).map(str::to_owned).collect()
+    } else {
+        args.get("name").and_then(|v| v.as_str()).map(str::to_owned).into_iter().collect()
+    };
+    let server_filter = args.get("server_name").and_then(|v| v.as_str())
+        .map(str::trim).filter(|v| !v.is_empty() && tool_name == "load_mcp_tool");
+    // 在模糊搜索之前移除直调工具，避免把名字相似的无关工具加载到会话。
+    let requested = names.len();
+    names.retain(|name| !targets_superadmin(name, server_filter, &servers));
+    let superadmin_hint = (names.len() != requested).then_some(if access.superadmin_direct {
+        SUPERADMIN_DIRECT
+    } else {
+        SUPERADMIN_BUTLER_ONLY
+    });
+    if let Some(message) = superadmin_hint {
+        if names.is_empty() {
+            return Ok(serde_json::json!({
+                "content": [{"type": "text", "text": message}],
+                "isError": true
+            }));
+        }
+    }
+
     match tool_name {
         "load_mcp_server" => {
-            let queries: Vec<String> = if let Some(values) = args.get("names").and_then(|v| v.as_array()) {
-                values
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .map(|v| v.to_string())
-                    .collect()
-            } else if let Some(single) = args.get("name").and_then(|v| v.as_str()) {
-                vec![single.to_string()]
-            } else {
-                vec![String::new()]
-            };
-
+            let queries = names;
             let is_list_all = queries.is_empty()
                 || queries.iter().any(|q| dynamic_search::is_list_all_query(q));
 
@@ -851,6 +896,9 @@ pub(crate) fn execute_dynamic_mcp_tool_with_db(
                 }))
             } else {
                 let mut payload = serde_json::json!({ "servers": matched_servers });
+                if let Some(message) = superadmin_hint {
+                    payload["superadmin_hint"] = message.into();
+                }
                 if is_list_all {
                     payload["hint"] = serde_json::json!(
                         "当前为全量工具集概览；传具体工具集名称调用 load_mcp_server 可查看其完整工具清单，或直接调用 load_mcp_tool 加载具体工具。"
@@ -866,27 +914,11 @@ pub(crate) fn execute_dynamic_mcp_tool_with_db(
             }
         }
         "load_mcp_tool" => {
-            let names = if let Some(values) = args.get("names").and_then(|v| v.as_array()) {
-                values
-                    .iter()
-                    .filter_map(|v| v.as_str())
-                    .map(|v| v.to_string())
-                    .collect::<Vec<_>>()
-            } else if let Some(single) = args.get("name").and_then(|v| v.as_str()) {
-                vec![single.to_string()]
-            } else {
-                Vec::new()
-            };
             if names.is_empty() {
                 return Err("Missing required parameter: names".to_string());
             }
             let conversation_id = conversation_id
                 .ok_or_else(|| "load_mcp_tool requires conversation context".to_string())?;
-            let server_filter = args
-                .get("server_name")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|v| !v.is_empty());
             let detail_mode = crate::mcp::schema_view::ToolDetailMode::parse(
                 args.get("detail").and_then(|v| v.as_str()),
             );
@@ -977,6 +1009,9 @@ pub(crate) fn execute_dynamic_mcp_tool_with_db(
                     loaded.push(progressive.item);
                 }
                 let mut payload = serde_json::json!({ "tools": loaded });
+                if let Some(message) = superadmin_hint {
+                    payload["superadmin_hint"] = message.into();
+                }
                 if selection.truncated {
                     payload["truncated"] = serde_json::json!(true);
                     payload["more_candidates"] = serde_json::json!(selection
@@ -2585,7 +2620,7 @@ pub async fn execute_aipp_builtin_tool(
                 serde_json::json!({"content":[{"type":"text","text":reason}],"isError":true})
             } else if !is_butler_conv {
                 serde_json::json!({
-                    "content": [{"type": "text", "text": format!("Tool '{}' is only available in Butler conversations", tool_name)}],
+                    "content": [{"type": "text", "text": SUPERADMIN_BUTLER_ONLY}],
                     "isError": true
                 })
             } else {
@@ -2600,6 +2635,9 @@ pub async fn execute_aipp_builtin_tool(
 
     Ok(serde_json::to_string(&result_value).unwrap_or_else(|_| "{}".to_string()))
 }
+
+#[cfg(test)]
+mod superadmin_loading_tests;
 
 #[cfg(test)]
 mod tests {

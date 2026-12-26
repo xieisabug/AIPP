@@ -224,6 +224,21 @@ fn test_builtin_response_preserves_envelope_semantics_when_credentials_match_fie
 }
 
 #[test]
+fn test_loader_error_uses_redacted_text_without_json_wrapper() {
+    let redactor = crate::vault::executor::redactor_for(["private-marker".to_owned()]);
+    let raw = serde_json::json!({
+        "isError": true,
+        "content": [{"type": "text", "text": "只有管家模式才能使用 SuperAdmin。private-marker"}]
+    }).to_string();
+    let (failed, content) = builtin_response_payload(&raw, &redactor).unwrap();
+    assert!(failed);
+    for loader in ["load_mcp_server", "load_mcp_tool"] {
+        assert_eq!(builtin_error_message(loader, &content), "只有管家模式才能使用 SuperAdmin。[REDACTED]");
+    }
+    assert_eq!(builtin_error_message("other", &content), format!("工具执行错误: {content}"));
+}
+
+#[test]
 fn test_builtin_response_still_redacts_nested_payload_keys_and_values() {
     let secret = "synthetic-secret\"with\\escaping\nlast-line";
     let redactor = crate::vault::executor::redactor_for([secret.to_owned()]);
