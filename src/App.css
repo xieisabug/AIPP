@@ -713,7 +713,7 @@ html.aipp-mobile-platform[data-aipp-keyboard-open="true"] [data-aipp-slot="chat-
  * 顶栏高度 = safe-top-android 的 max(inset,24px) + 44px 按钮 + 12px 底内边距，再留 8px 间距；
  * z-index 低于顶栏（30）。
  */
-.aipp-mobile-platform .aipp-sticky-code-toolbar {
+.aipp-mobile-platform .aipp-sticky-code-toolbar.fixed {
     top: calc(max(env(safe-area-inset-top, 0px), 24px) + 64px) !important;
     z-index: 20 !important;
 }

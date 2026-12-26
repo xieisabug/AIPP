@@ -102,7 +102,7 @@ const CodeBlock = React.memo(
 
         const ButtonGroup = () => (
             <div
-                className={`flex items-center gap-1 bg-background/90 dark:bg-muted/90 ${mobile ? "opacity-100" : "opacity-0 group-hover/codeblock:opacity-100 hover:opacity-100"} transition-opacity duration-200 rounded-md p-1 backdrop-blur-sm`}
+                className={`flex items-center gap-1 rounded-md border border-border/60 bg-background/95 p-1 ${mobile ? "opacity-100" : "opacity-0 group-hover/codeblock:opacity-100 hover:opacity-100 focus-within:opacity-100"}`}
                 onMouseDown={(event) => {
                     // 点击复制时保留代码选区
                     event.preventDefault();

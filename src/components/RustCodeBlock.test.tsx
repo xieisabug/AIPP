@@ -56,28 +56,37 @@ describe("RustCodeBlock", () => {
         vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => { cb(0); return 0; });
     });
 
-    it("should float controls only when the code block has scrolled past its toolbar", () => {
+    it("should keep controls visible only when the code block has scrolled past its toolbar without fixed or backdrop-blur layers", () => {
         const { container } = render(<RustCodeBlock language="text">toolbar position</RustCodeBlock>);
         const root = container.firstElementChild as HTMLElement;
         const sentinel = root.firstElementChild as HTMLElement;
         let bounds = { top: 900, bottom: 1100 };
         vi.spyOn(root, "getBoundingClientRect").mockImplementation(() => bounds as DOMRect);
         const toolbar = screen.getByRole("button", { name: "复制代码" }).parentElement!;
+        const anchor = toolbar.parentElement!;
+
+        expect(root).not.toHaveClass("overflow-hidden");
+        expect(anchor).toHaveClass("aipp-sticky-code-toolbar", "sticky", "top-0");
+        expect(toolbar).not.toHaveClass("fixed", "backdrop-blur-sm", "will-change-opacity", "transition-opacity");
+
         act(() => notifyIntersection([[sentinel, false], [root, false]]));
-        expect(toolbar).not.toHaveClass("fixed");
+        expect(toolbar).toHaveAttribute("data-sticky", "false");
+        expect(toolbar).not.toHaveClass("opacity-100");
         bounds = { top: -100, bottom: 400 };
         act(() => notifyIntersection([[sentinel, false], [root, true]]));
-        expect(toolbar).toHaveClass("fixed");
+        expect(toolbar).toHaveAttribute("data-sticky", "true");
+        expect(toolbar).toHaveClass("opacity-100");
         // 真实浏览器中 sentinel 已不在视口，不会再回调；只能靠滚动重新判断。
         bounds = { top: -400, bottom: 100 };
         act(() => { window.dispatchEvent(new Event("scroll")); });
-        expect(toolbar).not.toHaveClass("fixed");
+        expect(toolbar).toHaveAttribute("data-sticky", "false");
         bounds = { top: -100, bottom: 400 };
         act(() => { window.dispatchEvent(new Event("scroll")); });
-        expect(toolbar).toHaveClass("fixed");
-        // 整个代码块离开视口时取消固定。
+        expect(toolbar).toHaveAttribute("data-sticky", "true");
+        // 整个代码块离开视口时取消常驻显示。
         bounds = { top: -800, bottom: -300 };
         act(() => notifyIntersection([[root, false]]));
+        expect(toolbar).toHaveAttribute("data-sticky", "false");
         expect(toolbar).not.toHaveClass("fixed");
     });
 

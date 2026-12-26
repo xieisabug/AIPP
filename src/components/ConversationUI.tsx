@@ -2898,7 +2898,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             <ToolErrorContinueProvider value={continueOnToolErrorEnabled}>
                 <div
                     ref={dropRef}
-                    className={`h-full min-h-0 relative flex bg-background ${isMobile ? '' : 'rounded-xl'}`}
+                    className="h-full min-h-0 relative flex bg-background"
                     data-aipp-slot="chat-conversation-root"
                 >
                     {!isMobile && !isAsk && conversationId && (

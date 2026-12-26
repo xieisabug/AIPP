@@ -76,7 +76,6 @@ const RustCodeBlock: React.FC<RustCodeBlockProps> = ({
     const [highlighted, setHighlighted] = useState<{ key: string; html: string } | null>(null);
     const [copyState, setCopyState] = useState<"copy" | "ok">("copy");
     const [isSticky, setIsSticky] = useState(false);
-    const [toolbarRight, setToolbarRight] = useState<number>(8);
     const containerRef = useRef<HTMLDivElement | null>(null);
     const codeRef = useRef<HTMLDivElement | null>(null);
     const headerSentinelRef = useRef<HTMLDivElement | null>(null);
@@ -223,15 +222,7 @@ const RustCodeBlock: React.FC<RustCodeBlockProps> = ({
             frame = 0;
             const rect = container.getBoundingClientRect();
             const shouldStick = !sentinelVisible && containerVisible && rect.top < 80 && rect.bottom > 124;
-            setIsSticky((prev) => {
-                if (prev === shouldStick) {
-                    return prev;
-                }
-                if (shouldStick) {
-                    setToolbarRight(window.innerWidth - rect.right + 8);
-                }
-                return shouldStick;
-            });
+            setIsSticky((prev) => (prev === shouldStick ? prev : shouldStick));
         };
         const onScroll = () => {
             if (!frame) frame = window.requestAnimationFrame(update);
@@ -280,45 +271,52 @@ const RustCodeBlock: React.FC<RustCodeBlockProps> = ({
         setIsCollapsed((prev) => !prev);
     }, []);
 
+    const toolbarVisibilityClass = isSticky
+        ? "pointer-events-auto shadow-md opacity-100"
+        : mobile
+            ? "pointer-events-auto shadow-sm opacity-100"
+            : "pointer-events-none opacity-0 shadow-sm group-hover/codeblock:pointer-events-auto group-hover/codeblock:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100";
+
     return (
-        <div 
+        <div
             ref={containerRef}
-            className={`group/codeblock relative overflow-hidden bg-transparent ${className}`}
+            className={`group/codeblock relative overflow-x-clip bg-transparent ${className}`}
             data-meta={meta?.meta}
             data-title={meta?.title}
             data-filename={meta?.filename}
             data-line={meta?.line}
             data-highlight={meta?.highlight}
         >
-            {/* 顶部 sentinel：滚出视口后启用 sticky 工具栏；不参与布局 */}
+            {/* 顶部 sentinel：滚出视口后保持工具栏可见；不参与布局 */}
             <div ref={headerSentinelRef} className="h-0 w-full" aria-hidden />
-            {/* Toolbar：CSS :hover 显隐，避免 mouseleave setState 重渲染清掉代码选区。
+            {/* Toolbar：使用零高度 sticky 锚点替代 position:fixed，并避免 backdrop-blur / will-change-opacity /
+                opacity transition，防止 macOS WKWebView 在滚动或悬停超长气泡时丢失合成层导致闪屏/白屏。
                 mousedown preventDefault 避免点复制时抢走选区。 */}
-            <div 
-                className={`
-                    z-10
-                    flex items-center gap-1 
-                    bg-white/85 dark:bg-neutral-800/75 rounded-md p-1 backdrop-blur-sm shadow-sm
-                    transition-opacity duration-150 ease-out
-                    will-change-opacity
-                    ${isSticky ? 'aipp-sticky-code-toolbar fixed top-20 shadow-lg opacity-100' : `absolute right-2 top-2 ${mobile ? 'opacity-100' : 'opacity-0 group-hover/codeblock:opacity-100'}`}
-                `}
-                style={isSticky ? { right: `${toolbarRight}px` } : undefined}
-                onMouseDown={(event) => {
-                    event.preventDefault();
-                }}
-            >
-                <IconButton
-                    icon={copyState === "copy" ? <Copy size={16} className="text-icon" /> : <Check size={16} className="text-icon" />}
-                    onClick={handleCopy}
-                    title="复制代码"
-                    className={mobile ? "min-h-11 min-w-11" : undefined}
-                />
-                {mobilePreviewAvailable && <IconButton title="预览 Artifact" className="min-h-11 min-w-11" icon={<SquareTerminal size={16} className="text-icon" />} onClick={() => previewMobile({ language, code })} />}
-                {codeRunAvailable && (
-                    <IconButton title="运行代码" icon={<SquareTerminal size={16} className="text-icon" />} onClick={() => onCodeRun?.(language, code)} />
-                )}
-                {codeRunAvailable && onCodeRun && language === "powershell" && <InteractivePowerShellButton code={code} />}
+            <div className="aipp-sticky-code-toolbar sticky top-0 z-10 flex h-0 justify-end overflow-visible pointer-events-none">
+                <div
+                    className={`
+                        mr-2 mt-2 h-fit
+                        flex items-center gap-1
+                        rounded-md border border-border/60 bg-background/95 p-1
+                        ${toolbarVisibilityClass}
+                    `}
+                    data-sticky={isSticky ? "true" : "false"}
+                    onMouseDown={(event) => {
+                        event.preventDefault();
+                    }}
+                >
+                    <IconButton
+                        icon={copyState === "copy" ? <Copy size={16} className="text-icon" /> : <Check size={16} className="text-icon" />}
+                        onClick={handleCopy}
+                        title="复制代码"
+                        className={mobile ? "min-h-11 min-w-11" : undefined}
+                    />
+                    {mobilePreviewAvailable && <IconButton title="预览 Artifact" className="min-h-11 min-w-11" icon={<SquareTerminal size={16} className="text-icon" />} onClick={() => previewMobile({ language, code })} />}
+                    {codeRunAvailable && (
+                        <IconButton title="运行代码" icon={<SquareTerminal size={16} className="text-icon" />} onClick={() => onCodeRun?.(language, code)} />
+                    )}
+                    {codeRunAvailable && onCodeRun && language === "powershell" && <InteractivePowerShellButton code={code} />}
+                </div>
             </div>
 
             {metaLabel && (

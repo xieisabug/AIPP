@@ -1038,7 +1038,7 @@ function ChatUIWindow({ mobileEnvironmentSwitch }: { mobileEnvironmentSwitch?: R
 
                 <div className="relative flex flex-1 min-w-0 bg-background" data-aipp-slot="chat-main-content">
                     {/* 会话始终在这一层，开关分栏不会重建会话界面 */}
-                    <div className="relative flex-1 min-w-0 overflow-auto" data-aipp-slot="chat-main-conversation">
+                    <div className="relative flex-1 min-w-0 overflow-hidden" data-aipp-slot="chat-main-conversation">
                         {!selectedConversation && !artifactPaneOpen && <div className={`absolute top-2 z-10 ${platform === "windows" ? "right-36" : "right-4"}`}><OnboardingSetupChip /></div>}
                         <ConversationUI
                             ref={conversationUIRef}
