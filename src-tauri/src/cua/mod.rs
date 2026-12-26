@@ -203,8 +203,23 @@ impl Desktop {
                     event["shapes"] = Value::Array(filtered);
                 }
             }
-            // Keep the desktop clean while idle — only render the virtual pointer when
-            // actively pointing, annotating, or executing an action (with short TTL fadeout).
+            // Always show the AI's persistent virtual pointer as soon as sharing is active
+            // (centered initially, then resting at its last action point between actions).
+            if self.session.phase == Phase::Active
+                && live.paused_notice.is_none()
+                && !live.ink.as_ref().is_some_and(|ink| ink["primary"].is_object())
+            {
+                if let Some(bounds) = area {
+                    let point = live.task.last_point.map(|(_, pt)| pt)
+                        .filter(|pt| self.overlay_regions.iter().any(|(_, b, _)| b.contains(pt[0], pt[1])));
+                    let resting = point.or_else(|| (label == OVERLAY).then_some([
+                        bounds.x + bounds.width / 2, bounds.y + bounds.height / 2,
+                    ]));
+                    if let Some([x, y]) = resting.filter(|pt| bounds.contains(pt[0], pt[1])) {
+                        event["primary"] = json!({"targetId":"assistant","x":x,"y":y});
+                    }
+                }
+            }
             event["message"] = json!(live.message);
             return event;
         }

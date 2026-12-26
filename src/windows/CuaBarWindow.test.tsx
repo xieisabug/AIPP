@@ -117,10 +117,11 @@ it("should expand text input on click, submit text command, and collapse on Esca
 
     await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({expected: version, text: "往下翻一页"}));
     await waitFor(() => expect(screen.queryByLabelText("文字指令")).toBeNull());
-    expect(screen.getByRole("status")).toHaveTextContent("已接收：往下翻一页");
+    // Reply/status text is shown in the overlay bubble above the bar, not inside the toolbar.
+    expect(screen.queryByText("已接收：往下翻一页")).toBeNull();
 });
 
-it("should show pause, resume, stop task controls and inline sensitive confirmation on the bar", async () => {
+it("should show pause, resume, stop task controls and inline sensitive confirmation without reply text in bar", async () => {
     const runningState = {
         ...active,
         seq: 4,
@@ -146,11 +147,10 @@ it("should show pause, resume, stop task controls and inline sensitive confirmat
     mockInvokeHandler("cua_end", end);
 
     render(<CuaBarWindow />);
-    const status = await screen.findByRole("status");
-    expect(status).toHaveTextContent("正在核对订单 · 12步");
-    expect(status).toHaveAttribute("title", expect.stringContaining("视觉调用 4 次"));
+    // Toolbar stays minimal: no reply/progress text inside bar, only action buttons.
+    expect(await screen.findByLabelText("暂停任务")).toBeVisible();
+    expect(screen.queryByText(/正在核对订单/)).toBeNull();
 
-    // Pause and Stop buttons are directly clickable while running.
     fireEvent.click(screen.getByLabelText("暂停任务"));
     await waitFor(() => expect(control).toHaveBeenCalledWith({expected: version, action: "pause"}));
     expect(await screen.findByLabelText("继续任务")).toBeVisible();
@@ -267,9 +267,8 @@ it("should keep estimated bar width within 56..720 and honor measured real child
 it("should omit foreground control when sharing a view-only Portal stream", async () => {
     mockInvokeHandler("cua_snapshot", () => ({...active, viewOnly: true, visionCalls: 3}));
     render(<CuaBarWindow />);
-    expect(await screen.findByText("仅看屏")).toBeVisible();
+    expect(await screen.findByLabelText("展开文字输入")).toBeVisible();
     expect(screen.queryByLabelText("启用前台键鼠")).toBeNull();
-    expect(screen.getByLabelText("展开文字输入")).toBeVisible();
     expect(screen.getByLabelText("结束共享")).toBeVisible();
 });
 
@@ -281,14 +280,11 @@ it("should keep text commands available without a microphone model", async () =>
     expect(screen.getByRole("textbox")).toBeEnabled();
 });
 
-it("should show the recognized instruction briefly without hiding a pause or continuing after mute", async () => {
+it("should keep toolbar free of transcript text while voice is active", async () => {
     const running = {...active, voice: true, taskRunning: true, transcript: "打开表格", progress: "正在核对目标"};
     mockInvokeHandler("cua_snapshot", () => running);
     render(<CuaBarWindow />);
-    expect(await screen.findByText("听到「打开表格」")).toBeVisible();
-    await act(async () => { await emit("cua:state", {...running, seq: 4, taskPaused: true, progress: "已暂停"}); });
-    expect(screen.getByText("已暂停")).toBeVisible();
-    await act(async () => { await emit("cua:state", {...running, seq: 5, voice: false}); });
-    expect(screen.getByText("正在核对目标")).toBeVisible();
-    expect(screen.queryByText("听到「打开表格」")).toBeNull();
+    expect(await screen.findByLabelText("结束语音")).toBeVisible();
+    expect(screen.queryByText(/打开表格/)).toBeNull();
+    expect(screen.queryByText(/正在核对目标/)).toBeNull();
 });

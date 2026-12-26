@@ -74,7 +74,7 @@ fn pointer_action(kind: Kind) -> Action {
 }
 
 #[test]
-fn test_cua_pointer_dispatch_moves_settles_and_clicks_cleanly() {
+fn test_cua_pointer_dispatch_moves_settles_clicks_and_restores_independently() {
     let cases = [
         (Kind::Click, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 2, 0),
         (Kind::MiddleClick, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 2, 0),
@@ -103,19 +103,41 @@ fn test_cua_pointer_dispatch_moves_settles_and_clicks_cleanly() {
             },
         );
         assert!(success);
-        assert_eq!(batches.len(), 2, "move and action should be separated by a brief settle");
+        assert_eq!(batches.len(), 2, "move and action+restore should be separated by a brief settle");
         assert_eq!(unsafe { batches[0][0].Anonymous.mi.dx }, normalize(10, -400, 1200).unwrap());
         assert_eq!(unsafe { batches[0][0].Anonymous.mi.dy }, normalize(80, 0, 640).unwrap());
         let events = &batches[1];
-        assert_eq!(events.len(), len);
+        assert_eq!(events.len(), len + 1);
         let first = unsafe { events[0].Anonymous.mi };
         assert_eq!(first.dwFlags, down);
         assert_eq!(first.mouseData as i32, delta);
         assert_eq!(unsafe { events[len - 1].Anonymous.mi.dwFlags }, up);
+        let last = unsafe { events.last().unwrap().Anonymous.mi };
+        assert_eq!(last.dx, normalize(saved[0], -400, 1200).unwrap());
+        assert_eq!(last.dy, normalize(saved[1], 0, 640).unwrap());
     }
 
-    // DoubleClick moves once, then dispatches two separated clicks.
-    let mut batches = 0;
+    // If user moved their mouse during the brief settle, click still completes WITHOUT yanking cursor back.
+    let mut batches: Vec<Vec<INPUT>> = vec![];
+    let ok = pointer_sequence(
+        &pointer_action(Kind::Click),
+        [10, 80],
+        Some(saved),
+        desktop,
+        || true,
+        |_| true,
+        |_| false,
+        || Some([700, 400]),
+        |batch| {
+            batches.push(batch.to_vec());
+            true
+        },
+    );
+    assert!(ok && batches.len() == 2);
+    assert_eq!(batches[1].len(), 2, "must not restore cursor when user moved it");
+
+    // DoubleClick completes cleanly even while the user independently moves their mouse.
+    let mut batch_count = 0;
     let ok = pointer_sequence(
         &pointer_action(Kind::DoubleClick),
         [10, 80],
@@ -124,31 +146,13 @@ fn test_cua_pointer_dispatch_moves_settles_and_clicks_cleanly() {
         || true,
         |_| true,
         |_| false,
-        || Some([10, 80]),
+        || Some([700, 400]),
         |_| {
-            batches += 1;
+            batch_count += 1;
             true
         },
     );
-    assert!(ok && batches == 3);
-
-    // If the user takes over the mouse between the two clicks, the second click is abandoned.
-    let mut batches = 0;
-    let ok = pointer_sequence(
-        &pointer_action(Kind::DoubleClick),
-        [10, 80],
-        Some(saved),
-        desktop,
-        || true,
-        |_| true,
-        |_| true,
-        || Some([700, 700]),
-        |_| {
-            batches += 1;
-            true
-        },
-    );
-    assert!(!ok && batches == 2);
+    assert!(ok && batch_count == 4);
 }
 
 #[test]

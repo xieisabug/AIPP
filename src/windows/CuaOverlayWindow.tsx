@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useCua, type Annotation } from "@/components/butler/cua/useCua";
+import { ShineBorder } from "@/components/magicui/shine-border";
 import "./cua.css";
 
 function Caption({text, x, y}: {text: string; x: number; y: number}) {
@@ -32,7 +33,7 @@ function Caption({text, x, y}: {text: string; x: number; y: number}) {
             const left = Math.max(8, Math.min(width - node.offsetWidth - 8, x - 4));
             const below = window.innerWidth < 740 ? 35 : 41;
             node.style.left = (left - x) + "px";
-            const fitsBelow = y + below + node.offsetHeight <= height - 128;
+            const fitsBelow = y + below + node.offsetHeight <= height - 168;
             node.style.top = (fitsBelow ? below : Math.max(8 - y, -node.offsetHeight - 10)) + "px";
         };
         place();
@@ -160,20 +161,29 @@ export function Ink({data}: {data: Annotation}) {
 }
 
 function Surface({state, first}: {state: Annotation; first: boolean}) {
-    // Routine progress already has a dedicated place in the control bar.
-    const notice = state.notice?.trim();
-    const statusLine = notice && (notice !== state.progress?.trim() || (!state.taskRunning && notice.length > 12)) ? notice : "";
+    const notice = state.notice?.trim() || "";
+    const progress = state.progress?.trim() || "";
+    const message = state.message?.trim() || "";
+    const transcript = state.voice && state.taskRunning ? state.transcript?.trim() || "" : "";
+    const primaryLine = notice || progress || (transcript ? `听到「${transcript}」` : "");
+    const secondaryLine = message && message !== primaryLine ? message : "";
     return <>
         {state && <Ink data={state} />}
         {state?.sourceName && state.phase === "active" && <>
-            <div className={`cua-frame-glow${state.taskRunning ? " is-running" : ""}`} />
+            <div className={`cua-frame-glow${state.taskRunning ? " is-running" : ""}`}>
+                <ShineBorder
+                    borderWidth={state.taskRunning ? 6 : 5}
+                    duration={state.taskRunning ? 4 : 7}
+                    shineColor={["#38bdf8", "#a07cfe", "#fe8fb5", "#ffbe7b"]}
+                />
+            </div>
             <span className="cua-sharing">
                 共享中 · {state.sourceName}
                 {state.taskPaused ? " · 已暂停" : ""}
             </span>
-            {first && (statusLine || state.message) && <div className="cua-answer">
-                {statusLine && <strong>{statusLine}</strong>}
-                {state.message && <div>{state.message}</div>}
+            {first && (primaryLine || secondaryLine) && <div className="cua-answer" role="status">
+                {primaryLine && <strong>{primaryLine}</strong>}
+                {secondaryLine && <div>{secondaryLine}</div>}
             </div>}
         </>}
     </>;

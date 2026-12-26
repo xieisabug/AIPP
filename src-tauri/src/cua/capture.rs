@@ -116,6 +116,7 @@ impl Capture {
         )?;
         let session = pool.CreateCaptureSession(&item)?;
         let _ = session.SetIsCursorCaptureEnabled(false);
+        let _ = session.SetIsBorderRequired(false);
         session.StartCapture()?;
         Ok(Self {
             pool,

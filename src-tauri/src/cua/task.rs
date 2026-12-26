@@ -22,7 +22,6 @@ pub struct Task {
     pub ledger: Ledger,
     pub recent_scroll: Option<(Instant, String, isize)>,
     pub last_point: Option<(Instant, [i32; 2])>,
-    pub ai_cursor: Option<(Instant, [i32; 2])>,
     pub hold_until: Option<Instant>,
     pub confirm: Option<PendingConfirm>,
 }
@@ -87,7 +86,6 @@ impl Live {
         self.task.needs_foreground = false;
         self.task.hold_until = None;
         self.task.paused = false;
-        self.task.ai_cursor = None;
         if let Some(confirm) = self.task.confirm.take() {
             let _ = confirm.responder.send(false);
         }

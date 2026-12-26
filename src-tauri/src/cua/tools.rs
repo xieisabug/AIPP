@@ -648,7 +648,6 @@ pub async fn execute_act(
             return Err("指令已变化，操作未提交");
         }
         live.task.last_point = Some((Instant::now(), drag_end.unwrap_or(point)));
-        live.task.ai_cursor = Some((Instant::now(), drag_end.unwrap_or(point)));
     }
     let reply = worker.request(Request::Act(spec.action), act_ticket.clone()).await;
     match &reply {
@@ -672,7 +671,6 @@ pub async fn execute_act(
             let step = live.sequence.steps;
             live.ink = Some(action_ink(drag_end.unwrap_or(point), kind, &display_name, frame.transform.bounds, scale, true));
             live.ink_updated = Some(Instant::now());
-            live.task.ai_cursor = Some((Instant::now(), drag_end.unwrap_or(point)));
             live.notice = action_desc.clone();
             live.task.progress = format!("第 {step} 步 · {action_desc}");
             desktop.session.seq += 1;

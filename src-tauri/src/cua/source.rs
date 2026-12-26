@@ -137,6 +137,9 @@ pub fn enumerate(artifacts: &[isize]) -> Result<Vec<Source>, String> {
     let mut list: Vec<Source> = Vec::new();
     unsafe { EnumDisplayMonitors(None, None, Some(monitor_item), LPARAM(&mut list as *mut _ as isize)).ok() }
         .map_err(|_| "无法读取显示器")?;
+    // Ensure the primary monitor is always first so 1-click all-monitor sharing anchors
+    // the floating bar and initial AI cursor on the primary display.
+    list.sort_by_key(|m| !m.name.contains("主屏"));
     for display in &mut list {
         display.artifacts = artifacts.to_vec();
     }

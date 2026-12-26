@@ -37,12 +37,17 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
     const monitors = list?.sources.filter(item => item.screen) ?? [];
     const pending = useRef(false);
     const cancelStart = useRef(false);
+    const skipNextFetch = useRef(false);
     const idle = state?.phase === "idle";
     const choosing = idle || switching;
     const title = !state || idle ? "实时协助" : "返回正在进行的协助";
 
     useEffect(() => {
         if (!open || !choosing) return;
+        if (skipNextFetch.current) {
+            skipNextFetch.current = false;
+            return;
+        }
         let current = true;
         setSelected(null);
         setList(undefined);
@@ -101,17 +106,67 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
         setOpen(value);
     }
 
+    async function quickStart() {
+        if (pending.current) return;
+        if (state && !idle) {
+            changeOpen(true);
+            return;
+        }
+        pending.current = true;
+        cancelStart.current = false;
+        setBusy(true);
+        setError("");
+        try {
+            const currentState = state ?? await invoke<CuaState>("cua_snapshot").catch(() => undefined);
+            if (currentState) accept(currentState);
+            if (currentState && currentState.phase !== "idle") {
+                setOpen(true);
+                return;
+            }
+            const items = await invoke<Discovery>("cua_list_sources");
+            const allMonitors = items.sources.filter(item => item.screen);
+            if (!items.visionModel || allMonitors.length === 0) {
+                setList(items);
+                if (!items.sources.length) setError("没有可共享的窗口或屏幕");
+                skipNextFetch.current = true;
+                setOpen(true);
+                return;
+            }
+            const m = items.model;
+            const v = items.visionModel;
+            const [first, ...rest] = allMonitors;
+            const next = await invoke<CuaState>("cua_start", {
+                sourceId: first.id,
+                conversationId,
+                ...(rest.length ? { additionalSourceIds: rest.map(item => item.id) } : {}),
+                ...(m ? { duplexModel: `${m.code}%%${m.llm_provider_id}` } : {}),
+                visionModel: `${v.code}%%${v.llm_provider_id}`,
+            });
+            accept(next);
+            if (cancelStart.current) {
+                accept(await invoke<CuaState>("cua_end", { expected: expected(next) }));
+            }
+        } catch (reason) {
+            setError(String(reason));
+            skipNextFetch.current = true;
+            setOpen(true);
+        } finally {
+            setBusy(false);
+            pending.current = false;
+        }
+    }
+
     return <>
         <IconButton icon={<><ScreenShare className={idle || !state ? "size-4" : "size-4 text-blue-500"} />
             <span className="hidden min-[1180px]:inline text-xs">{idle || !state ? "实时协助" : "协助中"}</span></>}
             className="shrink-0 min-[1180px]:w-auto min-[1180px]:px-2 gap-1.5" ghost
-            title={title} dataAippSlot="butler-cua" onClick={() => changeOpen(true)} />
+            title={title} dataAippSlot="butler-cua" onClick={() => void quickStart()} />
         <Dialog open={open} onOpenChange={changeOpen}>
             <DialogContent className="sm:max-w-[440px] max-h-[88vh] overflow-y-auto rounded-2xl gap-3 p-5">
                 <DialogTitle>{choosing ? "共享什么？" : "实时协助"}</DialogTitle>
                 <DialogDescription>
                     {choosing
-                        ? "开始共享后，仅在提问或执行任务时按需发送当前画面给视觉服务（空闲不发图）。支持操作的平台默认允许助手控制键鼠，连按两次 Esc 可随时急停、移动鼠标自动暂停让权。整屏可能包含通知，麦克风默认关闭。"
+                        ? "开始共享后，画面上会显示助手的独立蓝色指针，仅在提问或执行任务时按需发送当前画面给视觉服务（空闲不发图）。你可随时操作自己的鼠标与助手同屏互动互不干扰；连按两次 Esc 可随时急停。整屏可能包含通知，麦克风默认关闭。"
                         : state?.sourceId === "local-test" ? "本机模拟，不录音、不上传画面。" : state?.sourceName}
                 </DialogDescription>
                 {state?.phase === "disconnected" && state.notice && <p role="alert" className="text-sm text-destructive">{state.notice}</p>}

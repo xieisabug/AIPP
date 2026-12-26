@@ -67,26 +67,20 @@ it("should disable real sources when vision model is missing", async () => {
     expect(screen.getByRole("button",{name:/显示器 2/})).toBeDisabled();
 });
 
-it("should disclose vision service, automatic screen-change upload, and cost before starting", async () => {
-    mockInvokeHandler("cua_list_sources", () => ({sources, model, visionModel}));
-    const start = vi.fn(() => ({...active, sourceName:"测试记事本", sourceId:"window"}));
-    mockInvokeHandler("cua_start",start);
+it("should start controlling all monitors immediately on click without opening a picker", async () => {
+    const allMonitors = [
+        {id:"m1", name:"显示器 1（主屏）", screen:true},
+        {id:"m2", name:"显示器 2", screen:true},
+    ];
+    mockInvokeHandler("cua_list_sources", () => ({sources: [...allMonitors, sources[1]], model, visionModel}));
+    const start = vi.fn(() => ({...active, sourceName:"显示器 1、显示器 2", sourceId:"m1"}));
+    mockInvokeHandler("cua_start", start);
     render(<CuaEntry conversationId={10} />);
-    fireEvent.click(screen.getByRole("button",{name:"实时协助"}));
-    const source = await screen.findByRole("button",{name:/测试记事本/});
-    expect(source).toBeEnabled();
-    expect(screen.getByText(/仅在提问或执行任务时按需发送当前画面给视觉服务/)).toBeVisible();
-    expect(screen.getByText(/连按两次 Esc 可随时急停/)).toBeVisible();
-    expect(screen.getByText(/麦克风默认关闭/)).toBeVisible();
-    expect(screen.queryByLabelText("实时提供商")).toBeNull();
-    expect(screen.getByText(`语音：${model.name}`)).toBeVisible();
-    expect(screen.getByText(`视觉：${visionModel.name}`)).toBeVisible();
-    expect(screen.getByText(/按需调用视觉服务/)).toBeVisible();
-    expect(start).not.toHaveBeenCalled();
-    fireEvent.click(source);
+    fireEvent.click(screen.getByRole("button", {name:"实时协助"}));
     await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({
-        sourceId:"window", conversationId:10, duplexModel:"whisper-1%%4", visionModel:"deepseek-vl%%7",
+        sourceId:"m1", additionalSourceIds:["m2"], conversationId:10, duplexModel:"whisper-1%%4", visionModel:"deepseek-vl%%7",
     }));
+    expect(screen.queryByText("共享什么？")).toBeNull();
 });
 
 it("should bind switching a disconnected source to the previous version and owner", async () => {
@@ -149,21 +143,23 @@ it("should close the same session if startup completes after cancellation", asyn
     await waitFor(()=>expect(end).toHaveBeenCalledExactlyOnceWith({expected:version}));
 });
 
-it("should share only the checked monitors and anchor the bar to the first choice", async () => {
+it("should allow switching monitors via multi-select from an active session", async () => {
     const monitors = [1, 2, 3].map(i => ({id: "m" + i, name: "屏幕" + i, screen: true}));
+    mockInvokeHandler("cua_snapshot", () => ({...active, sourceId:"m1", sourceName:"屏幕1"}));
     mockInvokeHandler("cua_list_sources", () => ({sources: [...monitors, sources[1]], model, visionModel}));
-    const start = vi.fn(() => ({...active,sourceId:"m3",sourceName:"屏幕3、屏幕1"}));
-    mockInvokeHandler("cua_start",start);
+    const change = vi.fn(() => ({...active, seq:5, sourceId:"m3", sourceName:"屏幕3、屏幕1"}));
+    mockInvokeHandler("cua_change_source", change);
     render(<CuaEntry conversationId={10} />);
-    fireEvent.click(screen.getByRole("button",{name:"实时协助"}));
+    fireEvent.click(await screen.findByRole("button",{name:"返回正在进行的协助"}));
+    fireEvent.click(await screen.findByText("切换共享范围"));
     fireEvent.click(await screen.findByText("多选显示器"));
     expect(screen.getByText("请选择显示器")).toBeDisabled();
     expect(screen.queryByText("测试记事本")).toBeNull();
     for (const i of [3,2,1,2]) fireEvent.click(screen.getByLabelText("屏幕" + i));
-    expect(start).not.toHaveBeenCalled();
+    expect(change).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("共享选中的 2 块屏幕"));
-    await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({
-        sourceId:"m3", additionalSourceIds:["m1"], conversationId:10, duplexModel:"whisper-1%%4", visionModel:"deepseek-vl%%7",
+    await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith({
+        expected:version, sourceId:"m3", additionalSourceIds:["m1"], conversationId:10, duplexModel:"whisper-1%%4", visionModel:"deepseek-vl%%7",
     }));
 });
 
@@ -203,10 +199,8 @@ it("should start sharing with only a vision model when the previous voice model 
     mockInvokeHandler("cua_start", start);
     render(<CuaEntry conversationId={10} />);
     fireEvent.click(screen.getByRole("button",{name:"实时协助"}));
-    expect(await screen.findByText("语音：仅文字输入")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", {name:/测试记事本/}));
     await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({
-        sourceId:"window", conversationId:10, visionModel:"deepseek-vl%%7",
+        sourceId:"screen", conversationId:10, visionModel:"deepseek-vl%%7",
     }));
 });
 

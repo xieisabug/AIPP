@@ -33,7 +33,7 @@ import {
 import "./cua.css";
 
 export const BAR_MIN_WIDTH = 56;
-export const BAR_MAX_WIDTH = 820;
+export const BAR_MAX_WIDTH = 720;
 const MAX_TEXT_LENGTH = 2000;
 const wave = [9, 17, 24, 14, 27, 19, 11, 22, 29, 18, 10, 16, 8];
 
@@ -110,14 +110,8 @@ export function estimateBarWidth(params: {
     if (params.confirmPrompt) {
         const confirmW = Math.min(220, Math.max(96, Math.ceil(visualUnits(params.confirmPrompt) * 12.5) + 22));
         parts.push(confirmW, 74, 54);
-    } else {
-        if (params.statusLabel) {
-            const statusWidth = Math.min(220, Math.max(66, Math.ceil(visualUnits(params.statusLabel) * 12.5) + 22));
-            parts.push(statusWidth);
-        }
-        if (params.taskRunning || params.taskPaused) {
-            parts.push(36, 36);
-        }
+    } else if (params.taskRunning || params.taskPaused) {
+        parts.push(36, 36);
     }
     if (!params.foregroundAllowed && params.foregroundNeeded) {
         parts.push(96);
@@ -177,17 +171,6 @@ export default function CuaBarWindow() {
     const foregroundAllowed = state?.foregroundAllowed === true;
     const foregroundNeeded = state?.foregroundNeeded === true;
     const confirmPrompt = state?.confirmPrompt?.trim() || null;
-    const { label: progressLabel, title: statusTitle } = formatProgress(state);
-    const [heard, setHeard] = useState("");
-    const transcript = live ? state?.transcript?.trim() : "";
-    useEffect(() => {
-        setHeard(transcript || "");
-        if (!transcript) return;
-        const timer = window.setTimeout(() => setHeard(""), 2200);
-        return () => window.clearTimeout(timer);
-    }, [transcript]);
-    const statusLabel = heard && live && taskRunning && !foregroundNeeded && !taskPaused
-        ? "听到「" + heard + "」" : progressLabel;
     const recoverText = error || state?.notice || "连接已断开";
 
     useEffect(() => {
@@ -221,7 +204,7 @@ export default function CuaBarWindow() {
         taskRunning,
         taskPaused,
         confirmPrompt,
-        statusLabel,
+        statusLabel: "",
         recoverText,
         hasState: Boolean(state),
     });
@@ -280,7 +263,6 @@ export default function CuaBarWindow() {
         confirmPrompt,
         foregroundAllowed,
         foregroundNeeded,
-        statusLabel,
         recoverText,
     ]);
 
@@ -495,21 +477,12 @@ export default function CuaBarWindow() {
                             </>
                         ) : (
                             <>
-                                {statusLabel && (
-                                    <span
-                                        className={`cua-status${taskPaused ? " is-paused" : ""}`}
-                                        role="status"
-                                        title={statusTitle}
-                                    >
-                                        {statusLabel}
-                                    </span>
-                                )}
                                 {taskRunning && (
                                     <button
                                         type="button"
                                         className="cua-tool"
                                         aria-label="暂停任务"
-                                        title="暂停当前任务（移动鼠标也会自动暂停）"
+                                        title="暂停当前任务"
                                         disabled={busy}
                                         {...noFocusProps()}
                                         onClick={() => void control("pause")}

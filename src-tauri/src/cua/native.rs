@@ -272,6 +272,27 @@ pub fn escape_pressed() -> bool {
     unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0 }
 }
 
+/// True while the user is physically holding a mouse button (e.g. dragging or selecting text).
+fn user_mouse_button_held() -> bool {
+    unsafe {
+        ((GetAsyncKeyState(VK_LBUTTON.0 as i32)
+            | GetAsyncKeyState(VK_RBUTTON.0 as i32)
+            | GetAsyncKeyState(VK_MBUTTON.0 as i32)) as u16
+            & 0x8000)
+            != 0
+    }
+}
+
+/// Wait briefly so an AI click never interrupts a user's active mouse drag or text selection.
+fn wait_for_user_mouse_release(valid: &impl Fn() -> bool) {
+    for _ in 0..30 {
+        if !user_mouse_button_held() || !valid() {
+            return;
+        }
+        sleep(Duration::from_millis(15));
+    }
+}
+
 /// Returns true if the user physically yanked the mouse far away from where the agent placed it.
 fn user_took_over(expected: [i32; 2]) -> bool {
     cursor_pos().is_some_and(|actual| {
@@ -293,6 +314,7 @@ pub fn pointer(
             height: GetSystemMetrics(SM_CYVIRTUALSCREEN),
         }
     };
+    wait_for_user_mouse_release(&valid);
     let saved = cursor_pos();
     let in_scope = |p| source.includes(p);
     pointer_sequence(
@@ -340,43 +362,55 @@ fn pointer_sequence(
         }
         dispatch(&batch)
     };
+    // Keep AI's virtual cursor independent from the user's real hardware cursor:
+    // briefly position, settle 6 ms for Web/Electron pointerenter hit-testing,
+    // click/scroll, and immediately restore the user's cursor ONLY if the user
+    // did not move their mouse in the meantime (never yank the user's cursor back).
+    let click_and_restore = |dispatch: &mut dyn FnMut(&[INPUT]) -> bool, events: &[INPUT]| -> bool {
+        if !dispatch(&[start]) {
+            return false;
+        }
+        sleep(Duration::from_millis(6));
+        if !valid() {
+            if parked(from) {
+                if let Some(back) = restore {
+                    let _ = dispatch(&[back]);
+                }
+            }
+            return false;
+        }
+        with_restore(dispatch, events, parked(from))
+    };
     match action.kind {
-        Kind::Move => dispatch(&[start]),
-        Kind::Click => {
-            // Brief settle after positioning so modern Web/Electron hover & pointerenter
-            // listeners register cleanly before mousedown/mouseup (no 0ms teleport-back).
+        Kind::Move => {
+            // Brief hover ping without hijacking the user's hardware mouse cursor.
             if !dispatch(&[start]) {
                 return false;
             }
-            sleep(Duration::from_millis(12));
-            valid() && dispatch(&left)
+            if let Some(back) = restore {
+                sleep(Duration::from_millis(20));
+                if parked(from) {
+                    let _ = dispatch(&[back]);
+                }
+            }
+            true
         }
+        Kind::Click => click_and_restore(&mut dispatch, &left),
         Kind::DoubleClick => {
-            if !dispatch(&[start]) {
+            if !click_and_restore(&mut dispatch, &left) {
                 return false;
             }
-            sleep(Duration::from_millis(12));
-            if !valid() || !dispatch(&left) {
-                return false;
-            }
-            sleep(Duration::from_millis(35));
-            let free = !took_over(from);
-            valid() && free && dispatch(&left)
+            sleep(Duration::from_millis(30));
+            valid() && click_and_restore(&mut dispatch, &left)
         }
-        Kind::RightClick => {
-            if !dispatch(&[start]) {
-                return false;
-            }
-            sleep(Duration::from_millis(12));
-            valid() && dispatch(&[button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)])
-        }
-        Kind::MiddleClick => {
-            if !dispatch(&[start]) {
-                return false;
-            }
-            sleep(Duration::from_millis(12));
-            valid() && dispatch(&[button(MOUSEEVENTF_MIDDLEDOWN), button(MOUSEEVENTF_MIDDLEUP)])
-        }
+        Kind::RightClick => click_and_restore(
+            &mut dispatch,
+            &[button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)],
+        ),
+        Kind::MiddleClick => click_and_restore(
+            &mut dispatch,
+            &[button(MOUSEEVENTF_MIDDLEDOWN), button(MOUSEEVENTF_MIDDLEUP)],
+        ),
         Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight => {
             let axis = if matches!(action.kind, Kind::ScrollLeft | Kind::ScrollRight) {
                 MOUSEEVENTF_HWHEEL
@@ -384,11 +418,7 @@ fn pointer_sequence(
                 MOUSEEVENTF_WHEEL
             };
             let sign = if matches!(action.kind, Kind::ScrollUp | Kind::ScrollRight) { 1 } else { -1 };
-            if !dispatch(&[start]) {
-                return false;
-            }
-            sleep(Duration::from_millis(8));
-            valid() && dispatch(&[mouse(axis, sign * 360, 0, 0)])
+            click_and_restore(&mut dispatch, &[mouse(axis, sign * 360, 0, 0)])
         }
         Kind::Drag => {
             let Some(end) = action.to else { return false };

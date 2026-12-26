@@ -7,7 +7,7 @@ use super::{
     source::{self, Source},
 };
 use ::windows::Win32::{
-    Foundation::{HWND, POINT},
+    Foundation::{HWND, LPARAM, POINT, WPARAM},
     UI::{Accessibility::*, WindowsAndMessaging::*},
 };
 use std::time::{Duration, Instant};
@@ -350,12 +350,19 @@ impl Target {
             }
         }
 
-        // 2) Background UIA click: Invoke / Toggle / SelectionItem, no focus change, no cursor.
+        // 2) Background UIA click: Invoke / Toggle / SelectionItem / ExpandCollapse, no focus change, no cursor.
         if action.kind == Kind::Click {
             if let Some(el) = &self.element {
                 if let Some(reply) = background_click(el, ticket, on_target_bg) {
                     return Ok(reply);
                 }
+            }
+        }
+
+        // 2b) Background cursor-less scroll via WM_MOUSEWHEEL / WM_MOUSEHWHEEL directly to target child HWND.
+        if matches!(action.kind, Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight) {
+            if let Some(reply) = background_scroll(self.root, self.point, action.kind, ticket, on_target_bg) {
+                return Ok(reply);
             }
         }
 
@@ -459,6 +466,50 @@ unsafe fn background_click(
             diag::record(ticket.version, "uia_select", &[]);
             return Some(Reply::Applied("已执行操作"));
         }
+    }
+    if let Ok(expand) = element.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+        if let Ok(state) = expand.CurrentExpandCollapseState() {
+            let res = if state == ExpandCollapseState_Collapsed {
+                expand.Expand()
+            } else {
+                expand.Collapse()
+            };
+            if res.is_ok() {
+                diag::record(ticket.version, "uia_expand", &[]);
+                return Some(Reply::Applied("已执行操作"));
+            }
+        }
+    }
+    None
+}
+
+/// Cursor-less, focus-less scroll by posting WM_MOUSEWHEEL / WM_MOUSEHWHEEL directly to
+/// the child window at `point` so the user's hardware cursor and active focus stay untouched.
+unsafe fn background_scroll(
+    root: isize,
+    point: [i32; 2],
+    kind: Kind,
+    ticket: &Ticket,
+    visible: impl FnOnce() -> bool,
+) -> Option<Reply> {
+    if !visible() {
+        return None;
+    }
+    let child = WindowFromPoint(POINT { x: point[0], y: point[1] });
+    if child.0.is_null() || GetAncestor(child, GA_ROOT) != HWND(root as _) {
+        return None;
+    }
+    let msg = if matches!(kind, Kind::ScrollLeft | Kind::ScrollRight) {
+        WM_MOUSEHWHEEL
+    } else {
+        WM_MOUSEWHEEL
+    };
+    let delta: i16 = if matches!(kind, Kind::ScrollUp | Kind::ScrollRight) { 360 } else { -360 };
+    let wparam = WPARAM(((delta as u16) as usize) << 16);
+    let lparam = LPARAM((((point[1] as i16) as u16 as usize) << 16 | ((point[0] as i16) as u16 as usize)) as isize);
+    if PostMessageW(Some(child), msg, wparam, lparam).is_ok() {
+        diag::record(ticket.version, "wm_scroll", &[]);
+        return Some(Reply::Applied("已执行操作"));
     }
     None
 }
