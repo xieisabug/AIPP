@@ -186,7 +186,11 @@ pub(super) async fn begin_options(http: &OAuthHttp, endpoint: &str, client_id: O
     if metadata["code_challenge_methods_supported"].as_array().is_some_and(|methods| !methods.iter().any(|m| m == "S256")) {
         return Err("服务不支持 S256 PKCE，无法安全连接".into());
     }
-    if metadata["token_endpoint_auth_methods_supported"].as_array().is_some_and(|methods| !methods.iter().any(|m| m == method)) {
+    // Some providers omit "none" from the metadata but still register public clients; let the registration response decide.
+    let registers_public_client = method == "none"
+        && client_id.is_none_or(|id| id.trim().is_empty())
+        && metadata["registration_endpoint"].as_str().is_some();
+    if !registers_public_client && metadata["token_endpoint_auth_methods_supported"].as_array().is_some_and(|methods| !methods.iter().any(|m| m == method)) {
         return Err(format!("服务不支持所选 OAuth 客户端认证方式 {method}"));
     }
     let auth = metadata["authorization_endpoint"].as_str().ok_or("OAuth 缺少授权地址")?;

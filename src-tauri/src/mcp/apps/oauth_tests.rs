@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct State { registrations: usize, refreshes: HashMap<String, usize>, revoked: Vec<String>, client_auth: Vec<(HashMap<String,String>,String)>,
     /// Requests seen before any delay, so a test can cancel while the provider is still working.
-    refresh_requests: usize, refresh_delay: Duration, strict_rotation: bool }
+    refresh_requests: usize, refresh_delay: Duration, strict_rotation: bool,
+    /// Metadata lists only confidential client methods even though dynamic registration still issues public clients.
+    omit_none: bool }
 
 struct Provider { base: String, state: Arc<Mutex<State>>, task: tokio::task::JoinHandle<()> }
 impl Drop for Provider { fn drop(&mut self) { self.task.abort(); } }
@@ -60,7 +62,10 @@ async fn provider_with_resource(origin_resource: bool) -> Provider {
                 let body = match path {
                     "/mcp" => { status = "401 Unauthorized"; extra = format!("WWW-Authenticate: Bearer resource_metadata=\"{base}/metadata\"\r\n"); serde_json::json!({}) },
                     "/metadata" | "/.well-known/oauth-protected-resource" => serde_json::json!({"resource":if origin_resource { base.clone() } else { format!("{base}/mcp") },"authorization_servers":[base]}),
-                    "/.well-known/oauth-authorization-server" => serde_json::json!({"issuer":base,"authorization_endpoint":format!("{base}/authorize"),"token_endpoint":format!("{base}/token"),"registration_endpoint":format!("{base}/register"),"revocation_endpoint":format!("{base}/revoke"),"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":["none","client_secret_post","client_secret_basic"]}),
+                    "/.well-known/oauth-authorization-server" => {
+                        let methods = if shared.lock().unwrap().omit_none { serde_json::json!(["client_secret_post","client_secret_basic"]) } else { serde_json::json!(["none","client_secret_post","client_secret_basic"]) };
+                        serde_json::json!({"issuer":base,"authorization_endpoint":format!("{base}/authorize"),"token_endpoint":format!("{base}/token"),"registration_endpoint":format!("{base}/register"),"revocation_endpoint":format!("{base}/revoke"),"code_challenge_methods_supported":["S256"],"token_endpoint_auth_methods_supported":methods})
+                    },
                     "/register" => {
                         let body: serde_json::Value = serde_json::from_slice(&bytes[header_end..header_end+size]).unwrap();
                         assert_eq!(body["token_endpoint_auth_method"], "none");
@@ -127,6 +132,28 @@ async fn test_apps_oauth_declared_resource_rejects_other_origin() {
     let http = OAuthHttp::loopback();
     let result = begin_with_resource(&http, "http://127.0.0.1:1/mcp", None, &[], Some("http://127.0.0.1:2")).await;
     assert!(result.err().unwrap().contains("同源"));
+}
+
+#[tokio::test]
+async fn test_apps_oauth_registers_public_client_when_metadata_omits_none() {
+    let provider = provider().await;
+    provider.state.lock().unwrap().omit_none = true;
+    let http = OAuthHttp::loopback();
+    let endpoint = format!("{}/mcp", provider.base);
+    let pending = begin_with(&http, &endpoint, None, &[]).await.unwrap();
+    assert!(pending.client_id.starts_with("client-"));
+    assert_eq!(provider.state.lock().unwrap().registrations, 1);
+}
+
+#[tokio::test]
+async fn test_apps_oauth_metadata_omitting_none_still_rejects_fixed_client_id() {
+    let provider = provider().await;
+    provider.state.lock().unwrap().omit_none = true;
+    let http = OAuthHttp::loopback();
+    let endpoint = format!("{}/mcp", provider.base);
+    let error = begin_with(&http, &endpoint, Some("fixed-client"), &[]).await.err().unwrap();
+    assert!(error.contains("服务不支持所选 OAuth 客户端认证方式 none"));
+    assert_eq!(provider.state.lock().unwrap().registrations, 0);
 }
 
 async fn login(http: &OAuthHttp, provider: &Provider, account: &str, id: i64) -> Credential {
