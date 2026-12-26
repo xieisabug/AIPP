@@ -135,9 +135,11 @@ fn test_cua_permitted_guards_sensitive_labels_and_inputs() {
         value: value.map(str::to_owned),
         to,
     };
-    // Sensitive labels stay blocked for mutating actions, including typing.
+    // Sensitive labels trigger confirmation via is_sensitive(), while valid_args stays true.
     for label in ["支付", "密码", "Password", "checkout", "验证码"] {
         assert!(!permitted(&action(Kind::Click, None, None), label), "{label}");
+        assert!(is_sensitive(&action(Kind::Click, None, None), label), "{label}");
+        assert!(valid_args(&action(Kind::Click, None, None)));
         assert!(!permitted(&action(Kind::Type, Some("春天"), None), label), "{label}");
     }
     // Ordinary confirmation labels and non-mutating hover are allowed.
@@ -146,7 +148,7 @@ fn test_cua_permitted_guards_sensitive_labels_and_inputs() {
     // Control characters and overlong text are refused before any keystroke.
     assert!(!permitted(&action(Kind::Type, Some("春天\r\n"), None), "搜索"));
     assert!(!permitted(&action(Kind::Type, Some(""), None), "搜索"));
-    assert!(!permitted(&action(Kind::Type, Some(&"长".repeat(1025)), None), "搜索"));
+    assert!(!permitted(&action(Kind::Type, Some(&"长".repeat(2049)), None), "搜索"));
     // OS-level shortcuts are refused by the chord table, ordinary ones accepted.
     assert!(!permitted(&action(Kind::Key, Some("Ctrl+Shift+Esc"), None), "搜索"));
     assert!(!permitted(&action(Kind::Key, Some("Alt+Space"), None), "搜索"));

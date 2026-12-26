@@ -227,13 +227,18 @@ pub async fn cua_submit_text(
 ) -> Result<Value, String> {
     allow(&window, &[BAR])?;
     let text = text.trim();
-    if text.is_empty() || text.chars().count() > 120 {
-        return Err("请输入 1 至 120 个字符".into());
+    if text.is_empty() || text.chars().count() > 2000 {
+        return Err("请输入 1 至 2000 个字符".into());
     }
     let runtime = window.state::<Runtime>();
     let mut desktop = runtime.0.lock().await;
     if desktop.live.is_some() {
-        desktop.submit(expected.version()?, text)?;
+        let req = expected.version()?;
+        let current = desktop.session.version;
+        if req.session_id != current.session_id || req.scope_epoch != current.scope_epoch {
+            return Err("共享范围已变化".into());
+        }
+        desktop.submit(current, text)?;
         crate::cua::diagnostics::record(desktop.session.version, "text_submitted", &[]);
         return Ok(desktop.publish(window.app_handle()));
     }
@@ -273,11 +278,23 @@ pub async fn cua_control(window: WebviewWindow, expected: Expected, action: Stri
     allow(&window, &[BAR, HOST])?;
     let runtime = window.state::<Runtime>();
     let mut desktop = runtime.0.lock().await;
-    let version = expected.version()?;
-    desktop.session.check(version, Phase::Active)?;
+    let req = expected.version()?;
+    let current = desktop.session.version;
+    if req.session_id != current.session_id || req.scope_epoch != current.scope_epoch || desktop.session.phase != Phase::Active {
+        return Err("协助状态已变化，请重新查看当前操作".into());
+    }
     match action.as_str() {
-        "pause" => { desktop.control_task(version, Control::Pause)?; }
-        "resume" => { desktop.control_task(version, Control::Resume)?; }
+        "pause" => { desktop.control_task(current, Control::Pause)?; }
+        "resume" => { desktop.control_task(current, Control::Resume)?; }
+        "confirm_action" | "skip_action" => {
+            let live = desktop.live.as_mut().ok_or("请先开始共享")?;
+            let approved = action == "confirm_action";
+            if let Some(confirm) = live.task.confirm.take() {
+                let _ = confirm.responder.send(approved);
+                live.notice = if approved { "已确认，继续执行" } else { "已跳过敏感操作" }.into();
+                desktop.session.seq += 1;
+            }
+        }
         "allow_foreground" | "revoke_foreground" => {
             let live = desktop.live.as_mut().ok_or("请先开始共享")?;
             let allow = action == "allow_foreground";
@@ -290,7 +307,7 @@ pub async fn cua_control(window: WebviewWindow, expected: Expected, action: Stri
                 live.task.needs_foreground = false;
                 live.notice.clear();
                 if live.task.paused {
-                    desktop.control_task(version, Control::Resume)?;
+                    desktop.control_task(current, Control::Resume)?;
                 }
             }
             desktop.session.seq += 1;

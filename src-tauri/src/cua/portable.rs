@@ -181,6 +181,8 @@ pub mod capture {
 }
 
 pub mod native {
+    pub fn cursor_pos() -> Option<[i32; 2]> { None }
+    pub fn escape_pressed() -> bool { false }
     pub fn chord(value: &str) -> Option<()> {
         matches!(value.to_ascii_lowercase().as_str(), "enter"|"tab"|"escape"|"space"|"ctrl+a"|"ctrl+c"
             |"ctrl+f"|"ctrl+z"|"ctrl+tab"|"ctrl+shift+tab"|"ctrl+r"|"alt+left"|"pageup"|"pagedown"

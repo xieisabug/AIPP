@@ -33,4 +33,8 @@ fn test_cua_spoken_questions_with_recognizer_punctuation_are_read_only() {
         assert!(question(text).is_some(), "{text}");
     }
     assert!(question("输入“好吗”").is_none());
+    // Action commands that happen to include "怎么" should NOT be hijacked into read-only mode.
+    assert!(!read_only("帮我搜一下怎么配置代理"));
+    assert!(!read_only("打开设置看看怎么关闭通知"));
+    assert!(read_only("怎么打开设置？"));
 }

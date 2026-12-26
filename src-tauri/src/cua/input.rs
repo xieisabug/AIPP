@@ -169,6 +169,8 @@ unsafe fn is_focused_password(uia: Option<&IUIAutomation>) -> bool {
 impl Target {
     /// Hybrid locate: validates screen scope & window hit, then queries UIA as an
     /// optional semantic enrichment (hard-blocking only explicit password fields or disabled controls).
+    /// When sharing a single window that is temporarily behind another window, still resolves
+    /// to the shared window so `authorize_foreground` can bring it forward before acting.
     unsafe fn locate(
         source: &Source,
         uia: Option<&IUIAutomation>,
@@ -176,10 +178,17 @@ impl Target {
         ticket: &Ticket,
     ) -> Result<Self, &'static str> {
         ticket.check()?;
-        let root = hit_window(source, point)?;
-        if !ticket.bounds.contains(point[0], point[1]) {
+        if !source.includes(point) || !ticket.bounds.contains(point[0], point[1]) {
             return Err("目标不在当前共享画面内");
         }
+        let root = match hit_window(source, point) {
+            Ok(hwnd) => hwnd,
+            Err(_) if source.window.is_some() && ticket.foreground_allowed() => {
+                // Single shared window may currently sit behind another window; bring it forward during act().
+                source.handle
+            }
+            Err(reason) => return Err(reason),
+        };
         diag::record(
             ticket.version,
             "hit",
@@ -232,10 +241,10 @@ impl Target {
         })
     }
 
-    /// Re-check the target right before acting: the window must still be the
-    /// same instance, the point must still hit it inside the shared scope, and
-    /// a known UIA element must still be attached, enabled and non-password.
-    unsafe fn verify(&self, source: &Source, uia: Option<&IUIAutomation>) -> bool {
+    /// Lightweight re-check right before acting: window must still be the same
+    /// instance and inside the shared scope, without brittle UIA CompareElements
+    /// checks that false-fail on dynamic Chrome/Electron/React DOM re-renders.
+    unsafe fn verify(&self, source: &Source, uia: Option<&IUIAutomation>, check_occlusion: bool) -> bool {
         let root = HWND(self.root as _);
         if !IsWindow(Some(root)).as_bool() {
             return false;
@@ -244,25 +253,15 @@ impl Target {
             Some(id) => source::identity(root, &source.artifacts) == Some(id),
             None => source::pid(root) == self.pid,
         };
-        if !same_window || hit_window(source, self.point).ok() != Some(self.root) {
+        if !same_window || !source.includes(self.point) {
             return false;
         }
-        if let Some(el) = &self.element {
-            let Some(uia) = uia else { return false };
-            if !belongs_to_window(uia, el, root) {
-                return false;
-            }
-            let Ok(fresh) = uia.ElementFromPoint(POINT { x: self.point[0], y: self.point[1] }) else {
-                return false;
-            };
-            if fresh.CurrentIsPassword().is_ok_and(|b| b.as_bool())
-                || fresh.CurrentIsEnabled().is_ok_and(|b| !b.as_bool())
-                || !belongs_to_window(uia, &fresh, root)
-            {
-                return false;
-            }
-            if let (Ok(old), Ok(new)) = (el.CurrentControlType(), fresh.CurrentControlType()) {
-                if old != new || !uia.CompareElements(el, &fresh).is_ok_and(|b| b.as_bool()) {
+        if check_occlusion && hit_window(source, self.point).ok() != Some(self.root) {
+            return false;
+        }
+        if let Some(uia) = uia {
+            if let Ok(fresh) = uia.ElementFromPoint(POINT { x: self.point[0], y: self.point[1] }) {
+                if fresh.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
                     return false;
                 }
             }
@@ -270,20 +269,14 @@ impl Target {
         true
     }
 
-    /// Keyboard focus must be owned by the target window (and not a password
-    /// field) before any global keystroke is sent.
+    /// Keyboard focus check: once the target top-level window owns Windows foreground
+    /// focus and the active element is not a password box, allow keyboard input even
+    /// in multi-process Chrome/Edge/Electron/Canvas apps whose renderer PID differs.
     unsafe fn focus_verified(&self, uia: Option<&IUIAutomation>) -> bool {
         if foreground() != self.root {
             return false;
         }
-        if let Some(uia) = uia {
-            let Ok(focused) = uia.GetFocusedElement() else { return false };
-            if focused.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
-                return false;
-            }
-            return belongs_to_window(uia, &focused, HWND(self.root as _));
-        }
-        false
+        !is_focused_password(uia)
     }
 
     /// Gate for every path that uses OS-level input (SendInput, SetFocus or
@@ -324,20 +317,21 @@ impl Target {
         if self.id != action.target_id
             || self.created.elapsed() > Duration::from_secs(18)
             || self.rev != ticket.version.turn_rev
-            || !permitted(action, &self.name)
+            || !valid_args(action)
         {
-            return Err("本次定位已过期或操作受限");
+            return Err("本次定位已过期或操作参数无效");
         }
         ticket.check()?;
         if !source::desktop_unlocked() {
             return Err("桌面已锁定，无法操作");
         }
         let valid = || source::desktop_unlocked() && ticket.valid();
-        let on_target = || valid() && self.verify(source, uia);
-        // Global input is additionally tied to the target still owning the foreground.
-        let fg_valid = || ticket.foreground_allowed() && on_target() && foreground() == self.root;
-        if !on_target() {
-            return Err("目标已被遮挡或已变化，请重新定位");
+        let on_target_bg = || valid() && self.verify(source, uia, true);
+        let on_target_any = || valid() && self.verify(source, uia, false);
+        // Global input is tied to the target still owning the foreground.
+        let fg_valid = || ticket.foreground_allowed() && on_target_any() && foreground() == self.root;
+        if !on_target_any() {
+            return Err("目标窗口已关闭或不可操作");
         }
         let ok = Reply::Applied("已执行操作");
         let unknown = Reply::Status("已发送输入，请核对画面效果");
@@ -346,7 +340,7 @@ impl Target {
         if action.kind == Kind::Type {
             let value = action.value.as_deref().ok_or("缺少输入内容")?;
             if let Some(el) = &self.element {
-                if let Some(reply) = write_empty_edit(el, value, on_target) {
+                if let Some(reply) = write_empty_edit(el, value, on_target_bg) {
                     diag::record(ticket.version, "uia_set_value", &[]);
                     return Ok(match reply {
                         Reply::Status("已核对输入内容") => Reply::Applied("已核对输入内容"),
@@ -359,7 +353,7 @@ impl Target {
         // 2) Background UIA click: Invoke / Toggle / SelectionItem, no focus change, no cursor.
         if action.kind == Kind::Click {
             if let Some(el) = &self.element {
-                if let Some(reply) = background_click(el, ticket, on_target) {
+                if let Some(reply) = background_click(el, ticket, on_target_bg) {
                     return Ok(reply);
                 }
             }
@@ -375,13 +369,13 @@ impl Target {
         }
 
         // 4) Everything below injects global input (SendInput / SetFocus / activation):
-        //    explicit authorization and verified target + foreground are mandatory.
+        //    bring target window to foreground FIRST, then verify occlusion & focus.
         if let Err(reply) = self.authorize_foreground(ticket, action.kind) {
             return Ok(reply);
         }
         ticket.check()?;
-        if !on_target() {
-            return Err("目标已被遮挡或已变化，请重新定位");
+        if !on_target_bg() {
+            return Err("目标已被其他窗口遮挡");
         }
 
         match action.kind {

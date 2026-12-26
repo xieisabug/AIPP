@@ -12,7 +12,9 @@ export type CuaControlAction =
     | "pause"
     | "resume"
     | "allow_foreground"
-    | "revoke_foreground";
+    | "revoke_foreground"
+    | "confirm_action"
+    | "skip_action";
 
 export interface CuaState {
     phase: "idle" | "connecting" | "active" | "disconnected" | "ending";
@@ -36,6 +38,7 @@ export interface CuaState {
     stepCount?: number;
     visionCalls?: number;
     progress?: string;
+    confirmPrompt?: string | null;
 }
 
 export interface Annotation extends CuaState {

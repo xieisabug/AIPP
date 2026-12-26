@@ -111,7 +111,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                 <DialogTitle>{choosing ? "共享什么？" : "实时协助"}</DialogTitle>
                 <DialogDescription>
                     {choosing
-                        ? "开始共享后，所选区域画面变化会自动发送给视觉服务（关麦后仍会更新），并可能产生模型调用费用。支持操作的平台默认允许助手在共享范围内使用键鼠，可在此关闭。整屏可能包含通知，麦克风默认关闭。"
+                        ? "开始共享后，仅在提问或执行任务时按需发送当前画面给视觉服务（空闲不发图）。支持操作的平台默认允许助手控制键鼠，连按两次 Esc 可随时急停、移动鼠标自动暂停让权。整屏可能包含通知，麦克风默认关闭。"
                         : state?.sourceId === "local-test" ? "本机模拟，不录音、不上传画面。" : state?.sourceName}
                 </DialogDescription>
                 {state?.phase === "disconnected" && state.notice && <p role="alert" className="text-sm text-destructive">{state.notice}</p>}
@@ -132,8 +132,8 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                                 {list?.voiceError && <div>{list.voiceError}</div>}
                                 {model && <div>开麦后仅转写语音，不播报回复</div>}
                                 <div className="truncate">视觉：{visionModel!.name}</div>
-                                <div className="text-[11px] text-amber-600 dark:text-amber-400">
-                                    画面变化会自动发送至视觉服务，按实际调用产生费用
+                                <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                                    仅在提问或执行任务时按需调用视觉服务，空闲不产生费用
                                 </div>
                             </div>
                         ) : list && (

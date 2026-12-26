@@ -1,7 +1,13 @@
-//! Local task checkpoint. The model gets bounded history, never the entire image sequence.
+//! Local task checkpoint. Keeps concrete action history and inline confirmation state.
 use super::{commands::{self, Control}, live::Live, session::{Phase, Version}, tools, Desktop};
 use std::{collections::{HashSet, VecDeque}, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::Instant};
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
+
+pub struct PendingConfirm {
+    pub prompt: String,
+    pub responder: oneshot::Sender<bool>,
+}
 
 #[derive(Default)]
 pub struct Task {
@@ -16,7 +22,9 @@ pub struct Task {
     pub ledger: Ledger,
     pub recent_scroll: Option<(Instant, String, isize)>,
     pub last_point: Option<(Instant, [i32; 2])>,
+    pub ai_cursor: Option<(Instant, [i32; 2])>,
     pub hold_until: Option<Instant>,
+    pub confirm: Option<PendingConfirm>,
 }
 
 #[derive(Default, Clone)]
@@ -30,34 +38,40 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn record(&mut self, line: String) {
-        if self.history.len() == 12 {
+        if self.history.len() >= 20 {
             self.history.pop_front();
         }
         self.history.push_back(line);
     }
 
     pub fn verify(&mut self, evidence: &str, progress_key: &str) -> bool {
-        if evidence.trim().is_empty() || progress_key.trim().is_empty() {
+        if evidence.trim().is_empty() && progress_key.trim().is_empty() {
             return false;
         }
-        let key: String = progress_key.trim().chars().take(160).collect();
-        if self.confirmed.insert(key) {
-            self.stalled = 0;
-        } else {
-            self.stalled += 1;
-            // Seeing the same business state cannot confirm a pending submission.
-            if self.pending.is_some() { return false; }
+        if !progress_key.trim().is_empty() {
+            let key: String = progress_key.trim().chars().take(160).collect();
+            if self.confirmed.insert(key) {
+                self.stalled = 0;
+            } else {
+                self.stalled += 1;
+            }
         }
         self.pending = None;
-        self.checkpoint = evidence.chars().take(360).collect();
-        self.record(format!("核实：{}", self.checkpoint));
+        if !evidence.trim().is_empty() {
+            self.checkpoint = evidence.chars().take(360).collect();
+            self.record(format!("观察：{}", self.checkpoint));
+        }
         true
     }
 
     pub fn context(&self) -> String {
-        format!("已核实 {} 项，最近进度：{}。待核对：{}。最近记录：\n{}",
-            self.confirmed.len(), self.checkpoint, self.pending.as_deref().unwrap_or("无"),
-            self.history.iter().cloned().collect::<Vec<_>>().join("\n"))
+        if self.history.is_empty() {
+            return "尚未执行任何步骤。".into();
+        }
+        format!(
+            "已执行历史（最新在后）：\n{}",
+            self.history.iter().cloned().collect::<Vec<_>>().join("\n")
+        )
     }
 }
 
@@ -73,6 +87,10 @@ impl Live {
         self.task.needs_foreground = false;
         self.task.hold_until = None;
         self.task.paused = false;
+        self.task.ai_cursor = None;
+        if let Some(confirm) = self.task.confirm.take() {
+            let _ = confirm.responder.send(false);
+        }
         self.sequence.in_flight = false;
         self.epoch.store(version.turn_rev, Ordering::SeqCst);
         self.barge_in_playback();
@@ -140,7 +158,9 @@ impl Desktop {
         self.session.check(expected, Phase::Active)?;
         let live = self.live.as_mut().ok_or("协助已结束")?;
         if live.paused_notice.is_some() { return Err("共享画面已暂停".into()); }
-        if ["不要", "别点", "不许", "不执行"].iter().any(|p| text.starts_with(p)) {
+        let pure_negation = ["不要", "别点", "不许", "不执行"].iter().any(|p| text.starts_with(p))
+            && !["，", ",", "然后", "改为", "改成", "直接", "而是", "先"].iter().any(|c| text.contains(c));
+        if pure_negation {
             self.control_task(expected, Control::Pause)?;
             self.live.as_mut().unwrap().notice = "已暂停，未执行否定指令".into();
             return Ok(());

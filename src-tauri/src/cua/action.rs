@@ -50,14 +50,17 @@ pub struct Action {
     pub to: Option<[i32; 2]>,
 }
 
-/// Only block high-risk irreversible financial/credential actions by label;
-/// normal UI labels like "确认", "删除", "允许" are allowed during active supervision.
-pub fn permitted(action: &Action, name: &str) -> bool {
-    let lower = name.to_lowercase();
-    if !matches!(
+/// True if a mutating action targets a sensitive financial/credential/destructive control
+/// that warrants an inline 1-click user confirmation instead of silently running or hard-killing.
+pub fn is_sensitive(action: &Action, name: &str) -> bool {
+    if matches!(
         action.kind,
         Kind::Move | Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight
-    ) && [
+    ) {
+        return false;
+    }
+    let lower = name.to_lowercase();
+    [
         "支付",
         "付款",
         "转账",
@@ -74,9 +77,18 @@ pub fn permitted(action: &Action, name: &str) -> bool {
     ]
     .iter()
     .any(|s| lower.contains(s))
-    {
+}
+
+/// Validate action parameters and block sensitive labels when caller does not handle confirmation.
+pub fn permitted(action: &Action, name: &str) -> bool {
+    if is_sensitive(action, name) {
         return false;
     }
+    valid_args(action)
+}
+
+/// Structural argument validation (independent of sensitive-label confirmation).
+pub fn valid_args(action: &Action) -> bool {
     if (action.kind == Kind::Drag) != action.to.is_some() {
         return false;
     }
@@ -84,7 +96,7 @@ pub fn permitted(action: &Action, name: &str) -> bool {
         Kind::Type => action
             .value
             .as_deref()
-            .is_some_and(|v| !v.is_empty() && v.chars().count() <= 1024 && !v.chars().any(char::is_control)),
+            .is_some_and(|v| !v.is_empty() && v.chars().count() <= 2048 && !v.chars().any(char::is_control)),
         Kind::Key => action.value.as_deref().is_some_and(|v| v.len() <= 40 && native::chord(v).is_some()),
         _ => action.value.as_deref().is_none_or(str::is_empty),
     }

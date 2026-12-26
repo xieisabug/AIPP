@@ -166,6 +166,7 @@ function Surface({state, first}: {state: Annotation; first: boolean}) {
     return <>
         {state && <Ink data={state} />}
         {state?.sourceName && state.phase === "active" && <>
+            <div className={`cua-frame-glow${state.taskRunning ? " is-running" : ""}`} />
             <span className="cua-sharing">
                 共享中 · {state.sourceName}
                 {state.taskPaused ? " · 已暂停" : ""}

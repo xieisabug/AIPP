@@ -321,6 +321,13 @@ fn test_cua_negative_instruction_cannot_dispatch_a_click() {
     assert!(live.task.queued.is_none());
     assert!(live.query.is_none() && live.task.paused);
     assert!(live.task.foreground.load(Ordering::SeqCst));
+
+    // Compound instruction with a negation clause followed by an explicit action proceeds normally.
+    let mut d2 = active_desktop();
+    d2.submit(d2.session.version, "不要保存，直接关掉弹窗").unwrap();
+    let live2 = d2.live.as_ref().unwrap();
+    assert_eq!(live2.task.queued.as_deref(), Some("不要保存，直接关掉弹窗"));
+    assert!(!live2.task.paused);
 }
 
 #[test]

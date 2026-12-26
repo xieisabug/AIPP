@@ -1,12 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
+    Check,
     Keyboard,
     Mic,
     MonitorOff,
     MicOff,
+    Pause,
+    Play,
     SendHorizontal,
     ShieldAlert,
+    Square,
     X,
 } from "lucide-react";
 import {
@@ -29,8 +33,8 @@ import {
 import "./cua.css";
 
 export const BAR_MIN_WIDTH = 56;
-export const BAR_MAX_WIDTH = 720;
-const MAX_TEXT_LENGTH = 120;
+export const BAR_MAX_WIDTH = 820;
+const MAX_TEXT_LENGTH = 2000;
 const wave = [9, 17, 24, 14, 27, 19, 11, 22, 29, 18, 10, 16, 8];
 
 export function clampBarWidth(width: number): number {
@@ -82,6 +86,9 @@ export function estimateBarWidth(params: {
     promptOpen: boolean;
     foregroundAllowed: boolean;
     foregroundNeeded: boolean;
+    taskRunning?: boolean;
+    taskPaused?: boolean;
+    confirmPrompt?: string | null;
     statusLabel: string;
     recoverText: string;
     hasState: boolean;
@@ -90,7 +97,7 @@ export function estimateBarWidth(params: {
         return 236;
     }
     if (params.hasError || params.phase === "disconnected") {
-        const textWidth = Math.min(240, Math.max(88, Math.ceil(visualUnits(params.recoverText) * 13)));
+        const textWidth = Math.min(260, Math.max(88, Math.ceil(visualUnits(params.recoverText) * 13)));
         const buttons = 76 + (params.hasState ? 44 : 0) + (params.live ? 44 : 0);
         return clampBarWidth(44 + textWidth + buttons);
     }
@@ -99,10 +106,18 @@ export function estimateBarWidth(params: {
     }
     const parts: number[] = [];
     parts.push(params.live ? 108 : 40);
-    parts.push(params.promptOpen ? 224 : 36);
-    if (params.statusLabel) {
-        const statusWidth = Math.min(184, Math.max(66, Math.ceil(visualUnits(params.statusLabel) * 12.5) + 22));
-        parts.push(statusWidth);
+    parts.push(params.promptOpen ? 300 : 36);
+    if (params.confirmPrompt) {
+        const confirmW = Math.min(220, Math.max(96, Math.ceil(visualUnits(params.confirmPrompt) * 12.5) + 22));
+        parts.push(confirmW, 74, 54);
+    } else {
+        if (params.statusLabel) {
+            const statusWidth = Math.min(220, Math.max(66, Math.ceil(visualUnits(params.statusLabel) * 12.5) + 22));
+            parts.push(statusWidth);
+        }
+        if (params.taskRunning || params.taskPaused) {
+            parts.push(36, 36);
+        }
     }
     if (!params.foregroundAllowed && params.foregroundNeeded) {
         parts.push(96);
@@ -161,6 +176,7 @@ export default function CuaBarWindow() {
     const taskRunning = state?.taskRunning === true;
     const foregroundAllowed = state?.foregroundAllowed === true;
     const foregroundNeeded = state?.foregroundNeeded === true;
+    const confirmPrompt = state?.confirmPrompt?.trim() || null;
     const { label: progressLabel, title: statusTitle } = formatProgress(state);
     const [heard, setHeard] = useState("");
     const transcript = live ? state?.transcript?.trim() : "";
@@ -202,6 +218,9 @@ export default function CuaBarWindow() {
         promptOpen,
         foregroundAllowed,
         foregroundNeeded,
+        taskRunning,
+        taskPaused,
+        confirmPrompt,
         statusLabel,
         recoverText,
         hasState: Boolean(state),
@@ -228,9 +247,9 @@ export default function CuaBarWindow() {
             let natural = Math.max(rectW, scrollW);
             if (natural > 0) anyMeasured = true;
             if (child.classList.contains("cua-prompt")) {
-                natural = Math.max(224, natural);
+                natural = Math.max(300, natural);
             } else if (child.classList.contains("cua-status")) {
-                natural = Math.min(184, natural);
+                natural = Math.min(220, natural);
             } else if (isRecover && child.tagName === "SPAN") {
                 natural = Math.min(260, Math.max(88, natural));
             }
@@ -256,7 +275,9 @@ export default function CuaBarWindow() {
         state?.phase,
         live,
         promptOpen,
+        taskRunning,
         taskPaused,
+        confirmPrompt,
         foregroundAllowed,
         foregroundNeeded,
         statusLabel,
@@ -284,7 +305,7 @@ export default function CuaBarWindow() {
         }
     }
 
-    async function send(command: "cua_set_voice" | "cua_reconnect" | "cua_end") {
+    async function send(command: "cua_set_voice" | "cua_reconnect" | "cua_end" | "cua_stop_action") {
         if (!state) return;
         const args = command === "cua_set_voice" ? { enabled: !live } : {};
         await runCommand(() => invoke<CuaState>(command, { expected: expected(state), ...args }));
@@ -406,7 +427,7 @@ export default function CuaBarWindow() {
                                     value={draft}
                                     maxLength={MAX_TEXT_LENGTH}
                                     aria-label="文字指令"
-                                    placeholder="输入指令，回车发送"
+                                    placeholder="告诉我想做什么，回车发送"
                                     disabled={busy}
                                     onChange={e => setDraft(e.target.value)}
                                     onKeyDown={handleInputKeyDown}
@@ -444,14 +465,85 @@ export default function CuaBarWindow() {
                             </button>
                         )}
 
-                        {statusLabel && (
-                            <span
-                                className={`cua-status${taskPaused ? " is-paused" : ""}`}
-                                role="status"
-                                title={statusTitle}
-                            >
-                                {statusLabel}
-                            </span>
+                        {confirmPrompt ? (
+                            <>
+                                <span className="cua-status is-confirm" role="status" title={`敏感操作确认：${confirmPrompt}`}>
+                                    确认：{confirmPrompt}
+                                </span>
+                                <button
+                                    type="button"
+                                    className="cua-pill cua-confirm-ok"
+                                    aria-label="确认执行"
+                                    title="允许执行该敏感操作"
+                                    disabled={busy}
+                                    {...noFocusProps()}
+                                    onClick={() => void control("confirm_action")}
+                                >
+                                    <Check size={14} />执行
+                                </button>
+                                <button
+                                    type="button"
+                                    className="cua-pill cua-confirm-skip"
+                                    aria-label="跳过操作"
+                                    title="跳过该操作"
+                                    disabled={busy}
+                                    {...noFocusProps()}
+                                    onClick={() => void control("skip_action")}
+                                >
+                                    跳过
+                                </button>
+                            </>
+                        ) : (
+                            <>
+                                {statusLabel && (
+                                    <span
+                                        className={`cua-status${taskPaused ? " is-paused" : ""}`}
+                                        role="status"
+                                        title={statusTitle}
+                                    >
+                                        {statusLabel}
+                                    </span>
+                                )}
+                                {taskRunning && (
+                                    <button
+                                        type="button"
+                                        className="cua-tool"
+                                        aria-label="暂停任务"
+                                        title="暂停当前任务（移动鼠标也会自动暂停）"
+                                        disabled={busy}
+                                        {...noFocusProps()}
+                                        onClick={() => void control("pause")}
+                                    >
+                                        <Pause size={15} />
+                                    </button>
+                                )}
+                                {taskPaused && (
+                                    <button
+                                        type="button"
+                                        className="cua-tool cua-resume"
+                                        aria-label="继续任务"
+                                        title="继续执行当前任务"
+                                        disabled={busy}
+                                        {...noFocusProps()}
+                                        onClick={() => void control("resume")}
+                                    >
+                                        <Play size={15} />
+                                    </button>
+                                )}
+                                {(taskRunning || taskPaused) && (
+                                    <button
+                                        type="button"
+                                        className="cua-tool cua-stop-task"
+                                        aria-label="停止任务"
+                                        title="停止当前任务（或连按两次 Esc）"
+                                        disabled={busy}
+                                        {...noFocusProps()}
+                                        onClick={() => void send("cua_stop_action")}
+                                    >
+                                        <Square size={14} />
+                                    </button>
+                                )}
+                            </>
                         )}
 
                         {!state?.viewOnly && foregroundButton}

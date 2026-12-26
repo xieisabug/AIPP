@@ -74,7 +74,7 @@ fn pointer_action(kind: Kind) -> Action {
 }
 
 #[test]
-fn test_cua_pointer_dispatch_restores_user_cursor_atomically() {
+fn test_cua_pointer_dispatch_moves_settles_and_clicks_cleanly() {
     let cases = [
         (Kind::Click, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 2, 0),
         (Kind::MiddleClick, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 2, 0),
@@ -87,7 +87,7 @@ fn test_cua_pointer_dispatch_restores_user_cursor_atomically() {
     let desktop = Bounds { x: -400, y: 0, width: 1200, height: 640 };
     let saved = [300, 500];
     for (kind, down, up, len, delta) in cases {
-        let mut events = vec![];
+        let mut batches: Vec<Vec<INPUT>> = vec![];
         let success = pointer_sequence(
             &pointer_action(kind),
             [10, 80],
@@ -96,20 +96,17 @@ fn test_cua_pointer_dispatch_restores_user_cursor_atomically() {
             || true,
             |_| true,
             |_| false,
-            || Some(saved),
+            || Some([10, 80]),
             |batch| {
-                assert!(events.is_empty(), "position, action, and cursor restore must be one atomic batch");
-                assert_eq!(unsafe { batch[0].Anonymous.mi.dx }, normalize(10, -400, 1200).unwrap());
-                assert_eq!(unsafe { batch[0].Anonymous.mi.dy }, normalize(80, 0, 640).unwrap());
-                // Last input restores user's hardware cursor back to `saved`.
-                let last = unsafe { batch.last().unwrap().Anonymous.mi };
-                assert_eq!(last.dx, normalize(saved[0], -400, 1200).unwrap());
-                assert_eq!(last.dy, normalize(saved[1], 0, 640).unwrap());
-                events.extend_from_slice(&batch[1..batch.len() - 1]);
+                batches.push(batch.to_vec());
                 true
             },
         );
         assert!(success);
+        assert_eq!(batches.len(), 2, "move and action should be separated by a brief settle");
+        assert_eq!(unsafe { batches[0][0].Anonymous.mi.dx }, normalize(10, -400, 1200).unwrap());
+        assert_eq!(unsafe { batches[0][0].Anonymous.mi.dy }, normalize(80, 0, 640).unwrap());
+        let events = &batches[1];
         assert_eq!(events.len(), len);
         let first = unsafe { events[0].Anonymous.mi };
         assert_eq!(first.dwFlags, down);
@@ -117,7 +114,7 @@ fn test_cua_pointer_dispatch_restores_user_cursor_atomically() {
         assert_eq!(unsafe { events[len - 1].Anonymous.mi.dwFlags }, up);
     }
 
-    // DoubleClick dispatches two separated clicks and restores user cursor.
+    // DoubleClick moves once, then dispatches two separated clicks.
     let mut batches = 0;
     let ok = pointer_sequence(
         &pointer_action(Kind::DoubleClick),
@@ -127,16 +124,15 @@ fn test_cua_pointer_dispatch_restores_user_cursor_atomically() {
         || true,
         |_| true,
         |_| false,
-        || Some(saved),
+        || Some([10, 80]),
         |_| {
             batches += 1;
             true
         },
     );
-    assert!(ok && batches == 2);
+    assert!(ok && batches == 3);
 
-    // If the user moves the mouse between the two clicks, the second click is abandoned
-    // instead of clicking under their cursor or pulling it back.
+    // If the user takes over the mouse between the two clicks, the second click is abandoned.
     let mut batches = 0;
     let ok = pointer_sequence(
         &pointer_action(Kind::DoubleClick),
@@ -145,14 +141,14 @@ fn test_cua_pointer_dispatch_restores_user_cursor_atomically() {
         desktop,
         || true,
         |_| true,
-        |_| false,
+        |_| true,
         || Some([700, 700]),
         |_| {
             batches += 1;
             true
         },
     );
-    assert!(!ok && batches == 1);
+    assert!(!ok && batches == 2);
 }
 
 #[test]

@@ -504,6 +504,8 @@ pub async fn execute_act(
     };
 
     // Resolve semantic target / to_target names to exact UIA centers before locating.
+    // Always fall back to the model's visual coordinate (`hint_pt` / `hint_to`) when UIA
+    // does not expose or cannot uniquely match the control — never discard a valid coordinate.
     let bounds = frame.transform.bounds;
     let kind = spec.action.kind;
     let src_for_resolve = source.clone();
@@ -518,13 +520,20 @@ pub async fn execute_act(
         let matched_to = to_query
             .as_deref()
             .and_then(|q| ui_tree::resolve_target(&src_for_resolve, bounds, q, None, hint_to));
-        let pt = if target_query.is_some() {
-            matched.as_ref().map(|n| n.center)
-        } else if hint_pt.is_none() {
-            ui_tree::focused_point(&src_for_resolve, kind)
-        } else { hint_pt };
-        let to = if to_query.is_some() { matched_to.as_ref().map(|n| n.center) } else { hint_to };
-        let name = matched.map(|n| n.name).unwrap_or_default();
+        let pt = matched
+            .as_ref()
+            .map(|n| n.center)
+            .or(hint_pt)
+            .or_else(|| {
+                (target_query.is_none() || matches!(kind, Kind::Key | Kind::Type | Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight))
+                    .then(|| ui_tree::focused_point(&src_for_resolve, kind))
+                    .flatten()
+            });
+        let to = matched_to.as_ref().map(|n| n.center).or(hint_to);
+        let name = matched
+            .map(|n| n.name)
+            .or(target_query)
+            .unwrap_or_default();
         (pt, to, name)
     })
     .await
@@ -533,14 +542,14 @@ pub async fn execute_act(
     let point = match resolved_point {
         Some(p) => p,
         None => {
-            finish_step(&app, ticket.version, false, Some("未在屏幕上找到该目标控件")).await;
-            return Err("未在屏幕上找到该目标控件，请结合最新截图坐标或控件树重试");
+            finish_step(&app, ticket.version, false, Some("未在屏幕上找到该目标")).await;
+            return Err("未在屏幕上找到该目标，请改用明确屏幕坐标重试");
         }
     };
     spec.action.to = resolved_to;
     if kind == Kind::Drag && spec.action.to.is_none() {
         finish_step(&app, ticket.version, false, Some("未找到拖动终点")).await;
-        return Err("未找到拖动终点，请结合最新截图坐标或控件树重试");
+        return Err("未找到拖动终点，请结合最新截图坐标重试");
     }
     if !source.includes(point) || spec.action.to.is_some_and(|p| !source.includes(p)) {
         finish_step(&app, ticket.version, false, Some("目标不在共享范围内")).await;
@@ -575,9 +584,25 @@ pub async fn execute_act(
     diag::record(ticket.version, "located", &[("elapsed_ms", started.elapsed().as_millis() as u64)]);
     let display_name = if !uia_name.is_empty() { uia_name } else { resolved_name };
     spec.action.target_id = id;
-    if !input::permitted(&spec.action, &display_name) {
-        finish_step(&app, ticket.version, false, Some("此控件需要你手动操作")).await;
-        return Err("此控件需要你手动操作");
+    if !input::valid_args(&spec.action) {
+        finish_step(&app, ticket.version, false, Some("操作参数无效")).await;
+        return Err("操作参数无效");
+    }
+    if input::is_sensitive(&spec.action, &display_name) {
+        // Instead of hard-killing the task, ask the user for a 1-click inline confirmation on the bar.
+        let desc = format_action_desc(kind, &display_name, spec.action.value.as_deref(), point);
+        let approved = request_inline_confirm(&app, ticket.version, desc).await;
+        match approved {
+            Ok(true) => {}
+            Ok(false) => {
+                finish_step(&app, ticket.version, false, Some("用户跳过了敏感操作")).await;
+                return Err("用户跳过了该敏感操作");
+            }
+            Err(reason) => {
+                finish_step(&app, ticket.version, false, Some(reason)).await;
+                return Err(reason);
+            }
+        }
     }
 
     // Show the glowing virtual pointer & action cue on screen before executing.
@@ -591,9 +616,6 @@ pub async fn execute_act(
                 desktop.publish(&app);
             }
         }
-    }
-    if !matches!(kind, Kind::Move | Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight) {
-        tokio::time::sleep(Duration::from_millis(85)).await;
     }
 
     // Local voice activity is a soft hold. Let it expire or let a new command
@@ -611,27 +633,22 @@ pub async fn execute_act(
     let mut act_ticket = ticket.clone();
     act_ticket.deadline = Instant::now() + Duration::from_millis(3500);
     let drag_end = spec.action.to;
+    let action_desc = format_action_desc(kind, &display_name, spec.action.value.as_deref(), drag_end.unwrap_or(point));
     diag::record(act_ticket.version, "execute", &[]);
     {
         let mut desktop = runtime.0.lock().await;
         if desktop.session.version != version { return Err("指令已更新"); }
         let live = desktop.live.as_mut().ok_or("共享已结束")?;
-        let changed = live.current.as_ref().is_none_or(|now| {
-            now.transform != frame.transform
-                || (spec.target.is_none() && spec.point.is_some() && !frame.stable_at(now, point))
-                || (kind == Kind::Drag && spec.to_target.is_none()
-                    && drag_end.is_none_or(|end| !frame.stable_at(now, end)))
-        });
-        if changed {
+        if live.current.as_ref().is_none_or(|now| now.transform != frame.transform) {
             live.sequence.finish(false);
             return Err(TARGET_CHANGED);
         }
         if live.task.hold_until.is_some_and(|t| Instant::now() < t) {
             live.sequence.finish(false);
-            return Err("指令或目标已变化，操作未提交");
+            return Err("指令已变化，操作未提交");
         }
-        live.task.ledger.pending = Some(format!("{} {}", kind.label(), display_name));
         live.task.last_point = Some((Instant::now(), drag_end.unwrap_or(point)));
+        live.task.ai_cursor = Some((Instant::now(), drag_end.unwrap_or(point)));
     }
     let reply = worker.request(Request::Act(spec.action), act_ticket.clone()).await;
     match &reply {
@@ -650,34 +667,92 @@ pub async fn execute_act(
             live.sequence.finish(false);
             Err("控件响应异常")
         }
-        Reply::Applied(status) => {
+        Reply::Applied(_) => {
             live.sequence.finish(true);
             let step = live.sequence.steps;
             live.ink = Some(action_ink(drag_end.unwrap_or(point), kind, &display_name, frame.transform.bounds, scale, true));
             live.ink_updated = Some(Instant::now());
-            live.notice = format!("第 {step} 步已提交，正在核对");
-            live.task.progress = live.notice.clone();
+            live.task.ai_cursor = Some((Instant::now(), drag_end.unwrap_or(point)));
+            live.notice = action_desc.clone();
+            live.task.progress = format!("第 {step} 步 · {action_desc}");
             desktop.session.seq += 1;
             desktop.publish(&app);
-            Ok(format!("第 {step} 步：{status}"))
+            Ok(format!("第 {step} 步：{action_desc}"))
         }
         Reply::Rejected(status) | Reply::Status(status) => {
             live.sequence.finish(false);
             if status == "foreground_unverified" {
-                live.task.ledger.pending = None;
-                live.notice = "未发送，无法核实目标窗口或输入焦点".into();
+                live.notice = "未发送，无法核实目标窗口焦点".into();
             } else if status == "foreground_required" {
                 live.task.needs_foreground = true;
-                live.task.ledger.pending = None;
                 live.notice = "需要使用前台键鼠，请在悬浮条确认".into();
             } else {
                 live.notice = status.into();
             }
             desktop.session.seq += 1;
             desktop.publish(&app);
-            Err(if status == "foreground_unverified" { "未发送，无法核实目标窗口或输入焦点" } else { status })
+            Err(if status == "foreground_unverified" { "未发送，无法核实目标窗口焦点" } else { status })
         }
     }
+}
+
+fn format_action_desc(kind: Kind, name: &str, value: Option<&str>, point: [i32; 2]) -> String {
+    let target_label: String = name.trim().chars().take(18).collect();
+    match kind {
+        Kind::Type => {
+            let preview: String = value.unwrap_or("").chars().take(24).collect();
+            if target_label.is_empty() {
+                format!("输入「{preview}」")
+            } else {
+                format!("在「{target_label}」输入「{preview}」")
+            }
+        }
+        Kind::Key => format!("按键 {}", value.unwrap_or("")),
+        _ => {
+            if target_label.is_empty() {
+                format!("{} ({},{})", kind.label(), point[0], point[1])
+            } else {
+                format!("{}「{target_label}」", kind.label())
+            }
+        }
+    }
+}
+
+async fn request_inline_confirm(app: &AppHandle, version: Version, prompt: String) -> Result<bool, &'static str> {
+    let runtime = app.state::<Runtime>();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let token = {
+        let mut desktop = runtime.0.lock().await;
+        if desktop.session.version != version || desktop.session.phase != Phase::Active {
+            return Err("协助状态已变化");
+        }
+        let live = desktop.live.as_mut().ok_or("协助已结束")?;
+        let token = live.task.token.clone();
+        live.task.confirm = Some(super::task::PendingConfirm { prompt: prompt.clone(), responder: tx });
+        live.notice = format!("请确认：{prompt}");
+        live.task.progress = format!("等待确认：{prompt}");
+        desktop.session.seq += 1;
+        desktop.publish(app);
+        token
+    };
+    let decision = tokio::select! {
+        biased;
+        _ = token.cancelled() => Err("操作已取消"),
+        res = tokio::time::timeout(Duration::from_secs(60), rx) => match res {
+            Ok(Ok(approved)) => Ok(approved),
+            Ok(Err(_)) => Ok(false),
+            Err(_) => Err("等待确认超时，已跳过"),
+        }
+    };
+    let mut desktop = runtime.0.lock().await;
+    if desktop.session.version == version {
+        if let Some(live) = desktop.live.as_mut() {
+            live.task.confirm = None;
+            desktop.session.seq += 1;
+            desktop.publish(app);
+        }
+    }
+    decision
 }
 
 pub async fn execute(

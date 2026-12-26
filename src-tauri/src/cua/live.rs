@@ -241,15 +241,18 @@ mod tests;
 #[path = "probe.rs"]
 pub(crate) mod probe;
 
-// Runs Win32 foreground checks and audio DSP completely OUTSIDE the Desktop mutex.
+// Runs Win32 foreground checks, Skydive-style human takeover (double-Esc emergency stop
+// & physical mouse takeover), and audio DSP completely OUTSIDE the Desktop mutex.
 async fn monitor_controls(app: &AppHandle, initial: Version) -> Result<(), String> {
     let runtime = app.state::<Runtime>();
     let mut monitor = interval(Duration::from_millis(40));
     monitor.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut detector = SpeechDetector::default();
+    let mut prev_esc = false;
+    let mut last_esc_at: Option<Instant> = None;
     loop {
         monitor.tick().await;
-        let (active, version, audio, source, prev_fg) = {
+        let (active, version, audio, source, prev_fg, task_running, awaiting_confirm, ai_cursor) = {
             let d = runtime.0.lock().await;
             if d.session.version.session_id != initial.session_id {
                 return Ok(());
@@ -264,11 +267,42 @@ async fn monitor_controls(app: &AppHandle, initial: Version) -> Result<(), Strin
                 live.audio.clone(),
                 live.source.clone(),
                 live.previous_focus.map(|e| e.0),
+                live.task.running,
+                live.task.confirm.is_some(),
+                live.task.ai_cursor,
             )
         };
         if !active {
             continue;
         }
+
+        // Double-Esc within 700ms instantly stops the active task without tearing down sharing.
+        let esc_now = super::native::escape_pressed();
+        let mut double_esc_stop = false;
+        if esc_now && !prev_esc && (task_running || awaiting_confirm) {
+            if last_esc_at.is_some_and(|at| at.elapsed() <= Duration::from_millis(700)) {
+                double_esc_stop = true;
+                last_esc_at = None;
+            } else {
+                last_esc_at = Some(Instant::now());
+            }
+        }
+        prev_esc = esc_now;
+
+        // Skydive-style human priority: if the user physically yanks the mouse > 90px away
+        // from where the AI placed it during an active task, immediately pause and yield control.
+        let mouse_takeover = !double_esc_stop
+            && task_running
+            && !awaiting_confirm
+            && ai_cursor.is_some_and(|(at, expected_pt)| {
+                let elapsed = at.elapsed();
+                elapsed >= Duration::from_millis(90)
+                    && elapsed <= Duration::from_secs(6)
+                    && super::native::cursor_pos().is_some_and(|actual| {
+                        actual[0].abs_diff(expected_pt[0]) > 90
+                            || actual[1].abs_diff(expected_pt[1]) > 90
+                    })
+            });
 
         let fg = input::foreground();
         let controls = control_handles(app);
@@ -311,7 +345,7 @@ async fn monitor_controls(app: &AppHandle, initial: Version) -> Result<(), Strin
                     && l.ink_updated.is_some_and(|at| at.elapsed() > ACTION_PULSE_TTL)
             })
         };
-        if new_focus.is_none() && !device_lost && !should_barge_in && !expire_pulse {
+        if !double_esc_stop && !mouse_takeover && new_focus.is_none() && !device_lost && !should_barge_in && !expire_pulse {
             continue;
         }
         let mut d = runtime.0.lock().await;
@@ -321,6 +355,24 @@ async fn monitor_controls(app: &AppHandle, initial: Version) -> Result<(), Strin
         let current_ver = d.session.version;
         let mut dirty = false;
         let mut lost_voice = false;
+        if double_esc_stop {
+            if d.control_task(current_ver, super::commands::Control::Stop).is_ok() {
+                if let Some(live) = d.live.as_mut() {
+                    live.notice = "已通过连按两次 Esc 停止任务".into();
+                }
+                diag::record(current_ver, "double_esc_stop", &[]);
+                dirty = true;
+            }
+        } else if mouse_takeover {
+            if d.control_task(current_ver, super::commands::Control::Pause).is_ok() {
+                if let Some(live) = d.live.as_mut() {
+                    live.notice = "检测到你接管了鼠标，已暂停".into();
+                    live.task.progress = "已让出控制权 · 暂停".into();
+                }
+                diag::record(current_ver, "mouse_takeover_pause", &[]);
+                dirty = true;
+            }
+        }
         if let Some(live) = d.live.as_mut() {
             if let Some(target) = new_focus {
                 live.previous_focus = Some(target);

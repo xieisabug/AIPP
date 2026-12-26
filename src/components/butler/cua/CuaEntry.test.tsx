@@ -75,13 +75,13 @@ it("should disclose vision service, automatic screen-change upload, and cost bef
     fireEvent.click(screen.getByRole("button",{name:"实时协助"}));
     const source = await screen.findByRole("button",{name:/测试记事本/});
     expect(source).toBeEnabled();
-    expect(screen.getByText(/画面变化会自动发送给视觉服务/)).toBeVisible();
-    expect(screen.getByText(/可能产生模型调用费用/)).toBeVisible();
+    expect(screen.getByText(/仅在提问或执行任务时按需发送当前画面给视觉服务/)).toBeVisible();
+    expect(screen.getByText(/连按两次 Esc 可随时急停/)).toBeVisible();
     expect(screen.getByText(/麦克风默认关闭/)).toBeVisible();
     expect(screen.queryByLabelText("实时提供商")).toBeNull();
     expect(screen.getByText(`语音：${model.name}`)).toBeVisible();
     expect(screen.getByText(`视觉：${visionModel.name}`)).toBeVisible();
-    expect(screen.getByText(/按实际调用产生费用/)).toBeVisible();
+    expect(screen.getByText(/按需调用视觉服务/)).toBeVisible();
     expect(start).not.toHaveBeenCalled();
     fireEvent.click(source);
     await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({

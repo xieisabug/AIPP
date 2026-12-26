@@ -120,7 +120,7 @@ it("should expand text input on click, submit text command, and collapse on Esca
     expect(screen.getByRole("status")).toHaveTextContent("已接收：往下翻一页");
 });
 
-it("should keep progress, typed commands and end sharing without task buttons", async () => {
+it("should show pause, resume, stop task controls and inline sensitive confirmation on the bar", async () => {
     const runningState = {
         ...active,
         seq: 4,
@@ -131,9 +131,18 @@ it("should keep progress, typed commands and end sharing without task buttons", 
         progress: "正在核对订单",
     };
     mockInvokeHandler("cua_snapshot", () => runningState);
+    const control = vi.fn(({action}) => ({
+        ...runningState,
+        seq: action === "pause" ? 5 : action === "resume" ? 6 : 9,
+        taskRunning: action === "resume" || action === "confirm_action",
+        taskPaused: action === "pause",
+        confirmPrompt: null,
+        progress: action === "pause" ? "已暂停" : "正在核对订单",
+    }));
+    const stop = vi.fn(() => ({...runningState, seq: 7, taskRunning: false, taskPaused: false, progress: ""}));
     const end = vi.fn(() => ({...runningState, seq: 8, phase: "idle"}));
-    const submit = vi.fn(() => ({...runningState, seq: 6}));
-    mockInvokeHandler("cua_submit_text", submit);
+    mockInvokeHandler("cua_control", control);
+    mockInvokeHandler("cua_stop_action", stop);
     mockInvokeHandler("cua_end", end);
 
     render(<CuaBarWindow />);
@@ -141,21 +150,24 @@ it("should keep progress, typed commands and end sharing without task buttons", 
     expect(status).toHaveTextContent("正在核对订单 · 12步");
     expect(status).toHaveAttribute("title", expect.stringContaining("视觉调用 4 次"));
 
-    const taskButtons = () => screen.queryAllByRole("button", {name: /暂停任务|继续任务|停止任务/});
-    expect(taskButtons()).toHaveLength(0);
-    await act(async () => {
-        await emit("cua:state", {...runningState, seq: 5, taskRunning: false, taskPaused: true, progress: "已暂停"});
-    });
-    expect(status).toHaveTextContent("已暂停");
-    expect(taskButtons()).toHaveLength(0);
+    // Pause and Stop buttons are directly clickable while running.
+    fireEvent.click(screen.getByLabelText("暂停任务"));
+    await waitFor(() => expect(control).toHaveBeenCalledWith({expected: version, action: "pause"}));
+    expect(await screen.findByLabelText("继续任务")).toBeVisible();
 
-    fireEvent.click(screen.getByLabelText("展开文字输入"));
-    const input = screen.getByRole("textbox");
-    fireEvent.change(input, {target: {value: "继续"}});
-    fireEvent.click(screen.getByLabelText("发送指令"));
-    await waitFor(() => expect(submit).toHaveBeenCalledWith({expected: version, text: "继续"}));
-    await waitFor(() => expect(status).toHaveTextContent("正在核对订单"));
-    expect(taskButtons()).toHaveLength(0);
+    fireEvent.click(screen.getByLabelText("继续任务"));
+    await waitFor(() => expect(control).toHaveBeenCalledWith({expected: version, action: "resume"}));
+
+    fireEvent.click(screen.getByLabelText("停止任务"));
+    await waitFor(() => expect(stop).toHaveBeenCalledWith({expected: version}));
+
+    // Inline high-risk confirmation card appears with 1-click Execute / Skip buttons.
+    await act(async () => {
+        await emit("cua:state", {...runningState, seq: 8, confirmPrompt: "点击「确认付款」"});
+    });
+    expect(screen.getByText("确认：点击「确认付款」")).toBeVisible();
+    fireEvent.click(screen.getByLabelText("确认执行"));
+    await waitFor(() => expect(control).toHaveBeenCalledWith({expected: version, action: "confirm_action"}));
 
     fireEvent.click(screen.getByLabelText("结束共享"));
     await waitFor(() => expect(end).toHaveBeenCalledExactlyOnceWith({expected: version}));
@@ -188,7 +200,6 @@ it("should offer to re-enable foreground control only after it was turned off an
 
     await waitFor(() => expect(screen.queryByRole("button", {name: "启用前台键鼠"})).toBeNull());
     expect(screen.queryByLabelText("撤销前台输入授权")).toBeNull();
-    expect(screen.queryByRole("button", {name: /暂停任务|停止任务/})).toBeNull();
 });
 
 it("should drop late snapshots, reconnect cleanly, and allow ending share when disconnected", async () => {

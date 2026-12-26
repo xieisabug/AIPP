@@ -100,21 +100,36 @@ pub fn direct(text: &str) -> Option<Direct> {
 }
 
 pub fn read_only(text: &str) -> bool {
-    ["不要", "不许", "不执行", "只看", "只演示", "预演", "预览", "别点", "在哪", "如何", "怎么", "？", "?"]
-        .iter().any(|word| text.contains(word))
+    let trimmed = text.trim();
+    if ["帮我", "打开", "点击", "点一下", "搜索", "查找", "输入", "去", "把", "关闭", "关掉", "切换到"]
+        .iter()
+        .any(|verb| trimmed.starts_with(verb))
+    {
+        return false;
+    }
+    ["只看", "只演示", "预演", "预览", "在哪", "哪里", "如何", "怎么", "？", "?"]
+        .iter()
+        .any(|word| trimmed.contains(word))
 }
 
 /// A question never cancels the current action or dispatches a click.
 pub fn question(text: &str) -> Option<super::tools::VoiceTool> {
     use super::tools::VoiceTool;
     if direct(text).is_some() { return None; }
+    let trimmed = text.trim();
     if ["在哪", "哪里", "圈出", "标出", "指给我", "指一下", "预演", "演示", "预览"]
-        .iter().any(|p| text.contains(p)) {
-        return Some(VoiceTool::Point(text.into()));
+        .iter()
+        .any(|p| trimmed.contains(p))
+    {
+        return Some(VoiceTool::Point(trimmed.into()));
     }
-    if read_only(text) || ["解释", "描述", "看一下", "看看", "读一下", "这是什么", "屏幕上有什么"]
-        .iter().any(|p| text.starts_with(p)) || sentence(text).ends_with(['吗', '呢', '么']) {
-        return Some(VoiceTool::See(text.into()));
+    if read_only(trimmed)
+        || ["解释", "描述", "看一下", "看看", "读一下", "这是什么", "屏幕上有什么"]
+            .iter()
+            .any(|p| trimmed.starts_with(p))
+        || sentence(trimmed).ends_with(['吗', '呢', '么'])
+    {
+        return Some(VoiceTool::See(trimmed.into()));
     }
     None
 }

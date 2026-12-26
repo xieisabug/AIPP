@@ -213,6 +213,15 @@ impl LightClient {
         request: ChatRequest,
         options: Option<&ChatOptions>,
     ) -> Result<StreamReply, String> {
+        self.stream_with_callback(request, options, |_| {}).await
+    }
+
+    pub(crate) async fn stream_with_callback(
+        &self,
+        request: ChatRequest,
+        options: Option<&ChatOptions>,
+        mut on_chunk: impl FnMut(&str),
+    ) -> Result<StreamReply, String> {
         let start = Instant::now();
         match &self.channel {
             Channel::Api(client) => {
@@ -247,6 +256,7 @@ impl LightClient {
                                 if content_ttft_ms.is_none() {
                                     content_ttft_ms = Some(elapsed);
                                 }
+                                on_chunk(&chunk.content);
                                 text.push_str(&chunk.content);
                             }
                         }
@@ -278,6 +288,9 @@ impl LightClient {
                 }
                 let reply = channel.text(Some(&self.model), &prompt).await
                     .map_err(|e| format!("本机轻量模型 {}（提供商 #{}）：{e}", self.model, self.provider))?;
+                if !reply.text.is_empty() {
+                    on_chunk(&reply.text);
+                }
                 let total_ms = start.elapsed().as_millis() as u64;
                 Ok(StreamReply {
                     text: reply.text,

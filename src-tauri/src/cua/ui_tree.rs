@@ -73,8 +73,8 @@ pub fn active_target_hwnd(source: &Source, bounds: Bounds) -> Option<HWND> {
 }
 
 /// Collect visible UIA nodes for `hwnd` within `bounds`.
-/// For browsers/Electron apps, prefers the active web `Document` subtree first so
-/// browser chrome / bookmark bars don't crowd out real page elements.
+/// Scans the full window (including browser tabs and address bar) so navigation
+/// controls remain discoverable alongside page content.
 pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
     let title = window_title(hwnd);
     let _apt = Apartment::open().ok();
@@ -92,25 +92,11 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
             return (title, vec![]);
         };
         let len = all.Length().unwrap_or(0);
-        // If this window contains a web Document (Chrome/Edge/Electron/WebView2), restrict
-        // scanning to elements inside the Document rectangle so browser tabs/bookmarks are skipped.
-        let mut doc_bounds: Option<Bounds> = None;
-        for i in 0..len.min(300) {
-            if let Ok(el) = all.GetElement(i) {
-                if el.CurrentControlType().map(|c| c.0).unwrap_or(0) == 50030 {
-                    if let Ok(r) = el.CurrentBoundingRectangle() {
-                        let w = r.right - r.left;
-                        let h = r.bottom - r.top;
-                        if w > 120 && h > 120 {
-                            doc_bounds = Some(Bounds { x: r.left, y: r.top, width: w, height: h });
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        let Ok(map) = Transform::new(bounds) else {
+            return (title, vec![]);
+        };
         let mut nodes: Vec<UiNode> = Vec::new();
-        for i in 0..len.min(700) {
+        for i in 0..len.min(1200) {
             let Ok(el) = all.GetElement(i) else { continue };
             let Ok(ctrl) = el.CurrentControlType() else { continue };
             let Some(role) = role_label(ctrl.0) else { continue };
@@ -122,7 +108,7 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
             }
             let raw_name = el.CurrentName().map(|s| s.to_string()).unwrap_or_default();
             let name = raw_name.trim().replace(['\r', '\n'], " ");
-            if name.is_empty() || name.chars().count() > 48 {
+            if name.is_empty() || name.chars().count() > 80 {
                 continue;
             }
             let Ok(r) = el.CurrentBoundingRectangle() else { continue };
@@ -136,12 +122,6 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
             if !bounds.contains(cx, cy) {
                 continue;
             }
-            if let Some(doc) = doc_bounds {
-                if !doc.contains(cx, cy) {
-                    continue;
-                }
-            }
-            let Ok(map) = Transform::new(bounds) else { continue };
             let [nx, ny] = map.normalized([cx, cy]);
             // Deduplicate nested Text child sharing the same label and position as its parent Button/Link.
             if let Some(existing) = nodes
@@ -165,10 +145,12 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
                 center: [cx, cy],
                 norm: [nx, ny],
             });
-            if nodes.len() >= 120 {
+            if nodes.len() >= 180 {
                 break;
             }
         }
+        // Keep interactive controls ahead of plain static text when truncating for the model.
+        nodes.sort_by_key(|n| (!is_interactive(n.control_type)) as u8);
         (title, nodes)
     }
 }
@@ -184,7 +166,7 @@ pub fn summarize(source: &Source, bounds: Bounds) -> String {
         return format!("当前窗口「{title}」未暴露可读控件树，请直接根据画面坐标操作。");
     }
     let mut lines = Vec::new();
-    for n in nodes.iter().take(45) {
+    for n in nodes.iter().take(60) {
         lines.push(format!("{}「{}」[{},{}]", n.role, n.name, n.norm[0], n.norm[1]));
     }
     format!("当前窗口「{title}」可见内容（0~1000坐标）：{}", lines.join("；"))
@@ -192,7 +174,7 @@ pub fn summarize(source: &Source, bounds: Bounds) -> String {
 
 /// Resolve a semantic target name (e.g. "设置", "主题", "蓝块", "绿色区域") to the best
 /// matching UIA node on the active window, preferring inputs for `Kind::Type` and
-/// interactive buttons/links for clicks/drags.
+/// interactive buttons/links for clicks/drags. Uses `hint_point` proximity to disambiguate.
 pub fn resolve_target(
     source: &Source,
     bounds: Bounds,
@@ -209,7 +191,7 @@ pub fn resolve_target(
     if nodes.is_empty() {
         return None;
     }
-    let mut best: Option<(i32, UiNode)> = None;
+    let mut best: Option<(i32, i32, UiNode)> = None;
     let mut tied = false;
     for node in nodes {
         if !source.covers(node.rect) { continue; }
@@ -217,17 +199,14 @@ pub fn resolve_target(
         let text_score = if lower == q {
             100
         } else if lower.starts_with(&q) {
-            80
+            82
         } else if lower.contains(&q) {
-            65
+            68
         } else if q.contains(&lower) && lower.chars().count() >= 2 {
-            45
+            48
         } else {
             continue;
         };
-        if prefer_kind.is_some() && text_score != 100 {
-            continue;
-        }
         let role_bonus = match prefer_kind {
             Some(Kind::Type) => {
                 if node.control_type == 50004 || node.control_type == 50003 {
@@ -253,45 +232,95 @@ pub fn resolve_target(
                 }
             }
         };
-        // Mild proximity bonus when the model also gave a rough visual hint near one of several duplicates.
-        let prox_bonus = hint_point.map_or(0, |h| {
-            let dist = ((node.center[0] - h[0]).abs() + (node.center[1] - h[1]).abs()) as i32;
-            if dist < 120 {
-                12
-            } else if dist < 300 {
-                6
+        let dist = hint_point.map_or(i32::MAX, |h| {
+            ((node.center[0] - h[0]).abs() + (node.center[1] - h[1]).abs()) as i32
+        });
+        // Strong proximity bonus when the model also gave a visual coordinate near one of several duplicates.
+        let prox_bonus = if hint_point.is_some() {
+            if dist < 80 {
+                32
+            } else if dist < 180 {
+                20
+            } else if dist < 350 {
+                10
             } else {
                 0
             }
-        });
+        } else {
+            0
+        };
+        // If a visual hint is provided and the UIA node is way off (>450px) without an exact match,
+        // skip it so we prefer the model's visual coordinate instead of snapping to the wrong widget.
+        if hint_point.is_some() && dist > 450 && text_score < 100 {
+            continue;
+        }
         let total = text_score + role_bonus + prox_bonus;
-        if best.as_ref().is_none_or(|(s, _)| total > *s) {
-            tied = false;
-            best = Some((total, node));
-        } else if best.as_ref().is_some_and(|(score, _)| *score == total) {
-            tied = true;
+        match &best {
+            None => {
+                tied = false;
+                best = Some((total, dist, node));
+            }
+            Some((best_score, best_dist, _)) => {
+                if total > *best_score || (total == *best_score && hint_point.is_some() && dist < *best_dist) {
+                    tied = false;
+                    best = Some((total, dist, node));
+                } else if total == *best_score && (hint_point.is_none() || dist == *best_dist) {
+                    tied = true;
+                }
+            }
         }
     }
     let _ = source::pid(hwnd);
-    if tied { None } else { best.map(|(_, node)| node) }
+    if tied && hint_point.is_none() { None } else { best.map(|(_, _, node)| node) }
 }
 
-/// No guessed desktop center for keyboard input. Require a focused non-password element.
+/// Prefer focused UIA element inside the shared scope; fall back to the active
+/// target window's center for keyboard/focus operations when UIA focus is unavailable
+/// (e.g. Chrome/Electron renderers or custom canvases).
 pub fn focused_point(source: &Source, kind: Kind) -> Option<[i32; 2]> {
-    let _apartment = Apartment::open().ok()?;
-    let uia = automation().ok()?;
-    unsafe {
-        let el = uia.GetFocusedElement().ok()?;
-        if el.CurrentIsPassword().ok()?.as_bool() || el.CurrentIsOffscreen().ok()?.as_bool() { return None; }
-        let fg = input::foreground();
-        if source.window.is_some() && source.handle != fg { return None; }
-        if source.window.is_none() && source.focus_target(fg).is_none() { return None; }
-        if kind == Kind::Type && !matches!(el.CurrentControlType().ok()?.0, 50004 | 50030) {
-            return None;
+    let _apartment = Apartment::open().ok();
+    if let Ok(uia) = automation() {
+        unsafe {
+            if let Ok(el) = uia.GetFocusedElement() {
+                if el.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
+                    return None;
+                }
+                let fg = input::foreground();
+                let in_scope = if source.window.is_some() {
+                    source.handle == fg
+                } else {
+                    source.focus_target(fg).is_some()
+                };
+                if in_scope && !el.CurrentIsOffscreen().is_ok_and(|b| b.as_bool()) {
+                    if let Ok(r) = el.CurrentBoundingRectangle() {
+                        if r.right > r.left && r.bottom > r.top {
+                            let p = [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
+                            if source.includes(p) {
+                                return Some(p);
+                            }
+                        }
+                    }
+                }
+            }
         }
-        let r = el.CurrentBoundingRectangle().ok()?;
-        if r.right <= r.left || r.bottom <= r.top { return None; }
-        let p = [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
-        (input::hit(source, p) == Some(fg)).then_some(p)
     }
+    if kind == Kind::Key || kind == Kind::Type || matches!(kind, Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight) {
+        if let Ok(bounds) = source.bounds() {
+            if let Some(hwnd) = active_target_hwnd(source, bounds) {
+                let mut rect = ::windows::Win32::Foundation::RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                    let cx = ((rect.left + rect.right) / 2).clamp(bounds.x + 8, bounds.x + bounds.width - 8);
+                    let cy = ((rect.top + rect.bottom) / 2).clamp(bounds.y + 8, bounds.y + bounds.height - 8);
+                    if source.includes([cx, cy]) {
+                        return Some([cx, cy]);
+                    }
+                }
+            }
+            let center = [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2];
+            if source.includes(center) {
+                return Some(center);
+            }
+        }
+    }
+    None
 }
