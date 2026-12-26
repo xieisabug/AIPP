@@ -41,6 +41,66 @@ fn reread(conn: &Connection, id: i64) -> Exchange {
 }
 
 #[test]
+fn test_peer_transient_lock_retries_only_uncommitted_delivery() {
+    let mut db = database();
+    message(&db, 20, "user", "讨论提纲");
+    let req = NewRequest { watch_completion: Some(true), ..request("outline", "请审稿") };
+    let mut previous = None;
+    db.create_scalar_function("lock_once", 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8, move |ctx| {
+        let outgoing = ctx.get::<bool>(0)?;
+        if previous.replace(outgoing) != Some(outgoing) {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_LOCKED_SHAREDCACHE), None,
+            ));
+        }
+        Ok(0)
+    }).unwrap();
+    // 最后一条记录写入时失败，之前写入的协作、消息和状态也必须一起回滚。
+    db.execute_batch("CREATE TRIGGER conflict AFTER INSERT ON butler_peer_post
+        BEGIN SELECT lock_once(NEW.outgoing); END").unwrap();
+    let ex = enqueue(&mut db, req).unwrap();
+    assert!(claim(&db, &ex).unwrap());
+    let input = write_input(&mut db, ex.id, "request", 30, "请审稿", 1, "m").unwrap();
+    assert_eq!(reread(&db, ex.id).input_id, Some(input));
+    assert_eq!(reread(&db, ex.id).state, "waiting");
+    assert!(write_input(&mut db, ex.id, "request", 30, "重复请求", 1, "m").is_err());
+    assert_eq!(db.query_row("SELECT count(*) FROM message WHERE conversation_id=30", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+    assert_eq!(db.query_row("SELECT count(*) FROM butler_peer_post", [], |r| r.get::<_,i64>(0)).unwrap(), 2);
+    assert_eq!(db.query_row("SELECT count(*) FROM butler_peer_exchange", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+
+    // 自动回信登记和投递也会各触发一次冲突，必须沿用原协作。
+    message(&db, 30, "response", "审核通过");
+    assert!(settle(&db, &reread(&db, ex.id), false).unwrap());
+    let reply = reread(&db, ex.id);
+    assert_eq!(reply.state, "returning");
+    assert!(claim(&db, &reply).unwrap());
+    write_input(&mut db, ex.id, "reply", 20, "审核通过", 1, "m").unwrap();
+    assert_eq!(reread(&db, ex.id).state, "delivered");
+    assert_eq!(db.query_row("SELECT count(*) FROM message WHERE conversation_id=20 AND content='审核通过'",
+        [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+    assert_eq!(db.query_row("SELECT count(*) FROM butler_peer_post", [], |r| r.get::<_,i64>(0)).unwrap(), 4);
+}
+
+#[test]
+fn test_peer_retry_stops_on_persistent_lock_or_non_sqlite_error() {
+    let conn = database();
+    let mut attempts = 0;
+    let result: anyhow::Result<()> = retry_busy(&conn, || {
+        attempts += 1;
+        Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY), None).into())
+    });
+    assert!(is_busy(&result.unwrap_err()));
+    assert_eq!(attempts, 4);
+    let mut attempts = 0;
+    let result: anyhow::Result<()> = retry_busy(&conn, || {
+        attempts += 1;
+        anyhow::bail!("database is locked");
+    });
+    assert_eq!(result.unwrap_err().to_string(), "database is locked");
+    assert_eq!(attempts, 1);
+}
+
+#[test]
 fn ordinary_messages_finish_on_delivery_and_can_be_answered_later() {
     let mut db = database();
     message(&db, 20, "user", "让审稿助手知悉");

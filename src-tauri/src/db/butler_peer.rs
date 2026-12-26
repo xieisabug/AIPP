@@ -1,4 +1,5 @@
-use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
+use super::butler_transaction::{immediate, is_busy, retry_busy};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
 
 #[cfg(test)]
@@ -560,7 +561,11 @@ pub fn enqueue(conn: &mut Connection, req: NewRequest<'_>) -> anyhow::Result<Exc
 /// A completion message and the optional watcher use the same return leg. Only the
 /// original receiving conversation may publish it, including after a user interjection.
 pub fn notify_sender(conn: &mut Connection, id: i64, current: i64, recipient_id: i64, key: &str, body: &str, anchor: Option<i64>, mode: DeliveryMode) -> anyhow::Result<Exchange> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    retry_busy(conn, || notify_sender_once(conn, id, current, recipient_id, key, body, anchor, mode))
+}
+
+fn notify_sender_once(conn: &Connection, id: i64, current: i64, recipient_id: i64, key: &str, body: &str, anchor: Option<i64>, mode: DeliveryMode) -> anyhow::Result<Exchange> {
+    let tx = immediate(conn)?;
     let ex = read(&tx, id)?;
     anyhow::ensure!(ex.target == current && assistant_of(&tx, ex.owner)? == Some(recipient_id),
         "消息 #{id} 的收件会话或原发件人不匹配");
@@ -599,7 +604,11 @@ pub fn notify_sender(conn: &mut Connection, id: i64, current: i64, recipient_id:
 
 pub fn enqueue_reviewed(conn: &mut Connection, req: NewRequest<'_>, approved: Option<RoundLimit>) -> anyhow::Result<Exchange> {
     anyhow::ensure!(req.owner != req.target, "不能向同一个联系人派发协作请求");
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    retry_busy(conn, || enqueue_once(conn, req, approved))
+}
+
+fn enqueue_once(conn: &Connection, req: NewRequest<'_>, approved: Option<RoundLimit>) -> anyhow::Result<Exchange> {
+    let tx = immediate(conn)?;
     super::butler_control::ensure_delegation(&tx, req.owner)?;
     let (turn, meta): (i64, Option<String>) = tx.query_row(
         "SELECT id,metadata_json FROM message WHERE conversation_id=?1 AND message_type='user'
@@ -795,7 +804,19 @@ pub fn write_input(
     model_id: i64,
     model: &str,
 ) -> anyhow::Result<i64> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    retry_busy(conn, || write_input_once(conn, id, leg, conversation, text, model_id, model))
+}
+
+fn write_input_once(
+    conn: &Connection,
+    id: i64,
+    leg: &str,
+    conversation: i64,
+    text: &str,
+    model_id: i64,
+    model: &str,
+) -> anyhow::Result<i64> {
+    let tx = immediate(conn)?;
     let ex = tx.query_row(&format!("{SELECT} WHERE id=?1"), [id], row)?;
     anyhow::ensure!(matches!(leg, "request" | "reply" | "receipt"), "未知投递方向 {leg}");
     if ex.watch_completion.is_some() {
@@ -803,6 +824,8 @@ pub fn write_input(
         let anchor = tx.query_row("SELECT anchor FROM butler_peer_post WHERE exchange_id=?1 AND leg='request' AND outgoing=1",
             [id], |r| r.get::<_, i64>(0))?;
         if let Err(error) = super::butler_goal::assert_message_current(&tx, ex.owner, Some(anchor)) {
+            // 读不到目标时不能将锁冲突当作目标失效，否则会永久停止仍有效的协作。
+            if is_busy(&error) { return Err(error); }
             let detail = format!("消息 #{id} 的发件目标已失效，已取消投递：{error:#}");
             tx.execute("UPDATE butler_peer_exchange SET state='stopped',stop_requested=1,error=?2,receipt_state=NULL WHERE id=?1", params![id,detail])?;
             tx.commit()?;
@@ -986,6 +1009,10 @@ struct ReplyCandidate {
 }
 
 pub fn settle(conn: &Connection, ex: &Exchange, recovering: bool) -> anyhow::Result<bool> {
+    retry_busy(conn, || settle_once(conn, ex, recovering))
+}
+
+fn settle_once(conn: &Connection, ex: &Exchange, recovering: bool) -> anyhow::Result<bool> {
     // A manual result may have been queued since the worker selected this row.
     // Keep the state check and the decision to fail/return in the same transaction.
     let tx = conn.unchecked_transaction()?;
@@ -1039,7 +1066,8 @@ fn settle_waiting(conn: &Connection, ex: &Exchange, recovering: bool) -> anyhow:
     if let Some(ReplyCandidate { id: reply_id, role: kind, body, finished, metadata: meta, tool_calls: calls }) =
         last
     {
-        if super::butler_goal::assert_message_current(conn,ex.target,Some(reply_id)).is_err() {
+        if let Err(error) = super::butler_goal::assert_message_current(conn, ex.target, Some(reply_id)) {
+            if is_busy(&error) { return Err(error); }
             fail(conn,ex.id,"接收方目标已变更，旧回复仅保留为记录，不作为本次协作结果")?;
             return Ok(true);
         }

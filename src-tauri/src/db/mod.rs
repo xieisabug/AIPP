@@ -5,6 +5,7 @@ pub mod butler_group;
 pub mod butler_group_reactions;
 pub mod group_apps;
 pub mod butler_goal;
+mod butler_transaction;
 
 pub mod butler_execution;
 pub mod butler_control;

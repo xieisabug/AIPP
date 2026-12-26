@@ -1739,17 +1739,15 @@ pub async fn ask_ai(
             butler_goal_conversation = true;
             if let Some(revision)=request.butler_goal_revision {
                 crate::db::butler_goal::assert_current(&conn,id,revision).map_err(|e|AppError::UnknownError(e.to_string()))?;
-            } else if relay_origin.is_none() {
-                let goal = match request.butler_intent.as_deref() {
-                    Some(intent) => crate::db::butler_goal::apply(&conn, id, intent, &request.prompt),
-                    None => crate::db::butler_goal::accept_natural_message(&conn, id, &request.prompt),
-                }.map_err(|e| AppError::UnknownError(e.to_string()))?;
-                request.butler_goal_revision = goal.map(|g| g.revision);
-                crate::sync::schedule_sync_after_local_change(&app_handle);
             } else {
-                request.butler_goal_revision=crate::db::butler_goal::current_revision(&conn,id).map_err(|e|AppError::UnknownError(e.to_string()))?;
-                if request.butler_goal_revision.is_none() {
-                    request.butler_goal_revision=crate::db::butler_goal::apply(&conn,id,"replace",&request.prompt).map_err(|e|AppError::UnknownError(e.to_string()))?.map(|g|g.revision);
+                // 协作与后台续跑只能初始化缺失的目标，不能替换已有的用户目标。
+                let goal = match (&relay_origin, request.butler_intent.as_deref()) {
+                    (None, Some(intent)) => crate::db::butler_goal::apply(&conn, id, intent, &request.prompt),
+                    _ => crate::db::butler_goal::accept_natural_message(&conn, id, &request.prompt),
+                }.map_err(|e| AppError::UnknownError(format!("会话 #{id} 准备管家工作目标失败：{e:#}")))?;
+                request.butler_goal_revision = goal.map(|g| g.revision);
+                if relay_origin.is_none() {
+                    crate::sync::schedule_sync_after_local_change(&app_handle);
                 }
             }
         }

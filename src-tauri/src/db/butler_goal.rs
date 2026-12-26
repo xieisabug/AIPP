@@ -1,4 +1,5 @@
 //! Durable user intent for Butler. Background text never changes this authority.
+use super::butler_transaction::{immediate, retry_busy};
 use anyhow::{ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -49,11 +50,16 @@ pub fn is_butler(conn: &Connection, conversation:i64) -> Result<bool> {
 /// Call at dispatch, not enqueue: queued messages must bind the goal current when delivered.
 /// A stopped goal remains stopped; receiving another message never restores execution rights.
 pub fn accept_natural_message(conn: &Connection, conversation: i64, text: &str) -> Result<Option<Goal>> {
-    schema(conn)?;
-    let tx = conn.unchecked_transaction()?;
-    let result = accept_natural_message_in_transaction(&tx, conversation, text)?;
-    tx.commit()?;
-    Ok(result)
+    retry_busy(conn, || {
+        if !is_butler(conn, conversation)? { return Ok(None); }
+        if let Some(goal) = current(conn, conversation)? { return Ok(Some(goal)); }
+
+        // 等待写权限期间，用户可能已经建立或停止了目标。取得写权限后必须重新读取。
+        let tx = immediate(conn)?;
+        let result = accept_natural_message_in_transaction(&tx, conversation, text)?;
+        tx.commit()?;
+        Ok(result)
+    })
 }
 
 pub fn accept_natural_message_in_transaction(conn: &Connection, conversation: i64, text: &str) -> Result<Option<Goal>> {
@@ -64,11 +70,13 @@ pub fn accept_natural_message_in_transaction(conn: &Connection, conversation: i6
 
 /// Explicit legacy/control action, never an inferred classification of ordinary dialogue.
 pub fn apply(conn:&Connection,conversation:i64,intent:&str,text:&str) -> Result<Option<Goal>> {
-    schema(conn)?;
-    let tx=conn.unchecked_transaction()?;
-    let result=apply_in_transaction(&tx,conversation,intent,text)?;
-    tx.commit()?;
-    Ok(result)
+    retry_busy(conn, || {
+        schema(conn)?;
+        let tx = immediate(conn)?;
+        let result = apply_in_transaction(&tx, conversation, intent, text)?;
+        tx.commit()?;
+        Ok(result)
+    })
 }
 /// Caller must own the transaction (used to atomically store the queued user message).
 pub fn apply_in_transaction(conn:&Connection,conversation:i64,intent:&str,text:&str)->Result<Option<Goal>> {
