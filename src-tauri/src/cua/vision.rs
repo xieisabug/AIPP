@@ -17,7 +17,10 @@ use crate::{
         system_db::{FeatureConfig, SystemDatabase},
     },
 };
-use genai::chat::{ChatMessage, ChatOptions, ChatRequest, ContentPart, MessageContent};
+use genai::{
+    adapter::AdapterKind,
+    chat::{ChatMessage, ChatOptions, ChatRequest, ContentPart, MessageContent, ReasoningEffort},
+};
 use serde::Deserialize;
 use std::{
     collections::HashMap,
@@ -135,26 +138,205 @@ async fn build_client(app: &AppHandle, vision: &VisionModel, conversation_id: Op
         .map_err(|e| format!("初始化视觉模型失败：{e}"))
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub(crate) struct VisionMetric {
+    pub stage: &'static str,
+    pub effort: String,
+    pub ttft_ms: Option<u64>,
+    pub content_ttft_ms: Option<u64>,
+    pub total_ms: u64,
+    pub reasoning_chars: usize,
+    pub reasoning_tokens: Option<i32>,
+    pub prompt_tokens: Option<i32>,
+    pub completion_tokens: Option<i32>,
+}
+
+#[cfg(test)]
+fn metric_store() -> &'static std::sync::Mutex<Vec<VisionMetric>> {
+    static STORE: std::sync::OnceLock<std::sync::Mutex<Vec<VisionMetric>>> = std::sync::OnceLock::new();
+    STORE.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_metrics() {
+    if let Ok(mut guard) = metric_store().lock() {
+        guard.clear();
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn take_metrics() -> Vec<VisionMetric> {
+    metric_store()
+        .lock()
+        .map(|mut guard| std::mem::take(&mut *guard))
+        .unwrap_or_default()
+}
+
+/// Disable thinking by default for all vision models to minimize CUA latency.
+/// Note: `rust-genai`'s Gemini adapter omits `thinkingConfig` for `ReasoningEffort::Zero`,
+/// so Gemini 2.x uses `Budget(0)` (thinking off) and Gemini 3 / Gemma 4 uses `Minimal`
+/// (its lowest non-omitted level). Providers that reject zero thinking fall back via
+/// `fallback_effort`.
+fn minimal_thinking_effort(adapter: AdapterKind, model_code: &str) -> Option<ReasoningEffort> {
+    #[cfg(test)]
+    if let Ok(raw) = std::env::var("CUA_VISION_EFFORT") {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if matches!(trimmed.as_str(), "default" | "unset") {
+            return None;
+        }
+        if let Some(effort) = ReasoningEffort::from_keyword(&trimmed) {
+            return Some(effort);
+        }
+    }
+    match adapter {
+        AdapterKind::Gemini | AdapterKind::Vertex => {
+            let lower = model_code.to_ascii_lowercase();
+            if lower.contains("gemini-3") || lower.contains("gemma-4") {
+                Some(ReasoningEffort::Minimal)
+            } else {
+                Some(ReasoningEffort::Budget(0))
+            }
+        }
+        _ => Some(ReasoningEffort::Zero),
+    }
+}
+
+fn is_reasoning_effort_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    let is_client_err = lower.contains("400")
+        || lower.contains("422")
+        || lower.contains("invalid")
+        || lower.contains("unsupported")
+        || lower.contains("bad request")
+        || lower.contains("not allowed")
+        || lower.contains("unrecognized");
+    let mentions_reasoning = lower.contains("reasoning")
+        || lower.contains("thinking")
+        || lower.contains("effort")
+        || lower.contains("budget");
+    is_client_err && mentions_reasoning
+}
+
+fn fallback_effort(current: Option<&ReasoningEffort>, err: &str) -> Option<Option<ReasoningEffort>> {
+    if !is_reasoning_effort_error(err) {
+        return None;
+    }
+    match current {
+        Some(ReasoningEffort::Zero | ReasoningEffort::Minimal | ReasoningEffort::Budget(0)) => {
+            Some(Some(ReasoningEffort::Low))
+        }
+        Some(ReasoningEffort::Low) => Some(None),
+        _ => None,
+    }
+}
+
+fn effort_label(effort: Option<&ReasoningEffort>) -> String {
+    effort.map_or_else(|| "default".to_owned(), ToString::to_string)
+}
+
 async fn ask_vision(
+    version: Version,
+    stage: &'static str,
     client: &LightClient,
+    effort: &mut Option<ReasoningEffort>,
     system: &str,
     user_text: &str,
     jpeg_b64: &str,
     max_tokens: u32,
 ) -> Result<String, String> {
-    let content = MessageContent::from_parts(vec![
-        ContentPart::from_text(user_text),
-        ContentPart::from_binary_base64("image/jpeg", jpeg_b64, None),
-    ]);
-    let request = ChatRequest::new(vec![ChatMessage::user(content)]).with_system(system);
-    let options = ChatOptions::default()
-        .with_temperature(0.1)
-        .with_max_tokens(max_tokens)
-        .with_include_usage(false);
-    let reply = tokio::time::timeout(VISION_TIMEOUT, client.complete_with_options(request, Some(&options)))
+    loop {
+        let content = MessageContent::from_parts(vec![
+            ContentPart::from_text(user_text),
+            ContentPart::from_binary_base64("image/jpeg", jpeg_b64, None),
+        ]);
+        let request = ChatRequest::new(vec![ChatMessage::user(content)]).with_system(system);
+        let mut options = ChatOptions::default()
+            .with_temperature(0.1)
+            .with_max_tokens(max_tokens)
+            .with_include_usage(true);
+        if let Some(ref e) = *effort {
+            options = options.with_reasoning_effort(e.clone());
+        }
+        let attempt = tokio::time::timeout(
+            VISION_TIMEOUT,
+            client.stream_with_options(request, Some(&options)),
+        )
         .await
-        .map_err(|_| "视觉模型响应超时".to_owned())??;
-    Ok(reply.text)
+        .map_err(|_| "视觉模型响应超时".to_owned())?;
+        match attempt {
+            Ok(reply) => {
+                let reasoning_tokens = reply
+                    .usage
+                    .completion_tokens_details
+                    .as_ref()
+                    .and_then(|d| d.reasoning_tokens);
+                diag::record(
+                    version,
+                    "vision_llm",
+                    &[
+                        ("ttft_ms", reply.ttft_ms.unwrap_or(reply.total_ms)),
+                        ("content_ttft_ms", reply.content_ttft_ms.unwrap_or(reply.total_ms)),
+                        ("total_ms", reply.total_ms),
+                        ("reasoning_chars", reply.reasoning_chars as u64),
+                        ("reasoning_tokens", reasoning_tokens.unwrap_or(0).max(0) as u64),
+                    ],
+                );
+                #[cfg(test)]
+                {
+                    let label = effort_label(effort.as_ref());
+                    println!(
+                        "  [VISION_LLM] stage={} effort={} ttft={}ms content_ttft={}ms total={}ms reasoning_chars={} reasoning_tokens={:?} prompt_tokens={:?} out_tokens={:?}",
+                        stage,
+                        label,
+                        reply.ttft_ms.map_or_else(|| "-".into(), |v| v.to_string()),
+                        reply.content_ttft_ms.map_or_else(|| "-".into(), |v| v.to_string()),
+                        reply.total_ms,
+                        reply.reasoning_chars,
+                        reasoning_tokens,
+                        reply.usage.prompt_tokens,
+                        reply.usage.completion_tokens,
+                    );
+                    if let Ok(mut guard) = metric_store().lock() {
+                        guard.push(VisionMetric {
+                            stage,
+                            effort: label,
+                            ttft_ms: reply.ttft_ms,
+                            content_ttft_ms: reply.content_ttft_ms,
+                            total_ms: reply.total_ms,
+                            reasoning_chars: reply.reasoning_chars,
+                            reasoning_tokens,
+                            prompt_tokens: reply.usage.prompt_tokens,
+                            completion_tokens: reply.usage.completion_tokens,
+                        });
+                    }
+                }
+                let _ = stage;
+                return Ok(reply.text);
+            }
+            Err(err) => {
+                if let Some(next_effort) = fallback_effort(effort.as_ref(), &err) {
+                    tracing::info!(
+                        from = %effort_label(effort.as_ref()),
+                        to = %effort_label(next_effort.as_ref()),
+                        %err,
+                        "CUA vision reasoning effort rejected by provider; downgrading"
+                    );
+                    #[cfg(test)]
+                    println!(
+                        "  [VISION_EFFORT_FALLBACK] {} -> {} (reason: {})",
+                        effort_label(effort.as_ref()),
+                        effort_label(next_effort.as_ref()),
+                        err
+                    );
+                    *effort = next_effort;
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
 }
 
 /// Strip `<think>...</think>` blocks and markdown code fences, then extract the first JSON object.
@@ -199,9 +381,10 @@ pub async fn see_screen(
         .await
         .unwrap_or_default();
     let client = build_client(app, vision, conversation_id).await?;
+    let mut effort = minimal_thinking_effort(client.adapter(), client.model());
     let system = "你是桌面实时协助的视觉分析模块。结合高清截图和本机控件树，用简短、自然、适合口播的中文直接回答用户关于当前屏幕的问题（80字以内）。严禁编造截图和控件树里不存在的文字。";
     let prompt = format!("用户问题：{question}\n\n本机控件树参考：{ui_summary}");
-    let text = ask_vision(&client, system, &prompt, &jpeg, 800).await?;
+    let text = ask_vision(version, "see_screen", &client, &mut effort, system, &prompt, &jpeg, 800).await?;
     let clean = strip_think(&text);
     if clean.is_empty() {
         Ok("已查看当前画面，但没有获取到文字描述。".into())
@@ -266,6 +449,7 @@ pub async fn point_screen(
         .await
         .unwrap_or_default();
     let client = build_client(app, vision, conversation_id).await?;
+    let mut effort = minimal_thinking_effort(client.adapter(), client.model());
     let system = r#"你是桌面实时协助的定位标注模块。根据截图和控件树，仅返回一个严格 JSON 对象（不要任何额外解释）：
 {
   "target": "可选：主目标控件的精确名称（若在控件树中存在）",
@@ -276,7 +460,7 @@ pub async fn point_screen(
 }
 坐标统一使用 0~1000 归一化比例坐标（左上 [0,0]，右下 [1000,1000]）。"#;
     let prompt = format!("标注要求：{instruction}\n\n本机控件树参考：{ui_summary}");
-    let raw = ask_vision(&client, system, &prompt, &jpeg, 1200).await?;
+    let raw = ask_vision(version, "point_screen", &client, &mut effort, system, &prompt, &jpeg, 1200).await?;
     let val = extract_json(&raw).ok_or_else(|| "视觉模型未返回有效的标注 JSON".to_owned())?;
     let parsed: PointResponse =
         serde_json::from_value(val).map_err(|_| "视觉模型标注格式无效".to_owned())?;
@@ -353,6 +537,7 @@ pub async fn operate_screen(
     diag::record(version, "vision_operate_start", &[]);
     let start_epoch = epoch.load(Ordering::SeqCst);
     let client = build_client(&app, &vision, conversation_id).await?;
+    let mut effort = minimal_thinking_effort(client.adapter(), client.model());
     let system = r#"你是桌面实时协助的精准视觉执行器。结合当前 1280×720 高清截图、本机控件树和已执行步骤历史，决定下一步操作，仅返回一个严格 JSON 对象（不要额外文字）：
 若目标已全部完成或无法继续，返回：
 {"done": true, "summary": "简短中文结果说明"}
@@ -409,7 +594,7 @@ pub async fn operate_screen(
         let raw = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Ok("已停止当前操作。".into()),
-            res = ask_vision(&client, system, &prompt, &jpeg, 1200) => res?,
+            res = ask_vision(version, "operate_step", &client, &mut effort, system, &prompt, &jpeg, 1200) => res?,
         };
         if cancel.is_cancelled() || epoch.load(Ordering::SeqCst) != start_epoch {
             return Ok("已按你的指示停止当前操作。".into());
@@ -459,4 +644,56 @@ pub async fn operate_screen(
         }
     }
     Ok(format!("已执行 {} 步操作，请查看当前画面结果。", history.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_minimal_thinking_effort_selection() {
+        assert!(matches!(
+            minimal_thinking_effort(AdapterKind::DeepSeek, "deepseek-flash"),
+            Some(ReasoningEffort::Zero)
+        ));
+        assert!(matches!(
+            minimal_thinking_effort(AdapterKind::OpenAI, "accounts/fireworks/models/deepseek-v4p1-flash-1214"),
+            Some(ReasoningEffort::Zero)
+        ));
+        assert!(matches!(
+            minimal_thinking_effort(AdapterKind::Anthropic, "claude-sonnet-4-6"),
+            Some(ReasoningEffort::Zero)
+        ));
+        assert!(matches!(
+            minimal_thinking_effort(AdapterKind::Gemini, "gemini-3-flash"),
+            Some(ReasoningEffort::Minimal)
+        ));
+        assert!(matches!(
+            minimal_thinking_effort(AdapterKind::Gemini, "gemini-2.5-flash"),
+            Some(ReasoningEffort::Budget(0))
+        ));
+        assert!(matches!(
+            minimal_thinking_effort(AdapterKind::Gemini, "gemini-2.5-pro"),
+            Some(ReasoningEffort::Budget(0))
+        ));
+    }
+
+    #[test]
+    fn test_fallback_effort_downgrades_only_on_reasoning_rejection() {
+        let reject = "HTTP 400 Bad Request: invalid value for reasoning_effort: 'none'";
+        assert!(matches!(
+            fallback_effort(Some(&ReasoningEffort::Zero), reject),
+            Some(Some(ReasoningEffort::Low))
+        ));
+        assert!(matches!(
+            fallback_effort(Some(&ReasoningEffort::Low), reject),
+            Some(None)
+        ));
+        assert!(fallback_effort(None, reject).is_none());
+
+        let transient = "HTTP 503 Service Unavailable";
+        assert!(fallback_effort(Some(&ReasoningEffort::Zero), transient).is_none());
+        let auth = "HTTP 401 Unauthorized: invalid api key";
+        assert!(fallback_effort(Some(&ReasoningEffort::Zero), auth).is_none());
+    }
 }

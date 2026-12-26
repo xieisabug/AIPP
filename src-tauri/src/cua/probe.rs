@@ -538,9 +538,12 @@ mod desktop_grounding_probe {
                 }
             });
 
+            super::super::super::vision::clear_metrics();
+            let suite_start = Instant::now();
             // 1. Test see_screen across candidates (Fireworks API first, then DeepSeek API, then OpenCode Go)
             let mut active_vision: Option<VisionModel> = None;
             for cand in &candidates {
+                super::super::super::vision::clear_metrics();
                 let t0 = Instant::now();
                 println!("\n=== [1] SEE_SCREEN trying {} ({}%%{}) ===", cand.name, cand.code, cand.llm_provider_id);
                 let seen = super::super::super::vision::see_screen(
@@ -560,6 +563,7 @@ mod desktop_grounding_probe {
                 }
             }
             let vision = active_vision.expect("all vision model candidates failed see_screen");
+            let see_metrics = super::super::super::vision::take_metrics();
             println!("ACTIVE_VISION: {} ({}%%{})", vision.name, vision.code, vision.llm_provider_id);
             {
                 let mut d = runtime.0.lock().await;
@@ -580,6 +584,7 @@ mod desktop_grounding_probe {
                 "用箭头和方框标出页面上的「设置」按钮和「蓝块」",
             )
             .await;
+            let point_metrics = super::super::super::vision::take_metrics();
             println!("\n=== [2] POINT_SCREEN ({}ms) ===\n{:?}", t1.elapsed().as_millis(), pointed);
             {
                 let d = runtime.0.lock().await;
@@ -598,7 +603,10 @@ mod desktop_grounding_probe {
                 ("vision_level_4_scroll.jpg", "完成「四向滚动」关卡：在「网格」区域里分别向下、向上、向右、向左各滚动一次"),
                 ("vision_level_5_keys.jpg", "完成「聚焦、文字和快捷键」关卡：在「练习框」里输入「你好世界」，然后按 Ctrl+A"),
             ];
+            let mut all_level_metrics: Vec<(usize, &str, u128, Vec<super::super::super::vision::VisionMetric>)> = Vec::new();
+            let levels_start = Instant::now();
             for (idx, (img_name, instr)) in tasks.iter().enumerate() {
+                super::super::super::vision::clear_metrics();
                 let ts = Instant::now();
                 println!("\n=== [3.{}] OPERATE_SCREEN: {} ===", idx, instr);
                 let res = super::super::super::vision::operate_screen(
@@ -613,13 +621,67 @@ mod desktop_grounding_probe {
                     (*instr).to_owned(),
                 )
                 .await;
-                println!("  RESULT ({}ms): {:?}", ts.elapsed().as_millis(), res);
+                let elapsed = ts.elapsed().as_millis();
+                let step_metrics = super::super::super::vision::take_metrics();
+                println!("  RESULT ({}ms, {} LLM calls): {:?}", elapsed, step_metrics.len(), res);
+                all_level_metrics.push((idx, *instr, elapsed, step_metrics));
                 tokio::time::sleep(Duration::from_millis(450)).await;
                 let latest = runtime.0.lock().await.live.as_ref().and_then(|l| l.current.clone());
                 if let Some(f) = latest {
                     save_frame(img_name, &f);
                 }
             }
+            let levels_wall_ms = levels_start.elapsed().as_millis();
+            let suite_wall_ms = suite_start.elapsed().as_millis();
+
+            // Print concise latency & TTFT summary table
+            let mut all_calls: Vec<super::super::super::vision::VisionMetric> = Vec::new();
+            all_calls.extend(see_metrics.iter().cloned());
+            all_calls.extend(point_metrics.iter().cloned());
+            for (_, _, _, ms) in &all_level_metrics {
+                all_calls.extend(ms.iter().cloned());
+            }
+            let summarize_calls = |calls: &[super::super::super::vision::VisionMetric]| -> String {
+                if calls.is_empty() {
+                    return "calls=0".into();
+                }
+                let ttfts: Vec<u64> = calls.iter().filter_map(|m| m.ttft_ms).collect();
+                let cttfts: Vec<u64> = calls.iter().filter_map(|m| m.content_ttft_ms).collect();
+                let totals: Vec<u64> = calls.iter().map(|m| m.total_ms).collect();
+                let rchars: usize = calls.iter().map(|m| m.reasoning_chars).sum();
+                let rtoks: i64 = calls.iter().filter_map(|m| m.reasoning_tokens).map(i64::from).sum();
+                let avg = |xs: &[u64]| if xs.is_empty() { 0 } else { xs.iter().sum::<u64>() / xs.len() as u64 };
+                let min = |xs: &[u64]| xs.iter().copied().min().unwrap_or(0);
+                let max = |xs: &[u64]| xs.iter().copied().max().unwrap_or(0);
+                let effort = calls.last().map(|m| m.effort.as_str()).unwrap_or("-");
+                format!(
+                    "calls={} effort={} llm_sum={}ms ttft(min/avg/max)={}/{}/{}ms content_ttft(min/avg/max)={}/{}/{}ms reasoning_chars={} reasoning_tokens={}",
+                    calls.len(),
+                    effort,
+                    totals.iter().sum::<u64>(),
+                    min(&ttfts), avg(&ttfts), max(&ttfts),
+                    min(&cttfts), avg(&cttfts), max(&cttfts),
+                    rchars,
+                    rtoks,
+                )
+            };
+            println!("\n=== TIMING & TTFT SUMMARY ===");
+            println!("MODEL: {} ({}%%{})", vision.name, vision.code, vision.llm_provider_id);
+            println!("SEE_SCREEN: {}", summarize_calls(&see_metrics));
+            println!("POINT_SCREEN: {}", summarize_calls(&point_metrics));
+            let mut five_level_calls = Vec::new();
+            let mut five_level_wall_ms = 0u128;
+            for (idx, instr, wall_ms, ms) in &all_level_metrics {
+                let short: String = instr.chars().take(18).collect();
+                println!("TASK[3.{}] ({}) wall={}ms | {}", idx, short, wall_ms, summarize_calls(ms));
+                if *idx >= 1 {
+                    five_level_wall_ms += *wall_ms;
+                    five_level_calls.extend(ms.iter().cloned());
+                }
+            }
+            println!("FIVE_LEVELS_ONLY (3.1..3.5): wall_sum={}ms | {}", five_level_wall_ms, summarize_calls(&five_level_calls));
+            println!("ALL_OPERATE (3.0..3.5): wall={}ms | ALL_CALLS (see+point+operate): suite_wall={}ms | {}", levels_wall_ms, suite_wall_ms, summarize_calls(&all_calls));
+
             let final_tree = super::super::super::ui_tree::summarize(&target_source, bounds);
             println!("\n=== FINAL_UI_TREE ===\n{}", final_tree);
 
