@@ -3661,7 +3661,7 @@ pub(crate) async fn reset_butler_contact_conversation_from(
         .map_err(|e| format!("打开会话数据库出错（助手 {assistant_id}）：{e}"))?
         .archive_butler_contact(assistant_id, &assistant.name, &archived_name)
         .map_err(|e| format!("归档助手 {assistant_id} 的旧私聊出错：{e}"))?;
-    #[cfg(windows)]
+    #[cfg(desktop)]
     crate::cua::end_archived(&app_handle, &archived).await;
     crate::sync::schedule_sync_after_local_change(&app_handle);
     let _ = app_handle.emit("butler_contact_reset", json!({
@@ -3793,7 +3793,7 @@ async fn reopen_butler_main_if_current(
     butler_repo
         .upsert_main_state(new_conversation.id, BUTLER_MAIN_SLOT)
         .map_err(|e| e.to_string())?;
-    #[cfg(windows)]
+    #[cfg(desktop)]
     if let Some(previous) = previous_main_conversation_id {
         crate::cua::end_archived(&app_handle, &[previous]).await;
     }

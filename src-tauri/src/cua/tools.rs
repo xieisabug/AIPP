@@ -18,7 +18,7 @@ use tauri::{AppHandle, Manager};
 /// Tracks in-flight action serialization without permanently locking a turn on failure.
 #[derive(Default)]
 pub struct Sequence {
-    pub steps: u32,
+    pub steps: u64,
     pub in_flight: bool,
 }
 
@@ -72,7 +72,7 @@ pub fn audio_init() -> Value {
         function("clear_annotations", "清空当前屏幕上的所有标注和指针", json!({}), &[]),
     ];
     json!({"type":"session.init","payload":{"fc_duplex":true,"generate_audio":true,"system":{
-        "segments":[{"kind":"text","text":"你是桌面实时语音协助助手。你只通过语音与用户实时交流，看不到画面，必须通过工具查看和操作屏幕。用简短、自然、口语化的中文回复。1. 用户问界面上有什么、文字、报错或状态时，立即调用 see_screen。2. 用户问位置或要求指出/圈出元素时，立即调用 point_screen。3. 用户要求点击、输入、拖动、滚动或连续多步操作时，立即调用 operate_screen，把完整需求一次传进去，无需逐步询问确认。4. 用户说清除标注时调用 clear_annotations。5. 没有新指令时安静等待，绝不编造屏幕内容。"}],
+        "segments":[{"kind":"text","text":"你是桌面实时语音协助助手。你只通过语音与用户实时交流，看不到画面，必须通过工具查看和操作屏幕。用简短、自然、口语化的中文回复。1. 用户问界面上有什么、文字、报错或状态时，立即调用 see_screen。2. 用户问位置或要求指出/圈出元素时，立即调用 point_screen。3. 用户要求点击、输入、拖动、滚动或连续多步操作时，立即调用 operate_screen，把完整需求一次传进去，无需逐步询问确认。4. 用户说清除标注时调用 clear_annotations。5. 用户说暂停、继续、停止任务、询问进度时，立即调用 operate_screen，instruction 只填「暂停」「继续」「停止任务」「做到哪了」之一。用户改口时传入修正后的完整目标。预览和只看使用 point_screen。6. 没有新指令时安静等待，绝不编造屏幕内容。"}],
         "tools":tools
     }}})
 }
@@ -224,6 +224,8 @@ pub struct ShapeSpec {
     pub caption: String,
 }
 
+pub const TARGET_CHANGED: &str = "目标位置已变化，正在重新定位";
+
 pub struct ActSpec {
     pub target: Option<String>,
     pub to_target: Option<String>,
@@ -359,7 +361,7 @@ pub async fn inspect_screen(app: &AppHandle, version: Version, bounds: super::so
     let source = {
         let runtime = app.state::<Runtime>();
         let desktop = runtime.0.lock().await;
-        if desktop.session.version.session_id != version.session_id || desktop.session.phase != Phase::Active {
+        if desktop.session.version != version || desktop.session.phase != Phase::Active {
             return Err("协助状态已变化");
         }
         desktop.live.as_ref().ok_or("协助已结束")?.source.clone()
@@ -376,7 +378,7 @@ pub async fn apply_overlay(app: &AppHandle, version: Version, tool: Tool) -> Res
     match tool {
         Tool::Clear => {
             let mut desktop = runtime.0.lock().await;
-            if desktop.session.version.session_id != version.session_id || desktop.session.phase != Phase::Active {
+            if desktop.session.version != version || desktop.session.phase != Phase::Active {
                 return Err("未执行，协助会话已变化");
             }
             let live = desktop.live.as_mut().ok_or("协助已结束")?;
@@ -387,9 +389,13 @@ pub async fn apply_overlay(app: &AppHandle, version: Version, tool: Tool) -> Res
             Ok("已清除标注".into())
         }
         Tool::Point(spec) => {
+            #[cfg(not(windows))]
+            if cfg!(target_os = "macos") || super::portable::wayland() {
+                return Err("当前系统不支持悬浮标注，请口述位置");
+            }
             let (source, scale) = {
                 let desktop = runtime.0.lock().await;
-                if desktop.session.version.session_id != version.session_id || desktop.session.phase != Phase::Active {
+                if desktop.session.version != version || desktop.session.phase != Phase::Active {
                     return Err("未执行，协助会话已变化");
                 }
                 let live = desktop.live.as_ref().ok_or("协助已结束")?;
@@ -410,7 +416,7 @@ pub async fn apply_overlay(app: &AppHandle, version: Version, tool: Tool) -> Res
                         .as_deref()
                         .and_then(|q| ui_tree::resolve_target(&source, bounds, q, None, None).map(|n| n.rect))
                         .or(s.rect);
-                    let Some(rect) = rect else { continue };
+                    let Some(rect) = rect.filter(|r| source.covers(*r)) else { continue };
                     shapes.push(json!({
                         "targetId": i.to_string(),
                         "kind": s.kind,
@@ -418,7 +424,7 @@ pub async fn apply_overlay(app: &AppHandle, version: Version, tool: Tool) -> Res
                         "rect": rect
                     }));
                 }
-                let primary = primary_pt.map(|[x, y]| json!({"targetId": "pointer", "x": x, "y": y}));
+                let primary = primary_pt.filter(|p| source.includes(*p)).map(|[x, y]| json!({"targetId": "pointer", "x": x, "y": y}));
                 json!({
                     "primary": primary,
                     "shapes": shapes,
@@ -432,10 +438,14 @@ pub async fn apply_overlay(app: &AppHandle, version: Version, tool: Tool) -> Res
             .map_err(|_| "标注解析失败")?;
 
             let mut desktop = runtime.0.lock().await;
-            if desktop.session.version.session_id != version.session_id || desktop.session.phase != Phase::Active {
+            if desktop.session.version != version || desktop.session.phase != Phase::Active {
                 return Err("未执行，协助会话已变化");
             }
             let live = desktop.live.as_mut().ok_or("协助已结束")?;
+            if live.paused_notice.is_some() || live.current.as_ref().is_some_and(|f| f.transform.bounds != bounds)
+                || (resolved["primary"].is_null() && resolved["shapes"].as_array().is_none_or(Vec::is_empty)) {
+                return Err("未找到共享范围内的标注目标");
+            }
             live.ink = Some(resolved);
             live.ink_updated = Some(Instant::now());
             desktop.session.seq += 1;
@@ -457,13 +467,11 @@ pub async fn execute_act(
     let (ticket, source, scale) = {
         let mut desktop = runtime.0.lock().await;
         let stale = "未执行，协助状态已变化";
-        if desktop.session.version.session_id != version.session_id
-            || desktop.session.version.scope_epoch != version.scope_epoch
+        if desktop.session.version != version
             || desktop.session.phase != Phase::Active
         {
             return Err(stale);
         }
-        let current_ver = desktop.session.version;
         let live = desktop.live.as_mut().ok_or(stale)?;
         let bounds = frame.transform.bounds;
         diag::record(
@@ -475,13 +483,20 @@ pub async fn execute_act(
                 ("height", bounds.height as u64),
             ],
         );
+        if live.paused_notice.is_some() || live.task.paused {
+            return Err("操作已暂缓，等待确认当前指令");
+        }
+        if live.current.as_ref().is_some_and(|f| f.transform != frame.transform) {
+            return Err("共享区域已变化，请重新定位");
+        }
         if !live.sequence.reserve() {
             return Err("上一步仍在执行中，请稍候");
         }
         let ticket = Ticket {
-            cancel: live.cancel.clone(),
+            cancel: live.task.token.clone(),
+            foreground_allowed: live.task.foreground.clone(),
             epoch: live.epoch.clone(),
-            version: current_ver,
+            version,
             deadline: Instant::now() + Duration::from_millis(1500),
             bounds,
         };
@@ -503,18 +518,20 @@ pub async fn execute_act(
         let matched_to = to_query
             .as_deref()
             .and_then(|q| ui_tree::resolve_target(&src_for_resolve, bounds, q, None, hint_to));
-        let pt = matched.as_ref().map(|n| n.center).or(hint_pt);
-        let to = matched_to.as_ref().map(|n| n.center).or(hint_to);
+        let pt = if target_query.is_some() {
+            matched.as_ref().map(|n| n.center)
+        } else if hint_pt.is_none() {
+            ui_tree::focused_point(&src_for_resolve, kind)
+        } else { hint_pt };
+        let to = if to_query.is_some() { matched_to.as_ref().map(|n| n.center) } else { hint_to };
         let name = matched.map(|n| n.name).unwrap_or_default();
         (pt, to, name)
     })
     .await
-    .unwrap_or((spec.point, spec.action.to, String::new()));
+    .unwrap_or_default();
 
-    // For `Key`, default to center of shared bounds when no point was given.
     let point = match resolved_point {
         Some(p) => p,
-        None if kind == Kind::Key => [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2],
         None => {
             finish_step(&app, ticket.version, false, Some("未在屏幕上找到该目标控件")).await;
             return Err("未在屏幕上找到该目标控件，请结合最新截图坐标或控件树重试");
@@ -525,7 +542,7 @@ pub async fn execute_act(
         finish_step(&app, ticket.version, false, Some("未找到拖动终点")).await;
         return Err("未找到拖动终点，请结合最新截图坐标或控件树重试");
     }
-    if !source.includes(point) {
+    if !source.includes(point) || spec.action.to.is_some_and(|p| !source.includes(p)) {
         finish_step(&app, ticket.version, false, Some("目标不在共享范围内")).await;
         return Err("目标不在共享范围内");
     }
@@ -568,7 +585,7 @@ pub async fn execute_act(
         let mut desktop = runtime.0.lock().await;
         if desktop.session.version == ticket.version && desktop.session.phase == Phase::Active {
             if let Some(live) = desktop.live.as_mut() {
-                live.ink = Some(action_ink(point, kind, &display_name, frame.transform.bounds, scale, true));
+                live.ink = Some(action_ink(point, kind, &display_name, frame.transform.bounds, scale, false));
                 live.ink_updated = Some(Instant::now());
                 desktop.session.seq += 1;
                 desktop.publish(&app);
@@ -579,22 +596,44 @@ pub async fn execute_act(
         tokio::time::sleep(Duration::from_millis(85)).await;
     }
 
+    // Local voice activity is a soft hold. Let it expire or let a new command
+    // invalidate this ticket before committing any input.
+    loop {
+        let wait = {
+            let desktop = runtime.0.lock().await;
+            if desktop.session.version != version { return Err("指令已更新"); }
+            let live = desktop.live.as_ref().ok_or("共享已结束")?;
+            live.task.hold_until.and_then(|t| t.checked_duration_since(Instant::now()))
+        };
+        let Some(duration) = wait else { break };
+        tokio::time::sleep(duration.min(Duration::from_millis(40))).await;
+    }
     let mut act_ticket = ticket.clone();
     act_ticket.deadline = Instant::now() + Duration::from_millis(3500);
     let drag_end = spec.action.to;
     diag::record(act_ticket.version, "execute", &[]);
-    let reply = worker.request(Request::Act(spec.action), act_ticket.clone()).await;
-    if let (Kind::Drag, Some(end)) = (kind, drag_end) {
+    {
         let mut desktop = runtime.0.lock().await;
-        if desktop.session.version == ticket.version && desktop.session.phase == Phase::Active {
-            if let Some(live) = desktop.live.as_mut() {
-                live.ink = Some(action_ink(end, Kind::Drag, &display_name, frame.transform.bounds, scale, true));
-                live.ink_updated = Some(Instant::now());
-                desktop.session.seq += 1;
-                desktop.publish(&app);
-            }
+        if desktop.session.version != version { return Err("指令已更新"); }
+        let live = desktop.live.as_mut().ok_or("共享已结束")?;
+        let changed = live.current.as_ref().is_none_or(|now| {
+            now.transform != frame.transform
+                || (spec.target.is_none() && spec.point.is_some() && !frame.stable_at(now, point))
+                || (kind == Kind::Drag && spec.to_target.is_none()
+                    && drag_end.is_none_or(|end| !frame.stable_at(now, end)))
+        });
+        if changed {
+            live.sequence.finish(false);
+            return Err(TARGET_CHANGED);
         }
+        if live.task.hold_until.is_some_and(|t| Instant::now() < t) {
+            live.sequence.finish(false);
+            return Err("指令或目标已变化，操作未提交");
+        }
+        live.task.ledger.pending = Some(format!("{} {}", kind.label(), display_name));
+        live.task.last_point = Some((Instant::now(), drag_end.unwrap_or(point)));
     }
+    let reply = worker.request(Request::Act(spec.action), act_ticket.clone()).await;
     match &reply {
         Reply::Applied(status) => diag::status(act_ticket.version, "applied", status),
         Reply::Status(status) => diag::status(act_ticket.version, "action_failed", status),
@@ -602,7 +641,7 @@ pub async fn execute_act(
     }
 
     let mut desktop = runtime.0.lock().await;
-    if desktop.session.version.session_id != version.session_id {
+    if desktop.session.version != version {
         return Err("协助已结束");
     }
     let Some(live) = desktop.live.as_mut() else { return Err("协助已结束") };
@@ -614,17 +653,29 @@ pub async fn execute_act(
         Reply::Applied(status) => {
             live.sequence.finish(true);
             let step = live.sequence.steps;
-            live.notice = format!("第 {} 步 · {}", step, status);
+            live.ink = Some(action_ink(drag_end.unwrap_or(point), kind, &display_name, frame.transform.bounds, scale, true));
+            live.ink_updated = Some(Instant::now());
+            live.notice = format!("第 {step} 步已提交，正在核对");
+            live.task.progress = live.notice.clone();
             desktop.session.seq += 1;
             desktop.publish(&app);
             Ok(format!("第 {step} 步：{status}"))
         }
-        Reply::Status(status) => {
+        Reply::Rejected(status) | Reply::Status(status) => {
             live.sequence.finish(false);
-            live.notice = status.into();
+            if status == "foreground_unverified" {
+                live.task.ledger.pending = None;
+                live.notice = "未发送，无法核实目标窗口或输入焦点".into();
+            } else if status == "foreground_required" {
+                live.task.needs_foreground = true;
+                live.task.ledger.pending = None;
+                live.notice = "需要使用前台键鼠，请在悬浮条确认".into();
+            } else {
+                live.notice = status.into();
+            }
             desktop.session.seq += 1;
             desktop.publish(&app);
-            Ok(status.to_owned())
+            Err(if status == "foreground_unverified" { "未发送，无法核实目标窗口或输入焦点" } else { status })
         }
     }
 }
@@ -646,7 +697,7 @@ pub async fn execute(
 async fn finish_step(app: &AppHandle, version: Version, applied: bool, notice: Option<&str>) {
     let runtime = app.state::<Runtime>();
     let mut desktop = runtime.0.lock().await;
-    if desktop.session.version.session_id == version.session_id {
+    if desktop.session.version == version {
         if let Some(live) = desktop.live.as_mut() {
             live.sequence.finish(applied);
             if let Some(text) = notice {

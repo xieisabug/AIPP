@@ -84,11 +84,10 @@ impl Session {
         self.check(expected, Phase::Active)?;
         if self.voice != enabled {
             self.voice = enabled;
-            if enabled {
-                self.seq += 1;
-            } else {
-                self.invalidate();
-            }
+            // Closing a microphone only ends the audio source. Already submitted
+            // commands remain under pause/stop control. Fixtures retain mark reset.
+            self.seq += 1;
+            if !enabled { self.mark = None; }
         }
         Ok(())
     }

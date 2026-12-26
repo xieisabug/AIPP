@@ -32,7 +32,7 @@ function Caption({text, x, y}: {text: string; x: number; y: number}) {
             const left = Math.max(8, Math.min(width - node.offsetWidth - 8, x - 4));
             const below = window.innerWidth < 740 ? 35 : 41;
             node.style.left = (left - x) + "px";
-            const fitsBelow = y + below + node.offsetHeight <= height - 8;
+            const fitsBelow = y + below + node.offsetHeight <= height - 128;
             node.style.top = (fitsBelow ? below : Math.max(8 - y, -node.offsetHeight - 10)) + "px";
         };
         place();
@@ -160,12 +160,18 @@ export function Ink({data}: {data: Annotation}) {
 }
 
 function Surface({state, first}: {state: Annotation; first: boolean}) {
+    // Routine progress already has a dedicated place in the control bar.
+    const notice = state.notice?.trim();
+    const statusLine = notice && (notice !== state.progress?.trim() || (!state.taskRunning && notice.length > 12)) ? notice : "";
     return <>
         {state && <Ink data={state} />}
         {state?.sourceName && state.phase === "active" && <>
-            <span className="cua-sharing">共享中 · {state.sourceName}</span>
-            {first && (state.notice || state.message) && <div className="cua-answer">
-                {state.notice && <strong>{state.notice}</strong>}
+            <span className="cua-sharing">
+                共享中 · {state.sourceName}
+                {state.taskPaused ? " · 已暂停" : ""}
+            </span>
+            {first && (statusLine || state.message) && <div className="cua-answer">
+                {statusLine && <strong>{statusLine}</strong>}
                 {state.message && <div>{state.message}</div>}
             </div>}
         </>}

@@ -136,3 +136,48 @@ fn test_cua_selected_monitors_compose_only_their_pixels_and_map_back() {
         }
     }
 }
+
+#[test]
+fn test_cua_letterbox_round_trip_and_per_monitor_freshness() {
+    let view = Transform::new(area(0, 0, 3840, 1080)).unwrap();
+    assert_eq!(view.normalized([960, 270]), [250, 375]);
+    assert_eq!(view.norm_point([250., 375.]), Some([960, 270]));
+    assert_eq!(view.norm_point([250., 100.]), None);
+    assert_eq!(view.norm_rect([200., 700., 10., 100.]), None);
+    let sent = Instant::now();
+    let mut frame = Frame::from_jpeg(String::new(), view, sent, vec![]);
+    frame.samples = vec![(area(0, 0, 1920, 1080), sent),
+        (area(1920, 0, 1920, 1080), sent + Duration::from_millis(2))];
+    assert!(!frame.after_at([960, 270], sent));
+    assert!(frame.after_at([2000, 270], sent));
+}
+
+#[test]
+fn test_cua_motion_away_from_target_does_not_invalidate_it() {
+    let map = Transform::new(area(-1280, 25, 1280, 720)).unwrap();
+    let point = [-640, 385];
+    let mut pixels = image::RgbImage::new(1280, 720);
+    let before = Frame::from_pixels(pixels.clone(), map, Instant::now());
+    // An animated panel plus a blinking insertion caret next to the target.
+    for x in 0..250 {
+        for y in 0..600 { pixels.put_pixel(x, y, image::Rgb([225, 225, 225])); }
+    }
+    for y in 350..370 { pixels.put_pixel(642, y, image::Rgb([255; 3])); }
+    let active = Frame::from_pixels(pixels.clone(), map, Instant::now());
+    assert!(!before.same_image(&active));
+    assert!(before.same_scene(&active));
+    assert!(before.stable_at(&active, point));
+    assert!(!before.stable_at(&active, [-1200, 225]));
+    assert!(!before.stable_at(&active, [10, 385]));
+    for x in 630..650 {
+        for y in 350..370 { pixels.put_pixel(x, y, image::Rgb([250, 80, 40])); }
+    }
+    let replaced = Frame::from_pixels(pixels.clone(), map, Instant::now());
+    assert!(!active.stable_at(&replaced, point));
+    pixels.fill(255);
+    let page = Frame::from_pixels(pixels, map, Instant::now());
+    assert!(!before.same_scene(&page));
+    let shifted = Transform::new(area(-1281, 25, 1280, 720)).unwrap();
+    let moved = Frame::from_pixels(image::RgbImage::new(1280, 720), shifted, Instant::now());
+    assert!(!before.stable_at(&moved, point));
+}

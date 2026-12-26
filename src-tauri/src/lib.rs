@@ -3,7 +3,7 @@
 pub mod acp_mcp_bridge;
 mod api;
 mod artifacts;
-#[cfg(windows)]
+#[cfg(desktop)]
 mod cua;
 mod modelbest;
 mod db;
@@ -1128,37 +1128,47 @@ pub fn run() {
         .manage(crate::api::chat_file_preview::LinkedFiles::default())
         .register_asynchronous_uri_scheme_protocol("aipp-file", crate::api::chat_file_preview::serve);
     let app = app.manage(CopilotTokenManagerState::new());
-    #[cfg(windows)]
+    #[cfg(desktop)]
     let app = app.manage(cua::Runtime::default());
     let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             modelbest::get_duplex_models_for_select,
-            #[cfg(windows)]
+            #[cfg(desktop)]
+            cua::voice::get_voice_models_for_select,
+            #[cfg(desktop)]
+            cua::voice::cua_model_inputs,
+            #[cfg(desktop)]
+            cua::voice::cua_set_model_input,
+            #[cfg(desktop)]
             cua::vision::get_vision_models_for_select,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_snapshot,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_list_sources,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_change_source,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_start,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_set_voice,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_submit_text,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_stop_action,
-            #[cfg(windows)]
+            #[cfg(desktop)]
+            api::cua::cua_control,
+            #[cfg(desktop)]
+            api::cua_capabilities,
+            #[cfg(desktop)]
             api::cua::cua_reconnect,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_end,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_bar_width,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_test_layout,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_test_disconnect,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             api::cua::cua_return,
             onboarding::get_onboarding_state,
             onboarding::open_onboarding_window,
@@ -1870,7 +1880,7 @@ pub fn run() {
     let app = app
         .invoke_handler(move |invoke| {
             // Capabilities cover plugin commands. Keep the fixture out of all other app APIs too.
-            #[cfg(windows)]
+            #[cfg(desktop)]
             if cua::is_cua_window(invoke.message.webview().label())
                 && !invoke.message.command().starts_with("cua_")
                 && invoke.message.command() != "get_platform"

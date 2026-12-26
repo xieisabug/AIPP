@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>在实时协助中开麦时，AIPP 使用麦克风接收你的语音指令。</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Aipp 需要连接你配置的局域网同步服务器，以便在设备之间同步数据。</string>
 </dict>

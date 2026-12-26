@@ -5,17 +5,19 @@ import IconButton from "@/components/IconButton";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { usePlatform } from "@/hooks/use-platform";
-import { expected, useCua, type CuaState } from "./useCua";
+import { expected, useCua, useCuaCapabilities, type CuaState } from "./useCua";
 
 import { SettingsLink } from "@/components/config/SettingsLink";
 
 type Choice = {id:string; name:string; screen?:boolean};
 type ModelSummary = {llm_provider_id:number;name:string;code:string};
-type Discovery = {sources:Choice[];model?:ModelSummary | null;visionModel?:ModelSummary | null;modelError?:string};
+type Discovery = {sources:Choice[];model?:ModelSummary | null;visionModel?:ModelSummary | null;modelError?:string;voiceError?:string;localSpeech?:boolean};
 
 export default function CuaEntry({conversationId}: {conversationId: number}) {
     const platform = usePlatform();
-    if (platform !== "windows" || !isTauri()) return null;
+    const tauri = isTauri();
+    const capabilities = useCuaCapabilities(platform, tauri);
+    if (!tauri || !capabilities.available) return null;
     return <PrivateEntry conversationId={conversationId} />;
 }
 
@@ -27,7 +29,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
     const visionModel = list?.visionModel;
     const duplexModel = model && `${model.code}%%${model.llm_provider_id}`;
     const visionModelValue = visionModel && `${visionModel.code}%%${visionModel.llm_provider_id}`;
-    const modelsReady = Boolean(model && visionModel);
+    const modelsReady = Boolean(visionModel);
     const [switching, setSwitching] = useState(false);
     const [attempt, setAttempt] = useState(0);
     const [busy, setBusy] = useState(false);
@@ -53,7 +55,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
         return () => { current = false; };
     }, [open, choosing, setError, attempt]);
 
-    async function run(command: "cua_start" | "cua_change_source" | "cua_return" | "cua_end" | "cua_reconnect", sourceId?: string, additionalSourceIds?: string[]) {
+    async function run(command: "cua_start" | "cua_change_source" | "cua_return" | "cua_end" | "cua_reconnect" | "cua_control", sourceId?: string, additionalSourceIds?: string[]) {
         if (!state || pending.current) return;
         pending.current = true;
         cancelStart.current = false;
@@ -66,10 +68,15 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                 conversationId,
                 ...(additionalSourceIds?.length ? {additionalSourceIds} : {}),
                 ...(sourceId === "local-test" ? {} : {
-                    duplexModel,
+                    ...(duplexModel ? {duplexModel} : {}),
                     ...(visionModelValue ? {visionModel: visionModelValue} : {}),
                 }),
             } : {};
+            if (command === "cua_control") {
+                const action = state.foregroundAllowed ? "revoke_foreground" : "allow_foreground";
+                accept(await invoke<CuaState>(command, {...args, action}));
+                return;
+            }
             const next = await invoke<CuaState | null>(command, {...args,...selection});
             if (next) accept(next);
             if ((command === "cua_start" || command === "cua_change_source") && next && cancelStart.current) {
@@ -103,7 +110,9 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
             <DialogContent className="sm:max-w-[440px] max-h-[88vh] overflow-y-auto rounded-2xl gap-3 p-5">
                 <DialogTitle>{choosing ? "共享什么？" : "实时协助"}</DialogTitle>
                 <DialogDescription>
-                    {choosing ? "开始共享后，全双工模型负责语音对话，视觉模型按需接收高清画面进行定位与操作。整屏可能包含通知和隐私内容，麦克风默认关闭。" : state?.sourceId === "local-test" ? "本机模拟，不录音、不上传画面。" : state?.sourceName}
+                    {choosing
+                        ? "开始共享后，所选区域画面变化会自动发送给视觉服务（关麦后仍会更新），并可能产生模型调用费用。支持操作的平台默认允许助手在共享范围内使用键鼠，可在此关闭。整屏可能包含通知，麦克风默认关闭。"
+                        : state?.sourceId === "local-test" ? "本机模拟，不录音、不上传画面。" : state?.sourceName}
                 </DialogDescription>
                 {state?.phase === "disconnected" && state.notice && <p role="alert" className="text-sm text-destructive">{state.notice}</p>}
                 {error && <div role="alert" className="text-sm text-destructive break-words">{error}</div>}
@@ -119,8 +128,13 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                     <div className="flex items-center justify-between gap-2">
                         {modelsReady ? (
                             <div className="min-w-0 text-xs text-muted-foreground space-y-0.5">
-                                <div className="truncate text-sm font-medium text-foreground">语音：{model!.name}</div>
+                                <div className="truncate text-sm font-medium text-foreground">语音：{model?.name ?? (list?.localSpeech ? "本机转写" : "仅文字输入")}</div>
+                                {list?.voiceError && <div>{list.voiceError}</div>}
+                                {model && <div>开麦后仅转写语音，不播报回复</div>}
                                 <div className="truncate">视觉：{visionModel!.name}</div>
+                                <div className="text-[11px] text-amber-600 dark:text-amber-400">
+                                    画面变化会自动发送至视觉服务，按实际调用产生费用
+                                </div>
                             </div>
                         ) : list && (
                             <div className="min-w-0 text-sm">
@@ -176,9 +190,26 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                     </div>}
                     {switching && <Button variant="outline" onClick={() => setSwitching(false)}>取消切换</Button>}
                 </> : <>
-                    <p className="text-sm">{state.phase === "disconnected" ? "连接已断开" : state.sourceName ? "正在协助" : "正在协助 · 本地测试窗口"}
-                        {state.conversationId !== conversationId && "（由其他私聊发起）"}</p>
+                    <div className="space-y-1 text-sm">
+                        <p>{state.phase === "disconnected" ? "连接已断开" : state.sourceName ? "正在协助" : "正在协助 · 本地测试窗口"}
+                            {state.conversationId !== conversationId && "（由其他私聊发起）"}</p>
+                        {(state.progress || state.taskPaused || state.taskRunning || (state.stepCount ?? 0) > 0 || (state.visionCalls ?? 0) > 0 || state.foregroundAllowed) && (
+                            <p className="text-xs text-muted-foreground">
+                                {[
+                                    state.progress?.trim() || (state.taskPaused ? "任务已暂停" : state.taskRunning ? "任务执行中" : ""),
+                                    (state.stepCount ?? 0) > 0 ? `已执行 ${state.stepCount} 步` : "",
+                                    (state.visionCalls ?? 0) > 0 ? `视觉调用 ${state.visionCalls} 次` : "",
+                                    state.foregroundAllowed ? "已允许前台输入" : "",
+                                ].filter(Boolean).join(" · ")}
+                            </p>
+                        )}
+                    </div>
                     <div className="flex flex-wrap justify-end gap-2">
+                        {state.phase === "active" && state.sourceName && state.sourceId !== "local-test"
+                            && !state.viewOnly && state.conversationId === conversationId &&
+                            <Button variant="outline" onClick={() => void run("cua_control")}>
+                                {state.foregroundAllowed ? "停用前台键鼠" : "启用前台键鼠"}
+                            </Button>}
                         {state.sourceName && state.conversationId === conversationId &&
                             <Button variant="outline" onClick={() => setSwitching(true)}>切换共享范围</Button>}
                         <Button variant="outline" onClick={() => void run("cua_end")}>结束共享</Button>

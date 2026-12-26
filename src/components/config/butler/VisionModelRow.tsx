@@ -4,6 +4,7 @@ import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { FormItem } from "@/components/ui/form";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { SettingRowText, settingRowClassName } from "../SettingsGroup";
+import ModelInputSettings from "./ModelInputSettings";
 import SettingsLink from "../SettingsLink";
 
 type Model = { name: string; code: string; llm_provider_id: number };
@@ -37,10 +38,11 @@ export default function VisionModelRow({ value, onChange, disabled, navigateTo }
     return (
         <FormItem className={settingRowClassName} id="butler-cua-vision">
             <div className="min-w-0">
-                <SettingRowText label="实时协助视觉模型" description="用于实时协助中的高清看屏、元素定位与桌面操作，可选任意支持视觉能力的模型。" />
+                <SettingRowText label="实时协助视觉模型" description="直接接收你的指令，查看共享画面、规划操作并核对结果。" />
+                <ModelInputSettings />
                 {status === "ready" && (!models.length || missing) && (
                     <SettingsLink menu="llm-provider-config" variant="link" navigateTo={navigateTo}>
-                        {missing ? "检查已停用或未开启视觉的模型" : "在模型提供商中开启任意模型的视觉能力"}
+                        {missing ? "检查已停用或未开启视觉的模型" : "添加支持图片输入的模型"}
                     </SettingsLink>
                 )}
                 {status === "error" && <button type="button" className="text-xs text-destructive underline"

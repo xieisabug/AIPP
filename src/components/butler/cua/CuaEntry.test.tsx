@@ -1,14 +1,24 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
+import type { AppPlatform } from "@/hooks/use-platform";
 import CuaEntry from "./CuaEntry";
 
-vi.mock("@tauri-apps/api/core", async () => ({...(await import("@/__tests__/mocks/tauri")), isTauri: () => true}));
+let currentPlatform: AppPlatform | null = "windows";
+let currentIsTauri = true;
+
+vi.mock("@tauri-apps/api/core", async () => ({
+    ...(await import("@/__tests__/mocks/tauri")),
+    isTauri: () => currentIsTauri,
+}));
 vi.mock("@tauri-apps/api/webviewWindow", async () => {
     const {listen} = await import("@tauri-apps/api/event");
     return {getCurrentWebviewWindow: () => ({listen})};
 });
-vi.mock("@/hooks/use-platform", () => ({usePlatform: () => "windows", useIsMobilePlatform: () => false}));
+vi.mock("@/hooks/use-platform", () => ({
+    usePlatform: () => currentPlatform,
+    useIsMobilePlatform: () => currentPlatform === "android" || currentPlatform === "ios",
+}));
 
 const version = {sessionId:"1",scopeEpoch:1,turnRev:0};
 const active = {...version, seq: 3, phase:"active",conversationId:10,voice:false,sourceId:"local-test"};
@@ -16,11 +26,15 @@ const sources = [
     {id:"screen", name:"显示器 2", screen:true},
     {id:"window", name:"测试记事本"},
 ];
-const model = { llm_provider_id: 4, code: "MiniCPM-o-5.5", name: "工作账号 / MiniCPM-o-5.5" };
+const model = { llm_provider_id: 4, code: "whisper-1", name: "工作账号 / whisper-1" };
 const visionModel = { llm_provider_id: 7, code: "deepseek-vl", name: "DeepSeek / deepseek-vl" };
+
 beforeEach(() => {
+    currentPlatform = "windows";
+    currentIsTauri = true;
     mockInvokeHandler("cua_snapshot", () => ({...active, phase:"idle", seq:0, conversationId:null}));
     mockInvokeHandler("cua_list_sources", () => ({sources:[{id:"local-test",name:"本地测试窗口"}],model:null,visionModel:null}));
+    mockInvokeHandler("cua_capabilities", () => ({available: false, reason: ""}));
 });
 
 it.each([10,20])("should start only after choosing the local window in private chat %i", async conversationId => {
@@ -53,7 +67,7 @@ it("should disable real sources when vision model is missing", async () => {
     expect(screen.getByRole("button",{name:/显示器 2/})).toBeDisabled();
 });
 
-it("should use the configured duplex model and vision model without asking again", async () => {
+it("should disclose vision service, automatic screen-change upload, and cost before starting", async () => {
     mockInvokeHandler("cua_list_sources", () => ({sources, model, visionModel}));
     const start = vi.fn(() => ({...active, sourceName:"测试记事本", sourceId:"window"}));
     mockInvokeHandler("cua_start",start);
@@ -61,14 +75,17 @@ it("should use the configured duplex model and vision model without asking again
     fireEvent.click(screen.getByRole("button",{name:"实时协助"}));
     const source = await screen.findByRole("button",{name:/测试记事本/});
     expect(source).toBeEnabled();
+    expect(screen.getByText(/画面变化会自动发送给视觉服务/)).toBeVisible();
+    expect(screen.getByText(/可能产生模型调用费用/)).toBeVisible();
     expect(screen.getByText(/麦克风默认关闭/)).toBeVisible();
     expect(screen.queryByLabelText("实时提供商")).toBeNull();
     expect(screen.getByText(`语音：${model.name}`)).toBeVisible();
     expect(screen.getByText(`视觉：${visionModel.name}`)).toBeVisible();
+    expect(screen.getByText(/按实际调用产生费用/)).toBeVisible();
     expect(start).not.toHaveBeenCalled();
     fireEvent.click(source);
     await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({
-        sourceId:"window", conversationId:10, duplexModel:"MiniCPM-o-5.5%%4", visionModel:"deepseek-vl%%7",
+        sourceId:"window", conversationId:10, duplexModel:"whisper-1%%4", visionModel:"deepseek-vl%%7",
     }));
 });
 
@@ -84,7 +101,7 @@ it("should bind switching a disconnected source to the previous version and owne
     fireEvent.click(await screen.findByText("切换共享范围"));
     fireEvent.click(await screen.findByRole("button",{name:/显示器 2/}));
     await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith({
-        expected:version, sourceId:"screen", conversationId:10, duplexModel:"MiniCPM-o-5.5%%4", visionModel:"deepseek-vl%%7",
+        expected:version, sourceId:"screen", conversationId:10, duplexModel:"whisper-1%%4", visionModel:"deepseek-vl%%7",
     }));
 });
 
@@ -100,13 +117,20 @@ it("should retry failed source discovery in place without starting", async () =>
     expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("should keep the original owner after switching contacts and allow ending", async () => {
-    mockInvokeHandler("cua_snapshot", () => active);
+it("should keep the original owner after switching contacts and show task summary", async () => {
+    mockInvokeHandler("cua_snapshot", () => ({
+        ...active,
+        progress: "正在核对订单",
+        stepCount: 9,
+        visionCalls: 3,
+        foregroundAllowed: true,
+    }));
     const end = vi.fn(() => ({...active,seq:5,phase:"idle"}));
     mockInvokeHandler("cua_end", end);
     render(<CuaEntry conversationId={20} />);
     fireEvent.click(await screen.findByRole("button",{name:"返回正在进行的协助"}));
     expect(await screen.findByText(/由其他私聊发起/)).toBeInTheDocument();
+    expect(screen.getByText(/正在核对订单 · 已执行 9 步 · 视觉调用 3 次 · 已允许前台输入/)).toBeVisible();
     expect(screen.queryByText("共享什么？")).toBeNull();
     fireEvent.click(screen.getByRole("button",{name:"结束共享"}));
     await waitFor(()=>expect(end).toHaveBeenCalledExactlyOnceWith({expected:version}));
@@ -139,6 +163,61 @@ it("should share only the checked monitors and anchor the bar to the first choic
     expect(start).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("共享选中的 2 块屏幕"));
     await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({
-        sourceId:"m3", additionalSourceIds:["m1"], conversationId:10, duplexModel:"MiniCPM-o-5.5%%4", visionModel:"deepseek-vl%%7",
+        sourceId:"m3", additionalSourceIds:["m1"], conversationId:10, duplexModel:"whisper-1%%4", visionModel:"deepseek-vl%%7",
     }));
+});
+
+it.each(["macos", "linux"] as const)("should show entry on %s only after cua_capabilities returns available=true", async platform => {
+    currentPlatform = platform;
+    const cap = vi.fn(() => ({available: true, reason: ""}));
+    mockInvokeHandler("cua_capabilities", cap);
+    const {unmount} = render(<CuaEntry conversationId={10} />);
+    expect(await screen.findByRole("button", {name: "实时协助"})).toBeVisible();
+    expect(cap).toHaveBeenCalledTimes(1);
+    expect(cap).toHaveBeenCalledWith(undefined);
+    unmount();
+
+    const unavailable = vi.fn(() => ({available: false, reason: "缺少录屏权限"}));
+    mockInvokeHandler("cua_capabilities", unavailable);
+    render(<CuaEntry conversationId={10} />);
+    await waitFor(() => expect(unavailable).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", {name: "实时协助"})).toBeNull();
+});
+
+it.each(["android", "ios"] as const)("should hide entry on mobile platform %s without probing cua_capabilities", async platform => {
+    currentPlatform = platform;
+    const cap = vi.fn(() => ({available: true, reason: ""}));
+    const snapshot = vi.fn();
+    mockInvokeHandler("cua_capabilities", cap);
+    mockInvokeHandler("cua_snapshot", snapshot);
+    const {container} = render(<CuaEntry conversationId={10} />);
+    expect(container).toBeEmptyDOMElement();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(cap).not.toHaveBeenCalled();
+    expect(snapshot).not.toHaveBeenCalled();
+});
+
+it("should start sharing with only a vision model when the previous voice model is unavailable", async () => {
+    mockInvokeHandler("cua_list_sources", () => ({sources, model:null, voiceError:"请重新选择语音模型", visionModel}));
+    const start = vi.fn(() => active);
+    mockInvokeHandler("cua_start", start);
+    render(<CuaEntry conversationId={10} />);
+    fireEvent.click(screen.getByRole("button",{name:"实时协助"}));
+    expect(await screen.findByText("语音：仅文字输入")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", {name:/测试记事本/}));
+    await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({
+        sourceId:"window", conversationId:10, visionModel:"deepseek-vl%%7",
+    }));
+});
+
+it("should let the owner disable front keyboard and mouse control from the sharing dialog", async () => {
+    const current = {...active, sourceId:"window", sourceName:"示例窗口", foregroundAllowed:true};
+    mockInvokeHandler("cua_snapshot", () => current);
+    const control = vi.fn(() => ({...current, seq:4, foregroundAllowed:false}));
+    mockInvokeHandler("cua_control", control);
+    render(<CuaEntry conversationId={10} />);
+    fireEvent.click(await screen.findByRole("button", {name:"返回正在进行的协助"}));
+    fireEvent.click(await screen.findByRole("button", {name:"停用前台键鼠"}));
+    await waitFor(() => expect(control).toHaveBeenCalledExactlyOnceWith({expected:version, action:"revoke_foreground"}));
+    expect(await screen.findByRole("button", {name:"启用前台键鼠"})).toBeVisible();
 });

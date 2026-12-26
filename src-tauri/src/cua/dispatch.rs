@@ -1,0 +1,81 @@
+//! Voice and local commands share one action owner. Read-only questions can run alongside it.
+use super::{execution, input::Worker, session::Phase, tools::{self, VoiceTool}, vision, Desktop, Runtime};
+use std::{sync::Arc, time::Instant};
+use tauri::{AppHandle, Manager};
+pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceTool) -> Result<(), String> {
+    let version = d.session.version;
+    d.session.check(version, Phase::Active)?;
+    let live = d.live.as_mut().ok_or("协助已结束")?;
+    let frame = live.current.clone().filter(|_| live.paused_notice.is_none()).ok_or("共享画面已暂停或未就绪")?;
+    let action = matches!(tool, VoiceTool::Operate(_));
+    if let VoiceTool::Operate(ref goal) = tool {
+        #[cfg(not(windows))]
+        if super::portable::wayland() {
+            return Err("当前共享仅支持看屏，可询问画面内容和操作位置".into());
+        }
+        if live.task.paused { return Err("任务已暂停，请先继续".into()); }
+        if live.task.running { return Err("正在执行任务，请勿重复提交".into()); }
+        live.task.running = true;
+        live.task.goal = Some(goal.clone());
+        live.task.progress = "正在核对目标".into();
+        live.task.hold_until = None;
+    } else {
+        if live.observe.queries >= 2 { return Err("正在核对画面，请稍候".into()); }
+        live.observe.queries += 1;
+    }
+    live.observe.preempt();
+    let description = live.observe.description.clone();
+    let (source, model, token, epoch) = (live.source.clone(), live.vision.clone(), live.task.token.clone(), live.epoch.clone());
+    let owner = d.session.owner;
+    let app = app.clone();
+    d.session.seq += 1;
+    d.publish(&app);
+    tauri::async_runtime::spawn(async move {
+        let start = Instant::now();
+        let job = async {
+            match tool {
+                VoiceTool::See(q) => {
+                    if matches!(q.trim(), "屏幕上有什么" | "现在是什么画面" | "描述当前屏幕上的主要内容和按钮") {
+                        if let Some(text) = description { return Ok(text); }
+                    }
+                    vision::see_screen(&app, version, &model, owner, source, frame, &q).await
+                }
+                VoiceTool::Point(q) => vision::point_screen(&app, version, &model, owner, source, frame, &q).await,
+                VoiceTool::Operate(goal) => vision::operate_screen(app.clone(), worker, version, model,
+                    owner, source, token.clone(), epoch, goal).await,
+                VoiceTool::Clear => tools::apply_overlay(&app, version, tools::Tool::Clear).await.map_err(str::to_owned),
+            }
+        };
+        let outcome = tokio::select! {
+            biased;
+            _ = token.cancelled() => Err("已取消".to_owned()),
+            result = job => result,
+        };
+        let runtime = app.state::<Runtime>();
+        let mut d = runtime.0.lock().await;
+        if d.session.check(version, Phase::Active).is_ok() && !token.is_cancelled() {
+            let Some(live) = d.live.as_mut() else { return };
+            let failed = outcome.is_err();
+            let text = outcome.unwrap_or_else(|reason| reason);
+            if action {
+                live.task.running = false;
+                live.task.paused = failed;
+                live.task.progress = text.clone();
+                live.notice = text.clone();
+                if !failed {
+                    live.task.goal = None;
+                } else if live.task.needs_foreground && execution::foreground_granted(live) {
+                    live.task.needs_foreground = false;
+                }
+            } else {
+                live.observe.queries = live.observe.queries.saturating_sub(1);
+                live.notice = text;
+            }
+            d.session.seq += 1;
+            d.publish(&app);
+        }
+        drop(d);
+        super::diagnostics::record(version, "tool_finished", &[("elapsed_ms", start.elapsed().as_millis() as u64)]);
+    });
+    Ok(())
+}

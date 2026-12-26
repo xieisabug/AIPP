@@ -1,6 +1,18 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useCallback, useEffect, useState } from "react";
+import type { AppPlatform } from "@/hooks/use-platform";
+
+export interface CuaCapabilities {
+    available: boolean;
+    reason: string;
+}
+
+export type CuaControlAction =
+    | "pause"
+    | "resume"
+    | "allow_foreground"
+    | "revoke_foreground";
 
 export interface CuaState {
     phase: "idle" | "connecting" | "active" | "disconnected" | "ending";
@@ -10,10 +22,20 @@ export interface CuaState {
     turnRev: number;
     seq: number;
     voice: boolean;
+    voiceAvailable?: boolean;
+    transcript?: string;
     sourceId: string | null;
     sourceName?: string;
     notice?: string;
     message?: string;
+    taskPaused?: boolean;
+    taskRunning?: boolean;
+    viewOnly?: boolean;
+    foregroundAllowed?: boolean;
+    foregroundNeeded?: boolean;
+    stepCount?: number;
+    visionCalls?: number;
+    progress?: string;
 }
 
 export interface Annotation extends CuaState {
@@ -29,6 +51,46 @@ export interface Annotation extends CuaState {
 
 export function expected({sessionId, scopeEpoch, turnRev}: CuaState) {
     return { sessionId, scopeEpoch, turnRev };
+}
+
+const UNAVAILABLE: CuaCapabilities = { available: false, reason: "" };
+const WINDOWS_AVAILABLE: CuaCapabilities = { available: true, reason: "" };
+
+/**
+ * Desktop CUA availability gate:
+ * - Windows is immediately available without an extra round trip.
+ * - macOS and Linux query `cua_capabilities` and only expose UI when `available` is true.
+ * - Mobile (`android` / `ios`) and non-desktop environments never invoke `cua_capabilities`.
+ */
+export function useCuaCapabilities(platform: AppPlatform | null, enabled: boolean): CuaCapabilities {
+    const [detected, setDetected] = useState<{ platform: AppPlatform; result: CuaCapabilities } | null>(null);
+
+    useEffect(() => {
+        if (!enabled || (platform !== "macos" && platform !== "linux")) return;
+        let cancelled = false;
+        void invoke<CuaCapabilities>("cua_capabilities")
+            .then(result => {
+                if (cancelled) return;
+                setDetected({
+                    platform,
+                    result: {
+                        available: Boolean(result?.available),
+                        reason: typeof result?.reason === "string" ? result.reason : "",
+                    },
+                });
+            })
+            .catch(() => {
+                if (!cancelled) setDetected({ platform, result: UNAVAILABLE });
+            });
+        return () => { cancelled = true; };
+    }, [enabled, platform]);
+
+    if (!enabled) return UNAVAILABLE;
+    if (platform === "windows") return WINDOWS_AVAILABLE;
+    if (platform === "macos" || platform === "linux") {
+        return detected?.platform === platform ? detected.result : UNAVAILABLE;
+    }
+    return UNAVAILABLE;
 }
 
 export function useCua<T extends CuaState = CuaState>(event: "cua:state" | "cua:annotation" = "cua:state") {

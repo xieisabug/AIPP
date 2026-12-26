@@ -16,7 +16,18 @@ fn test_cua_physical_pointer_negative_monitor_and_drag() {
 
 #[test]
 fn test_cua_balanced_shortcuts_unicode_and_invalid_keys() {
-    for bad in ["Win+R", "Alt+Tab", "Alt+F4", "Ctrl+Alt+Delete", "Ctrl+Ctrl+A", "Ctrl+", ""] {
+    for bad in [
+        "Win+R",
+        "Alt+Tab",
+        "Alt+F4",
+        "Alt+Space",
+        "Ctrl+Alt+Delete",
+        "Ctrl+Shift+Esc",
+        "Ctrl+Esc",
+        "Ctrl+Ctrl+A",
+        "Ctrl+",
+        "",
+    ] {
         assert!(chord(bad).is_none(), "expected {bad} to be blocked");
     }
     for valid in [
@@ -85,6 +96,7 @@ fn test_cua_pointer_dispatch_restores_user_cursor_atomically() {
             || true,
             |_| true,
             |_| false,
+            || Some(saved),
             |batch| {
                 assert!(events.is_empty(), "position, action, and cursor restore must be one atomic batch");
                 assert_eq!(unsafe { batch[0].Anonymous.mi.dx }, normalize(10, -400, 1200).unwrap());
@@ -115,12 +127,79 @@ fn test_cua_pointer_dispatch_restores_user_cursor_atomically() {
         || true,
         |_| true,
         |_| false,
+        || Some(saved),
         |_| {
             batches += 1;
             true
         },
     );
     assert!(ok && batches == 2);
+
+    // If the user moves the mouse between the two clicks, the second click is abandoned
+    // instead of clicking under their cursor or pulling it back.
+    let mut batches = 0;
+    let ok = pointer_sequence(
+        &pointer_action(Kind::DoubleClick),
+        [10, 80],
+        Some(saved),
+        desktop,
+        || true,
+        |_| true,
+        |_| false,
+        || Some([700, 700]),
+        |_| {
+            batches += 1;
+            true
+        },
+    );
+    assert!(!ok && batches == 1);
+}
+
+#[test]
+fn test_cua_pointer_never_pulls_user_cursor_back_after_user_moved() {
+    let desktop = Bounds { x: 0, y: 0, width: 800, height: 600 };
+    let saved = [300, 500];
+
+    // Hover ping: cursor already moved by the user during the brief hover -> no restore.
+    let mut batches = 0;
+    let ok = pointer_sequence(
+        &pointer_action(Kind::Move),
+        [10, 80],
+        Some(saved),
+        desktop,
+        || true,
+        |_| true,
+        |_| false,
+        || Some([600, 400]),
+        |_| {
+            batches += 1;
+            true
+        },
+    );
+    assert!(ok && batches == 1);
+
+    // Drag: the held button is always released, but the cursor is not yanked back.
+    let mut saw_restore = false;
+    let ok = pointer_sequence(
+        &pointer_action(Kind::Drag),
+        [10, 80],
+        Some(saved),
+        desktop,
+        || true,
+        |_| true,
+        |_| false,
+        || Some([600, 400]),
+        |batch| {
+            let release_with_restore = batch.len() == 2
+                && unsafe { batch[0].Anonymous.mi.dwFlags }.contains(MOUSEEVENTF_LEFTUP)
+                && unsafe { batch[1].Anonymous.mi.dwFlags }.contains(MOUSEEVENTF_MOVE);
+            if release_with_restore {
+                saw_restore = true;
+            }
+            true
+        },
+    );
+    assert!(ok && !saw_restore);
 }
 
 #[test]
@@ -137,6 +216,7 @@ fn test_cua_drag_interruption_and_user_takeover_release_mouse_button() {
             || active.get(),
             |_| true,
             |_| false,
+            || Some([500, 500]),
             |batch| {
                 for item in batch {
                     flags.push(unsafe { item.Anonymous.mi.dwFlags });
@@ -162,6 +242,7 @@ fn test_cua_drag_interruption_and_user_takeover_release_mouse_button() {
         || true,
         |_| true,
         |[x, _]| x > 30,
+        || Some([500, 500]),
         |batch| {
             for item in batch {
                 flags.push(unsafe { item.Anonymous.mi.dwFlags });
@@ -182,6 +263,7 @@ fn test_cua_drag_interruption_and_user_takeover_release_mouse_button() {
         || true,
         |[x, _]| x < 150,
         |_| false,
+        || Some([500, 500]),
         |_| panic!("drag to an unshared display must not begin")
     ));
 }

@@ -1,0 +1,315 @@
+//! One microphone feeds either the selected transcription service or local Vosk.
+//! Audio is held in memory only and is never played back.
+use super::{
+    session::{Phase, Version},
+    Runtime,
+};
+use crate::modelbest::audio::Audio;
+use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
+use tauri::{AppHandle, Manager};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+};
+
+const RECOGNIZER: &str = r#"
+import json, os, sys
+from vosk import Model, KaldiRecognizer, SetLogLevel
+SetLogLevel(-1)
+r = KaldiRecognizer(Model(os.environ['AIPP_CUA_VOSK_MODEL']), 16000)
+print('ready', flush=True)
+while True:
+    pcm = sys.stdin.buffer.read(3200)
+    if len(pcm) != 3200:
+        break
+    if r.AcceptWaveform(pcm):
+        print(r.Result().replace('\n',' '), flush=True)
+    else:
+        print(r.PartialResult().replace('\n',' '), flush=True)
+"#;
+
+#[derive(Default)]
+struct Utterance {
+    candidate: String,
+    consumed: Option<String>,
+}
+
+impl Utterance {
+    fn update(&mut self, text: &str, complete: bool) -> Option<String> {
+        let text = text.replace(' ', "");
+        if complete {
+            let prefix = self.consumed.take();
+            self.candidate.clear();
+            let remaining = match prefix {
+                Some(prefix) => text.strip_prefix(&prefix)?.strip_prefix("然后")?,
+                None => &text,
+            };
+            return (!remaining.is_empty()).then(|| remaining.to_owned());
+        }
+        let (first, _) = text.split_once("然后")?;
+        if self.consumed.is_some()
+            || !matches!(first, "往下翻一页" | "往上翻一页" | "往下滚" | "往上滚")
+        {
+            return None;
+        }
+        if self.candidate != first {
+            self.candidate = first.into();
+            return None;
+        }
+        self.consumed = Some(first.into());
+        Some(first.into())
+    }
+}
+
+pub fn local_available() -> bool {
+    std::env::var_os("AIPP_CUA_PYTHON")
+        .map(PathBuf::from)
+        .is_some_and(|p| p.is_absolute() && p.is_file())
+        && std::env::var_os("AIPP_CUA_VOSK_MODEL")
+            .map(PathBuf::from)
+            .is_some_and(|p| p.is_absolute() && p.is_dir())
+}
+
+pub fn launch(
+    app: &AppHandle,
+    version: Version,
+    audio: &Arc<Audio>,
+    model: Option<super::voice::VoiceModel>,
+) {
+    let app = app.clone();
+    let weak = Arc::downgrade(audio);
+    tauri::async_runtime::spawn(async move {
+        if let Some(model) = model {
+            remote(&app, version, &weak, model).await;
+            return;
+        }
+        let _ = recognize(&app, version, &weak).await;
+        let runtime = app.state::<Runtime>();
+        let mut d = runtime.0.lock().await;
+        if !same_mic(&d, version, &weak) {
+            return;
+        }
+        let live = d.live.as_mut().unwrap();
+        live.audio = None;
+        live.notice = "本机转写不可用，已关闭麦克风，请使用文字指令".into();
+        let current = d.session.version;
+        let _ = d.session.set_voice(current, false);
+        d.publish(&app);
+    });
+}
+
+pub(super) fn same_mic(d: &super::Desktop, version: Version, mic: &std::sync::Weak<Audio>) -> bool {
+    d.session.version.session_id == version.session_id
+        && d.session.voice
+        && d.session.phase == Phase::Active
+        && d.live
+            .as_ref()
+            .and_then(|l| l.audio.as_ref())
+            .is_some_and(|a| std::sync::Weak::ptr_eq(&Arc::downgrade(a), mic))
+}
+
+// 16 kHz mono, 20 ms frames. Keep 160 ms before speech and wait 380 ms for
+// the end. Discard an overlong utterance in full rather than act on a fragment.
+const FRAME_BYTES: usize = 640;
+#[derive(Default)]
+struct Segment {
+    data: Vec<u8>,
+    voiced: usize,
+    quiet: usize,
+    overflow: bool,
+}
+
+impl Segment {
+    fn push(&mut self, frame: &[u8]) -> Option<Result<Vec<u8>, String>> {
+        let power: f64 = frame
+            .chunks_exact(2)
+            .map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])).powi(2))
+            .sum();
+        let speech = power > 320.0 * 300.0 * 300.0;
+        if !self.overflow {
+            self.data.extend_from_slice(frame);
+        }
+        if speech {
+            self.voiced += 1;
+            self.quiet = 0;
+        } else {
+            self.quiet += 1;
+        }
+        if self.voiced < 4 && self.quiet >= 4 {
+            self.voiced = 0;
+            self.quiet = 0;
+            self.data.drain(..self.data.len().saturating_sub(8 * FRAME_BYTES));
+        }
+        if self.data.len() > 30 * 50 * FRAME_BYTES {
+            self.data.clear();
+            self.overflow = true;
+        }
+        if self.quiet < 19 {
+            return None;
+        }
+        let utterance = std::mem::take(self);
+        Some(if utterance.overflow {
+            Err("单次语音超过 30 秒，未执行，请分句说".into())
+        } else {
+            Ok(utterance.data)
+        })
+    }
+}
+
+async fn remote(
+    app: &AppHandle,
+    version: Version,
+    mic: &std::sync::Weak<Audio>,
+    model: super::voice::VoiceModel,
+) {
+    let runtime = app.state::<Runtime>();
+    let Some(mut cursor) = mic.upgrade().map(|a| a.speech_cursor()) else { return };
+    let mut tick = tokio::time::interval(Duration::from_millis(40));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut segment = Segment::default();
+    let mut bytes = Vec::new();
+    let mut origin = version;
+    let mut pending: Option<
+        std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send>>,
+    > = None;
+    loop {
+        tokio::select! {
+            biased;
+            _ = tick.tick() => {
+                let mut d = runtime.0.lock().await;
+                if !same_mic(&d, version, mic) { return; }
+                let current = d.session.version;
+                let live = d.live.as_mut().unwrap();
+                let audio = live.audio.as_ref().unwrap();
+                if current != origin || live.paused_notice.is_some() {
+                    origin = current;
+                    segment = Segment::default();
+                    pending = None;
+                    bytes.clear();
+                    cursor = audio.speech_cursor();
+                    audio.discard_input();
+                    continue;
+                }
+                bytes.extend(audio.speech_samples(&mut cursor));
+                let end = bytes.len() / FRAME_BYTES * FRAME_BYTES;
+                for frame in bytes[..end].chunks_exact(FRAME_BYTES) {
+                    let complete = segment.push(frame);
+                    if segment.voiced == 4 && segment.quiet == 0 {
+                        // A fresh utterance supersedes a slow unfinished recognition.
+                        pending = None;
+                    }
+                    if let Some(clip) = complete {
+                        let (app, model) = (app.clone(), model.clone());
+                        pending = Some(Box::pin(async move {
+                            let pcm = clip?;
+                            tokio::time::timeout(Duration::from_secs(12), super::voice::transcribe(&app, &model, &pcm))
+                                .await.map_err(|_| "语音转写超时，请重试")?
+                        }));
+                    }
+                }
+                bytes.drain(..end);
+                if segment.voiced >= 4 || pending.is_some() {
+                    live.task.hold_until = Some(std::time::Instant::now() + Duration::from_millis(200));
+                }
+            }
+            reply = async { pending.as_mut().unwrap().await }, if pending.is_some() => {
+                pending = None;
+                let mut d = runtime.0.lock().await;
+                if !same_mic(&d, version, mic) { return; }
+                if d.session.version != origin || d.live.as_ref().unwrap().paused_notice.is_some() { continue; }
+                let live = d.live.as_mut().unwrap();
+                live.task.hold_until = None;
+                match reply {
+                    Ok(text) if !text.trim().is_empty() && text.chars().count() <= 1024 => {
+                        live.transcript = text.trim().to_owned();
+                        if let Err(reason) = d.submit(origin, text.trim()) {
+                            d.live.as_mut().unwrap().notice = reason;
+                        }
+                        origin = d.session.version;
+                    }
+                    Ok(_) => live.notice = "没有识别到完整指令，未执行".into(),
+                    Err(reason) => live.notice = reason,
+                }
+                d.session.seq += 1;
+                d.publish(app);
+            }
+        }
+    }
+}
+
+async fn recognize(
+    app: &AppHandle,
+    version: Version,
+    audio: &std::sync::Weak<Audio>,
+) -> Option<()> {
+    let python = PathBuf::from(std::env::var_os("AIPP_CUA_PYTHON")?);
+    let model = PathBuf::from(std::env::var_os("AIPP_CUA_VOSK_MODEL")?);
+    if !python.is_absolute() || !model.is_absolute() || !model.is_dir() {
+        return None;
+    }
+    let mut command = Command::new(python);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let mut child = command
+        .args(["-I", "-u", "-c", RECOGNIZER])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut input = child.stdin.take()?;
+    let mut lines = BufReader::new(child.stdout.take()?).lines();
+    let mut cursor = 0;
+    let mut tick = tokio::time::interval(Duration::from_millis(80));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut utterance = Utterance::default();
+    let mut origin = None;
+    let mut ready = false;
+    let runtime = app.state::<Runtime>();
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                let current = audio.upgrade()?;
+                if !ready { continue; }
+                let samples = current.speech_samples(&mut cursor);
+                drop(current);
+                tokio::time::timeout(Duration::from_millis(400), input.write_all(&samples)).await.ok()?.ok()?;
+            }
+            line = lines.next_line() => {
+                let line = line.ok()??;
+                let mut d = runtime.0.lock().await;
+                let current = d.session.version;
+                if current.session_id != version.session_id || d.session.phase != Phase::Active { return None; }
+                let live = d.live.as_mut()?;
+                let mic = live.audio.as_ref()?;
+                if !std::sync::Weak::ptr_eq(&Arc::downgrade(mic), audio) { return None; }
+                if line == "ready" {
+                    ready = true;
+                    cursor = mic.speech_cursor();
+                    continue;
+                }
+                let result: serde_json::Value = serde_json::from_str(&line).ok()?;
+                let complete = result["text"].is_string();
+                let text = result[if complete { "text" } else { "partial" }].as_str()?;
+                if !text.is_empty() { origin.get_or_insert(current); }
+                let valid = origin == Some(current);
+                if complete { origin = None; }
+                let Some(command) = utterance.update(text, complete) else { continue };
+                if !valid || live.paused_notice.is_some() { continue; }
+                live.transcript = command.clone();
+                if let Err(reason) = d.submit(current, &command) {
+                    d.live.as_mut().unwrap().notice = reason;
+                } else if !complete {
+                    origin = Some(d.session.version);
+                }
+                d.session.seq += 1;
+                d.publish(app);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "speech_tests.rs"]
+mod tests;

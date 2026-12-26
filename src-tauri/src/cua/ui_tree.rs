@@ -2,7 +2,7 @@
 //! Gives full-duplex streaming models (whose low-token video encoder cannot read
 //! small 14px UI text) exact, 10ms local knowledge of visible controls and pixel centers.
 use super::{
-    capture::{automation, Apartment},
+    capture::{automation, Apartment, Transform},
     input::{self, Kind},
     source::{self, Bounds, Source},
 };
@@ -141,8 +141,8 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
                     continue;
                 }
             }
-            let nx = ((cx - bounds.x) as f64 / bounds.width as f64 * 1000.0).round() as i32;
-            let ny = ((cy - bounds.y) as f64 / bounds.height as f64 * 1000.0).round() as i32;
+            let Ok(map) = Transform::new(bounds) else { continue };
+            let [nx, ny] = map.normalized([cx, cy]);
             // Deduplicate nested Text child sharing the same label and position as its parent Button/Link.
             if let Some(existing) = nodes
                 .iter_mut()
@@ -178,7 +178,8 @@ pub fn summarize(source: &Source, bounds: Bounds) -> String {
     let Some(hwnd) = active_target_hwnd(source, bounds) else {
         return "当前共享区域内未找到活动应用窗口。".into();
     };
-    let (title, nodes) = scan_window(hwnd, bounds);
+    let (title, mut nodes) = scan_window(hwnd, bounds);
+    nodes.retain(|n| source.covers(n.rect));
     if nodes.is_empty() {
         return format!("当前窗口「{title}」未暴露可读控件树，请直接根据画面坐标操作。");
     }
@@ -209,7 +210,9 @@ pub fn resolve_target(
         return None;
     }
     let mut best: Option<(i32, UiNode)> = None;
+    let mut tied = false;
     for node in nodes {
+        if !source.covers(node.rect) { continue; }
         let lower = node.name.to_lowercase();
         let text_score = if lower == q {
             100
@@ -222,6 +225,9 @@ pub fn resolve_target(
         } else {
             continue;
         };
+        if prefer_kind.is_some() && text_score != 100 {
+            continue;
+        }
         let role_bonus = match prefer_kind {
             Some(Kind::Type) => {
                 if node.control_type == 50004 || node.control_type == 50003 {
@@ -260,9 +266,32 @@ pub fn resolve_target(
         });
         let total = text_score + role_bonus + prox_bonus;
         if best.as_ref().is_none_or(|(s, _)| total > *s) {
+            tied = false;
             best = Some((total, node));
+        } else if best.as_ref().is_some_and(|(score, _)| *score == total) {
+            tied = true;
         }
     }
     let _ = source::pid(hwnd);
-    best.map(|(_, node)| node)
+    if tied { None } else { best.map(|(_, node)| node) }
+}
+
+/// No guessed desktop center for keyboard input. Require a focused non-password element.
+pub fn focused_point(source: &Source, kind: Kind) -> Option<[i32; 2]> {
+    let _apartment = Apartment::open().ok()?;
+    let uia = automation().ok()?;
+    unsafe {
+        let el = uia.GetFocusedElement().ok()?;
+        if el.CurrentIsPassword().ok()?.as_bool() || el.CurrentIsOffscreen().ok()?.as_bool() { return None; }
+        let fg = input::foreground();
+        if source.window.is_some() && source.handle != fg { return None; }
+        if source.window.is_none() && source.focus_target(fg).is_none() { return None; }
+        if kind == Kind::Type && !matches!(el.CurrentControlType().ok()?.0, 50004 | 50030) {
+            return None;
+        }
+        let r = el.CurrentBoundingRectangle().ok()?;
+        if r.right <= r.left || r.bottom <= r.top { return None; }
+        let p = [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
+        (input::hit(source, p) == Some(fg)).then_some(p)
+    }
 }

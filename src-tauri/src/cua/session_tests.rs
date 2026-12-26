@@ -50,7 +50,8 @@ fn test_cua_voice_stop_keeps_session_and_clears_pending_marks() {
     assert!(!session.voice);
     assert_eq!(session.phase, Phase::Active);
     assert_eq!(session.mark, None);
-    assert!(!session.annotate(version, 2, Some(Mark::Three)));
+    assert_eq!(session.version, version);
+    assert!(session.annotate(version, 2, Some(Mark::Three)));
 }
 
 #[test]

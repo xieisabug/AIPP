@@ -109,3 +109,21 @@ it("should render action pulse ripple on pointer and hide answer banner on secon
     expect(container.querySelector(".cua-pointer")).not.toBeNull();
     expect(screen.queryByText("正在点击")).toBeNull();
 });
+
+it("should keep routine progress in the bar and only show a separate answer when needed", async () => {
+    const state: Annotation = {
+        ...annotation,
+        sourceName: "浏览器",
+        progress: "等待页面加载", notice: "等待页面加载",
+        taskPaused: true,
+        foregroundAllowed: true,
+    };
+    mockInvokeHandler("cua_snapshot", () => state);
+    render(<CuaOverlayWindow />);
+    expect(await screen.findByText("共享中 · 浏览器 · 已暂停")).toBeVisible();
+    expect(screen.queryByText("等待页面加载")).toBeNull();
+    await act(async () => {
+        await emit("cua:annotation", {...state, seq: 11, notice: "已完成，共整理三条记录"});
+    });
+    expect(screen.getByText("已完成，共整理三条记录")).toBeVisible();
+});

@@ -284,6 +284,12 @@ impl LLMDatabase {
             DELETE FROM provider_quota_cache WHERE owner=OLD.id;
         END;")?;
 
+        self.conn.execute_batch("CREATE TABLE IF NOT EXISTS model_input_override (
+            provider_id INTEGER NOT NULL, code TEXT NOT NULL, vision INTEGER, audio INTEGER,
+            PRIMARY KEY(provider_id, code)
+        );
+        CREATE TRIGGER IF NOT EXISTS remove_input_overrides AFTER DELETE ON llm_provider
+            BEGIN DELETE FROM model_input_override WHERE provider_id=OLD.id; END;")?;
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS onboarding_draft_provider(provider_id INTEGER PRIMARY KEY);
             CREATE TRIGGER IF NOT EXISTS forget_onboarding_provider AFTER DELETE ON llm_provider
               BEGIN DELETE FROM onboarding_draft_provider WHERE provider_id=OLD.id; END;
@@ -680,6 +686,7 @@ impl LLMDatabase {
         model.request_mode = self.effective_model_mode(&provider.api_type, provider_id, &model.code)?;
         let configs = self.get_llm_provider_config(provider_id)?;
 
+        super::model_inputs::apply_detail(self, &provider.api_type, &mut model)?;
         Ok(ModelDetail { model, provider, configs })
     }
 
@@ -713,6 +720,7 @@ impl LLMDatabase {
         model.request_mode = self.effective_model_mode(&provider.api_type, provider_id, &model.code)?;
         let configs = self.get_llm_provider_config(provider_id)?;
 
+        super::model_inputs::apply_detail(self, &provider.api_type, &mut model)?;
         Ok(ModelDetail { model, provider, configs })
     }
 

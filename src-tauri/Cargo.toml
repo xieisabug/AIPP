@@ -32,7 +32,7 @@ serde_json = "1"
 yaml-rust2 = "0.8.1"
 toml = "0.8.23"
 wasmtime = "26"
-reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "blocking", "rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "blocking", "rustls", "multipart"] }
 openlark-client = { git = "https://github.com/foxzool/open-lark", package = "openlark-client", features = ["websocket"] }
 tokio-tungstenite = { version = "0.23", features = ["rustls-tls-native-roots"] }
 lark-websocket-protobuf = "0.1"
@@ -111,6 +111,7 @@ rustls-platform-verifier = "0.6.2"
 libc = "0.2"
 
 [target."cfg(not(any(target_os = \"android\", target_os = \"ios\")))".dependencies]
+cpal = "0.15.3"
 tokio-rustls = "0.26"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -135,7 +136,6 @@ wat = "1"
 custom-protocol = ["tauri/custom-protocol"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
-cpal = "0.15.3"
 tauri-winrt-notification = "0.7"
 keyring = { version = "3", features = ["windows-native"] }
 # 与 tauri 使用的 WebView2 绑定同版本，用于调整 WebView2 设置（webview_autofill.rs）

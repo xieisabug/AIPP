@@ -138,11 +138,13 @@ impl Tools {
     }
 }
 
+pub const SESSION_TIMEOUT: &str = "已达到本次通话时长上限";
+
 pub fn failure(event: &Value) -> Option<String> {
     let message = match event["type"].as_str()? {
         "session.closed" => match event["reason"].as_str() {
             Some("input_mode_error") => "面壁拒绝了音视频格式",
-            Some("timeout") => "已达到本次通话时长上限",
+            Some("timeout") => SESSION_TIMEOUT,
             Some("model_protocol_error") => "面壁模型输出异常",
             _ => "面壁已关闭连接，请重新连接",
         },

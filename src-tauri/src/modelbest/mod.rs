@@ -1,9 +1,9 @@
 //! ModelBest has a standard HTTP catalog and a separate FC duplex transport.
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) mod audio;
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) mod protocol;
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) mod realtime;
 
 use crate::db::llm_db::LLMDatabase;
@@ -56,7 +56,7 @@ pub fn get_duplex_models_for_select(app_handle: tauri::AppHandle) -> Result<Vec<
     available(&LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?)
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub fn configured(app: &tauri::AppHandle) -> Result<DuplexModel, String> {
     let settings = crate::db::system_db::SystemDatabase::new(app).map_err(|_| "无法读取管家设置")?;
     let value = settings.get_feature_config("experimental", "butler_duplex_model_id")

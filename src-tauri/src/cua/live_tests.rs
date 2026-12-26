@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering;
 use crate::cua::{
     capture::Transform,
     input::{Action, Kind},
@@ -38,21 +39,6 @@ fn test_cua_speech_tolerates_background_and_requires_sustained_barge_in() {
         assert!(!detector.update(0.38, true));
     }
     assert!(detector.update(0.38, true));
-}
-
-#[test]
-fn test_cua_tool_frame_prefers_begin_and_falls_back_within_same_scope() {
-    let current = frame();
-    let v = version();
-    assert!(tool_frame(None, Some(current.clone()), v.session_id, v.scope_epoch).is_some());
-    assert!(tool_frame(None, None, v.session_id, v.scope_epoch).is_none());
-    assert!(tool_frame(Some(None), Some(current.clone()), v.session_id, v.scope_epoch).is_some());
-    // Same session & scope from an earlier turn still resolves smoothly
-    let prev_turn = Version { turn_rev: 3, ..v };
-    assert!(tool_frame(Some(Some((prev_turn, frame()))), Some(current.clone()), v.session_id, v.scope_epoch).is_some());
-    // Different scope_epoch is rejected
-    let old_scope = Version { scope_epoch: 1, ..v };
-    assert!(tool_frame(Some(Some((old_scope, frame()))), Some(current), v.session_id, v.scope_epoch).is_none());
 }
 
 #[test]
@@ -101,26 +87,6 @@ fn test_cua_forgiving_tool_parser_accepts_floats_circle_and_clamps_edges() {
     assert!(tools::parse(&tool("run_command", json!({})), map).is_none());
 }
 
-#[test]
-fn test_cua_history_and_bounded_calls_evict_cleanly() {
-    let mut history = History::default();
-    let v = version();
-    for n in 0..20 {
-        history.record_sent(format!("u{n}"), Sent { version: v, frame: frame() });
-    }
-    assert!(history.sent.len() <= 16);
-    history.consume(&json!({"unit_index": 5, "input_id": "u19"}));
-    assert!(history.latest_frame(v.session_id, v.scope_epoch).is_some());
-    assert!(history.latest_frame(v.session_id, v.scope_epoch + 1).is_none());
-
-    let mut calls = BoundedCalls::new(4);
-    for i in 0..10 {
-        calls.insert(format!("id_{i}"), i);
-    }
-    assert!(!calls.contains("id_0"));
-    assert!(calls.contains("id_9"));
-}
-
 fn tool(name: &str, args: Value) -> Value {
     json!({"type":"response.tool_call.done","tool_call_id":"tc","call":{"name":name,"arguments":args}})
 }
@@ -145,6 +111,7 @@ fn test_cua_action_blocks_high_risk_only_and_allows_normal_ui_labels() {
 #[test]
 fn test_cua_ticket_remains_valid_until_replacement_or_end() {
     let ticket = input::Ticket {
+        foreground_allowed: Arc::default(),
         cancel: CancellationToken::new(),
         epoch: Arc::new(AtomicU64::new(4)),
         version: version(),
@@ -172,11 +139,10 @@ fn test_cua_soft_barge_in_keeps_events_while_explicit_interrupt_clears_all() {
     };
     let mut live = Live::new(
         source,
-        DuplexModel { llm_provider_id: 3, name: "test".into(), code: "MiniCPM-o-5.5".into() },
+        None,
         VisionModel { llm_provider_id: 5, name: "vision".into(), code: "deepseek-vl".into() },
     );
-    live.has_instruction = true;
-    live.pending_events.push_back(("ev1".into(), "帮助".into()));
+    live.query = Some(VoiceTool::See("帮助".into()));
     live.ink = Some(json!({"caption":"旧标记"}));
     live.message = "正在说".into();
     let (audio, _sender, _) = Audio::fixture();
@@ -184,20 +150,20 @@ fn test_cua_soft_barge_in_keeps_events_while_explicit_interrupt_clears_all() {
     live.audio = Some(Arc::new(audio));
     assert!(live.audio.as_ref().unwrap().playing());
 
-    // Soft barge-in silences playback & spoken text and bumps epoch to cancel running ops,
+    // Soft barge-in silences playback & spoken text without changing the instruction version,
     // without wiping pending events or ink.
     live.barge_in_playback();
     assert!(!live.audio.as_ref().unwrap().playing());
     assert!(live.message.is_empty());
-    assert_eq!(live.epoch.load(Ordering::SeqCst), 1);
-    assert_eq!(live.pending_events.len(), 1);
-    assert!(live.has_instruction && live.ink.is_some());
+    assert_eq!(live.epoch.load(Ordering::SeqCst), 0);
+    assert!(live.query.is_some());
+    assert!(live.ink.is_some());
 
     // Explicit interrupt clears everything and increments epoch again
-    live.interrupt();
-    assert_eq!(live.epoch.load(Ordering::SeqCst), 2);
-    assert!(!live.has_instruction && live.ink.is_none());
-    assert!(live.pending_events.is_empty());
+    live.replace_turn(version(), false);
+    assert_eq!(live.epoch.load(Ordering::SeqCst), version().turn_rev);
+    assert!(live.ink.is_none());
+    assert!(live.query.is_none());
 }
 
 #[test]
@@ -294,4 +260,102 @@ fn test_cua_audio_duplex_tools_and_vision_json_extraction() {
     let parsed = vision::extract_json(raw).unwrap();
     assert_eq!(parsed["kind"], "click");
     assert_eq!(parsed["target"], "设置");
+}
+
+fn active_desktop() -> Desktop {
+    let mut d = Desktop::default();
+    let v = d.session.start(1).unwrap();
+    d.session.ready(v).unwrap();
+    let source = Source {
+        id: "fixture".into(), name: "isolated".into(), handle: 0, additional: vec![],
+        artifacts: vec![], window: None, monitor: Some(frame().transform.bounds), listed: Instant::now(),
+    };
+    d.live = Some(Live::new(source,
+        None,
+        VisionModel { llm_provider_id: 1, name: "fixture".into(), code: "vision".into() }));
+    d
+}
+
+#[test]
+fn test_cua_pause_correction_and_resume_preserve_pending_without_replay() {
+    use crate::cua::commands::Control;
+    let mut d = active_desktop();
+    let first = d.session.version;
+    d.submit(first, "往下翻两页").unwrap();
+    let submitted = d.session.version;
+    let live = d.live.as_mut().unwrap();
+    let token = live.task.token.clone();
+    live.task.running = true;
+    live.task.ledger.pending = Some("滚动".into());
+    live.task.progress = "已核实一条".into();
+    d.submit(submitted, "做到哪了").unwrap();
+    assert!(!token.is_cancelled());
+    assert_eq!(d.session.version, submitted);
+    d.control_task(submitted, Control::Pause).unwrap();
+    assert!(token.is_cancelled());
+    let paused = d.session.version;
+    assert_eq!(paused.turn_rev, submitted.turn_rev + 1);
+    assert!(d.submit(submitted, "点击搜索").is_err());
+    d.control_task(paused, Control::Resume).unwrap();
+    let live = d.live.as_ref().unwrap();
+    assert_eq!(live.task.queued.as_deref(), Some("往下翻两页"));
+    assert_eq!(live.task.ledger.pending.as_deref(), Some("滚动"));
+    assert_eq!(live.epoch.load(Ordering::SeqCst), paused.turn_rev);
+    let next = live.fresh();
+    assert!(next.task.paused && next.task.queued.is_none());
+    assert!(next.task.ledger.pending.is_some());
+    assert!(next.task.foreground.load(Ordering::SeqCst));
+    live.task.foreground.store(false, Ordering::SeqCst);
+    assert!(!live.fresh().task.foreground.load(Ordering::SeqCst));
+    d.submit(paused, "停止任务").unwrap();
+    let live = d.live.as_ref().unwrap();
+    assert!(live.task.goal.is_none() && live.task.queued.is_none());
+    assert!(live.notice.contains("核对"));
+}
+
+#[test]
+fn test_cua_negative_instruction_cannot_dispatch_a_click() {
+    let mut d = active_desktop();
+    d.submit(d.session.version, "不要点发送").unwrap();
+    let live = d.live.as_ref().unwrap();
+    assert!(live.task.queued.is_none());
+    assert!(live.query.is_none() && live.task.paused);
+    assert!(live.task.foreground.load(Ordering::SeqCst));
+}
+
+#[test]
+fn test_cua_free_form_text_without_voice_and_independent_questions() {
+    let mut d = active_desktop();
+    d.submit(d.session.version, "把表格中未发货的订单整理出来").unwrap();
+    let version = d.session.version;
+    let live = d.live.as_mut().unwrap();
+    assert!(live.model.is_none() && live.audio.is_none());
+    assert_eq!(live.task.queued.take().as_deref(), Some("把表格中未发货的订单整理出来"));
+    live.task.running = true;
+    let token = live.task.token.clone();
+    d.submit(version, "帮助在哪里").unwrap();
+    assert!(matches!(d.live.as_ref().unwrap().query, Some(VoiceTool::Point(_))));
+    assert!(!token.is_cancelled());
+    d.submit(version, "改成只整理昨天的").unwrap();
+    assert!(token.is_cancelled());
+    assert!(d.live.as_ref().unwrap().task.queued.as_ref().unwrap().contains("昨天"));
+}
+
+#[test]
+fn test_cua_late_transcription_after_close_or_reopen_is_ignored() {
+    use crate::cua::speech::same_mic;
+    let mut d = active_desktop();
+    let v = d.session.version;
+    let (audio, _, _) = Audio::fixture();
+    let old = Arc::new(audio);
+    let old_mic = Arc::downgrade(&old);
+    d.live.as_mut().unwrap().audio = Some(old);
+    d.session.set_voice(v, true).unwrap();
+    assert!(same_mic(&d, v, &old_mic));
+    d.session.set_voice(v, false).unwrap();
+    assert!(!same_mic(&d, v, &old_mic));
+    let (new_audio, _, _) = Audio::fixture();
+    d.live.as_mut().unwrap().audio = Some(Arc::new(new_audio));
+    d.session.set_voice(v, true).unwrap();
+    assert!(!same_mic(&d, v, &old_mic));
 }

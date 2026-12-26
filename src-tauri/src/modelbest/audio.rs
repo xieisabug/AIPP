@@ -253,6 +253,23 @@ impl Audio {
         ((power / n as f32).sqrt() * 8.).min(1.)
     }
 
+    /// The transcription reader is the sole microphone consumer during screen sharing.
+    pub fn speech_cursor(&self) -> usize {
+        self.input.head.load(Ordering::Acquire)
+    }
+
+    pub fn speech_samples(&self, cursor: &mut usize) -> Vec<u8> {
+        let head = self.speech_cursor();
+        let count = head.wrapping_sub(*cursor).min(UNIT);
+        *cursor = head;
+        let pcm: Vec<_> = (0..count).map(|i| {
+            let pos = head.wrapping_sub(count).wrapping_add(i) & self.input.mask;
+            f32::from_bits(self.input.buf[pos].load(Ordering::Relaxed))
+        }).collect();
+        self.input.tail.store(head, Ordering::Release);
+        pcm.into_iter().flat_map(|v| ((v.clamp(-1., 1.) * 32767.) as i16).to_le_bytes()).collect()
+    }
+
     pub fn discard_input(&self) {
         self.input.drain_all();
     }
@@ -293,7 +310,7 @@ impl Audio {
         };
         thread::Builder::new()
             .name("modelbest-audio".into())
-            .spawn(move || match streams(input, output, rendered, origin, last_sound_ms, send) {
+            .spawn(move || match microphone(input, send) {
                 Ok(_streams) => {
                     if tx.send(Ok(())).is_ok() {
                         let _ = wait.recv();
@@ -561,24 +578,12 @@ fn build_output_stream(
     stream.map_err(|_| "无法打开播放设备")
 }
 
-fn streams(
-    input: Arc<SpscRing>,
-    output: Arc<SpscRing>,
-    rendered: Arc<HistoryRing>,
-    origin: Instant,
-    last_sound_ms: Arc<AtomicU64>,
-    failed: tokio::sync::mpsc::Sender<()>,
-) -> Result<(Stream, Stream), &'static str> {
-    let host = cpal::default_host();
-    let mic = host.default_input_device().ok_or("找不到默认麦克风")?;
-    let speaker = host.default_output_device().ok_or("找不到默认播放设备")?;
-    let (capture, in_fmt) = device_config(&mic, true)?;
-    let (playback, out_fmt) = device_config(&speaker, false)?;
-    let recorder = build_input_stream(&mic, &capture, in_fmt, input, failed.clone())?;
-    let player = build_output_stream(&speaker, &playback, out_fmt, output, rendered, origin, last_sound_ms, failed)?;
-    player.play().map_err(|_| "启动播放失败")?;
+fn microphone(input: Arc<SpscRing>, failed: tokio::sync::mpsc::Sender<()>) -> Result<Stream, &'static str> {
+    let mic = cpal::default_host().default_input_device().ok_or("找不到默认麦克风")?;
+    let (capture, format) = device_config(&mic, true)?;
+    let recorder = build_input_stream(&mic, &capture, format, input, failed)?;
     recorder.play().map_err(|_| "启动收音失败，请检查麦克风权限")?;
-    Ok((recorder, player))
+    Ok(recorder)
 }
 
 // Estimate the direct speaker-to-mic path from rendered audio using coarse stride-4

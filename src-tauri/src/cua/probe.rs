@@ -129,11 +129,10 @@ async fn check(app: &AppHandle) -> Result<(), &'static str> {
     let version = d.session.interrupt(first).map_err(|_| "turn")?;
     let mut live = Live::new(
         source.clone(),
-        model,
+        None,
         VisionModel { llm_provider_id: 0, name: "probe".into(), code: "probe".into() },
     );
-    live.interrupt();
-    live.has_instruction = true;
+    live.replace_turn(version, false);
     d.live = Some(live);
     drop(d);
     let worker = Arc::new(input::Worker::new(source.clone()).map_err(|_| "worker")?);
@@ -508,11 +507,10 @@ mod desktop_grounding_probe {
                 d.session.ready(v).expect("session ready");
                 let mut live = Live::new(
                     target_source.clone(),
-                    DuplexModel { llm_provider_id: 0, name: "probe".into(), code: "probe".into() },
+                    None,
                     candidates[0].clone(),
                 );
                 live.current = Some(first_frame.clone());
-                live.has_instruction = true;
                 d.live = Some(live);
                 v
             };

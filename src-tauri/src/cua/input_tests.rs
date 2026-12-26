@@ -1,4 +1,5 @@
 use super::*;
+use crate::cua::source::Bounds;
 use windows_core::w;
 
 // No cursor or keyboard injection. The worker receives only the handle of a
@@ -52,6 +53,7 @@ fn test_cua_native_uia_only_own_edit() {
                 version: Version { turn_rev: 1, ..Version::default() },
                 deadline: Instant::now() + Duration::from_secs(3),
                 bounds: source.bounds().unwrap(),
+                foreground_allowed: Arc::new(AtomicBool::new(false)),
             };
             let target = Target::locate(&source, Some(&uia), [80, 60], &ticket).expect("artifact target");
             assert_eq!(target.root, handle);
@@ -88,4 +90,67 @@ fn test_cua_native_uia_only_own_edit() {
     let mut text = [0u16; 32];
     let len = unsafe { GetWindowTextW(edit.0, &mut text) };
     assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "测试421");
+}
+
+fn ticket_with(foreground_allowed: Arc<AtomicBool>) -> Ticket {
+    Ticket {
+        cancel: CancellationToken::new(),
+        epoch: Arc::new(AtomicU64::new(1)),
+        version: Version { turn_rev: 1, ..Version::default() },
+        deadline: Instant::now() + Duration::from_secs(3),
+        bounds: Bounds { x: 0, y: 0, width: 800, height: 600 },
+        foreground_allowed,
+    }
+}
+
+#[test]
+fn test_cua_foreground_gate_requires_authorization_then_verification() {
+    assert_eq!(foreground_gate(false, true), Err(FOREGROUND_REQUIRED));
+    assert_eq!(foreground_gate(false, false), Err(FOREGROUND_REQUIRED));
+    assert_eq!(foreground_gate(true, false), Err(FOREGROUND_UNVERIFIED));
+    assert_eq!(foreground_gate(true, true), Ok(()));
+    assert_eq!(Reply::Rejected(FOREGROUND_REQUIRED), Reply::Rejected("foreground_required"));
+    assert_eq!(Reply::Rejected(FOREGROUND_UNVERIFIED), Reply::Rejected("foreground_unverified"));
+}
+
+#[test]
+fn test_cua_foreground_flag_is_read_live_from_ticket() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let ticket = ticket_with(flag.clone());
+    assert!(ticket.valid());
+    assert!(!ticket.foreground_allowed());
+    flag.store(true, Ordering::SeqCst);
+    assert!(ticket.foreground_allowed());
+    // Cloned tickets share the same live authorization.
+    let clone = ticket.clone();
+    flag.store(false, Ordering::SeqCst);
+    assert!(!clone.foreground_allowed());
+}
+
+#[test]
+fn test_cua_permitted_guards_sensitive_labels_and_inputs() {
+    let action = |kind, value: Option<&str>, to| Action {
+        target_id: "t".into(),
+        kind,
+        value: value.map(str::to_owned),
+        to,
+    };
+    // Sensitive labels stay blocked for mutating actions, including typing.
+    for label in ["支付", "密码", "Password", "checkout", "验证码"] {
+        assert!(!permitted(&action(Kind::Click, None, None), label), "{label}");
+        assert!(!permitted(&action(Kind::Type, Some("春天"), None), label), "{label}");
+    }
+    // Ordinary confirmation labels and non-mutating hover are allowed.
+    assert!(permitted(&action(Kind::Click, None, None), "确认"));
+    assert!(permitted(&action(Kind::Move, None, None), "密码"));
+    // Control characters and overlong text are refused before any keystroke.
+    assert!(!permitted(&action(Kind::Type, Some("春天\r\n"), None), "搜索"));
+    assert!(!permitted(&action(Kind::Type, Some(""), None), "搜索"));
+    assert!(!permitted(&action(Kind::Type, Some(&"长".repeat(1025)), None), "搜索"));
+    // OS-level shortcuts are refused by the chord table, ordinary ones accepted.
+    assert!(!permitted(&action(Kind::Key, Some("Ctrl+Shift+Esc"), None), "搜索"));
+    assert!(!permitted(&action(Kind::Key, Some("Alt+Space"), None), "搜索"));
+    assert!(!permitted(&action(Kind::Key, Some("Win+R"), None), "搜索"));
+    assert!(permitted(&action(Kind::Key, Some("Enter"), None), "搜索"));
+    assert!(permitted(&action(Kind::Key, Some("Ctrl+A"), None), "搜索"));
 }

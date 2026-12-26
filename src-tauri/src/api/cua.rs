@@ -1,6 +1,6 @@
 //! Window-scoped commands for local desktop sharing.
 use crate::cua::{
-    is_overlay_label, live,
+    commands::Control, is_overlay_label, live,
     session::{Mark, Phase},
     source, windows, Expected, Layout, Runtime, BAR, HOST, OVERLAY, SOURCE, TEST,
 };
@@ -70,25 +70,24 @@ pub async fn cua_snapshot(window: WebviewWindow) -> Result<Value, String> {
 pub async fn cua_list_sources(window: WebviewWindow) -> Result<Value, String> {
     allow(&window, &[HOST])?;
     let app = window.app_handle();
-    let (model, duplex_err) = match crate::modelbest::configured(app) {
-        Ok(model) => (Some(model), None),
+    crate::onboarding::preset::refresh_inputs(app);
+    let (model, voice_error) = match crate::cua::voice::configured(app) {
+        Ok(model) => (model, None),
         Err(reason) => (None, Some(reason)),
     };
     let (vision_model, vision_err) = match crate::cua::vision::configured(app) {
         Ok(v) => (Some(v), None),
         Err(reason) => (None, Some(reason)),
     };
-    let model_error = match (duplex_err, vision_err) {
-        (Some(a), Some(b)) => Some(format!("{a}；{b}")),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    };
+    let model_error = vision_err;
+    #[cfg(not(windows))]
+    let artifacts: Vec<isize> = vec![];
+    #[cfg(windows)]
     let artifacts = ["artifact", "artifact_preview"]
         .iter()
         .filter_map(|label| app.get_webview_window(label)?.hwnd().ok().map(|hwnd| hwnd.0 as isize))
         .collect::<Vec<_>>();
-    let list = source::enumerate(&artifacts)?;
+    let list = tokio::task::spawn_blocking(move || source::enumerate(&artifacts)).await.map_err(|_| "读取共享范围失败")??;
     let mut choices: Vec<_> = list
         .iter()
         .map(|item| {
@@ -101,7 +100,7 @@ pub async fn cua_list_sources(window: WebviewWindow) -> Result<Value, String> {
         choices.push(json!({"id": SOURCE, "name": "本地测试窗口"}));
     }
     app.state::<Runtime>().0.lock().await.candidates = list;
-    Ok(json!({"sources": choices, "model": model, "visionModel": vision_model, "modelError": model_error}))
+    Ok(json!({"sources": choices, "model": model, "visionModel": vision_model, "modelError": model_error, "voiceError": voice_error, "localSpeech": crate::cua::speech::local_available()}))
 }
 
 #[tauri::command]
@@ -197,25 +196,25 @@ pub async fn cua_set_voice(
     if desktop.live.is_some() {
         allow(&window, &[BAR])?;
         if enabled && !desktop.session.voice {
+            let selected = desktop.live.as_ref().and_then(|live| live.model.clone());
+            if selected.is_none() && !crate::cua::speech::local_available() {
+                return Err("请先在总管家设置中选择语音模型".into());
+            }
             drop(desktop);
             let audio = Arc::new(crate::modelbest::audio::Audio::open().await?);
             desktop = runtime.0.lock().await;
             desktop.session.check(version, Phase::Active)?;
             let connection = desktop.live.as_mut().ok_or("协助已结束")?;
-            connection.restore_focus();
+            crate::cua::speech::launch(window.app_handle(), version, &audio, selected);
             connection.audio = Some(audio);
-            connection.has_instruction = true;
         } else if !enabled && desktop.session.voice {
             if let Some(connection) = desktop.live.as_mut() {
                 connection.audio = None;
-                connection.interrupt();
+                connection.transcript.clear();
             }
         }
     }
     desktop.session.set_voice(version, enabled)?;
-    if let Some(connection) = desktop.live.as_ref() {
-        connection.epoch.store(desktop.session.version.turn_rev, std::sync::atomic::Ordering::SeqCst);
-    }
     crate::cua::diagnostics::record(desktop.session.version, "voice", &[("enabled", enabled as u64)]);
     Ok(desktop.publish(window.app_handle()))
 }
@@ -233,24 +232,12 @@ pub async fn cua_submit_text(
     }
     let runtime = window.state::<Runtime>();
     let mut desktop = runtime.0.lock().await;
-    let version = desktop.session.interrupt(expected.version()?)?;
-    if let Some(connection) = desktop.live.as_mut() {
-        connection.barge_in_playback();
-        connection.restore_focus();
-        if let Some(audio) = &connection.audio {
-            audio.discard_input();
-        }
-        connection.epoch.store(version.turn_rev, std::sync::atomic::Ordering::SeqCst);
-        connection.pending_events.push_back((uuid::Uuid::new_v4().to_string(), text.to_owned()));
-        connection.has_instruction = true;
-        connection.notice.clear();
-        let wake = connection.wake.clone();
-        crate::cua::diagnostics::record(version, "text_submitted", &[]);
-        let state = desktop.publish(window.app_handle());
-        drop(desktop);
-        wake.notify_one();
-        return Ok(state);
+    if desktop.live.is_some() {
+        desktop.submit(expected.version()?, text)?;
+        crate::cua::diagnostics::record(desktop.session.version, "text_submitted", &[]);
+        return Ok(desktop.publish(window.app_handle()));
     }
+    let version = desktop.session.interrupt(expected.version()?)?;
     // Exact fixture commands only. Never forward this text to ordinary chat, logs or storage.
     let mark = match text {
         "圈出收件人和附件" => Some(Mark::TwoCircles),
@@ -268,10 +255,47 @@ pub async fn cua_stop_action(window: WebviewWindow, expected: Expected) -> Resul
     allow(&window, &[HOST, BAR, TEST])?;
     let runtime = window.state::<Runtime>();
     let mut desktop = runtime.0.lock().await;
-    let version = desktop.session.interrupt(expected.version()?)?;
-    if let Some(connection) = desktop.live.as_mut() {
-        connection.interrupt();
-        connection.epoch.store(version.turn_rev, std::sync::atomic::Ordering::SeqCst);
+    let expected = expected.version()?;
+    if desktop.live.is_some() {
+        let current = desktop.session.version;
+        if expected.session_id != current.session_id || expected.scope_epoch != current.scope_epoch {
+            return Err("共享范围已变化".into());
+        }
+        desktop.control_task(current, Control::Stop)?;
+    } else {
+        desktop.session.interrupt(expected)?;
+    }
+    Ok(desktop.publish(window.app_handle()))
+}
+
+#[tauri::command]
+pub async fn cua_control(window: WebviewWindow, expected: Expected, action: String) -> Result<Value, String> {
+    allow(&window, &[BAR, HOST])?;
+    let runtime = window.state::<Runtime>();
+    let mut desktop = runtime.0.lock().await;
+    let version = expected.version()?;
+    desktop.session.check(version, Phase::Active)?;
+    match action.as_str() {
+        "pause" => { desktop.control_task(version, Control::Pause)?; }
+        "resume" => { desktop.control_task(version, Control::Resume)?; }
+        "allow_foreground" | "revoke_foreground" => {
+            let live = desktop.live.as_mut().ok_or("请先开始共享")?;
+            let allow = action == "allow_foreground";
+            #[cfg(not(windows))]
+            if allow && crate::cua::portable::wayland() {
+                return Err("当前共享仅支持看屏，无法启用前台输入".into());
+            }
+            live.task.foreground.store(allow, std::sync::atomic::Ordering::SeqCst);
+            if allow && live.task.needs_foreground {
+                live.task.needs_foreground = false;
+                live.notice.clear();
+                if live.task.paused {
+                    desktop.control_task(version, Control::Resume)?;
+                }
+            }
+            desktop.session.seq += 1;
+        }
+        _ => return Err("无效的协助操作".into()),
     }
     Ok(desktop.publish(window.app_handle()))
 }
@@ -345,7 +369,7 @@ pub async fn cua_change_source(
     expected: Expected,
     source_id: String,
     additional_source_ids: Option<Vec<String>>,
-    duplex_model: String,
+    duplex_model: Option<String>,
     vision_model: Option<String>,
     conversation_id: i64,
 ) -> Result<Value, String> {
@@ -362,7 +386,7 @@ pub async fn cua_change_source(
         app,
         &source_id,
         additional_source_ids.as_deref().unwrap_or_default(),
-        Some(&duplex_model),
+        duplex_model.as_deref(),
         vision_model.as_deref(),
     )?;
     let previous = expected.version()?;

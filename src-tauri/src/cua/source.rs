@@ -11,39 +11,11 @@ use windows_core::BOOL;
 
 const CANDIDATE_TTL_SECS: u64 = 600;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Bounds {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
+pub use super::bounds::Bounds;
 
 impl Bounds {
     fn from_rect(r: RECT) -> Self {
         Self { x: r.left, y: r.top, width: r.right - r.left, height: r.bottom - r.top }
-    }
-
-    pub fn contains(self, x: i32, y: i32) -> bool {
-        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
-    }
-
-    pub fn union(self, other: Self) -> Self {
-        let x = self.x.min(other.x);
-        let y = self.y.min(other.y);
-        Self {
-            x,
-            y,
-            width: (self.x + self.width).max(other.x + other.width) - x,
-            height: (self.y + self.height).max(other.y + other.height) - y,
-        }
-    }
-
-    fn intersects(self, other: Self) -> bool {
-        self.x < other.x + other.width
-            && self.x + self.width > other.x
-            && self.y < other.y + other.height
-            && self.y + self.height > other.y
     }
 }
 

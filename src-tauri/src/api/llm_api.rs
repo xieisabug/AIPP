@@ -309,19 +309,13 @@ pub async fn get_llm_models(
     llm_provider_id: String,
 ) -> Result<Vec<LlmModel>, String> {
     let db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    crate::onboarding::preset::refresh_inputs(&app_handle);
     let models = db.get_llm_models(llm_provider_id).map_err(|e| e.to_string())?;
-    let provider_id_num =
-        models.first().map(|(_, _, llm_provider_id, _, _, _, _, _)| *llm_provider_id);
-    let provider_api_type = if let Some(provider_id_num) = provider_id_num {
-        Some(db.get_llm_provider(provider_id_num).map_err(|e| e.to_string())?.api_type)
-    } else {
-        None
-    };
-    let request_mode_map = if let Some(provider_id_num) = provider_id_num {
-        list_request_mode_map(&db, provider_id_num)?
-    } else {
-        HashMap::new()
-    };
+    let Some(provider_id) = models.first().map(|row| row.2) else { return Ok(Vec::new()) };
+    let api_type = db.get_llm_provider(provider_id).map_err(|e| e.to_string())?.api_type;
+    let rules = crate::db::model_inputs::ProviderInputs::load(&db, provider_id, &api_type)
+        .map_err(|e| e.to_string())?;
+    let request_mode_map = list_request_mode_map(&db, provider_id)?;
     let mut result = Vec::new();
     for (
         id,
@@ -335,8 +329,9 @@ pub async fn get_llm_models(
     ) in models
     {
         let saved = request_mode_map.get(&code);
-        let api_type = provider_api_type.as_deref().unwrap_or("");
-        let (available_modes, request_mode) = protocol_choice(&db, api_type, llm_provider_id, &code, saved)?;
+        let [vision_support, audio_support, video_support] =
+            rules.resolve(&code, [vision_support, audio_support, video_support]);
+        let (available_modes, request_mode) = protocol_choice(&db, &api_type, llm_provider_id, &code, saved)?;
         result.push(LlmModel {
             available_modes,
             id,
@@ -549,6 +544,12 @@ pub async fn fetch_model_list(
                 .map_err(|e| e.to_string())?;
             crate::sync::schedule_sync_after_local_change(&app_handle);
             emit_llm_provider_changed(&app_handle);
+            let rules = crate::db::model_inputs::ProviderInputs::load(&db, llm_provider_id, &llm_provider.api_type)
+                .map_err(|e| e.to_string())?;
+            for m in &mut result {
+                [m.vision_support, m.audio_support, m.video_support] =
+                    rules.resolve(&m.code, [m.vision_support, m.audio_support, m.video_support]);
+            }
             Ok(result)
         }
         Err(e) => {
@@ -582,6 +583,9 @@ pub async fn add_llm_model(
     tx.commit().map_err(|e| e.to_string())?;
     crate::sync::schedule_sync_after_local_change(&app_handle);
     emit_llm_provider_changed(&app_handle);
+    let [vision_support, audio_support, video_support] =
+        crate::db::model_inputs::ProviderInputs::load(&db, llm_provider_id, &llm_provider.api_type)
+            .map_err(|e| e.to_string())?.resolve(&code, [false; 3]);
     Ok(LlmModel {
         available_modes,
         id: 0,
@@ -589,9 +593,9 @@ pub async fn add_llm_model(
         llm_provider_id,
         code,
         description: code_str,
-        vision_support: false,
-        audio_support: false,
-        video_support: false,
+        vision_support,
+        audio_support,
+        video_support,
         request_mode,
     })
 }
@@ -623,6 +627,9 @@ pub struct ModelForSelect {
 
 #[derive(Serialize, Deserialize)]
 pub struct ModelForSelection {
+    // Round-trip discovery separately so selecting a suggestion cannot make it permanent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovered_inputs: Option<[bool; 3]>,
     pub name: String,
     pub code: String,
     pub description: String,
@@ -797,7 +804,7 @@ pub async fn probe_chat_model(app: tauri::AppHandle, provider_id: i64, model_cod
 
 fn preset_selection(models: Vec<LlmModel>) -> ModelSelectionResponse {
     let available_models = models.into_iter().map(|m| ModelForSelection {
-        is_selected: m.id != 0, code: m.code, name: m.name, description: m.description,
+        discovered_inputs: None, is_selected: m.id != 0, code: m.code, name: m.name, description: m.description,
         vision_support: m.vision_support, audio_support: m.audio_support, video_support: m.video_support,
         request_mode: m.request_mode, available_modes: m.available_modes,
     }).collect();
@@ -859,7 +866,7 @@ pub async fn preview_model_list(
         let mut missing = existing_model_codes.clone();
         let available_models = models.into_iter().map(|m| {
             let is_selected = missing.remove(&m.code);
-            ModelForSelection { code: m.code, name: m.name, description: m.description,
+            ModelForSelection { discovered_inputs: None, code: m.code, name: m.name, description: m.description,
                 vision_support: m.vision_support, audio_support: m.audio_support, video_support: m.video_support,
                 request_mode: m.request_mode, available_modes: m.available_modes, is_selected }
         }).collect();
@@ -900,6 +907,9 @@ pub async fn preview_model_list(
             let remote_model_codes: HashSet<String> =
                 models.iter().map(|model| model.id.to_string()).collect();
 
+            crate::onboarding::preset::refresh_inputs(&app_handle);
+            let rules = crate::db::model_inputs::ProviderInputs::load(&db, llm_provider_id, &llm_provider.api_type)
+                .map_err(|e| e.to_string())?;
             // 构建可选择的模型列表
             for model in &models {
                 let model_code = model.id.to_string();
@@ -913,14 +923,21 @@ pub async fn preview_model_list(
                     saved,
                 )?;
 
+                let discovered = [
+                    model.supports_input_modality(&Modality::Image),
+                    model.supports_input_modality(&Modality::Audio),
+                    model.supports_input_modality(&Modality::Video),
+                ];
+                let [vision_support, audio_support, video_support] = rules.resolve(&model_code, discovered);
                 available_models.push(ModelForSelection {
+                    discovered_inputs: Some(discovered),
                     available_modes,
                     name: model.name.to_string(),
                     code: model_code,
                     description: format!("Model: {}", model.name),
-                    vision_support: model.supports_input_modality(&Modality::Image),
-                    audio_support: model.supports_input_modality(&Modality::Audio),
-                    video_support: model.supports_input_modality(&Modality::Video),
+                    vision_support,
+                    audio_support,
+                    video_support,
                     request_mode,
                     is_selected,
                 });
@@ -1058,6 +1075,24 @@ pub async fn update_selected_models(
         video_support: model.video_support,
         request_mode: model.request_mode.clone(),
     }).collect::<Vec<_>>();
+    // A catalog refresh can omit supported modalities. Membership-only changes
+    // must retain the user's saved input flags for rows that already exist.
+    let mut models = models;
+    for (row, source) in models.iter_mut().zip(selected_models.iter().filter(|m| m.is_selected)) {
+        if let Some(raw) = source.discovered_inputs {
+            [row.vision_support, row.audio_support, row.video_support] = raw;
+        }
+    }
+    if selection_only == Some(true) {
+        let existing = db.get_llm_models(llm_provider_id.to_string()).map_err(|e| e.to_string())?;
+        let flags: HashMap<_, _> = existing.into_iter().map(|row| (row.3, (row.5, row.6))).collect();
+        for model in &mut models {
+            if let Some(&(vision, audio)) = flags.get(&model.code) {
+                model.vision_support = vision;
+                model.audio_support = audio;
+            }
+        }
+    }
     // The picker only edits membership. Its displayed default is not a user protocol preference.
     let save_modes = supports_request_mode && !(is_openai_http(&llm_provider.api_type) && selection_only == Some(true));
     db.replace_llm_models(llm_provider_id, &models, save_modes).map_err(|e| e.to_string())?;

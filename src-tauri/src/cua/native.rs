@@ -155,13 +155,16 @@ pub fn chord(value: &str) -> Option<Vec<VIRTUAL_KEY>> {
         _ => return None,
     };
     // Block OS-level traps only; allow ordinary app shortcuts like Ctrl+Enter, Alt+D, F1-F12.
-    if keys.contains(&VK_MENU) && matches!(vk, VK_TAB | VK_F4 | VK_ESCAPE) {
+    if keys.contains(&VK_MENU) && matches!(vk, VK_TAB | VK_F4 | VK_ESCAPE | VK_SPACE) {
         return None;
     }
     if keys.contains(&VK_CONTROL) && keys.contains(&VK_MENU) && vk == VK_DELETE {
         return None;
     }
     if keys.contains(&VK_CONTROL) && vk == VK_ESCAPE {
+        return None;
+    }
+    if keys.contains(&VK_CONTROL) && keys.contains(&VK_SHIFT) && vk == VK_ESCAPE {
         return None;
     }
     keys.push(vk);
@@ -288,7 +291,17 @@ pub fn pointer(
     };
     let saved = cursor_pos();
     let in_scope = |p| source.includes(p);
-    pointer_sequence(action, from, saved, desktop, valid, in_scope, user_took_over, dispatch)
+    pointer_sequence(
+        action,
+        from,
+        saved,
+        desktop,
+        valid,
+        in_scope,
+        user_took_over,
+        cursor_pos,
+        dispatch,
+    )
 }
 
 fn pointer_sequence(
@@ -299,6 +312,7 @@ fn pointer_sequence(
     valid: impl Fn() -> bool,
     in_scope: impl Fn([i32; 2]) -> bool,
     took_over: impl Fn([i32; 2]) -> bool,
+    cursor_now: impl Fn() -> Option<[i32; 2]>,
     mut dispatch: impl FnMut(&[INPUT]) -> bool,
 ) -> bool {
     if !valid() || !in_scope(from) {
@@ -308,12 +322,17 @@ fn pointer_sequence(
     let restore = saved.and_then(|p| movement(p, desktop));
     let button = |flag| mouse(flag, 0, 0, 0);
     let left = [button(MOUSEEVENTF_LEFTDOWN), button(MOUSEEVENTF_LEFTUP)];
+    // True only while the real cursor is still exactly where this action parked it.
+    // If the user moved their own mouse in between, never yank it back.
+    let parked = |expected: [i32; 2]| cursor_now().is_some_and(|p| p == expected);
     // Append cursor restoration inside the SAME atomic SendInput batch so the user's
     // real hardware mouse never visibly jumps away or fuses with the AI's virtual pointer.
-    let with_restore = |dispatch: &mut dyn FnMut(&[INPUT]) -> bool, base: &[INPUT]| -> bool {
+    let with_restore = |dispatch: &mut dyn FnMut(&[INPUT]) -> bool, base: &[INPUT], restore_ok: bool| -> bool {
         let mut batch = base.to_vec();
-        if let Some(back) = restore {
-            batch.push(back);
+        if restore_ok {
+            if let Some(back) = restore {
+                batch.push(back);
+            }
         }
         dispatch(&batch)
     };
@@ -325,23 +344,25 @@ fn pointer_sequence(
             }
             if let Some(back) = restore {
                 sleep(Duration::from_millis(30));
-                let _ = dispatch(&[back]);
+                if parked(from) {
+                    let _ = dispatch(&[back]);
+                }
             }
             true
         }
-        Kind::Click => with_restore(&mut dispatch, &[start, left[0], left[1]]),
+        Kind::Click => with_restore(&mut dispatch, &[start, left[0], left[1]], true),
         Kind::DoubleClick => {
-            if !dispatch(&[start, left[0], left[1]]) {
-                if let Some(back) = restore {
-                    let _ = dispatch(&[back]);
-                }
+            if !with_restore(&mut dispatch, &[start, left[0], left[1]], true) {
                 return false;
             }
             sleep(Duration::from_millis(35));
-            valid() && with_restore(&mut dispatch, &[start, left[0], left[1]])
+            // Between the two clicks the user may have taken the cursor back; abort rather than
+            // clicking under their cursor or pulling it back.
+            let free = saved.is_none_or(|s| parked(s));
+            valid() && free && with_restore(&mut dispatch, &[start, left[0], left[1]], true)
         }
-        Kind::RightClick => with_restore(&mut dispatch, &[start, button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)]),
-        Kind::MiddleClick => with_restore(&mut dispatch, &[start, button(MOUSEEVENTF_MIDDLEDOWN), button(MOUSEEVENTF_MIDDLEUP)]),
+        Kind::RightClick => with_restore(&mut dispatch, &[start, button(MOUSEEVENTF_RIGHTDOWN), button(MOUSEEVENTF_RIGHTUP)], true),
+        Kind::MiddleClick => with_restore(&mut dispatch, &[start, button(MOUSEEVENTF_MIDDLEDOWN), button(MOUSEEVENTF_MIDDLEUP)], true),
         Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight => {
             let axis = if matches!(action.kind, Kind::ScrollLeft | Kind::ScrollRight) {
                 MOUSEEVENTF_HWHEEL
@@ -349,7 +370,7 @@ fn pointer_sequence(
                 MOUSEEVENTF_WHEEL
             };
             let sign = if matches!(action.kind, Kind::ScrollUp | Kind::ScrollRight) { 1 } else { -1 };
-            with_restore(&mut dispatch, &[start, mouse(axis, sign * 360, 0, 0)])
+            with_restore(&mut dispatch, &[start, mouse(axis, sign * 360, 0, 0)], true)
         }
         Kind::Drag => {
             let Some(end) = action.to else { return false };
@@ -382,7 +403,8 @@ fn pointer_sequence(
                 ok
             });
             sleep(Duration::from_millis(25));
-            let released = with_restore(&mut dispatch, &[left[1]]);
+            // Always release the held button; restore the cursor only if it is still ours.
+            let released = with_restore(&mut dispatch, &[left[1]], parked(last));
             moved && released
         }
         _ => false,

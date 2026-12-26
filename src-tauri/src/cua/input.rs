@@ -4,23 +4,39 @@
 use super::{
     capture::{automation, Apartment},
     diagnostics as diag, native,
-    session::Version,
-    source::{self, Bounds, Source},
+    source::{self, Source},
 };
 use ::windows::Win32::{
     Foundation::{HWND, POINT},
     UI::{Accessibility::*, WindowsAndMessaging::*},
 };
-use serde::Deserialize;
-use std::{
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
+#[cfg(test)]
+use super::session::Version;
+#[cfg(test)]
+use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc};
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
+
+/// Reply code: the action needs OS-level (global) input, but foreground input
+/// has not been authorized for the current instruction.
+pub const FOREGROUND_REQUIRED: &str = "foreground_required";
+/// Reply code: foreground input was authorized, but the target window or its
+/// focus could not be verified at the moment of input, so nothing was sent.
+pub const FOREGROUND_UNVERIFIED: &str = "foreground_unverified";
+
+/// Decide whether global input may be used. Pure so both the action path and
+/// tests share the exact rule: authorization first, then verification.
+pub fn foreground_gate(allowed: bool, verified: bool) -> Result<(), &'static str> {
+    if !allowed {
+        return Err(FOREGROUND_REQUIRED);
+    }
+    if !verified {
+        return Err(FOREGROUND_UNVERIFIED);
+    }
+    Ok(())
+}
 
 pub fn foreground() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
@@ -59,127 +75,7 @@ pub(super) fn hit_window(source: &Source, [x, y]: [i32; 2]) -> Result<isize, &'s
     Ok(hwnd.0 as isize)
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Click,
-    DoubleClick,
-    RightClick,
-    MiddleClick,
-    Move,
-    Drag,
-    ScrollUp,
-    ScrollDown,
-    ScrollLeft,
-    ScrollRight,
-    Type,
-    Key,
-    Focus,
-}
-
-impl Kind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Click => "点击",
-            Self::DoubleClick => "双击",
-            Self::RightClick => "右击",
-            Self::MiddleClick => "中键点击",
-            Self::Move => "移动",
-            Self::Drag => "拖动",
-            Self::ScrollUp => "向上滚动",
-            Self::ScrollDown => "向下滚动",
-            Self::ScrollLeft => "向左滚动",
-            Self::ScrollRight => "向右滚动",
-            Self::Type => "输入",
-            Self::Key => "按键",
-            Self::Focus => "聚焦",
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct Action {
-    pub target_id: String,
-    pub kind: Kind,
-    pub value: Option<String>,
-    pub to: Option<[i32; 2]>,
-}
-
-/// Only block high-risk irreversible financial/credential actions by label;
-/// normal UI labels like "确认", "删除", "允许" are allowed during active supervision.
-pub fn permitted(action: &Action, name: &str) -> bool {
-    let lower = name.to_lowercase();
-    if !matches!(
-        action.kind,
-        Kind::Move | Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight
-    ) && [
-        "支付",
-        "付款",
-        "转账",
-        "永久删除",
-        "密码",
-        "验证码",
-        "购买",
-        "下单",
-        "password",
-        "payment",
-        "transfer",
-        "purchase",
-        "checkout",
-    ]
-    .iter()
-    .any(|s| lower.contains(s))
-    {
-        return false;
-    }
-    if (action.kind == Kind::Drag) != action.to.is_some() {
-        return false;
-    }
-    match action.kind {
-        Kind::Type => action
-            .value
-            .as_deref()
-            .is_some_and(|v| !v.is_empty() && v.chars().count() <= 1024 && !v.chars().any(char::is_control)),
-        Kind::Key => action.value.as_deref().is_some_and(|v| v.len() <= 40 && native::chord(v).is_some()),
-        _ => action.value.as_deref().is_none_or(str::is_empty),
-    }
-}
-
-#[derive(Clone)]
-pub struct Ticket {
-    pub cancel: CancellationToken,
-    pub epoch: Arc<AtomicU64>,
-    pub version: Version,
-    pub deadline: Instant,
-    pub bounds: Bounds,
-}
-
-impl Ticket {
-    pub fn check(&self) -> Result<(), &'static str> {
-        if self.cancel.is_cancelled() || self.epoch.load(Ordering::SeqCst) != self.version.turn_rev {
-            return Err("当前指令已结束或被新指令替换");
-        }
-        if Instant::now() >= self.deadline {
-            return Err("操作响应超时");
-        }
-        Ok(())
-    }
-
-    pub fn valid(&self) -> bool {
-        self.check().is_ok()
-    }
-}
-
-pub enum Request {
-    Locate([i32; 2]),
-    Act(Action),
-}
-
-pub enum Reply {
-    Located { id: String, name: String },
-    Status(&'static str),
-    Applied(&'static str),
-}
+pub use super::action::*;
 
 type Job = (Request, Ticket, oneshot::Sender<Reply>);
 pub struct Worker(mpsc::Sender<Job>);
@@ -236,6 +132,10 @@ struct Target {
     name: String,
     point: [i32; 2],
     root: isize,
+    pid: u32,
+    /// Process + process birth time of the target window; catches a closed
+    /// and reopened window reusing the same handle. `None` for AIPP artifacts.
+    identity: Option<(u32, u64)>,
     element: Option<IUIAutomationElement>,
     rev: u64,
     created: Instant,
@@ -318,15 +218,100 @@ impl Target {
             }
         }
         ticket.check()?;
+        let root_hwnd = HWND(root as _);
         Ok(Self {
             id: uuid::Uuid::new_v4().to_string(),
             name,
             point,
             root,
+            pid: source::pid(root_hwnd),
+            identity: source::identity(root_hwnd, &source.artifacts),
             element,
             rev: ticket.version.turn_rev,
             created: Instant::now(),
         })
+    }
+
+    /// Re-check the target right before acting: the window must still be the
+    /// same instance, the point must still hit it inside the shared scope, and
+    /// a known UIA element must still be attached, enabled and non-password.
+    unsafe fn verify(&self, source: &Source, uia: Option<&IUIAutomation>) -> bool {
+        let root = HWND(self.root as _);
+        if !IsWindow(Some(root)).as_bool() {
+            return false;
+        }
+        let same_window = match self.identity {
+            Some(id) => source::identity(root, &source.artifacts) == Some(id),
+            None => source::pid(root) == self.pid,
+        };
+        if !same_window || hit_window(source, self.point).ok() != Some(self.root) {
+            return false;
+        }
+        if let Some(el) = &self.element {
+            let Some(uia) = uia else { return false };
+            if !belongs_to_window(uia, el, root) {
+                return false;
+            }
+            let Ok(fresh) = uia.ElementFromPoint(POINT { x: self.point[0], y: self.point[1] }) else {
+                return false;
+            };
+            if fresh.CurrentIsPassword().is_ok_and(|b| b.as_bool())
+                || fresh.CurrentIsEnabled().is_ok_and(|b| !b.as_bool())
+                || !belongs_to_window(uia, &fresh, root)
+            {
+                return false;
+            }
+            if let (Ok(old), Ok(new)) = (el.CurrentControlType(), fresh.CurrentControlType()) {
+                if old != new || !uia.CompareElements(el, &fresh).is_ok_and(|b| b.as_bool()) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// Keyboard focus must be owned by the target window (and not a password
+    /// field) before any global keystroke is sent.
+    unsafe fn focus_verified(&self, uia: Option<&IUIAutomation>) -> bool {
+        if foreground() != self.root {
+            return false;
+        }
+        if let Some(uia) = uia {
+            let Ok(focused) = uia.GetFocusedElement() else { return false };
+            if focused.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
+                return false;
+            }
+            return belongs_to_window(uia, &focused, HWND(self.root as _));
+        }
+        false
+    }
+
+    /// Gate for every path that uses OS-level input (SendInput, SetFocus or
+    /// activating the window). Without explicit authorization nothing is sent;
+    /// with authorization the window is activated and must actually reach the
+    /// foreground before the caller may inject anything.
+    unsafe fn authorize_foreground(&self, ticket: &Ticket, kind: Kind) -> Result<(), Reply> {
+        if let Err(code) = foreground_gate(ticket.foreground_allowed(), true) {
+            diag::record(ticket.version, code, &[("action", kind as u64)]);
+            return Err(Reply::Rejected(code));
+        }
+        if foreground() != self.root {
+            diag::record(ticket.version, "request_focus", &[]);
+            let _ = SetForegroundWindow(HWND(self.root as _));
+            for _ in 0..6 {
+                if foreground() == self.root {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        match foreground_gate(ticket.foreground_allowed(), foreground() == self.root) {
+            Ok(()) => Ok(()),
+            Err(code) => {
+                diag::record(ticket.version, code, &[("action", kind as u64)]);
+                Err(Reply::Rejected(code))
+            }
+        }
     }
 
     unsafe fn act(
@@ -348,15 +333,20 @@ impl Target {
             return Err("桌面已锁定，无法操作");
         }
         let valid = || source::desktop_unlocked() && ticket.valid();
-        let visible_target = || valid() && hit(source, self.point) == Some(self.root);
+        let on_target = || valid() && self.verify(source, uia);
+        // Global input is additionally tied to the target still owning the foreground.
+        let fg_valid = || ticket.foreground_allowed() && on_target() && foreground() == self.root;
+        if !on_target() {
+            return Err("目标已被遮挡或已变化，请重新定位");
+        }
         let ok = Reply::Applied("已执行操作");
         let unknown = Reply::Status("已发送输入，请核对画面效果");
 
-        // Fast-path: native empty EDIT control supports UIA ValuePattern even without foreground focus.
+        // 1) Background UIA write: native empty EDIT control via ValuePattern, no focus change.
         if action.kind == Kind::Type {
             let value = action.value.as_deref().ok_or("缺少输入内容")?;
             if let Some(el) = &self.element {
-                if let Some(reply) = write_empty_edit(el, value, visible_target) {
+                if let Some(reply) = write_empty_edit(el, value, on_target) {
                     diag::record(ticket.version, "uia_set_value", &[]);
                     return Ok(match reply {
                         Reply::Status("已核对输入内容") => Reply::Applied("已核对输入内容"),
@@ -366,70 +356,117 @@ impl Target {
             }
         }
 
-        // If target window is not foreground, try activating it gently.
-        if foreground() != self.root && action.kind != Kind::Move {
-            diag::record(ticket.version, "request_focus", &[]);
-            let _ = SetForegroundWindow(HWND(self.root as _));
-            std::thread::sleep(Duration::from_millis(35));
+        // 2) Background UIA click: Invoke / Toggle / SelectionItem, no focus change, no cursor.
+        if action.kind == Kind::Click {
+            if let Some(el) = &self.element {
+                if let Some(reply) = background_click(el, ticket, on_target) {
+                    return Ok(reply);
+                }
+            }
+        }
+
+        // 3) Focus without stealing it: only when the target window already owns the foreground.
+        if action.kind == Kind::Focus && foreground() == self.root && self.focus_verified(uia) {
+            if let Some(el) = &self.element {
+                if el.SetFocus().is_ok() {
+                    return Ok(ok);
+                }
+            }
+        }
+
+        // 4) Everything below injects global input (SendInput / SetFocus / activation):
+        //    explicit authorization and verified target + foreground are mandatory.
+        if let Err(reply) = self.authorize_foreground(ticket, action.kind) {
+            return Ok(reply);
+        }
+        ticket.check()?;
+        if !on_target() {
+            return Err("目标已被遮挡或已变化，请重新定位");
         }
 
         match action.kind {
             Kind::Focus => {
                 if let Some(el) = &self.element {
-                    if el.SetFocus().is_ok() {
+                    if self.focus_verified(uia) && el.SetFocus().is_ok() {
                         return Ok(ok);
                     }
                 }
-                let click = Action { target_id: self.id, kind: Kind::Click, value: None, to: None };
-                return Ok(if native::pointer(&click, source, self.point, valid) { ok } else { unknown });
+                let click = Action { target_id: self.id.clone(), kind: Kind::Click, value: None, to: None };
+                return Ok(if native::pointer(&click, source, self.point, fg_valid) { ok } else { unknown });
             }
             Kind::Type => {
-                // Visual-first typing: focus the target input (Win32, Electron, Chrome, Monaco,
-                // custom web controls) only if it does not already hold keyboard focus so a
-                // preceding Ctrl+A selection is preserved, verify it isn't a password box, then type.
+                // Visual-first typing: focus the target input only if it does not already hold
+                // keyboard focus so a preceding Ctrl+A selection is preserved, verify the focus
+                // is on the target window and not a password box, then type.
                 let already_focused = self
                     .element
                     .as_ref()
                     .is_some_and(|el| el.CurrentHasKeyboardFocus().is_ok_and(|b| b.as_bool()));
                 if !already_focused {
                     let click = Action { target_id: self.id.clone(), kind: Kind::Click, value: None, to: None };
-                    let _ = native::pointer(&click, source, self.point, valid);
+                    if !native::pointer(&click, source, self.point, fg_valid) {
+                        return Ok(unknown);
+                    }
                     std::thread::sleep(Duration::from_millis(40));
                 }
                 if is_focused_password(uia) {
                     return Err("密码框需要手动操作");
                 }
+                if !self.focus_verified(uia) {
+                    diag::record(ticket.version, FOREGROUND_UNVERIFIED, &[("action", action.kind as u64)]);
+                    return Ok(Reply::Rejected(FOREGROUND_UNVERIFIED));
+                }
                 diag::record(ticket.version, "keyboard", &[]);
-                return Ok(if native::keyboard(action, valid) { ok } else { unknown });
+                return Ok(if native::keyboard(action, fg_valid) { ok } else { unknown });
             }
             Kind::Key => {
                 if is_focused_password(uia) {
                     return Err("密码框需要手动操作");
                 }
-                diag::record(ticket.version, "keyboard", &[]);
-                return Ok(if native::keyboard(action, valid) { ok } else { unknown });
-            }
-            Kind::Click => {
-                // Prefer cursor-less UIA InvokePattern for native/web buttons so clicking
-                // does not touch the user's real hardware mouse cursor at all.
-                if let Some(el) = &self.element {
-                    if let Ok(invoke) =
-                        el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                    {
-                        if visible_target() && invoke.Invoke().is_ok() {
-                            diag::record(ticket.version, "uia_invoke", &[]);
-                            return Ok(ok);
-                        }
-                    }
+                if !self.focus_verified(uia) {
+                    diag::record(ticket.version, FOREGROUND_UNVERIFIED, &[("action", action.kind as u64)]);
+                    return Ok(Reply::Rejected(FOREGROUND_UNVERIFIED));
                 }
+                diag::record(ticket.version, "keyboard", &[]);
+                return Ok(if native::keyboard(action, fg_valid) { ok } else { unknown });
             }
             _ => {}
         }
 
         diag::record(ticket.version, "pointer", &[]);
-        let submitted = native::pointer(action, source, self.point, valid);
+        let submitted = native::pointer(action, source, self.point, fg_valid);
         Ok(if submitted { ok } else { unknown })
     }
+}
+
+/// Cursor-less click via UIA patterns so no real mouse event or focus change occurs.
+unsafe fn background_click(
+    element: &IUIAutomationElement,
+    ticket: &Ticket,
+    visible: impl FnOnce() -> bool,
+) -> Option<Reply> {
+    if !visible() {
+        return None;
+    }
+    if let Ok(invoke) = element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+        if invoke.Invoke().is_ok() {
+            diag::record(ticket.version, "uia_invoke", &[]);
+            return Some(Reply::Applied("已执行操作"));
+        }
+    }
+    if let Ok(toggle) = element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+        if toggle.Toggle().is_ok() {
+            diag::record(ticket.version, "uia_toggle", &[]);
+            return Some(Reply::Applied("已执行操作"));
+        }
+    }
+    if let Ok(select) = element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+        if select.Select().is_ok() {
+            diag::record(ticket.version, "uia_select", &[]);
+            return Some(Reply::Applied("已执行操作"));
+        }
+    }
+    None
 }
 
 unsafe fn write_empty_edit(

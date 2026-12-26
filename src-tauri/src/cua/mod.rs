@@ -1,15 +1,34 @@
 //! Desktop sharing is started only from a local Butler private conversation.
+mod action;
+mod frame;
+mod bounds;
+#[cfg(windows)]
 mod capture;
+#[cfg(any(not(windows), test))]
+pub(crate) mod portable;
+#[cfg(not(windows))]
+pub(crate) use portable::{capture, input, native, source, ui_tree};
+pub(crate) mod commands;
+mod task;
+mod execution;
+mod dispatch;
+pub(crate) mod speech;
+mod observe;
 pub(crate) mod diagnostics;
 mod geometry;
+#[cfg(windows)]
 mod input;
 pub mod live;
+#[cfg(windows)]
 mod native;
 pub mod session;
+#[cfg(windows)]
 pub mod source;
 mod tools;
+#[cfg(windows)]
 mod ui_tree;
 pub mod vision;
+pub mod voice;
 pub mod windows;
 
 use serde::Deserialize;
@@ -98,6 +117,10 @@ impl Desktop {
             Phase::Disconnected => "disconnected",
             Phase::Ending => "ending",
         };
+        #[cfg(windows)]
+        let view_only = false;
+        #[cfg(not(windows))]
+        let view_only = portable::wayland();
         let notice = self.live.as_ref().map(|l| {
             if let Some(paused) = &l.paused_notice {
                 paused.as_str()
@@ -112,7 +135,21 @@ impl Desktop {
             "sourceId": s.owner.map(|_| self.live.as_ref().map_or(SOURCE, |l| l.source.id.as_str())),
             "sourceName": self.live.as_ref().map(|l| &l.source.name),
             "notice": notice,
-            "providerId": self.live.as_ref().map(|l| l.model.llm_provider_id),
+            "taskPaused": self.live.as_ref().is_some_and(|l| l.task.paused),
+            "taskRunning": self.live.as_ref().is_some_and(|l| l.task.running || l.task.queued.is_some()),
+            "viewOnly": view_only,
+            "foregroundAllowed": self.live.as_ref().is_some_and(|l| l.task.foreground.load(std::sync::atomic::Ordering::SeqCst)),
+            "foregroundNeeded": self.live.as_ref().is_some_and(|l| l.task.needs_foreground),
+            "stepCount": self.live.as_ref().map_or(0, |l| l.sequence.steps),
+            "visionCalls": self.live.as_ref().map_or(0, |l| l.vision_calls),
+            "progress": self.live.as_ref().map(|l| {
+                if l.paused_notice.is_some() || l.task.needs_foreground || !l.task.running && !l.notice.is_empty() {
+                    notice.unwrap_or_default()
+                } else { &l.task.progress }
+            }),
+            "providerId": self.live.as_ref().and_then(|l| l.model.as_ref().map(|m| m.llm_provider_id)),
+            "voiceAvailable": self.live.as_ref().is_none_or(|l| l.model.is_some() || speech::local_available()),
+            "transcript": self.live.as_ref().map(|l| &l.transcript),
             "visionModel": self.live.as_ref().map(|l| &l.vision.name),
         })
     }
@@ -163,6 +200,22 @@ impl Desktop {
                         .cloned()
                         .collect();
                     event["shapes"] = Value::Array(filtered);
+                }
+            }
+            // A single pointer stays visible between actions. The short-lived
+            // ripple and caption expire independently from its resting position.
+            if self.session.phase == Phase::Active && live.current.is_some()
+                && live.paused_notice.is_none() && !live.ink.as_ref().is_some_and(|ink| ink["primary"].is_object())
+            {
+                if let Some(bounds) = area {
+                    let point = live.task.last_point.map(|(_, pt)| pt)
+                        .filter(|pt| self.overlay_regions.iter().any(|(_, b, _)| b.contains(pt[0], pt[1])));
+                    let resting = point.or_else(|| (label == OVERLAY).then_some([
+                        bounds.x + bounds.width / 3, bounds.y + bounds.height / 3,
+                    ]));
+                    if let Some([x, y]) = resting.filter(|pt| bounds.contains(pt[0], pt[1])) {
+                        event["primary"] = json!({"targetId":"assistant","x":x,"y":y});
+                    }
                 }
             }
             event["message"] = json!(live.message);

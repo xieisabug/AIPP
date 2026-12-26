@@ -1,6 +1,8 @@
 //! WGC and D3D stay on a dedicated MTA. High-quality area-averaged downsampling
 //! preserves UI text sharpness, and JPEG/Base64 encoding is deferred until upload.
-use super::source::{Bounds, CaptureState, Source};
+#[cfg(test)]
+use super::source::Bounds;
+use super::source::{CaptureState, Source};
 use ::windows::{
     Graphics::{
         Capture::*,
@@ -20,9 +22,8 @@ use ::windows::{
         UI::Accessibility::{CUIAutomation, IUIAutomation},
     },
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{
-    sync::{Arc, OnceLock},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -48,164 +49,7 @@ pub fn automation() -> Result<IUIAutomation, String> {
         .map_err(|_| "无法启动 Windows 控件检查".into())
 }
 
-pub const FRAME_W: i32 = 1280;
-pub const FRAME_H: i32 = 720;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Transform {
-    pub bounds: Bounds,
-    pub width: i32,
-    pub height: i32,
-    pub left: i32,
-    pub top: i32,
-}
-
-impl Transform {
-    pub fn new(bounds: Bounds) -> Result<Self, String> {
-        if bounds.width < 16 || bounds.height < 16 || bounds.width > 16384 || bounds.height > 16384 {
-            return Err("共享区域尺寸无效".into());
-        }
-        let k = (FRAME_W as f64 / bounds.width as f64).min(FRAME_H as f64 / bounds.height as f64);
-        let width = (k * bounds.width as f64).round().max(1.) as i32;
-        let height = (k * bounds.height as f64).round().max(1.) as i32;
-        Ok(Self {
-            bounds,
-            width,
-            height,
-            left: (FRAME_W - width) / 2,
-            top: (FRAME_H - height) / 2,
-        })
-    }
-
-    // Project edges using the inverse of point(). A shared edge belongs
-    // to exactly one monitor even when the desktop is not evenly divisible.
-    fn tile(&self, bounds: Bounds) -> Result<Self, String> {
-        let project = |value: i32, origin: i32, extent: i32, pixels: i32| {
-            ((value - origin) * pixels + extent - 1) / extent
-        };
-        let x = |v| project(v, self.bounds.x, self.bounds.width, self.width);
-        let y = |v| project(v, self.bounds.y, self.bounds.height, self.height);
-        let width = x(bounds.x + bounds.width) - x(bounds.x);
-        let height = y(bounds.y + bounds.height) - y(bounds.y);
-        if width <= 0
-            || height <= 0
-            || !self.bounds.contains(bounds.x, bounds.y)
-            || !self.bounds.contains(bounds.x + bounds.width - 1, bounds.y + bounds.height - 1)
-        {
-            return Err("无法映射所选显示器".into());
-        }
-        Ok(Self { bounds, width, height, left: self.left + x(bounds.x), top: self.top + y(bounds.y) })
-    }
-
-    pub fn point(&self, [x, y]: [i32; 2]) -> Option<[i32; 2]> {
-        if !(self.left..self.left + self.width).contains(&x)
-            || !(self.top..self.top + self.height).contains(&y)
-        {
-            return None;
-        }
-        Some([
-            self.bounds.x + (x - self.left) * self.bounds.width / self.width,
-            self.bounds.y + (y - self.top) * self.bounds.height / self.height,
-        ])
-    }
-
-    /// Map MiniCPM-o native normalized [0..1000, 0..1000] image coordinates to physical desktop pixels.
-    pub fn norm_point(&self, [nx, ny]: [f64; 2]) -> Option<[i32; 2]> {
-        if !nx.is_finite() || !ny.is_finite() || !(0.0..=1000.0).contains(&nx) || !(0.0..=1000.0).contains(&ny) {
-            return None;
-        }
-        let ix = (nx / 1000.0 * FRAME_W as f64).clamp(self.left as f64, (self.left + self.width) as f64 - 0.001);
-        let iy = (ny / 1000.0 * FRAME_H as f64).clamp(self.top as f64, (self.top + self.height) as f64 - 0.001);
-        let px = self.bounds.x + ((ix - self.left as f64) / self.width as f64 * self.bounds.width as f64).round() as i32;
-        let py = self.bounds.y + ((iy - self.top as f64) / self.height as f64 * self.bounds.height as f64).round() as i32;
-        Some([
-            px.clamp(self.bounds.x, self.bounds.x + self.bounds.width - 1),
-            py.clamp(self.bounds.y, self.bounds.y + self.bounds.height - 1),
-        ])
-    }
-
-    /// Map MiniCPM-o native normalized [x, y, w, h] (0..1000 scale) to physical desktop pixels.
-    pub fn norm_rect(&self, [nx, ny, nw, nh]: [f64; 4]) -> Option<[i32; 4]> {
-        if !nx.is_finite() || !ny.is_finite() || !nw.is_finite() || !nh.is_finite() || nw <= 0.0 || nh <= 0.0 {
-            return None;
-        }
-        let x0 = nx.clamp(0.0, 999.0);
-        let y0 = ny.clamp(0.0, 999.0);
-        let x1 = (nx + nw).clamp(x0 + 1.0, 1000.0);
-        let y1 = (ny + nh).clamp(y0 + 1.0, 1000.0);
-        let [l, t] = self.norm_point([x0, y0])?;
-        let ix1 = (x1 / 1000.0 * FRAME_W as f64).clamp(self.left as f64, (self.left + self.width) as f64);
-        let iy1 = (y1 / 1000.0 * FRAME_H as f64).clamp(self.top as f64, (self.top + self.height) as f64);
-        let r = self.bounds.x + ((ix1 - self.left as f64) / self.width as f64 * self.bounds.width as f64).round() as i32;
-        let b = self.bounds.y + ((iy1 - self.top as f64) / self.height as f64 * self.bounds.height as f64).round() as i32;
-        (r > l && b > t).then_some([l, t, r - l, b - t])
-    }
-
-    pub fn rect(&self, [x, y, w, h]: [i32; 4]) -> Option<[i32; 4]> {
-        let [l, t] = self.point([x, y])?;
-        if w <= 0
-            || h <= 0
-            || w > FRAME_W
-            || h > FRAME_H
-            || x + w > self.left + self.width
-            || y + h > self.top + self.height
-        {
-            return None;
-        }
-        let r = self.bounds.x + (x + w - self.left) * self.bounds.width / self.width;
-        let b = self.bounds.y + (y + h - self.top) * self.bounds.height / self.height;
-        (r > l && b > t).then_some([l, t, r - l, b - t])
-    }
-}
-
-pub struct Frame {
-    pixels: Option<Arc<image::RgbImage>>,
-    jpeg_cache: OnceLock<String>,
-    pub transform: Transform,
-    pub sampled: Instant,
-    pub signature: Vec<u8>,
-}
-
-impl Frame {
-    pub fn from_pixels(pixels: image::RgbImage, transform: Transform, sampled: Instant) -> Self {
-        let signature = pixels.as_raw().chunks_exact(48).map(|p| p[1]).collect();
-        Self {
-            pixels: Some(Arc::new(pixels)),
-            jpeg_cache: OnceLock::new(),
-            transform,
-            sampled,
-            signature,
-        }
-    }
-
-    pub fn from_jpeg(jpeg: String, transform: Transform, sampled: Instant, signature: Vec<u8>) -> Self {
-        let cache = OnceLock::new();
-        let _ = cache.set(jpeg);
-        Self { pixels: None, jpeg_cache: cache, transform, sampled, signature }
-    }
-
-    /// Lazily encodes the 640×360 RGB image to Base64 JPEG once on first upload.
-    pub fn jpeg(&self) -> Result<&str, String> {
-        if let Some(cached) = self.jpeg_cache.get() {
-            return Ok(cached.as_str());
-        }
-        let pixels = self.pixels.as_ref().ok_or("画面数据不可用")?;
-        let mut bytes = Vec::with_capacity(32 * 1024);
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 88)
-            .encode_image(pixels.as_ref())
-            .map_err(|_| "无法编码共享画面")?;
-        let encoded = STANDARD.encode(bytes);
-        let _ = self.jpeg_cache.set(encoded);
-        Ok(self.jpeg_cache.get().map(String::as_str).unwrap_or(""))
-    }
-}
-
-#[derive(Clone)]
-pub enum CaptureUpdate {
-    Waiting,
-    Frame(Arc<Frame>),
-    Paused(&'static str),
-}
+pub use super::frame::*;
 
 struct Capture {
     pool: Direct3D11CaptureFramePool,
@@ -416,6 +260,7 @@ impl Tile {
     }
 
     fn poll(&mut self, source: &Source) -> Result<bool, String> {
+        let sampled = Instant::now();
         let mut latest = None;
         for _ in 0..3 {
             let Ok(next) = self.device.pool.TryGetNextFrame() else { break };
@@ -443,7 +288,7 @@ impl Tile {
             // Wait for non-empty content instead of tearing down the whole session.
             return Ok(false);
         }
-        self.picture = Some((rgb, Instant::now()));
+        self.picture = Some((rgb, sampled));
         Ok(true)
     }
 }
@@ -491,7 +336,7 @@ fn run(
         }
         let resumed = paused_reason.take().is_some();
         let map = Transform::new(bounds)?;
-        if previous != Some(bounds) {
+        if resumed || previous != Some(bounds) {
             tiles.clear();
             for item in source.tiles() {
                 let item_bounds = item.tile_bounds().unwrap_or(bounds);
@@ -503,7 +348,7 @@ fn run(
         for (tile, item) in tiles.iter_mut().zip(source.tiles()) {
             changed |= tile.poll(item)?;
         }
-        if changed || resumed {
+        if changed {
             let mut rgb = image::RgbImage::new(FRAME_W as u32, FRAME_H as u32);
             let mut complete = !tiles.is_empty();
             for tile in &tiles {
@@ -514,7 +359,11 @@ fn run(
                 paint_tile(&mut rgb, picture, tile.map);
             }
             if complete && !cancel.is_cancelled() && !uia.as_ref().is_some_and(is_password_focused) {
-                let frame = Arc::new(Frame::from_pixels(rgb, map, Instant::now()));
+                let mut picture = Frame::from_pixels(rgb, map, Instant::now());
+                picture.samples = tiles.iter().filter_map(|tile| {
+                    tile.picture.as_ref().map(|(_, at)| (tile.map.bounds, *at))
+                }).collect();
+                let frame = Arc::new(picture);
                 let _ = tx.send_replace(Ok(CaptureUpdate::Frame(frame)));
             }
         }

@@ -1,23 +1,131 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { Mic } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { expected, useCua, type CuaState } from "@/components/butler/cua/useCua";
+import {
+    Keyboard,
+    Mic,
+    MonitorOff,
+    MicOff,
+    SendHorizontal,
+    ShieldAlert,
+    X,
+} from "lucide-react";
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useRef,
+    useState,
+    type FormEvent,
+    type KeyboardEvent,
+    type MouseEvent,
+    type PointerEvent,
+} from "react";
+import {
+    expected,
+    useCua,
+    type CuaControlAction,
+    type CuaState,
+} from "@/components/butler/cua/useCua";
 import "./cua.css";
 
+export const BAR_MIN_WIDTH = 56;
+export const BAR_MAX_WIDTH = 720;
+const MAX_TEXT_LENGTH = 120;
 const wave = [9, 17, 24, 14, 27, 19, 11, 22, 29, 18, 10, 16, 8];
 
-// Snap native window once per target state width (56px idle mic, 141px live voice).
+export function clampBarWidth(width: number): number {
+    if (!Number.isFinite(width)) return BAR_MIN_WIDTH;
+    return Math.max(BAR_MIN_WIDTH, Math.min(BAR_MAX_WIDTH, Math.ceil(width)));
+}
+
+function visualUnits(text: string): number {
+    let units = 0;
+    for (const ch of text) {
+        units += ch.charCodeAt(0) > 0x7f ? 1.0 : 0.6;
+    }
+    return units;
+}
+
+export function formatProgress(state?: CuaState): { label: string; title: string } {
+    if (!state) return { label: "", title: "" };
+    const progress = state.progress?.trim() ?? "";
+    const steps = state.stepCount ?? 0;
+    const vision = state.visionCalls ?? 0;
+    let label = "";
+    if (progress) {
+        label = steps > 0 && !progress.includes("步") ? `${progress} · ${steps}步` : progress;
+    } else if (state.taskPaused) {
+        label = steps > 0 ? `已暂停 · ${steps}步` : "已暂停";
+    } else if (state.taskRunning) {
+        label = steps > 0 ? `执行中 · ${steps}步` : "执行中";
+    } else if (steps > 0) {
+        label = `已完成 ${steps}步`;
+    } else if (state.viewOnly) {
+        label = "仅看屏";
+    } else if (vision > 0) {
+        label = `视觉 ${vision}次`;
+    }
+
+    const parts = [
+        state.transcript ? "识别到的指令 · " + state.transcript : "",
+        progress || (state.taskPaused ? "任务已暂停" : state.taskRunning ? "任务执行中" : ""),
+        steps > 0 ? `已执行 ${steps} 步` : "",
+        vision > 0 ? `视觉调用 ${vision} 次` : "",
+    ].filter(Boolean);
+    return { label, title: parts.join(" · ") || label };
+}
+
+export function estimateBarWidth(params: {
+    phase?: CuaState["phase"];
+    hasError: boolean;
+    live: boolean;
+    promptOpen: boolean;
+    foregroundAllowed: boolean;
+    foregroundNeeded: boolean;
+    statusLabel: string;
+    recoverText: string;
+    hasState: boolean;
+}): number {
+    if (params.phase === "connecting") {
+        return 236;
+    }
+    if (params.hasError || params.phase === "disconnected") {
+        const textWidth = Math.min(240, Math.max(88, Math.ceil(visualUnits(params.recoverText) * 13)));
+        const buttons = 76 + (params.hasState ? 44 : 0) + (params.live ? 44 : 0);
+        return clampBarWidth(44 + textWidth + buttons);
+    }
+    if (params.phase !== "active") {
+        return BAR_MIN_WIDTH;
+    }
+    const parts: number[] = [];
+    parts.push(params.live ? 108 : 40);
+    parts.push(params.promptOpen ? 224 : 36);
+    if (params.statusLabel) {
+        const statusWidth = Math.min(184, Math.max(66, Math.ceil(visualUnits(params.statusLabel) * 12.5) + 22));
+        parts.push(statusWidth);
+    }
+    if (!params.foregroundAllowed && params.foregroundNeeded) {
+        parts.push(96);
+    }
+    parts.push(36);
+
+    const gaps = Math.max(0, parts.length - 1) * 4;
+    const total = 14 + gaps + parts.reduce((sum, item) => sum + item, 0);
+    return clampBarWidth(total);
+}
+
+// Snap native window once per target state width (56px..720px).
 function useBarWidth(target: number, onError: (error: string) => void) {
-    const width = useRef(56);
+    const width = useRef(BAR_MIN_WIDTH);
     const inFlight = useRef<Promise<void>>(Promise.resolve());
     useEffect(() => {
         let disposed = false;
-        if (target === width.current) return;
+        const clamped = clampBarWidth(target);
+        if (clamped === width.current) return;
         const run = inFlight.current.then(async () => {
-            if (disposed || target === width.current) return;
-            await invoke<void>("cua_bar_width", {width: target});
-            width.current = target;
+            if (disposed || clamped === width.current) return;
+            await invoke<void>("cua_bar_width", { width: clamped });
+            width.current = clamped;
         }).catch(e => {
             if (!disposed) onError(String(e));
         });
@@ -26,65 +134,342 @@ function useBarWidth(target: number, onError: (error: string) => void) {
     }, [target, onError]);
 }
 
+function noFocusProps() {
+    return {
+        onPointerDown: (e: PointerEvent<HTMLButtonElement>) => e.currentTarget.setPointerCapture?.(e.pointerId),
+        onMouseDown: (e: MouseEvent<HTMLButtonElement>) => e.preventDefault(),
+    };
+}
+
 export default function CuaBarWindow() {
-    const {state, accept, error, setError, retry} = useCua();
+    const { state, accept, error, setError, retry } = useCua();
     const pending = useRef(false);
+    const inputRef = useRef<HTMLInputElement>(null);
+    const contentRef = useRef<HTMLDivElement>(null);
+
+    const [level, setLevel] = useState(0);
+    const [promptOpen, setPromptOpen] = useState(false);
+    const [draft, setDraft] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
+
     const disconnected = state?.phase === "disconnected";
     const live = state?.voice === true;
     const connecting = state?.phase === "connecting";
-    const [level, setLevel] = useState(0);
+    const active = state?.phase === "active";
+    const taskPaused = state?.taskPaused === true;
+    const taskRunning = state?.taskRunning === true;
+    const foregroundAllowed = state?.foregroundAllowed === true;
+    const foregroundNeeded = state?.foregroundNeeded === true;
+    const { label: progressLabel, title: statusTitle } = formatProgress(state);
+    const [heard, setHeard] = useState("");
+    const transcript = live ? state?.transcript?.trim() : "";
+    useEffect(() => {
+        setHeard(transcript || "");
+        if (!transcript) return;
+        const timer = window.setTimeout(() => setHeard(""), 2200);
+        return () => window.clearTimeout(timer);
+    }, [transcript]);
+    const statusLabel = heard && live && taskRunning && !foregroundNeeded && !taskPaused
+        ? "听到「" + heard + "」" : progressLabel;
+    const recoverText = error || state?.notice || "连接已断开";
+
+    useEffect(() => {
+        if (!active) {
+            setPromptOpen(false);
+        }
+    }, [active]);
+
+    useEffect(() => {
+        if (promptOpen) {
+            inputRef.current?.focus();
+        }
+    }, [promptOpen]);
 
     useEffect(() => {
         if (!live || !state?.sourceName) return;
         let closed = false;
-        const listen = getCurrentWebviewWindow().listen<{sessionId: string; level: number}>("cua:level", ({payload}) => {
+        const listen = getCurrentWebviewWindow().listen<{ sessionId: string; level: number }>("cua:level", ({ payload }) => {
             if (!closed && payload.sessionId === state.sessionId) setLevel(payload.level);
         });
         return () => { closed = true; void listen.then(off => off()); };
     }, [live, state?.sessionId, state?.sourceName]);
 
-    const width = connecting ? 236 : error ? 340 : disconnected ? 340 : live ? 141 : 56;
-    useBarWidth(width, setError);
+    const fallbackWidth = estimateBarWidth({
+        phase: state?.phase,
+        hasError: Boolean(error),
+        live,
+        promptOpen,
+        foregroundAllowed,
+        foregroundNeeded,
+        statusLabel,
+        recoverText,
+        hasState: Boolean(state),
+    });
 
-    async function send(command: "cua_set_voice" | "cua_reconnect" | "cua_end") {
-        if (!state || pending.current) return;
+    const measureContent = useCallback(() => {
+        const node = contentRef.current;
+        if (!node) {
+            setMeasuredWidth(null);
+            return;
+        }
+        const children = Array.from(node.children) as HTMLElement[];
+        if (children.length === 0) {
+            setMeasuredWidth(null);
+            return;
+        }
+        const isRecover = connecting || Boolean(error) || disconnected;
+        const gap = isRecover ? 8 : 4;
+        let sum = 0;
+        let anyMeasured = false;
+        for (const child of children) {
+            const rectW = Math.ceil(child.getBoundingClientRect().width);
+            const scrollW = Math.ceil(child.scrollWidth);
+            let natural = Math.max(rectW, scrollW);
+            if (natural > 0) anyMeasured = true;
+            if (child.classList.contains("cua-prompt")) {
+                natural = Math.max(224, natural);
+            } else if (child.classList.contains("cua-status")) {
+                natural = Math.min(184, natural);
+            } else if (isRecover && child.tagName === "SPAN") {
+                natural = Math.min(260, Math.max(88, natural));
+            }
+            sum += natural;
+        }
+        if (!anyMeasured) {
+            setMeasuredWidth(null);
+            return;
+        }
+        const extra = isRecover ? 34 : 14;
+        setMeasuredWidth(clampBarWidth(sum + Math.max(0, children.length - 1) * gap + extra));
+    }, [connecting, error, disconnected]);
+
+    useLayoutEffect(() => {
+        measureContent();
+        const node = contentRef.current;
+        if (!node || typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(() => measureContent());
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, [
+        measureContent,
+        state?.phase,
+        live,
+        promptOpen,
+        taskPaused,
+        foregroundAllowed,
+        foregroundNeeded,
+        statusLabel,
+        recoverText,
+    ]);
+
+    const targetWidth = measuredWidth ?? fallbackWidth;
+    useBarWidth(targetWidth, setError);
+
+    async function runCommand(invokeFn: () => Promise<CuaState>) {
+        if (!state || pending.current) return false;
         pending.current = true;
+        setBusy(true);
+        setError("");
         try {
-            const args = command === "cua_set_voice" ? {enabled: !live} : {};
-            const next = await invoke<CuaState>(command, {expected: expected(state), ...args});
+            const next = await invokeFn();
             accept(next);
+            return true;
         } catch (e) {
             setError(String(e));
+            return false;
         } finally {
+            setBusy(false);
             pending.current = false;
         }
     }
 
-    const stopVoice = live && <button className="cua-hang" aria-label="结束语音" title="结束语音"
-        onPointerDown={e => e.currentTarget.setPointerCapture?.(e.pointerId)}
-        onMouseDown={e => e.preventDefault()} onClick={() => void send("cua_set_voice")} />;
+    async function send(command: "cua_set_voice" | "cua_reconnect" | "cua_end") {
+        if (!state) return;
+        const args = command === "cua_set_voice" ? { enabled: !live } : {};
+        await runCommand(() => invoke<CuaState>(command, { expected: expected(state), ...args }));
+    }
 
-    return <div className="cua-surface">
-        {connecting ? <div className="cua-recover">
-            <span role="status">正在连接面壁…</span>
-            <button onClick={() => void send("cua_end")}>取消</button>
-        </div> : error || disconnected ? <div className="cua-recover">
-            <span role="alert" title={error || state?.notice}>{error || state?.notice || "连接已断开"}</span>
-            <button onClick={error ? retry : () => void send("cua_reconnect")}>{error ? "重试" : "重新连接"}</button>
-            {stopVoice}
-        </div> : state?.phase === "active" && (
-            <div className="cua-bar" role="group" aria-label="实时协助">
-                {live ? <div className="cua-wave" role="status" aria-label={state.sourceName ? "语音中" : "模拟语音中"}>
-                    {wave.map((height, i) => <i key={i} style={state.sourceName
-                        ? {height: Math.max(3, height * level), animation: "none", transition: "height 70ms"}
-                        : {height, animationDelay: -(i * 317 % 920) + "ms"}} />)}
-                </div> : <button aria-label="开始语音" title={state.sourceName ? "点击开始语音" : "开始语音（模拟）"} className="cua-mic"
-                    onPointerDown={e => e.currentTarget.setPointerCapture?.(e.pointerId)}
-                    onMouseDown={e => e.preventDefault()} onClick={() => void send("cua_set_voice")}>
-                    <Mic size={23} />
-                </button>}
-                {stopVoice}
-            </div>
-        )}
-    </div>;
+    async function control(action: CuaControlAction) {
+        if (!state) return;
+        await runCommand(() => invoke<CuaState>("cua_control", { expected: expected(state), action }));
+    }
+
+    async function submitText(e?: FormEvent) {
+        e?.preventDefault();
+        if (!state) return;
+        const text = draft.trim();
+        if (!text || text.length > MAX_TEXT_LENGTH) return;
+        const ok = await runCommand(() =>
+            invoke<CuaState>("cua_submit_text", { expected: expected(state), text })
+        );
+        if (ok) {
+            setDraft("");
+            setPromptOpen(false);
+        }
+    }
+
+    function handleInputKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            setPromptOpen(false);
+        }
+    }
+
+    const stopVoice = live && (
+        <button
+            type="button"
+            className="cua-hang"
+            aria-label="结束语音"
+            title="关闭麦克风，任务继续"
+            disabled={busy}
+            {...noFocusProps()}
+            onClick={() => void send("cua_set_voice")}
+        ><MicOff size={17} /></button>
+    );
+
+    const foregroundButton = foregroundNeeded && !foregroundAllowed && (
+        <button type="button" className="cua-pill cua-fg-needed" aria-label="启用前台键鼠"
+            title="重新启用本次协助的前台键鼠控制" disabled={busy} {...noFocusProps()}
+            onClick={() => void control("allow_foreground")}>
+            <ShieldAlert size={15} />启用键鼠
+        </button>
+    );
+
+    return (
+        <div className="cua-surface">
+            {connecting ? (
+                <div className="cua-recover">
+                    <div ref={contentRef} className="cua-recover-inner">
+                        <span role="status">正在准备共享…</span>
+                        <button type="button" disabled={busy} onClick={() => void send("cua_end")}>取消</button>
+                    </div>
+                </div>
+            ) : error || disconnected ? (
+                <div className="cua-recover">
+                    <div ref={contentRef} className="cua-recover-inner">
+                        <span role="alert" title={recoverText}>{recoverText}</span>
+                        <button type="button" disabled={busy} onClick={error ? retry : () => void send("cua_reconnect")}>
+                            {error ? "重试" : "重新连接"}
+                        </button>
+                        {state && (
+                            <button
+                                type="button"
+                                className="cua-recover-end"
+                                aria-label="结束共享"
+                                title="结束共享"
+                                disabled={busy}
+                                onClick={() => void send("cua_end")}
+                            >
+                                <MonitorOff size={15} />
+                            </button>
+                        )}
+                        {stopVoice}
+                    </div>
+                </div>
+            ) : active && (
+                <div className="cua-bar" data-open={promptOpen ? "true" : "false"} role="group" aria-label="实时协助">
+                    <div ref={contentRef} className="cua-bar-inner">
+                        {live ? (
+                            <div className="cua-wave" role="status" aria-label={state.sourceName ? "语音中" : "模拟语音中"}>
+                                {wave.map((height, i) => (
+                                    <i
+                                        key={i}
+                                        style={state.sourceName
+                                            ? { height: Math.max(3, height * level), animation: "none", transition: "height 70ms" }
+                                            : { height, animationDelay: -(i * 317 % 920) + "ms" }}
+                                    />
+                                ))}
+                            </div>
+                        ) : (
+                            <button
+                                type="button"
+                                aria-label="开始语音"
+                                title={state.voiceAvailable === false ? "请先在总管家设置中选择语音模型" : state.sourceName ? "开麦转写指令，不播报回复" : "开始语音（模拟）"}
+                                className="cua-mic"
+                                disabled={busy || state.voiceAvailable === false}
+                                {...noFocusProps()}
+                                onClick={() => void send("cua_set_voice")}
+                            >
+                                <Mic size={20} />
+                            </button>
+                        )}
+                        {stopVoice}
+
+                        {promptOpen ? (
+                            <form className="cua-prompt" onSubmit={e => void submitText(e)}>
+                                <input
+                                    ref={inputRef}
+                                    type="text"
+                                    value={draft}
+                                    maxLength={MAX_TEXT_LENGTH}
+                                    aria-label="文字指令"
+                                    placeholder="输入指令，回车发送"
+                                    disabled={busy}
+                                    onChange={e => setDraft(e.target.value)}
+                                    onKeyDown={handleInputKeyDown}
+                                />
+                                <button
+                                    type="submit"
+                                    className="cua-send"
+                                    aria-label="发送指令"
+                                    title="发送指令"
+                                    disabled={busy || !draft.trim()}
+                                >
+                                    <SendHorizontal size={14} />
+                                </button>
+                                <button
+                                    type="button"
+                                    className="cua-close-prompt"
+                                    aria-label="收起文字输入"
+                                    title="收起文字输入"
+                                    {...noFocusProps()}
+                                    onClick={() => setPromptOpen(false)}
+                                >
+                                    <X size={14} />
+                                </button>
+                            </form>
+                        ) : (
+                            <button
+                                type="button"
+                                className="cua-tool"
+                                aria-label="展开文字输入"
+                                title="输入文字指令"
+                                disabled={busy}
+                                onClick={() => setPromptOpen(true)}
+                            >
+                                <Keyboard size={17} />
+                            </button>
+                        )}
+
+                        {statusLabel && (
+                            <span
+                                className={`cua-status${taskPaused ? " is-paused" : ""}`}
+                                role="status"
+                                title={statusTitle}
+                            >
+                                {statusLabel}
+                            </span>
+                        )}
+
+                        {!state?.viewOnly && foregroundButton}
+
+                        <button
+                            type="button"
+                            className="cua-tool cua-end-share"
+                            aria-label="结束共享"
+                            title="结束共享"
+                            disabled={busy}
+                            {...noFocusProps()}
+                            onClick={() => void send("cua_end")}
+                        >
+                            <MonitorOff size={16} />
+                        </button>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
 }

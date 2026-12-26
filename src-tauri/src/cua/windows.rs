@@ -3,10 +3,12 @@ use super::{
     BAR, OVERLAY, TEST,
 };
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+#[cfg(windows)]
 use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_COLOR, ICoreWebView2Controller2};
+#[cfg(windows)]
 use windows_core::Interface;
+#[cfg(windows)]
 use windows_sys::Win32::{
-    Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn},
     UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, HWND_TOPMOST,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -21,6 +23,7 @@ fn get(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
 /// Synchronize the WebView2 controller visibility, transparent background, and bounds.
 /// Without this, windows created with `visible(false)` and resized via raw `SetWindowPos`
 /// can remain invisible or clipped to their initial 56×56 bounds in WebView2.
+#[cfg(windows)]
 fn sync_webview(window: &WebviewWindow, width: i32, height: i32) {
     let rect = ::windows::Win32::Foundation::RECT { left: 0, top: 0, right: width, bottom: height };
     let _ = window.with_webview(move |platform| unsafe {
@@ -33,6 +36,7 @@ fn sync_webview(window: &WebviewWindow, width: i32, height: i32) {
     });
 }
 
+#[cfg(windows)]
 fn ensure_overlay_styles(hwnd: windows_sys::Win32::Foundation::HWND) {
     unsafe {
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -48,20 +52,14 @@ fn ensure_overlay_styles(hwnd: windows_sys::Win32::Foundation::HWND) {
     }
 }
 
+#[cfg(windows)]
 fn place(window: &WebviewWindow, x: i32, y: i32, width: i32, height: i32) -> Result<(), String> {
     let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
     let is_overlay = is_overlay_label(window.label());
     unsafe {
-        if window.label() == BAR {
-            let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, height, height);
-            if region.is_null() {
-                return Err("无法创建悬浮条命中区域".into());
-            }
-            if SetWindowRgn(hwnd, region, 1) == 0 {
-                DeleteObject(region);
-                return Err("无法设置悬浮条命中区域".into());
-            }
-        } else if is_overlay {
+        // Leave the transparent bar edges to WebView's antialiased CSS radius.
+        // A native GDI region clips the outer edge to whole pixels.
+        if is_overlay {
             ensure_overlay_styles(hwnd);
         }
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | if is_overlay { SWP_FRAMECHANGED } else { 0 };
@@ -71,6 +69,20 @@ fn place(window: &WebviewWindow, x: i32, y: i32, width: i32, height: i32) -> Res
     }
     sync_webview(window, width, height);
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn place(window: &WebviewWindow, x: i32, y: i32, width: i32, height: i32) -> Result<(), String> {
+    let overlay = is_overlay_label(window.label());
+    if overlay && (cfg!(target_os = "macos") || super::portable::wayland()) {
+        // Never cover the desktop with an opaque window or guess compositor coordinates.
+        return Ok(());
+    }
+    window.set_size(tauri::PhysicalSize::new(width as u32, height as u32)).map_err(|e| e.to_string())?;
+    if !super::portable::wayland() {
+        window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
+    }
+    window.show().map_err(|e| e.to_string())
 }
 
 pub fn bar_width(app: &AppHandle, width: f64, source: Option<&super::source::Source>) -> Result<(), String> {
@@ -173,8 +185,10 @@ fn watch(window: &WebviewWindow, generation: u64) {
 
 fn create_overlay(app: &AppHandle, label: &str, generation: u64) -> Result<WebviewWindow, String> {
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
-        .title("实时协助")
-        .transparent(true)
+        .title("实时协助");
+    #[cfg(not(target_os = "macos"))]
+    let window = window.transparent(true);
+    let window = window
         .decorations(false)
         .shadow(false)
         .visible(false)
@@ -187,7 +201,12 @@ fn create_overlay(app: &AppHandle, label: &str, generation: u64) -> Result<Webvi
         .inner_size(200., 200.)
         .build()
         .map_err(|e| format!("创建 {label} 失败：{e}"))?;
+    #[cfg(windows)]
     window.set_ignore_cursor_events(true).map_err(|e| format!("设置标注层穿透失败：{e}"))?;
+    #[cfg(not(windows))]
+    if !super::portable::wayland() && !cfg!(target_os = "macos") {
+        window.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
+    }
     watch(&window, generation);
     Ok(window)
 }
@@ -249,8 +268,10 @@ pub fn open(app: &AppHandle, generation: u64, fixture: bool, overlay_count: usiz
     }
 
     let bar = WebviewWindowBuilder::new(app, BAR, WebviewUrl::App("index.html".into()))
-        .title("实时协助")
-        .transparent(true)
+        .title("实时协助");
+    #[cfg(not(target_os = "macos"))]
+    let bar = bar.transparent(true);
+    let bar = bar
         .decorations(false)
         .shadow(false)
         .visible(false)

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { emit } from "@tauri-apps/api/event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
-import CuaBarWindow from "./CuaBarWindow";
+import CuaBarWindow, { BAR_MAX_WIDTH, BAR_MIN_WIDTH, estimateBarWidth } from "./CuaBarWindow";
 
 vi.mock("@tauri-apps/api/webviewWindow", async () => {
     const {listen} = await import("@tauri-apps/api/event");
@@ -10,7 +10,20 @@ vi.mock("@tauri-apps/api/webviewWindow", async () => {
 });
 
 const version = {sessionId: "1", scopeEpoch: 1, turnRev: 0};
-const active = {...version, seq: 3, phase: "active", voice: false};
+const active = {
+    ...version,
+    seq: 3,
+    phase: "active",
+    voice: false,
+    taskPaused: false,
+    taskRunning: false,
+    foregroundAllowed: false,
+    foregroundNeeded: false,
+    stepCount: 0,
+    visionCalls: 0,
+    progress: "",
+};
+
 beforeEach(() => {
     mockInvokeHandler("cua_snapshot", () => active);
     mockInvokeHandler("cua_bar_width", () => undefined);
@@ -21,13 +34,13 @@ it("should cancel while connecting without offering microphone access", async ()
     const end = vi.fn(() => ({...active, seq: 4, phase: "idle"}));
     mockInvokeHandler("cua_end", end);
     render(<CuaBarWindow />);
-    expect(await screen.findByText(/正在连接面壁/)).toBeVisible();
+    expect(await screen.findByText(/正在准备共享/)).toBeVisible();
     expect(screen.queryByLabelText("开始语音")).toBeNull();
     fireEvent.click(screen.getByText("取消"));
     await waitFor(() => expect(end).toHaveBeenCalledExactlyOnceWith({expected: version}));
 });
 
-it("should start voice on a single click without expanding a text input on hover", async () => {
+it("should start voice on a single click without expanding text input on hover and adapt bar width", async () => {
     const voice = vi.fn(({enabled}) => ({...active, voice: enabled, seq: enabled ? 4 : 5}));
     const widthCalls = vi.fn();
     mockInvokeHandler("cua_set_voice", voice);
@@ -35,14 +48,25 @@ it("should start voice on a single click without expanding a text input on hover
     render(<CuaBarWindow />);
     const mic = await screen.findByLabelText("开始语音");
     expect(screen.queryByRole("textbox")).toBeNull();
+
+    await waitFor(() => expect(widthCalls).toHaveBeenCalled());
+    const idleWidth = widthCalls.mock.calls.at(-1)?.[0].width as number;
+    expect(idleWidth).toBeGreaterThanOrEqual(BAR_MIN_WIDTH);
+    expect(idleWidth).toBeLessThanOrEqual(BAR_MAX_WIDTH);
+    const countBeforeHover = widthCalls.mock.calls.length;
+
     fireEvent.pointerEnter(screen.getByRole("group"));
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(widthCalls).not.toHaveBeenCalled();
+    expect(widthCalls).toHaveBeenCalledTimes(countBeforeHover);
 
     fireEvent.click(mic);
     await screen.findByLabelText("结束语音");
     expect(voice).toHaveBeenCalledExactlyOnceWith({expected: version, enabled: true});
-    await waitFor(() => expect(widthCalls).toHaveBeenCalledWith({width: 141}));
+    await waitFor(() => {
+        const liveWidth = widthCalls.mock.calls.at(-1)?.[0].width as number;
+        expect(liveWidth).toBeGreaterThan(idleWidth);
+        expect(liveWidth).toBeLessThanOrEqual(BAR_MAX_WIDTH);
+    });
 
     fireEvent.click(screen.getByLabelText("结束语音"));
     await screen.findByLabelText("开始语音");
@@ -67,16 +91,193 @@ it("should keep voice and sharing active during pointer activity and Escape", as
     expect(end).not.toHaveBeenCalled();
 });
 
-it("should drop late snapshots and reconnect cleanly", async () => {
+it("should expand text input on click, submit text command, and collapse on Escape without ending session", async () => {
+    const submit = vi.fn(({text}) => ({...active, seq: 4, turnRev: 1, taskRunning: true, progress: `已接收：${text}`}));
+    const end = vi.fn();
+    mockInvokeHandler("cua_submit_text", submit);
+    mockInvokeHandler("cua_end", end);
+    render(<CuaBarWindow />);
+
+    fireEvent.click(await screen.findByLabelText("展开文字输入"));
+    const input = screen.getByLabelText("文字指令");
+    expect(input).toBeVisible();
+    expect(screen.getByLabelText("发送指令")).toBeDisabled();
+
+    fireEvent.change(input, {target: {value: "   "}});
+    expect(screen.getByLabelText("发送指令")).toBeDisabled();
+
+    fireEvent.keyDown(input, {key: "Escape"});
+    expect(screen.queryByLabelText("文字指令")).toBeNull();
+    expect(end).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByLabelText("展开文字输入"));
+    const reopened = screen.getByLabelText("文字指令");
+    fireEvent.change(reopened, {target: {value: "往下翻一页"}});
+    fireEvent.click(screen.getByLabelText("发送指令"));
+
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({expected: version, text: "往下翻一页"}));
+    await waitFor(() => expect(screen.queryByLabelText("文字指令")).toBeNull());
+    expect(screen.getByRole("status")).toHaveTextContent("已接收：往下翻一页");
+});
+
+it("should keep progress, typed commands and end sharing without task buttons", async () => {
+    const runningState = {
+        ...active,
+        seq: 4,
+        taskRunning: true,
+        taskPaused: false,
+        stepCount: 12,
+        visionCalls: 4,
+        progress: "正在核对订单",
+    };
+    mockInvokeHandler("cua_snapshot", () => runningState);
+    const end = vi.fn(() => ({...runningState, seq: 8, phase: "idle"}));
+    const submit = vi.fn(() => ({...runningState, seq: 6}));
+    mockInvokeHandler("cua_submit_text", submit);
+    mockInvokeHandler("cua_end", end);
+
+    render(<CuaBarWindow />);
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent("正在核对订单 · 12步");
+    expect(status).toHaveAttribute("title", expect.stringContaining("视觉调用 4 次"));
+
+    const taskButtons = () => screen.queryAllByRole("button", {name: /暂停任务|继续任务|停止任务/});
+    expect(taskButtons()).toHaveLength(0);
+    await act(async () => {
+        await emit("cua:state", {...runningState, seq: 5, taskRunning: false, taskPaused: true, progress: "已暂停"});
+    });
+    expect(status).toHaveTextContent("已暂停");
+    expect(taskButtons()).toHaveLength(0);
+
+    fireEvent.click(screen.getByLabelText("展开文字输入"));
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, {target: {value: "继续"}});
+    fireEvent.click(screen.getByLabelText("发送指令"));
+    await waitFor(() => expect(submit).toHaveBeenCalledWith({expected: version, text: "继续"}));
+    await waitFor(() => expect(status).toHaveTextContent("正在核对订单"));
+    expect(taskButtons()).toHaveLength(0);
+
+    fireEvent.click(screen.getByLabelText("结束共享"));
+    await waitFor(() => expect(end).toHaveBeenCalledExactlyOnceWith({expected: version}));
+});
+
+it("should offer to re-enable foreground control only after it was turned off and is needed", async () => {
+    const neededState = {
+        ...active,
+        seq: 4,
+        taskRunning: true,
+        foregroundNeeded: true,
+        foregroundAllowed: false,
+        progress: "等待前台输入授权",
+    };
+    mockInvokeHandler("cua_snapshot", () => neededState);
+    const control = vi.fn(({action}) => ({
+        ...neededState,
+        seq: action === "allow_foreground" ? 5 : 6,
+        foregroundAllowed: action === "allow_foreground",
+        foregroundNeeded: action !== "allow_foreground",
+    }));
+    mockInvokeHandler("cua_control", control);
+
+    render(<CuaBarWindow />);
+    const allowBtn = await screen.findByRole("button", {name: "启用前台键鼠"});
+    expect(allowBtn).toHaveTextContent("启用键鼠");
+
+    fireEvent.click(allowBtn);
+    await waitFor(() => expect(control).toHaveBeenCalledWith({expected: version, action: "allow_foreground"}));
+
+    await waitFor(() => expect(screen.queryByRole("button", {name: "启用前台键鼠"})).toBeNull());
+    expect(screen.queryByLabelText("撤销前台输入授权")).toBeNull();
+    expect(screen.queryByRole("button", {name: /暂停任务|停止任务/})).toBeNull();
+});
+
+it("should drop late snapshots, reconnect cleanly, and allow ending share when disconnected", async () => {
     const reconnect = vi.fn(() => ({...active, sessionId: "2", seq: 9}));
+    const end = vi.fn(() => ({...active, phase: "idle", seq: 10}));
     mockInvokeHandler("cua_reconnect", reconnect);
+    mockInvokeHandler("cua_end", end);
     render(<CuaBarWindow />);
     await screen.findByLabelText("开始语音");
     await act(async () => {
         await emit("cua:state", {...active, phase: "disconnected", seq: 8});
         await emit("cua:state", {...active, voice: true, seq: 7});
     });
+    expect(screen.getByLabelText("结束共享")).toBeVisible();
     fireEvent.click(screen.getByText("重新连接"));
     await waitFor(() => expect(screen.getByLabelText("开始语音")).toBeInTheDocument());
     expect(reconnect).toHaveBeenCalledExactlyOnceWith({expected: version});
+});
+
+it("should keep estimated bar width within 56..720 and honor measured real child widths", async () => {
+    const minimal = estimateBarWidth({
+        phase: "active",
+        hasError: false,
+        live: false,
+        promptOpen: false,
+        foregroundAllowed: false,
+        foregroundNeeded: false,
+        statusLabel: "",
+        recoverText: "",
+        hasState: true,
+    });
+    const full = estimateBarWidth({
+        phase: "active",
+        hasError: false,
+        live: true,
+        promptOpen: true,
+        foregroundAllowed: false,
+        foregroundNeeded: true,
+        statusLabel: "正在连续核对这批订单的物流签收状态并过滤未签收项 · 200步",
+        recoverText: "",
+        hasState: true,
+    });
+    expect(minimal).toBeGreaterThanOrEqual(BAR_MIN_WIDTH);
+    expect(minimal).toBeLessThan(full);
+    expect(full).toBeLessThanOrEqual(BAR_MAX_WIDTH);
+
+    const widthCalls = vi.fn();
+    mockInvokeHandler("cua_bar_width", widthCalls);
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === "BUTTON") {
+            return {width: 40, height: 36, top: 0, left: 0, right: 40, bottom: 36, x: 0, y: 0, toJSON: () => ({})} as DOMRect;
+        }
+        return {width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({})} as DOMRect;
+    });
+    try {
+        render(<CuaBarWindow />);
+        await screen.findByLabelText("开始语音");
+        // 3 buttons * 40px + 2 gaps * 4px + 14px outer chrome = 142px
+        await waitFor(() => expect(widthCalls).toHaveBeenCalledWith({width: 142}));
+    } finally {
+        rectSpy.mockRestore();
+    }
+});
+
+it("should omit foreground control when sharing a view-only Portal stream", async () => {
+    mockInvokeHandler("cua_snapshot", () => ({...active, viewOnly: true, visionCalls: 3}));
+    render(<CuaBarWindow />);
+    expect(await screen.findByText("仅看屏")).toBeVisible();
+    expect(screen.queryByLabelText("启用前台键鼠")).toBeNull();
+    expect(screen.getByLabelText("展开文字输入")).toBeVisible();
+    expect(screen.getByLabelText("结束共享")).toBeVisible();
+});
+
+it("should keep text commands available without a microphone model", async () => {
+    mockInvokeHandler("cua_snapshot", () => ({...active, voiceAvailable:false}));
+    render(<CuaBarWindow />);
+    expect(await screen.findByLabelText("开始语音")).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("展开文字输入"));
+    expect(screen.getByRole("textbox")).toBeEnabled();
+});
+
+it("should show the recognized instruction briefly without hiding a pause or continuing after mute", async () => {
+    const running = {...active, voice: true, taskRunning: true, transcript: "打开表格", progress: "正在核对目标"};
+    mockInvokeHandler("cua_snapshot", () => running);
+    render(<CuaBarWindow />);
+    expect(await screen.findByText("听到「打开表格」")).toBeVisible();
+    await act(async () => { await emit("cua:state", {...running, seq: 4, taskPaused: true, progress: "已暂停"}); });
+    expect(screen.getByText("已暂停")).toBeVisible();
+    await act(async () => { await emit("cua:state", {...running, seq: 5, voice: false}); });
+    expect(screen.getByText("正在核对目标")).toBeVisible();
+    expect(screen.queryByText("听到「打开表格」")).toBeNull();
 });
