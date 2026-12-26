@@ -21,13 +21,15 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
         mode TEXT NOT NULL, PRIMARY KEY(assistant,conversation));
         CREATE TABLE IF NOT EXISTS chat_local_turn(
         message INTEGER PRIMARY KEY, conversation INTEGER NOT NULL, assistant INTEGER NOT NULL, session TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS chat_peer_turn(
+        message INTEGER PRIMARY KEY, conversation INTEGER NOT NULL, assistant INTEGER NOT NULL, session TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS chat_shell_grant(
         id INTEGER PRIMARY KEY AUTOINCREMENT, assistant INTEGER NOT NULL, conversation INTEGER NOT NULL,
         session TEXT NOT NULL, signature TEXT NOT NULL, source_call INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0,
         last_used INTEGER, UNIQUE(assistant,conversation,signature));
         CREATE TABLE IF NOT EXISTS chat_shell_use(
         call_id INTEGER PRIMARY KEY, grant_id INTEGER NOT NULL, signature TEXT NOT NULL);")?;
-    for table in ["chat_review_mode", "chat_local_turn", "chat_shell_grant"] {
+    for table in ["chat_review_mode", "chat_local_turn", "chat_peer_turn", "chat_shell_grant"] {
         conn.execute(
             &format!("DELETE FROM {table} WHERE session<>'' AND session<>?"),
             [SESSION.as_str()],
@@ -115,6 +117,20 @@ pub(crate) fn bind_local_turn(
     if initial.is_some() {
         let _ = app.emit("chat-review-changed", assistant);
     }
+    Ok(())
+}
+
+// 单独登记协作来源。即使投递时还没开启「一直允许」，同一轮后续工具也能读取最新选择。
+pub(crate) fn bind_peer_turn(
+    conn: &Connection,
+    assistant: i64,
+    cid: i64,
+    message: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO chat_peer_turn(message,conversation,assistant,session) VALUES(?,?,?,?)",
+        params![message, cid, assistant, SESSION.as_str()],
+    )?;
     Ok(())
 }
 
@@ -213,20 +229,35 @@ pub(crate) fn set_chat_review_mode(
     Ok(())
 }
 
-// Local origin comes from the initiating user message, never from a tool argument or the window
-// that happens to display it. In particular a Feishu turn can share a desktop Butler conversation.
+#[derive(Debug, PartialEq, Eq)]
+enum TurnScope {
+    Direct { butler: bool },
+    Peer,
+}
+
+// 只认本机登记的本轮输入。同一个私聊还可能收到飞书消息或后台续跑。
 fn local_scope(
     history: &Connection,
     local: &Connection,
     assistant: i64,
     cid: i64,
     source: i64,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<TurnScope> {
     let butler = scope(history, assistant, cid)?;
     let message:i64=history.query_row("SELECT id FROM message WHERE conversation_id=? AND message_type='user' AND id<=? ORDER BY id DESC LIMIT 1",
         [cid,source],|r|r.get(0))?;
-    local.query_row("SELECT 1 FROM chat_local_turn WHERE message=? AND conversation=? AND assistant=? AND session=?",
-        params![message,cid,assistant,SESSION.as_str()], |_|Ok(butler))
+    local.query_row(
+        "SELECT 0 FROM chat_local_turn
+         WHERE message=?1 AND conversation=?2 AND assistant=?3 AND session=?4
+         UNION ALL
+         SELECT 1 FROM chat_peer_turn
+         WHERE message=?1 AND conversation=?2 AND assistant=?3 AND session=?4 AND ?5",
+        params![message, cid, assistant, SESSION.as_str(), butler],
+        |row| match row.get::<_, bool>(0)? {
+            true => Ok(TurnScope::Peer),
+            false => Ok(TurnScope::Direct { butler }),
+        },
+    )
 }
 
 fn local_call(
@@ -234,7 +265,7 @@ fn local_call(
     db: &MCPDatabase,
     assistant: i64,
     call: &MCPToolCall,
-) -> Option<bool> {
+) -> Option<TurnScope> {
     if cfg!(mobile) || call.subtask_id.is_some() {
         return None;
     }
@@ -310,7 +341,9 @@ fn candidate(app: &AppHandle, db: &MCPDatabase, id: i64) -> Option<Value> {
         [call.conversation_id, call.assistant_message_id.or(call.message_id)?],
         |row| row.get(0),
     ).ok()?;
-    let butler = local_call(app, db, assistant, &call)?;
+    let TurnScope::Direct { butler } = local_call(app, db, assistant, &call)? else {
+        return None;
+    };
     target["assistant"] = assistant.into();
     target["conversation"] = call.conversation_id.into();
     target["butler"] = butler.into();
@@ -413,8 +446,24 @@ pub(crate) fn decide(
     server: &MCPServer,
     base: &str,
 ) -> Result<Decision, String> {
-    let Some(butler) = local_call(app, db, assistant, call) else {
+    let Some(origin) = local_call(app, db, assistant, call) else {
         return Ok(if base == "auto_model" { Decision::Review } else { Decision::Manual });
+    };
+    decide_for_turn(db, assistant, call, server, base, origin, || shell_details(app, server, call))
+}
+
+fn decide_for_turn(
+    db: &MCPDatabase,
+    assistant: i64,
+    call: &MCPToolCall,
+    server: &MCPServer,
+    base: &str,
+    origin: TurnScope,
+    shell: impl FnOnce() -> Option<Value>,
+) -> Result<Decision, String> {
+    let butler = match origin {
+        TurnScope::Direct { butler } => butler,
+        TurnScope::Peer => true,
     };
     let mode = resolve(&db.conn, assistant, call.conversation_id, butler, base)
         .map_err(|e| e.to_string())?;
@@ -424,7 +473,11 @@ pub(crate) fn decide(
         }
         return record_admission(db, call, None);
     }
-    if let Some(target) = shell_details(app, server, call) {
+    // 命令白名单只适用于用户本人发起的调用。
+    if origin == TurnScope::Peer {
+        return Ok(Decision::Review);
+    }
+    if let Some(target) = shell() {
         let sig = target["signature"].as_str().ok_or("无效的命令")?;
         if let Some(id) = matching(&db.conn, assistant, call.conversation_id, butler, sig)
             .map_err(|e| e.to_string())?
@@ -489,7 +542,9 @@ pub(crate) fn verify(
     if let Some((sig, owner)) = used {
         let error = "命令授权已撤销或命令发生变化，请重新发起调用";
         let assistant = owner.ok_or(error)?;
-        local_call(app, db, assistant, call).ok_or(error)?;
+        if !matches!(local_call(app, db, assistant, call), Some(TurnScope::Direct { .. })) {
+            return Err(error.into());
+        }
         if shell_details(app, server, call).ok_or(error)?["signature"] != sig {
             return Err(error.into());
         }

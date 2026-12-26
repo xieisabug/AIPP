@@ -18,7 +18,7 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 **外部工具授权**：`mcp/tool_grants.rs` 按本机助手、连接、工具定义、会话或独立定时任务及精确参数匹配。普通调用在 `tool_review`、原生调用在 `acp_mcp_bridge/provenance`、定时任务在 `scheduler/gate` 接入。只允许核实后的外部目标，不能给动态入口、内置操作或保险箱授予该权限。仅用户界面可管理规则，助手及主动整理不得扩大授权。见[工具授权](./docs/product/04-MCP工具系统.md#工具授权)。
 
-**普通助手审核方式**：桌面聊天与管家私聊由 `ChatReviewMode` 和 `mcp/chat_review.rs` 管理本机会话覆盖、危险模式与内置 `execute_bash` 整条命令白名单。`ask_ai` 记录本机用户输入归属，`tool_review` 每次开始审核时读取一次，切换不影响在审、待确认或执行中的请求。管家私聊只允许会话覆盖。危险模式不写入可同步的助手配置。远程、群聊和无人值守执行不继承。命令授权和外部工具授权分开，执行前复核命令与授权。见[审核方式](./docs/product/03-助手系统.md#工具调用审核方式)。
+**普通助手审核方式**：桌面聊天与管家私聊由 `ChatReviewMode` 和 `mcp/chat_review.rs` 管理本机会话覆盖、危险模式与内置 `execute_bash` 整条命令白名单。`ask_ai` 分别登记本机用户输入和管家协作输入，`tool_review` 每次开始审核时读取一次，切换不影响在审、待确认或执行中的请求。管家主会话和联系人私聊只允许会话覆盖。协作按执行会话显式开启的「一直允许」放行，与发起方无关，不继承个人命令白名单。危险模式不写入可同步的助手配置。远程、群聊和无人值守执行不继承。命令授权和外部工具授权分开，执行前复核命令与授权。见[审核方式](./docs/product/03-助手系统.md#工具调用审核方式)。
 
 **插件页**：`PluginCenterConfig` 与应用与工具共用 `config/catalog/` 组件（卡片外壳、筛选、列表行、详情提示条），不要再各写一份。分类按 `plugins/pluginCatalog.ts` 的主分类规则取 9 种 pluginType 之一。「官方」只认 `PluginInstallSource.kind = official`，且只能由 `install_plugin_archive_source` 在重新拉取官方目录并通过 `verify_official_install` 后写入；不得按 code 匹配或信任前端标记。见 [插件系统](./docs/product/10-插件系统.md#插件页插件市场)。
 

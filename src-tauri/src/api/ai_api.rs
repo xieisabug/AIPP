@@ -2094,18 +2094,25 @@ pub async fn ask_ai(
     )
     .await?;
     #[cfg(desktop)]
-    if !remote_chat && relay_origin.is_none() && !confirmed_proposal
+    if !remote_chat && !confirmed_proposal
         && assistant_detail.assistant.assistant_type.unwrap_or(0) == 0
-        && crate::mcp::chat_review::chat_window(window.label())
     {
-        let initial = if request.conversation_id.is_empty() && request.assistant_id == actual_assistant_id {
-            override_mcp_config.as_ref().and_then(|c| c.initial_review_mode)
-        } else {
-            None
-        };
-        crate::mcp::chat_review::bind_local_turn(
-            &app_handle, actual_assistant_id, conversation_id, user_message_id, initial,
-        ).map_err(AppError::UnknownError)?;
+        // 协作投递已由 write_input 核实归属。只登记执行会话，不带入发起方的授权。
+        if peer_turn && contact_id == Some(conversation_id) {
+            let db = MCPDatabase::new(&app_handle)?;
+            crate::mcp::chat_review::bind_peer_turn(
+                &db.conn, actual_assistant_id, conversation_id, user_message_id,
+            ).map_err(|e| AppError::UnknownError(format!("登记会话 {conversation_id} 协作输入 {user_message_id} 失败：{e}")))?;
+        } else if relay_origin.is_none() && crate::mcp::chat_review::chat_window(window.label()) {
+            let initial = if request.conversation_id.is_empty() && request.assistant_id == actual_assistant_id {
+                override_mcp_config.as_ref().and_then(|c| c.initial_review_mode)
+            } else {
+                None
+            };
+            crate::mcp::chat_review::bind_local_turn(
+                &app_handle, actual_assistant_id, conversation_id, user_message_id, initial,
+            ).map_err(AppError::UnknownError)?;
+        }
     }
     #[cfg(desktop)]
     if remote_chat {

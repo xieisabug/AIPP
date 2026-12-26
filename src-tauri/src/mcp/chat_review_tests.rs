@@ -132,7 +132,7 @@ fn test_chat_review_origin_is_bound_to_turn_and_owner() {
         )
         .unwrap();
     db.execute("INSERT INTO chat_local_turn VALUES(2,1,7,?)", [SESSION.as_str()]).unwrap();
-    assert!(!local_scope(&history, &db, 7, 1, 3).unwrap());
+    assert_eq!(local_scope(&history, &db, 7, 1, 3).unwrap(), TurnScope::Direct { butler: false });
     assert!(local_scope(&history, &db, 7, 1, 5).is_err());
     assert!(local_scope(&history, &db, 8, 1, 3).is_err());
     for kind in [
@@ -145,6 +145,74 @@ fn test_chat_review_origin_is_bound_to_turn_and_owner() {
         history.execute("UPDATE conversation SET conversation_kind=?", [kind]).unwrap();
         assert!(local_scope(&history, &db, 7, 1, 3).is_err());
     }
+}
+
+#[test]
+fn test_chat_review_peer_switch_applies_to_next_call_in_same_turn() {
+    let (db, server, call) = pending_shell();
+    let history = Connection::open_in_memory().unwrap();
+    history.execute_batch(
+        "CREATE TABLE conversation(id,assistant_id,conversation_kind);
+         INSERT INTO conversation VALUES(8,7,'butler_contact');
+         CREATE TABLE message(id,conversation_id,message_type);
+         INSERT INTO message VALUES(2,8,'user'),(10,8,'user'),(12,8,'user');",
+    ).unwrap();
+    bind_peer_turn(&db.conn, 7, 8, 2).unwrap();
+    let review = |source, call: &MCPToolCall| {
+        let origin = local_scope(&history, &db.conn, 7, 8, source).unwrap();
+        assert_eq!(origin, TurnScope::Peer);
+        decide_for_turn(&db, 7, call, &server, "auto_model", origin, || {
+            panic!("协作不能使用本机用户的命令白名单")
+        }).unwrap()
+    };
+
+    // 发起方、其他会话和普通聊天默认值都不能授权本次协作。
+    put(&db.conn, 6, 1, Mode::Always).unwrap();
+    put(&db.conn, 7, 5, Mode::Always).unwrap();
+    put(&db.conn, 7, 0, Mode::Always).unwrap();
+    let before = review(3, &call);
+    put(&db.conn, 7, 8, Mode::Always).unwrap();
+    assert!(matches!(before, Decision::Review));
+    assert!(matches!(review(9, &call), Decision::Granted(_)));
+    assert_eq!(db.get_tool_review_by_call_id(call.id).unwrap().unwrap().verdict, "granted");
+
+    let mut protected = call.clone();
+    protected.parameters = r#"{"command":"echo <vault:TEST>"}"#.into();
+    assert!(matches!(review(9, &protected), Decision::Manual));
+    put(&db.conn, 7, 8, Mode::AutoModel).unwrap();
+    assert!(matches!(review(9, &call), Decision::Review));
+
+    // 下一次协作投递到总管家也生效，后续未登记的远程输入不会沿用。
+    history.execute("UPDATE conversation SET conversation_kind='butler_main'", []).unwrap();
+    bind_peer_turn(&db.conn, 7, 8, 10).unwrap();
+    put(&db.conn, 7, 8, Mode::Always).unwrap();
+    let mut write = call.clone();
+    write.id += 1;
+    write.tool_name = "write_file".into();
+    assert!(matches!(review(11, &write), Decision::Granted(_)));
+    assert!(local_scope(&history, &db.conn, 7, 8, 13).is_err());
+}
+
+#[test]
+fn test_chat_review_peer_requires_matching_session_owner_and_private_conversation() {
+    let db = local_db();
+    let history = Connection::open_in_memory().unwrap();
+    history.execute_batch(
+        "CREATE TABLE conversation(id,assistant_id,conversation_kind);
+         INSERT INTO conversation VALUES(8,7,'butler_contact');
+         CREATE TABLE message(id,conversation_id,message_type);
+         INSERT INTO message VALUES(2,8,'user');",
+    ).unwrap();
+    bind_peer_turn(&db, 7, 8, 2).unwrap();
+    assert!(local_scope(&history, &db, 6, 8, 3).is_err());
+    for kind in ["normal", "butler_task", "butler_contact_archive", "butler_group_member",
+                 "scheduled_run", "butler_proactive_run"] {
+        history.execute("UPDATE conversation SET conversation_kind=?", [kind]).unwrap();
+        assert!(local_scope(&history, &db, 7, 8, 3).is_err(), "{kind}");
+    }
+    history.execute("UPDATE conversation SET conversation_kind='butler_contact'", []).unwrap();
+    db.execute("UPDATE chat_peer_turn SET session='previous'", []).unwrap();
+    assert!(local_scope(&history, &db, 7, 8, 3).is_err());
 }
 
 #[test]
