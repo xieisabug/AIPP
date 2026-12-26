@@ -102,6 +102,7 @@
     "unist-util-visit": "^5.1.0",
     "vaul": "^1.1.2",
     "vue": "3.5.22",
+    "write-excel-file": "4.1.23",
     "zod": "^4.4.3"
   },
   "devDependencies": {

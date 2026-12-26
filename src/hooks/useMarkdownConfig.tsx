@@ -2,6 +2,7 @@ import { createContext, useContext, useMemo, useCallback } from "react";
 import React from "react";
 import { Components } from "react-markdown";
 import { MarkdownLink } from "@/components/conversation/MarkdownLink";
+import ChatMarkdownTable from "@/components/conversation/ChatMarkdownTable";
 import { rehypeLocalFileLinks } from "@/react-markdown/localFileLink";
 import rehypeRaw from "rehype-raw";
 import rehypeKatex from "rehype-katex";
@@ -19,7 +20,7 @@ import { useIsMobilePlatform } from "@/hooks/use-platform";
 
 interface UseMarkdownConfigOptions {
     conversationId?: number;
-    scrollTables?: boolean;
+    scrollTables?: boolean | "chat";
     onCodeRun?: (lang: string, code: string) => void;
     disableMarkdownSyntax?: boolean;
 }
@@ -51,7 +52,7 @@ function extractMarkdownAttributes(props: Record<string, unknown>): Record<strin
 
 export const useMarkdownConfig = ({ onCodeRun, disableMarkdownSyntax = false, conversationId, scrollTables = false }: UseMarkdownConfigOptions = {}) => {
     const registeredMarkdownTags = useMarkdownRegistrySnapshot();
-    // 移动平台：宽表格放进局部横向滚动容器，避免列被挤成 1~2 个字（MOB-03）
+    // 移动端始终使用局部滚动，桌面聊天优先在气泡内排下所有列。
     const isMobilePlatform = useIsMobilePlatform();
 
     // 换行处理函数 - 完全按原样展示文本，保留所有换行和空行
@@ -133,11 +134,13 @@ export const useMarkdownConfig = ({ onCodeRun, disableMarkdownSyntax = false, co
             img: ({ src, alt, ...props }: any) => <LazyImage src={src} alt={alt} {...props} />,
             ...((isMobilePlatform || scrollTables) && !disableMarkdownSyntax
                 ? {
-                    table: ({ node: _node, ...props }: any) => (
-                        <div className="aipp-markdown-table-scroll" data-no-action-toggle>
-                            <table {...props} />
-                        </div>
-                    ),
+                    table: ({ node: _node, ...props }: any) => scrollTables === "chat" && !isMobilePlatform
+                        ? <ChatMarkdownTable {...props} />
+                        : (
+                            <div className="aipp-markdown-table-scroll" data-no-action-toggle>
+                                <table {...props} />
+                            </div>
+                        ),
                 }
                 : {}),
         }),

@@ -74,6 +74,7 @@ describe("domExportCapture live bubble discovery and cloning", () => {
             <div class="prose prose-sm"><p>核心回复内容</p></div>
             <div class="code-toolbar"><button title="复制代码">Copy</button></div>
             <div data-aipp-slot="message-action-bar"><button>导出消息</button></div>
+            <div data-aipp-slot="chat-table-tools"><button>全屏预览表格</button></div>
         `;
         document.body.appendChild(bubble);
         mockRect(bubble, 760, 260);
@@ -85,6 +86,7 @@ describe("domExportCapture live bubble discovery and cloning", () => {
         expect(element.className).toContain("rounded-2xl");
         expect(element.className).toContain("border-border");
         expect(element.querySelector('[data-aipp-slot="message-action-bar"]')).toBeNull();
+        expect(element.querySelector('[data-aipp-slot="chat-table-tools"]')).toBeNull();
         expect(element.querySelector('[class*="animate-shine"]')).toBeNull();
         expect(element.querySelector('button[title="复制代码"]')).toBeNull();
         expect(element.textContent).toContain("核心回复内容");

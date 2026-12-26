@@ -120,7 +120,7 @@ export function prepareClonedBubbleForExport(
     const clone = liveBubble.cloneNode(true) as HTMLElement;
 
     // Remove floating/mobile message action toolbars
-    clone.querySelectorAll('[data-aipp-slot="message-action-bar"]').forEach((el) => el.remove());
+    clone.querySelectorAll('[data-aipp-slot="message-action-bar"], [data-aipp-slot="chat-table-tools"]').forEach((el) => el.remove());
 
     // Remove animated ShineBorder overlays
     clone.querySelectorAll('[class*="animate-shine"]').forEach((el) => el.remove());

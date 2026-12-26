@@ -758,6 +758,24 @@ html.aipp-mobile-platform[data-aipp-keyboard-open="true"] [data-aipp-slot="chat-
     max-width: 18rem;
 }
 
+/* 桌面聊天先在气泡内换行，列宽下限之和超出气泡时才滚动。 */
+.aipp-chat-table-frame {
+    margin: 1em 0;
+}
+.aipp-chat-table {
+    margin: 0;
+}
+.aipp-chat-table > table {
+    width: 100%;
+    word-break: normal;
+    overflow-wrap: anywhere;
+}
+
+/* 分段合并气泡由整组统一管理宽度，不能单独扩大其中一段。 */
+[data-bubble-entry-id]:has(.aipp-chat-table) {
+    max-width: 90%;
+}
+
 /* 抽屉 / 设置等常用入口：触控目标 ≥44px */
 .aipp-mobile-platform [data-aipp-slot="chat-info-open-config"],
 .aipp-mobile-platform [data-aipp-slot="chat-info-open-artifacts"],

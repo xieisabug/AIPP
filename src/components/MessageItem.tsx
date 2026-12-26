@@ -7,6 +7,7 @@ import { ButlerMessageQuoteLabel } from "./butler/ButlerQuote";
 import { DeepSeekWebProcess } from "./message-item/DeepSeekWebProcess";
 import { readWebReport, withWebCitations } from "@/utils/deepSeekWeb";
 import UnifiedMarkdown from "./UnifiedMarkdown";
+import { ChatTableScope } from "./conversation/ChatMarkdownTable";
 import { ReasoningDisplay } from "./ReasoningDisplay";
 import ErrorMessage from "./message-item/ErrorMessage";
 import MessageActionButtons, { type MessageActionButtonsProps } from "./message-item/MessageActionButtons";
@@ -145,6 +146,7 @@ const StableMarkdownChunk = React.memo(function StableMarkdownChunk({
     const markdownConfig = useMarkdownConfig({
         conversationId,
         onCodeRun,
+        scrollTables: "chat",
         disableMarkdownSyntax: isUserMessage && !isUserMessageMarkdownEnabled,
     });
     const { processContent } = useMcpToolCallProcessor(markdownConfig, {
@@ -558,7 +560,9 @@ const MessageItem = React.memo<MessageItemProps>(
             {obsoleteGoal && <div role="note" className="mb-2 text-xs text-muted-foreground">旧目标的历史回复，不是当前结果</div>}
             {web && web.calls.length > 0 && <DeepSeekWebProcess report={web} messageId={message.id} conversationId={message.conversation_id}
                 settled={message.finish_time != null || streamEvent?.is_done === true} />}
-            {web?.filtered ? <span className="text-sm text-muted-foreground">DeepSeek 已停止回答此问题。</span> : rawMessageBodyContent}
+            {web?.filtered
+                ? <span className="text-sm text-muted-foreground">DeepSeek 已停止回答此问题。</span>
+                : <ChatTableScope key={shouldMaskContent ? "masked" : message.id}>{rawMessageBodyContent}</ChatTableScope>}
         </>;
 
         // 定时任务结果前的触发消息：显示成一行分隔提示，不当成用户发言
