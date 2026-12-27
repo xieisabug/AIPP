@@ -1,13 +1,16 @@
-use rusqlite::{Connection, Result};
+use rusqlite::{fallible_iterator::FallibleIterator, Connection, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tauri::Manager;
 
 /// 管理 Artifact 独立数据库
 /// 每个 db_id 对应一个独立的 SQLite 数据库文件
 pub struct ArtifactDataDatabase {
     pub conn: Connection,
+    managed_transaction: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -75,8 +78,7 @@ impl ArtifactDataDatabase {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
             .map_err(|e| format!("Failed to set pragmas: {}", e))?;
 
-        Self::authorize_writes(&conn, false);
-        Ok(ArtifactDataDatabase { conn })
+        Self::with_write_authorizer(conn)
     }
 
     pub(super) fn open_read_only(app_handle: &tauri::AppHandle, db_id: &str) -> Result<Self, String> {
@@ -84,10 +86,10 @@ impl ArtifactDataDatabase {
         let path = Self::get_artifact_data_dir(app_handle)?.join(format!("{db_id}.db"));
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(|e| format!("无法以只读方式打开此版本的数据库：{e}"))?;
-        Ok(Self::with_read_only_authorizer(conn))
+        Self::with_read_only_authorizer(conn)
     }
 
-    fn with_read_only_authorizer(conn: Connection) -> Self {
+    fn with_read_only_authorizer(mut conn: Connection) -> Result<Self, String> {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
         conn.authorizer(Some(|context: AuthContext<'_>| match context.action {
             AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive | AuthAction::Function { .. } => Authorization::Allow,
@@ -95,18 +97,21 @@ impl ArtifactDataDatabase {
                 matches!(pragma_name.to_ascii_lowercase().as_str(), "table_info" | "table_xinfo" | "table_list" | "index_list" | "index_info" | "index_xinfo" | "foreign_key_list")
                 || (pragma_name.eq_ignore_ascii_case("user_version") && pragma_value.is_none()) => Authorization::Allow,
             _ => Authorization::Deny,
-        }));
-        Self { conn }
+        })).map_err(|e| format!("无法设置制品数据库的只读权限：{e}"))?;
+        Ok(Self { conn, managed_transaction: Arc::default() })
     }
 
-    fn authorize_writes(conn: &Connection, managed_transaction: bool) {
+    fn with_write_authorizer(mut conn: Connection) -> Result<Self, String> {
         use rusqlite::hooks::{AuthAction::*, AuthContext, Authorization};
+        // rusqlite 需要独占连接才能安装授权回调。事务期间沿用同一回调。
+        let managed_transaction = Arc::new(AtomicBool::new(false));
+        let managed = Arc::clone(&managed_transaction);
         conn.authorizer(Some(move |context: AuthContext<'_>| {
             let allowed = match context.action {
                 Attach { .. } | Detach { .. } | Unknown { .. } => false,
                 CreateVtable { module_name, .. } | DropVtable { module_name, .. } =>
                     matches!(module_name.to_ascii_lowercase().as_str(), "fts3" | "fts4" | "fts5" | "rtree" | "rtree_i32"),
-                Transaction { .. } | Savepoint { .. } => !managed_transaction,
+                Transaction { .. } | Savepoint { .. } => !managed.load(Ordering::Relaxed),
                 Function { function_name } => !matches!(function_name.to_ascii_lowercase().as_str(), "load_extension" | "readfile" | "writefile"),
                 Pragma { pragma_name, .. } => matches!(pragma_name.to_ascii_lowercase().as_str(),
                     "table_info" | "table_xinfo" | "table_list" | "index_list" | "index_info" |
@@ -114,18 +119,27 @@ impl ArtifactDataDatabase {
                 _ => true,
             };
             if allowed { Authorization::Allow } else { Authorization::Deny }
-        }));
+        })).map_err(|e| format!("无法设置制品数据库的写入权限：{e}"))?;
+        Ok(Self { conn, managed_transaction })
     }
 
     /// 所有参数化操作共用一个事务。调用方不能提前提交或回滚。
     pub fn transaction(&mut self, statements: &[Statement]) -> Result<Vec<ExecuteResult>, String> {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        Self::authorize_writes(&tx, true);
-        let result: Result<Vec<_>, String> = statements.iter()
-            .map(|s| Self::execute_on(&tx, &s.sql, &s.params))
-            .collect();
-        Self::authorize_writes(&tx, false);
-        let results = result?;
+        // 仅在执行调用方 SQL 时禁止事务控制，出错时先恢复权限再由 tx 自动回滚。
+        struct Reset<'a>(&'a AtomicBool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Relaxed);
+            }
+        }
+        let results = {
+            self.managed_transaction.store(true, Ordering::Relaxed);
+            let _reset = Reset(&self.managed_transaction);
+            statements.iter()
+                .map(|s| Self::execute_on(&tx, &s.sql, &s.params))
+                .collect::<Result<Vec<_>, String>>()?
+        };
         tx.commit().map_err(|e| e.to_string())?;
         Ok(results)
     }
@@ -137,7 +151,7 @@ impl ArtifactDataDatabase {
 
         if !stmt.readonly() { return Err("查询只能读取数据".into()); }
         // 获取列名
-        let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
 
         // 转换参数
         let params_vec: Vec<Box<dyn rusqlite::ToSql>> =

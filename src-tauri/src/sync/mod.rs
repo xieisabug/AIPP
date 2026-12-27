@@ -4157,7 +4157,7 @@ fn resolve_sync_fork_point(
 fn fork_sync_conversation_in_db(data: &Connection, source: i64, point: Option<i64>) -> Result<i64, String> {
     fn copy(data: &Connection, table: &str, id: i64, overrides: &Map<String, JsonValue>) -> Result<i64, String> {
         let mut stmt = data.prepare(&format!("SELECT * FROM {table} WHERE id=?1")).map_err(|e| e.to_string())?;
-        let columns = stmt.column_names().iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let columns = stmt.column_names().map(str::to_owned).collect::<Vec<_>>();
         let mut fields = stmt.query_row(params![id], |r| {
             let mut fields = Map::new();
             for (i, name) in columns.iter().enumerate() {

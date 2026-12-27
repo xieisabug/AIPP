@@ -45,10 +45,10 @@ fn test_peer_transient_lock_retries_only_uncommitted_delivery() {
     let mut db = database();
     message(&db, 20, "user", "讨论提纲");
     let req = NewRequest { watch_completion: Some(true), ..request("outline", "请审稿") };
-    let mut previous = None;
+    let previous = std::cell::Cell::new(None);
     db.create_scalar_function("lock_once", 1, rusqlite::functions::FunctionFlags::SQLITE_UTF8, move |ctx| {
         let outgoing = ctx.get::<bool>(0)?;
-        if previous.replace(outgoing) != Some(outgoing) {
+        if previous.replace(Some(outgoing)) != Some(outgoing) {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_LOCKED_SHAREDCACHE), None,
             ));

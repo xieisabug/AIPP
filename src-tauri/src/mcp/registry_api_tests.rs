@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn test_tool_refresh_prepares_attached_database_before_transaction_and_rolls_back_together() {
-    let db = MCPDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    let mut db = MCPDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
     db.create_tables().unwrap();
     db.conn.execute_batch("
         INSERT INTO mcp_server(id,name,transport_type) VALUES(18,'test','http');
@@ -26,7 +26,7 @@ fn test_tool_refresh_prepares_attached_database_before_transaction_and_rolls_bac
             _ => {}
         }
         Authorization::Allow
-    }));
+    })).unwrap();
     let refresh = |prompts| persist_capability_sets(&db, &server, "test",
         Some(vec![SimpleTool { signature: "null".into(), name: "new".into(), description: None, params_json: "{}".into() }]),
         None, prompts);

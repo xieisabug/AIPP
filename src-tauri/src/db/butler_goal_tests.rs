@@ -3,29 +3,37 @@ use super::*;
 #[test]
 fn test_goal_first_message_rechecks_after_another_writer_creates_a_stopped_goal() {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization, TransactionOperation};
-    let (db, conn) = crate::db::conversation_db::ConversationDatabase::shared_in_memory();
+    let (db, mut conn) = crate::db::conversation_db::ConversationDatabase::shared_in_memory();
     conn.execute_batch("CREATE TABLE conversation(id INTEGER PRIMARY KEY,conversation_kind TEXT);
         INSERT INTO conversation VALUES(1,'butler_contact');").unwrap();
     schema(&conn).unwrap();
-    let writer = std::sync::Mutex::new(db.get_connection().unwrap());
-    writer.lock().unwrap().execute_batch("BEGIN IMMEDIATE").unwrap();
-    // 第一次 BEGIN IMMEDIATE 遇到真实写锁。重试刚要取得写权限时，另一连接提交用户目标。
+    let writer = db.get_connection().unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    // SQLite 授权回调仍持有共享缓存锁。只通知另一个线程，不能在回调内重入第二个连接。
+    let (release, wait) = std::sync::mpsc::channel();
+    let writing = std::thread::spawn(move || {
+        wait.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        writer.execute_batch("INSERT INTO butler_goal(conversation_id,revision,goal,stopped)
+            VALUES(1,2,'用户目标',1); COMMIT").unwrap();
+    });
     let mut begins = 0;
     conn.authorizer(Some(move |ctx: AuthContext<'_>| {
         if let AuthAction::Transaction { operation: TransactionOperation::Begin } = ctx.action {
             begins += 1;
             if begins == 2 {
-                writer.lock().unwrap().execute_batch("INSERT INTO butler_goal(conversation_id,revision,goal,stopped)
-                    VALUES(1,2,'用户目标',1); COMMIT").unwrap();
-            } else if begins > 2 {
-                return Authorization::Deny;
+                release.send(()).unwrap();
             }
         }
         Authorization::Allow
-    }));
+    })).unwrap();
     let goal = accept_natural_message(&conn, 1, "协作提纲").unwrap().unwrap();
+    writing.join().unwrap();
     assert_eq!(goal, Goal { revision: 2, text: "用户目标".into(), stopped: true });
     // 已有目标直接返回，不应再开启写事务。
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Transaction { operation: TransactionOperation::Begin } => Authorization::Deny,
+        _ => Authorization::Allow,
+    })).unwrap();
     assert_eq!(accept_natural_message(&conn, 1, "另一条消息").unwrap(), Some(goal));
 }
 
@@ -33,10 +41,9 @@ fn test_goal_first_message_rechecks_after_another_writer_creates_a_stopped_goal(
 fn test_goal_busy_snapshot_retries_without_duplicating_supplement() {
     let conn = db();
     apply(&conn, 1, "replace", "原目标").unwrap();
-    let mut calls = 0;
+    let first_call = std::cell::Cell::new(true);
     conn.create_scalar_function("busy_once", 0, rusqlite::functions::FunctionFlags::SQLITE_UTF8, move |_| {
-        calls += 1;
-        if calls == 1 {
+        if first_call.replace(false) {
             return Err(rusqlite::Error::SqliteFailure(
                 rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY_SNAPSHOT), None,
             ));

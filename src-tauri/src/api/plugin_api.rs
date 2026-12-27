@@ -1101,7 +1101,7 @@ fn execute_readonly_query(
         return Err("Only read-only queries are allowed".to_string());
     }
 
-    let columns: Vec<String> = stmt.column_names().iter().map(|name| name.to_string()).collect();
+    let columns: Vec<String> = stmt.column_names().map(str::to_owned).collect();
     let params_vec: Vec<Box<dyn ToSql>> = params.iter().map(json_to_sql_param).collect();
     let param_refs: Vec<&dyn ToSql> = params_vec.iter().map(|value| value.as_ref()).collect();
     let mut rows = stmt
@@ -1247,7 +1247,7 @@ fn open_plugin_storage_database(
     let id = manifest.plugin_id.ok_or("插件未注册")?;
     let db_path = private_storage_path(db, &storage_dir, &manifest.code, id)?;
     fs::create_dir_all(db_path.parent().ok_or("插件数据目录无效")?).map_err(|e| e.to_string())?;
-    let conn = Connection::open(db_path)
+    let mut conn = Connection::open(db_path)
         .map_err(|e| format!("Failed to open plugin private storage database: {}", e))?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")
         .map_err(|e| format!("Failed to initialize plugin private storage database: {}", e))?;
@@ -1256,7 +1256,7 @@ fn open_plugin_storage_database(
         AuthAction::Attach { .. } | AuthAction::Detach { .. } | AuthAction::CreateVtable { .. } => Authorization::Deny,
         AuthAction::Pragma { pragma_name, .. } if !pragma_name.eq_ignore_ascii_case("table_info") => Authorization::Deny,
         _ => Authorization::Allow,
-    }));
+    })).map_err(|e| format!("无法设置插件私有数据库的访问权限：{e}"))?;
     Ok(conn)
 }
 

@@ -14,7 +14,7 @@ fn test_historical_preview_reads_rows_and_schema_without_changing_data() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("CREATE TABLE entry(amount INTEGER); INSERT INTO entry VALUES(42)").unwrap();
 
-    let db = ArtifactDataDatabase::with_read_only_authorizer(conn);
+    let db = ArtifactDataDatabase::with_read_only_authorizer(conn).unwrap();
     assert_eq!(db.get_tables().unwrap()[0].name, "entry");
     assert_eq!(db.get_table_columns("entry").unwrap(), vec!["amount"]);
     assert!(db.query("INSERT INTO entry VALUES(99) RETURNING amount", vec![]).is_err());
@@ -24,8 +24,7 @@ fn test_historical_preview_reads_rows_and_schema_without_changing_data() {
 #[test]
 fn transactions_commit_parameters_and_roll_back_all_changes_on_failure() {
     let conn = Connection::open_in_memory().unwrap();
-    ArtifactDataDatabase::authorize_writes(&conn, false);
-    let mut db = ArtifactDataDatabase { conn };
+    let mut db = ArtifactDataDatabase::with_write_authorizer(conn).unwrap();
     db.execute_batch("CREATE TABLE items(label TEXT UNIQUE)").unwrap();
     let insert = |value: &str| Statement {
         sql: "INSERT INTO items VALUES(?)".into(), params: vec![JsonValue::from(value)],
@@ -42,4 +41,10 @@ fn transactions_commit_parameters_and_roll_back_all_changes_on_failure() {
     assert_eq!(rows, vec![vec![JsonValue::from("A")], vec![JsonValue::from("O'Brien")]]);
     assert!(db.query("DELETE FROM items", vec![]).is_err());
     assert!(db.execute_batch("ATTACH DATABASE ':memory:' AS other").is_err());
+    for sql in ["SAVEPOINT inner", "ROLLBACK", "END"] {
+        assert!(db.transaction(&[insert("blocked"), Statement { sql: sql.into(), params: vec![] }]).is_err());
+        assert!(db.conn.is_autocommit());
+    }
+    db.transaction(&[insert("blocked")]).unwrap();
+    db.execute_batch("BEGIN; ROLLBACK;").unwrap();
 }

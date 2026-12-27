@@ -86,6 +86,19 @@ fn test_sync_quick_assistant_migration_keeps_aliases_parameters_and_attempted_ev
     }
     assert_eq!(device.data.query_row("SELECT COUNT(*) FROM assistant_model_config WHERE assistant_model_id=42", [], |r| r.get::<_, i64>(0)).unwrap(), 4);
     assert_eq!(device.sync.query_row("SELECT payload_json FROM sync_outbox WHERE event_id='immutable-attempt'", [], |r| r.get::<_, String>(0)).unwrap(), "{}");
+    // 先确认模型引用的助手和提供商，确保接下来只验证旧绑定的未决事件是否阻止发送。
+    for (id, event) in load_pending_outbox_from_db(&device.sync, 100).unwrap() {
+        if matches!(event.object_type.as_str(), "assistant" | "llm.provider") {
+            let ack = AcceptedEvent {
+                event_id: event.event_id.clone(),
+                object_type: event.object_type.clone(),
+                object_id: event.object_id.clone(),
+                server_version: 1,
+                server_seq: id,
+            };
+            consume_accepted_event(&device.sync, id, &event, &ack).unwrap();
+        }
+    }
     assert!(!load_pending_outbox_from_db(&device.sync, 100).unwrap().iter().any(|(_, e)| e.object_id == quick_assistant::MODEL_ID));
     device.sync.execute("UPDATE sync_outbox SET outcome_known=1 WHERE event_id='immutable-attempt'", []).unwrap();
     assert!(load_pending_outbox_from_db(&device.sync, 100).unwrap().iter().any(|(_, e)| e.object_id == quick_assistant::MODEL_ID));

@@ -29,6 +29,7 @@ mod mcp_db_tests;
 mod message_db_tests;
 mod message_queue_db_tests;
 mod plugin_db_tests;
+mod sqlite_compatibility_tests;
 mod system_db_tests;
 
 mod cascade_delete_tests;

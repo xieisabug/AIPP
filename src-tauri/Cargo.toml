@@ -43,7 +43,8 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7.11", features = ["compat"] }
 async-trait = "0.1"
 which = "6"
-rusqlite = { version = "0.31.0", features = ["bundled", "chrono", "functions", "hooks"] }
+# Desktop and Android use native SQLite. Keep statement caching without the wasm32 backend.
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache", "chrono", "fallible_uint", "functions", "hooks"] }
 config = "0.14.0"
 futures = "0.3.30"
 sse-stream = "0.2"

@@ -279,14 +279,14 @@ fn seed_provider(db:&LLMDatabase) {
 
 #[test]
 fn test_cascade_delete_model_refresh_first_selection_commits_models_and_preferences_together() {
-    let db = llm_db();
+    let mut db = llm_db();
     db.conn.execute("INSERT INTO llm_provider(id,name,api_type) VALUES(77,'Go','opencode_go')", []).unwrap();
     // A fresh selection must succeed even when preparing attached databases is forbidden.
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     db.conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Attach { .. } | AuthAction::Pragma { pragma_name: "database_list" | "journal_mode", .. } => Authorization::Deny,
         _ => Authorization::Allow,
-    }));
+    })).unwrap();
     db.conn.execute_batch("CREATE TRIGGER refuse_pref BEFORE INSERT ON llm_model_request_mode_preference
         WHEN NEW.model_code='new' BEGIN SELECT RAISE(ABORT,'preference failed'); END;").unwrap();
     assert!(db.replace_llm_models(77, &[model("first"), model("new")], true).is_err());
