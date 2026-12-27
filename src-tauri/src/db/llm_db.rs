@@ -65,6 +65,9 @@ fn copilot_prefers_responses_by_default(model_code: &str) -> bool {
 }
 
 pub fn default_request_mode_for_model(api_type: &str, model_code: &str) -> &'static str {
+    if crate::modelbest::is_duplex(api_type, model_code) {
+        return crate::modelbest::DUPLEX;
+    }
     if let Some(decision_mode) = crate::decision::default_decision_mode_for_model(api_type, model_code) {
         return decision_mode;
     }
@@ -89,6 +92,9 @@ pub fn resolve_request_mode_or_default(
     model_code: &str,
     request_mode: Option<&str>,
 ) -> &'static str {
+    if api_type.eq_ignore_ascii_case("modelbest") {
+        return default_request_mode_for_model(api_type, model_code);
+    }
     if api_type.eq_ignore_ascii_case("vertex") {
         let mode = default_request_mode_for_model(api_type, model_code);
         // Older Vertex clients assigned all Gemini IDs the chat protocol.
@@ -278,6 +284,12 @@ impl LLMDatabase {
             DELETE FROM provider_quota_cache WHERE owner=OLD.id;
         END;")?;
 
+        self.conn.execute_batch("CREATE TABLE IF NOT EXISTS model_input_override (
+            provider_id INTEGER NOT NULL, code TEXT NOT NULL, vision INTEGER, audio INTEGER,
+            PRIMARY KEY(provider_id, code)
+        );
+        CREATE TRIGGER IF NOT EXISTS remove_input_overrides AFTER DELETE ON llm_provider
+            BEGIN DELETE FROM model_input_override WHERE provider_id=OLD.id; END;")?;
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS onboarding_draft_provider(provider_id INTEGER PRIMARY KEY);
             CREATE TRIGGER IF NOT EXISTS forget_onboarding_provider AFTER DELETE ON llm_provider
               BEGIN DELETE FROM onboarding_draft_provider WHERE provider_id=OLD.id; END;
@@ -674,6 +686,7 @@ impl LLMDatabase {
         model.request_mode = self.effective_model_mode(&provider.api_type, provider_id, &model.code)?;
         let configs = self.get_llm_provider_config(provider_id)?;
 
+        super::model_inputs::apply_detail(self, &provider.api_type, &mut model)?;
         Ok(ModelDetail { model, provider, configs })
     }
 
@@ -707,6 +720,7 @@ impl LLMDatabase {
         model.request_mode = self.effective_model_mode(&provider.api_type, provider_id, &model.code)?;
         let configs = self.get_llm_provider_config(provider_id)?;
 
+        super::model_inputs::apply_detail(self, &provider.api_type, &mut model)?;
         Ok(ModelDetail { model, provider, configs })
     }
 
@@ -848,7 +862,7 @@ impl LLMDatabase {
             let mode =
                 resolve_request_mode_or_default(&api_type, &code, saved_mode.as_deref()).to_string();
             let is_decision = crate::decision::is_decision_mode(&mode);
-            if is_local_agent_api_type(&api_type) || mode == PROVIDER_MODE_MISMATCH || (!include_decision && is_decision) {
+            if mode == crate::modelbest::DUPLEX || is_local_agent_api_type(&api_type) || mode == PROVIDER_MODE_MISMATCH || (!include_decision && is_decision) {
                 continue;
             }
             result.push((name, code, id, provider_id, mode, is_decision));
@@ -945,7 +959,7 @@ impl LLMDatabase {
             match model {
                 Ok((name, code, id, provider_id, api_type, saved_mode)) => {
                     let mode = resolve_request_mode_or_default(&api_type, &code, saved_mode.as_deref());
-                    if mode == PROVIDER_MODE_MISMATCH || crate::decision::is_decision_mode(mode) {
+                    if mode == crate::modelbest::DUPLEX || mode == PROVIDER_MODE_MISMATCH || crate::decision::is_decision_mode(mode) {
                         continue;
                     }
                     result.push((name, code, id, provider_id));

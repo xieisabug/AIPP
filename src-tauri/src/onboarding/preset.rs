@@ -169,6 +169,41 @@ pub async fn get_onboarding_preset(app: AppHandle) -> Result<Value, String> {
     load_preset(app, true).await
 }
 
+/// Reuse the onboarding cache and its configured proxy. Model selection never waits for a download.
+pub(crate) fn refresh_inputs(app: &AppHandle) {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static NEXT: AtomicI64 = AtomicI64::new(0);
+    let now = chrono::Utc::now().timestamp();
+    if NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |deadline| {
+        (now >= deadline).then_some(i64::MAX)
+    }).is_err() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let cached = SystemDatabase::new(&app).ok()
+            .and_then(|db| db.get_config(CACHE_KEY).ok())
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+        let mut next = now + 3600;
+        if let Some(entry) = cached {
+            crate::db::model_inputs::install(&app, &entry["preset"]);
+            if let Some(date) = entry["fetched_at"].as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()) {
+                let age = now - date.timestamp();
+                if (0..86400).contains(&age) {
+                    NEXT.store(date.timestamp() + 86400, Ordering::Relaxed);
+                    return;
+                }
+            }
+        }
+        if let Ok(preset) = load_preset(app.clone(), true).await {
+            crate::db::model_inputs::install(&app, &preset);
+            next = now + 86400;
+        }
+        NEXT.store(next, Ordering::Relaxed);
+    });
+}
+
 pub(super) async fn load_preset(app: AppHandle, save_cache: bool) -> Result<Value, String> {
     let result = if let Ok(source) = std::env::var("AIPP_ONBOARDING_PRESET_URL") {
         let data = if source.starts_with("https://") || source.starts_with("http://") {

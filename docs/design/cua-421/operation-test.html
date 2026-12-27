@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>实时协助 · 操作测试台</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;background:#f3f5f8;color:#172338}
+main{max-width:1120px;margin:auto;padding:22px 28px 100px}
+header,.row,.target,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1,h2,p{margin:0}h1{font-size:23px}h2{font-size:17px}p,small{color:#526178}
+button,input{font:inherit;border-radius:9px;border:1px solid #c5cedd;padding:10px 16px;color:inherit;background:white}
+button{cursor:pointer;font-weight:600}
+button:hover{background:#f2f6fe;border-color:#8ca9e1}
+button:focus-visible,input:focus{outline:3px solid #aac8ff}
+button:disabled{color:#7e8ba1;background:#edf0f5;cursor:default}
+.primary{color:white;background:#2456cf;border-color:#2456cf}.primary:hover{background:#163fa9}
+section{background:white;border:1px solid #dbe1eb;border-radius:15px;margin-top:14px;padding:18px}
+.row{justify-content:flex-start;flex-wrap:wrap;margin-top:12px}
+input{min-width:160px;flex:1}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+strong,output{color:#1557ca;font-variant-numeric:tabular-nums}
+.target{width:100%;border:1px solid #cad5e8;background:#f5f8fe;min-height:58px;padding:12px 15px;border-radius:10px;user-select:none}
+.targets{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
+.target:hover{background:#e6efff}
+.done{color:#087154;background:#dcf6eb}
+#track{position:relative;display:flex;justify-content:space-between;border:1px dashed #9bb3cf;background:#f7f9fc;border-radius:12px;padding:10px;margin-top:12px;touch-action:none}
+#chip,#drop{padding:12px 20px;border-radius:8px;user-select:none}
+#chip{background:#1557ca;color:white;cursor:grab;touch-action:none}
+#drop{background:#def3ed;color:#00694e}
+#scroll{overflow:scroll;height:138px;border:1px solid #c5cedd;border-radius:10px;margin-top:12px}
+#mat{width:220%;height:440px;background-size:32px 32px;background-image:linear-gradient(#dfe6f2 1px,transparent 1px),linear-gradient(90deg,#dfe6f2 1px,transparent 1px)}
+#mat span{position:sticky;display:inline-block;top:46px;left:20px;padding:8px 14px;background:#193152;color:white;border-radius:8px}
+#steps{font-size:14px;margin-top:10px}
+footer{margin-top:14px;gap:8px;flex-wrap:wrap}
+@media(max-width:740px){.grid{grid-template-columns:1fr}main{padding:14px}}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>实时协助 · 操作测试台</h1><p>所有操作只更新本页，可在不同显示器各打开一份。</p></div><button id="reset">重置</button></header>
+<section>
+<h2>连续操作</h2>
+<p>打开设置，在主题框输入「春天」，按 Enter，然后打开帮助。</p>
+<div class="row">
+<button id="settings" class="primary">设置</button>
+<label for="theme">主题</label><input id="theme" disabled placeholder="请先打开设置" autocomplete="off">
+<button id="help" disabled>帮助</button>
+</div>
+<div id="steps" role="status">等待打开设置</div>
+</section>
+<div class="grid">
+<section>
+<h2>鼠标操作</h2>
+<div class="targets">
+<button class="target" id="single" aria-label="单击">单击 <output>0</output></button>
+<button class="target" id="double" aria-label="双击">双击 <output>0</output></button>
+<button class="target" id="right" aria-label="右击">右击 <output>0</output></button>
+<button class="target" id="middle" aria-label="中键">中键 <output>0</output></button>
+</div>
+<div class="row"><button class="target" id="hover" aria-label="悬停">悬停 <output>0</output></button></div>
+</section>
+<section>
+<header><h2>拖动</h2><strong>成功 <output id="drags">0</output> 次</strong></header>
+<div id="track"><div id="chip" role="button" tabindex="0">蓝块</div><div id="drop">绿色区域</div></div>
+<header style="margin-top:16px"><h2>四向滚动</h2><small id="counts">上 0　下 0　左 0　右 0</small></header>
+<div id="scroll" tabindex="0" aria-label="网格"><div id="mat"><span id="position">网格</span></div></div>
+</section>
+</div>
+<section>
+<header><h2>聚焦、文字和快捷键</h2><output id="focus">未聚焦</output></header>
+<div class="row"><input id="edit" aria-label="练习框" autocomplete="off" placeholder="在练习框输入中文，再按 Ctrl+A"><output id="key">等待按键</output></div>
+</section>
+<footer><small>本页不联网、不保存输入。使用实时协助时，所选画面仍会发送给面壁。</small><strong id="last"></strong></footer>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const theme = byId('theme'), help = byId('help'), steps = byId('steps');
+const note = text => { byId('last').textContent=text; };
+byId('reset').onclick = () => location.reload();
+byId('settings').onclick = () => {
+    theme.disabled=false;
+    theme.placeholder='请输入主题';
+    theme.value='';
+    help.disabled=true;
+    steps.textContent='设置已打开，等待输入主题';
+    steps.className='';
+    theme.focus();
+};
+theme.oninput = () => { help.disabled=true; steps.textContent='已输入，按 Enter 应用主题'; };
+theme.onkeydown = event => {
+    if (event.key!=='Enter' || event.isComposing || !theme.value.trim()) return;
+    help.disabled=false;
+    steps.textContent='已应用主题「'+theme.value+'」，可以打开帮助';
+};
+help.onclick = () => {
+    steps.textContent='设置已打开 → 主题「'+theme.value+'」已应用 → 帮助已打开';
+    steps.className='done';
+};
+function count(id,event,accept=()=>true) {
+    const el=byId(id);
+    el.addEventListener(event,e=>{
+        e.preventDefault();
+        if (!accept(e)) return;
+        const value=el.querySelector('output');
+        value.textContent=Number(value.textContent)+1;
+        el.classList.add('done');
+        note(el.textContent);
+    });
+}
+count('single','click');
+count('double','dblclick');
+count('right','contextmenu');
+count('middle','auxclick',e=>e.button===1);
+byId('middle').onmousedown=e=>e.preventDefault();
+count('hover','pointerenter');
+const chip=byId('chip'), drop=byId('drop');
+let origin=null;
+chip.onpointerdown=e=>{
+    origin=[e.clientX,e.clientY];
+    chip.setPointerCapture(e.pointerId);
+};
+chip.onpointermove=e=>{
+    if (!origin) return;
+    chip.style.transform='translate('+(e.clientX-origin[0])+'px,'+(e.clientY-origin[1])+'px)';
+};
+chip.onpointercancel=()=>{ origin=null;chip.style.transform=''; };
+chip.onpointerup=e=>{
+    const r=drop.getBoundingClientRect();
+    if(origin && e.clientX>=r.left && e.clientX<=r.right && e.clientY>=r.top && e.clientY<=r.bottom){
+        byId('drags').textContent=Number(byId('drags').textContent)+1;
+        note('拖动完成');
+    }
+    chip.onpointercancel();
+};
+const grid=byId('scroll');
+grid.scrollTo((grid.scrollWidth-grid.clientWidth)/2,(grid.scrollHeight-grid.clientHeight)/2);
+let left=grid.scrollLeft,topOffset=grid.scrollTop;
+const moves={上:0,下:0,左:0,右:0};
+grid.onscroll=()=>{
+    if(grid.scrollLeft!==left) moves[grid.scrollLeft>left?'右':'左']++;
+    if(grid.scrollTop!==topOffset) moves[grid.scrollTop>topOffset?'下':'上']++;
+    left=grid.scrollLeft; topOffset=grid.scrollTop;
+    byId('counts').textContent=Object.entries(moves).map(([k,v])=>k+' '+v).join('　');
+    byId('position').textContent='网格 '+Math.round(left)+' / '+Math.round(topOffset);
+};
+const edit=byId('edit');
+edit.onfocus=()=>{byId('focus').textContent='练习框已聚焦';};
+edit.onblur=()=>{byId('focus').textContent='未聚焦';};
+edit.onkeydown=e=>{byId('key').textContent=(e.ctrlKey?'Ctrl+':'')+(e.shiftKey?'Shift+':'')+e.key;};
+</script>
+</body>
+</html>

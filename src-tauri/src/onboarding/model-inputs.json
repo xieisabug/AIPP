@@ -1,0 +1,2251 @@
+{
+  "providers": {
+    "anthropic": {
+      "endpoints": [
+        "https://api.anthropic.com",
+        "https://api.anthropic.com/v1"
+      ],
+      "models": {
+        "claude-fable-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-fable-5-1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-fable-5-2": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-haiku-4-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-haiku-4-5-20251001": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-haiku-5-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-opus-4-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-opus-4-5-20251101": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-opus-4-6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-opus-4-7": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-opus-4-8": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-opus-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-opus-5-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-opus-5-6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-sonnet-4-6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-sonnet-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-sonnet-5-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "claude-sonnet-5-6": {
+          "inputs": [
+            "image"
+          ]
+        }
+      }
+    },
+    "deepseek": {
+      "endpoints": [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com/v1"
+      ],
+      "models": {
+        "deepseek-flash": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "deepseek-v4-flash": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "deepseek-v4-flash-vision-exp": {
+          "inputs": [
+            "image"
+          ]
+        }
+      }
+    },
+    "google": {
+      "endpoints": [
+        "https://generativelanguage.googleapis.com/v1beta"
+      ],
+      "models": {
+        "deep-research-max-preview-04-2026": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "deep-research-preview-04-2026": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-2.5-flash": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "gemini-2.5-flash-image": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gemini-2.5-flash-lite": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "gemini-2.5-pro": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "gemini-3-flash-preview": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-3-pro-image": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gemini-3.1-flash-image": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "gemini-3.1-flash-lite": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-3.1-flash-lite-image": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "gemini-3.1-flash-live-preview": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-3.1-pro-preview": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-3.1-pro-preview-customtools": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-3.5-flash": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-3.5-flash-lite": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-3.5-live-translate-preview": {
+          "inputs": [
+            "audio"
+          ]
+        },
+        "gemini-3.6-flash": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-3.7-flash": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-3.8-flash": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-4-argon": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-4-carbon": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-4-hydrogen": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-4-neon": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-embedding-2": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "gemini-flash-latest": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-flash-lite-latest": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-helium": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemini-pro-latest": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "gemma-4-26b-a4b-it": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gemma-4-31b-it": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "lyria-3-clip-preview": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "lyria-3-pro-preview": {
+          "inputs": [
+            "image"
+          ]
+        }
+      }
+    },
+    "groq": {
+      "endpoints": [
+        "https://api.groq.com/openai/v1"
+      ],
+      "models": {
+        "qwen/qwen3.8-27b": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "whisper-large-v3": {
+          "inputs": [
+            "audio"
+          ]
+        },
+        "whisper-large-v3-turbo": {
+          "inputs": [
+            "audio"
+          ]
+        }
+      }
+    },
+    "openai": {
+      "endpoints": [
+        "https://api.openai.com/v1"
+      ],
+      "models": {
+        "gpt-4.1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-4.1-mini": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-4o": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-4o-2024-08-06": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-4o-2024-11-20": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-4o-mini": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.2": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.2-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.3-codex": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.4": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.4-mini": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.4-nano": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.4-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.5-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.6-luna": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.6-sol": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-5.6-terra": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6-astra": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6-astra-healthcare": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6-luna": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6-luna-healthcare": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6-sol": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6.1-sol": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6.1-sol-healthcare": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6.1-terra": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6.1-terra-healthcare": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6.2-astra": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6.2-astra-healthcare": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6.2-sol": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6.2-sol-healthcare": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-6.3-astra": {
+          "inputs": [
+            "image",
+            "audio"
+          ]
+        },
+        "gpt-6.3-astra-healthcare": {
+          "inputs": [
+            "image",
+            "audio"
+          ]
+        },
+        "gpt-daybreak-blue-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-daybreak-red-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "gpt-image-2": {
+          "inputs": [
+            "image"
+          ]
+        }
+      }
+    },
+    "openrouter": {
+      "endpoints": [
+        "https://openrouter.ai/api/v1"
+      ],
+      "models": {
+        "amazon/nova-2-lite-v1": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "amazon/nova-lite-v1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "amazon/nova-pro-v1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-fable-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-fable-5.1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-fable-5.2": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-haiku-4.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-haiku-5.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-opus-4.1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-opus-4.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-opus-4.6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-opus-4.7": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-opus-4.8": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-opus-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-opus-5.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-opus-5.6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-sonnet-4.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-sonnet-4.6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-sonnet-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-sonnet-5.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "anthropic/claude-sonnet-5.6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "bytedance-seed/seed-2-1-turbo": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "bytedance-seed/seed-2.0-lite": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "bytedance-seed/seed-2.0-mini": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "bytedance/ui-tars-1.5-7b": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "cohere/command-a-plus": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "deepseek/deepseek-v4-flash-vision-exp": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "deepseek/deepseek-v4.1-flash": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "deepseek/deepseek-v4.1-flash-1017": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "deepseek/deepseek-v4.1-flash-1017:tee": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "deepseek/deepseek-v4.1-flash-1214": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "deepseek/deepseek-v4.1-flash-1214:tee": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "elorian/glimpse": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "fireworks/ember-1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemini-2.5-flash-image": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemini-2.5-flash-lite": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "google/gemini-2.5-pro-preview": {
+          "inputs": [
+            "image",
+            "audio"
+          ]
+        },
+        "google/gemini-3-flash-preview": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-3-pro-image": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemini-3-pro-image-preview": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemini-3.1-flash-image": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemini-3.1-flash-image-preview": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemini-3.1-flash-lite": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-3.1-flash-lite-image": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemini-3.1-flash-lite-preview": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-3.1-pro-preview": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-3.1-pro-preview-customtools": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-3.5-flash": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-3.5-flash-lite": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-3.6-flash": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-3.7-flash": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-3.8-flash": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-4-argon": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-4-carbon": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-4-hydrogen": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-4-neon": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-helium": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "google/gemini-nano-banana-2.1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemini-nano-banana-3": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemini-omni-1.1-flash": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "google/gemini-omni-1.2-flash": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "google/gemma-3-12b-it": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemma-3-27b-it": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemma-3-4b-it": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemma-4-26b-a4b-it": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "google/gemma-4-26b-a4b-it:free": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "google/gemma-4-26b-a4b-it:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "google/gemma-4-31b-it": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "google/gemma-4-31b-it:free": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "google/gemma-4-31b-it:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "google/lyria-3-clip-preview": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/lyria-3-pro-preview": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/lyria-4": {
+          "inputs": [
+            "audio"
+          ]
+        },
+        "inclusionai/ling-3.2-air": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "inclusionai/ling-3.2-flash": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "inclusionai/lingsante-3.1-air-vl": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "juice/juice-1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "meta-llama/llama-4-maverick": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "meta-llama/llama-4-scout": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "meta-llama/llama-guard-4-12b": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "meta/muse-ember": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "meta/muse-ember-1.1": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "meta/muse-glimmer-1.5": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "meta/muse-glimmer-30b": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "meta/muse-spark-1.1": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "meta/muse-spark-1.2": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "meta/muse-spark-1.3": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "meta/muse-spark-open": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "meta/muse-wonder": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "minimax/minimax-m3": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "minimax/minimax-m3.1-flash": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "minimax/minimax-m4": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "mistralai/ministral-14b-2512": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/ministral-3b-2512": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/ministral-8b-2512": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/mistral-5-flash": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/mistral-5-nano": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/mistral-large-2512": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/mistral-large-4-0": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/mistral-medium-3-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/mistral-small-2603": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/mistral-small-3.1-24b-instruct": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/mistral-small-3.2-24b-instruct": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/pixtral-large-2502": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "mistralai/voxtral-small-24b-2507": {
+          "inputs": [
+            "audio"
+          ]
+        },
+        "moonshotai/kimi-k2.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "moonshotai/kimi-k2.6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "moonshotai/kimi-k2.7-code": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "moonshotai/kimi-k3": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "moonshotai/kimi-k3.1-pro": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "moonshotai/kimi-k3.1-pro:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "moonshotai/kimi-k3.2-flash": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "moonshotai/kimi-k3:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "nex-agi/nex-ic": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "nvidia/nemotron-3.5-super-vl": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "nvidia/nemotron-3.5-super-vl:free": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "openai/gpt-4.1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-4.1-mini": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-4.1-nano": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-4o": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-4o-2024-05-13": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-4o-2024-08-06": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-4o-2024-11-20": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-4o-mini": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-4o-mini-2024-07-18": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5-mini": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5-nano": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.1-codex": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.1-codex-max": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.1-codex-mini": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.2": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.2-codex": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.2-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.3-codex": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.4": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.4-image-2": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.4-mini": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.4-nano": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.4-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.5-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.6-luna": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.6-luna-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.6-sol": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.6-sol-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.6-terra": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-5.6-terra-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6-astra": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6-astra-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6-luna": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6-luna-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6-sol": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6-sol-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6.1-sol": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6.1-sol-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6.1-terra": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6.1-terra-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6.2-astra": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6.2-astra-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6.2-sol": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6.2-sol-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openai/gpt-6.3-astra": {
+          "inputs": [
+            "image",
+            "audio"
+          ]
+        },
+        "openai/gpt-audio": {
+          "inputs": [
+            "audio"
+          ]
+        },
+        "openai/gpt-audio-mini": {
+          "inputs": [
+            "audio"
+          ]
+        },
+        "openai/gpt-chat-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "openrouter/auto": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "openrouter/free": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "particle-ai/particle-1": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "particle-ai/particle-1:free": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "perceptron/perceptron-mk1": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "perceptron/perceptron-mk1.5": {
+          "inputs": [
+            "image",
+            "video",
+            "audio"
+          ]
+        },
+        "perplexity/sonar": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "perplexity/sonar-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "perplexity/sonar-pro-search": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "perplexity/sonar-reasoning-pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "prism-ml/ternary-bonsai-2-27b": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "prism-ml/ternary-bonsai-2-9b": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "qwen/qwen2.5-vl-72b-instruct": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "qwen/qwen3-vl-235b-a22b-instruct": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "qwen/qwen3-vl-30b-a3b-instruct": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "qwen/qwen3-vl-8b-instruct": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "qwen/qwen3.5-122b-a10b": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.5-27b": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.5-27b:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.5-35b-a3b": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.5-397b-a17b": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.5-9b": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.5-flash-02-23": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.5-plus-02-15": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.5-plus-20260420": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.6-27b": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.6-27b:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.6-35b-a3b": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.6-flash": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.6-plus": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.7-flash": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.7-plus": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "qwen/qwen3.8-27b": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.8-27b:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.8-flash": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.8-max-0902": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.8-max-prime": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen3.8-omni-flash": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "qwen/qwen4-35b-a3b": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen4-35b-a3b:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "qwen/qwen4-max": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "radixark/daisyrose-27b": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "rekaai/reka-edge": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "sakana/fugu-max": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "sakana/fugu-ultra": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "sakana/fugu-ultra-v2": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "sakana/sakana-namazu": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "scaledown/extract": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "scaledown/summarize": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "stepfun/step-3.7-flash": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "stepfun/step-5": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "subquadratic/subq-savant-1.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "tencent/hy4": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "tencent/hy4-flash": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "tencent/hy4.1-flash": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "tencent/hy4.1-flash:tee": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "thinkingmachines/inkling": {
+          "inputs": [
+            "image",
+            "audio"
+          ]
+        },
+        "thinkingmachines/inkling-2-mini": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "thinkingmachines/inkling-2-mini:tee": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "thinkingmachines/inkling-2-small": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "thinkingmachines/inkling-2-small:tee": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "x-ai/grok-4.20": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "x-ai/grok-4.20-multi-agent": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "x-ai/grok-4.3": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "x-ai/grok-4.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "x-ai/grok-4.6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "x-ai/grok-4.7": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "xiaomi/mimo-v2.6-flash": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "xiaomi/mimo-v2.6-flash-mopd": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "xiaomi/mimo-v2.6-pro": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "xiaomi/mimo-v2.6-pro-ultraspeed": {
+          "inputs": [
+            "image",
+            "audio",
+            "video"
+          ]
+        },
+        "z-ai/glm-4.6v": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "z-ai/glm-5.3-flash": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "z-ai/glm-5.3-flash:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "z-ai/glm-5.3-flashx": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "z-ai/glm-5.3-flashx-legal": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "z-ai/glm-5.4": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "z-ai/glm-5v-turbo": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "~anthropic/claude-fable-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~anthropic/claude-haiku-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~anthropic/claude-opus-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~anthropic/claude-sonnet-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~deepseek/deepseek-flash-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~deepseek/deepseek-flash-latest:tee": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~google/gemini-carbon-latest": {
+          "inputs": [
+            "audio",
+            "image",
+            "video"
+          ]
+        },
+        "~google/gemini-flash-latest": {
+          "inputs": [
+            "audio",
+            "image",
+            "video"
+          ]
+        },
+        "~google/gemini-helium-latest": {
+          "inputs": [
+            "audio",
+            "image",
+            "video"
+          ]
+        },
+        "~google/gemini-neon-latest": {
+          "inputs": [
+            "audio",
+            "image",
+            "video"
+          ]
+        },
+        "~google/gemini-pro-latest": {
+          "inputs": [
+            "audio",
+            "image",
+            "video"
+          ]
+        },
+        "~moonshotai/kimi-latest": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "~moonshotai/kimi-latest:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "~moonshotai/kimi-pro-latest": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "~moonshotai/kimi-pro-latest:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "~openai/gpt-astra-latest": {
+          "inputs": [
+            "image",
+            "audio"
+          ]
+        },
+        "~openai/gpt-luna-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~openai/gpt-mini-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~openai/gpt-sol-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~openai/gpt-terra-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~x-ai/grok-latest": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "~z-ai/glm-flash-latest": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "~z-ai/glm-flash-latest:tee": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "~z-ai/glm-latest": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        }
+      }
+    },
+    "siliconflow": {
+      "endpoints": [
+        "https://api.siliconflow.com/v1"
+      ],
+      "models": {
+        "MiniMaxAI/MiniMax-M3": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3-VL-30B-A3B-Instruct": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3-VL-30B-A3B-Thinking": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3-VL-32B-Instruct": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3-VL-32B-Thinking": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3-VL-8B-Instruct": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3.5-122B-A10B": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3.5-27B": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3.5-35B-A3B": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3.5-9B": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3.6-27B": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "Qwen/Qwen3.6-35B-A3B": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "deepseek-ai/DeepSeek-V4-Flash-Vision-Exp": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemma-4-12B-it": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemma-4-26B-A4B-it": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "google/gemma-4-31B-it": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "moonshotai/Kimi-K2.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "moonshotai/Kimi-K2.6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "moonshotai/Kimi-K2.7-Code": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "moonshotai/Kimi-K3": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "nex-agi/Nex-N2-Pro": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "zai-org/GLM-5.3-Flash": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "zai-org/GLM-5V-Turbo": {
+          "inputs": [
+            "image"
+          ]
+        }
+      }
+    },
+    "xai": {
+      "endpoints": [
+        "https://api.x.ai/v1"
+      ],
+      "models": {
+        "grok-4.20-0309-non-reasoning": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "grok-4.20-0309-reasoning": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "grok-4.20-multi-agent-0309": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "grok-4.3": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "grok-4.5": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "grok-4.6": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "grok-4.7": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "grok-imagine-image": {
+          "inputs": [
+            "image"
+          ]
+        },
+        "grok-imagine-video": {
+          "inputs": [
+            "image",
+            "video"
+          ]
+        },
+        "grok-imagine-video-1.5": {
+          "inputs": [
+            "image",
+            "audio"
+          ]
+        },
+        "grok-imagine-video-1.5-lite": {
+          "inputs": [
+            "image"
+          ]
+        }
+      }
+    }
+  },
+  "retrieved": "2026-12-26",
+  "source": "https://models.dev/catalog.json"
+}

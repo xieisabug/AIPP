@@ -205,14 +205,15 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
             auto.name = suggested;
         }
         const switchingVertex = isVertex !== (type.value === "vertex");
-        if (switchingVertex) {
+        const switchingModelBest = (apiType?.value === "modelbest") !== (type.value === "modelbest");
+        if (switchingVertex || switchingModelBest) {
             vertexDrafts.current = {};
             setVertex(emptyVertex);
             setVertexError("");
             setApiKey("");
             setShowVertexErrors(false);
         }
-        if (switchingVertex || !endpoint.trim() || endpoint === auto.endpoint) {
+        if (switchingVertex || switchingModelBest || !endpoint.trim() || endpoint === auto.endpoint) {
             const suggested = type.defaultEndpoint ?? "";
             setEndpoint(suggested);
             auto.endpoint = suggested;
@@ -238,7 +239,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                     setDefaultsByType((prev) => ({ ...prev, [type.value]: { status: "error", message: String(error) } }));
                 });
         }
-    }, [busy, deleteDraft, name, endpoint, otherNames, defaultsByType, isVertex, vertexDrafts]);
+    }, [busy, deleteDraft, name, endpoint, otherNames, defaultsByType, isVertex, vertexDrafts, apiType]);
 
     // ACP 默认选中第一个已安装的 CLI
     useEffect(() => {
@@ -801,6 +802,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                                                     {model.name}
                                                 </span>
                                                 <span className="flex shrink-0 gap-1 text-muted-foreground">
+                                                    {model.request_mode === "fc_duplex" && <span className="text-xs text-primary">全双工</span>}
                                                     {model.vision_support && <Eye className="h-3 w-3" />}
                                                     {model.audio_support && <Mic className="h-3 w-3" />}
                                                     {model.video_support && <Video className="h-3 w-3" />}

@@ -51,6 +51,7 @@
 
 import React, { useRef, useEffect, useLayoutEffect, useState, useCallback, forwardRef, useImperativeHandle, type ReactNode } from "react";
 import "../../styles/InputArea.css";
+import { useComposerEnter } from "./useComposerEnter";
 import { ComposerPermissionSlot } from "./ComposerPermissionSlot";
 import CircleButton from "../CircleButton";
 import { Plus, Square, ArrowUp, Loader2, ListChecks, Camera, Paperclip } from "lucide-react";
@@ -280,9 +281,7 @@ const InputArea = React.memo(
                 []
             );
 
-            // WebKit2 GTK 中文输入法兼容性：手动跟踪 IME 组合状态
-            // 因为 WebKit2 下 event.isComposing 在确认候选词时会错误地返回 false
-            const isComposingRef = useRef(false);
+            const composerEnter = useComposerEnter();
             const [initialHeight, setInitialHeight] = useState<number | null>(null);
             const [isFocused, setIsFocused] = useState<boolean>(false);
             const [bangListVisible, setBangListVisible] = useState<boolean>(false);
@@ -1288,13 +1287,7 @@ const InputArea = React.memo(
             };
 
             const handleKeyDownWithBang = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-                // WebKit2 GTK 中文输入法兼容性：双重检查 IME 状态
-                // 1. !isComposingRef.current: 手动跟踪的状态（更可靠）
-                // 2. !e.nativeEvent.isComposing: 原生 API 状态（作为补充）
-                // 只有两个条件都满足时才认为不在 IME 组合状态，可以安全地处理回车键
-                const isEnterPressed = e.key === "Enter" && !isComposingRef.current && !e.nativeEvent.isComposing;
-
-                if (isEnterPressed) {
+                if (composerEnter.isEnter(e)) {
                     if (e.shiftKey) {
                         // Shift + Enter for new line
                         return;
@@ -1392,9 +1385,7 @@ const InputArea = React.memo(
                         // 移动端：软键盘回车只换行，发送统一走发送按钮
                         return;
                     } else {
-                        // Enter for submit (only if not in IME composition)
-                        e.preventDefault();
-                        submit(undefined, e.ctrlKey || e.metaKey);
+                        composerEnter.submit(e, () => submit(undefined, e.ctrlKey || e.metaKey));
                     }
                 } else if (e.key === "Tab" && slashListVisible) {
                     e.preventDefault();
@@ -1684,18 +1675,7 @@ const InputArea = React.memo(
                                 setIsFocused(false);
                                 restoreInitialHeight();
                             }}
-                            onCompositionStart={() => {
-                                // WebKit2 GTK 中文输入法兼容性：标记开始 IME 组合
-                                isComposingRef.current = true;
-                            }}
-                            onCompositionEnd={() => {
-                                // WebKit2 GTK 中文输入法兼容性：延迟标记结束 IME 组合
-                                // 使用 100ms 延迟是因为 WebKit2 的事件时序不稳定
-                                // 确保键盘事件处理器能正确检测到组合状态
-                                setTimeout(() => {
-                                    isComposingRef.current = false;
-                                }, 100);
-                            }}
+                            {...composerEnter.composition}
                         />
                     </div>
 

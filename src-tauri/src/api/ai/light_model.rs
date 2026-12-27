@@ -4,8 +4,12 @@ use super::{acp, agent_driver::native_agents, claude_sdk, codex_app_server, conf
 use crate::api::{copilot_token_manager, genai_client};
 use crate::db::{llm_db::{is_local_agent_api_type, LLMProvider, LLMProviderConfig, ModelDetail}, system_db::FeatureConfig};
 use crate::errors::AppError;
-use genai::chat::{ChatOptions, ChatRequest, StopReason, Usage};
-use std::{collections::HashMap, time::Duration};
+use futures::StreamExt;
+use genai::{
+    adapter::AdapterKind,
+    chat::{ChatOptions, ChatRequest, ChatStreamEvent, StopReason, Usage},
+};
+use std::{collections::HashMap, time::{Duration, Instant}};
 use tauri::AppHandle;
 
 type Features = HashMap<String, HashMap<String, FeatureConfig>>;
@@ -100,6 +104,7 @@ impl LocalChannel {
 pub(crate) struct LightClient {
     model: String,
     provider: i64,
+    adapter: AdapterKind,
     channel: Channel,
 }
 enum Channel { Api(genai_client::Client), Local(LocalChannel) }
@@ -108,6 +113,18 @@ pub(crate) struct Reply {
     pub text: String,
     pub usage: Usage,
     pub stop_reason: Option<StopReason>,
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct StreamReply {
+    pub text: String,
+    pub reasoning_chars: usize,
+    pub usage: Usage,
+    #[allow(dead_code)]
+    pub stop_reason: Option<StopReason>,
+    pub ttft_ms: Option<u64>,
+    pub content_ttft_ms: Option<u64>,
+    pub total_ms: u64,
 }
 
 pub(super) fn reported_usage(input: i64, output: i64, read: Option<i64>, write: Option<i64>, thought: Option<i64>) -> Usage {
@@ -126,18 +143,32 @@ pub(super) fn reported_usage(input: i64, output: i64, read: Option<i64>, write: 
 
 impl LightClient {
     pub(crate) async fn new(app: &AppHandle, conversation: Option<i64>, detail: &ModelDetail, features: &Features) -> Result<Self, AppError> {
+        Self::with_transport(app, conversation, detail, features, None).await
+    }
+
+    pub(crate) async fn with_transport(app: &AppHandle, conversation: Option<i64>, detail: &ModelDetail,
+        features: &Features, transport: Option<&genai_client::SessionTransport>) -> Result<Self, AppError> {
         let kind = &detail.provider.api_type;
+        let adapter = genai_client::infer_adapter_kind(&detail.model.code, kind, Some(&detail.model.request_mode));
         let channel = if is_local_agent_api_type(kind) {
             Channel::Local(LocalChannel::new(app, &detail.provider, &detail.configs, features)?)
         } else {
             let proxy = config::get_network_proxy_from_config(features);
             let configs = copilot_token_manager::prepare_provider_configs(app, kind, &detail.configs, proxy.as_deref())
                 .await.map_err(AppError::ProviderError)?;
-            Channel::Api(genai_client::create_client_with_config(conversation.map(|id| (app, id)), &configs,
+            Channel::Api(genai_client::create_client_with_transport(transport, conversation.map(|id| (app, id)), &configs,
                 &detail.model.code, kind, Some(&detail.model.request_mode), proxy.as_deref(), false,
                 Some(config::get_request_timeout_from_config(features)), false, features)?)
         };
-        Ok(Self { model: detail.model.code.clone(), provider: detail.provider.id, channel })
+        Ok(Self { model: detail.model.code.clone(), provider: detail.provider.id, adapter, channel })
+    }
+
+    pub(crate) fn adapter(&self) -> AdapterKind {
+        self.adapter
+    }
+
+    pub(crate) fn model(&self) -> &str {
+        &self.model
     }
 
     pub(crate) fn attempts(&self, configured: u32) -> u32 {
@@ -178,6 +209,116 @@ impl LightClient {
                     prompt.push_str(&format!("\n\n{:?}\n{}", message.role, message.content.joined_texts().unwrap_or_default()));
                 }
                 channel.text(Some(&self.model), &prompt).await.map_err(|e| format!("本机轻量模型 {}（提供商 #{}）：{e}", self.model, self.provider))
+            }
+        }
+    }
+
+    pub(crate) async fn stream_with_options(
+        &self,
+        request: ChatRequest,
+        options: Option<&ChatOptions>,
+    ) -> Result<StreamReply, String> {
+        self.stream_with_callback(request, options, |_| {}).await
+    }
+
+    pub(crate) async fn stream_with_callback(
+        &self,
+        request: ChatRequest,
+        options: Option<&ChatOptions>,
+        mut on_chunk: impl FnMut(&str),
+    ) -> Result<StreamReply, String> {
+        self.stream_with_checked_callback(request, options, |chunk| {
+            on_chunk(chunk);
+            Ok(())
+        }).await
+    }
+
+    /// Check each chunk before retaining or dispatching it. A rejected chunk drops the stream.
+    pub(crate) async fn stream_with_checked_callback(
+        &self,
+        request: ChatRequest,
+        options: Option<&ChatOptions>,
+        mut on_chunk: impl FnMut(&str) -> Result<(), String>,
+    ) -> Result<StreamReply, String> {
+        let start = Instant::now();
+        match &self.channel {
+            Channel::Api(client) => {
+                let default_options = ChatOptions::default().with_include_usage(true);
+                let effective = options.unwrap_or(&default_options);
+                let mut stream_res = client
+                    .exec_chat_stream(&self.model, request, Some(effective))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let mut text = String::new();
+                let mut reasoning_chars = 0usize;
+                let mut usage = Usage::default();
+                let mut stop_reason = None;
+                let mut ttft_ms = None;
+                let mut content_ttft_ms = None;
+                while let Some(item) = stream_res.stream.next().await {
+                    match item.map_err(|e| e.to_string())? {
+                        ChatStreamEvent::ReasoningChunk(chunk) => {
+                            if !chunk.content.is_empty() {
+                                if ttft_ms.is_none() {
+                                    ttft_ms = Some(start.elapsed().as_millis() as u64);
+                                }
+                                reasoning_chars += chunk.content.chars().count();
+                            }
+                        }
+                        ChatStreamEvent::Chunk(chunk) => {
+                            if !chunk.content.is_empty() {
+                                let elapsed = start.elapsed().as_millis() as u64;
+                                if ttft_ms.is_none() {
+                                    ttft_ms = Some(elapsed);
+                                }
+                                if content_ttft_ms.is_none() {
+                                    content_ttft_ms = Some(elapsed);
+                                }
+                                on_chunk(&chunk.content)?;
+                                text.push_str(&chunk.content);
+                            }
+                        }
+                        ChatStreamEvent::End(end) => {
+                            if let Some(u) = end.captured_usage {
+                                usage = u;
+                            }
+                            if end.captured_stop_reason.is_some() {
+                                stop_reason = end.captured_stop_reason;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(StreamReply {
+                    text,
+                    reasoning_chars,
+                    usage,
+                    stop_reason,
+                    ttft_ms,
+                    content_ttft_ms,
+                    total_ms: start.elapsed().as_millis() as u64,
+                })
+            }
+            Channel::Local(channel) => {
+                let mut prompt = request.system.unwrap_or_default();
+                for message in request.messages {
+                    prompt.push_str(&format!("\n\n{:?}\n{}", message.role, message.content.joined_texts().unwrap_or_default()));
+                }
+                let reply = channel.text(Some(&self.model), &prompt).await
+                    .map_err(|e| format!("本机轻量模型 {}（提供商 #{}）：{e}", self.model, self.provider))?;
+                if !reply.text.is_empty() {
+                    on_chunk(&reply.text)?;
+                }
+                let total_ms = start.elapsed().as_millis() as u64;
+                Ok(StreamReply {
+                    text: reply.text,
+                    reasoning_chars: 0,
+                    usage: reply.usage,
+                    stop_reason: reply.stop_reason,
+                    ttft_ms: Some(total_ms),
+                    content_ttft_ms: Some(total_ms),
+                    total_ms,
+                })
             }
         }
     }

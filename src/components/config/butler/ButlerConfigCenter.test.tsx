@@ -1,10 +1,16 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, expect, it } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, expect, it, vi } from "vitest";
 import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
+import { __resetPlatformCacheForTests } from "@/hooks/use-platform";
 import ButlerConfigCenter from "./ButlerConfigCenter";
 
 beforeEach(() => {
+    __resetPlatformCacheForTests();
     clearAllMockHandlers();
+    mockInvokeHandler("get_platform", () => "windows");
+    mockInvokeHandler("cua_capabilities", () => ({ available: false, reason: "" }));
+    mockInvokeHandler("get_voice_models_for_select", () => []);
+    mockInvokeHandler("get_vision_models_for_select", () => []);
     mockInvokeHandler("get_butler_feishu_runtime_status", () => ({ configured: false }));
     mockInvokeHandler("get_butler_proactive_status", () => null);
     mockInvokeHandler("get_butler_proactive_config", () => null);
@@ -83,4 +89,131 @@ it("keeps manual Open ID entry in advanced settings even when an app needs accou
     render(<ButlerConfigCenter subNav="feishu" />);
     expect(await screen.findByText("给机器人发一句「你好」")).toBeVisible();
     expect(screen.queryByText("允许的用户 Open ID")).toBeNull();
+});
+
+it("should show the saved voice and vision models directly below the helper model", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
+        { feature_code: "experimental", key: "butler_duplex_model_id", value: "whisper-1%%2" },
+        { feature_code: "experimental", key: "butler_cua_vision_model_id", value: "deepseek-vl%%7" },
+    ]);
+    mockInvokeHandler("get_voice_models_for_select", () => [
+        { name: "工作 / whisper-1", llm_provider_id: 1, code: "whisper-1" },
+        { name: "个人 / whisper-1", llm_provider_id: 2, code: "whisper-1" },
+    ]);
+    mockInvokeHandler("get_vision_models_for_select", () => [
+        { name: "DeepSeek / deepseek-vl", llm_provider_id: 7, code: "deepseek-vl" },
+    ]);
+    render(<ButlerConfigCenter />);
+    const row = await screen.findByRole("combobox", { name: "语音模型" });
+    const visionRow = await screen.findByRole("combobox", { name: "实时协助视觉模型" });
+    expect(await screen.findByText("个人 / whisper-1")).toBeVisible();
+    expect(await screen.findByText("DeepSeek / deepseek-vl")).toBeVisible();
+    const helper = screen.getByRole("combobox", { name: "小型辅助模型" });
+    const selects = screen.getAllByRole("combobox");
+    expect(selects[selects.indexOf(helper) + 1]).toBe(row);
+    expect(selects[selects.indexOf(row) + 1]).toBe(visionRow);
+});
+
+it("should link to providers when there are no voice or vision models", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
+    ]);
+    render(<ButlerConfigCenter />);
+    expect(await screen.findByText("在模型提供商中添加语音模型")).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "语音模型" })).toBeDisabled();
+    expect(await screen.findByText("添加支持图片输入的模型")).toBeVisible();
+    expect(screen.getByRole("combobox", { name: "实时协助视觉模型" })).toBeDisabled();
+});
+
+it("should expose voice and vision model rows on macOS only when cua_capabilities is available and keep mobile unaffected", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
+    ]);
+    mockInvokeHandler("get_platform", () => "macos");
+    const cap = vi.fn(() => ({ available: true, reason: "" }));
+    mockInvokeHandler("cua_capabilities", cap);
+    const { unmount } = render(<ButlerConfigCenter />);
+    expect(await screen.findByRole("combobox", { name: "语音模型" })).toBeVisible();
+    expect(await screen.findByRole("combobox", { name: "实时协助视觉模型" })).toBeVisible();
+    expect(cap).toHaveBeenCalledTimes(1);
+    unmount();
+
+    __resetPlatformCacheForTests();
+    mockInvokeHandler("get_platform", () => "android");
+    const mobileCap = vi.fn(() => ({ available: true, reason: "" }));
+    mockInvokeHandler("cua_capabilities", mobileCap);
+    render(<ButlerConfigCenter />);
+    await screen.findByRole("combobox", { name: "小型辅助模型" });
+    await waitFor(() => expect(screen.queryByRole("combobox", { name: "语音模型" })).toBeNull());
+    expect(screen.queryByRole("combobox", { name: "实时协助视觉模型" })).toBeNull();
+    expect(mobileCap).not.toHaveBeenCalled();
+});
+
+it("should update only the selected account and refresh the vision list after saving", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key:"butler_experiment_enabled", value:"true" },
+    ]);
+    const row = {id:99, providerId:8, provider:"工作", name:"DeepSeek", code:"ds-v", vision:false, audio:false};
+    mockInvokeHandler("cua_model_inputs", () => [row, {...row, id:100, provider:"个人", providerId:9}]);
+    let enabled = false;
+    mockInvokeHandler("get_vision_models_for_select", () => enabled ? [
+        {llm_provider_id:8, name:"工作 / DeepSeek", code:row.code},
+    ] : []);
+    const save = vi.fn(async () => {
+        enabled = true;
+        await (await import("@tauri-apps/api/event")).emit("llm_provider_changed");
+    });
+    mockInvokeHandler("cua_set_model_input", save);
+    render(<ButlerConfigCenter />);
+    fireEvent.click(await screen.findByText("管理模型输入能力"));
+    fireEvent.change(await screen.findByLabelText("搜索模型"), {target:{value:"ds-v"}});
+    const toggle = await screen.findByRole("switch", {name:"工作 ds-v 视觉输入"});
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(save).toHaveBeenCalledExactlyOnceWith({id:99, providerId:8, code:"ds-v", kind:"vision", enabled:true});
+    expect(screen.getByRole("switch", {name:"个人 ds-v 视觉输入"})).not.toBeChecked();
+    fireEvent.keyDown(document, {key:"Escape"});
+    await waitFor(() => expect(screen.getByRole("combobox", {name:"实时协助视觉模型"})).toBeEnabled());
+});
+
+it("should keep audio input disabled after a failed save and allow retry", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
+    ]);
+    mockInvokeHandler("cua_model_inputs", () => [{
+        id: 19, providerId: 5, provider: "工作", name: "语音", code: "audio-test", vision: false, audio: false,
+    }]);
+    const save = vi.fn().mockRejectedValueOnce("写入失败").mockResolvedValueOnce(undefined);
+    mockInvokeHandler("cua_set_model_input", save);
+    render(<ButlerConfigCenter />);
+    fireEvent.click(await screen.findByText("管理模型输入能力"));
+    const audio = await screen.findByRole("switch", {name: "工作 audio-test 音频输入"});
+    fireEvent.click(audio);
+    expect(await screen.findByText(/更改未保存/)).toBeVisible();
+    expect(audio).not.toBeChecked();
+    fireEvent.click(audio);
+    await waitFor(() => expect(audio).toBeChecked());
+    expect(screen.queryByText(/更改未保存/)).toBeNull();
+    expect(save).toHaveBeenLastCalledWith({id: 19, providerId: 5, code: "audio-test", kind: "audio", enabled: true});
+});
+
+it("should refresh the open input settings after a catalog update without writing an override", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
+    ]);
+    let vision = false;
+    mockInvokeHandler("cua_model_inputs", () => [{
+        id: 25, providerId: 5, provider: "工作", name: "Flash", code: "deepseek-flash", vision, audio: false,
+    }]);
+    const save = vi.fn();
+    mockInvokeHandler("cua_set_model_input", save);
+    render(<ButlerConfigCenter />);
+    fireEvent.click(await screen.findByText("管理模型输入能力"));
+    const toggle = await screen.findByRole("switch", { name: "工作 deepseek-flash 视觉输入" });
+    expect(toggle).not.toBeChecked();
+    vision = true;
+    await (await import("@tauri-apps/api/event")).emit("llm_provider_changed");
+    await waitFor(() => expect(toggle).toBeChecked());
+    expect(save).not.toHaveBeenCalled();
 });

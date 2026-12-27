@@ -1,4 +1,6 @@
 pub mod butler_control;
+#[cfg(desktop)]
+pub mod cua;
 pub mod butler_group;
 pub mod group_apps;
 pub mod butler_group_runtime;
@@ -61,3 +63,17 @@ pub mod worktree_api;
 mod tests;
 
 pub(crate) mod butler_assistant_tools;
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn cua_capabilities(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
+    // Read-only detection is used by both the model settings and private chat.
+    if !matches!(window.label(), "butler_experiment" | "config") {
+        return Err("只能在管家私聊或设置中检测实时协助".into());
+    }
+    #[cfg(windows)]
+    let available = true;
+    #[cfg(not(windows))]
+    let available = tokio::task::spawn_blocking(crate::cua::portable::available).await.unwrap_or(false);
+    Ok(serde_json::json!({"available": available, "reason": if available { "" } else { "当前系统的共享服务不可用" }}))
+}

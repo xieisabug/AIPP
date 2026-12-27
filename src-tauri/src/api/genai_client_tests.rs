@@ -231,6 +231,20 @@ fn test_endpoint_invalid_fails_before_client_creation() {
 /// Only loopback is contacted; verify the real genai models request path.
 #[tokio::test]
 async fn test_endpoint_models_request_uses_local_mock() {
+    check_model_catalog("openai_api").await;
+}
+
+#[tokio::test]
+async fn test_modelbest_http_catalog_keeps_chat_and_duplex_separate() {
+    check_model_catalog("modelbest").await;
+    let configs = endpoint_config("http://127.0.0.1:1/v1");
+    let build = |code: &str| create_client_with_config(None, &configs, code, "modelbest",
+        None, None, false, Some(2), false, &HashMap::new());
+    assert!(build("MiniCPM5-2B").is_ok());
+    assert!(build("MiniCPM-o-5.5").is_err());
+}
+
+async fn check_model_catalog(provider: &str) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -242,15 +256,20 @@ async fn test_endpoint_models_request_uses_local_mock() {
             assert!(n > 0);
             request.extend_from_slice(&chunk[..n]);
         }
-        let body = r#"{"object":"list","data":[{"id":"local-model","object":"model","created":0,"owned_by":"mock"}]}"#;
+        let body = r#"{"object":"list","data":[
+            {"id":"MiniCPM5-2B","object":"model","created":0,"owned_by":"mock"},
+            {"id":"MiniCPM-o-5.5","object":"model","created":0,"owned_by":"mock"}
+        ]}"#;
         socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         String::from_utf8(request).unwrap()
     });
-    let client = create_client_with_config(None, &endpoint_config(&endpoint), "", "openai_api",
+    let client = create_client_with_config(None, &endpoint_config(&endpoint), "", provider,
         None, None, false, Some(2), false, &HashMap::new()).unwrap();
-    let models = client.all_models(AdapterKind::OpenAI, ()).await.unwrap();
-    assert_eq!(models.len(), 1);
-    assert_eq!(models[0].id.to_string(), "local-model");
+    let models = client.all_models(infer_adapter_kind_simple(provider), ()).await.unwrap();
+    assert_eq!(models.len(), 2);
+    let codes: Vec<_> = models.iter().map(|m| m.id.to_string()).collect();
+    assert!(codes.iter().any(|code| code == "MiniCPM5-2B"));
+    assert!(codes.iter().any(|code| code == "MiniCPM-o-5.5"));
     let request = tokio::time::timeout(std::time::Duration::from_secs(3), server).await.unwrap().unwrap();
     assert!(request.starts_with("GET /v1/models HTTP/1.1\r\n"), "{request}");
 }
@@ -351,7 +370,7 @@ async fn test_opencode_go_protocol_requests() {
             String::from_utf8(data).unwrap().to_ascii_lowercase()
         });
         let session = session_id(sync_id);
-        let client = super::build_client(adapter, endpoint, "test-key".into(),
+        let client = super::build_client(None, adapter, endpoint, "test-key".into(),
             Some("go-model".into()), Some(session), genai::WebConfig::default(), HashMap::new()).unwrap();
         let req = ChatRequest::new(vec![ChatMessage::user("test")]);
         use futures::StreamExt;
@@ -382,7 +401,7 @@ async fn test_opencode_go_deepseek_stream_delivers_content() {
     let addr = listener.local_addr().unwrap();
     let model = "deepseek-v4.1-flash";
     let (adapter, base) = crate::api::opencode_go::route(Some("chat_completions")).unwrap();
-    let client = super::build_client(adapter, base.replace("https://opencode.ai", &format!("http://{addr}")),
+    let client = super::build_client(None, adapter, base.replace("https://opencode.ai", &format!("http://{addr}")),
         "test-key".into(), Some(model.into()), Some(uuid::Uuid::new_v4()), genai::WebConfig::default(), HashMap::new()).unwrap();
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
@@ -444,7 +463,7 @@ async fn test_opencode_go_billing_survives_translated_streams() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (adapter, base) = crate::api::opencode_go::route(Some(mode)).unwrap();
-        let client = super::build_client(adapter, base.replace("https://opencode.ai", &format!("http://{addr}")),
+        let client = super::build_client(None, adapter, base.replace("https://opencode.ai", &format!("http://{addr}")),
             "test-key".into(), Some("test".into()), Some(uuid::Uuid::new_v4()), genai::WebConfig::default(), HashMap::new()).unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -482,4 +501,17 @@ fn test_unresolved_vault_reference_blocks_client_creation() {
     let error = create_client_with_config(None, &configs, "gpt-test", "openai_api", None, None, false, Some(2), false, &HashMap::new())
         .err().expect("unresolved reference must fail");
     assert!(error.to_string().contains("保险箱"));
+}
+
+#[test]
+fn test_cua_warmup_uses_only_https_origin_without_custom_headers() {
+    use super::SessionTransport;
+    let config = genai::WebConfig::default();
+    assert_eq!(SessionTransport::warm_origin("https://model.example:8443/private/v1/", &config).as_deref(),
+        Some("https://model.example:8443"));
+    for endpoint in ["http://localhost:1234/", "https://user:password@model.example", "invalid"] {
+        assert!(SessionTransport::warm_origin(endpoint, &config).is_none());
+    }
+    let custom = config.with_default_headers(reqwest::header::HeaderMap::new());
+    assert!(SessionTransport::warm_origin("https://model.example", &custom).is_none());
 }

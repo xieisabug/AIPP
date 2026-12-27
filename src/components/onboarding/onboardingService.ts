@@ -226,7 +226,8 @@ export async function preview(provider: Provider, preset: OnboardingPreset, fetc
     const codes = models
         .filter((model) => {
             const mode = model.request_mode;
-            return mode !== "unsupported" && mode !== "provider_mode_mismatch" && !isDecisionRequestMode(mode);
+            return mode !== "fc_duplex" && mode !== "unsupported"
+                && mode !== "provider_mode_mismatch" && !isDecisionRequestMode(mode);
         })
         .map((model) => model.code);
     const endpoint = provider.endpoint ?? (await invoke<Record<number, string>>("onboarding_provider_endpoints"))?.[provider.id];

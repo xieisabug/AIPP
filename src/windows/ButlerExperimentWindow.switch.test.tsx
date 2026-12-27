@@ -14,7 +14,8 @@ import {
 } from "@/services/conversationSnapshotCache";
 import type { ConversationWithMessages } from "@/data/Conversation";
 
-vi.mock("@tauri-apps/api/core", async () => ({ ...(await import("@/__tests__/mocks/tauri")), isTauri: () => false }));
+const inTauri = vi.hoisted(() => vi.fn(() => false));
+vi.mock("@tauri-apps/api/core", async () => ({ ...(await import("@/__tests__/mocks/tauri")), isTauri: inTauri }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
     getCurrentWebviewWindow: () => ({ label: "butler_experiment", listen: async () => () => {} }),
 }));
@@ -131,6 +132,7 @@ it("读取历史回复失败保留未读，重试时提前关闭不发回执", a
 });
 
 beforeEach(() => {
+    inTauri.mockReturnValue(false);
     const storage = new Map<string, string>();
     vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null,
         setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) });
@@ -147,6 +149,22 @@ beforeEach(() => {
     mockInvokeHandler("take_notification_destination", () => null);
     mockInvokeHandler("get_platform", () => "windows");
     mockInvokeHandler("get_butler_proactive_config", () => ({ enabled: false }));
+});
+
+it("实时协助入口仅随当前总管家和联系人私聊显示，群聊不可发起", async () => {
+    inTauri.mockReturnValue(true);
+    mockInvokeHandler("cua_snapshot", () => ({phase:"idle",seq:0}));
+    mockInvokeHandler("list_butler_groups", () => [{id:7,name:"测试小组",members:[],typing:[],last_message:null}]);
+    render(<ButlerExperimentWindow />);
+    await screen.findByText("10", {selector:"output"});
+    expect(await screen.findByTitle("实时协助")).toBeVisible();
+    fireEvent.click(await screen.findByRole("button", {name:/^测试联系人/}));
+    await screen.findByText("20", {selector:"output"});
+    expect(await screen.findByTitle("实时协助")).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"群聊"}));
+    fireEvent.click(await screen.findByRole("button",{name:/^测试小组/}));
+    await screen.findByLabelText("群聊视图");
+    expect(screen.queryByTitle("实时协助")).toBeNull();
 });
 
 it("点击总管家设置时直接请求打开全局设置的总管家页", async () => {

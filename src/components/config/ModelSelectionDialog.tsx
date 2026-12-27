@@ -178,6 +178,7 @@ const ModelSelectionDialog: React.FC<ModelSelectionDialogProps> = ({
                                         </TooltipContent>
                                     </Tooltip>
                                     <span className="flex shrink-0 gap-1 text-muted-foreground">
+                                        {model.request_mode === "fc_duplex" && <span className="text-xs text-primary">全双工</span>}
                                         {model.vision_support && <Eye className="h-3 w-3" />}
                                         {model.audio_support && <Mic className="h-3 w-3" />}
                                         {model.video_support && <Video className="h-3 w-3" />}
