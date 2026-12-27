@@ -80,7 +80,7 @@ tauri-plugin-dialog = "2.7"
 tauri-plugin-clipboard-manager = { git = "https://github.com/tauri-apps/plugins-workspace", branch = "v2" }
 tauri-plugin-fs = "2.5"
 tauri-plugin-opener = { git = "https://github.com/tauri-apps/plugins-workspace", branch = "v2" }
-genai = { git = "https://github.com/xieisabug/rust-genai.git", rev = "f2c8cdfe7ea2cc317529c4836d49dad8e6a5264e" }
+genai = { git = "https://github.com/xieisabug/rust-genai.git", rev = "bd0480c5ca00557c87ffb8ffb376115dea7092ab" }
 rmcp = { version = "0.16", features = [
 	"client",
 	"transport-io",

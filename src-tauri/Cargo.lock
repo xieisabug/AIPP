@@ -2797,7 +2797,7 @@ dependencies = [
 [[package]]
 name = "genai"
 version = "0.8.0-alpha.3"
-source = "git+https://github.com/xieisabug/rust-genai.git?rev=f2c8cdfe7ea2cc317529c4836d49dad8e6a5264e#f2c8cdfe7ea2cc317529c4836d49dad8e6a5264e"
+source = "git+https://github.com/xieisabug/rust-genai.git?rev=bd0480c5ca00557c87ffb8ffb376115dea7092ab#bd0480c5ca00557c87ffb8ffb376115dea7092ab"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
