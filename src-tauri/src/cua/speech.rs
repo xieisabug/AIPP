@@ -19,8 +19,9 @@ SetLogLevel(-1)
 r = KaldiRecognizer(Model(os.environ['AIPP_CUA_VOSK_MODEL']), 16000)
 print('ready', flush=True)
 while True:
-    pcm = sys.stdin.buffer.read(3200)
-    if len(pcm) != 3200:
+    # Feed Vosk at 40 ms intervals. Partial recognition stays inside this process.
+    pcm = sys.stdin.buffer.read(1280)
+    if len(pcm) != 1280:
         break
     if r.AcceptWaveform(pcm):
         print(r.Result().replace('\n',' '), flush=True)
@@ -168,6 +169,12 @@ async fn remote(
     let Some(mut cursor) = mic.upgrade().map(|a| a.speech_cursor()) else { return };
     let mut tick = tokio::time::interval(Duration::from_millis(40));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // Build only a local HTTP client, with no request or microphone data. An utterance
+    // is still sent exactly once, after the original 380 ms silence boundary.
+    let prepared = if model.transcription {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || super::voice::prepare_http(&app)).await.ok().flatten()
+    } else { None };
     let mut segment = Segment::default();
     let mut bytes = Vec::new();
     let mut origin = version;
@@ -201,10 +208,10 @@ async fn remote(
                         pending = None;
                     }
                     if let Some(clip) = complete {
-                        let (app, model) = (app.clone(), model.clone());
+                        let (app, model, http) = (app.clone(), model.clone(), prepared.clone());
                         pending = Some(Box::pin(async move {
                             let pcm = clip?;
-                            tokio::time::timeout(Duration::from_secs(12), super::voice::transcribe(&app, &model, &pcm))
+                            tokio::time::timeout(Duration::from_secs(12), super::voice::transcribe(&app, &model, &pcm, http))
                                 .await.map_err(|_| "语音转写超时，请重试")?
                         }));
                     }
@@ -263,7 +270,7 @@ async fn recognize(
     let mut input = child.stdin.take()?;
     let mut lines = BufReader::new(child.stdout.take()?).lines();
     let mut cursor = 0;
-    let mut tick = tokio::time::interval(Duration::from_millis(80));
+    let mut tick = tokio::time::interval(Duration::from_millis(40));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut utterance = Utterance::default();
     let mut origin = None;

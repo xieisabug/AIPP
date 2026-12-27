@@ -104,6 +104,7 @@ impl Live {
         self.ink = None;
         if !keep {
             self.task.goal = None;
+            self.task.last_point = None;
             self.task.progress.clear();
             self.task.ledger = Ledger::default();
             self.sequence = tools::Sequence::default();
@@ -171,9 +172,14 @@ impl Desktop {
         }
         let drawing_context = !live.drawing.shapes.is_empty() || live.observe.drawing
             || live.queries.iter().any(|q| matches!(q, tools::VoiceTool::Point(_)));
-        let adding_to_drawing = drawing_context
-            && ["再画", "再给它", "给它加", "在图上", "再添", "再加个", "再加一个"]
-                .iter().any(|prefix| text.starts_with(prefix));
+        let drawing_ref = ["图形", "箭头", "圆圈", "笔画", "标注", "矩形", "笑脸", "折线"]
+            .iter().any(|word| text.contains(word));
+        let edit = ["改", "换成", "移除", "删掉", "删除", "去掉", "擦"]
+            .iter().any(|word| text.contains(word));
+        let followup = ["再画", "再给它", "给它加", "在图上", "再添", "再加个", "再加一个", "擦掉", "擦除", "把它改", "把刚才画的"]
+            .iter().any(|prefix| text.starts_with(prefix));
+        let adding_to_drawing = drawing_context && commands::direct(text).is_none()
+            && (followup || (drawing_ref && edit) || (text.starts_with("把第") && text.contains("改成") && text.contains('色')));
         let question = if adding_to_drawing {
             Some(super::tools::VoiceTool::Point(text.to_owned()))
         } else {

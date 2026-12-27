@@ -38,6 +38,7 @@ pub struct Live {
     pub source: Source,
     pub model: Option<VoiceModel>,
     pub vision: VisionModel,
+    pub transport: Arc<crate::api::genai_client::SessionTransport>,
     pub cancel: CancellationToken,
     pub epoch: Arc<AtomicU64>,
     pub audio: Option<Arc<Audio>>,
@@ -75,6 +76,7 @@ impl Live {
             source,
             model,
             vision,
+            transport: Default::default(),
             cancel: CancellationToken::new(),
             epoch: Arc::default(),
             audio: None,
@@ -166,6 +168,16 @@ pub fn launch(app: &AppHandle, desktop: &mut Desktop, version: Version) {
     let source = live.source.clone();
     let conversation_id = desktop.session.owner;
     let wake = live.wake.clone();
+    // Prepare the network pool concurrently with capture. Never send an inference or cache credentials.
+    let warm_app = app.clone();
+    let vision = live.vision.clone();
+    let stopped = live.cancel.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::select! {
+            _ = stopped.cancelled() => {}
+            _ = super::vision::build_client(&warm_app, &vision, conversation_id) => {}
+        }
+    });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = run(&app, version, conversation_id, source, wake, cancel.clone()).await;

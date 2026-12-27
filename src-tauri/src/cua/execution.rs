@@ -103,7 +103,9 @@ pub async fn apply_step(
         match outcome {
             Ok(text) => {
                 live.task.ledger.record(text.clone());
-                let (at, pt) = live.task.last_point.unwrap_or((Instant::now(), [0, 0]));
+                let pt = live.task.last_point.map_or([0, 0], |(_, point)| point);
+                let at = Instant::now();
+                live.task.last_point = Some((at, pt));
                 (text, at, pt)
             }
             Err("foreground_required") => {
@@ -161,6 +163,7 @@ pub async fn direct(app: &AppHandle, worker: &Arc<Worker>, version: Version,
             Some(node.center)
         } else { None };
         let spec = ActSpec {
+            focus: None,
             point, target, to_target: None,
             action: Action { target_id: String::new(), kind: cmd.kind, value: cmd.value.clone(), to: None },
         };

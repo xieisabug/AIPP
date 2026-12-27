@@ -476,3 +476,59 @@ fn test_cua_followup_before_first_drawing_finishes_is_queued() {
     assert!(live.queries.iter().all(|q| matches!(q, VoiceTool::Point(_))));
     assert!(live.task.queued.is_none());
 }
+
+#[test]
+fn test_cua_streamed_edits_preserve_order_style_and_pending_request() {
+    use crate::cua::drawing::commands::{parse, Command};
+    let map = frame().transform;
+    let mut d = active_desktop();
+    let live = d.live.as_mut().unwrap();
+    let canvas = &mut live.drawing;
+    let pending = canvas.pending.clone();
+    let apply = |canvas: &mut crate::cua::drawing::Drawing, line: &str| {
+        match parse(line, map).unwrap() {
+            Command::Draw(spec) => {
+                let shapes = spec.shapes.into_iter().filter_map(|s| s.resolve(&live.source, map.bounds)).collect();
+                canvas.append(shapes).unwrap();
+            }
+            Command::Edit(edit) => canvas.edit(edit).unwrap(),
+            _ => panic!(),
+        }
+    };
+    apply(canvas, "circle 250 300 50 @face fill=#ff0");
+    apply(canvas, r#"text 700 100 "标题 A" size=30"#);
+    let rect = &canvas.shapes[0]["rect"];
+    assert_eq!(rect[2], rect[3]);
+    assert_eq!(canvas.shapes[1]["text"], "标题 A");
+    assert_eq!(canvas.reference(map)[1][5], "face");
+    apply(canvas, "style @face color=red width=6");
+    assert_eq!(canvas.shapes[0]["color"], "red");
+    assert_eq!(canvas.shapes[0]["fill"], "#ff0");
+    apply(canvas, "stroke 200 300 250 360 300 300 @face color=blue");
+    assert_eq!(canvas.shapes.len(), 2);
+    assert_eq!(canvas.shapes[0]["kind"], "path");
+    apply(canvas, "erase 680 90 100 70");
+    assert_eq!(canvas.shapes.len(), 1);
+    apply(canvas, "erase @face");
+    assert!(canvas.shapes.is_empty());
+    apply(canvas, "arrow 100 100 200 200");
+    apply(canvas, "clear");
+    assert!(canvas.shapes.is_empty() && !pending.is_cancelled());
+    for line in ["press Enter", "click 10 20", "stroke 1 2 3", "clear @x", "text 1 2 \"未闭合",
+        "box 10 10 40 40 color=url(file)", "style @face width=NaN"] {
+        assert!(parse(line, map).is_none(), "{line}");
+    }
+}
+
+#[test]
+fn test_cua_erase_followup_does_not_launch_desktop_actions() {
+    let mut d = active_desktop();
+    let version = d.session.version;
+    for text in ["先画一个笑脸", "把笑脸改成黄色", "擦掉第二个箭头", "删除左侧的圆圈"] {
+        d.submit(version, text).unwrap();
+    }
+    let live = d.live.as_ref().unwrap();
+    assert_eq!(live.queries.len(), 4);
+    assert!(live.queries.iter().all(|q| matches!(q, VoiceTool::Point(_))));
+    assert!(live.task.queued.is_none());
+}

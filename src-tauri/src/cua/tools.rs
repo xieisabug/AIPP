@@ -202,7 +202,26 @@ struct Operation {
 
 pub const TARGET_CHANGED: &str = "目标位置已变化，正在重新定位";
 
+// Only implicit keyboard operations depend on the focused widget at planning time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Focus {
+    window: isize,
+    point: Option<[i32; 2]>,
+}
+
+impl Focus {
+    pub async fn read(source: &super::source::Source) -> Option<Self> {
+        let source = source.clone();
+        tokio::task::spawn_blocking(move || {
+            let window = input::foreground();
+            let point = ui_tree::focused_point(&source, Kind::Type);
+            Self { window, point }
+        }).await.ok()
+    }
+}
+
 pub struct ActSpec {
+    pub focus: Option<Focus>,
     pub target: Option<String>,
     pub to_target: Option<String>,
     pub point: Option<[i32; 2]>,
@@ -264,6 +283,7 @@ pub fn parse(event: &Value, map: Transform) -> Option<Tool> {
                 return None;
             }
             Some(Tool::Act(ActSpec {
+                focus: None,
                 target,
                 to_target,
                 point,
@@ -330,57 +350,71 @@ pub async fn apply_overlay(app: &AppHandle, version: Version, tool: Tool) -> Res
             Ok("已清除标注".into())
         }
         Tool::Point(spec) => {
-            #[cfg(not(windows))]
-            if cfg!(target_os = "macos") || super::portable::wayland() {
-                return Err("当前系统不支持悬浮标注，请口述位置");
-            }
-            let (source, pending) = {
+            let pending = {
                 let desktop = runtime.0.lock().await;
-                if desktop.session.version != version || desktop.session.phase != Phase::Active {
-                    return Err("未执行，协助会话已变化");
-                }
-                let live = desktop.live.as_ref().ok_or("协助已结束")?;
-                (live.source.clone(), live.drawing.pending.clone())
+                desktop.live.as_ref().ok_or("协助已结束")?.drawing.pending.clone()
             };
-            // Resolve any semantic target names against live UIA tree off-thread.
-            let bounds = spec.bounds;
-            let resolved = tokio::task::spawn_blocking(move || {
-                let primary_pt = spec
-                    .target
-                    .as_deref()
-                    .and_then(|q| ui_tree::resolve_target(&source, bounds, q, None, spec.primary).map(|n| n.center))
-                    .or(spec.primary);
-                let shapes: Vec<_> = spec.shapes.into_iter()
-                    .filter_map(|shape| shape.resolve(&source, bounds)).collect();
-                let pointer = primary_pt.filter(|p| source.includes(*p)).map(|[x, y]| json!({
-                    "primary": {"targetId": "pointer", "x": x, "y": y},
-                    "caption": spec.caption,
-                    "actionPulse": false
-                }));
-                (pointer, shapes)
-            })
-            .await
-            .map_err(|_| "标注解析失败")?;
-
-            let mut desktop = runtime.0.lock().await;
-            if desktop.session.version != version || desktop.session.phase != Phase::Active {
-                return Err("未执行，协助会话已变化");
-            }
-            let live = desktop.live.as_mut().ok_or("协助已结束")?;
-            if pending.is_cancelled() { return Err("已清除标注"); }
-            let (pointer, shapes) = resolved;
-            if live.paused_notice.is_some() || live.current.as_ref().is_some_and(|f| f.transform.bounds != bounds)
-                || (pointer.is_none() && shapes.is_empty()) {
-                return Err("未找到共享范围内的标注目标");
-            }
-            live.drawing.append(shapes)?;
-            live.ink = pointer;
-            desktop.session.seq += 1;
-            desktop.publish(app);
-            Ok("已在屏幕上标出".into())
+            stream_overlay(app, version, spec, &pending, true).await
         }
         Tool::Inspect | Tool::Act(_) => Err("内部工具分派错误"),
     }
+}
+
+pub async fn stream_overlay(
+    app: &AppHandle, version: Version, spec: AnnotateSpec,
+    pending: &tokio_util::sync::CancellationToken, publish: bool,
+) -> Result<String, &'static str> {
+    #[cfg(not(windows))]
+    if cfg!(target_os = "macos") || super::portable::wayland() {
+        return Err("当前系统不支持悬浮标注，请口述位置");
+    }
+    let runtime = app.state::<Runtime>();
+    let source = {
+        let desktop = runtime.0.lock().await;
+        if desktop.session.version != version || desktop.session.phase != Phase::Active {
+            return Err("未执行，协助会话已变化");
+        }
+        let live = desktop.live.as_ref().ok_or("协助已结束")?;
+        live.source.clone()
+    };
+    // Resolve any semantic target names against live UIA tree off-thread.
+    let bounds = spec.bounds;
+    let resolved = tokio::task::spawn_blocking(move || {
+        let primary_pt = spec
+            .target
+            .as_deref()
+            .and_then(|q| ui_tree::resolve_target(&source, bounds, q, None, spec.primary).map(|n| n.center))
+            .or(spec.primary);
+        let shapes: Vec<_> = spec.shapes.into_iter()
+            .filter_map(|shape| shape.resolve(&source, bounds)).collect();
+        let pointer = primary_pt.filter(|p| source.includes(*p)).map(|[x, y]| json!({
+            "primary": {"targetId": "pointer", "x": x, "y": y},
+            "caption": spec.caption,
+            "actionPulse": false
+        }));
+        (pointer, shapes)
+    })
+    .await
+    .map_err(|_| "标注解析失败")?;
+
+    let mut desktop = runtime.0.lock().await;
+    if desktop.session.version != version || desktop.session.phase != Phase::Active {
+        return Err("未执行，协助会话已变化");
+    }
+    let live = desktop.live.as_mut().ok_or("协助已结束")?;
+    if pending.is_cancelled() { return Err("已清除标注"); }
+    let (pointer, shapes) = resolved;
+    if live.paused_notice.is_some() || live.current.as_ref().is_some_and(|f| f.transform.bounds != bounds)
+        || (pointer.is_none() && shapes.is_empty()) {
+        return Err("未找到共享范围内的标注目标");
+    }
+    live.drawing.append(shapes)?;
+    if pointer.is_some() { live.ink = pointer; }
+    desktop.session.seq += 1;
+    // Avoid emitting the entire accumulated canvas for every line of a single network chunk.
+    // Dispatch also publishes the final state when the stream ends.
+    if publish { desktop.publish(app); }
+    Ok("已在屏幕上标出".into())
 }
 
 pub async fn execute_act(
@@ -440,13 +474,16 @@ pub async fn execute_act(
     let to_query = spec.to_target.clone();
     let hint_pt = spec.point;
     let hint_to = spec.action.to;
-    let (resolved_point, resolved_to, resolved_name) = tokio::task::spawn_blocking(move || {
+    let implicit = matches!(kind, Kind::Key | Kind::Type) && hint_pt.is_none() && target_query.is_none();
+    let (resolved_point, resolved_to, resolved_name, exact, exact_to) = tokio::task::spawn_blocking(move || {
         let matched = target_query
             .as_deref()
             .and_then(|q| ui_tree::resolve_target(&src_for_resolve, bounds, q, Some(kind), hint_pt));
         let matched_to = to_query
             .as_deref()
             .and_then(|q| ui_tree::resolve_target(&src_for_resolve, bounds, q, None, hint_to));
+        let exact = matched.as_ref().is_some_and(|node| target_query.as_ref() == Some(&node.name));
+        let exact_to = matched_to.as_ref().is_some_and(|node| to_query.as_ref() == Some(&node.name));
         let pt = matched
             .as_ref()
             .map(|n| n.center)
@@ -461,7 +498,7 @@ pub async fn execute_act(
             .map(|n| n.name)
             .or(target_query)
             .unwrap_or_default();
-        (pt, to, name)
+        (pt, to, name, exact, exact_to)
     })
     .await
     .unwrap_or_default();
@@ -483,6 +520,20 @@ pub async fn execute_act(
         return Err("目标不在共享范围内");
     }
 
+    // A newly located named control can move. Unnamed coordinates still refer to
+    // the image the planner actually saw, including later actions in a batch.
+    let located_frame = {
+        let desktop = runtime.0.lock().await;
+        desktop.live.as_ref().and_then(|live| live.current.clone()).unwrap_or_else(|| frame.clone())
+    };
+    let point_frame = if exact { &located_frame } else { &frame };
+    let end_frame = if exact_to { &located_frame } else { &frame };
+    let check_point = hint_pt.is_some() || spec.target.is_some();
+    if (check_point && !point_frame.stable_at(&located_frame, point))
+        || spec.action.to.is_some_and(|to| !end_frame.stable_at(&located_frame, to)) {
+        finish_step(&app, ticket.version, false, Some(TARGET_CHANGED)).await;
+        return Err(TARGET_CHANGED);
+    }
     let started = Instant::now();
     diag::record(
         ticket.version,
@@ -557,6 +608,10 @@ pub async fn execute_act(
         let Some(duration) = wait else { break };
         tokio::time::sleep(duration.min(Duration::from_millis(40))).await;
     }
+    if implicit && spec.focus.is_some() && Focus::read(&source).await != spec.focus {
+        finish_step(&app, ticket.version, false, Some(TARGET_CHANGED)).await;
+        return Err(TARGET_CHANGED);
+    }
     let mut act_ticket = ticket.clone();
     // Native input sends 32 characters per batch and revalidates focus for each batch.
     let typing = if spec.action.kind == Kind::Type {
@@ -572,7 +627,8 @@ pub async fn execute_act(
         if desktop.session.version != version { return Err("指令已更新"); }
         let live = desktop.live.as_mut().ok_or("共享已结束")?;
         if live.current.as_ref().is_none_or(|now| now.transform != frame.transform
-            || (sensitive && !frame.stable_at(now, point))) {
+            || ((sensitive || check_point) && !point_frame.stable_at(now, point))
+            || drag_end.is_some_and(|to| !end_frame.stable_at(now, to))) {
             live.sequence.finish(false);
             return Err(TARGET_CHANGED);
         }

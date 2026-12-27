@@ -143,6 +143,11 @@ pub(super) fn reported_usage(input: i64, output: i64, read: Option<i64>, write: 
 
 impl LightClient {
     pub(crate) async fn new(app: &AppHandle, conversation: Option<i64>, detail: &ModelDetail, features: &Features) -> Result<Self, AppError> {
+        Self::with_transport(app, conversation, detail, features, None).await
+    }
+
+    pub(crate) async fn with_transport(app: &AppHandle, conversation: Option<i64>, detail: &ModelDetail,
+        features: &Features, transport: Option<&genai_client::SessionTransport>) -> Result<Self, AppError> {
         let kind = &detail.provider.api_type;
         let adapter = genai_client::infer_adapter_kind(&detail.model.code, kind, Some(&detail.model.request_mode));
         let channel = if is_local_agent_api_type(kind) {
@@ -151,7 +156,7 @@ impl LightClient {
             let proxy = config::get_network_proxy_from_config(features);
             let configs = copilot_token_manager::prepare_provider_configs(app, kind, &detail.configs, proxy.as_deref())
                 .await.map_err(AppError::ProviderError)?;
-            Channel::Api(genai_client::create_client_with_config(conversation.map(|id| (app, id)), &configs,
+            Channel::Api(genai_client::create_client_with_transport(transport, conversation.map(|id| (app, id)), &configs,
                 &detail.model.code, kind, Some(&detail.model.request_mode), proxy.as_deref(), false,
                 Some(config::get_request_timeout_from_config(features)), false, features)?)
         };

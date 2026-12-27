@@ -1,6 +1,9 @@
 //! Model drawing primitives. Convert screenshot coordinates once, before projecting to each overlay.
 use super::{capture::Transform, source::{Bounds, Source}, ui_tree};
 use serde::Deserialize;
+
+#[path = "draw_commands.rs"]
+pub(super) mod commands;
 use serde_json::{json, Value};
 
 // Account for the JSON tree and overlay copies, not just the compact wire representation.
@@ -8,7 +11,7 @@ const DRAWING_BYTES: usize = 32 * 1024 * 1024;
 
 fn retained_bytes(shape: &Value) -> usize {
     let points = shape["points"].as_array().map_or(0, Vec::len);
-    let strings: usize = ["text", "caption", "color", "fill"].iter()
+    let strings: usize = ["text", "caption", "color", "fill", "targetId"].iter()
         .map(|key| shape[*key].as_str().map_or(0, str::len)).sum();
     4096 + 256 * points + 4 * strings
 }
@@ -22,8 +25,10 @@ pub struct Mark {
     pub summary: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Shape {
+    #[serde(skip)]
+    id: Option<String>,
     kind: String,
     target: Option<String>,
     rect: Option<[f64; 4]>,
@@ -46,6 +51,7 @@ pub struct AnnotateSpec {
 }
 
 pub struct ShapeSpec {
+    id: Option<String>,
     pub kind: &'static str,
     target: Option<String>,
     rect: Option<[i32; 4]>,
@@ -126,7 +132,7 @@ impl Shape {
             }
         };
         Some(ShapeSpec {
-            kind, target, rect, text, points,
+            id: self.id, kind, target, rect, text, points,
             caption: self.caption.unwrap_or_default(),
             color: color(self.color),
             fill: color(self.fill),
@@ -150,7 +156,7 @@ impl ShapeSpec {
                 }
             })?;
         Some(json!({
-            "kind": self.kind, "caption": self.caption, "rect": rect,
+            "kind": self.kind, "targetId": self.id, "caption": self.caption, "rect": rect,
             "points": self.points, "text": self.text, "color": self.color,
             "fill": self.fill, "width": self.width, "size": self.size, "opacity": self.opacity,
         }))
@@ -200,17 +206,42 @@ impl Drawing {
     }
 
     pub fn append(&mut self, mut shapes: Vec<Value>) -> Result<(), &'static str> {
-        let mut remaining = DRAWING_BYTES;
-        for shape in self.shapes.iter().chain(&shapes) {
-            remaining = remaining.checked_sub(retained_bytes(shape)).ok_or("标注内存不足，请清空绘图")?;
+        // Stage replacements before touching the canvas. Even a failed edit keeps the old artwork.
+        let mut next_id = self.next_id;
+        let mut used: usize = self.shapes.iter().map(retained_bytes).sum();
+        let mut edits = Vec::new();
+        for (order, mut shape) in shapes.drain(..).enumerate() {
+            let index = if let Some(id) = shape["targetId"].as_str() {
+                self.shapes.iter().position(|old| old["targetId"] == id)
+            } else {
+                loop {
+                    next_id += 1;
+                    let id = next_id.to_string();
+                    if !self.shapes.iter().any(|old| old["targetId"] == id) {
+                        shape["targetId"] = json!(id);
+                        break;
+                    }
+                }
+                None
+            };
+            if let Some(i) = index {
+                used -= retained_bytes(&self.shapes[i]);
+                shape["order"] = self.shapes[i]["order"].clone();
+            } else {
+                shape["order"] = json!(order);
+            }
+            used += retained_bytes(&shape);
+            if used > DRAWING_BYTES { return Err("标注内存不足，请清空绘图"); }
+            edits.push((index, shape));
         }
-        self.shapes.try_reserve(shapes.len()).map_err(|_| "标注内存不足，请清空绘图")?;
-        for (i, shape) in shapes.iter_mut().enumerate() {
-            self.next_id += 1;
-            shape["targetId"] = json!(self.next_id.to_string());
-            shape["order"] = json!(i);
+        self.shapes.try_reserve(edits.len()).map_err(|_| "标注内存不足，请清空绘图")?;
+        self.next_id = next_id;
+        for (index, shape) in edits {
+            match index {
+                Some(i) => self.shapes[i] = shape,
+                None => self.shapes.push(shape),
+            }
         }
-        self.shapes.extend(shapes);
         Ok(())
     }
 
@@ -221,7 +252,7 @@ impl Drawing {
             let [x, y, w, h] = std::array::from_fn(|i| r[i].as_i64().unwrap_or_default() as i32);
             let title = if shape["kind"] == "text" { &shape["text"] } else { &shape["caption"] };
             json!([shape["kind"], map.normalized([x, y]), map.normalized([x + w, y + h]),
-                shape["color"], title])
+                shape["color"], title, shape["targetId"], shape["fill"]])
         }).collect()
     }
 

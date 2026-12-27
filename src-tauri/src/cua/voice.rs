@@ -86,10 +86,31 @@ fn wave(samples: &[u8]) -> Vec<u8> {
     data
 }
 
+#[derive(Clone)]
+pub(super) struct SpeechHttp {
+    proxy: Option<String>,
+    client: reqwest::Client,
+}
+
+fn speech_http(proxy: Option<String>) -> Result<SpeechHttp, String> {
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if let Some(url) = &proxy {
+        builder = builder.proxy(reqwest::Proxy::all(url.as_str()).map_err(|_| "语音代理地址无效")?);
+    }
+    let client = builder.build().map_err(|_| "无法初始化语音连接")?;
+    Ok(SpeechHttp { proxy, client })
+}
+
+pub(super) fn prepare_http(app: &AppHandle) -> Option<SpeechHttp> {
+    let features = super::vision::load_feature_map(app);
+    speech_http(crate::api::ai::config::get_network_proxy_from_config(&features)).ok()
+}
+
 pub(super) async fn transcribe(
     app: &AppHandle,
     model: &VoiceModel,
     pcm: &[u8],
+    prepared: Option<SpeechHttp>,
 ) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use genai::chat::{ChatMessage, ChatRequest, ContentPart, MessageContent};
@@ -111,12 +132,12 @@ pub(super) async fn transcribe(
         let url = format!("{}/audio/transcriptions", endpoint.trim_end_matches('/'));
         let key = get("api_key").unwrap_or_default();
         config_ref::check_provider_destination(&configs, key, &url)?;
-        let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
-        if let Some(proxy) = crate::api::ai::config::get_network_proxy_from_config(&features) {
-            builder = builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| "语音代理地址无效")?);
-        }
-        let client = builder.build().map_err(|_| "无法初始化语音连接")?;
-        return request_transcript(&client, &url, key, &model.code, audio).await;
+        let proxy = crate::api::ai::config::get_network_proxy_from_config(&features);
+        let http = match prepared {
+            Some(http) if http.proxy == proxy => http,
+            _ => speech_http(proxy)?,
+        };
+        return request_transcript(&http.client, &url, key, &model.code, audio).await;
     }
     if !detail.model.audio_support {
         return Err("该模型未启用音频输入".into());

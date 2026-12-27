@@ -236,8 +236,61 @@ pub fn effective_endpoint_url(
     }
 }
 
-/// 创建客户端配置
+/// Per-session HTTP pool. Credentials are still resolved and checked for each new model client.
+#[derive(Default)]
+pub(crate) struct SessionTransport {
+    pooled: std::sync::Mutex<Option<(String, Option<Duration>, reqwest::Client)>>,
+}
+
+impl SessionTransport {
+    fn warm_origin(endpoint: &str, config: &WebConfig) -> Option<String> {
+        // Avoid preflight with application headers, nonstandard auth/proxy transports or URL credentials.
+        if config.default_headers.is_some() || config.proxy.is_some() || config.read_timeout.is_some() {
+            return None;
+        }
+        let url = reqwest::Url::parse(endpoint).ok()?;
+        if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+            return None;
+        }
+        Some(url.origin().ascii_serialization())
+    }
+
+    fn connect(&self, endpoint: &str, config: &WebConfig) -> Option<reqwest::Client> {
+        let origin = Self::warm_origin(endpoint, config)?;
+        let mut pooled = self.pooled.lock().ok()?;
+        if let Some((host, timeout, client)) = pooled.as_ref() {
+            if host == &origin && *timeout == config.timeout { return Some(client.clone()); }
+        }
+        let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+        let client = config.apply_to_builder(builder).build().ok()?;
+        *pooled = Some((origin.clone(), config.timeout, client.clone()));
+        let request = client.head(origin).timeout(Duration::from_secs(3));
+        tauri::async_runtime::spawn(async move { let _ = request.send().await; });
+        Some(client)
+    }
+}
+
 pub fn create_client_with_config(
+    conversation: Option<(&tauri::AppHandle, i64)>,
+    configs: &[crate::db::llm_db::LLMProviderConfig],
+    model_name: &str,
+    api_type: &str,
+    request_mode: Option<&str>,
+    network_proxy: Option<&str>,
+    proxy_enabled: bool,
+    request_timeout: Option<u64>, // 超时时间（秒）
+    is_stream: bool,
+    config_feature_map: &std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, crate::db::system_db::FeatureConfig>,
+    >,
+) -> Result<Client, AppError> {
+    create_client_with_transport(None, conversation, configs, model_name, api_type, request_mode,
+        network_proxy, proxy_enabled, request_timeout, is_stream, config_feature_map)
+}
+
+pub(crate) fn create_client_with_transport(
+    transport: Option<&SessionTransport>,
     conversation: Option<(&tauri::AppHandle, i64)>,
     configs: &[crate::db::llm_db::LLMProviderConfig],
     model_name: &str,
@@ -266,7 +319,7 @@ pub fn create_client_with_config(
     } else { configs };
     let redactor = std::sync::Arc::new(crate::vault::config_ref::provider_redactor(redactor_configs)
         .map_err(AppError::ProviderError)?);
-    create_raw_client_with_config(conversation, configs, model_name, api_type, request_mode,
+    create_raw_client_with_config(transport, conversation, configs, model_name, api_type, request_mode,
         network_proxy, proxy_enabled, request_timeout, is_stream, config_feature_map)
         .map(|inner| Client::new(inner, redactor.clone()).with_vertex_auth(vertex_auth))
         .map_err(|error| match error {
@@ -280,6 +333,7 @@ pub fn create_client_with_config(
 }
 
 fn create_raw_client_with_config(
+    transport: Option<&SessionTransport>,
     conversation: Option<(&tauri::AppHandle, i64)>,
     configs: &[crate::db::llm_db::LLMProviderConfig],
     model_name: &str, api_type: &str, request_mode: Option<&str>,
@@ -427,10 +481,10 @@ fn create_raw_client_with_config(
         return gateway.client(request_mode, web_config.with_default_headers(headers),
             magpie::USER_AGENT, session.as_deref()).map_err(AppError::ProviderError);
     }
-    build_client(adapter_kind, final_endpoint_url, api_key, go_model, session, web_config, custom_headers)
+    build_client(transport, adapter_kind, final_endpoint_url, api_key, go_model, session, web_config, custom_headers)
 }
 
-fn build_client(adapter_kind: AdapterKind, endpoint_url: String, api_key: String,
+fn build_client(transport: Option<&SessionTransport>, adapter_kind: AdapterKind, endpoint_url: String, api_key: String,
     go_model: Option<String>, session: Option<uuid::Uuid>, mut web_config: WebConfig,
     custom_headers: std::collections::HashMap<String, String>) -> Result<RawClient, AppError> {
     if !custom_headers.is_empty() || session.is_some() {
@@ -457,6 +511,7 @@ fn build_client(adapter_kind: AdapterKind, endpoint_url: String, api_key: String
             .map_err(|error| AppError::ProviderError(format!("Failed to build genai client: {error}")));
     }
 
+    let pooled = transport.and_then(|pool| pool.connect(&endpoint_url, &web_config));
     // 使用 ServiceTargetResolver 来配置端点和认证
     let target_resolver = ServiceTargetResolver::from_resolver_fn(
         move |service_target: ServiceTarget| -> Result<ServiceTarget, genai::resolver::Error> {
@@ -474,10 +529,12 @@ fn build_client(adapter_kind: AdapterKind, endpoint_url: String, api_key: String
         },
     );
 
-    RawClient::builder()
-        .with_service_target_resolver(target_resolver)
-        .with_web_config(web_config)
-        .build()
+    let builder = RawClient::builder().with_service_target_resolver(target_resolver);
+    let builder = match pooled {
+        Some(client) => builder.with_reqwest(client),
+        None => builder.with_web_config(web_config),
+    };
+    builder.build()
         .map_err(|error| AppError::ProviderError(format!("Failed to build genai client: {error}")))
 }
 

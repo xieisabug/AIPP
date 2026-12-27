@@ -148,6 +148,15 @@ it("should preserve strokes between turns and render themed and custom shapes at
     expect(container.querySelector("path[d$=' Z']")).toHaveAttribute("fill", "#ffcc00");
     expect(screen.getByText("自由绘图").parentElement).toHaveAttribute("x","200");
     expect(screen.getByText("自由绘图").parentElement).toHaveAttribute("y","200");
+    const path = container.querySelector("path[d*=' Q']:not(.cua-halo)");
+    const recolored = {...shapes[0], color: "#16a34a"};
+    rerender(<Ink data={{...annotation, shapes:[recolored, ...shapes.slice(1)]}} />);
+    expect(container.querySelector(".cua-shapes path")).toBe(arrow);
+    expect(arrow).toHaveAttribute("stroke", "#16a34a");
+    rerender(<Ink data={{...annotation, shapes:shapes.slice(1)}} />);
+    expect(arrow).not.toBeInTheDocument();
+    expect(container.querySelector("path[d*=' Q']:not(.cua-halo)")).toBe(path);
+    expect(screen.getByText("自由绘图")).toBeVisible();
     rerender(<Ink data={{...annotation, shapes:[]}} />);
     expect(container.querySelector(".cua-shapes")).toBeNull();
     expect(container.querySelector(".cua-pointer")).not.toBeNull();

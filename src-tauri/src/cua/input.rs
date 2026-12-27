@@ -137,6 +137,7 @@ struct Target {
     /// and reopened window reusing the same handle. `None` for AIPP artifacts.
     identity: Option<(u32, u64)>,
     element: Option<IUIAutomationElement>,
+    edit: bool,
     rev: u64,
     created: Instant,
 }
@@ -236,6 +237,8 @@ impl Target {
             root,
             pid: source::pid(root_hwnd),
             identity: source::identity(root_hwnd, &source.artifacts),
+            edit: element.as_ref().is_some_and(|el|
+                el.CurrentControlType().is_ok_and(|kind| kind == UIA_EditControlTypeId)),
             element,
             rev: ticket.version.turn_rev,
             created: Instant::now(),
@@ -262,12 +265,24 @@ impl Target {
         }
         if let Some(uia) = uia {
             if let Ok(fresh) = uia.ElementFromPoint(POINT { x: self.point[0], y: self.point[1] }) {
-                if fresh.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
+                if fresh.CurrentIsPassword().is_ok_and(|b| b.as_bool())
+                    || fresh.CurrentIsEnabled().is_ok_and(|b| !b.as_bool()) {
+                    return false;
+                }
+                if check_occlusion && !self.name.is_empty()
+                    && fresh.CurrentName().is_ok_and(|name| name.to_string() != self.name) {
                     return false;
                 }
             }
         }
         true
+    }
+
+    unsafe fn keyboard_target(&self, uia: Option<&IUIAutomation>) -> bool {
+        if !self.focus_verified(uia) { return false; }
+        // A known edit must still own focus, including between Unicode input batches.
+        !self.edit || self.element.as_ref().is_some_and(|el|
+            el.CurrentHasKeyboardFocus().is_ok_and(|active| active.as_bool()))
     }
 
     /// Keyboard focus check: once the target top-level window owns Windows foreground
@@ -428,23 +443,23 @@ impl Target {
                 if is_focused_password(uia) {
                     return Err("密码框需要手动操作");
                 }
-                if !self.focus_verified(uia) {
+                if !self.keyboard_target(uia) {
                     diag::record(ticket.version, FOREGROUND_UNVERIFIED, &[("action", action.kind as u64)]);
                     return Ok(Reply::Rejected(FOREGROUND_UNVERIFIED));
                 }
                 diag::record(ticket.version, "keyboard", &[]);
-                return Ok(if native::keyboard(action, fg_valid) { ok } else { unknown });
+                return Ok(if native::keyboard(action, || fg_valid() && self.keyboard_target(uia)) { ok } else { unknown });
             }
             Kind::Key => {
                 if is_focused_password(uia) {
                     return Err("密码框需要手动操作");
                 }
-                if !self.focus_verified(uia) {
+                if !self.keyboard_target(uia) {
                     diag::record(ticket.version, FOREGROUND_UNVERIFIED, &[("action", action.kind as u64)]);
                     return Ok(Reply::Rejected(FOREGROUND_UNVERIFIED));
                 }
                 diag::record(ticket.version, "keyboard", &[]);
-                return Ok(if native::keyboard(action, fg_valid) { ok } else { unknown });
+                return Ok(if native::keyboard(action, || fg_valid() && self.keyboard_target(uia)) { ok } else { unknown });
             }
             _ => {}
         }
