@@ -222,4 +222,31 @@ mod tests {
         let result = execute_wasm_hook_from_path(&wasm_path, &input).unwrap();
         assert_eq!(result.context.unwrap()["prompt"], "hooked");
     }
+
+    #[test]
+    fn test_wasm_hook_recovers_after_invalid_module_and_guest_trap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.wasm");
+        let input = WasmHookInput {
+            hook: "chat.beforeSend",
+            plugin_code: "test-plugin",
+            context: &Value::Null,
+            host: WasmHookHostInfo { app_version: "test".into(), schema_version: ABI_SCHEMA_VERSION },
+        };
+        std::fs::write(&path, b"invalid module").unwrap();
+        let err = execute_wasm_hook_from_path(&path, &input).unwrap_err();
+        assert!(err.contains("Failed to load WASM plugin"), "{err}");
+
+        let trap = wat::parse_str(r#"(module
+            (func (export "aipp_plugin_init") (result i32) unreachable)
+        )"#).unwrap();
+        std::fs::write(&path, trap).unwrap();
+        let err = execute_wasm_hook_from_path(&path, &input).unwrap_err();
+        assert!(err.contains("WASM plugin init failed"), "{err}");
+
+        let valid = build_constant_output_plugin(r#"{"action":"replace","context":{"ok":true}}"#);
+        std::fs::write(&path, valid).unwrap();
+        let result = execute_wasm_hook_from_path(&path, &input).unwrap();
+        assert_eq!(result.context.unwrap()["ok"], true);
+    }
 }

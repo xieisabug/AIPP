@@ -4,7 +4,7 @@ use tauri::Manager;
 use rmcp::model::ClientJsonRpcMessage;
 use rmcp::transport::{
     common::client_side_sse::BoxedSseResponse,
-    streamable_http_client::{StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError, StreamableHttpPostResponse},
+    streamable_http_client::{StreamableHttpClient, StreamableHttpClientTransportConfig, StreamableHttpError, StreamableHttpPostResponse, StreamableHttpResponseLimits},
     StreamableHttpClientTransport,
 };
 use std::collections::{HashMap, HashSet};
@@ -42,6 +42,7 @@ impl AuthAwareClient {
 pub(crate) fn is_auth_rejection(error: &StreamableHttpError<reqwest::Error>) -> bool {
     match error {
         StreamableHttpError::AuthRequired(_) => true,
+        StreamableHttpError::HttpStatus(error) => error.status == 401,
         StreamableHttpError::Client(error) => error.status() == Some(reqwest::StatusCode::UNAUTHORIZED),
         _ => false,
     }
@@ -49,29 +50,66 @@ pub(crate) fn is_auth_rejection(error: &StreamableHttpError<reqwest::Error>) -> 
 
 impl StreamableHttpClient for AuthAwareClient {
     type Error = reqwest::Error;
-    async fn post_message(&self, uri: Arc<str>, message: ClientJsonRpcMessage, session_id: Option<Arc<str>>, auth_header: Option<String>, custom_headers: HashMap<HeaderName, HeaderValue>)
-        -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+    async fn post_message(
+        &self, uri: Arc<str>, message: ClientJsonRpcMessage, session_id: Option<Arc<str>>,
+        auth_header: Option<String>, custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        self.post_message_with_response_limits(uri, message, session_id, auth_header, custom_headers, Default::default()).await
+    }
+
+    async fn post_message_with_max_sse_event_size(
+        &self, uri: Arc<str>, message: ClientJsonRpcMessage, session_id: Option<Arc<str>>,
+        auth_header: Option<String>, custom_headers: HashMap<HeaderName, HeaderValue>, max_sse_event_size: usize,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let mut limits = StreamableHttpResponseLimits::default();
+        limits.max_sse_event_size = max_sse_event_size;
+        self.post_message_with_response_limits(uri, message, session_id, auth_header, custom_headers, limits).await
+    }
+
+    async fn post_message_with_response_limits(
+        &self, uri: Arc<str>, message: ClientJsonRpcMessage, session_id: Option<Arc<str>>,
+        auth_header: Option<String>, custom_headers: HashMap<HeaderName, HeaderValue>, limits: StreamableHttpResponseLimits,
+    ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
         if let Some(query) = &self.query {
-            return query.post(self, &uri, message, session_id, custom_headers).await;
+            return query.post(self, &uri, message, session_id, custom_headers, limits).await;
         }
-        let result = self.inner.post_message(uri, message, session_id, auth_header, custom_headers).await;
+        let result = self.inner.post_message_with_response_limits(
+            uri, message, session_id, auth_header, custom_headers, limits,
+        ).await;
         self.observe(&result);
         result
     }
-    async fn delete_session(&self, uri: Arc<str>, session_id: Arc<str>, auth_header: Option<String>) -> Result<(), StreamableHttpError<Self::Error>> {
+
+    async fn delete_session(
+        &self, uri: Arc<str>, session_id: Arc<str>, auth_header: Option<String>, custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<(), StreamableHttpError<Self::Error>> {
         if let Some(query) = &self.query {
-            return query.delete(self, &uri, &session_id).await;
+            return query.delete(self, &uri, &session_id, custom_headers.into_iter().collect()).await;
         }
-        let result = self.inner.delete_session(uri, session_id, auth_header).await;
+        let result = self.inner.delete_session(uri, session_id, auth_header, custom_headers).await;
         self.observe(&result);
         result
     }
-    async fn get_stream(&self, uri: Arc<str>, session_id: Arc<str>, last_event_id: Option<String>, auth_header: Option<String>)
-        -> Result<BoxedSseResponse, StreamableHttpError<Self::Error>> {
+
+    async fn get_stream(
+        &self, uri: Arc<str>, session_id: Option<Arc<str>>, last_event_id: Option<String>,
+        auth_header: Option<String>, custom_headers: HashMap<HeaderName, HeaderValue>,
+    ) -> Result<BoxedSseResponse, StreamableHttpError<Self::Error>> {
+        self.get_stream_with_max_sse_event_size(
+            uri, session_id, last_event_id, auth_header, custom_headers, StreamableHttpResponseLimits::default().max_sse_event_size,
+        ).await
+    }
+
+    async fn get_stream_with_max_sse_event_size(
+        &self, uri: Arc<str>, session_id: Option<Arc<str>>, last_event_id: Option<String>,
+        auth_header: Option<String>, custom_headers: HashMap<HeaderName, HeaderValue>, max_sse_event_size: usize,
+    ) -> Result<BoxedSseResponse, StreamableHttpError<Self::Error>> {
         if let Some(query) = &self.query {
-            return query.get(self, &uri, &session_id, last_event_id).await;
+            return query.get(self, &uri, session_id.as_deref(), last_event_id, custom_headers.into_iter().collect(), max_sse_event_size).await;
         }
-        let result = self.inner.get_stream(uri, session_id, last_event_id, auth_header).await;
+        let result = self.inner.get_stream_with_max_sse_event_size(
+            uri, session_id, last_event_id, auth_header, custom_headers, max_sse_event_size,
+        ).await;
         self.observe(&result);
         result
     }

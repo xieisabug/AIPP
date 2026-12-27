@@ -298,7 +298,7 @@ fn test_mcp_response_preserves_content_schema_when_credentials_match_protocol() 
                     error.to_string().strip_prefix("工具执行错误: ").unwrap().to_owned()
                 }
             };
-            let content: Vec<rmcp::model::Content> = serde_json::from_str(&output).unwrap();
+            let content: Vec<rmcp::model::ContentBlock> = serde_json::from_str(&output).unwrap();
             assert_eq!(content[0].as_text().unwrap().text, "[REDACTED]");
             if !is_error {
                 let structured: serde_json::Value = serde_json::from_str(&content[1].as_text().unwrap().text).unwrap();
@@ -319,7 +319,7 @@ fn test_builtin_response_preserves_content_schema_when_credentials_match_protoco
                 }).to_string();
                 let (is_error, content) = builtin_response_payload(&raw, &redactor).unwrap();
                 assert_eq!(is_error, expected_error);
-                let content: Vec<rmcp::model::Content> = serde_json::from_value(content).unwrap();
+                let content: Vec<rmcp::model::ContentBlock> = serde_json::from_value(content).unwrap();
                 assert_eq!(content[0].as_text().unwrap().text, "[REDACTED]");
             }
         }

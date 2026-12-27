@@ -2,6 +2,10 @@
 
 本文档从根目录 `AGENTS.md` 提取，承载常见开发任务的操作步骤。架构明细见 [architecture.md](./architecture.md)，测试规范见 [testing-guidelines.md](./testing-guidelines.md)。
 
+## Rust 工具链
+
+桌面和 Android 构建均需要 Rust 1.95 或更高版本，最低版本由 Wasmtime 48 决定。用 `rustc -V` 检查当前版本。若已并行安装 1.95.0，可在 PowerShell 当前会话中执行 `$env:RUSTUP_TOOLCHAIN = "1.95.0"` 后运行 Cargo 或 Tauri 命令。构建 Android ARM64 时，需在同一工具链下安装 `aarch64-linux-android` 目标。
+
 ## Windows 桌面开发
 
 运行 `pnpm run tauri dev` 时，桌面开发清单只生成 `rlib`，并为本次进程设置 `MBX_INCREMENTAL=1`，由 Cargo 维护开发增量状态。首次切换需要建立增量状态，之后继续使用 `src-tauri/target`。修改代码、依赖和 Tauri 配置时，编辑 `src-tauri` 中的原文件；同级的 `.aipp-desktop-dev` 是启动时生成的目录。Android、发布构建和直接调用 `pnpm exec tauri` 使用原清单。

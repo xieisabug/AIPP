@@ -97,7 +97,7 @@ fn test_prepared_final_result_cleanup_preserves_mcp_content_schema() {
         let raw = json!([{"type":"text", "text":secret}]).to_string();
         // Verify both initial cleanup and the final defense after transport-level cleanup.
         let output = prepared.clean_result(prepared.clean_result(raw));
-        let content: Vec<rmcp::model::Content> = serde_json::from_str(&output).unwrap();
+        let content: Vec<rmcp::model::ContentBlock> = serde_json::from_str(&output).unwrap();
         assert_eq!(content[0].as_text().unwrap().text, "[REDACTED]");
         assert_eq!(prepared.clean(format!("failed: {secret}")), "failed: [REDACTED]");
     }

@@ -174,7 +174,7 @@ fn launch(node: PathBuf, entry: PathBuf) -> Command {
 async fn probe(command: Command) -> Result<usize, String> {
     use rmcp::ServiceExt;
     let transport = rmcp::transport::TokioChildProcess::new(command).map_err(|e| e.to_string())?;
-    let client = ().serve(transport).await.map_err(|e| format!("MCP 初始化失败：{e}"))?;
+    let client = crate::mcp::util::client_config(None).serve(transport).await.map_err(|e| format!("MCP 初始化失败：{e}"))?;
     let tools = client.list_all_tools().await.map_err(|e| format!("获取工具列表失败：{e}"))?;
     let _ = client.cancel().await;
     if tools.is_empty() { return Err("本机 MCP 未返回工具".into()); }
@@ -259,10 +259,8 @@ pub async fn check_jianying_drafts(app_handle: tauri::AppHandle, server_id: i64)
     tokio::time::timeout(Duration::from_secs(45), async {
         let (command, _files) = prepare(&app_handle, &server).await?;
         let transport = rmcp::transport::TokioChildProcess::new(command).map_err(|e| e.to_string())?;
-        let client = ().serve(transport).await.map_err(|e| e.to_string())?;
-        let result = client.call_tool(rmcp::model::CallToolRequestParams {
-            meta: None, name: "list_projects".into(), arguments: Some(Default::default()), task: None,
-        }).await.map_err(|e| e.to_string())?;
+        let client = crate::mcp::util::client_config(None).serve(transport).await.map_err(|e| e.to_string())?;
+        let result = client.call_tool(rmcp::model::CallToolRequestParams::new("list_projects").with_arguments(Default::default())).await.map_err(|e| e.to_string())?;
         let _ = client.cancel().await;
         let text = result.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n");
         if result.is_error.unwrap_or(false) { return Err(format!("剪映查询失败：{}", text.chars().take(350).collect::<String>())); }

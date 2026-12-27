@@ -482,7 +482,7 @@ async fn test_stdio_connection(app_handle: &tauri::AppHandle, server: &MCPServer
                     cmd.env(k, v);
                 }
             }), env_secrets).await.map_err(anyhow::Error::msg)?;
-            let client = ().serve(transport).await.map_err(|e| anyhow::anyhow!(diagnostics.error("初始化 MCP", e)))?;
+            let client = crate::mcp::util::client_config(None).serve(transport).await.map_err(|e| anyhow::anyhow!(diagnostics.error("初始化 MCP", e)))?;
         // Keep stderr capture alive through cancellation.
         let _diagnostics = diagnostics;
 
@@ -506,25 +506,13 @@ async fn test_sse_connection(_server: &MCPServer) -> Result<(), String> {
 
 // 测试HTTP连接
 async fn test_http_connection(app: &tauri::AppHandle, server: &MCPServer) -> Result<(), String> {
-    use rmcp::{
-        model::{ClientCapabilities, ClientInfo, Implementation},
-        ServiceExt,
-    };
+    use rmcp::ServiceExt;
 
     let builder = crate::mcp::http_transport::configured_http_builder(app, server).await?;
     let (transport, redactor, auth) = crate::mcp::http_transport::create_authenticated_http_transport(app, server, builder).await?;
 
     // 创建客户端信息
-    let client_info = ClientInfo {
-        meta: None,
-        protocol_version: Default::default(),
-        capabilities: ClientCapabilities::default(),
-        client_info: Implementation {
-            name: "AIPP MCP Test Client".to_string(),
-            version: "0.1.0".to_string(),
-            ..Default::default()
-        },
-    };
+    let client_info = crate::mcp::util::client_config(Some("AIPP MCP Test Client"));
 
     // 简短的连接测试，超时时间更短
     let client_result = tokio::time::timeout(
@@ -678,7 +666,7 @@ async fn get_stdio_capabilities(
                         cmd.env(k, v);
                     }
                 }), env_secrets).await.map_err(anyhow::Error::msg)?;
-            let client = ().serve(transport).await.map_err(|e| anyhow::anyhow!(diagnostics.error("初始化 MCP", e)))?;
+            let client = crate::mcp::util::client_config(None).serve(transport).await.map_err(|e| anyhow::anyhow!(diagnostics.error("初始化 MCP", e)))?;
             // Return diagnostics alongside the live client.
             let client = (client, diagnostics);
 
@@ -785,10 +773,7 @@ async fn get_http_capabilities(
     app_handle: tauri::AppHandle,
     server: MCPServer,
 ) -> Result<Discovery, String> {
-    use rmcp::{
-        model::{ClientCapabilities, ClientInfo, Implementation},
-        ServiceExt,
-    };
+    use rmcp::ServiceExt;
 
 
 
@@ -800,16 +785,7 @@ async fn get_http_capabilities(
             let (transport, redactor, auth) = crate::mcp::http_transport::create_authenticated_http_transport(&app_handle, &server, builder).await
                 .map_err(anyhow::Error::msg)?;
 
-            let client_info = ClientInfo {
-                meta: None,
-                protocol_version: Default::default(),
-                capabilities: ClientCapabilities::default(),
-                client_info: Implementation {
-                    name: "AIPP MCP HTTP Client".to_string(),
-                    version: "0.1.0".to_string(),
-                    ..Default::default()
-                },
-            };
+            let client_info = crate::mcp::util::client_config(Some("AIPP MCP HTTP Client"));
             let client = client_info.serve(transport).await
                 .map_err(|e| anyhow::anyhow!(crate::mcp::http_transport::explain_failure(&app_handle, &server, &auth, redactor.clean(&e.to_string()))))?;
             Ok::<_, anyhow::Error>((client, redactor, auth))
@@ -829,9 +805,9 @@ async fn get_http_capabilities(
 
     // 获取服务器信息
     let server_info = client.peer_info();
-    let supports_tools = server_info.is_some_and(|info| info.capabilities.tools.is_some());
-    let supports_resources = server_info.is_some_and(|info| info.capabilities.resources.is_some());
-    let supports_prompts = server_info.is_some_and(|info| info.capabilities.prompts.is_some());
+    let supports_tools = server_info.as_ref().is_some_and(|info| info.capabilities.tools.is_some());
+    let supports_resources = server_info.as_ref().is_some_and(|info| info.capabilities.resources.is_some());
+    let supports_prompts = server_info.as_ref().is_some_and(|info| info.capabilities.prompts.is_some());
 
     // 获取能力
     let capabilities_result = tokio::time::timeout(CAPABILITY_TIMEOUT, async {

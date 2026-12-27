@@ -22,7 +22,7 @@ use crate::state::activity_state::ConversationActivityManager;
 use crate::utils::window_utils::send_conversation_event_to_chat_windows;
 use anyhow::{anyhow, bail, Context, Result};
 use rmcp::{
-    model::{CallToolRequestParams, ClientCapabilities, ClientInfo, Implementation},
+    model::CallToolRequestParams,
     transport::{
         ConfigureCommandExt,
     },
@@ -1140,12 +1140,7 @@ fn build_call_tool_request(
     tool_name: &str,
     arguments: JsonMap<String, serde_json::Value>,
 ) -> CallToolRequestParams {
-    CallToolRequestParams {
-        meta: None,
-        name: tool_name.to_string().into(),
-        arguments: Some(arguments),
-        task: None,
-    }
+    CallToolRequestParams::new(tool_name.to_owned()).with_arguments(arguments)
 }
 
 /// 根据响应结构统一提取并序列化返回内容；若标记错误则返回 Err。
@@ -1172,7 +1167,7 @@ fn serialize_tool_response_with_redactor(response: &rmcp::model::CallToolResult,
         // MCP structuredContent is model-visible; host-only _meta intentionally stays out.
         let mut structured = structured.clone();
         redactor.clean_json(&mut structured);
-        content.push(rmcp::model::Content::text(serde_json::to_string(&structured)?));
+        content.push(rmcp::model::ContentBlock::text(serde_json::to_string(&structured)?));
     }
     match serde_json::to_string(&content) {
         Ok(s) => Ok(s),
@@ -3850,16 +3845,7 @@ async fn execute_http_tool(
     };
     // Include per-call placeholder values before any response/error is serialized or logged.
     let redactor = redactor.merged(crate::vault::placeholder::current_redactor().as_deref());
-    let client_info = ClientInfo {
-        meta: None,
-        protocol_version: Default::default(),
-        capabilities: ClientCapabilities::default(),
-        client_info: Implementation {
-            name: "AIPP MCP HTTP Client".to_string(),
-            version: "0.1.0".to_string(),
-            ..Default::default()
-        },
-    };
+    let client_info = crate::mcp::util::client_config(Some("AIPP MCP HTTP Client"));
 
     let start = std::time::Instant::now();
     let timeout_ms = server.timeout.map(|v| v as u64).unwrap_or(DEFAULT_TIMEOUT_MS);

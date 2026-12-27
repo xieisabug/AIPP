@@ -83,7 +83,7 @@ async fn test_plugin_runtime_real_upstream_stdio() {
         let config=&preview.servers.iter().find(|s|s.config["command"].is_string()).unwrap().config;
         let command=runtime::command(runtime::launch(config,&root,&HashMap::new()).unwrap()).unwrap();
         let transport=rmcp::transport::TokioChildProcess::new(command).unwrap();
-        let client=tokio::time::timeout(std::time::Duration::from_secs(20),().serve(transport)).await.unwrap().unwrap();
+        let client=tokio::time::timeout(std::time::Duration::from_secs(20),crate::mcp::util::client_config(None).serve(transport)).await.unwrap().unwrap();
         let tools=tokio::time::timeout(std::time::Duration::from_secs(20),client.list_all_tools()).await.unwrap().unwrap();
         assert!(!tools.is_empty(),"{name}");
         println!("{name}: {}",tools.iter().map(|t|t.name.as_ref()).collect::<Vec<_>>().join(", "));
@@ -194,4 +194,42 @@ async fn test_plugin_stderr_read_error_hides_pending_prefix_and_error_secret() {
     runtime::capture_stderr(FailingOutput(true), buffer.clone(), redactor).await;
     let output = buffer.lock().unwrap();
     assert_eq!(output.as_str(), "safe\n[REDACTED]\n[stderr read error: [REDACTED]]");
+}
+
+#[cfg(desktop)]
+#[tokio::test]
+#[ignore = "requires Node.js for the local stdio fixture"]
+async fn test_mcp_stdio_initialize_list_and_call_with_local_server() {
+    use rmcp::{model::CallToolRequestParams, transport::TokioChildProcess, ServiceExt};
+
+    let mut command = tokio::process::Command::new("node");
+    crate::utils::background_process::hide_console(command.as_std_mut());
+    command.arg("-e").arg(r#"
+        const lines = require('node:readline').createInterface({ input: process.stdin });
+        let ready = false;
+        lines.on('line', line => {
+            const {id, method, params} = JSON.parse(line);
+            if (method === 'notifications/initialized') { ready = true; return; }
+            let result;
+            if (method === 'initialize') {
+                result = {protocolVersion: params.protocolVersion, serverInfo: {name:'fixture', version:'1'}, capabilities:{tools:{}}};
+            } else if (ready && method === 'tools/list') {
+                result = {tools:[{name:'echo', inputSchema:{type:'object'}}]};
+            } else if (ready && method === 'tools/call' && params.name === 'echo') {
+                result = {content:[{type:'text', text:params.arguments.message}]};
+            } else { process.exit(1); }
+            console.log(JSON.stringify({jsonrpc:'2.0', id, result}));
+        });
+    "#);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let transport = TokioChildProcess::new(command).unwrap();
+        let client = crate::mcp::util::client_config(None).serve(transport).await.unwrap();
+        let tools = client.list_all_tools().await.unwrap();
+        assert_eq!(tools[0].name, "echo");
+        let args = json!({"message":"本地测试"}).as_object().unwrap().clone();
+        let request = CallToolRequestParams::new("echo").with_arguments(args);
+        let result = client.call_tool(request).await.unwrap();
+        assert_eq!(result.content[0].as_text().unwrap().text, "本地测试");
+        client.cancel().await.unwrap();
+    }).await.expect("local MCP stdio round trip timed out");
 }

@@ -5,6 +5,7 @@ version = "1.11.2"
 description = "Chat with LLM use powerful tools"
 authors = ["xieisabug"]
 edition = "2021"
+rust-version = "1.95"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -31,7 +32,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 yaml-rust2 = "0.8.1"
 toml = "0.8.23"
-wasmtime = "26"
+wasmtime = "48.0.12"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "blocking", "rustls", "multipart"] }
 openlark-client = { git = "https://github.com/foxzool/open-lark", package = "openlark-client", features = ["websocket"] }
 tokio-tungstenite = { version = "0.23", features = ["rustls-tls-native-roots"] }
@@ -82,7 +83,7 @@ tauri-plugin-clipboard-manager = { git = "https://github.com/tauri-apps/plugins-
 tauri-plugin-fs = "2.5"
 tauri-plugin-opener = { git = "https://github.com/tauri-apps/plugins-workspace", branch = "v2" }
 genai = { git = "https://github.com/xieisabug/rust-genai.git", rev = "bd0480c5ca00557c87ffb8ffb376115dea7092ab" }
-rmcp = { version = "0.16", features = [
+rmcp = { version = "3.17.0", features = [
 	"client",
 	"transport-io",
 	"transport-streamable-http-client",

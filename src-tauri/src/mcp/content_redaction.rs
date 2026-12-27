@@ -1,39 +1,48 @@
 //! Keep MCP's schema separate from tool-controlled data during credential redaction.
 use super::http_transport::ResponseRedactor;
-use rmcp::model::{Content, Meta, RawContent, ResourceContents};
+use rmcp::model::{ContentBlock, MetaObject, ResourceContents};
 use serde_json::Value;
 
 impl ResponseRedactor {
     /// Scrub payload strings, never enum discriminators or protocol field names. In particular,
     /// a credential equal to `text` must not change either `type: text` or the `text` field name.
-    pub(crate) fn clean_mcp_content(&self, content: &mut [Content]) {
+    pub(crate) fn clean_mcp_content(&self, content: &mut [ContentBlock]) {
         for part in content {
-            match &mut part.raw {
-                RawContent::Text(text) => {
+            let annotations = match part {
+                ContentBlock::Text(text) => {
                     text.text = self.clean(&text.text);
                     self.clean_content_meta(&mut text.meta);
+                    &mut text.annotations
                 }
-                RawContent::Image(image) => {
+                ContentBlock::Image(image) => {
                     image.data = self.clean(&image.data);
                     image.mime_type = self.clean(&image.mime_type);
                     self.clean_content_meta(&mut image.meta);
+                    &mut image.annotations
                 }
-                RawContent::Audio(audio) => {
+                ContentBlock::Audio(audio) => {
                     audio.data = self.clean(&audio.data);
                     audio.mime_type = self.clean(&audio.mime_type);
+                    self.clean_content_meta(&mut audio.meta);
+                    &mut audio.annotations
                 }
-                RawContent::Resource(resource) => {
+                ContentBlock::Resource(resource) => {
                     self.clean_content_meta(&mut resource.meta);
                     let (uri, mime_type, payload, meta) = match &mut resource.resource {
                         ResourceContents::TextResourceContents { uri, mime_type, text, meta } => (uri, mime_type, text, meta),
                         ResourceContents::BlobResourceContents { uri, mime_type, blob, meta } => (uri, mime_type, blob, meta),
+                        _ => {
+                            *part = ContentBlock::text("[REDACTED]");
+                            continue;
+                        }
                     };
                     *uri = self.clean(uri);
                     self.clean_content_string(mime_type);
                     *payload = self.clean(payload);
                     self.clean_content_meta(meta);
+                    &mut resource.annotations
                 }
-                RawContent::ResourceLink(resource) => {
+                ContentBlock::ResourceLink(resource) => {
                     resource.uri = self.clean(&resource.uri);
                     resource.name = self.clean(&resource.name);
                     self.clean_content_string(&mut resource.title);
@@ -49,11 +58,16 @@ impl ResponseRedactor {
                             }
                         }
                     }
+                    &mut resource.annotations
                 }
-            }
+                _ => {
+                    *part = ContentBlock::text("[REDACTED]");
+                    continue;
+                }
+            };
             // Audience is a protocol enum, not free text. A credential matching a timestamp
             // is removed rather than replaced with an invalid date that breaks deserialization.
-            if let Some(annotations) = &mut part.annotations {
+            if let Some(annotations) = annotations {
                 if let Some(timestamp) = annotations.last_modified.as_ref() {
                     // Use the same UTC/date representation as the response serializer.
                     let timestamp = serde_json::to_string(timestamp).expect("serializing a timestamp cannot fail");
@@ -67,7 +81,7 @@ impl ResponseRedactor {
         if let Some(text) = value { *text = self.clean(text); }
     }
 
-    fn clean_content_meta(&self, meta: &mut Option<Meta>) {
+    fn clean_content_meta(&self, meta: &mut Option<MetaObject>) {
         if let Some(meta) = meta {
             let mut value = Value::Object(std::mem::take(&mut meta.0));
             self.clean_json(&mut value);
@@ -78,7 +92,7 @@ impl ResponseRedactor {
     /// Builtins and the final placeholder boundary also accept legacy, non-MCP JSON payloads.
     /// Only a content array is treated as protocol; ordinary nested JSON still scrubs keys too.
     pub(crate) fn clean_tool_content(&self, value: &mut Value) -> serde_json::Result<()> {
-        if let Ok(mut content) = serde_json::from_value::<Vec<Content>>(value.clone()) {
+        if let Ok(mut content) = serde_json::from_value::<Vec<ContentBlock>>(value.clone()) {
             let schema = serde_json::to_value(&content)?;
             self.clean_mcp_content(&mut content);
             let mut cleaned = serde_json::to_value(content)?;

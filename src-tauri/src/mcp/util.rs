@@ -3,6 +3,16 @@ use serde_json::Value as JsonValue;
 use std::collections::HashMap;
 use tracing::{debug, warn};
 
+/// HTTP 和 stdio 均使用 initialize 握手，保留会话和服务端发起的表单请求。
+pub(crate) fn client_config(name: Option<&str>) -> rmcp::model::ClientConfig {
+    use rmcp::model::{ClientConfig, Implementation, ProtocolVersion};
+    let mut config = ClientConfig::default().with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE);
+    if let Some(name) = name {
+        config.client_info = Implementation::new(name, "0.1.0");
+    }
+    config
+}
+
 /// Parse server.headers JSON string into:
 /// - Option<String> Authorization header value (after env placeholder replacement)
 /// - Option<HashMap<String,String>> of all headers (after env placeholder replacement)

@@ -1,6 +1,6 @@
 use super::*;
 use crate::mcp::apps::catalog::{validate_app, AppDefinition};
-use rmcp::{model::{CallToolRequestParams, ClientInfo}, ServiceExt};
+use rmcp::{model::CallToolRequestParams, ServiceExt};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -120,7 +120,7 @@ async fn test_query_mcp_https_reject_replace_list_call_redact_and_block_redirect
         let (client, endpoint, redactor, query) = build_managed_client(builder, url.clone(), HashMap::new(), bindings, None).unwrap();
         assert_eq!(endpoint, url);
         let (transport, _, signal) = transport(client, endpoint, redactor, query);
-        let connection = ClientInfo::default().serve(transport).await;
+        let connection = crate::mcp::util::client_config(None).serve(transport).await;
         if matches!(key, "rejected-secret" | "redirect-secret") {
             let error = connection.expect_err("rejection expected");
             assert_clean(&format!("{error:?} {error}"));
@@ -131,10 +131,7 @@ async fn test_query_mcp_https_reject_replace_list_call_redact_and_block_redirect
         let tools = client.list_all_tools().await.unwrap();
         assert_eq!(tools[0].name, "place");
         assert_clean(&format!("{tools:?}"));
-        let response = client.call_tool(CallToolRequestParams {
-            meta: None, name: "place".into(), task: None,
-            arguments: Some(json!({"access_key":"override","url":"https://other.example"}).as_object().unwrap().clone()),
-        }).await.unwrap();
+        let response = client.call_tool(CallToolRequestParams::new("place").with_arguments(json!({"access_key":"override","url":"https://other.example"}).as_object().unwrap().clone())).await.unwrap();
         let text = serde_json::to_string(&response).unwrap();
         assert!(text.contains("故宫") && text.contains("[REDACTED]"));
         assert_clean(&text);
@@ -150,4 +147,29 @@ async fn test_query_mcp_https_reject_replace_list_call_redact_and_block_redirect
         }
     }
     assert_clean(&String::from_utf8_lossy(&logs.0.lock().unwrap()));
+}
+
+#[test]
+fn test_query_sse_limit_counts_split_lines_and_resets_only_between_events() {
+    for separator in ["\n", "\r\n", "\r"] {
+        let event = format!("data: A{separator}data: B{separator}{separator}");
+        let mut size = query::EventSize::default();
+        for chunk in event.repeat(2).as_bytes().chunks(1) {
+            size.check(chunk, 16).unwrap();
+        }
+        let mut size = query::EventSize::default();
+        for chunk in format!("data: A{separator}data: BB").as_bytes().chunks(1) {
+            size.check(chunk, 16).unwrap();
+        }
+        assert!(size.check(b"B", 16).is_err());
+    }
+}
+
+#[cfg(desktop)]
+#[tokio::test]
+async fn test_query_json_limit_applies_before_deserializing_the_response() {
+    let response = || reqwest::Response::from(hyper::Response::new("{}"));
+    assert_eq!(query::read_json(response(), 2).await.unwrap(), json!({}));
+    assert!(matches!(query::read_json(response(), 1).await,
+        Err(StreamableHttpError::ResponseBodyTooLarge { max_size: 1 })));
 }

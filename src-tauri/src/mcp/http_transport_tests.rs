@@ -1,6 +1,6 @@
 use super::http_transport::{create_http_transport, ResponseRedactor};
 use crate::db::mcp_db::MCPServer;
-use rmcp::{model::ClientInfo, ServiceExt};
+use rmcp::ServiceExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::{timeout, Duration};
@@ -74,7 +74,7 @@ async fn assert_initialize_authorization(expected: &'static str) {
     });
     let server = server(format!("http://{address}/mcp"), serde_json::json!({"Authorization": expected}));
     let transport = create_http_transport(&server, reqwest::Client::builder().no_proxy()).unwrap();
-    let client = timeout(Duration::from_secs(5), ClientInfo::default().serve(transport)).await.expect("initialize timed out").expect("initialize failed");
+    let client = timeout(Duration::from_secs(5), crate::mcp::util::client_config(None).serve(transport)).await.expect("initialize timed out").expect("initialize failed");
     let authorization = timeout(Duration::from_secs(2), receive).await.unwrap().unwrap();
     assert_eq!(authorization, vec![expected]);
     let _ = client.cancel().await;
@@ -113,7 +113,7 @@ fn test_response_redactor_serialized_content_and_schema() {
     for secret in [r#"synthetic-quote-"-secret"#, r"synthetic-slash-\-secret", r#"synthetic-\"-secret"#] {
         reqwest::header::HeaderValue::from_str(secret).unwrap();
         let redactor = ResponseRedactor::new(vec![secret.to_owned()].into_iter());
-        let content = vec![rmcp::model::Content::text(format!("echo {secret}"))];
+        let content = vec![rmcp::model::ContentBlock::text(format!("echo {secret}"))];
         let cleaned = redactor.clean(&serde_json::to_string(&content).unwrap());
         assert_eq!(serde_json::from_str::<serde_json::Value>(&cleaned).unwrap(),
             serde_json::json!([{"type": "text", "text": "echo [REDACTED]"}]));
@@ -141,8 +141,8 @@ fn test_response_redactor_formatted_errors_and_auth_schemes() {
         assert_eq!(redactor.clean(&error),
             "HTTP tools/list failed: {\"message\":\"rejected [REDACTED]; token [REDACTED]\"}; raw [REDACTED]; debug \"[REDACTED]\"");
         // serialize_tool_response formats server-reported tool errors with Debug.
-        let content = vec![rmcp::model::Content::text(format!("rejected {header}"))];
-        let expected = vec![rmcp::model::Content::text("rejected [REDACTED]")];
+        let content = vec![rmcp::model::ContentBlock::text(format!("rejected {header}"))];
+        let expected = vec![rmcp::model::ContentBlock::text("rejected [REDACTED]")];
         assert_eq!(redactor.clean(&format!("工具执行错误: {content:?}")),
             format!("工具执行错误: {expected:?}"));
     }

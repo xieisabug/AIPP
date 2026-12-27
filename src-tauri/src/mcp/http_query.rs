@@ -13,6 +13,44 @@ fn failure(message: &'static str) -> Error {
     Error::UnexpectedServerResponse(message.into())
 }
 
+// Limit the bytes retained for one event before the SSE parser buffers lines.
+// A CRLF split over two chunks is one delimiter, never an empty line.
+#[derive(Default)]
+pub(super) struct EventSize {
+    bytes: usize,
+    in_line: bool,
+    after_cr: bool,
+}
+
+impl EventSize {
+    pub(super) fn check(&mut self, chunk: &[u8], max: usize) -> Result<(), sse_stream::Error> {
+        for &byte in chunk {
+            if std::mem::take(&mut self.after_cr) && byte == b'\n' { continue; }
+            let newline = matches!(byte, b'\r' | b'\n');
+            self.after_cr = byte == b'\r';
+            if newline && !self.in_line {
+                self.bytes = 0;
+                continue;
+            }
+            self.in_line = !newline;
+            if self.bytes >= max { return Err(sse_stream::Error::InvalidLine); }
+            self.bytes += 1;
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn read_json(mut response: Response, max_size: usize) -> Result<serde_json::Value, Error> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| failure("MCP 响应读取失败"))? {
+        if chunk.len() > max_size - body.len() {
+            return Err(Error::ResponseBodyTooLarge { max_size });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| failure("MCP 响应格式无效"))
+}
+
 pub(super) struct QueryAuth {
     endpoint: String,
     params: BTreeMap<String, String>,
@@ -55,9 +93,19 @@ impl QueryAuth {
         }
     }
 
-    fn stream(&self, response: Response) -> BoxedSseResponse {
+    fn stream(&self, response: Response, max_event_size: usize) -> BoxedSseResponse {
         let redactor = self.redactor.clone();
-        sse_stream::SseStream::from_byte_stream(response.bytes_stream()).map(move |event| {
+        let chunks = futures::stream::try_unfold(
+            (response, EventSize::default()),
+            move |(mut response, mut size)| async move {
+                let Some(chunk) = response.chunk().await.map_err(|_| sse_stream::Error::InvalidLine)? else {
+                    return Ok::<_, sse_stream::Error>(None);
+                };
+                size.check(&chunk, max_event_size)?;
+                Ok(Some((chunk, (response, size))))
+            },
+        );
+        sse_stream::SseStream::from_bytes_stream(chunks).map(move |event| {
             let mut event = event.map_err(|_| sse_stream::Error::InvalidLine)?;
             for text in [&mut event.data, &mut event.event, &mut event.id].into_iter().flatten() {
                 *text = redactor.clean(text);
@@ -67,7 +115,8 @@ impl QueryAuth {
     }
 
     pub(super) async fn post(&self, client: &AuthAwareClient, uri: &str, message: ClientJsonRpcMessage,
-        session: Option<Arc<str>>, headers: HashMap<HeaderName, HeaderValue>) -> Result<StreamableHttpPostResponse, Error> {
+        session: Option<Arc<str>>, headers: HashMap<HeaderName, HeaderValue>,
+        limits: StreamableHttpResponseLimits) -> Result<StreamableHttpPostResponse, Error> {
         let response = self.send(client, uri, Method::POST, session.as_deref(), headers.into_iter().collect(), Some(&message)).await?;
         if matches!(response.status(), StatusCode::ACCEPTED | StatusCode::NO_CONTENT) {
             return Ok(StreamableHttpPostResponse::Accepted);
@@ -75,27 +124,27 @@ impl QueryAuth {
         let session = response.headers().get(SESSION).and_then(|v| v.to_str().ok()).map(|v| self.redactor.clean(v));
         let mime = response.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or_default();
         if mime.starts_with("text/event-stream") {
-            return Ok(StreamableHttpPostResponse::Sse(self.stream(response), session));
+            return Ok(StreamableHttpPostResponse::Sse(self.stream(response, limits.max_sse_event_size), session));
         }
         if !mime.starts_with("application/json") { return Err(Error::UnexpectedContentType(None)); }
-        let mut value = response.json::<serde_json::Value>().await.map_err(|_| failure("MCP 响应格式无效"))?;
+        let mut value = read_json(response, limits.max_json_response_size).await?;
         self.redactor.clean_json(&mut value);
         let message = serde_json::from_value(value).map_err(|_| failure("MCP 响应格式无效"))?;
         Ok(StreamableHttpPostResponse::Json(message, session))
     }
 
-    pub(super) async fn get(&self, client: &AuthAwareClient, uri: &str, session: &str, last: Option<String>) -> Result<BoxedSseResponse, Error> {
-        let mut headers = HeaderMap::new();
+    pub(super) async fn get(&self, client: &AuthAwareClient, uri: &str, session: Option<&str>, last: Option<String>,
+        mut headers: HeaderMap, max_event_size: usize) -> Result<BoxedSseResponse, Error> {
         if let Some(last) = last {
             headers.insert("last-event-id", HeaderValue::from_str(&last).map_err(|_| failure("MCP 事件标识无效"))?);
         }
-        let response = self.send(client, uri, Method::GET, Some(session), headers, None).await?;
+        let response = self.send(client, uri, Method::GET, session, headers, None).await?;
         if response.status() == StatusCode::METHOD_NOT_ALLOWED { return Err(Error::ServerDoesNotSupportSse); }
-        Ok(self.stream(response))
+        Ok(self.stream(response, max_event_size))
     }
 
-    pub(super) async fn delete(&self, client: &AuthAwareClient, uri: &str, session: &str) -> Result<(), Error> {
-        self.send(client, uri, Method::DELETE, Some(session), HeaderMap::new(), None).await?;
+    pub(super) async fn delete(&self, client: &AuthAwareClient, uri: &str, session: &str, headers: HeaderMap) -> Result<(), Error> {
+        self.send(client, uri, Method::DELETE, Some(session), headers, None).await?;
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 //! Authentication failures are detected from the HTTP status on the transport, not from error text.
 use super::http_transport::AuthAwareClient;
-use rmcp::model::{CallToolRequestParams, ClientInfo};
+use rmcp::model::CallToolRequestParams;
 use rmcp::transport::{streamable_http_client::StreamableHttpClientTransportConfig, StreamableHttpClientTransport};
 use rmcp::ServiceExt;
 use std::sync::Arc;
@@ -58,7 +58,7 @@ fn transport(url: &str) -> (StreamableHttpClientTransport<AuthAwareClient>, supe
 async fn test_http_auth_rejection_is_signalled_although_rmcp_hides_the_status() {
     let (url, server) = fake_mcp(Arc::new(|_| wire("401 Unauthorized", "WWW-Authenticate: Bearer error=\"invalid_token\"\r\n", "{}"))).await;
     let (transport, signal) = transport(&url);
-    let error = timeout(Duration::from_secs(5), ClientInfo::default().serve(transport)).await.expect("initialize timed out").expect_err("401 must fail initialize");
+    let error = timeout(Duration::from_secs(5), crate::mcp::util::client_config(None).serve(transport)).await.expect("initialize timed out").expect_err("401 must fail initialize");
     assert!(signal.rejected());
     assert!(!format!("{error:#}").contains("401 Unauthorized"), "rmcp now exposes the status; text matching would work again: {error:#}");
     server.abort();
@@ -78,10 +78,28 @@ async fn test_http_tool_error_mentioning_401_is_not_an_auth_rejection() {
         }
     })).await;
     let (transport, signal) = transport(&url);
-    let client = timeout(Duration::from_secs(5), ClientInfo::default().serve(transport)).await.unwrap().unwrap();
-    let error = timeout(Duration::from_secs(5), client.call_tool(CallToolRequestParams { meta: None, name: "fetch".into(), arguments: None, task: None })).await.unwrap().unwrap_err();
+    let client = timeout(Duration::from_secs(5), crate::mcp::util::client_config(None).serve(transport)).await.unwrap().unwrap();
+    let error = timeout(Duration::from_secs(5), client.call_tool(CallToolRequestParams::new("fetch"))).await.unwrap().unwrap_err();
     assert!(error.to_string().contains("401 Unauthorized"));
     assert!(!signal.rejected());
     let _ = client.cancel().await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_http_initialize_rejects_json_over_configured_limit_without_disabling_login() {
+    let (url, server) = fake_mcp(Arc::new(|message| {
+        wire("200 OK", "", &serde_json::json!({
+            "jsonrpc":"2.0", "id":message["id"],
+            "result":{"protocolVersion":message["params"]["protocolVersion"],
+                "capabilities":{}, "serverInfo":{"name":"test","version":"1"}}
+        }).to_string())
+    })).await;
+    let (client, signal) = AuthAwareClient::new(reqwest::Client::builder().no_proxy().build().unwrap());
+    let config = StreamableHttpClientTransportConfig::with_uri(url).max_json_response_size(32);
+    let transport = StreamableHttpClientTransport::with_client(client, config);
+    let result = timeout(Duration::from_secs(5), crate::mcp::util::client_config(None).serve(transport)).await;
+    assert!(result.expect("initialize timed out").is_err());
+    assert!(!signal.rejected());
     server.abort();
 }
