@@ -175,43 +175,22 @@ impl Capture {
             (0, 0, src_w, src_h)
         };
 
-        let mut rgb = image::RgbImage::new(FRAME_W as u32, FRAME_H as u32);
+        let mut rgb = image::RgbImage::new(map.width as u32, map.height as u32);
         let base_ptr = data.pData.cast::<u8>();
         let pitch = data.RowPitch as usize;
-        // Fast area-averaged box downsample (up to 4×4 taps per output pixel)
-        // keeps UI text and icons sharp without nearest-neighbor aliasing.
-        for y in 0..map.height {
-            let sy0 = crop_y + (y * crop_h / map.height);
-            let sy1 = (crop_y + ((y + 1) * crop_h / map.height)).max(sy0 + 1).min(src_h);
-            let step_y = ((sy1 - sy0) / 4).max(1);
-            for x in 0..map.width {
-                let sx0 = crop_x + (x * crop_w / map.width);
-                let sx1 = (crop_x + ((x + 1) * crop_w / map.width)).max(sx0 + 1).min(src_w);
-                let step_x = ((sx1 - sx0) / 4).max(1);
-                let mut r = 0u32;
-                let mut g = 0u32;
-                let mut b = 0u32;
-                let mut count = 0u32;
-                let mut sy = sy0;
-                while sy < sy1 {
-                    let row_ptr = base_ptr.add(sy as usize * pitch);
-                    let mut sx = sx0;
-                    while sx < sx1 {
-                        let px = row_ptr.add(sx as usize * 4);
-                        b += *px as u32;
-                        g += *px.add(1) as u32;
-                        r += *px.add(2) as u32;
-                        count += 1;
-                        sx += step_x;
-                    }
-                    sy += step_y;
+        // Each tile owns only its own pixels. WGC rows include padding and use BGRA.
+        for (y, row) in rgb.as_flat_samples_mut().samples.chunks_exact_mut(map.width as usize * 3).enumerate() {
+            let sy = crop_y as usize + y * crop_h as usize / map.height as usize;
+            let start = base_ptr.add(sy * pitch + crop_x as usize * 4);
+            let source = std::slice::from_raw_parts(start, crop_w as usize * 4);
+            if crop_w == map.width {
+                for (pixel, bgra) in row.chunks_exact_mut(3).zip(source.chunks_exact(4)) {
+                    pixel.copy_from_slice(&[bgra[2], bgra[1], bgra[0]]);
                 }
-                if count > 0 {
-                    rgb.put_pixel(
-                        (x + map.left) as u32,
-                        (y + map.top) as u32,
-                        image::Rgb([(r / count) as u8, (g / count) as u8, (b / count) as u8]),
-                    );
+            } else {
+                for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
+                    let i = (x * crop_w as usize / map.width as usize) * 4;
+                    pixel.copy_from_slice(&[source[i + 2], source[i + 1], source[i]]);
                 }
             }
         }
@@ -296,10 +275,11 @@ impl Tile {
 
 // Only copy the selected rectangles. Never capture the enclosing desktop.
 fn paint_tile(out: &mut image::RgbImage, rgb: &image::RgbImage, map: Transform) {
-    for y in map.top..map.top + map.height {
-        let first = ((y * FRAME_W + map.left) * 3) as usize;
-        let end = first + map.width as usize * 3;
-        out.as_flat_samples_mut().samples[first..end].copy_from_slice(&rgb.as_raw()[first..end]);
+    let stride = out.width() as usize * 3;
+    let row_bytes = map.width as usize * 3;
+    for (y, row) in rgb.as_raw().chunks_exact(row_bytes).enumerate() {
+        let first = (y + map.top as usize) * stride + map.left as usize * 3;
+        out.as_flat_samples_mut().samples[first..first + row_bytes].copy_from_slice(row);
     }
 }
 
@@ -350,7 +330,7 @@ fn run(
             changed |= tile.poll(item)?;
         }
         if changed {
-            let mut rgb = image::RgbImage::new(FRAME_W as u32, FRAME_H as u32);
+            let mut rgb = image::RgbImage::new(map.width as u32, map.height as u32);
             let mut complete = !tiles.is_empty();
             for tile in &tiles {
                 let Some((picture, _)) = &tile.picture else {

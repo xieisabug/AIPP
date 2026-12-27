@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 
 MAC = sys.platform == "darwin"
 PORTAL = not MAC and bool(os.getenv("WAYLAND_DISPLAY") or os.getenv("XDG_SESSION_TYPE") == "wayland")
@@ -15,10 +16,22 @@ def area(x, y, w, h):
     return dict(x=int(x), y=int(y), width=int(w), height=int(h))
 
 
+class ScanBudget:
+    """Guard traversal of very large or cyclic accessibility trees."""
+
+    def __init__(self):
+        self.deadline = time.monotonic() + 1.5
+        self.remaining = 2 * 1024 * 1024
+
+    def reserve(self, size):
+        self.remaining -= size
+        return self.remaining >= 0 and time.monotonic() < self.deadline
+
+
 def node(pid, path, label, rect, focused):
     x, y, w, h = map(int, rect)
     key = hashlib.sha256(repr((int(pid), path, label, rect)).encode()).hexdigest()
-    return dict(name=label[:80], rect=[x, y, w, h], key=key,
+    return dict(name=label, rect=[x, y, w, h], key=key,
                 center=[x + w // 2, y + h // 2], focused=bool(focused))
 
 
@@ -52,15 +65,19 @@ if MAC:
         window = attr(root, "AXFocusedWindow")
         todo = [(window, ())] if window else []
         out = []
-        for _ in range(500):
-            if not todo or len(out) >= 100:
-                break
+        budget = ScanBudget()
+        while todo and budget.reserve(0):
             el, path = todo.pop()
             if attr(el, "AXSubrole") == "AXSecureTextField":
                 continue
             children = attr(el, "AXChildren") or []
-            todo.extend((child, path + (i,)) for i, child in enumerate(children[:120]))
+            for i, child in enumerate(children):
+                if not budget.reserve(256 + len(path) * 8):
+                    return out
+                todo.append((child, path + (i,)))
             label = str(attr(el, "AXTitle") or attr(el, "AXDescription") or "")
+            if not budget.reserve(len(label.encode("utf8"))):
+                return out
             position, size = attr(el, "AXPosition"), attr(el, "AXSize")
             if not position or not size or not (label or el == focused):
                 continue
@@ -207,6 +224,7 @@ else:
         if locked:
             return None
         out = []
+        budget = ScanBudget()
         desktop = Atspi.get_desktop(0)
         for i in range(desktop.get_child_count()):
             app = desktop.get_child_at_index(i)
@@ -219,9 +237,9 @@ else:
                     if not window.get_state_set().contains(Atspi.StateType.ACTIVE):
                         continue
                     todo = [(window, (i, j))]
-                    for _ in range(500):
-                        if not todo:
-                            break
+                    while todo:
+                        if not budget.reserve(0):
+                            return out
                         el, path = todo.pop()
                         states = el.get_state_set()
                         focused = states.contains(Atspi.StateType.FOCUSED)
@@ -229,12 +247,17 @@ else:
                             if focused:
                                 return None
                             continue
-                        todo.extend((el.get_child_at_index(k), path + (k,)) for k in range(min(el.get_child_count(), 120)))
+                        for k in range(el.get_child_count()):
+                            if not budget.reserve(256 + len(path) * 8):
+                                return out
+                            todo.append((el.get_child_at_index(k), path + (k,)))
                         if not states.contains(Atspi.StateType.SHOWING):
                             continue
                         label = el.get_name() or ""
                         if not (label or focused):
                             continue
+                        if not budget.reserve(len(label.encode("utf8"))):
+                            return out
                         box = el.get_extents(Atspi.CoordType.SCREEN)
                         if box.width > 0 and box.height > 0:
                             out.append((node(pid, path, label, [box.x, box.y, box.width, box.height], focused), el))
@@ -287,7 +310,7 @@ for line in sys.stdin:
                 result = dict(pause=True)
             else:
                 result = dict(image=base64.b64encode(pixels).decode("ascii"), area=geometry(),
-                              nodes=[n for n, el in items[:120]])
+                              nodes=[n for n, el in items])
     elif req["op"] == "act" and items and not PORTAL:
         matches = [(n, el) for n, el in items if n["key"] == req["key"]]
         if len(matches) == 1:

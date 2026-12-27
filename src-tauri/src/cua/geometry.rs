@@ -29,7 +29,7 @@ impl Viewport {
 
     /// Center every size independently, including intermediate animation widths.
     pub fn bar(&self, width: f64) -> Result<[i32; 4], String> {
-        if !(56.0..=720.0).contains(&width) {
+        if !width.is_finite() || width < 56.0 {
             return Err("悬浮条宽度超出范围".into());
         }
         let [screen_width, screen_height] = self.size.map(f64::from);

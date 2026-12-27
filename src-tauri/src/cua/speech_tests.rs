@@ -38,6 +38,17 @@ fn test_cua_never_submit_fragments_of_overlong_speech() {
     for _ in 0..1600 {
         assert!(segment.push(&[8; FRAME_BYTES]).is_none());
     }
+    assert!(!segment.overflow);
+    for _ in 0..18 {
+        assert!(segment.push(&[0; FRAME_BYTES]).is_none());
+    }
+    assert_eq!(segment.push(&[0; FRAME_BYTES]).unwrap().unwrap().len(), 1619 * FRAME_BYTES);
+    // Start with a recognized utterance, not a single noise frame.
+    for _ in 0..4 {
+        assert!(segment.push(&[8; FRAME_BYTES]).is_none());
+    }
+    segment.data.resize(PCM_BYTES, 0);
+    assert!(segment.push(&[8; FRAME_BYTES]).is_none());
     assert!(segment.overflow && segment.data.is_empty());
     for _ in 0..18 {
         assert!(segment.push(&[0; FRAME_BYTES]).is_none());

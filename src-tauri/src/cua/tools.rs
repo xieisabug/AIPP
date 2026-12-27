@@ -7,6 +7,7 @@ use super::{
     session::{Phase, Version},
     ui_tree, Runtime,
 };
+pub use super::drawing::{AnnotateSpec, Mark};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -59,7 +60,7 @@ pub fn audio_init() -> Value {
         ),
         function(
             "point_screen",
-            "在用户屏幕上用虚拟大指针和方框/椭圆标出目标位置并配简短提示，不执行点击。用户问某按钮在哪或要求圈出位置时调用。",
+            "在用户屏幕上标注目标、画箭头、自由绘图或写字，每次追加绘制，不执行点击。用户问某按钮在哪或要求圈出位置时调用。",
             json!({"instruction":{"type":"string","description":"要指出或圈出的目标说明"}}),
             &["instruction"],
         ),
@@ -69,10 +70,10 @@ pub fn audio_init() -> Value {
             json!({"instruction":{"type":"string","description":"完整、清晰的操作指令，如「点击设置，在主题框输入春天，按回车，再点帮助」或「把蓝块拖动到绿色区域」"}}),
             &["instruction"],
         ),
-        function("clear_annotations", "清空当前屏幕上的所有标注和指针", json!({}), &[]),
+        function("clear_annotations", "清空当前屏幕上的所有绘图和标注", json!({}), &[]),
     ];
     json!({"type":"session.init","payload":{"fc_duplex":true,"generate_audio":true,"system":{
-        "segments":[{"kind":"text","text":"你是桌面实时语音协助助手。你只通过语音与用户实时交流，看不到画面，必须通过工具查看和操作屏幕。用简短、自然、口语化的中文回复。1. 用户问界面上有什么、文字、报错或状态时，立即调用 see_screen。2. 用户问位置或要求指出/圈出元素时，立即调用 point_screen。3. 用户要求点击、输入、拖动、滚动或连续多步操作时，立即调用 operate_screen，把完整需求一次传进去，无需逐步询问确认。4. 用户说清除标注时调用 clear_annotations。5. 用户说暂停、继续、停止任务、询问进度时，立即调用 operate_screen，instruction 只填「暂停」「继续」「停止任务」「做到哪了」之一。用户改口时传入修正后的完整目标。预览和只看使用 point_screen。6. 没有新指令时安静等待，绝不编造屏幕内容。"}],
+        "segments":[{"kind":"text","text":"你是桌面实时语音协助助手。你只通过语音与用户实时交流，看不到画面，必须通过工具查看和操作屏幕。用简短、自然、口语化的中文回复。1. 用户问界面上有什么、文字、报错或状态时，立即调用 see_screen。2. 用户问位置、要求绘图、写屏幕文字或圈出元素时，立即调用 point_screen。3. 用户要求点击、输入、拖动、滚动或连续多步操作时，立即调用 operate_screen，把完整需求一次传进去，无需逐步询问确认。4. 用户说清除标注时调用 clear_annotations。5. 用户说暂停、继续、停止任务、询问进度时，立即调用 operate_screen，instruction 只填「暂停」「继续」「停止任务」「做到哪了」之一。用户改口时传入修正后的完整目标。预览和只看使用 point_screen。6. 没有新指令时安静等待，绝不编造屏幕内容。"}],
         "tools":tools
     }}})
 }
@@ -82,6 +83,16 @@ pub enum VoiceTool {
     Point(String),
     Operate(String),
     Clear,
+}
+
+impl VoiceTool {
+    pub fn retained_bytes(&self) -> usize {
+        let payload = match self {
+            Self::Point(s) | Self::See(s) | Self::Operate(s) => s.capacity(),
+            Self::Clear => 0,
+        };
+        std::mem::size_of::<Self>() + payload
+    }
 }
 
 pub fn parse_voice_tool(event: &Value) -> Option<VoiceTool> {
@@ -134,15 +145,18 @@ pub fn init() -> Value {
         ),
         function(
             "annotate",
-            "在画面上显示虚拟指针、气泡说明和框/圈标注。可传 target 控件名自动精确吸附，或传 0~1000 归一化坐标 primary=[x,y]。",
+            "在画面追加绘图或文字，颜色和填充使用 CSS 颜色，如 #RRGGBB。线条、箭头、自由曲线和多边形用 points 点列，文字用单点 points 和 text。可传 target 控件名自动精确吸附，或传 0~1000 归一化坐标 primary=[x,y]。",
             json!({
                 "target":{"type":"string","description":"可选：要指向的控件或文字名称，本机会自动精确吸附"},
                 "primary":point,"caption":{"type":"string"},"shapes":{"type":"array","items":{
-                    "type":"object","properties":{"kind":{"type":"string","enum":["ellipse","rect"]},"target":{"type":"string"},"caption":{"type":"string","maxLength":60},
+                    "type":"object","properties":{"kind":{"type":"string","enum":["ellipse","rect","line","arrow","polyline","polygon","path","text"]},
+                        "points":{"type":"array","items":point},"text":{"type":"string"},
+                        "color":{"type":"string"},"fill":{"type":"string"},"opacity":{"type":"number"},
+                        "width":{"type":"number"},"size":{"type":"number"},"target":{"type":"string"},"caption":{"type":"string"},
                         "rect":{"type":"array","description":"归一化 0~1000 的 [左,上,宽,高]","items":{"type":"number"},"minItems":4,"maxItems":4}},
                     "required":["kind"]}}
             }),
-            &["caption"],
+            &[],
         ),
         function("clear_annotations", "清空当前屏幕标注", json!({}), &[]),
         function(
@@ -159,7 +173,7 @@ pub fn init() -> Value {
         ),
     ];
     json!({"type":"session.init","payload":{"fc_duplex":true,"generate_audio":true,"system":{
-        "segments":[{"kind":"text","text":"你是实时桌面协助助手。视频流分辨率较低，绝对不要凭画面猜测页面标题或按钮文字！当用户问界面上有什么、或在操作前不确定控件名称与位置时，先调用 inspect_ui 获取当前窗口的真实文字与精确坐标。用简短自然的中文回答。调用 act 时尽量传 target（如 target=\"设置\"、target=\"主题\"、target=\"蓝块\"，拖动终点传 to_target=\"绿色区域\"），也可同时传 0~1000 坐标 point/to；用户要求连续操作时直接逐步调用 act 完成，无需逐步询问确认。向输入框填字直接调用 act(kind=\"type\", target=输入框名, value=文本)。指出位置调用 annotate。不得替用户完成支付、转账、永久删除或填写密码。"}],
+        "segments":[{"kind":"text","text":"你是实时桌面协助助手。视频流分辨率较低，绝对不要凭画面猜测页面标题或按钮文字！当用户问界面上有什么、或在操作前不确定控件名称与位置时，先调用 inspect_ui 获取当前窗口的真实文字与精确坐标。用简短自然的中文回答。调用 act 时尽量传 target（如 target=\"设置\"、target=\"主题\"、target=\"蓝块\"，拖动终点传 to_target=\"绿色区域\"），也可同时传 0~1000 坐标 point/to；用户要求连续操作时直接逐步调用 act 完成，无需逐步询问确认。向输入框填字直接调用 act(kind=\"type\", target=输入框名, value=文本)。指出位置、绘图、在屏幕上标字调用 annotate。不得替用户完成支付、转账、永久删除或填写密码。"}],
         "tools":tools
     }}})
 }
@@ -169,29 +183,6 @@ struct Call {
     name: String,
     #[serde(default)]
     arguments: Value,
-}
-
-#[derive(Deserialize)]
-struct Mark {
-    #[serde(default)]
-    target: Option<String>,
-    #[serde(default)]
-    primary: Option<[f64; 2]>,
-    #[serde(default)]
-    caption: Option<String>,
-    #[serde(default)]
-    shapes: Option<Vec<Shape>>,
-}
-
-#[derive(Deserialize)]
-struct Shape {
-    kind: String,
-    #[serde(default)]
-    target: Option<String>,
-    #[serde(default)]
-    rect: Option<[f64; 4]>,
-    #[serde(default)]
-    caption: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -209,21 +200,6 @@ struct Operation {
     to: Option<[f64; 2]>,
 }
 
-pub struct AnnotateSpec {
-    pub target: Option<String>,
-    pub primary: Option<[i32; 2]>,
-    pub caption: String,
-    pub shapes: Vec<ShapeSpec>,
-    pub bounds: super::source::Bounds,
-}
-
-pub struct ShapeSpec {
-    pub kind: &'static str,
-    pub target: Option<String>,
-    pub rect: Option<[i32; 4]>,
-    pub caption: String,
-}
-
 pub const TARGET_CHANGED: &str = "目标位置已变化，正在重新定位";
 
 pub struct ActSpec {
@@ -238,10 +214,6 @@ pub enum Tool {
     Point(AnnotateSpec),
     Clear,
     Act(ActSpec),
-}
-
-fn truncate_chars(text: &str, max: usize) -> String {
-    text.trim().chars().take(max).collect()
 }
 
 fn clean_opt(s: Option<String>) -> Option<String> {
@@ -300,48 +272,18 @@ pub fn parse(event: &Value, map: Transform) -> Option<Tool> {
         }
         "annotate" => {
             let mark: Mark = serde_json::from_value(args).ok()?;
-            let target = clean_opt(mark.target);
-            let primary = match mark.primary {
-                Some(raw) => Some(map.norm_point(raw)?),
-                None => None,
-            };
-            let caption = truncate_chars(mark.caption.as_deref().unwrap_or(""), 80);
-            let mut shapes = Vec::new();
-            for shape in mark.shapes.unwrap_or_default().into_iter().take(8) {
-                let kind = match shape.kind.to_ascii_lowercase().as_str() {
-                    "ellipse" | "circle" | "oval" => "ellipse",
-                    "rect" | "rectangle" | "box" => "rect",
-                    _ => continue,
-                };
-                let s_target = clean_opt(shape.target);
-                let rect = shape.rect.and_then(|r| map.norm_rect(r));
-                if s_target.is_none() && rect.is_none() {
-                    continue;
-                }
-                shapes.push(ShapeSpec {
-                    kind,
-                    target: s_target,
-                    rect,
-                    caption: truncate_chars(shape.caption.as_deref().unwrap_or(""), 60),
-                });
-            }
-            if target.is_none() && primary.is_none() && shapes.is_empty() {
+            let spec = mark.project(map);
+            if spec.target.is_none() && spec.primary.is_none() && spec.shapes.is_empty() {
                 return None;
             }
-            Some(Tool::Point(AnnotateSpec {
-                target,
-                primary,
-                caption,
-                shapes,
-                bounds: map.bounds,
-            }))
+            Some(Tool::Point(spec))
         }
         _ => None,
     }
 }
 
 fn action_ink(point: [i32; 2], kind: Kind, name: &str, bounds: super::source::Bounds, scale: f64, pulse: bool) -> Value {
-    let caption = if !name.is_empty() && name.chars().count() <= 14 {
+    let caption = if !name.is_empty() {
         format!("{} · {}", kind.label(), name)
     } else {
         kind.label().to_owned()
@@ -382,8 +324,7 @@ pub async fn apply_overlay(app: &AppHandle, version: Version, tool: Tool) -> Res
                 return Err("未执行，协助会话已变化");
             }
             let live = desktop.live.as_mut().ok_or("协助已结束")?;
-            live.ink = None;
-            live.ink_updated = None;
+            live.clear_annotations();
             desktop.session.seq += 1;
             desktop.publish(app);
             Ok("已清除标注".into())
@@ -393,13 +334,13 @@ pub async fn apply_overlay(app: &AppHandle, version: Version, tool: Tool) -> Res
             if cfg!(target_os = "macos") || super::portable::wayland() {
                 return Err("当前系统不支持悬浮标注，请口述位置");
             }
-            let (source, scale) = {
+            let (source, pending) = {
                 let desktop = runtime.0.lock().await;
                 if desktop.session.version != version || desktop.session.phase != Phase::Active {
                     return Err("未执行，协助会话已变化");
                 }
                 let live = desktop.live.as_ref().ok_or("协助已结束")?;
-                (live.source.clone(), live.scale)
+                (live.source.clone(), live.drawing.pending.clone())
             };
             // Resolve any semantic target names against live UIA tree off-thread.
             let bounds = spec.bounds;
@@ -409,30 +350,14 @@ pub async fn apply_overlay(app: &AppHandle, version: Version, tool: Tool) -> Res
                     .as_deref()
                     .and_then(|q| ui_tree::resolve_target(&source, bounds, q, None, spec.primary).map(|n| n.center))
                     .or(spec.primary);
-                let mut shapes = Vec::new();
-                for (i, s) in spec.shapes.into_iter().enumerate() {
-                    let rect = s
-                        .target
-                        .as_deref()
-                        .and_then(|q| ui_tree::resolve_target(&source, bounds, q, None, None).map(|n| n.rect))
-                        .or(s.rect);
-                    let Some(rect) = rect.filter(|r| source.covers(*r)) else { continue };
-                    shapes.push(json!({
-                        "targetId": i.to_string(),
-                        "kind": s.kind,
-                        "caption": s.caption,
-                        "rect": rect
-                    }));
-                }
-                let primary = primary_pt.filter(|p| source.includes(*p)).map(|[x, y]| json!({"targetId": "pointer", "x": x, "y": y}));
-                json!({
-                    "primary": primary,
-                    "shapes": shapes,
+                let shapes: Vec<_> = spec.shapes.into_iter()
+                    .filter_map(|shape| shape.resolve(&source, bounds)).collect();
+                let pointer = primary_pt.filter(|p| source.includes(*p)).map(|[x, y]| json!({
+                    "primary": {"targetId": "pointer", "x": x, "y": y},
                     "caption": spec.caption,
-                    "origin": [bounds.x, bounds.y],
-                    "scale": scale,
                     "actionPulse": false
-                })
+                }));
+                (pointer, shapes)
             })
             .await
             .map_err(|_| "标注解析失败")?;
@@ -442,12 +367,14 @@ pub async fn apply_overlay(app: &AppHandle, version: Version, tool: Tool) -> Res
                 return Err("未执行，协助会话已变化");
             }
             let live = desktop.live.as_mut().ok_or("协助已结束")?;
+            if pending.is_cancelled() { return Err("已清除标注"); }
+            let (pointer, shapes) = resolved;
             if live.paused_notice.is_some() || live.current.as_ref().is_some_and(|f| f.transform.bounds != bounds)
-                || (resolved["primary"].is_null() && resolved["shapes"].as_array().is_none_or(Vec::is_empty)) {
+                || (pointer.is_none() && shapes.is_empty()) {
                 return Err("未找到共享范围内的标注目标");
             }
-            live.ink = Some(resolved);
-            live.ink_updated = Some(Instant::now());
+            live.drawing.append(shapes)?;
+            live.ink = pointer;
             desktop.session.seq += 1;
             desktop.publish(app);
             Ok("已在屏幕上标出".into())
@@ -588,7 +515,8 @@ pub async fn execute_act(
         finish_step(&app, ticket.version, false, Some("操作参数无效")).await;
         return Err("操作参数无效");
     }
-    if input::is_sensitive(&spec.action, &display_name) {
+    let sensitive = input::is_sensitive(&spec.action, &display_name);
+    if sensitive {
         // Instead of hard-killing the task, ask the user for a 1-click inline confirmation on the bar.
         let desc = format_action_desc(kind, &display_name, spec.action.value.as_deref(), point);
         let approved = request_inline_confirm(&app, ticket.version, desc).await;
@@ -611,7 +539,6 @@ pub async fn execute_act(
         if desktop.session.version == ticket.version && desktop.session.phase == Phase::Active {
             if let Some(live) = desktop.live.as_mut() {
                 live.ink = Some(action_ink(point, kind, &display_name, frame.transform.bounds, scale, false));
-                live.ink_updated = Some(Instant::now());
                 desktop.session.seq += 1;
                 desktop.publish(&app);
             }
@@ -631,7 +558,12 @@ pub async fn execute_act(
         tokio::time::sleep(duration.min(Duration::from_millis(40))).await;
     }
     let mut act_ticket = ticket.clone();
-    act_ticket.deadline = Instant::now() + Duration::from_millis(3500);
+    // Native input sends 32 characters per batch and revalidates focus for each batch.
+    let typing = if spec.action.kind == Kind::Type {
+        let chars = spec.action.value.as_deref().unwrap_or("").chars().count();
+        Duration::from_millis(chars.div_ceil(32) as u64 * 20)
+    } else { Duration::ZERO };
+    act_ticket.deadline = Instant::now() + Duration::from_millis(3500) + typing;
     let drag_end = spec.action.to;
     let action_desc = format_action_desc(kind, &display_name, spec.action.value.as_deref(), drag_end.unwrap_or(point));
     diag::record(act_ticket.version, "execute", &[]);
@@ -639,7 +571,8 @@ pub async fn execute_act(
         let mut desktop = runtime.0.lock().await;
         if desktop.session.version != version { return Err("指令已更新"); }
         let live = desktop.live.as_mut().ok_or("共享已结束")?;
-        if live.current.as_ref().is_none_or(|now| now.transform != frame.transform) {
+        if live.current.as_ref().is_none_or(|now| now.transform != frame.transform
+            || (sensitive && !frame.stable_at(now, point))) {
             live.sequence.finish(false);
             return Err(TARGET_CHANGED);
         }
@@ -670,7 +603,6 @@ pub async fn execute_act(
             live.sequence.finish(true);
             let step = live.sequence.steps;
             live.ink = Some(action_ink(drag_end.unwrap_or(point), kind, &display_name, frame.transform.bounds, scale, true));
-            live.ink_updated = Some(Instant::now());
             live.notice = action_desc.clone();
             live.task.progress = format!("第 {step} 步 · {action_desc}");
             desktop.session.seq += 1;
@@ -695,10 +627,10 @@ pub async fn execute_act(
 }
 
 fn format_action_desc(kind: Kind, name: &str, value: Option<&str>, point: [i32; 2]) -> String {
-    let target_label: String = name.trim().chars().take(18).collect();
+    let target_label = name.trim();
     match kind {
         Kind::Type => {
-            let preview: String = value.unwrap_or("").chars().take(24).collect();
+            let preview = value.unwrap_or("");
             if target_label.is_empty() {
                 format!("输入「{preview}」")
             } else {
@@ -736,11 +668,9 @@ async fn request_inline_confirm(app: &AppHandle, version: Version, prompt: Strin
     let decision = tokio::select! {
         biased;
         _ = token.cancelled() => Err("操作已取消"),
-        res = tokio::time::timeout(Duration::from_secs(60), rx) => match res {
-            Ok(Ok(approved)) => Ok(approved),
-            Ok(Err(_)) => Ok(false),
-            Err(_) => Err("等待确认超时，已跳过"),
-        }
+        // Only an explicit answer can authorize this step. Ending, pausing or replacing
+        // the task drops the sender or cancels the token, with no worker thread held.
+        res = rx => Ok(res.unwrap_or(false)),
     };
     let mut desktop = runtime.0.lock().await;
     if desktop.session.version == version {

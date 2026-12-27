@@ -5,13 +5,15 @@ fn area(x: i32, y: i32, width: i32, height: i32) -> Bounds {
 }
 
 #[test]
-fn test_cua_transform_rejects_bars_and_overflow() {
+fn test_cua_transform_rejects_out_of_bounds_and_overflow() {
     let view = Transform::new(area(-1600, 20, 1600, 1200)).unwrap();
-    // 1280x720 canvas with 4:3 bounds -> 960x720 centered at left=160
-    assert_eq!(view.point([159, 40]), None);
-    assert_eq!(view.point([1120, 40]), None);
-    assert_eq!(view.rect([160, 0, 960, 720]), Some([-1600, 20, 1600, 1200]));
-    assert_eq!(view.point([640, 360]), Some([-800, 620]));
+    assert_eq!(view.point([-1, 40]), None);
+    assert_eq!(view.point([1600, 40]), None);
+    assert_eq!(view.rect([0, 0, 1600, 1200]), Some([-1600, 20, 1600, 1200]));
+    assert_eq!(view.point([800, 600]), Some([-800, 620]));
+    assert!(Transform::new(area(0, 0, 1, 1)).is_ok());
+    assert!(Transform::new(area(0, 0, 16384, 16384)).is_err());
+    assert!(Transform::new(area(i32::MAX, 0, 1, 1)).is_err());
     assert_eq!(view.norm_point([500.0, 500.0]), Some([-800, 620]));
     assert_eq!(view.rect([160, 0, i32::MAX, 10]), None);
     assert_eq!(view.rect([i32::MIN, i32::MAX, 10, 10]), None);
@@ -21,15 +23,15 @@ fn test_cua_transform_rejects_bars_and_overflow() {
 #[test]
 fn test_cua_wide_desktop_transform_both_edges() {
     let view = Transform::new(area(-1280, -720, 3840, 1080)).unwrap();
-    // 3840x1080 inside 1280x720 -> 1280x360 centered at top=180
-    assert_eq!(view.rect([0, 180, 1280, 360]), Some([-1280, -720, 3840, 1080]));
-    assert_eq!(view.point([640, 360]), Some([640, -180]));
+    assert_eq!(view.rect([0, 0, 3840, 1080]), Some([-1280, -720, 3840, 1080]));
+    assert_eq!(view.point([1920, 540]), Some([640, -180]));
     assert_eq!(view.norm_point([500.0, 500.0]), Some([640, -180]));
-    assert_eq!(view.point([640, 540]), None);
-    assert_eq!(view.rect([0, 180, 100, 361]), None);
+    assert_eq!(view.norm_point([1000.0, 1000.0]), Some([2559, 359]));
+    assert_eq!(view.point([640, 1080]), None);
+    assert_eq!(view.rect([0, 180, 100, 901]), None);
 }
 
-// Opt-in, non-activating. Never use a desktop or another process as a fallback.
+// Opt-in// Opt-in, non-activating. Never use a desktop or another process as a fallback.
 #[test]
 #[ignore = "requires an interactive Windows desktop and D3D11"]
 fn test_cua_native_wgc_only_own_window() {
@@ -102,7 +104,7 @@ fn test_cua_native_wgc_only_own_window() {
                 let map = Transform::new(area(40, 40, size.Width, size.Height)).unwrap();
                 let rgb = capture.copy(&frame, map, true).unwrap();
                 let _ = frame.Close();
-                if rgb.get_pixel((FRAME_W / 2) as u32, (FRAME_H / 2) as u32).0.iter().all(|v| *v > 210) {
+                if rgb.get_pixel((map.width / 2) as u32, (map.height / 2) as u32).0.iter().all(|v| *v > 210) {
                     return;
                 }
             }
@@ -115,15 +117,15 @@ fn test_cua_native_wgc_only_own_window() {
 #[test]
 fn test_cua_selected_monitors_compose_only_their_pixels_and_map_back() {
     let full = Transform::new(area(-1600, -900, 3520, 1980)).unwrap();
-    let mut combined = image::RgbImage::new(FRAME_W as u32, FRAME_H as u32);
+    let mut combined = image::RgbImage::new(full.width as u32, full.height as u32);
     for (bounds, color) in
         [(area(-1600, -900, 1600, 900), [180, 1, 1]), (area(0, 0, 1920, 1080), [1, 1, 190])]
     {
         let part = full.tile(bounds).unwrap();
-        paint_tile(&mut combined, &image::RgbImage::from_pixel(FRAME_W as u32, FRAME_H as u32, image::Rgb(color)), part);
+        paint_tile(&mut combined, &image::RgbImage::from_pixel(part.width as u32, part.height as u32, image::Rgb(color)), part);
     }
-    for y in 0..FRAME_H {
-        for x in 0..FRAME_W {
+    for y in 0..full.height {
+        for x in 0..full.width {
             let [px, py] = full.point([x, y]).unwrap();
             let expected = if px < 0 && py < 0 {
                 [180, 1, 1]
@@ -138,12 +140,14 @@ fn test_cua_selected_monitors_compose_only_their_pixels_and_map_back() {
 }
 
 #[test]
-fn test_cua_letterbox_round_trip_and_per_monitor_freshness() {
+fn test_cua_native_round_trip_and_per_monitor_freshness() {
     let view = Transform::new(area(0, 0, 3840, 1080)).unwrap();
-    assert_eq!(view.normalized([960, 270]), [250, 375]);
-    assert_eq!(view.norm_point([250., 375.]), Some([960, 270]));
-    assert_eq!(view.norm_point([250., 100.]), None);
-    assert_eq!(view.norm_rect([200., 700., 10., 100.]), None);
+    assert_eq!(view.normalized([960, 270]), [250, 250]);
+    assert_eq!(view.norm_point([250., 250.]), Some([960, 270]));
+    assert_eq!(view.norm_point([250., 100.]), Some([960, 108]));
+    assert_eq!(view.norm_rect([200., 700., 10., 100.]), Some([768, 756, 38, 108]));
+    assert_eq!(view.norm_point([250., -1.]), None);
+    assert_eq!(view.norm_rect([200., 1001., 10., 100.]), None);
     let sent = Instant::now();
     let mut frame = Frame::from_jpeg(String::new(), view, sent, vec![]);
     frame.samples = vec![(area(0, 0, 1920, 1080), sent),

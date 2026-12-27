@@ -13,7 +13,7 @@ pub fn control(text: &str) -> Option<Control> {
         "停" | "停止" | "停止任务" | "取消任务" | "别做了" => Some(Control::Stop),
         question if matches!(question.trim_end_matches(['?', '？']),
             "做到哪了" | "做到哪儿了" | "进度如何" | "现在的进度") => Some(Control::Progress),
-        "清除标注" | "清空标注" => Some(Control::Clear),
+        "清除标注" | "清空标注" | "清除绘图" | "清空绘图" | "清空画布" | "清除所有标注" | "清空所有标注" | "清空屏幕标注" => Some(Control::Clear),
         _ => None,
     }
 }
@@ -50,7 +50,7 @@ pub fn direct(text: &str) -> Option<Direct> {
         ("点击", Kind::Click), ("点", Kind::Click)] {
         if let Some(target) = text.strip_prefix(label) {
             let name = target.trim();
-            if name.is_empty() || name.ends_with(['吗', '呢', '么']) || name.chars().count() > 20 || !name.chars().all(char::is_alphanumeric)
+            if name.is_empty() || name.ends_with(['吗', '呢', '么']) || !name.chars().all(char::is_alphanumeric)
                 || ["这里","那里","然后","不要","怎么","什么","在哪","一下","帮我","发送","删除","确认","提交","允许"]
                     .iter().any(|word| name.contains(word)) {
                 return None;
@@ -117,9 +117,24 @@ pub fn question(text: &str) -> Option<super::tools::VoiceTool> {
     use super::tools::VoiceTool;
     if direct(text).is_some() { return None; }
     let trimmed = text.trim();
-    if ["在哪", "哪里", "圈出", "标出", "指给我", "指一下", "预演", "演示", "预览"]
-        .iter()
-        .any(|p| trimmed.contains(p))
+    // Drawing requests use the read-only overlay, never a desktop drag or keyboard input.
+    let request = trimmed.strip_prefix("帮我").unwrap_or(trimmed);
+    let app_action = ["打开", "点击", "输入", "搜索", "点一下", "切换到", "按下"]
+        .iter().any(|verb| request.starts_with(verb))
+        || ["输入框", "主题框", "文本框", "搜索框"].iter().any(|field| {
+            trimmed.contains(field) && trimmed.contains('写')
+                && !trimmed.contains("旁边") && !trimmed.contains("上方") && !trimmed.contains("下方")
+        });
+    let drawing = trimmed.replace("画面", "").replace("动画", "").replace("画质", "");
+    let screen_text = trimmed.contains('写') && [
+        "屏幕", "界面", "画面", "左上", "左下", "右上", "右下", "中间", "旁边", "上方", "下方", "空白处",
+    ].iter().any(|position| trimmed.contains(position));
+    let draw_request = drawing.contains('画') || screen_text
+        || ["绘制", "绘图", "标注", "箭头", "添加文字", "加上文字", "涂鸦", "写上", "加个圈", "打个勾"]
+            .iter().any(|word| trimmed.contains(word));
+    if (!app_action && draw_request)
+        || ["在哪", "哪里", "圈出", "标出", "指给我", "指一下", "预演", "演示", "预览"]
+            .iter().any(|p| trimmed.contains(p))
     {
         return Some(VoiceTool::Point(trimmed.into()));
     }

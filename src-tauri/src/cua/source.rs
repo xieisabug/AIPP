@@ -149,14 +149,13 @@ pub fn enumerate(artifacts: &[isize]) -> Result<Vec<Source>, String> {
             continue;
         }
         let Some(window) = identity(hwnd, artifacts) else { continue };
-        let mut name = [0u16; 256];
-        let len = unsafe { GetWindowTextW(hwnd, &mut name) };
-        if len <= 0 || !frame(hwnd).is_some_and(|r| r.width > 32 && r.height > 32) {
+        let name = super::ui_tree::window_title(hwnd);
+        if name.is_empty() || !frame(hwnd).is_some_and(|r| r.width > 0 && r.height > 0) {
             continue;
         }
         list.push(Source {
             id: uuid::Uuid::new_v4().to_string(),
-            name: String::from_utf16_lossy(&name[..len as usize]),
+            name,
             handle,
             window: Some(window),
             monitor: None,

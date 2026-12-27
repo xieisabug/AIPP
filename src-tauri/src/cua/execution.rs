@@ -128,8 +128,8 @@ pub async fn direct(app: &AppHandle, worker: &Arc<Worker>, version: Version,
         let d = runtime.0.lock().await;
         d.session.check(version, Phase::Active)?;
         let live = d.live.as_ref().ok_or("共享已结束")?;
-        let Some((_, prior, _)) = live.task.recent_scroll.as_ref()
-            .filter(|(at, _, _)| at.elapsed() <= Duration::from_secs(20)) else {
+        let Some((prior, _)) = live.task.recent_scroll.as_ref()
+            .filter(|(_, window)| *window == super::input::foreground()) else {
             return Ok(None);
         };
         let Some(mut cmd) = commands::direct(prior) else { return Ok(None) };
@@ -176,7 +176,7 @@ pub async fn direct(app: &AppHandle, worker: &Arc<Worker>, version: Version,
                 Kind::ScrollUp => "往上滚",
                 _ => "往下滚",
             };
-            live.task.recent_scroll = Some((Instant::now(), direction.into(), super::input::foreground()));
+            live.task.recent_scroll = Some((direction.into(), super::input::foreground()));
         }
     }
     Ok(Some(format!("已完成 {completed} 次{}", cmd.kind.label())))

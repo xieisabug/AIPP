@@ -7,6 +7,8 @@ pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceT
     d.session.check(version, Phase::Active)?;
     let live = d.live.as_mut().ok_or("协助已结束")?;
     let frame = live.current.clone().filter(|_| live.paused_notice.is_none()).ok_or("共享画面已暂停或未就绪")?;
+    let drawing = matches!(tool, VoiceTool::Point(_));
+    let pending = live.drawing.pending.clone();
     let action = matches!(tool, VoiceTool::Operate(_));
     if let VoiceTool::Operate(ref goal) = tool {
         #[cfg(not(windows))]
@@ -20,8 +22,8 @@ pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceT
         live.task.progress = "正在核对目标".into();
         live.task.hold_until = None;
     } else {
-        if live.observe.queries >= 2 { return Err("正在核对画面，请稍候".into()); }
         live.observe.queries += 1;
+        live.observe.drawing = drawing;
     }
     live.observe.preempt();
     let description = live.observe.description.clone();
@@ -49,6 +51,7 @@ pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceT
         let outcome = tokio::select! {
             biased;
             _ = token.cancelled() => Err("已取消".to_owned()),
+            _ = pending.cancelled(), if drawing => Err("已清除标注".to_owned()),
             result = job => result,
         };
         let runtime = app.state::<Runtime>();
@@ -69,7 +72,9 @@ pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceT
                 }
             } else {
                 live.observe.queries = live.observe.queries.saturating_sub(1);
-                live.notice = text;
+                live.observe.drawing = false;
+                if !live.queries.is_empty() { live.wake.notify_one(); }
+                if !drawing || !pending.is_cancelled() { live.notice = text; }
             }
             d.session.seq += 1;
             d.publish(&app);

@@ -153,11 +153,12 @@ pub mod capture {
                             .map_err(|_| "画面编码无效")?;
                         let rgb = tokio::task::spawn_blocking(move || {
                             let image = image::load_from_memory(&data).ok()?;
-                            let resized = image.resize_exact(map.width as u32, map.height as u32,
-                                image::imageops::FilterType::Triangle).to_rgb8();
-                            let mut out = image::RgbImage::new(FRAME_W as u32, FRAME_H as u32);
-                            image::imageops::replace(&mut out, &resized, map.left as i64, map.top as i64);
-                            Some(out)
+                            let (w, h) = (map.width as u32, map.height as u32);
+                            if image.width() == w && image.height() == h {
+                                Some(image.into_rgb8())
+                            } else {
+                                Some(image.resize_exact(w, h, image::imageops::FilterType::Triangle).into_rgb8())
+                            }
                         }).await.map_err(|_| "转换画面失败")?.ok_or("画面数据无效")?;
                         *shared.size.write().unwrap() = Some(area);
                         *shared.nodes.write().unwrap() = serde_json::from_value(reply["nodes"].clone()).unwrap_or_default();
@@ -193,7 +194,7 @@ pub mod ui_tree {
     use super::*;
     pub fn summarize(source: &source::Source, bounds: Bounds) -> String {
         let Ok(map) = Transform::new(bounds) else { return String::new() };
-        source.shared.nodes.read().unwrap().iter().filter(|n| source.covers(n.rect)).take(50)
+        source.shared.nodes.read().unwrap().iter().filter(|n| source.covers(n.rect))
             .map(|n| format!("{} {:?}", n.name, map.normalized(n.center))).collect::<Vec<_>>().join("，")
     }
     pub fn resolve_target(source: &source::Source, _: Bounds, name: &str, _: Option<Kind>, _: Option<[i32;2]>) -> Option<Node> {

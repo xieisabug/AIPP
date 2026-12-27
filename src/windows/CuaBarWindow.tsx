@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
     Check,
+    Eraser,
     Keyboard,
     Mic,
     MonitorOff,
@@ -27,19 +28,18 @@ import {
 import {
     expected,
     useCua,
+    useCuaTheme,
     type CuaControlAction,
     type CuaState,
 } from "@/components/butler/cua/useCua";
 import "./cua.css";
 
 export const BAR_MIN_WIDTH = 56;
-export const BAR_MAX_WIDTH = 720;
-const MAX_TEXT_LENGTH = 2000;
 const wave = [9, 17, 24, 14, 27, 19, 11, 22, 29, 18, 10, 16, 8];
 
 export function clampBarWidth(width: number): number {
     if (!Number.isFinite(width)) return BAR_MIN_WIDTH;
-    return Math.max(BAR_MIN_WIDTH, Math.min(BAR_MAX_WIDTH, Math.ceil(width)));
+    return Math.max(BAR_MIN_WIDTH, Math.ceil(width));
 }
 
 function visualUnits(text: string): number {
@@ -88,6 +88,7 @@ export function estimateBarWidth(params: {
     foregroundNeeded: boolean;
     taskRunning?: boolean;
     taskPaused?: boolean;
+    hasAnnotations?: boolean;
     confirmPrompt?: string | null;
     statusLabel: string;
     recoverText: string;
@@ -97,7 +98,7 @@ export function estimateBarWidth(params: {
         return 236;
     }
     if (params.hasError || params.phase === "disconnected") {
-        const textWidth = Math.min(260, Math.max(88, Math.ceil(visualUnits(params.recoverText) * 13)));
+        const textWidth = Math.max(88, Math.ceil(visualUnits(params.recoverText) * 13));
         const buttons = 76 + (params.hasState ? 44 : 0) + (params.live ? 44 : 0);
         return clampBarWidth(44 + textWidth + buttons);
     }
@@ -107,8 +108,9 @@ export function estimateBarWidth(params: {
     const parts: number[] = [];
     parts.push(params.live ? 108 : 40);
     parts.push(params.promptOpen ? 300 : 36);
+    if (params.hasAnnotations) parts.push(36);
     if (params.confirmPrompt) {
-        const confirmW = Math.min(220, Math.max(96, Math.ceil(visualUnits(params.confirmPrompt) * 12.5) + 22));
+        const confirmW = Math.max(96, Math.ceil(visualUnits(params.confirmPrompt) * 12.5) + 22);
         parts.push(confirmW, 74, 54);
     } else if (params.taskRunning || params.taskPaused) {
         parts.push(36, 36);
@@ -123,7 +125,7 @@ export function estimateBarWidth(params: {
     return clampBarWidth(total);
 }
 
-// Snap native window once per target state width (56px..720px).
+// Snap native window once per target state width within the monitor work area.
 function useBarWidth(target: number, onError: (error: string) => void) {
     const width = useRef(BAR_MIN_WIDTH);
     const inFlight = useRef<Promise<void>>(Promise.resolve());
@@ -151,6 +153,7 @@ function noFocusProps() {
 }
 
 export default function CuaBarWindow() {
+    useCuaTheme();
     const { state, accept, error, setError, retry } = useCua();
     const pending = useRef(false);
     const inputRef = useRef<HTMLInputElement>(null);
@@ -203,6 +206,7 @@ export default function CuaBarWindow() {
         foregroundNeeded,
         taskRunning,
         taskPaused,
+        hasAnnotations: state?.hasAnnotations,
         confirmPrompt,
         statusLabel: "",
         recoverText,
@@ -231,10 +235,8 @@ export default function CuaBarWindow() {
             if (natural > 0) anyMeasured = true;
             if (child.classList.contains("cua-prompt")) {
                 natural = Math.max(300, natural);
-            } else if (child.classList.contains("cua-status")) {
-                natural = Math.min(220, natural);
             } else if (isRecover && child.tagName === "SPAN") {
-                natural = Math.min(260, Math.max(88, natural));
+                natural = Math.max(88, natural);
             }
             sum += natural;
         }
@@ -260,6 +262,7 @@ export default function CuaBarWindow() {
         promptOpen,
         taskRunning,
         taskPaused,
+        state?.hasAnnotations,
         confirmPrompt,
         foregroundAllowed,
         foregroundNeeded,
@@ -302,7 +305,7 @@ export default function CuaBarWindow() {
         e?.preventDefault();
         if (!state) return;
         const text = draft.trim();
-        if (!text || text.length > MAX_TEXT_LENGTH) return;
+        if (!text) return;
         const ok = await runCommand(() =>
             invoke<CuaState>("cua_submit_text", { expected: expected(state), text })
         );
@@ -407,7 +410,6 @@ export default function CuaBarWindow() {
                                     ref={inputRef}
                                     type="text"
                                     value={draft}
-                                    maxLength={MAX_TEXT_LENGTH}
                                     aria-label="文字指令"
                                     placeholder="告诉我想做什么，回车发送"
                                     disabled={busy}
@@ -444,6 +446,20 @@ export default function CuaBarWindow() {
                                 onClick={() => setPromptOpen(true)}
                             >
                                 <Keyboard size={17} />
+                            </button>
+                        )}
+
+                        {state?.hasAnnotations && (
+                            <button
+                                type="button"
+                                className="cua-tool"
+                                aria-label="清空标注"
+                                title="清空所有屏幕绘图和标注"
+                                disabled={busy}
+                                {...noFocusProps()}
+                                onClick={() => void control("clear_annotations")}
+                            >
+                                <Eraser size={17} />
                             </button>
                         )}
 

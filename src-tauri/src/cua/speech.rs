@@ -111,6 +111,7 @@ pub(super) fn same_mic(d: &super::Desktop, version: Version, mic: &std::sync::We
 // 16 kHz mono, 20 ms frames. Keep 160 ms before speech and wait 380 ms for
 // the end. Discard an overlong utterance in full rather than act on a fragment.
 const FRAME_BYTES: usize = 640;
+const PCM_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Default)]
 struct Segment {
     data: Vec<u8>,
@@ -127,7 +128,12 @@ impl Segment {
             .sum();
         let speech = power > 320.0 * 300.0 * 300.0;
         if !self.overflow {
-            self.data.extend_from_slice(frame);
+            if self.data.len() + frame.len() > PCM_BYTES || self.data.try_reserve(frame.len()).is_err() {
+                self.data = Vec::new();
+                self.overflow = true;
+            } else {
+                self.data.extend_from_slice(frame);
+            }
         }
         if speech {
             self.voiced += 1;
@@ -140,16 +146,12 @@ impl Segment {
             self.quiet = 0;
             self.data.drain(..self.data.len().saturating_sub(8 * FRAME_BYTES));
         }
-        if self.data.len() > 30 * 50 * FRAME_BYTES {
-            self.data.clear();
-            self.overflow = true;
-        }
         if self.quiet < 19 {
             return None;
         }
         let utterance = std::mem::take(self);
         Some(if utterance.overflow {
-            Err("单次语音超过 30 秒，未执行，请分句说".into())
+            Err("语音缓冲内存不足，未执行，请分句说".into())
         } else {
             Ok(utterance.data)
         })
@@ -220,7 +222,7 @@ async fn remote(
                 let live = d.live.as_mut().unwrap();
                 live.task.hold_until = None;
                 match reply {
-                    Ok(text) if !text.trim().is_empty() && text.chars().count() <= 1024 => {
+                    Ok(text) if !text.trim().is_empty() && text.len() <= super::TEXT_BYTES => {
                         live.transcript = text.trim().to_owned();
                         if let Err(reason) = d.submit(origin, text.trim()) {
                             d.live.as_mut().unwrap().notice = reason;

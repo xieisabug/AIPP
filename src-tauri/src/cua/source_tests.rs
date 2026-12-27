@@ -48,3 +48,18 @@ fn test_cua_monitor_selection_rejects_repeat_unknown_expired_and_mixed_tokens() 
     }
     assert!(Source::choose(&all, "2", &["1".into()]).is_err());
 }
+
+#[test]
+fn test_cua_drawing_spans_monitors_without_extending_control_scope() {
+    use crate::cua::{capture::Transform, drawing::Mark};
+    let all = [monitor(1, -1200, 0), monitor(2, 0, 0)];
+    let selected = Source::choose(&all, "1", &["2".into()]).unwrap();
+    let bounds = selected.regions().reduce(Bounds::union).unwrap();
+    let mark: Mark = serde_json::from_value(serde_json::json!({
+        "shapes":[{"kind":"line","points":[[250,500],[750,500]]}]
+    })).unwrap();
+    let spec = mark.project(Transform::new(bounds).unwrap());
+    let line = spec.shapes.into_iter().next().unwrap().resolve(&selected, bounds).unwrap();
+    assert_eq!(line["points"], serde_json::json!([[-600,400],[600,400]]));
+    assert!(!selected.covers([-600,400,1201,1]));
+}

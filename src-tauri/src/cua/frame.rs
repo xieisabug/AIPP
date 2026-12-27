@@ -3,8 +3,8 @@ use super::source::Bounds;
 use std::{sync::{Arc, OnceLock}, time::Instant};
 use base64::{engine::general_purpose::STANDARD, Engine};
 
-pub const FRAME_W: i32 = 1280;
-pub const FRAME_H: i32 = 720;
+// Multiple copies coexist during capture, composition and encoding. Check before allocating.
+const FRAME_BYTES: i64 = 96 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
@@ -17,112 +17,59 @@ pub struct Transform {
 
 impl Transform {
     pub fn new(bounds: Bounds) -> Result<Self, String> {
-        if bounds.width < 16 || bounds.height < 16 || bounds.width > 16384 || bounds.height > 16384 {
+        let Bounds { x, y, width, height } = bounds;
+        if width <= 0 || height <= 0 || x.checked_add(width).is_none() || y.checked_add(height).is_none() {
             return Err("共享区域尺寸无效".into());
         }
-        let k = (FRAME_W as f64 / bounds.width as f64).min(FRAME_H as f64 / bounds.height as f64);
-        let width = (k * bounds.width as f64).round().max(1.) as i32;
-        let height = (k * bounds.height as f64).round().max(1.) as i32;
-        Ok(Self {
-            bounds,
-            width,
-            height,
-            left: (FRAME_W - width) / 2,
-            top: (FRAME_H - height) / 2,
-        })
+        if width > u16::MAX as i32 || height > u16::MAX as i32
+            || i64::from(width) * i64::from(height) * 3 > FRAME_BYTES {
+            return Err("共享画面超过编码尺寸或内存预算，请缩小共享范围".into());
+        }
+        Ok(Self { bounds, width, height, left: 0, top: 0 })
     }
 
-    // Project edges using the inverse of point(). A shared edge belongs
-    // to exactly one monitor even when the desktop is not evenly divisible.
     pub(super) fn tile(&self, bounds: Bounds) -> Result<Self, String> {
-        let project = |value: i32, origin: i32, extent: i32, pixels: i32| {
-            ((value - origin) * pixels + extent - 1) / extent
-        };
-        let x = |v| project(v, self.bounds.x, self.bounds.width, self.width);
-        let y = |v| project(v, self.bounds.y, self.bounds.height, self.height);
-        let width = x(bounds.x + bounds.width) - x(bounds.x);
-        let height = y(bounds.y + bounds.height) - y(bounds.y);
-        if width <= 0
-            || height <= 0
-            || !self.bounds.contains(bounds.x, bounds.y)
-            || !self.bounds.contains(bounds.x + bounds.width - 1, bounds.y + bounds.height - 1)
-        {
+        let mut tile = Self::new(bounds)?;
+        if !self.bounds.contains(bounds.x, bounds.y)
+            || !self.bounds.contains(bounds.x + bounds.width - 1, bounds.y + bounds.height - 1) {
             return Err("无法映射所选显示器".into());
         }
-        Ok(Self { bounds, width, height, left: self.left + x(bounds.x), top: self.top + y(bounds.y) })
+        tile.left = self.left + (bounds.x - self.bounds.x);
+        tile.top = self.top + (bounds.y - self.bounds.y);
+        Ok(tile)
     }
 
     pub fn point(&self, [x, y]: [i32; 2]) -> Option<[i32; 2]> {
         if !(self.left..self.left + self.width).contains(&x)
-            || !(self.top..self.top + self.height).contains(&y)
-        {
-            return None;
-        }
-        Some([
-            self.bounds.x + (x - self.left) * self.bounds.width / self.width,
-            self.bounds.y + (y - self.top) * self.bounds.height / self.height,
-        ])
+            || !(self.top..self.top + self.height).contains(&y) { return None; }
+        Some([self.bounds.x + (x - self.left), self.bounds.y + (y - self.top)])
     }
 
-    /// Map MiniCPM-o native normalized [0..1000, 0..1000] image coordinates to physical desktop pixels.
     pub fn norm_point(&self, [nx, ny]: [f64; 2]) -> Option<[i32; 2]> {
-        if !nx.is_finite() || !ny.is_finite() || !(0.0..=1000.0).contains(&nx) || !(0.0..=1000.0).contains(&ny) {
-            return None;
-        }
-        let ix = nx * FRAME_W as f64 / 1000.;
-        let iy = ny * FRAME_H as f64 / 1000.;
-        if ix < self.left as f64 || iy < self.top as f64
-            || (ix >= (self.left + self.width) as f64 && nx != 1000.)
-            || (iy >= (self.top + self.height) as f64 && ny != 1000.)
-            || ix > (self.left + self.width) as f64 || iy > (self.top + self.height) as f64
-        {
-            return None;
-        }
-        let px = self.bounds.x + ((ix - self.left as f64) / self.width as f64 * self.bounds.width as f64).round() as i32;
-        let py = self.bounds.y + ((iy - self.top as f64) / self.height as f64 * self.bounds.height as f64).round() as i32;
-        Some([
-            px.clamp(self.bounds.x, self.bounds.x + self.bounds.width - 1),
-            py.clamp(self.bounds.y, self.bounds.y + self.bounds.height - 1),
-        ])
+        if !(0.0..=1000.0).contains(&nx) || !(0.0..=1000.0).contains(&ny) { return None; }
+        let pixel = |n: f64, length: i32| ((n * length as f64 / 1000.).round() as i32).min(length - 1);
+        Some([self.bounds.x + pixel(nx, self.width), self.bounds.y + pixel(ny, self.height)])
     }
 
     pub fn normalized(&self, [x, y]: [i32; 2]) -> [i32; 2] {
         let b = self.bounds;
-        let fx = self.left as f64 + (x - b.x) as f64 * self.width as f64 / b.width as f64;
-        let fy = self.top as f64 + (y - b.y) as f64 * self.height as f64 / b.height as f64;
-        [(fx * 1000. / FRAME_W as f64).round() as i32, (fy * 1000. / FRAME_H as f64).round() as i32]
+        [((x - b.x) as f64 * 1000. / b.width as f64).round() as i32,
+         ((y - b.y) as f64 * 1000. / b.height as f64).round() as i32]
     }
 
-    /// Map MiniCPM-o native normalized [x, y, w, h] (0..1000 scale) to physical desktop pixels.
     pub fn norm_rect(&self, [nx, ny, nw, nh]: [f64; 4]) -> Option<[i32; 4]> {
-        if !nx.is_finite() || !ny.is_finite() || !nw.is_finite() || !nh.is_finite() || nw <= 0.0 || nh <= 0.0 {
-            return None;
-        }
+        if !nw.is_finite() || !nh.is_finite() || nw <= 0. || nh <= 0. { return None; }
         let [l, t] = self.norm_point([nx, ny])?;
-        let ix1 = (nx + nw).min(1000.) * FRAME_W as f64 / 1000.;
-        let iy1 = (ny + nh).min(1000.) * FRAME_H as f64 / 1000.;
-        if ix1 > (self.left + self.width) as f64 || iy1 > (self.top + self.height) as f64 {
-            return None;
-        }
-        let r = self.bounds.x + ((ix1 - self.left as f64) / self.width as f64 * self.bounds.width as f64).round() as i32;
-        let b = self.bounds.y + ((iy1 - self.top as f64) / self.height as f64 * self.bounds.height as f64).round() as i32;
+        let r = self.bounds.x + ((nx + nw).min(1000.) * self.width as f64 / 1000.).round() as i32;
+        let b = self.bounds.y + ((ny + nh).min(1000.) * self.height as f64 / 1000.).round() as i32;
         (r > l && b > t).then_some([l, t, r - l, b - t])
     }
 
     pub fn rect(&self, [x, y, w, h]: [i32; 4]) -> Option<[i32; 4]> {
         let [l, t] = self.point([x, y])?;
-        if w <= 0
-            || h <= 0
-            || w > FRAME_W
-            || h > FRAME_H
-            || x + w > self.left + self.width
-            || y + h > self.top + self.height
-        {
-            return None;
-        }
-        let r = self.bounds.x + (x + w - self.left) * self.bounds.width / self.width;
-        let b = self.bounds.y + (y + h - self.top) * self.bounds.height / self.height;
-        (r > l && b > t).then_some([l, t, r - l, b - t])
+        if w <= 0 || h <= 0 || x.checked_add(w)? > self.left + self.width
+            || y.checked_add(h)? > self.top + self.height { return None; }
+        Some([l, t, w, h])
     }
 }
 
@@ -164,8 +111,8 @@ impl Frame {
     pub fn stable_at(&self, newer: &Self, point: [i32; 2]) -> bool {
         let t = self.transform;
         if t != newer.transform || !t.bounds.contains(point[0], point[1]) { return false; }
-        let x = t.left + (point[0] - t.bounds.x) * t.width / t.bounds.width;
-        let y = t.top + (point[1] - t.bounds.y) * t.height / t.bounds.height;
+        let x = t.left + (point[0] - t.bounds.x);
+        let y = t.top + (point[1] - t.bounds.y);
         // Check both the hit area and the surrounding label. Ignore minor
         // compression noise and thin blinking carets, but not a replaced button.
         self.stable_patch(newer, x, y, 8, 8, 1, 12)
@@ -205,7 +152,7 @@ impl Frame {
         self.samples.iter().any(|(area, at)| area.contains(point[0], point[1]) && *at > sent)
     }
 
-    /// Lazily encodes the 1280×720 RGB image to Base64 JPEG once on first upload.
+    /// Lazily encodes the native RGB image to Base64 JPEG once on first upload.
     pub fn jpeg(&self) -> Result<&str, String> {
         if let Some(cached) = self.jpeg_cache.get() {
             return Ok(cached.as_str());

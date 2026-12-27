@@ -16,6 +16,7 @@ pub struct Observer {
     retry_at: Option<Instant>,
     streak: u32,
     pub queries: usize,
+    pub drawing: bool,
 }
 
 impl Observer {
@@ -43,6 +44,7 @@ impl Observer {
         self.description = None;
         self.retry_at = None;
         self.queries = 0;
+        self.drawing = false;
         self.serial += 1;
     }
 

@@ -148,7 +148,9 @@ fn test_cua_permitted_guards_sensitive_labels_and_inputs() {
     // Control characters and overlong text are refused before any keystroke.
     assert!(!permitted(&action(Kind::Type, Some("春天\r\n"), None), "搜索"));
     assert!(!permitted(&action(Kind::Type, Some(""), None), "搜索"));
-    assert!(!permitted(&action(Kind::Type, Some(&"长".repeat(2049)), None), "搜索"));
+    assert!(permitted(&action(Kind::Type, Some(&"长".repeat(2049)), None), "搜索"));
+    let over_budget = "x".repeat(crate::cua::TEXT_BYTES + 1);
+    assert!(!permitted(&action(Kind::Type, Some(&over_budget), None), "搜索"));
     // OS-level shortcuts are refused by the chord table, ordinary ones accepted.
     assert!(!permitted(&action(Kind::Key, Some("Ctrl+Shift+Esc"), None), "搜索"));
     assert!(!permitted(&action(Kind::Key, Some("Alt+Space"), None), "搜索"));

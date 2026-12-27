@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { emit } from "@tauri-apps/api/event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
-import CuaBarWindow, { BAR_MAX_WIDTH, BAR_MIN_WIDTH, estimateBarWidth } from "./CuaBarWindow";
+import CuaBarWindow, { BAR_MIN_WIDTH, estimateBarWidth } from "./CuaBarWindow";
 
 vi.mock("@tauri-apps/api/webviewWindow", async () => {
     const {listen} = await import("@tauri-apps/api/event");
@@ -52,7 +52,7 @@ it("should start voice on a single click without expanding text input on hover a
     await waitFor(() => expect(widthCalls).toHaveBeenCalled());
     const idleWidth = widthCalls.mock.calls.at(-1)?.[0].width as number;
     expect(idleWidth).toBeGreaterThanOrEqual(BAR_MIN_WIDTH);
-    expect(idleWidth).toBeLessThanOrEqual(BAR_MAX_WIDTH);
+    expect(idleWidth).toBeLessThanOrEqual(window.screen.width || window.innerWidth);
     const countBeforeHover = widthCalls.mock.calls.length;
 
     fireEvent.pointerEnter(screen.getByRole("group"));
@@ -65,7 +65,7 @@ it("should start voice on a single click without expanding text input on hover a
     await waitFor(() => {
         const liveWidth = widthCalls.mock.calls.at(-1)?.[0].width as number;
         expect(liveWidth).toBeGreaterThan(idleWidth);
-        expect(liveWidth).toBeLessThanOrEqual(BAR_MAX_WIDTH);
+        expect(liveWidth).toBeLessThanOrEqual(window.screen.width || window.innerWidth);
     });
 
     fireEvent.click(screen.getByLabelText("结束语音"));
@@ -112,13 +112,15 @@ it("should expand text input on click, submit text command, and collapse on Esca
 
     fireEvent.click(screen.getByLabelText("展开文字输入"));
     const reopened = screen.getByLabelText("文字指令");
-    fireEvent.change(reopened, {target: {value: "往下翻一页"}});
+    expect(reopened).not.toHaveAttribute("maxlength");
+    const text = "画".repeat(2100);
+    fireEvent.change(reopened, {target: {value: text}});
     fireEvent.click(screen.getByLabelText("发送指令"));
 
-    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({expected: version, text: "往下翻一页"}));
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({expected: version, text}));
     await waitFor(() => expect(screen.queryByLabelText("文字指令")).toBeNull());
     // Reply/status text is shown in the overlay bubble above the bar, not inside the toolbar.
-    expect(screen.queryByText("已接收：往下翻一页")).toBeNull();
+    expect(screen.queryByText("已接收：" + text)).toBeNull();
 });
 
 it("should show pause, resume, stop task controls and inline sensitive confirmation without reply text in bar", async () => {
@@ -219,7 +221,7 @@ it("should drop late snapshots, reconnect cleanly, and allow ending share when d
     expect(reconnect).toHaveBeenCalledExactlyOnceWith({expected: version});
 });
 
-it("should keep estimated bar width within 56..720 and honor measured real child widths", async () => {
+it("should keep estimated bar width above the minimum and honor measured real child widths", async () => {
     const minimal = estimateBarWidth({
         phase: "active",
         hasError: false,
@@ -244,7 +246,7 @@ it("should keep estimated bar width within 56..720 and honor measured real child
     });
     expect(minimal).toBeGreaterThanOrEqual(BAR_MIN_WIDTH);
     expect(minimal).toBeLessThan(full);
-    expect(full).toBeLessThanOrEqual(BAR_MAX_WIDTH);
+    expect(full).toBeLessThanOrEqual(window.screen.width || window.innerWidth);
 
     const widthCalls = vi.fn();
     mockInvokeHandler("cua_bar_width", widthCalls);
@@ -280,11 +282,45 @@ it("should keep text commands available without a microphone model", async () =>
     expect(screen.getByRole("textbox")).toBeEnabled();
 });
 
-it("should keep toolbar free of transcript text while voice is active", async () => {
-    const running = {...active, voice: true, taskRunning: true, transcript: "打开表格", progress: "正在核对目标"};
+it("should sync active user theme class onto document root for toolbar styling", async () => {
+    const store = new Map<string, string>([
+        ["theme-mode", "dark"],
+        ["theme-name", "newyear"],
+    ]);
+    const original = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+        configurable: true,
+        value: {
+            getItem: (key: string) => store.get(key) ?? null,
+            setItem: (key: string, val: string) => store.set(key, val),
+        },
+    });
+    try {
+        render(<CuaBarWindow />);
+        await screen.findByLabelText("开始语音");
+        expect(document.documentElement.classList.contains("dark")).toBe(true);
+        expect(document.documentElement.classList.contains("theme-newyear")).toBe(true);
+
+        store.set("theme-mode", "light");
+        store.set("theme-name", "default");
+        await act(async () => {
+            window.dispatchEvent(new StorageEvent("storage", { key: "theme-mode" }));
+        });
+        expect(document.documentElement.classList.contains("dark")).toBe(false);
+        expect(document.documentElement.classList.contains("theme-newyear")).toBe(false);
+    } finally {
+        if (original) Object.defineProperty(window, "localStorage", original);
+    }
+});
+
+it("should offer clear only while annotations exist and keep the task running", async () => {
+    const running = {...active, taskRunning: true, hasAnnotations: true};
     mockInvokeHandler("cua_snapshot", () => running);
+    const clear = vi.fn(() => ({...running, seq: 4, hasAnnotations: false}));
+    mockInvokeHandler("cua_control", clear);
     render(<CuaBarWindow />);
-    expect(await screen.findByLabelText("结束语音")).toBeVisible();
-    expect(screen.queryByText(/打开表格/)).toBeNull();
-    expect(screen.queryByText(/正在核对目标/)).toBeNull();
+    fireEvent.click(await screen.findByLabelText("清空标注"));
+    await waitFor(() => expect(screen.queryByLabelText("清空标注")).toBeNull());
+    expect(clear).toHaveBeenCalledExactlyOnceWith({expected: version, action: "clear_annotations"});
+    expect(screen.getByLabelText("暂停任务")).toBeVisible();
 });

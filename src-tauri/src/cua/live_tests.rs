@@ -142,7 +142,7 @@ fn test_cua_soft_barge_in_keeps_events_while_explicit_interrupt_clears_all() {
         None,
         VisionModel { llm_provider_id: 5, name: "vision".into(), code: "deepseek-vl".into() },
     );
-    live.query = Some(VoiceTool::See("帮助".into()));
+    live.queries.push_back(VoiceTool::See("帮助".into()));
     live.ink = Some(json!({"caption":"旧标记"}));
     live.message = "正在说".into();
     let (audio, _sender, _) = Audio::fixture();
@@ -156,14 +156,14 @@ fn test_cua_soft_barge_in_keeps_events_while_explicit_interrupt_clears_all() {
     assert!(!live.audio.as_ref().unwrap().playing());
     assert!(live.message.is_empty());
     assert_eq!(live.epoch.load(Ordering::SeqCst), 0);
-    assert!(live.query.is_some());
+    assert!(!live.queries.is_empty());
     assert!(live.ink.is_some());
 
     // Explicit interrupt clears everything and increments epoch again
     live.replace_turn(version(), false);
     assert_eq!(live.epoch.load(Ordering::SeqCst), version().turn_rev);
     assert!(live.ink.is_none());
-    assert!(live.query.is_none());
+    assert!(live.queries.is_empty());
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn test_cua_negative_instruction_cannot_dispatch_a_click() {
     d.submit(d.session.version, "不要点发送").unwrap();
     let live = d.live.as_ref().unwrap();
     assert!(live.task.queued.is_none());
-    assert!(live.query.is_none() && live.task.paused);
+    assert!(live.queries.is_empty() && live.task.paused);
     assert!(live.task.foreground.load(Ordering::SeqCst));
 
     // Compound instruction with a negation clause followed by an explicit action proceeds normally.
@@ -341,7 +341,7 @@ fn test_cua_free_form_text_without_voice_and_independent_questions() {
     live.task.running = true;
     let token = live.task.token.clone();
     d.submit(version, "帮助在哪里").unwrap();
-    assert!(matches!(d.live.as_ref().unwrap().query, Some(VoiceTool::Point(_))));
+    assert!(matches!(d.live.as_ref().unwrap().queries.front(), Some(VoiceTool::Point(_))));
     assert!(!token.is_cancelled());
     d.submit(version, "改成只整理昨天的").unwrap();
     assert!(token.is_cancelled());
@@ -365,4 +365,114 @@ fn test_cua_late_transcription_after_close_or_reopen_is_ignored() {
     d.live.as_mut().unwrap().audio = Some(Arc::new(new_audio));
     d.session.set_voice(v, true).unwrap();
     assert!(!same_mic(&d, v, &old_mic));
+}
+
+#[test]
+fn test_cua_drawing_projects_shapes_accumulates_and_invalidates_pending_on_clear() {
+    let mut d = active_desktop();
+    let map = frame().transform;
+    let args = json!({"shapes":[
+        {"kind":"ellipse","rect":[100,100,100,180],"fill":"#FFDD00"},
+        {"kind":"path","points":[[120,200],[150,240],[180,200]],"color":"#333","width":4},
+        {"kind":"text","points":[[500,500]],"text":"你好","size":26},
+        {"kind":"arrow","points":[[500,500],[800,500]],"color":"url(invalid)"},
+        {"kind":"polygon","points":[[100,100],[200,200],[100,300]]},
+        {"kind":"polyline","points":[[100,100],[100,300]]},
+        {"kind":"line","points":[[100,100],[100,300]]},
+        {"kind":"line","points":[[100,100],[1200,300]]},
+        {"kind":"path","points":[[100,100]]},
+        {"kind":"text","points":[[200,200]],"text":"   "},
+        {"kind":"script","points":[[10,10]]}
+    ]});
+    let Some(Tool::Point(spec)) = tools::parse(&tool("annotate", args), map) else { panic!() };
+    let live = d.live.as_mut().unwrap();
+    let shapes: Vec<_> = spec.shapes.into_iter().filter_map(|s| s.resolve(&live.source, map.bounds)).collect();
+    assert_eq!(shapes.len(), 7);
+    assert_eq!(shapes[0]["fill"], "#FFDD00");
+    assert_eq!(shapes[1]["color"], "#333");
+    assert_eq!(shapes[2]["points"], json!([[-960,540]]));
+    assert!(shapes[3]["color"].is_null());
+    let pending = live.drawing.pending.clone();
+    live.drawing.append(shapes.clone()).unwrap();
+    live.drawing.append(shapes).unwrap();
+    assert_ne!(live.drawing.shapes[0]["targetId"], live.drawing.shapes[7]["targetId"]);
+    assert_eq!(live.drawing.reference(map)[4][1], json!([500,500]));
+    let points: Vec<_> = (0..512).map(|x| [x, x]).collect();
+    let long = "注".repeat(500);
+    let args = json!({"shapes":[{"kind":"path","points":points,"caption":long,"width":50,"opacity":0},
+        {"kind":"text","points":[[1,1]],"text":long,"size":150,"color":"rgb(1 2 3)"}]});
+    let mark: crate::cua::drawing::Mark = serde_json::from_value(args).unwrap();
+    let more: Vec<_> = mark.project(map).shapes.into_iter().filter_map(|s| s.resolve(&live.source, map.bounds)).collect();
+    assert_eq!(more[0]["points"].as_array().unwrap().len(), 512);
+    assert_eq!(more[0]["caption"], long);
+    assert_eq!(more[0]["width"], 50.);
+    assert_eq!(more[0]["opacity"], 0.);
+    assert_eq!(more[1]["text"], long);
+    assert_eq!(more[1]["size"], 150.);
+    assert_eq!(more[1]["color"], "rgb(1 2 3)");
+    live.drawing.append(vec![more[1].clone(); 120]).unwrap();
+    let references = live.drawing.reference(map);
+    assert_eq!(references.len(), 134);
+    assert_eq!(references[0][4], long);
+    assert!(live.drawing.append(vec![more[0].clone(); 300]).is_err());
+    d.submit(d.session.version, "往下翻一页").unwrap();
+    assert_eq!(d.live.as_ref().unwrap().drawing.shapes.len(), 134);
+    assert_eq!(d.state()["hasAnnotations"], true);
+    let v = d.session.version;
+    d.submit(v, "再加一个绿色三角形").unwrap();
+    assert!(matches!(d.live.as_ref().unwrap().queries.front(), Some(VoiceTool::Point(_))));
+    d.submit(v, "再画一个圆").unwrap();
+    d.submit(v, "再加一个星星").unwrap();
+    let live = d.live.as_ref().unwrap();
+    assert_eq!(live.queries.len(), 3);
+    let mut next = live.fresh();
+    next.drawing.align(map.bounds);
+    next.drawing.align(Bounds { x: 10, y: 20, width: 960, height: 540 });
+    assert_eq!(next.drawing.shapes[2]["points"], json!([[490,290]]));
+    d.submit(v, "清空绘图").unwrap();
+    let live = d.live.as_ref().unwrap();
+    assert!(pending.is_cancelled());
+    assert!(!live.drawing.pending.is_cancelled());
+    assert!(live.queries.is_empty());
+    assert!(live.task.queued.is_some());
+    assert_eq!(d.state()["hasAnnotations"], false);
+    assert!(live.drawing.shapes.is_empty());
+}
+
+#[test]
+fn test_cua_drawing_commands_do_not_type_or_drag() {
+    use crate::cua::commands;
+    for text in ["在屏幕上写你好", "在右上角写你好", "画一个笑脸", "给设置加个红箭头", "绘制一个蓝色实心三角形"] {
+        assert!(matches!(commands::question(text), Some(VoiceTool::Point(_))), "{text}");
+    }
+    assert!(matches!(commands::question("描述当前画面"), Some(VoiceTool::See(_))));
+    assert!(commands::question("打开画图").is_none());
+    assert!(matches!(commands::question("在输入框周围画个圈"), Some(VoiceTool::Point(_))));
+    assert!(commands::question("在主题框写上春天").is_none());
+    assert!(matches!(commands::question("在输入框旁边写上注意事项"), Some(VoiceTool::Point(_))));
+    assert!(commands::question("输入「画一个笑脸」").is_none());
+}
+
+#[test]
+fn test_cua_long_instructions_and_corrections_keep_original_context() {
+    let mut d = active_desktop();
+    let long = format!("从第一项开始整理{}", "产品信息".repeat(800));
+    d.submit(d.session.version, &long).unwrap();
+    d.live.as_mut().unwrap().task.running = true;
+    d.submit(d.session.version, "改成只看上周的").unwrap();
+    assert!(d.live.as_ref().unwrap().task.goal.as_ref().unwrap().contains(&long));
+    let action = Action { kind: Kind::Type, target_id: String::new(), value: Some(long), to: None };
+    assert!(crate::cua::input::valid_args(&action));
+}
+
+#[test]
+fn test_cua_followup_before_first_drawing_finishes_is_queued() {
+    let mut d = active_desktop();
+    let version = d.session.version;
+    d.submit(version, "画一个圆").unwrap();
+    d.submit(version, "再加一个绿色三角形").unwrap();
+    let live = d.live.as_ref().unwrap();
+    assert_eq!(live.queries.len(), 2);
+    assert!(live.queries.iter().all(|q| matches!(q, VoiceTool::Point(_))));
+    assert!(live.task.queued.is_none());
 }

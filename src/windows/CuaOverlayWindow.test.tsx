@@ -76,6 +76,7 @@ it("should keep labels and a single pointer on their own selected monitors", asy
         shapes:[
             {...annotation.shapes[0],caption:"选择收件人"},
             {...annotation.shapes[1],rect:[150,100,80,40],caption:"添加附件"},
+            {targetId:"span", kind:"line", rect:[-100,120,201,1], points:[[-100,120],[100,120]], color:"red", caption:"跨屏"},
         ],
     };
     mockInvokeHandler("cua_snapshot", () => state);
@@ -87,6 +88,8 @@ it("should keep labels and a single pointer on their own selected monitors", asy
     expect(regions[0]).not.toHaveTextContent("添加附件");
     expect(regions[1]).toHaveStyle({left:"1000px"});
     expect(regions[1]).toHaveTextContent("添加附件");
+    expect(container.querySelectorAll('.cua-shapes path[stroke="red"]')).toHaveLength(2);
+    expect(screen.getAllByText("跨屏")).toHaveLength(1);
     expect(container.querySelectorAll(".cua-pointer")).toHaveLength(1);
     await act(async () => {await emit("cua:annotation",{...state,seq:11,shapes:[],primary:null});});
     expect(container.querySelectorAll(".cua-labels span")).toHaveLength(0);
@@ -126,4 +129,26 @@ it("should show progress and reply bubbles cleanly in the overlay above the tool
         await emit("cua:annotation", {...state, seq: 11, notice: "已完成，共整理三条记录"});
     });
     expect(screen.getByText("已完成，共整理三条记录")).toBeVisible();
+});
+
+it("should preserve strokes between turns and render themed and custom shapes at monitor scale", () => {
+    const shapes: Annotation["shapes"] = [
+        {targetId:"1", kind:"arrow", rect:[-1350,-50,151,1], points:[[-1350,-50],[-1200,-50]], color:"#ef4444"},
+        {targetId:"2", kind:"path", rect:[-1350,0,180,90], points:[[-1350,0],[-1260,90],[-1170,0]]},
+        {targetId:"3", kind:"polygon", rect:[-1350,-50,150,150], points:[[-1350,-50],[-1200,100],[-1350,100]], fill:"#ffcc00"},
+        {targetId:"4", kind:"text", rect:[-1200,100,1,1], text:"自由绘图", size:24},
+    ];
+    const {container, rerender} = render(<Ink data={{...annotation, shapes:shapes.slice(0,1)}} />);
+    const arrow = container.querySelector(".cua-shapes path");
+    expect(arrow).toHaveAttribute("stroke", "#ef4444");
+    expect(arrow?.getAttribute("d")).toContain("M100,100 L200,100 M");
+    rerender(<Ink data={{...annotation, turnRev:3, shapes}} />);
+    expect(container.querySelector(".cua-shapes path")).toBe(arrow);
+    expect(container.querySelector("path[d*=' Q']:not(.cua-halo)")).toHaveAttribute("stroke", "hsl(var(--primary))");
+    expect(container.querySelector("path[d$=' Z']")).toHaveAttribute("fill", "#ffcc00");
+    expect(screen.getByText("自由绘图").parentElement).toHaveAttribute("x","200");
+    expect(screen.getByText("自由绘图").parentElement).toHaveAttribute("y","200");
+    rerender(<Ink data={{...annotation, shapes:[]}} />);
+    expect(container.querySelector(".cua-shapes")).toBeNull();
+    expect(container.querySelector(".cua-pointer")).not.toBeNull();
 });

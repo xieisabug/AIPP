@@ -10,8 +10,12 @@ pub(crate) mod portable;
 pub(crate) use portable::{capture, input, native, source, ui_tree};
 pub(crate) mod commands;
 mod task;
+
+// Text enters from the toolbar, speech recognition and model-generated desktop actions.
+pub(crate) const TEXT_BYTES: usize = 2 * 1024 * 1024;
 mod execution;
 mod dispatch;
+mod drawing;
 pub(crate) mod speech;
 mod observe;
 pub(crate) mod diagnostics;
@@ -135,6 +139,10 @@ impl Desktop {
             "sourceId": s.owner.map(|_| self.live.as_ref().map_or(SOURCE, |l| l.source.id.as_str())),
             "sourceName": self.live.as_ref().map(|l| &l.source.name),
             "notice": notice,
+            "hasAnnotations": self.live.as_ref().is_some_and(|l| {
+                !l.drawing.shapes.is_empty()
+                    || l.ink.is_some()
+            }),
             "taskPaused": self.live.as_ref().is_some_and(|l| l.task.paused),
             "taskRunning": self.live.as_ref().is_some_and(|l| l.task.running || l.task.queued.is_some()),
             "viewOnly": view_only,
@@ -184,24 +192,23 @@ impl Desktop {
                         event["caption"] = ink["caption"].clone();
                     }
                 }
-                if let Some(shapes) = ink.get("shapes").and_then(Value::as_array) {
-                    let filtered: Vec<Value> = shapes
-                        .iter()
-                        .filter(|s| {
-                            s.get("rect")
-                                .and_then(Value::as_array)
-                                .is_some_and(|r| {
-                                    let x = r.first().and_then(Value::as_i64).unwrap_or_default() as i32;
-                                    let y = r.get(1).and_then(Value::as_i64).unwrap_or_default() as i32;
-                                    let w = r.get(2).and_then(Value::as_i64).unwrap_or_default() as i32;
-                                    let h = r.get(3).and_then(Value::as_i64).unwrap_or_default() as i32;
-                                    in_region(x + w / 2, y + h / 2)
-                                })
-                        })
-                        .cloned()
-                        .collect();
-                    event["shapes"] = Value::Array(filtered);
-                }
+            }
+            if live.paused_notice.is_none() && !live.drawing.shapes.is_empty() {
+                let shapes = &live.drawing.shapes;
+                let filtered: Vec<Value> = shapes.iter().filter(|shape| {
+                    let [x, y, width, height] = std::array::from_fn(|i| shape["rect"][i].as_i64().unwrap_or_default() as i32);
+                    area.is_none_or(|region| region.intersects(source::Bounds { x, y, width, height }))
+                }).map(|shape| {
+                    let mut shown = shape.clone();
+                    if let Some(region) = area {
+                        let rect = &shape["rect"];
+                        let x = rect[0].as_i64().unwrap_or_default() as i32;
+                        let y = rect[1].as_i64().unwrap_or_default() as i32;
+                        if !region.contains(x, y) { shown["caption"] = json!(""); }
+                    }
+                    shown
+                }).collect();
+                event["shapes"] = Value::Array(filtered);
             }
             // Always show the AI's persistent virtual pointer as soon as sharing is active
             // (centered initially, then resting at its last action point between actions).

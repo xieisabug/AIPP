@@ -147,7 +147,8 @@ unsafe fn belongs_to_window(uia: &IUIAutomation, element: &IUIAutomationElement,
     }
     let Ok(walker) = uia.RawViewWalker() else { return false };
     let mut node = element.clone();
-    for _ in 0..32 {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
         if let Ok(window) = node.CurrentNativeWindowHandle() {
             if !window.0.is_null() {
                 return window == root || GetAncestor(window, GA_ROOT) == root;
@@ -315,7 +316,6 @@ impl Target {
         ticket: &Ticket,
     ) -> Result<Reply, &'static str> {
         if self.id != action.target_id
-            || self.created.elapsed() > Duration::from_secs(18)
             || self.rev != ticket.version.turn_rev
             || !valid_args(action)
         {
@@ -324,6 +324,21 @@ impl Target {
         ticket.check()?;
         if !source::desktop_unlocked() {
             return Err("桌面已锁定，无法操作");
+        }
+        // A delayed confirmation is usable only if UIA proves the original control is still
+        // under the same point. Never redirect approval to a replacement button or window.
+        if self.created.elapsed() > Duration::from_secs(18) {
+            let (Some(uia), Some(original)) = (uia, self.element.as_ref()) else {
+                return Err("无法重新核实原控件，请重新定位");
+            };
+            let current = uia.ElementFromPoint(POINT { x: self.point[0], y: self.point[1] })
+                .map_err(|_| "无法重新核实原控件，请重新定位")?;
+            if !uia.CompareElements(original, &current).is_ok_and(|same| same.as_bool())
+                || !current.CurrentName().is_ok_and(|name| name.to_string() == self.name)
+                || !current.CurrentIsEnabled().is_ok_and(|enabled| enabled.as_bool())
+                || !current.CurrentIsPassword().is_ok_and(|password| !password.as_bool()) {
+                return Err("等待期间目标控件已变化，请重新定位");
+            }
         }
         let valid = || source::desktop_unlocked() && ticket.valid();
         let on_target_bg = || valid() && self.verify(source, uia, true);

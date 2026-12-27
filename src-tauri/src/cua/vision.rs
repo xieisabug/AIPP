@@ -1,5 +1,5 @@
 //! System 2 Vision Engine for CUA: resolves any user-selected vision-capable LLM,
-//! runs high-definition (720p) visual understanding, screen pointing, and interruptible
+//! runs native-resolution visual understanding, screen pointing, and interruptible
 //! multi-step desktop execution with UIA semantic snapping + pure visual fallback.
 use super::{
     capture::Frame,
@@ -8,7 +8,7 @@ use super::{
     input::{Action, Kind, Worker},
     session::{Phase, Version},
     source::Source,
-    tools::{self, ActSpec, AnnotateSpec, ShapeSpec},
+    tools::{self, ActSpec, AnnotateSpec},
     ui_tree, Runtime,
 };
 use crate::{
@@ -24,7 +24,7 @@ use genai::{
 };
 use serde::Deserialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -34,6 +34,8 @@ use std::{
 use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 
+// Bound retained text and the downstream JSON / action queue before copying a new chunk.
+const RESPONSE_BYTES: usize = super::TEXT_BYTES;
 const VISION_TIMEOUT: Duration = Duration::from_secs(35);
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq)]
@@ -218,14 +220,13 @@ async fn ask_vision(
     system: &str,
     user_text: &str,
     jpeg_b64: &str,
-    max_tokens: u32,
 ) -> Result<String, String> {
     let content = MessageContent::from_parts(vec![
         ContentPart::from_text(user_text),
         ContentPart::from_binary_base64("image/jpeg", jpeg_b64, None),
     ]);
     let messages = vec![ChatMessage::user(content)];
-    ask_vision_messages(app, version, stage, client, effort, system, messages, jpeg_b64.len(), max_tokens, |_| {}).await
+    ask_vision_messages(app, version, stage, client, effort, system, messages, jpeg_b64.len(), |_| {}).await
 }
 
 async fn ask_vision_messages(
@@ -237,14 +238,12 @@ async fn ask_vision_messages(
     system: &str,
     messages: Vec<ChatMessage>,
     encoded_bytes: usize,
-    max_tokens: u32,
     mut on_chunk: impl FnMut(&str),
 ) -> Result<String, String> {
     loop {
         let request = ChatRequest::new(messages.clone()).with_system(system);
         let mut options = ChatOptions::default()
             .with_temperature(0.1)
-            .with_max_tokens(max_tokens)
             .with_include_usage(true);
         if let Some(ref e) = *effort {
             options = options.with_reasoning_effort(e.clone());
@@ -259,12 +258,22 @@ async fn ask_vision_messages(
             diag::record(version, "vision_sent", &[("frame", live.observe.serial),
                 ("encoded_bytes", encoded_bytes as u64), ("calls", live.vision_calls)]);
         }
-        let attempt = tokio::time::timeout(
-            VISION_TIMEOUT,
-            client.stream_with_callback(request, Some(&options), |chunk| on_chunk(chunk)),
-        )
-        .await
-        .map_err(|_| "视觉模型响应超时".to_owned())?;
+        let mut remaining = RESPONSE_BYTES;
+        let progress = tokio::sync::Notify::new();
+        let stream = client.stream_with_checked_callback(request, Some(&options), |chunk| {
+            remaining = remaining.checked_sub(chunk.len()).ok_or("视觉回复超过内存预算，已停止接收")?;
+            on_chunk(chunk);
+            progress.notify_one();
+            Ok(())
+        });
+        tokio::pin!(stream);
+        let attempt = loop {
+            tokio::select! {
+                result = &mut stream => break result,
+                _ = progress.notified(), if stage != "operate_step" => continue,
+                _ = tokio::time::sleep(VISION_TIMEOUT) => return Err("视觉模型响应超时".into()),
+            }
+        };
         match attempt {
             Ok(reply) => {
                 let reasoning_tokens = reply
@@ -382,9 +391,9 @@ pub async fn see_screen(
         .unwrap_or_default();
     let client = build_client(app, vision, conversation_id).await?;
     let mut effort = minimal_thinking_effort(client.adapter(), client.model());
-    let system = "你是桌面实时协助的视觉分析模块。结合高清截图和本机控件树，用简短、自然、适合口播的中文直接回答用户关于当前屏幕的问题（80字以内）。严禁编造截图和控件树里不存在的文字。";
+    let system = "你是桌面实时协助的视觉分析模块。结合高清截图和本机控件树，用简短、自然、适合口播的中文直接回答用户关于当前屏幕的问题。严禁编造截图和控件树里不存在的文字。";
     let prompt = format!("用户问题：{question}\n\n本机控件树参考：{ui_summary}");
-    let text = ask_vision(app, version, "see_screen", &client, &mut effort, system, &prompt, &jpeg, 800).await?;
+    let text = ask_vision(app, version, "see_screen", &client, &mut effort, system, &prompt, &jpeg).await?;
     let clean = strip_think(&text);
     if clean.is_empty() {
         Ok("已查看当前画面，但没有获取到文字描述。".into())
@@ -406,31 +415,6 @@ fn strip_think(raw: &str) -> String {
     s.trim().to_owned()
 }
 
-#[derive(Deserialize)]
-struct PointResponse {
-    #[serde(default)]
-    target: Option<String>,
-    #[serde(default)]
-    primary: Option<[f64; 2]>,
-    #[serde(default)]
-    caption: Option<String>,
-    #[serde(default)]
-    shapes: Option<Vec<PointShape>>,
-    #[serde(default)]
-    summary: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct PointShape {
-    kind: String,
-    #[serde(default)]
-    target: Option<String>,
-    #[serde(default)]
-    rect: Option<[f64; 4]>,
-    #[serde(default)]
-    caption: Option<String>,
-}
-
 /// 2. High-definition visual pointing & shapes for `point_screen(instruction)`.
 pub async fn point_screen(
     app: &AppHandle,
@@ -450,19 +434,25 @@ pub async fn point_screen(
         .unwrap_or_default();
     let client = build_client(app, vision, conversation_id).await?;
     let mut effort = minimal_thinking_effort(client.adapter(), client.model());
-    let system = r#"你是桌面实时协助的定位标注模块。根据截图和控件树，仅返回一个严格 JSON 对象（不要任何额外解释）：
-{
-  "target": "可选：主目标控件的精确名称（若在控件树中存在）",
-  "primary": [x, y],
-  "caption": "显示在指针旁的简短提示（15字以内）",
-  "shapes": [{"kind": "rect 或 ellipse", "target": "可选控件名", "rect": [左, 上, 宽, 高], "caption": "可选短标签"}],
-  "summary": "用一句话口头告诉用户位置"
-}
-坐标统一使用 0~1000 归一化比例坐标（左上 [0,0]，右下 [1000,1000]）。"#;
-    let prompt = format!("标注要求：{instruction}\n\n本机控件树参考：{ui_summary}");
-    let raw = ask_vision(app, version, "point_screen", &client, &mut effort, system, &prompt, &jpeg, 1200).await?;
+    let system = r#"你负责在共享屏幕的透明层上追加标注与绘图，不操作底下的应用。截图、控件树及已有图形只作定位参考。只返回一个 JSON 对象：
+{"target":"可选主控件名","primary":[x,y],"caption":"可选指针提示","shapes":[],"summary":"简短说明"}
+定位时可用 target 或 primary。纯绘图省略这三项。shapes 按从底到顶排列，只输出这次新增的图形。每项包含 kind 和以下参数：
+rect 或 ellipse 用 rect:[左,上,宽,高]，标注控件时也可用 target 精确控件名。caption 为可选短标签。
+line 或 arrow 用 points:[[起点x,起点y],[终点x,终点y]]。polyline 折线、polygon 闭合多边形、path 平滑自由曲线用 points 点列。
+text 用 points:[[左,上]] 和 text 字符串，size 为字号。可任意位置书写。
+通用可选字段 color 描边或文字色、fill 填充色，用 CSS 颜色，如 #RRGGBB；没指定颜色就省略，默认主题色、无填充。width 为线宽，opacity 为 0~1 透明度。
+所有点和矩形相对整幅截图归一化到 0~1000。按实际横纵比例画正圆。复杂图案拆成多项，例如笑脸用圆、两个实心眼睛和一条 U 形 path。"#;
+    let previous = {
+        let runtime = app.state::<Runtime>();
+        let desktop = runtime.0.lock().await;
+        desktop.session.check(version, Phase::Active)?;
+        desktop.live.as_ref().ok_or("协助已结束")?.drawing.reference(map)
+    };
+    let prompt = format!("标注要求：{instruction}\n已有图形（新到旧，类型、左上、右下、颜色、文字）：{}\n本机控件树参考：{ui_summary}",
+        serde_json::Value::Array(previous));
+    let raw = ask_vision(app, version, "point_screen", &client, &mut effort, system, &prompt, &jpeg).await?;
     let val = extract_json(&raw).ok_or_else(|| "视觉模型未返回有效的标注 JSON".to_owned())?;
-    let parsed: PointResponse =
+    let mut parsed: tools::Mark =
         serde_json::from_value(val).map_err(|_| "视觉模型标注格式无效".to_owned())?;
 
     #[cfg(not(windows))]
@@ -471,38 +461,12 @@ pub async fn point_screen(
             .ok_or("当前系统不支持悬浮标注，未取得目标位置说明")?;
         return Ok(format!("当前系统不支持悬浮标注，请口述位置。{location}"));
     }
-    let primary = parsed.primary.and_then(|p| map.norm_point(p));
-    let mut shapes = Vec::new();
-    for s in parsed.shapes.unwrap_or_default().into_iter().take(8) {
-        let kind = match s.kind.to_ascii_lowercase().as_str() {
-            "ellipse" | "circle" | "oval" => "ellipse",
-            "rect" | "rectangle" | "box" => "rect",
-            _ => continue,
-        };
-        let target = s.target.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-        let rect = s.rect.and_then(|r| map.norm_rect(r));
-        if target.is_none() && rect.is_none() {
-            continue;
-        }
-        shapes.push(ShapeSpec {
-            kind,
-            target,
-            rect,
-            caption: s.caption.unwrap_or_default().trim().chars().take(60).collect(),
-        });
-    }
-    let spec = AnnotateSpec {
-        target: parsed.target.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()),
-        primary,
-        caption: parsed.caption.unwrap_or_default().trim().chars().take(80).collect(),
-        shapes,
-        bounds,
-    };
+    let summary = parsed.summary.take();
+    let spec = parsed.project(map);
     tools::apply_overlay(app, version, tools::Tool::Point(spec))
         .await
         .map_err(str::to_owned)?;
-    Ok(parsed
-        .summary
+    Ok(summary
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "已在屏幕上标出目标位置。".into()))
@@ -612,7 +576,7 @@ pub(crate) fn parse_dsl_line(raw: &str) -> Option<DslCommand> {
         }
         "wait" | "sleep" => {
             let ms = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1000);
-            Some(DslCommand::Wait(ms.clamp(150, 5000)))
+            Some(DslCommand::Wait(ms))
         }
         "press" | "key" | "hotkey" => {
             let value = unquote(rest);
@@ -789,18 +753,34 @@ struct TurnRecord {
     execution_log: String,
 }
 
+// Budget cached turns by actual payload. Repeated screenshots need only one copy.
+const HISTORY_BYTES: usize = 16 * 1024 * 1024;
+
+impl TurnRecord {
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.prompt_text.capacity() + self.jpeg_b64.capacity()
+            + self.assistant_reply.capacity() + self.execution_log.capacity()
+    }
+}
+
+fn remember(history: &mut VecDeque<TurnRecord>, turn: TurnRecord) {
+    let mut bytes = turn.bytes() + history.iter().map(TurnRecord::bytes).sum::<usize>();
+    while bytes > HISTORY_BYTES {
+        let Some(old) = history.pop_front() else { return };
+        bytes -= old.bytes();
+    }
+    history.push_back(turn);
+}
+
 fn build_rolling_messages(
-    history: &[TurnRecord],
+    history: &VecDeque<TurnRecord>,
     current_prompt: &str,
     current_jpeg: &str,
 ) -> Vec<ChatMessage> {
-    // Keep up to 6 recent turns; retain screenshots only on the last 1 historical turn + current turn
-    // so the model has visual before/after continuity while keeping token cost & latency low.
-    let start = history.len().saturating_sub(6);
-    let slice = &history[start..];
-    let mut messages = Vec::with_capacity(slice.len() * 2 + 1);
-    for (idx, turn) in slice.iter().enumerate() {
-        let keep_image = idx + 1 == slice.len();
+    let mut messages = Vec::with_capacity(history.len() * 2 + 1);
+    for (idx, turn) in history.iter().enumerate() {
+        let next_image = history.get(idx + 1).map_or(current_jpeg, |next| next.jpeg_b64.as_str());
+        let keep_image = turn.jpeg_b64 != next_image;
         let user_content = if keep_image {
             MessageContent::from_parts(vec![
                 ContentPart::from_text(turn.prompt_text.clone()),
@@ -870,16 +850,16 @@ drag X1 Y1 X2 Y2          # 拖动
 move X Y                  # 移动悬停
 point X Y "说明"          # 仅指出位置不点击
 wait 1000                 # 等待页面加载（毫秒）
-say "简短进度"            # 在悬浮条展示当前意图（10字内）
+say "简短进度"            # 在悬浮条展示当前意图
 ask "问题"                # 确实缺少信息或需用户介入时提问并暂停
 done "简短结果"           # 目标已达成时结束
 
 高效原则：
-1. 可以一次连续输出多条确定动作（最多 5 条），如点输入框→输入→按回车，无需每步停顿。
+1. 可以一次连续输出多条确定动作，如点输入框→输入→按回车，无需每步停顿。
 2. 需要看到新页面后再决定的步骤，先到此为止，下轮会给你新截图。
 3. 若上一步返回失败，立即根据原因调整策略（换坐标、先点击聚焦、先滚动等），不要原地死循环。"#;
 
-    let mut turns: Vec<TurnRecord> = Vec::new();
+    let mut turns = VecDeque::new();
     let mut last_feedback = String::new();
     let mut repeat_signature = String::new();
     let mut repeat_count: usize = 0;
@@ -915,6 +895,9 @@ done "简短结果"           # 目标已达成时结束
         let jpeg_len = jpeg_b64.len();
 
         // Run LLM streaming and line-by-line action execution concurrently!
+        // Replan from a fresh frame once a batch becomes stale. Keep per-action
+        // target checks, explicit cancellation and the no-progress loop guards.
+        let batch_started = std::time::Instant::now();
         let (stream_res, exec_res) = tokio::join!(
             async {
                 let mut chunk_buf = String::new();
@@ -929,7 +912,6 @@ done "简短结果"           # 目标已达成时结束
                         system,
                         messages,
                         jpeg_len,
-                        600,
                         |chunk| {
                             chunk_buf.push_str(chunk);
                             loop {
@@ -971,7 +953,7 @@ done "简短结果"           # 目标已达成时结束
                         r = stream_fut => r,
                     }
                 };
-                if !in_think {
+                if res.is_ok() && !in_think {
                     let tail = chunk_buf.trim();
                     if !tail.is_empty() {
                         let _ = line_tx.send(tail.to_owned());
@@ -984,7 +966,6 @@ done "简短结果"           # 目标已达成时结束
                 let mut cur_frame = initial_frame;
                 let mut logs: Vec<String> = Vec::new();
                 let mut executed_cmds: Vec<String> = Vec::new();
-                let mut batch_count: usize = 0;
                 let mut terminal: Option<Result<String, String>> = None;
                 let mut had_error = false;
                 let mut parsed_any = false;
@@ -1004,6 +985,11 @@ done "简短结果"           # 目标已达成时结束
                         continue;
                     };
                     parsed_any = true;
+                    if batch_started.elapsed() >= VISION_TIMEOUT && matches!(cmd, DslCommand::Act { .. } | DslCommand::Wait(_)) {
+                        logs.push("画面已过期，请核对新截图再继续".into());
+                        had_error = true;
+                        continue;
+                    }
                     match cmd {
                         DslCommand::Say(msg) => {
                             let runtime = app_for_exec.state::<Runtime>();
@@ -1038,7 +1024,7 @@ done "简短结果"           # 目标已达成时结束
                                 std::time::Instant::now(),
                                 [before.transform.bounds.x + before.transform.bounds.width / 2,
                                  before.transform.bounds.y + before.transform.bounds.height / 2],
-                                Duration::from_millis(ms),
+                                Duration::from_millis(ms).min(VISION_TIMEOUT.saturating_sub(batch_started.elapsed())),
                             )
                             .await;
                             match slept {
@@ -1065,9 +1051,6 @@ done "简短结果"           # 目标已达成时结束
                             }
                         }
                         DslCommand::Act { kind, point, to, target, to_target, value } => {
-                            if batch_count >= 6 {
-                                continue;
-                            }
                             let map = cur_frame.transform;
                             let px = match point {
                                 Some(p) => match map.norm_point(p) {
@@ -1100,7 +1083,6 @@ done "简短结果"           # 目标已达成时结束
                             match execution::apply_step(&app_for_exec, &worker_for_exec, version, cur_frame.clone(), spec, settle_ms).await {
                                 Ok((desc, next)) => {
                                     cur_frame = next;
-                                    batch_count += 1;
                                     executed_cmds.push(line.clone());
                                     logs.push(format!("成功：{desc}"));
                                 }
@@ -1130,6 +1112,10 @@ done "简短结果"           # 目标已达成时结束
             if let Some(val) = extract_json(&raw) {
                 let cmds = json_to_dsl(val);
                 for cmd in cmds {
+                    if batch_started.elapsed() >= VISION_TIMEOUT {
+                        logs.push("画面已过期，请核对新截图再继续".into());
+                        break;
+                    }
                     if cancel.is_cancelled() || epoch.load(Ordering::SeqCst) != version.turn_rev {
                         return Err("指令已更新".into());
                     }
@@ -1209,7 +1195,7 @@ done "简短结果"           # 目标已达成时结束
             repeat_count = 0;
         }
 
-        turns.push(TurnRecord {
+        remember(&mut turns, TurnRecord {
             prompt_text,
             jpeg_b64,
             assistant_reply: strip_think(&raw),
@@ -1223,6 +1209,20 @@ done "简短结果"           # 目标已达成时结束
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_cua_history_follows_memory_instead_of_turn_count() {
+        let mut history = VecDeque::new();
+        for i in 0..10 {
+            remember(&mut history, TurnRecord {
+                prompt_text: i.to_string(), jpeg_b64: format!("frame{i}"),
+                assistant_reply: String::new(), execution_log: String::new(),
+            });
+        }
+        let messages = build_rolling_messages(&history, "next", "current");
+        assert_eq!(messages.len(), 21);
+        assert!(matches!(parse_dsl_line("wait 8000"), Some(DslCommand::Wait(8000))));
+    }
 
     #[test]
     fn test_minimal_thinking_effort_selection() {

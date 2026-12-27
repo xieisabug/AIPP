@@ -20,7 +20,7 @@ pub struct Task {
     pub goal: Option<String>,
     pub progress: String,
     pub ledger: Ledger,
-    pub recent_scroll: Option<(Instant, String, isize)>,
+    pub recent_scroll: Option<(String, isize)>,
     pub last_point: Option<(Instant, [i32; 2])>,
     pub hold_until: Option<Instant>,
     pub confirm: Option<PendingConfirm>,
@@ -29,6 +29,7 @@ pub struct Task {
 #[derive(Default, Clone)]
 pub struct Ledger {
     pub history: VecDeque<String>,
+    history_bytes: usize,
     pub pending: Option<String>,
     pub confirmed: HashSet<String>,
     pub stalled: usize,
@@ -37,9 +38,14 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn record(&mut self, line: String) {
-        if self.history.len() >= 20 {
-            self.history.pop_front();
+        const HISTORY_BYTES: usize = 16 * 1024 * 1024;
+        let cost = |s: &String| s.capacity() + std::mem::size_of::<String>();
+        if cost(&line) > HISTORY_BYTES { return; }
+        while self.history_bytes + cost(&line) > HISTORY_BYTES {
+            let Some(old) = self.history.pop_front() else { break };
+            self.history_bytes -= cost(&old);
         }
+        self.history_bytes += cost(&line);
         self.history.push_back(line);
     }
 
@@ -48,7 +54,7 @@ impl Ledger {
             return false;
         }
         if !progress_key.trim().is_empty() {
-            let key: String = progress_key.trim().chars().take(160).collect();
+            let key: String = progress_key.trim().to_owned();
             if self.confirmed.insert(key) {
                 self.stalled = 0;
             } else {
@@ -57,7 +63,7 @@ impl Ledger {
         }
         self.pending = None;
         if !evidence.trim().is_empty() {
-            self.checkpoint = evidence.chars().take(360).collect();
+            self.checkpoint = evidence.to_owned();
             self.record(format!("观察：{}", self.checkpoint));
         }
         true
@@ -78,6 +84,7 @@ impl Live {
     pub fn replace_turn(&mut self, version: Version, keep: bool) {
         self.observe.preempt();
         self.observe.queries = 0;
+        self.observe.drawing = false;
         self.task.token.cancel();
         self.task.token = self.cancel.child_token();
         self.task.running = false;
@@ -92,10 +99,9 @@ impl Live {
         self.sequence.in_flight = false;
         self.epoch.store(version.turn_rev, Ordering::SeqCst);
         self.barge_in_playback();
-        self.query = None;
+        self.queries.clear();
         self.notice.clear();
         self.ink = None;
-        self.ink_updated = None;
         if !keep {
             self.task.goal = None;
             self.task.progress.clear();
@@ -114,8 +120,7 @@ impl Desktop {
                 "当前没有执行中的操作".into()
             } else { live.task.progress.clone() }),
             Control::Clear => {
-                live.ink = None;
-                live.ink_updated = None;
+                live.clear_annotations();
                 self.session.seq += 1;
                 return Ok("已清除标注".into());
             }
@@ -147,6 +152,7 @@ impl Desktop {
     }
 
     pub fn submit(&mut self, expected: Version, text: &str) -> Result<(), String> {
+        if text.len() > super::TEXT_BYTES { return Err("指令超过内存预算，请分段发送".into()); }
         if let Some(control) = commands::control(text) {
             let notice = self.control_task(expected, control)?;
             self.live.as_mut().unwrap().notice = notice;
@@ -163,21 +169,33 @@ impl Desktop {
             self.live.as_mut().unwrap().notice = "已暂停，未执行否定指令".into();
             return Ok(());
         }
-        if let Some(query) = commands::question(text) {
-            live.query = Some(query);
+        let drawing_context = !live.drawing.shapes.is_empty() || live.observe.drawing
+            || live.queries.iter().any(|q| matches!(q, tools::VoiceTool::Point(_)));
+        let adding_to_drawing = drawing_context
+            && ["再画", "再给它", "给它加", "在图上", "再添", "再加个", "再加一个"]
+                .iter().any(|prefix| text.starts_with(prefix));
+        let question = if adding_to_drawing {
+            Some(super::tools::VoiceTool::Point(text.to_owned()))
+        } else {
+            commands::question(text)
+        };
+        if let Some(query) = question {
+            let queued: usize = live.queries.iter().map(tools::VoiceTool::retained_bytes).sum();
+            if queued + query.retained_bytes() > super::TEXT_BYTES { return Err("待处理请求占用内存过多，请稍后再试".into()); }
+            live.queries.push_back(query);
             live.wake.notify_one();
             return Ok(());
         }
-        let version = self.session.interrupt(expected)?;
-        let live = self.live.as_mut().ok_or("协助已结束")?;
         let keep = live.task.running || live.task.paused || live.task.ledger.pending.is_some();
-        live.replace_turn(version, keep);
         let direct = commands::direct(text).is_some() || text == "再来一点";
         let goal = if keep && !direct {
             let previous = live.task.goal.as_deref().unwrap_or("");
-            let prior: String = previous.chars().rev().take(600).collect::<Vec<_>>().into_iter().rev().collect();
-            format!("原任务：{prior}。以最新指令为准，先核对已执行的操作。最新指令：{text}")
+            format!("原任务：{previous}。以最新指令为准，先核对已执行的操作。最新指令：{text}")
         } else { text.to_owned() };
+        if goal.len() > super::TEXT_BYTES { return Err("任务指令超过内存预算，请结束当前任务后重新发送".into()); }
+        let version = self.session.interrupt(expected)?;
+        let live = self.live.as_mut().ok_or("协助已结束")?;
+        live.replace_turn(version, keep);
         live.task.goal = Some(goal.clone());
         live.task.queued = Some(goal);
         live.wake.notify_one();

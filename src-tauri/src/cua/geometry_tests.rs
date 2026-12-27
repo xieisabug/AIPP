@@ -33,6 +33,7 @@ fn test_cua_bar_keeps_center_and_respects_work_area() {
     }
     let narrow = Viewport { origin: [0, 0], size: [350, 600], scale: 1. };
     assert_eq!(narrow.bar(382.).unwrap(), [12, 525, 326, 56]);
-    assert!(narrow.bar(999.).is_err());
+    assert_eq!(narrow.bar(999.).unwrap(), [12, 525, 326, 56]);
+    assert_eq!(screen.bar(880.).unwrap()[2], 1320);
     assert!(narrow.bar(f64::NAN).is_err());
 }

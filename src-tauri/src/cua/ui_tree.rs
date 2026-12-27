@@ -43,8 +43,9 @@ fn is_interactive(ctrl: i32) -> bool {
     matches!(ctrl, 50000 | 50002 | 50003 | 50004 | 50005 | 50007 | 50011 | 50013 | 50015 | 50019)
 }
 
-fn window_title(hwnd: HWND) -> String {
-    let mut buf = [0u16; 256];
+pub(super) fn window_title(hwnd: HWND) -> String {
+    let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as usize;
+    let mut buf = vec![0u16; (len + 1).min(super::TEXT_BYTES / 2)];
     let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
     if n > 0 {
         String::from_utf16_lossy(&buf[..n as usize])
@@ -96,7 +97,12 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
             return (title, vec![]);
         };
         let mut nodes: Vec<UiNode> = Vec::new();
-        for i in 0..len.min(1200) {
+        let start = std::time::Instant::now();
+        let mut remaining = super::TEXT_BYTES;
+        let mut by_name = std::collections::HashMap::<String, Vec<usize>>::new();
+        for i in 0..len {
+            // Don't keep a worker blocked on a changing or unresponsive accessibility tree.
+            if start.elapsed() >= std::time::Duration::from_millis(1500) { break; }
             let Ok(el) = all.GetElement(i) else { continue };
             let Ok(ctrl) = el.CurrentControlType() else { continue };
             let Some(role) = role_label(ctrl.0) else { continue };
@@ -108,13 +114,13 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
             }
             let raw_name = el.CurrentName().map(|s| s.to_string()).unwrap_or_default();
             let name = raw_name.trim().replace(['\r', '\n'], " ");
-            if name.is_empty() || name.chars().count() > 80 {
+            if name.is_empty() {
                 continue;
             }
             let Ok(r) = el.CurrentBoundingRectangle() else { continue };
             let w = r.right - r.left;
             let h = r.bottom - r.top;
-            if w < 6 || h < 6 || w > bounds.width || h > bounds.height {
+            if w <= 0 || h <= 0 || w > bounds.width || h > bounds.height {
                 continue;
             }
             let cx = (r.left + r.right) / 2;
@@ -124,10 +130,11 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
             }
             let [nx, ny] = map.normalized([cx, cy]);
             // Deduplicate nested Text child sharing the same label and position as its parent Button/Link.
-            if let Some(existing) = nodes
-                .iter_mut()
-                .find(|n| n.name == name && n.center[0].abs_diff(cx) <= 12 && n.center[1].abs_diff(cy) <= 12)
-            {
+            if let Some(&index) = by_name.get(&name).and_then(|indices| indices.iter().find(|&&idx| {
+                let [x, y] = nodes[idx].center;
+                x.abs_diff(cx) <= 12 && y.abs_diff(cy) <= 12
+            })) {
+                let existing = &mut nodes[index];
                 if is_interactive(ctrl.0) && !is_interactive(existing.control_type) {
                     existing.role = role;
                     existing.control_type = ctrl.0;
@@ -137,6 +144,9 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
                 }
                 continue;
             }
+            let Some(left) = remaining.checked_sub(name.len() * 2 + 256) else { break };
+            remaining = left;
+            by_name.entry(name.clone()).or_default().push(nodes.len());
             nodes.push(UiNode {
                 name,
                 role,
@@ -145,11 +155,7 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
                 center: [cx, cy],
                 norm: [nx, ny],
             });
-            if nodes.len() >= 180 {
-                break;
-            }
         }
-        // Keep interactive controls ahead of plain static text when truncating for the model.
         nodes.sort_by_key(|n| (!is_interactive(n.control_type)) as u8);
         (title, nodes)
     }
@@ -166,7 +172,7 @@ pub fn summarize(source: &Source, bounds: Bounds) -> String {
         return format!("当前窗口「{title}」未暴露可读控件树，请直接根据画面坐标操作。");
     }
     let mut lines = Vec::new();
-    for n in nodes.iter().take(60) {
+    for n in &nodes {
         lines.push(format!("{}「{}」[{},{}]", n.role, n.name, n.norm[0], n.norm[1]));
     }
     format!("当前窗口「{title}」可见内容（0~1000坐标）：{}", lines.join("；"))
@@ -309,8 +315,9 @@ pub fn focused_point(source: &Source, kind: Kind) -> Option<[i32; 2]> {
             if let Some(hwnd) = active_target_hwnd(source, bounds) {
                 let mut rect = ::windows::Win32::Foundation::RECT::default();
                 if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
-                    let cx = ((rect.left + rect.right) / 2).clamp(bounds.x + 8, bounds.x + bounds.width - 8);
-                    let cy = ((rect.top + rect.bottom) / 2).clamp(bounds.y + 8, bounds.y + bounds.height - 8);
+                    if bounds.width <= 0 || bounds.height <= 0 { return None; }
+                    let cx = rect.left.midpoint(rect.right).clamp(bounds.x, bounds.x + bounds.width - 1);
+                    let cy = rect.top.midpoint(rect.bottom).clamp(bounds.y, bounds.y + bounds.height - 1);
                     if source.includes([cx, cy]) {
                         return Some([cx, cy]);
                     }

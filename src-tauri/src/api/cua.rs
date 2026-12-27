@@ -227,8 +227,8 @@ pub async fn cua_submit_text(
 ) -> Result<Value, String> {
     allow(&window, &[BAR])?;
     let text = text.trim();
-    if text.is_empty() || text.chars().count() > 2000 {
-        return Err("请输入 1 至 2000 个字符".into());
+    if text.is_empty() {
+        return Err("请输入协助指令".into());
     }
     let runtime = window.state::<Runtime>();
     let mut desktop = runtime.0.lock().await;
@@ -284,6 +284,12 @@ pub async fn cua_control(window: WebviewWindow, expected: Expected, action: Stri
         return Err("协助状态已变化，请重新查看当前操作".into());
     }
     match action.as_str() {
+        "clear_annotations" => {
+            let notice = desktop.control_task(current, Control::Clear)?;
+            if let Some(live) = desktop.live.as_mut() {
+                live.notice = notice;
+            }
+        }
         "pause" => { desktop.control_task(current, Control::Pause)?; }
         "resume" => { desktop.control_task(current, Control::Resume)?; }
         "confirm_action" | "skip_action" => {

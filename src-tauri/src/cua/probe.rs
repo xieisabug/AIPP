@@ -80,8 +80,8 @@ fn fixture() -> Result<Fixture, &'static str> {
 }
 
 fn packet_frame(bounds: super::super::source::Bounds) -> Result<Frame, &'static str> {
-    let w = capture::FRAME_W as u32;
-    let h = capture::FRAME_H as u32;
+    let w = bounds.width as u32;
+    let h = bounds.height as u32;
     let pixels = image::RgbImage::from_fn(w, h, |x, y| {
         let white = (w / 10..w * 9 / 10).contains(&x) && (h / 3..h * 2 / 3).contains(&y);
         image::Rgb(if white { [255u8; 3] } else { [90u8; 3] })

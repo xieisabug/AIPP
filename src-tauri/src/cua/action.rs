@@ -96,8 +96,8 @@ pub fn valid_args(action: &Action) -> bool {
         Kind::Type => action
             .value
             .as_deref()
-            .is_some_and(|v| !v.is_empty() && v.chars().count() <= 2048 && !v.chars().any(char::is_control)),
-        Kind::Key => action.value.as_deref().is_some_and(|v| v.len() <= 40 && native::chord(v).is_some()),
+            .is_some_and(|v| !v.is_empty() && v.len() <= crate::cua::TEXT_BYTES && !v.chars().any(char::is_control)),
+        Kind::Key => action.value.as_deref().is_some_and(|v| v.len() <= crate::cua::TEXT_BYTES && native::chord(v).is_some()),
         _ => action.value.as_deref().is_none_or(str::is_empty),
     }
 }

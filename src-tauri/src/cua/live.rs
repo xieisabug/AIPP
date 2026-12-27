@@ -29,8 +29,6 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-const ACTION_PULSE_TTL: Duration = Duration::from_millis(3500);
-
 pub struct Live {
     pub task: super::task::Task,
     pub observe: super::observe::Observer,
@@ -45,9 +43,9 @@ pub struct Live {
     pub audio: Option<Arc<Audio>>,
     pub current: Option<Arc<Frame>>,
     pub scale: f64,
+    pub drawing: super::drawing::Drawing,
     pub ink: Option<Value>,
-    pub ink_updated: Option<Instant>,
-    pub query: Option<VoiceTool>,
+    pub queries: std::collections::VecDeque<VoiceTool>,
     pub wake: Arc<Notify>,
     pub message: String,
     pub notice: String,
@@ -82,9 +80,9 @@ impl Live {
             audio: None,
             current: None,
             scale: 1.,
+            drawing: Default::default(),
             ink: None,
-            ink_updated: None,
-            query: None,
+            queries: Default::default(),
             wake: Arc::new(Notify::new()),
             message: String::new(),
             notice: String::new(),
@@ -94,6 +92,13 @@ impl Live {
         }
     }
 
+    pub fn clear_annotations(&mut self) {
+        self.drawing.clear();
+        self.observe.drawing = false;
+        self.queries.retain(|q| !matches!(q, VoiceTool::Point(_)));
+        self.ink = None;
+    }
+
     pub fn fresh(&self) -> Self {
         #[cfg(windows)]
         let source = self.source.clone();
@@ -101,6 +106,7 @@ impl Live {
         let source = self.source.fresh();
         let mut next = Self::new(source, self.model.clone(), self.vision.clone());
         next.task.foreground = Arc::new(self.task.foreground.load(std::sync::atomic::Ordering::SeqCst).into());
+        next.drawing = self.drawing.snapshot();
         next.task.goal = self.task.goal.clone();
         next.task.paused = next.task.goal.is_some();
         next.task.progress = self.task.progress.clone();
@@ -322,14 +328,7 @@ async fn monitor_controls(app: &AppHandle, initial: Version) -> Result<(), Strin
             );
         }
 
-        let expire_pulse = {
-            let d = runtime.0.lock().await;
-            d.live.as_ref().is_some_and(|l| {
-                l.ink.as_ref().is_some_and(|ink| ink["actionPulse"].as_bool() == Some(true))
-                    && l.ink_updated.is_some_and(|at| at.elapsed() > ACTION_PULSE_TTL)
-            })
-        };
-        if !double_esc_stop && new_focus.is_none() && !device_lost && !should_barge_in && !expire_pulse {
+        if !double_esc_stop && new_focus.is_none() && !device_lost && !should_barge_in {
             continue;
         }
         let mut d = runtime.0.lock().await;
@@ -363,14 +362,6 @@ async fn monitor_controls(app: &AppHandle, initial: Version) -> Result<(), Strin
                 live.barge_in_playback();
                 live.task.hold_until = Some(Instant::now() + Duration::from_millis(800));
                 live.observe.activity = Some(Instant::now());
-                dirty = true;
-            }
-            if expire_pulse
-                && live.ink.as_ref().is_some_and(|ink| ink["actionPulse"].as_bool() == Some(true))
-                && live.ink_updated.is_some_and(|at| at.elapsed() > ACTION_PULSE_TTL)
-            {
-                live.ink = None;
-                live.ink_updated = None;
                 dirty = true;
             }
         } else {
@@ -432,10 +423,16 @@ async fn run(
                     if d.session.version.session_id != initial.session_id { return Ok(()); }
                     let Some(live) = d.live.as_mut() else { return Ok(()) };
                     let work = live.task.queued.take().map(VoiceTool::Operate);
-                    let question = live.query.take();
+                    // Process in submission order so a follow-up drawing sees all earlier strokes.
+                    let question = if live.observe.queries == 0 && live.current.is_some() {
+                        live.queries.pop_front()
+                    } else { None };
                     for tool in [work, question].into_iter().flatten() {
                         if let Err(reason) = dispatch::start(app, &mut d, worker.clone(), tool) {
-                            if let Some(live) = d.live.as_mut() { live.notice = reason; }
+                            if let Some(live) = d.live.as_mut() {
+                                live.notice = reason;
+                                if !live.queries.is_empty() { live.wake.notify_one(); }
+                            }
                             d.session.seq += 1;
                             d.publish(app);
                         }
@@ -481,6 +478,8 @@ async fn run(
                             let mut d = runtime.0.lock().await;
                             if d.session.version.session_id != initial.session_id { return Ok(()); }
                             let Some(live) = d.live.as_mut() else { return Ok(()) };
+                            if live.drawing.align(frame.transform.bounds) { live.ink = None; }
+                            if live.current.is_none() && !live.queries.is_empty() { live.wake.notify_one(); }
                             let was_paused = live.paused_notice.take().is_some();
                             live.observe.accept(live.current.as_deref(), &frame);
                             live.current = Some(frame);
