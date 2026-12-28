@@ -1,25 +1,46 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { invoke } from '@tauri-apps/api/core';
 import AppRelatedSkills from './AppRelatedSkills';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
-vi.mock('../SkillInstallGuideDialog', () => ({ default: ({ initialSkill }: { initialSkill: { id: string } }) => <div>安装向导 {initialSkill.id}</div> }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 
 describe('AppRelatedSkills', () => {
-    beforeEach(() => vi.clearAllMocks());
-    it('should show only declared skills and require opening the installer when the catalog resolves', async () => {
-        vi.mocked(invoke).mockResolvedValue([{ id: 'notes', name: '笔记技能', description: '读取笔记' }, { id: 'other', name: '无关技能' }]);
+    const skill = { id: 'stitch-design-md', name: 'Stitch 设计规范', dirs: [{to:'design-md'}] };
+    beforeEach(() => vi.resetAllMocks());
+    it('should show an existing manual installation by target directory without reinstalling', async () => {
+        vi.mocked(invoke).mockResolvedValueOnce([skill, {id:'other',name:'无关技能'}])
+            .mockResolvedValueOnce([{identifier:'agents:design-md', exists:true}]);
+        render(<AppRelatedSkills ids={[skill.id]} serverId={3} />);
+        expect(await screen.findByText('已安装')).toBeVisible();
+        expect(screen.getByText(skill.name)).toBeVisible();
+        expect(screen.queryByText('无关技能')).toBeNull();
+        expect(screen.queryByRole('button')).toBeNull();
+        expect(invoke).toHaveBeenCalledTimes(2);
+    });
+    it('should show automatic installation before connecting and never download on preview', async () => {
+        vi.mocked(invoke).mockResolvedValueOnce([skill]).mockResolvedValueOnce([]);
+        render(<AppRelatedSkills ids={[skill.id]} />);
+        expect(await screen.findByText('随应用安装')).toBeVisible();
+        expect(screen.queryByRole('button')).toBeNull();
+        expect(invoke).toHaveBeenCalledTimes(2);
+    });
+    it('should require every directory and repair an existing connection without asking for a key', async () => {
         const user = userEvent.setup();
-        render(<AppRelatedSkills ids={['notes', 'missing']} />);
-        expect(await screen.findByText('笔记技能')).toBeInTheDocument();
-        expect(screen.queryByText('无关技能')).not.toBeInTheDocument();
-        expect(screen.getByText('missing')).toBeInTheDocument();
-        expect(screen.queryByText(/安装向导/)).not.toBeInTheDocument();
-        expect(invoke).toHaveBeenCalledTimes(1);
-        await user.click(screen.getByRole('button', { name: '查看并安装' }));
-        expect(screen.getByText('安装向导 notes')).toBeInTheDocument();
+        let repaired = false;
+        vi.mocked(invoke).mockImplementation(async cmd => {
+            if (cmd === 'fetch_official_skills') return [{...skill, dirs:[...skill.dirs, {to:'second'}]}];
+            if (cmd === 'list_skills') return [{identifier:'agents:design-md', exists:true}, {identifier:'agents:second', exists:repaired}];
+            if (cmd === 'install_app_skills') { repaired = true; return; }
+            throw Error(cmd);
+        });
+        render(<AppRelatedSkills ids={[skill.id]} serverId={7} />);
+        await user.click(await screen.findByRole('button', {name:'补装配套技能'}));
+        expect(invoke).toHaveBeenCalledWith('install_app_skills', {serverId:7});
+        await waitFor(() => expect(screen.getByText('已安装')).toBeVisible());
+        expect(screen.queryByRole('button')).toBeNull();
     });
     it('should keep an unavailable skill explicit when the catalog request fails', async () => {
         vi.mocked(invoke).mockRejectedValue(new Error('目录离线'));

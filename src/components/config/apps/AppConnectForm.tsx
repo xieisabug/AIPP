@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { ExternalLink, KeyRound, Loader2, LogIn, ShieldCheck } from 'lucide-react';
 import { AppConnection, AppDefinition, visibleAppFields } from '@/data/ConnectedApp';
+import { hasCompanion, installCompanion } from './appCompanion';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PasswordInput } from '@/components/ui/password-input';
@@ -24,6 +25,7 @@ function Intro({ app, connection }: { app: AppDefinition; connection?: AppConnec
         <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
         <div className="space-y-1 text-muted-foreground">
             <p>{text}</p>
+            {hasCompanion(app) && <p>创建连接时会自动安装全部配套技能，不覆盖已有文件。助手授权保持不变。</p>}
             {auth === 'oauth' && <p>请求的授权范围：{scopes?.length ? scopes.join('、') : '由服务商决定'}，实际权限以授权页面为准。</p>}
             {reconfiguring && <p>重新配置会先停用此连接；新凭据保存成功后才删除旧凭据。出于安全原因，已保存的密钥不会回显，需要重新填写。</p>}
             {connection?.credential_on_device === false && <p className="text-foreground">这台设备没有原凭据。重新配置后新凭据替换原凭据；未设置同步口令时，其他设备上的这个连接将无法使用。</p>}
@@ -43,11 +45,32 @@ export default function AppConnectForm({ app, connection, updateDefinition, onCo
     const [error, setError] = useState('');
     const [authorizationUrl, setAuthorizationUrl] = useState('');
     const [createdId, setCreatedId] = useState<number>();
+    const [skillError, setSkillError] = useState('');
     const keyUrl = app.connection.http_api?.key_url;
     const locked = busy || createdId !== undefined;
     const update = (key: string, value: string) => setValues(old => ({ ...old, [key]: value }));
 
+    const finish = async (id: number, url?: string | null) => {
+        setBusy(true);
+        setError('');
+        setSkillError('');
+        try {
+            if (url) {
+                setAuthorizationUrl(url);
+                try { await openUrl(url); }
+                catch { setError('无法打开系统浏览器，请点击下方按钮重试。授权尚未完成。'); return; }
+                setAuthorizationUrl('');
+            }
+            if (hasCompanion(app)) {
+                try { await installCompanion(app, id); }
+                catch (e) { setSkillError(String(e)); return; }
+            }
+            onConnected(id);
+        } finally { setBusy(false); }
+    };
+
     const connect = async () => {
+        if (locked) return;
         setBusy(true); setError('');
         try {
             const result = await invoke<{ server_id: number; authorization_url: string | null }>('connect_catalog_app', {
@@ -58,12 +81,7 @@ export default function AppConnectForm({ app, connection, updateDefinition, onCo
             });
             setValues(old => Object.fromEntries(Object.entries(old).map(([key, value]) => [key, app.fields.find(f => f.key === key)?.secret ? '' : value])));
             setCreatedId(result.server_id);
-            if (result.authorization_url) {
-                setAuthorizationUrl(result.authorization_url);
-                try { await openUrl(result.authorization_url); }
-                catch { setError('无法打开系统浏览器，请点击下方按钮重试。授权尚未完成。'); return; }
-            }
-            onConnected(result.server_id);
+            await finish(result.server_id, result.authorization_url);
         } catch (e) { setError(String(e)); }
         finally { setBusy(false); }
     };
@@ -116,13 +134,18 @@ export default function AppConnectForm({ app, connection, updateDefinition, onCo
             </div>;
         })}
         {error && <p role="alert" className="rounded-lg border border-destructive/30 px-3 py-2 text-sm break-words text-destructive">{error}</p>}
+        {skillError && <p role="alert" className="whitespace-pre-wrap break-words rounded-lg border border-destructive/30 px-3 py-2 text-sm text-destructive">连接已保存，配套技能安装未完成。{skillError}</p>}
         <ConfigSaveFooter>
             <div className="flex flex-wrap items-center justify-end gap-2">
-                {authorizationUrl && <Button type="button" variant="outline" className="mr-auto" onClick={() => void openUrl(authorizationUrl).then(() => { setError(''); if (createdId) onConnected(createdId); }).catch(() => setError('系统浏览器打开失败，请检查默认浏览器设置。'))}>
+                {authorizationUrl && createdId !== undefined && !busy && <Button type="button" variant="outline" className="mr-auto" onClick={() => void finish(createdId, authorizationUrl)}>
                     <ExternalLink className="h-4 w-4" />重新打开授权页面
                 </Button>}
-                {createdId !== undefined && !authorizationUrl && <p role="status" className="mr-auto text-sm text-muted-foreground">连接已创建，状态会在详情中更新。</p>}
-                {onCancel && <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>取消</Button>}
+                {createdId !== undefined && busy && <p role="status" className="mr-auto text-sm text-muted-foreground">{authorizationUrl ? '正在打开授权页面…' : '正在安装配套技能…'}</p>}
+                {createdId !== undefined && skillError && <>
+                    <Button type="button" variant="outline" onClick={() => onConnected(createdId)}>查看连接</Button>
+                    <Button type="button" onClick={() => void finish(createdId)}>重试安装技能</Button>
+                </>}
+                {onCancel && !skillError && <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>取消</Button>}
                 {createdId === undefined && <Button form={formId} type="submit" disabled={busy}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}{submitLabel}</Button>}
             </div>
         </ConfigSaveFooter>

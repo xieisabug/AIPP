@@ -10,6 +10,7 @@ pub mod oauth;
 pub mod access;
 pub mod bundles;
 pub mod capability;
+pub mod companion;
 
 use crate::db::connection::{params, Connection, OptionalExtension};
 use crate::db::mcp_db::MCPDatabase;

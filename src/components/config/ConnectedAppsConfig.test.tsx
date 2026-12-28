@@ -281,6 +281,40 @@ describe('ConnectedAppsConfig', () => {
         expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
 
+    it('should show the installed Stitch skill after a single connection submission', async () => {
+        const app = { ...definition, id: 'google-stitch', name: 'Google Stitch', skill_ids: ['stitch-design-md'] };
+        const user = userEvent.setup();
+        let saved = false;
+        let installed = false;
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === 'fetch_app_directory') return response(app);
+            if (command === 'get_app_directory_detail') return app;
+            if (command === 'fetch_official_skills') return [{ id:'stitch-design-md', name:'Stitch 设计规范', dirs:[{to:'design-md'}] }];
+            if (command === 'connect_catalog_app') {
+                saved = true;
+                return { server_id:8, authorization_url:null };
+            }
+            if (command === 'install_app_skills') { installed = true; return; }
+            if (command === 'list_skills') return installed ? [{identifier:'agents:design-md', exists:true}] : [];
+            if (command === 'get_mcp_servers') return saved ? [{...legacy, name:app.name}] : [];
+            if (command === 'list_app_connections') return saved ? [{
+                server_id:8, app_id:app.id, label:app.name, definition:app, status:'available', config:{},
+            }] : [];
+            if (command === 'fetch_agent_plugin_catalog') return {revision:'test',entries:[]};
+            return [];
+        });
+        render(<ConnectedAppsConfig />);
+        await user.click(await screen.findByRole('button', {name:/^Google Stitch/}));
+        expect(await screen.findByText('随应用安装')).toBeVisible();
+        expect(installed).toBe(false);
+        await user.click(screen.getByRole('button', {name:'连接'}));
+        await user.click(await screen.findByRole('button', {name:'保存并验证'}));
+        expect(await screen.findByText('已安装')).toBeVisible();
+        expect(invoke).toHaveBeenCalledWith('install_app_skills', {serverId:8});
+        expect(screen.queryByText('查看并安装')).toBeNull();
+        expect(screen.queryByText('补装配套技能')).toBeNull();
+    });
+
     it('should display helper plugin skills directly inside the application overview', async () => {
         const source = {repo:'openai/plugins',git_ref:'main',path:'plugins/notion'};
         const app = {...definition,id:'notion',name:'Notion',plugin_source:source};
@@ -296,7 +330,7 @@ describe('ConnectedAppsConfig', () => {
         expect(await screen.findByText('Knowledge capture')).toBeInTheDocument();
         expect(screen.getByRole('heading',{name:'应用 1'})).toBeInTheDocument();
         expect(screen.getByRole('heading',{name:'技能 1'})).toBeInTheDocument();
-        expect(screen.getByRole('button',{name:'安装能力包'})).toBeInTheDocument();
+        expect(screen.queryByRole('button',{name:'安装能力包'})).toBeNull();
         expect(screen.getByRole('button',{name:'连接'})).toBeInTheDocument();
         expect(screen.queryByText('此应用未声明配套技能。')).not.toBeInTheDocument();
         expect(screen.queryByRole('textbox',{name:'GitHub 仓库'})).not.toBeInTheDocument();

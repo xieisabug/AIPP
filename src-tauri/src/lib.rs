@@ -1740,6 +1740,7 @@ pub fn run() {
             crate::mcp::apps::list_app_connections,
             crate::mcp::apps::rename_app_connection,
             crate::mcp::apps::connect_catalog_app,
+            crate::mcp::apps::companion::install_app_skills,
             crate::mcp::apps::verify_app_connection,
             crate::mcp::apps::disconnect_app_connection,
             crate::mcp::apps::get_app_assistant_access,

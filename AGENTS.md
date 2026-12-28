@@ -14,7 +14,7 @@ AIPP (AI 助手平台) is a cross-platform desktop application built with Tauri 
 
 **能力页**（需求 306）：桌面端 `config/capabilities/CapabilitiesConfig` 把应用与技能合并成一个「能力」入口，发现页走 helper `/api/v2`，旧菜单 `mcp-config` / `skills-config` 及其深链接由 `settingsNavigation` 映射过来；移动端仍是 `ConnectedAppsConfig` + `SkillsConfig`。技能列表刷新用 `list_skills`（`scan_skills` 会发 `skills-registry-changed`，监听它再调会死循环）。见 [能力页](./docs/product/24-能力页.md)。
 
-**应用连接**：移动端 `ConnectedAppsConfig` 和能力页的应用详情合并内置工具、本地 MCP 与 aipp-helper `/api/apps` 声明目录。目录连接复用 `mcp_server.id`；元数据在 `mcp/apps`，秘密在系统钥匙串，HTTP 传输在 Rust 解析凭据引用。不得将引用当认证头发送、把秘密回填普通配置，或绕过已断开连接的启用约束。现有助手/工具权限继续生效，本期不做账号权限矩阵。协议与边界见 [应用目录协议](./docs/connected-apps-protocol.md)。
+**应用连接**：移动端 `ConnectedAppsConfig` 和能力页的应用详情合并内置工具、本地 MCP 与 aipp-helper `/api/apps` 声明目录。目录连接复用 `mcp_server.id`；元数据在 `mcp/apps`，秘密在系统钥匙串，HTTP 传输在 Rust 解析凭据引用。不得将引用当认证头发送、把秘密回填普通配置，或绕过已断开连接的启用约束。现有助手/工具权限继续生效，本期不做账号权限矩阵。应用连接表单通过 `appCompanion.ts` 自动安装全部配套技能，`skill_ids` 走 `install_app_skills`，`plugin_source` 复用能力包安装器。补装不重建连接、不覆盖本机目录、不扩大助手授权。协议与边界见 [应用目录协议](./docs/connected-apps-protocol.md)。
 
 **外部工具授权**：`mcp/tool_grants.rs` 按本机助手、连接、工具定义、会话或独立定时任务及精确参数匹配。普通调用在 `tool_review`、原生调用在 `acp_mcp_bridge/provenance`、定时任务在 `scheduler/gate` 接入。只允许核实后的外部目标，不能给动态入口、内置操作或保险箱授予该权限。仅用户界面可管理规则，助手及主动整理不得扩大授权。见[工具授权](./docs/product/04-MCP工具系统.md#工具授权)。
 

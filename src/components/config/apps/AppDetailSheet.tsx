@@ -23,7 +23,8 @@ import ConfirmDialog from '../../ConfirmDialog';
 import MCPConfig from '../MCPConfig';
 import AppIcon from './AppIcon';
 import AppStatusBadge from './AppStatusBadge';
-import LocalMcpConnect, { installCompanion } from './LocalMcpConnect';
+import LocalMcpConnect from './LocalMcpConnect';
+import { installCompanion } from './appCompanion';
 import ManagedCliConnect from './ManagedCliConnect';
 import AppConnectForm from './AppConnectForm';
 import { connectionIdentity, connectionNames } from './connectionNames';
@@ -156,6 +157,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
                 request: { app_id: target.app_id, request_id: crypto.randomUUID(), label: target.label, values: target.config, server_id: target.server_id },
             });
             if (result.authorization_url) await openUrl(result.authorization_url);
+            await installCompanion(definition, result.server_id);
         });
     };
     const continueAuthorization = (target: AppConnection) => void run('正在打开授权页面…', async () => {
@@ -333,7 +335,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
             </Button>}
             {companion && installedCompanion === companion.path && <span className="self-center text-xs text-muted-foreground">配套技能已安装，可在助手设置中启用</span>}
             {companion && installedCompanion !== companion.path && <Button size="sm" variant="outline" disabled={!!busy}
-                onClick={() => void run('正在安装配套技能…', async () => { await installCompanion(app); setInstalledCompanion(companion.path); return '配套技能已安装'; })}>
+                onClick={() => void run('正在安装配套技能…', async () => { await installCompanion(app, server.id); setInstalledCompanion(companion.path); return '配套技能已安装'; })}>
                 {busyIcon('正在安装配套技能…')}安装配套技能
             </Button>}
         </div>;
@@ -342,7 +344,8 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
         initialSource: pluginSource, app, onChanged: () => void refresh().catch(() => {}),
     } : undefined;
     const includesContent = pluginProps && <AgentPluginsConfig key={JSON.stringify(pluginSource)} {...pluginProps} />;
-    const relatedSkills = !pluginOverview && app?.skill_ids && app.skill_ids.length > 0 && <AppRelatedSkills key={app.id} ids={app.skill_ids} />;
+    const relatedSkills = app?.skill_ids && app.skill_ids.length > 0 && <AppRelatedSkills
+        key={app.id} ids={app.skill_ids} serverId={connection?.server_id ?? matching[0]?.server_id} />;
     const overview = <div className="space-y-8">
         {descriptionNode}
         {builtinNote}

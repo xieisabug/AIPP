@@ -1,11 +1,10 @@
-import { Checkbox } from "@/components/ui/checkbox";
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { AppConnection, AppDefinition } from '@/data/ConnectedApp';
-import { installPlugin } from './pluginInstallState';
+import { hasCompanion, installCompanion } from './appCompanion';
 
 interface Inspection {
     node: string;
@@ -14,13 +13,6 @@ interface Inspection {
     confirmation: string;
     manifest: { package: string; version: string; integrity: string };
     matches: { id: number; name: string; enabled: boolean }[];
-}
-
-export async function installCompanion(app: AppDefinition) {
-    const source = app.plugin_source;
-    if (!source) return;
-    const preview = await invoke<Parameters<typeof installPlugin>[0]>('inspect_agent_plugin', { source });
-    await installPlugin(preview);
 }
 
 export default function LocalMcpConnect({ app, connection, names, onConnected, onSelect }: {
@@ -34,7 +26,6 @@ export default function LocalMcpConnect({ app, connection, names, onConnected, o
     const [info, setInfo] = useState<Inspection>();
     const [error, setError] = useState('');
     const [busy, setBusy] = useState('正在检测本机环境…');
-    const [skill, setSkill] = useState(false);
     const [connected, setConnected] = useState<number>();
     const [requestId] = useState(() => crypto.randomUUID());
     useEffect(() => {
@@ -63,9 +54,9 @@ export default function LocalMcpConnect({ app, connection, names, onConnected, o
                 id = result.server_id;
                 setConnected(id);
             }
-            if (skill) {
+            if (hasCompanion(app)) {
                 setBusy('正在安装配套技能…');
-                await installCompanion(app);
+                await installCompanion(app, id);
             }
             onConnected(id);
         } catch (e) {
@@ -92,8 +83,7 @@ export default function LocalMcpConnect({ app, connection, names, onConnected, o
                 </Button>)}
             </div>}
             <p>确认后将从 npm 官方源下载并在本机运行此程序。程序可访问当前用户有权读取的本机文件。</p>
-            {app.plugin_source && <label className="flex items-center gap-2"><Checkbox checked={skill} disabled={!!busy}
-                onCheckedChange={next => setSkill(next === true)} />同时安装配套技能</label>}
+            {hasCompanion(app) && <p>连接时会自动安装配套技能，保留已安装的版本。</p>}
         </>}
         {connected && <p>应用已连接</p>}
         {busy && <p role="status" className="flex items-center gap-2"><Loader2 className="size-4 animate-spin" />{busy}</p>}

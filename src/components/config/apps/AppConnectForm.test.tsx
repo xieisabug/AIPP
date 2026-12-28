@@ -6,6 +6,7 @@ import AppConnectForm from './AppConnectForm';
 import { AppDefinition, visibleAppFields } from '@/data/ConnectedApp';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: async () => () => {} }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }));
 const app: AppDefinition = {
     id: 'test', name: 'Test', version: '1', description: 'Test app', publisher: 'Test', category: '效率', notice: '', platforms: ['windows'],
@@ -14,7 +15,36 @@ const app: AppDefinition = {
 };
 
 describe('AppConnectForm', () => {
-    beforeEach(() => vi.clearAllMocks());
+    beforeEach(() => vi.resetAllMocks());
+    it('should install all linked skills after saving Stitch and retry without resending credentials', async () => {
+        const completed = vi.fn();
+        vi.mocked(invoke).mockResolvedValueOnce({server_id: 52, authorization_url: null})
+            .mockRejectedValueOnce('下载超时').mockResolvedValueOnce(undefined);
+        render(<AppConnectForm app={{...app, id:'google-stitch', skill_ids:['stitch-design-md']}} onConnected={completed} />);
+        expect(screen.getByText(/自动安装全部配套技能/)).toBeInTheDocument();
+        fireEvent.change(screen.getByLabelText('API Key *'), { target: { value: 'fake-token' } });
+        fireEvent.click(screen.getByRole('button', { name: '保存并验证' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('下载超时');
+        expect(screen.getByLabelText('API Key *')).toHaveValue('');
+        expect(completed).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: '重试安装技能' }));
+        await waitFor(() => expect(completed).toHaveBeenCalledWith(52));
+        expect(vi.mocked(invoke).mock.calls.slice(1)).toEqual([
+            ['install_app_skills', {serverId:52}], ['install_app_skills', {serverId:52}],
+        ]);
+    });
+    it('should open OAuth only once before installing linked skills for a new connection', async () => {
+        const completed = vi.fn();
+        vi.mocked(invoke).mockResolvedValueOnce({server_id: 5, authorization_url: 'https://example.com/oauth'})
+            .mockResolvedValueOnce(undefined);
+        vi.mocked(openUrl).mockResolvedValueOnce();
+        render(<AppConnectForm app={{ ...app, fields: [], skill_ids: ['a', 'b'],
+            connection: { ...app.connection, auth: 'oauth' } }} onConnected={completed} />);
+        fireEvent.click(screen.getByRole('button', { name: '登录并连接' }));
+        await waitFor(() => expect(completed).toHaveBeenCalledWith(5));
+        expect(openUrl).toHaveBeenCalledTimes(1);
+        expect(invoke).toHaveBeenLastCalledWith('install_app_skills', {serverId:5});
+    });
     it('should open the published key settings when the user requests a key', () => {
         vi.mocked(openUrl).mockResolvedValueOnce();
         const keyUrl = 'https://accounts.example.com/settings/keys';
@@ -22,6 +52,19 @@ describe('AppConnectForm', () => {
         fireEvent.click(screen.getByRole('button', { name: '创建 API Key' }));
         expect(openUrl).toHaveBeenCalledWith(keyUrl);
         expect(invoke).not.toHaveBeenCalled();
+    });
+    it('should install the companion pack through the same form for a native app with a plugin source', async () => {
+        const source = {repo:'openai/plugins', git_ref:'main', path:'plugins/notion'};
+        const completed = vi.fn();
+        vi.mocked(invoke).mockImplementation(async cmd => {
+            if (cmd === 'connect_catalog_app') return {server_id:8, authorization_url:null};
+            if (cmd === 'inspect_agent_plugin') return {key:'pack',source,revision:'pinned',digest:'verified'};
+            return undefined;
+        });
+        render(<AppConnectForm app={{...app, fields:[], plugin_source:source}} onConnected={completed} />);
+        fireEvent.click(screen.getByRole('button', { name: '保存并验证' }));
+        await waitFor(() => expect(completed).toHaveBeenCalledWith(8));
+        expect(invoke).toHaveBeenCalledWith('install_agent_plugin', {source,revision:'pinned',digest:'verified'});
     });
     it('sends the user-entered instance address and a separate token to the connection command', async () => {
         vi.mocked(invoke).mockResolvedValueOnce({ server_id: 43, authorization_url: null });

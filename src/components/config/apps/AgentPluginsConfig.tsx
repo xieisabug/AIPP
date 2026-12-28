@@ -315,11 +315,11 @@ export default function AgentPluginsConfig({ renderOverview, initialSource, dire
         update: outdated ? install : undefined,
     } : undefined;
     if (app) {
-        const showInstall = preview && preview.skills.length > 0 && (!current || (outdated && !renderOverview));
+        const showInstall = preview && preview.skills.length > 0 && (current ? outdated && !renderOverview : hasConnection);
         const actions = preview && (showInstall || (current && !renderOverview)) && (
             <div className="flex items-center gap-1">
                 {showInstall && <Button size="sm" variant="outline" disabled={!!busy || preview.locally_modified} onClick={install}>
-                    {busy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{current ? '更新能力包' : '安装能力包'}
+                    {busy ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}{current ? '更新能力包' : '补装配套技能'}
                 </Button>}
                 {current && !renderOverview && <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-8 w-8" aria-label="更多能力包操作" disabled={!!busy}><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
                     <DropdownMenuContent align="end">

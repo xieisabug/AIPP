@@ -282,15 +282,14 @@ pub async fn inspect_skill_install_recipe(
 
 static ARCHIVE_INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-#[cfg(desktop)]
 #[path = "official_skill_readiness.rs"]
 mod official_skill_readiness;
+pub(crate) use official_skill_readiness::OfficialSkillEntry;
 #[cfg(desktop)]
-pub(crate) use official_skill_readiness::{official_skills_ready, read_official_archive_manifest, OfficialSkillEntry};
+pub(crate) use official_skill_readiness::{official_skills_ready, read_official_archive_manifest};
 
 /// Install missing official skills without overwriting a local directory. Keep a source marker
 /// alongside new installations so the next run can also recognize locally edited copies.
-#[cfg(desktop)]
 pub(crate) async fn install_missing_archive(
     source: &SkillInstallRecipeSource,
     dirs: Option<&[SkillInstallRecipeDir]>,
@@ -299,12 +298,21 @@ pub(crate) async fn install_missing_archive(
 ) -> Result<(usize, Vec<String>), String> {
     let archive = download_and_extract_source(source, proxy, skills_dir).await?;
     let _guard = ARCHIVE_INSTALL.lock().await;
-    let skills = build_archive_plan_skills(source, dirs, &archive.repo_root, skills_dir)?;
+    install_missing_from_root(source, dirs, &archive.repo_root, skills_dir)
+}
+
+fn install_missing_from_root(
+    source: &SkillInstallRecipeSource,
+    dirs: Option<&[SkillInstallRecipeDir]>,
+    root: &Path,
+    skills_dir: &Path,
+) -> Result<(usize, Vec<String>), String> {
+    let skills = build_archive_plan_skills(source, dirs, root, skills_dir)?;
     if skills.is_empty() { return Err(format!("{} 中未找到 SKILL.md", source.source_label())); }
     let mut installed = 0;
     let mut targets = Vec::new();
     for skill in skills {
-        let expected = OfficialSkillEntry::from_plan(source, &skill, &archive.repo_root)?;
+        let expected = OfficialSkillEntry::from_plan(source, &skill, root)?;
         targets.push(skill.to.clone());
         match expected.installed_at(skills_dir) {
             Ok(true) => continue,
@@ -312,7 +320,7 @@ pub(crate) async fn install_missing_archive(
             Err(reason) => return Err(reason),
         }
         let target = skills_dir.join(&skill.to);
-        let from = resolve_recipe_dir(&archive.repo_root, &skill.from)?;
+        let from = resolve_recipe_dir(root, &skill.from)?;
         let staged = tempfile::tempdir_in(skills_dir).map_err(|e| e.to_string())?;
         let copy = staged.path().join("skill");
         copy_dir_recursive(&from, &copy)?;

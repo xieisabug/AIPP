@@ -20,7 +20,7 @@ describe('local MCP setup', () => {
     beforeEach(() => vi.resetAllMocks());
     it('recovers after missing Node and waits for explicit confirmation', async () => {
         const done = vi.fn();
-        vi.mocked(invoke).mockRejectedValueOnce('未检测到 Node.js').mockResolvedValueOnce(ready).mockResolvedValueOnce({server_id:4});
+        vi.mocked(invoke).mockRejectedValueOnce('未检测到 Node.js').mockResolvedValueOnce(ready).mockResolvedValueOnce({server_id:4}).mockResolvedValueOnce({installed_revision:'existing'});
         render(<LocalMcpConnect app={app} onConnected={done} onSelect={vi.fn()} />);
         expect(await screen.findByText('下载 Node.js')).toBeVisible();
         expect(screen.queryByText('安装并连接')).toBeNull();
@@ -29,7 +29,7 @@ describe('local MCP setup', () => {
         expect(invoke).toHaveBeenCalledTimes(2);
         fireEvent.click(button);
         await waitFor(() => expect(done).toHaveBeenCalledWith(4));
-        expect(invoke).toHaveBeenLastCalledWith('connect_catalog_app', {
+        expect(invoke).toHaveBeenCalledWith('connect_catalog_app', {
             request:expect.objectContaining({app_id:'jianying',values:{confirmation:'digest'}}),
         });
         expect(installPlugin).not.toHaveBeenCalled();
@@ -47,8 +47,8 @@ describe('local MCP setup', () => {
         vi.mocked(invoke).mockResolvedValueOnce(ready).mockResolvedValueOnce({server_id:7}).mockResolvedValue({});
         vi.mocked(installPlugin).mockRejectedValueOnce('下载失败').mockResolvedValueOnce();
         render(<LocalMcpConnect app={app} onConnected={done} onSelect={vi.fn()} />);
-        fireEvent.click(await screen.findByRole('checkbox'));
-        fireEvent.click(screen.getByText('安装并连接'));
+        fireEvent.click(await screen.findByText('安装并连接'));
+        expect(screen.queryByRole('checkbox')).toBeNull();
         fireEvent.click(await screen.findByText('重试安装技能'));
         await waitFor(() => expect(done).toHaveBeenCalledWith(7));
         expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === 'connect_catalog_app')).toHaveLength(1);
