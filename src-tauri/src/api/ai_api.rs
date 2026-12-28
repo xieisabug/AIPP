@@ -597,6 +597,15 @@ fn has_active_mcp_calls(app_handle: &tauri::AppHandle, conversation_id: i64) -> 
         .unwrap_or(false)
 }
 
+#[cfg(test)]
+#[path = "ai_api/tool_protocol_tests.rs"]
+mod tool_protocol_tests;
+
+// 参数错误通过原调用的工具结果返回，历史结果不参与协议选择。
+fn native_tools_available(info: &crate::mcp::MCPInfoForAssistant) -> bool {
+    info.use_native_toolcall && !info.enabled_servers.is_empty()
+}
+
 fn select_tool_call_strategy(has_available_tools: bool) -> ToolCallStrategy {
     if has_available_tools {
         ToolCallStrategy::NativeWithToolResponsePairing
@@ -1373,27 +1382,6 @@ pub fn resolve_tool_name(sanitized_full_name: &str, mapping: &ToolNameMapping) -
     }
 }
 
-fn has_missing_required_parameter_tool_error(messages: &[Message]) -> bool {
-    messages.iter().filter(|message| message.message_type == "tool_result").any(|message| {
-        let result_text = crate::api::ai::conversation::extract_tool_result(&message.content)
-            .unwrap_or_else(|| message.content.clone());
-        result_text.contains("Missing required parameter:")
-    })
-}
-
-fn has_missing_required_parameter_tool_error_in_message_list(
-    messages: &[(String, String, Vec<MessageAttachment>)],
-) -> bool {
-    messages.iter().any(|(message_type, content, _)| {
-        if message_type != "tool_result" {
-            return false;
-        }
-        let result_text = crate::api::ai::conversation::extract_tool_result(content)
-            .unwrap_or_else(|| content.clone());
-        result_text.contains("Missing required parameter:")
-    })
-}
-
 fn find_existing_tool_result_message(
     messages: &[(Message, Option<MessageAttachment>)],
     tool_call_id: &str,
@@ -1952,7 +1940,6 @@ pub async fn ask_ai(
         native_toolcall = mcp_info.use_native_toolcall,
         "MCP configuration"
     );
-    let is_native_toolcall = mcp_info.use_native_toolcall;
 
     // 模型解析失败时这里只当作未联网，真正的错误由后面的模型解析如实报出。
     let web_enabled = assistant_detail.assistant.assistant_type != Some(4)
@@ -2334,14 +2321,6 @@ pub async fn ask_ai(
             Some(&_config_feature_map),
             Some(&openai_cache_context),
         );
-        let force_non_native_for_invalid_tool_args =
-            has_missing_required_parameter_tool_error_in_message_list(&init_message_list);
-        if force_non_native_for_invalid_tool_args {
-            warn!(
-                conversation_id,
-                "detected missing required parameter tool error in history; forcing non-native ask_ai"
-            );
-        }
 
         stage = "创建模型客户端";
         let client = genai_client::create_client_with_config(
@@ -2364,10 +2343,7 @@ pub async fn ask_ai(
             &_config_feature_map,
         )?;
 
-        // 动态判断是否有可用的工具
-        let has_available_tools = is_native_toolcall
-            && !mcp_info.enabled_servers.is_empty()
-            && !force_non_native_for_invalid_tool_args;
+        let has_available_tools = native_tools_available(&mcp_info);
 
         let capture = crate::api::ai::config::stream_capture(
             stream, &provider_api_type, &model_request_mode,
@@ -2390,7 +2366,6 @@ pub async fn ask_ai(
             provider_api_type = %provider_api_type,
             accumulate = capture.accumulate,
             capture_reasoning_content = capture.reasoning,
-            force_non_native_for_invalid_tool_args,
             "chat configuration established"
         );
 
@@ -2913,14 +2888,6 @@ async fn continue_after_tools(
     // 先计算强制降级条件
     let force_non_native_for_gemini_toolresult =
         provider_api_type == "openai" && model_code.to_lowercase().contains("gemini");
-    let force_non_native_for_invalid_tool_args =
-        has_missing_required_parameter_tool_error(&latest_branch);
-    if force_non_native_for_invalid_tool_args {
-        warn!(
-            conversation_id,
-            "detected missing required parameter tool error; forcing non-native continuation"
-        );
-    }
 
     let client = genai_client::create_client_with_config(
         Some((&app_handle, conversation_id)),
@@ -2946,11 +2913,8 @@ async fn continue_after_tools(
         e
     })?;
 
-    // 动态判断是否有可用的工具（考虑强制降级的情况）
-    let has_available_tools = is_native_toolcall
-        && !mcp_info.enabled_servers.is_empty()
-        && !force_non_native_for_gemini_toolresult
-        && !force_non_native_for_invalid_tool_args;
+    let has_available_tools =
+        native_tools_available(&mcp_info) && !force_non_native_for_gemini_toolresult;
 
     let capture = crate::api::ai::config::stream_capture(
         stream, &provider_api_type, &model_request_mode,
@@ -2974,7 +2938,6 @@ async fn continue_after_tools(
         accumulate = capture.accumulate,
         capture_reasoning_content = capture.reasoning,
         force_non_native_for_gemini_toolresult,
-        force_non_native_for_invalid_tool_args,
         "chat configuration (continue_after_tools)"
     );
 
@@ -3385,7 +3348,6 @@ pub async fn regenerate_ai(
     // 兼容 MCP：根据助手配置判断是否使用提供商原生 toolcall
     let mcp_info =
         crate::mcp::collect_mcp_info_for_conversation(&app_handle, assistant_id, None, None, Some(conversation_id)).await?;
-    let is_native_toolcall = mcp_info.use_native_toolcall;
 
     // 在异步任务外获取模型详情（避免线程安全问题）
     let llm_db = LLMDatabase::new(&app_handle).map_err(AppError::from)?;
@@ -3501,15 +3463,6 @@ pub async fn regenerate_ai(
             Some(&openai_cache_context),
         );
 
-        let force_non_native_for_invalid_tool_args =
-            has_missing_required_parameter_tool_error_in_message_list(&init_message_list);
-        if force_non_native_for_invalid_tool_args {
-            warn!(
-                conversation_id,
-                "detected missing required parameter tool error in history; forcing non-native regenerate"
-            );
-        }
-
         let client = genai_client::create_client_with_config(
             Some((&app_handle_clone, conversation_id)),
             &crate::api::copilot_token_manager::prepare_provider_configs(
@@ -3530,10 +3483,7 @@ pub async fn regenerate_ai(
             &_config_feature_map,
         )?;
 
-        // 动态判断是否有可用的工具
-        let has_available_tools = is_native_toolcall
-            && !mcp_info.enabled_servers.is_empty()
-            && !force_non_native_for_invalid_tool_args;
+        let has_available_tools = native_tools_available(&mcp_info);
 
         let capture = crate::api::ai::config::stream_capture(
             stream, &regenerate_provider_api_type, &regenerate_model_request_mode,
@@ -3556,7 +3506,6 @@ pub async fn regenerate_ai(
             provider_api_type = %regenerate_provider_api_type,
             accumulate = capture.accumulate,
             capture_reasoning_content = capture.reasoning,
-            force_non_native_for_invalid_tool_args,
             "chat configuration (regenerate)"
         );
 
