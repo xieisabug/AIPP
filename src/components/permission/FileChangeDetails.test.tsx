@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AcpPermissionDialog, type AcpPermissionRequest, OperationPermissionDialog } from "../OperationPermissionDialog";
@@ -37,7 +38,8 @@ describe("file permission review", () => {
         expect(decide.mock.calls).toEqual([["change-1", "once", false]]);
     });
 
-    it("navigates a complete batch, expands a long hunk and approves the original request once", () => {
+    it("navigates a complete batch, expands a long hunk and approves the original request once", async () => {
+        const user = userEvent.setup();
         const decide = vi.fn();
         const parameters = JSON.stringify({ files: [
             { path: "/a/readme.md", edits: [
@@ -52,16 +54,18 @@ describe("file permission review", () => {
         expect(screen.getByText("−4 行")).toBeVisible();
         expect(screen.getByLabelText("上一处修改")).toBeDisabled();
         fireEvent.click(screen.getByLabelText("下一处修改"));
-        expect(screen.getByLabelText("选择修改位置")).toHaveDisplayValue("第 14 行");
+        expect(screen.getByLabelText("选择修改位置")).toHaveTextContent("第 14 行");
         expect(screen.getByText("B")).toBeVisible();
-        fireEvent.change(screen.getByLabelText("选择修改位置"), { target: { value: "2" } });
+        await user.click(screen.getByLabelText("选择修改位置"));
+        await user.click(await screen.findByRole("option", { name: "修改 3" }));
         expect(screen.queryByText("新增13")).toBeNull();
         fireEvent.click(screen.getByText("展开剩余 11 行"));
         expect(screen.getByText("新增13")).toBeVisible();
         fireEvent.click(screen.getByLabelText("下一处修改"));
         expect(screen.getByText("删除本行")).toBeVisible();
         expect(screen.getByLabelText("下一处修改")).toBeDisabled();
-        fireEvent.change(screen.getByLabelText("选择文件"), { target: { value: "/a/readme.md" } });
+        await user.click(screen.getByLabelText("选择文件"));
+        await user.click(await screen.findByRole("option", { name: /readme\.md/ }));
         expect(screen.getByText("1 / 4")).toBeVisible();
         expect(decide).not.toHaveBeenCalled();
         fireEvent.click(screen.getByText("允许全部 4 处"));
@@ -88,14 +92,17 @@ describe("file permission review", () => {
         expect(screen.getByText("remove")).toBeVisible();
     });
 
-    it("distinguishes same-name files and keeps a risk warning in view", () => {
+    it("distinguishes same-name files and keeps a risk warning in view", async () => {
+        const user = userEvent.setup();
         const parameters = JSON.stringify({ edits: ["/left/a.ts", "/right/a.ts"].map(path => ({
             path, oldText: "before", newText: "after",
         })) });
         const review = { verdict: "risky", reason: "需人工确认（安全概率 55% 低于阈值 90%，用户授权 22% 低于阈值 90%，分类：对外或持久化变更操作）" };
         render(<AcpPermissionDialog request={{ ...request, agent_kind: "pi", title: "允许 Pi 使用 edit", parameters, review }} isOpen onDecision={vi.fn()} />);
+        await user.click(screen.getByLabelText("选择文件"));
         expect(screen.getByRole("option", { name: "/left/a.ts · 1 处" })).toBeInTheDocument();
         expect(screen.getByRole("option", { name: "/right/a.ts · 1 处" })).toBeInTheDocument();
+        await user.keyboard("{Escape}");
         expect(screen.getByRole("status")).toHaveTextContent(review.reason);
     });
 

@@ -1,3 +1,4 @@
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { newWorkspaceDirectories, selectWorkspaceDirectories, workspaceAddMessage } from "@/utils/workspaceDirectories";
@@ -1210,7 +1211,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                             ) : forkWorktrees.length === 0 ? (
                                 <p className="text-xs text-muted-foreground py-2">暂无可用工作树，请先新建一个。</p>
                             ) : (
-                                <div className="max-h-44 space-y-1 overflow-y-auto rounded-md border p-1.5">
+                                <RadioGroup aria-label="选择工作树" value={selectedForkWorktreePath} onValueChange={setSelectedForkWorktreePath} className="max-h-44 gap-1 overflow-y-auto rounded-md border p-1.5">
                                     {forkWorktrees.map((wt) => (
                                         <label
                                             key={wt.path}
@@ -1219,13 +1220,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                                                 selectedForkWorktreePath === wt.path && "bg-muted",
                                             )}
                                         >
-                                            <input
-                                                type="radio"
-                                                name="fork-worktree"
-                                                className="mt-0.5"
-                                                checked={selectedForkWorktreePath === wt.path}
-                                                onChange={() => setSelectedForkWorktreePath(wt.path)}
-                                            />
+                                            <RadioGroupItem className="mt-0.5" value={wt.path} />
                                             <span className="min-w-0 flex-1">
                                                 <span className="flex items-center gap-1.5 font-medium">
                                                     <span className="truncate">{wt.branch || (wt.is_main ? "主仓库" : "分离 HEAD")}</span>
@@ -1239,7 +1234,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                                             </span>
                                         </label>
                                     ))}
-                                </div>
+                                </RadioGroup>
                             )}
                         </div>
 

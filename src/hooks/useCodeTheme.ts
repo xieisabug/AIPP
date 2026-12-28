@@ -91,3 +91,14 @@ export const useCodeTheme = () => {
         availableThemes: AVAILABLE_CODE_THEMES
     };
 };
+
+export function withCurrentCodeThemeOption(
+    options: Array<{ value: string; label: string }>,
+    current: string | undefined,
+): Array<{ value: string; label: string }> {
+    if (!current || options.some((option) => option.value === current)) {
+        return options;
+    }
+    const known = AVAILABLE_CODE_THEMES.find((theme) => theme.id === current);
+    return [{ value: current, label: known ? known.name : current }, ...options];
+}

@@ -281,7 +281,7 @@ function useDismissSuggestion(formRef: React.RefObject<HTMLFormElement | null>, 
             }
             formRef.current?.querySelector("textarea")?.focus({ preventScroll: true });
             const frames = prefersReducedMotion()
-                ? [{ boxShadow: "0 0 0 2px var(--ring)" }, { boxShadow: "none" }]
+                ? [{ boxShadow: "0 0 0 2px hsl(var(--ring))" }, { boxShadow: "none" }]
                 : [0, -5, 4, -3, 2, 0].map(x => ({ translate: `${x}px 0` }));
             panel?.animate?.(frames, { duration: 280, easing: "ease-in-out" });
         };

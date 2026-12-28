@@ -1,3 +1,4 @@
+import { shouldHandleConversationRequest } from "./conversationRequest";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -38,23 +39,6 @@ function isStaleOperationPermissionError(message: string) {
         message.includes("Permission request not found or already resolved") ||
         message.includes("Permission request receiver dropped before resolution")
     );
-}
-
-function shouldHandleConversationRequest(
-    requestConversationId: number | undefined,
-    conversationId?: number,
-    conversationIds?: number[]
-) {
-    if (requestConversationId === undefined) {
-        return true;
-    }
-    if (conversationIds && conversationIds.length > 0) {
-        return conversationIds.includes(requestConversationId);
-    }
-    if (conversationId !== undefined) {
-        return requestConversationId === conversationId;
-    }
-    return true;
 }
 
 interface UsePermissionRequestQueueOptions extends UseOperationPermissionOptions {

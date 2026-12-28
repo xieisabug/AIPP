@@ -1,3 +1,4 @@
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Bookmark } from "lucide-react";
@@ -61,10 +62,11 @@ export function ShellGrantApproval({ callId, allow, disabled, children }: {
         <pre className="whitespace-pre-wrap break-all rounded bg-muted p-2 font-mono text-foreground">{preview.command}</pre>
         <div className="break-all">{preview.shell} · {preview.background ? "后台" : "前台"} · {preview.timeout} 毫秒 · 启动目录 {preview.cwd}</div>
         <p className="text-muted-foreground">命令、Shell、启动目录或运行参数变化后重新审核。脚本内容可能变化，不会校验脚本文件。</p>
-        <label className="flex items-center gap-2"><input type="radio" name={group} checked={!persistent}
-            disabled={busy} onChange={() => setPersistent(false)} />仅本会话，退出应用后失效</label>
-        {!preview.butler && <label className="flex items-center gap-2"><input type="radio" name={group}
-            disabled={busy} checked={persistent} onChange={() => setPersistent(true)} />此助手在本机的所有普通聊天，直到撤销</label>}
+        <RadioGroup name={group} disabled={busy} value={persistent ? "assistant" : "session"}
+            onValueChange={value => setPersistent(value === "assistant")} aria-label="命令授权范围">
+            <label className="flex items-center gap-2"><RadioGroupItem value="session" />仅本会话，退出应用后失效</label>
+            {!preview.butler && <label className="flex items-center gap-2"><RadioGroupItem value="assistant" />此助手在本机的所有普通聊天，直到撤销</label>}
+        </RadioGroup>
         {error && <p role="alert" className="text-destructive">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => {

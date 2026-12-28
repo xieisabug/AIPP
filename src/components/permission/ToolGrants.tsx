@@ -1,3 +1,5 @@
+import { Checkbox } from "@/components/ui/checkbox";
+import { OptionSelect } from "@/components/ui/OptionSelect";
 import {CommandRules} from "../schedule/CommandRules";
 import { ShellGrants } from "./ShellGrants";
 import {useIsMobilePlatform} from "@/hooks/use-platform";
@@ -86,7 +88,6 @@ export function ToolGrantsButton(scope: Scope) {
     </>;
 }
 
-const selectStyle = "h-9 max-sm:h-11 w-full min-w-0 rounded-md border bg-background px-2 text-sm";
 type Condition = { name: string; type: string; value: string };
 function matchingValues(rows: Condition[]) {
     const values = new Map<string, string | number | boolean>();
@@ -111,14 +112,14 @@ function ParameterLimits({ fields, rows, update }: { fields: string[]; rows: Con
         <datalist id={id}>{fields.map(name => <option key={name} value={name} />)}</datalist>
         {rows.map((row, i) => <div key={i} className="mb-2 grid grid-cols-[minmax(0,1fr)_5rem_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_5rem_minmax(0,1.3fr)_auto]">
             <Input aria-label="参数名" placeholder="参数名" list={id} value={row.name} onChange={e => patch(i, { name: e.target.value })} />
-            <select className={selectStyle} aria-label="参数类型" value={row.type}
-                onChange={e => patch(i, { type: e.target.value, value: e.target.value === "boolean" ? "true" : "" })}>
-                <option value="string">文本</option><option value="number">数字</option><option value="boolean">布尔值</option>
-            </select>
+            <OptionSelect className="px-2" aria-label="参数类型" value={row.type}
+                onValueChange={value => patch(i, { type: value, value: value === "boolean" ? "true" : "" })}
+                options={[{ value: "string", label: "文本" }, { value: "number", label: "数字" }, { value: "boolean", label: "布尔值" }]}
+            />
             <div className="col-span-full row-start-2 min-w-0 sm:col-auto sm:row-auto">
-                {row.type === "boolean" ? <select className={selectStyle} aria-label="参数值" value={row.value} onChange={e => patch(i, { value: e.target.value })}>
-                    <option value="true">是</option><option value="false">否</option>
-                </select> : <Input aria-label="参数值" placeholder="精确值" type={row.type === "number" ? "number" : "text"}
+                {row.type === "boolean" ? <OptionSelect className="px-2" aria-label="参数值" value={row.value} onValueChange={value => patch(i, { value })}
+                      options={[{ value: "true", label: "是" }, { value: "false", label: "否" }]}
+                  /> : <Input aria-label="参数值" placeholder="精确值" type={row.type === "number" ? "number" : "text"}
                     value={row.value} onChange={e => patch(i, { value: e.target.value })} />}
             </div>
             <Button type="button" variant="ghost" size="icon" className="max-sm:size-11" aria-label="移除条件" onClick={() => update(rows.filter((_, n) => n !== i))}><X /></Button>
@@ -258,27 +259,25 @@ function GrantDialog({ scope, initial, close, pending }: {
                 </>}
                 {data && mode !== "manage" && <>
                     <div className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2">
-                        <label>助手<select aria-label="助手" className={selectStyle} value={assistant ?? ""} disabled={!!assistantId || !!taskId || !!edit}
-                            onChange={e => { setAssistant(Number(e.target.value)); setChosen([]); setConditions([]); }}>
-                            <option value="">选择助手</option>
-                            {data.assistants.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
-                        </select></label>
-                        <label>应用连接<select aria-label="应用连接" className={selectStyle} value={server ?? ""} disabled={!!serverId || !!edit}
-                            onChange={e => { setServer(Number(e.target.value)); setChosen([]); setConditions([]); }}>
-                            <option value="">选择连接</option>
-                            {data.servers.filter(s => s.tools.length || s.id === server).map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                        </select></label>
+                        <label>助手<OptionSelect aria-label="助手" className="px-2" value={assistant ?? ""} disabled={!!assistantId || !!taskId || !!edit}
+                            onValueChange={value => { setAssistant(value ? Number(value) : undefined); setChosen([]); setConditions([]); }}
+                            options={[{ value: "", label: "选择助手" }, ...data.assistants.map(a => ({ value: a.id, label: a.name }))]}
+                        /></label>
+                        <label>应用连接<OptionSelect aria-label="应用连接" className="px-2" value={server ?? ""} disabled={!!serverId || !!edit}
+                            onValueChange={value => { setServer(value ? Number(value) : undefined); setChosen([]); setConditions([]); }}
+                            options={[{ value: "", label: "选择连接" }, ...data.servers.filter(s => s.tools.length || s.id === server).map(s => ({ value: s.id, label: s.name }))]}
+                        /></label>
                     </div>
                     {(!data.servers.some(s => s.tools.length) || (server && !tools.length)) && <p>没有可用工具，请先连接应用并启用工具。</p>}
                     {tools.length>0 && <div className="divide-y rounded-lg border">
                         {(mode === "single" ? selected : tools).map(t => {
                             const exists = !edit && rules.some(r => r.assistant_id === assistant && r.server_id === server && !r.conversation_id && r.tool === t.name);
                             return <label key={t.name} className="flex min-h-11 cursor-pointer items-start gap-2 p-3">
-                                <input className="mt-1 size-4 shrink-0 accent-primary" type="checkbox" checked={chosen.includes(t.name)}
+                                <Checkbox className="mt-1 size-4 shrink-0" checked={chosen.includes(t.name)}
                                     disabled={exists || mode === "single" || pending?.target.tool === t.name || conditions.length > 0}
-                                    onChange={e => {
+                                    onCheckedChange={next => {
                                         setConditions([]);
-                                        setChosen(e.target.checked ? [...chosen, t.name] : chosen.filter(n => n !== t.name));
+                                        setChosen(next === true ? [...chosen, t.name] : chosen.filter(n => n !== t.name));
                                     }} />
                                 <span className="min-w-0 break-words"><span className="font-medium">{t.name}</span>
                                     {exists && <span className="ml-2 text-xs text-muted-foreground">已有规则，请在管理中编辑</span>}

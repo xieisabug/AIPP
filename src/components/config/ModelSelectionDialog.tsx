@@ -134,14 +134,14 @@ const ModelSelectionDialog: React.FC<ModelSelectionDialogProps> = ({
 
                         {/* 缺失模型提醒 */}
                         {modelData.missing_models.length > 0 && (
-                            <div className="shrink-0 rounded-lg border border-orange-200 bg-orange-50/80 p-3 dark:border-orange-800 dark:bg-orange-900/20">
-                                <div className="mb-1.5 flex items-center gap-2 text-xs font-medium text-orange-800 dark:text-orange-200">
+                            <div className="shrink-0 rounded-lg border border-status-warning/30 bg-status-warning/10 p-3">
+                                <div className="mb-1.5 flex items-center gap-2 text-xs font-medium text-status-warning">
                                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                                     以下模型未找到，将自动删除
                                 </div>
                                 <div className="flex flex-wrap gap-1">
                                     {modelData.missing_models.map((model, index) => (
-                                        <Badge key={index} variant="outline" className="border-orange-300 text-xs text-orange-700 dark:border-orange-700 dark:text-orange-300">
+                                        <Badge key={index} variant="outline" className="border-status-warning/40 text-xs text-status-warning">
                                             {model}
                                         </Badge>
                                     ))}

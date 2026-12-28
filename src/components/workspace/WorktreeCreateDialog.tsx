@@ -1,3 +1,4 @@
+import { OptionSelect } from "@/components/ui/OptionSelect";
 import React, { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -254,23 +255,24 @@ export const WorktreeCreateDialog: React.FC<WorktreeCreateDialogProps> = ({
                                                 ) : null}
                                             </label>
                                             {state.checked && m.multi_workspace ? (
-                                                <select
+                                                <OptionSelect aria-label="工作区加入方式"
                                                     className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px]"
                                                     value={state.mode}
                                                     disabled={creating}
-                                                    onChange={(e) =>
+                                                    onValueChange={value =>
                                                         setMemberModes((prev) => ({
                                                             ...prev,
                                                             [m.member_id]: {
                                                                 ...state,
-                                                                mode: e.target.value as "replace_slot" | "add_additional",
+                                                                mode: value as "replace_slot" | "add_additional",
                                                             },
                                                         }))
                                                     }
-                                                >
-                                                    <option value="replace_slot">替换该仓库目录</option>
-                                                    <option value="add_additional">作为附加工作区加入</option>
-                                                </select>
+                                                    options={[
+                                                        { value: "replace_slot", label: "替换该仓库目录" },
+                                                        { value: "add_additional", label: "作为附加工作区加入" },
+                                                    ]}
+                                                />
                                             ) : null}
                                         </div>
                                     );

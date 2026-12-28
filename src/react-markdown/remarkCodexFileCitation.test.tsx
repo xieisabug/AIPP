@@ -98,11 +98,11 @@ describe("remarkCodexFileCitation", () => {
         expect(link.querySelector("svg")).toHaveClass("lucide-file-text");
         fireEvent.click(link);
         expect(await screen.findByRole("dialog", { name: "a_b_report.md" })).toBeVisible();
-        expect(invoke).toHaveBeenCalledWith("prepare_chat_text_file_preview", {
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("prepare_chat_text_file_preview", {
             path: "C:/work_dir/my_notes/a_b_report.md",
             conversationId: 12,
             language: "markdown",
-        });
+        }));
     });
 
     it("should support bracket labels, line ranges, and multiple citations in one paragraph", () => {

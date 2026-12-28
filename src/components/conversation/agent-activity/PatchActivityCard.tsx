@@ -8,7 +8,7 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import type { AgentActivityEvent } from "@/data/Conversation";
-import { useTheme } from "@/hooks/useTheme";
+import { useResolvedTheme } from "@/hooks/useResolvedTheme";
 import { cn } from "@/utils/utils";
 import { AgentActivityShell } from "./AgentActivityShell";
 import { activitySource, isOperationActivity } from "./activitySource";
@@ -68,7 +68,7 @@ function kindVariant(kind: string): "default" | "secondary" | "destructive" {
 export function PatchActivityCard({ activity }: PatchActivityCardProps) {
   const metadata = (activity.metadata ?? {}) as PatchMetadata;
   const changes = metadata.changes ?? [];
-  const { resolvedTheme } = useTheme();
+  const resolvedTheme = useResolvedTheme();
 
   return (
     <AgentActivityShell

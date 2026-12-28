@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/checkbox";
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
@@ -91,8 +92,8 @@ export default function LocalMcpConnect({ app, connection, names, onConnected, o
                 </Button>)}
             </div>}
             <p>确认后将从 npm 官方源下载并在本机运行此程序。程序可访问当前用户有权读取的本机文件。</p>
-            {app.plugin_source && <label className="flex items-center gap-2"><input type="checkbox" checked={skill} disabled={!!busy}
-                onChange={e => setSkill(e.target.checked)} />同时安装配套技能</label>}
+            {app.plugin_source && <label className="flex items-center gap-2"><Checkbox checked={skill} disabled={!!busy}
+                onCheckedChange={next => setSkill(next === true)} />同时安装配套技能</label>}
         </>}
         {connected && <p>应用已连接</p>}
         {busy && <p role="status" className="flex items-center gap-2"><Loader2 className="size-4 animate-spin" />{busy}</p>}

@@ -1,3 +1,4 @@
+import { ExportFormatPicker, type ExportFormat } from "@/components/conversation/ExportFormatPicker";
 import { useState, useEffect, useCallback } from "react";
 import {
     Dialog,
@@ -14,7 +15,7 @@ import { conversationExportService } from "@/services/conversationExportService"
 import { usePlatform } from "@/hooks/use-platform";
 import type { ConversationExportOptions } from "@/utils/exportFormatters";
 import type { ExportData } from "@/utils/exportFormatters";
-import { Loader2, FileText, FileImage, File, FileType, Download, RotateCcw } from "lucide-react";
+import { Loader2, Download, RotateCcw } from "lucide-react";
 import { getErrorMessage } from "@/utils/error";
 
 interface ConversationExportDialogProps {
@@ -42,7 +43,7 @@ const ConversationExportDialog: React.FC<ConversationExportDialogProps> = ({
     const open = externalOpen !== undefined ? externalOpen : internalOpen;
     const setOpen = onExternalOpenChange || setInternalOpen;
     const [loading, setLoading] = useState(false);
-    const [exporting, setExporting] = useState<string | null>(null);
+    const [exporting, setExporting] = useState<ExportFormat | null>(null);
     const [exportData, setExportData] = useState<ExportData | null>(null);
     const [options, setOptions] = useState<ConversationExportOptions>(defaultOptions);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -88,7 +89,7 @@ const ConversationExportDialog: React.FC<ConversationExportDialogProps> = ({
 
     // 导出处理函数
     const handleExport = useCallback(
-        async (format: "markdown" | "pdf" | "png" | "word") => {
+        async (format: ExportFormat) => {
             if (!exportData) return;
 
             setExporting(format);
@@ -273,63 +274,7 @@ const ConversationExportDialog: React.FC<ConversationExportDialogProps> = ({
                     {!loading && exportData && (
                         <div className="space-y-2.5">
                             <h4 className="text-xs font-medium text-muted-foreground">导出格式</h4>
-                            <div className="grid grid-cols-4 gap-2">
-                                <Button
-                                    variant="outline"
-                                    onClick={() => handleExport("markdown")}
-                                    disabled={isExporting}
-                                    className="flex h-auto flex-col items-center gap-1 py-3"
-                                >
-                                    {exporting === "markdown" ? (
-                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                    ) : (
-                                        <FileText className="h-4 w-4" />
-                                    )}
-                                    <span className="text-xs">Markdown</span>
-                                </Button>
-
-                                <Button
-                                    variant="outline"
-                                    onClick={() => handleExport("word")}
-                                    disabled={isExporting}
-                                    className="flex h-auto flex-col items-center gap-1 py-3"
-                                >
-                                    {exporting === "word" ? (
-                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                    ) : (
-                                        <FileType className="h-4 w-4" />
-                                    )}
-                                    <span className="text-xs">Word</span>
-                                </Button>
-
-                                <Button
-                                    variant="outline"
-                                    onClick={() => handleExport("pdf")}
-                                    disabled={isExporting}
-                                    className="flex h-auto flex-col items-center gap-1 py-3"
-                                >
-                                    {exporting === "pdf" ? (
-                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                    ) : (
-                                        <File className="h-4 w-4" />
-                                    )}
-                                    <span className="text-xs">{platform === "android" ? "打印 / PDF" : "PDF"}</span>
-                                </Button>
-
-                                <Button
-                                    variant="outline"
-                                    onClick={() => handleExport("png")}
-                                    disabled={isExporting}
-                                    className="flex h-auto flex-col items-center gap-1 py-3"
-                                >
-                                    {exporting === "png" ? (
-                                        <Loader2 className="h-4 w-4 animate-spin" />
-                                    ) : (
-                                        <FileImage className="h-4 w-4" />
-                                    )}
-                                    <span className="text-xs">图片</span>
-                                </Button>
-                            </div>
+                            <ExportFormatPicker android={platform === "android"} exporting={exporting} onExport={handleExport} />
                             {platform === "android" ? (
                                 <p className="text-xs text-muted-foreground">
                                     PDF 通过系统打印生成，请在打印界面选择“保存为 PDF”；是否生成以系统界面为准。

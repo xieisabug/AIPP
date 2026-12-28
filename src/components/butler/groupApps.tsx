@@ -1,3 +1,5 @@
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Checkbox } from "@/components/ui/checkbox";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -177,10 +179,10 @@ function ComposerDialog({ groupId, plugin, members, close }: { groupId: number; 
                     <Button variant="outline" size="sm" disabled={options.length >= 30} onClick={() => setOptions([...options, ""])}>添加选项</Button>
                 </fieldset>}
                 <fieldset className="space-y-2"><legend className="text-sm">参与成员</legend>
-                    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={participants.length === members.length}
-                        onChange={e => setSelected(e.target.checked ? members.map(m => m.id) : [])} />所有人</label>
-                    {members.map(m => <label key={m.id} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={selected.includes(m.id)}
-                        onChange={e => setSelected(e.target.checked ? [...selected, m.id] : selected.filter(id => id !== m.id))} />{m.name}</label>)}
+                    <label className="flex items-center gap-2 text-sm"><Checkbox checked={participants.length === members.length}
+                        onCheckedChange={next => setSelected(next === true ? members.map(m => m.id) : [])} />所有人</label>
+                    {members.map(m => <label key={m.id} className="flex items-center gap-2 text-sm"><Checkbox checked={selected.includes(m.id)}
+                        onCheckedChange={next => setSelected(next === true ? [...selected, m.id] : selected.filter(id => id !== m.id))} />{m.name}</label>)}
                 </fieldset>
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             </CompactDialogBody>
@@ -322,8 +324,9 @@ function UserResponse({ options, value, save }: { options: string[]; value: stri
         e.preventDefault(); setSaving(true);
         try { await save(draft); } catch (reason) { report(reason); } finally { setSaving(false); }
     }}>
-        {options.length ? options.map(o => <label key={o} className="flex gap-2"><input type="radio" checked={draft === o}
-            onChange={() => setDraft(o)} />{o}</label>) : <Textarea aria-label="我的答复" value={draft} onChange={e => setDraft(e.target.value)} />}
+        {options.length ? <RadioGroup value={draft} onValueChange={setDraft} aria-label="我的答复">
+            {options.map(o => <label key={o} className="flex gap-2"><RadioGroupItem value={o} />{o}</label>)}
+        </RadioGroup> : <Textarea aria-label="我的答复" value={draft} onChange={e => setDraft(e.target.value)} />}
         <Button type="submit" size="sm" disabled={saving || !draft.trim() || draft === value}>提交</Button>
     </form>;
 }

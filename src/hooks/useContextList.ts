@@ -1,3 +1,5 @@
+import type { PreviewFileRequest } from "@/components/InlineInteractionCards";
+import { parsePreviewFiles, parsePreviewFileRequestId } from "./previewFileParsing";
 import { inferLanguageFromPath } from "@/utils/fileLanguage";
 import { deepSeekWebContextId, readWebReport } from '@/utils/deepSeekWeb';
 import { useEffect, useMemo, useState } from 'react';
@@ -57,19 +59,7 @@ interface ParsedToolResult {
     json?: unknown;
 }
 
-interface PreviewFileContextFile {
-    title: string;
-    type: string;
-    content?: string;
-    url?: string;
-    language?: string;
-    description?: string;
-}
-
-interface ParsedPreviewFileRequest {
-    files: PreviewFileContextFile[];
-    viewMode?: string;
-}
+type PreviewFileContextFile = PreviewFileRequest["files"][number];
 
 const pathSegments = (value: string): string[] => value.split(/[\\/]+/).filter((part) => part.length > 0);
 
@@ -107,86 +97,6 @@ const parseSearchResultItems = (rawResult: string): SearchResultItem[] | undefin
                 rank: typeof item?.rank === 'number' ? item.rank : undefined,
             }))
             .filter((item: SearchResultItem) => item.title && item.url);
-    } catch {
-        return undefined;
-    }
-};
-
-const normalizePreviewFiles = (raw: unknown): PreviewFileContextFile[] => {
-    if (!Array.isArray(raw)) return [];
-    return raw
-        .map((item): PreviewFileContextFile | null => {
-            if (!item || typeof item !== 'object') return null;
-            const record = item as Record<string, unknown>;
-            const title = typeof record.title === 'string' ? record.title.trim() : '';
-            const type = typeof record.type === 'string' ? record.type.trim() : '';
-            if (!title || !type) return null;
-
-            return {
-                title,
-                type,
-                content: typeof record.content === 'string' ? record.content : undefined,
-                url: typeof record.url === 'string' ? record.url : undefined,
-                language: typeof record.language === 'string' ? record.language : undefined,
-                description: typeof record.description === 'string' ? record.description : undefined,
-            };
-        })
-        .filter((item): item is PreviewFileContextFile => item !== null);
-};
-
-const parsePreviewFileRequest = (parameters?: string): ParsedPreviewFileRequest | undefined => {
-    if (!parameters) return undefined;
-    try {
-        const parsed = JSON.parse(parameters);
-        if (!parsed || typeof parsed !== 'object') return undefined;
-        const record = parsed as Record<string, unknown>;
-        const files = normalizePreviewFiles(record.files);
-        if (files.length === 0) return undefined;
-        const viewMode =
-            typeof record.viewMode === 'string'
-                ? record.viewMode
-                : typeof record.view_mode === 'string'
-                    ? record.view_mode
-                    : undefined;
-        return { files, viewMode };
-    } catch {
-        return undefined;
-    }
-};
-
-const extractRequestIdFromNode = (node: unknown): string | undefined => {
-    if (!node) return undefined;
-    if (typeof node === 'string') {
-        try {
-            return extractRequestIdFromNode(JSON.parse(node));
-        } catch {
-            return undefined;
-        }
-    }
-    if (Array.isArray(node)) {
-        for (const item of node) {
-            const requestId = extractRequestIdFromNode(item);
-            if (requestId) return requestId;
-        }
-        return undefined;
-    }
-    if (typeof node !== 'object') return undefined;
-
-    const record = node as Record<string, unknown>;
-    if (typeof record.request_id === 'string' && record.request_id.trim()) {
-        return record.request_id.trim();
-    }
-    return (
-        extractRequestIdFromNode(record.json) ||
-        extractRequestIdFromNode(record.content) ||
-        extractRequestIdFromNode(record.result)
-    );
-};
-
-const parsePreviewFileRequestId = (rawResult?: string): string | undefined => {
-    if (!rawResult) return undefined;
-    try {
-        return extractRequestIdFromNode(JSON.parse(rawResult));
     } catch {
         return undefined;
     }
@@ -703,12 +613,12 @@ export function useContextList({
             }
 
             if (contextType === 'preview_file') {
-                const parsedPreviewFile = parsePreviewFileRequest(toolCall.parameters);
+                const parsedPreviewFile = parsePreviewFiles(toolCall.parameters);
                 if (!parsedPreviewFile) return;
 
                 const displayName = buildPreviewFileDisplayName(parsedPreviewFile.files);
                 const details = buildPreviewFileDetails(parsedPreviewFile.files) || toolCall.tool_name;
-                const requestId = parsePreviewFileRequestId(toolCall.result);
+                const requestId = parsePreviewFileRequestId(toolCall.result) ?? undefined;
                 const firstPath = parsedPreviewFile.files.find((file) => file.url?.trim())?.url;
                 const directory = getPathDirectory(firstPath);
                 const fileNames = parsedPreviewFile.files

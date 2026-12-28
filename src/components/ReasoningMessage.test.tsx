@@ -1,3 +1,4 @@
+import userEvent from "@testing-library/user-event";
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -101,4 +102,16 @@ describe("ReasoningMessage rendering cost", () => {
         expect(parseCustomTags).toHaveBeenCalledWith(content);
         expect(screen.getByTestId("reasoning-markdown")).toHaveTextContent(parsed);
     });
+});
+
+it("should allow keyboard activation of the themed collapsed reasoning", async () => {
+    const toggle = vi.fn();
+    render(<ReasoningMessage message={createReasoningMessage()} displayedContent="detail"
+        isReasoningExpanded={false} onToggleReasoningExpand={toggle} />);
+    const button = screen.getByRole("button", { name: /思考完成/ });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    expect(button.closest('[data-message-type="reasoning"]')).toHaveClass("bg-muted");
+    button.focus();
+    await userEvent.setup().keyboard("{Enter}");
+    expect(toggle).toHaveBeenCalledTimes(1);
 });

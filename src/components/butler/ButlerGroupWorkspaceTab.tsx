@@ -1,3 +1,4 @@
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
@@ -579,7 +580,7 @@ export const ButlerGroupWorkspaceTab: React.FC<ButlerGroupWorkspaceTabProps> = (
                                                     </span>
                                                 ) : null}
                                                 {card.dirty_files > 0 ? (
-                                                    <span className="text-amber-600 dark:text-amber-400">
+                                                    <span className="text-status-warning">
                                                         {card.dirty_files} 项未提交
                                                     </span>
                                                 ) : null}
@@ -633,7 +634,7 @@ export const ButlerGroupWorkspaceTab: React.FC<ButlerGroupWorkspaceTabProps> = (
                                                             <GripVertical className="h-3 w-3 text-muted-foreground/70 shrink-0" />
                                                             {chip.is_running ? (
                                                                 <span
-                                                                    className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"
+                                                                    className="h-1.5 w-1.5 rounded-full bg-status-positive animate-pulse shrink-0"
                                                                     title="正在回复中，切换后下一轮生效"
                                                                 />
                                                             ) : null}
@@ -644,7 +645,7 @@ export const ButlerGroupWorkspaceTab: React.FC<ButlerGroupWorkspaceTabProps> = (
                                                                 </span>
                                                             ) : null}
                                                             {chip.pending_next_turn ? (
-                                                                <span className="rounded bg-amber-500/15 px-1 text-[10px] text-amber-700 dark:text-amber-300">
+                                                                <span className="rounded bg-status-warning/15 px-1 text-[10px] text-status-warning">
                                                                     下一轮
                                                                 </span>
                                                             ) : null}
@@ -841,17 +842,12 @@ export const ButlerGroupWorkspaceTab: React.FC<ButlerGroupWorkspaceTabProps> = (
                                 <div className="space-y-1.5">
                                     <div className="font-medium">操作方式</div>
                                     {dropConfirm.drag.multiWorkspace ? (
-                                        <div className="space-y-1.5">
+                                        <RadioGroup aria-label="工作区加入方式" value={dropConfirm.mode} className="gap-1.5"
+                                            onValueChange={mode => {
+                                                if (mode === "add_additional" || mode === "replace_slot") setDropConfirm({ ...dropConfirm, mode });
+                                            }}>
                                             <label className="flex items-start gap-2 rounded-md border p-2 cursor-pointer hover:bg-muted/40">
-                                                <input
-                                                    type="radio"
-                                                    name="drop-mode"
-                                                    className="mt-0.5"
-                                                    checked={dropConfirm.mode === "add_additional"}
-                                                    onChange={() =>
-                                                        setDropConfirm({ ...dropConfirm, mode: "add_additional" })
-                                                    }
-                                                />
+                                                <RadioGroupItem className="mt-0.5" value="add_additional" />
                                                 <span>
                                                     <span className="font-medium block">作为附加工作区加入（推荐）</span>
                                                     <span className="text-muted-foreground">
@@ -860,15 +856,7 @@ export const ButlerGroupWorkspaceTab: React.FC<ButlerGroupWorkspaceTabProps> = (
                                                 </span>
                                             </label>
                                             <label className="flex items-start gap-2 rounded-md border p-2 cursor-pointer hover:bg-muted/40">
-                                                <input
-                                                    type="radio"
-                                                    name="drop-mode"
-                                                    className="mt-0.5"
-                                                    checked={dropConfirm.mode === "replace_slot"}
-                                                    onChange={() =>
-                                                        setDropConfirm({ ...dropConfirm, mode: "replace_slot" })
-                                                    }
-                                                />
+                                                <RadioGroupItem className="mt-0.5" value="replace_slot" />
                                                 <span>
                                                     <span className="font-medium block">替换当前工作区槽位</span>
                                                     <span className="text-muted-foreground">
@@ -876,9 +864,9 @@ export const ButlerGroupWorkspaceTab: React.FC<ButlerGroupWorkspaceTabProps> = (
                                                     </span>
                                                 </span>
                                             </label>
-                                        </div>
+                                        </RadioGroup>
                                     ) : (
-                                        <div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-amber-700 dark:text-amber-300">
+                                        <div className="rounded-md border border-status-warning/30 bg-status-warning/5 p-2 text-status-warning">
                                             该成员当前驱动仅支持单工作区，确认后将替换其主工作目录。
                                         </div>
                                     )}
@@ -886,7 +874,7 @@ export const ButlerGroupWorkspaceTab: React.FC<ButlerGroupWorkspaceTabProps> = (
                             ) : null}
 
                             {dropConfirm.drag.isRunning ? (
-                                <div className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-amber-700 dark:text-amber-300">
+                                <div className="rounded-md border border-status-warning/30 bg-status-warning/5 p-2 text-status-warning">
                                     该成员正在回复当前轮次，不会中途打断；调整会在下一轮回复时生效。
                                 </div>
                             ) : null}

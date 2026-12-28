@@ -38,6 +38,13 @@
     --font-sans: "AlibabaPuHuiTi", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
+/* 独立状态文字用于普通表面，区别于实底徽章的 --success-foreground。 */
+@theme inline {
+    --color-status-error: hsl(var(--status-error));
+    --color-status-warning: hsl(var(--status-warning));
+    --color-status-positive: hsl(var(--status-positive));
+}
+
 body {
     padding: 0;
     margin: 0;
@@ -166,6 +173,9 @@ body {
 @layer base {
     :root {
         --background: 0 0% 100%;
+        --status-error: 0 73% 42%;
+        --status-warning: 29 90% 34%;
+        --status-positive: 160 82% 26%;
         --foreground: 240 10% 3.9%;
         --card: 0 0% 100%;
         --card-foreground: 240 10% 3.9%;
@@ -204,6 +214,9 @@ body {
 
     .dark {
         --background: 240 10% 3.9%;
+        --status-error: 0 92% 77%;
+        --status-warning: 42 94% 64%;
+        --status-positive: 156 73% 60%;
         --foreground: 0 0% 98%;
         --card: 240 10% 3.9%;
         --card-foreground: 0 0% 98%;
@@ -242,6 +255,9 @@ body {
     /* 新年主题 - 仅覆盖浅色模式 */
     .theme-newyear:not(.dark) {
         --background: 0 20% 99%;
+        --status-error: 0 81% 39%;
+        --status-warning: 26 92% 33%;
+        --status-positive: 154 75% 26%;
         --foreground: 0 55% 22%;
         --card: 0 20% 99%;
         --card-foreground: 0 55% 22%;

@@ -17,8 +17,9 @@ it("keeps the binding on cancel or failure and applies an explicit selection on 
     render(<ArtifactStorageSetting target={target} />);
     const pick = async () => {
         await user.click(await screen.findByRole("button", { name: "更换" }));
-        await screen.findByRole("option", { name: "家庭账本" });
-        await user.selectOptions(screen.getByLabelText("选择数据库"), "shared");
+        await waitFor(() => expect(screen.getByLabelText("选择数据库")).toBeEnabled());
+        await user.click(screen.getByLabelText("选择数据库"));
+        await user.click(await screen.findByRole("option", { name: "家庭账本" }));
     };
     await pick();
     await user.click(screen.getByRole("button", { name: "取消" }));

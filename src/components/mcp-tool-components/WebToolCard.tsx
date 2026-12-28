@@ -1,20 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
     ArrowRight,
-    CheckCircle,
     FileSearch,
     Globe,
-    Loader2,
     Play,
     RotateCcw,
     Search,
     Square,
-    XCircle,
     type LucideIcon,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
-import { Badge } from "@/components/ui/badge";
+import { ToolStatusBadge, useToolCallState } from "./ToolCallStatus";
 import { Button } from "@/components/ui/button";
 import { ShineBorder } from "@/components/magicui/shine-border";
 import { MotionDetails, MotionMetricItem, MotionStatusSlot, MotionToolCard } from "@/components/mcp-tool-components/McpToolMotion";
@@ -62,35 +59,6 @@ const statusLabel = (state: WebToolState, verb: string): string => {
         default:
             return `准备${verb}`;
     }
-};
-
-const StatusBadge: React.FC<{ state: WebToolState; verb: string }> = ({ state, verb }) => {
-    const label = statusLabel(state, verb);
-    if (state === "success") {
-        return (
-            <Badge variant="default" className="flex items-center gap-1 bg-success text-success-foreground border-success-border">
-                <CheckCircle className="h-3 w-3 text-success-foreground" />
-                {label}
-            </Badge>
-        );
-    }
-    if (state === "failed") {
-        return (
-            <Badge variant="destructive" className="flex items-center gap-1">
-                <XCircle className="h-3 w-3" />
-                {label}
-            </Badge>
-        );
-    }
-    if (state === "executing" || state === "streaming") {
-        return (
-            <Badge variant="secondary" className="flex items-center gap-1">
-                <Loader2 className="h-3 w-3 animate-spin" />
-                {label}
-            </Badge>
-        );
-    }
-    return <Badge variant="outline">{label}</Badge>;
 };
 
 export interface WebToolCardProps {
@@ -180,7 +148,7 @@ export const WebToolCard: React.FC<WebToolCardProps> = ({
                 <div className="flex flex-shrink-0 items-center gap-1">
                     <div title={error ?? undefined}>
                         <MotionStatusSlot stateKey={state}>
-                            <StatusBadge state={state} verb={verb} />
+                            <ToolStatusBadge state={state} label={statusLabel(state, verb)} />
                         </MotionStatusSlot>
                     </div>
                     {actions}
@@ -236,22 +204,7 @@ export function useWebToolCall(props: McpToolComponentProps, logTag: string) {
     const [localError, setLocalError] = useState<string | null>(props.error ?? null);
     const [createdCallId, setCreatedCallId] = useState<number | null>(null);
 
-    const matchedStateByLlmCallId = useMemo(() => {
-        if (!props.mcpToolCallStates || !props.llmCallId || props.callId) {
-            return undefined;
-        }
-        for (const state of props.mcpToolCallStates.values()) {
-            if (state.llm_call_id === props.llmCallId) {
-                return state;
-            }
-        }
-        return undefined;
-    }, [props.mcpToolCallStates, props.llmCallId, props.callId]);
-
-    const effectiveCallId = props.callId ?? createdCallId ?? matchedStateByLlmCallId?.call_id ?? null;
-    const stateOverride = effectiveCallId && props.mcpToolCallStates
-        ? props.mcpToolCallStates.get(effectiveCallId)
-        : matchedStateByLlmCallId;
+    const { effectiveCallId, stateOverride } = useToolCallState(props, createdCallId);
     const isStreamingPlaceholder = Boolean(props.isStreaming && !stateOverride?.status);
     const state: WebToolState = stateOverride?.status ?? (props.isStreaming ? "streaming" : localState);
     const result = stateOverride?.result ?? props.currentToolCall?.result;

@@ -1,3 +1,4 @@
+import { ExportFormatPicker, type ExportFormat } from "@/components/conversation/ExportFormatPicker";
 import { useState, useCallback } from "react";
 import {
     Dialog,
@@ -6,11 +7,10 @@ import {
     CompactDialogBody,
     DialogTrigger,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
 import IconButton from "../IconButton";
 import { conversationExportService } from "@/services/conversationExportService";
 import { usePlatform } from "@/hooks/use-platform";
-import { Loader2, FileText, FileImage, File, FileType, Download } from "lucide-react";
+import { Download } from "lucide-react";
 
 interface MessageExportDialogProps {
     messageId?: number;
@@ -34,7 +34,7 @@ const MessageExportDialog: React.FC<MessageExportDialogProps> = ({
     const [uncontrolledOpen, setOpen] = useState(false);
     const open = controlledOpen ?? uncontrolledOpen;
     const platform = usePlatform();
-    const [exporting, setExporting] = useState<string | null>(null);
+    const [exporting, setExporting] = useState<ExportFormat | null>(null);
 
     const handleOpenChange = useCallback(
         (value: boolean) => {
@@ -45,7 +45,7 @@ const MessageExportDialog: React.FC<MessageExportDialogProps> = ({
     );
 
     const handleExport = useCallback(
-        async (format: "markdown" | "pdf" | "png" | "word") => {
+        async (format: ExportFormat) => {
             setExporting(format);
             try {
                 let exportSucceeded = false;
@@ -114,63 +114,7 @@ const MessageExportDialog: React.FC<MessageExportDialogProps> = ({
                     closeDisabled={isExporting}
                 />
                 <CompactDialogBody>
-                    <div className="grid grid-cols-4 gap-2">
-                        <Button
-                            variant="outline"
-                            onClick={() => handleExport("markdown")}
-                            disabled={isExporting}
-                            className="flex h-auto flex-col items-center gap-1 py-3"
-                        >
-                            {exporting === "markdown" ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
-                                <FileText className="h-4 w-4" />
-                            )}
-                            <span className="text-xs">Markdown</span>
-                        </Button>
-
-                        <Button
-                            variant="outline"
-                            onClick={() => handleExport("word")}
-                            disabled={isExporting}
-                            className="flex h-auto flex-col items-center gap-1 py-3"
-                        >
-                            {exporting === "word" ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
-                                <FileType className="h-4 w-4" />
-                            )}
-                            <span className="text-xs">Word</span>
-                        </Button>
-
-                        <Button
-                            variant="outline"
-                            onClick={() => handleExport("pdf")}
-                            disabled={isExporting}
-                            className="flex h-auto flex-col items-center gap-1 py-3"
-                        >
-                            {exporting === "pdf" ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
-                                <File className="h-4 w-4" />
-                            )}
-                            <span className="text-xs">{platform === "android" ? "打印 / PDF" : "PDF"}</span>
-                        </Button>
-
-                        <Button
-                            variant="outline"
-                            onClick={() => handleExport("png")}
-                            disabled={isExporting}
-                            className="flex h-auto flex-col items-center gap-1 py-3"
-                        >
-                            {exporting === "png" ? (
-                                <Loader2 className="h-4 w-4 animate-spin" />
-                            ) : (
-                                <FileImage className="h-4 w-4" />
-                            )}
-                            <span className="text-xs">图片</span>
-                        </Button>
-                    </div>
+                    <ExportFormatPicker android={platform === "android"} exporting={exporting} onExport={handleExport} />
                 </CompactDialogBody>
             </CompactDialogContent>
         </Dialog>

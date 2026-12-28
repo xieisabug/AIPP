@@ -1,3 +1,5 @@
+import { Checkbox } from "@/components/ui/checkbox";
+import { OptionSelect } from "@/components/ui/OptionSelect";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -7,7 +9,6 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { kindLabel, newStep, parseCommand, type CommandSpec, type Step } from "./automation";
 
-const select = "h-8 w-full min-w-0 rounded-md border bg-background px-2 text-sm";
 const label = "flex min-w-0 flex-col gap-1 text-xs";
 type Property = { type?: string; description?: string; enum?: unknown[] };
 type Tool = {
@@ -176,18 +177,12 @@ function ToolParameters({
                         {key}
                         {required ? "（必填）" : ""}
                         {options ? (
-                            <select
-                                className={select}
+                            <OptionSelect
+                                className="h-8"
                                 value={current === undefined ? "" : JSON.stringify(current)}
-                                onChange={(e) => set(e.target.value === "" ? undefined : JSON.parse(e.target.value))}
-                            >
-                                <option value="">未设置</option>
-                                {options.map((v) => (
-                                    <option key={JSON.stringify(v)} value={JSON.stringify(v)}>
-                                        {String(v)}
-                                    </option>
-                                ))}
-                            </select>
+                                onValueChange={value => set(value === "" ? undefined : JSON.parse(value))}
+                                options={[{ value: "", label: "未设置" }, ...options.map(v => ({ value: JSON.stringify(v), label: String(v) }))]}
+                            />
                         ) : (
                             <Input
                                 className="h-8"
@@ -371,40 +366,30 @@ export function AutomationEditor({
                                     <div className="grid grid-cols-2 gap-2">
                                         <label className={label}>
                                             应用连接
-                                            <select
-                                                className={select}
+                                            <OptionSelect
+                                                className="h-8"
                                                 value={step.serverId ?? ""}
-                                                onChange={(e) =>
+                                                onValueChange={value =>
                                                     set({
-                                                        serverId: Number(e.target.value),
+                                                        serverId: value ? Number(value) : undefined,
                                                         tool: undefined,
                                                         params: {},
                                                         input: undefined,
                                                     })
                                                 }
-                                            >
-                                                <option value="">选择已连接的应用</option>
-                                                {servers.map((s) => (
-                                                    <option key={s.id} value={s.id}>
-                                                        {s.name}
-                                                    </option>
-                                                ))}
-                                            </select>
+                                                options={[{ value: "", label: "选择已连接的应用" }, ...servers.map(s => ({ value: s.id, label: s.name }))]}
+                                            />
                                         </label>
                                         <label className={label}>
                                             工具
-                                            <select
-                                                className={select}
+                                            <OptionSelect
+                                                className="h-8"
                                                 value={step.tool ?? ""}
-                                                onChange={(e) =>
-                                                    set({ tool: e.target.value, params: {}, input: undefined })
+                                                onValueChange={value =>
+                                                    set({ tool: value, params: {}, input: undefined })
                                                 }
-                                            >
-                                                <option value="">选择工具</option>
-                                                {tools.map((t) => (
-                                                    <option key={t.name}>{t.name}</option>
-                                                ))}
-                                            </select>
+                                                options={[{ value: "", label: "选择工具" }, ...tools.map(t => ({ value: t.name, label: t.name }))]}
+                                            />
                                         </label>
                                     </div>
                                     {selected && (
@@ -435,10 +420,9 @@ export function AutomationEditor({
                                 </label>
                                 {!ai && (
                                     <label className="flex items-center gap-1">
-                                        <input
-                                            type="checkbox"
+                                        <Checkbox
                                             checked={!!step.continueOnError}
-                                            onChange={(e) => set({ continueOnError: e.target.checked })}
+                                            onCheckedChange={(next) => set({ continueOnError: next === true })}
                                         />
                                         失败后继续独立步骤
                                     </label>
@@ -447,16 +431,16 @@ export function AutomationEditor({
                             {!ai && step.kind !== "wait" && (sources.length > 0 || step.input) && (
                                 <label className={label}>
                                     引用前序结果
-                                    <select
-                                        className={select}
+                                    <OptionSelect
+                                        className="h-8"
                                         value={step.input?.step ?? ""}
-                                        onChange={(e) =>
+                                        onValueChange={value =>
                                             set({
-                                                input: e.target.value
+                                                input: value
                                                     ? {
-                                                          step: e.target.value,
+                                                          step: value,
                                                           pointer:
-                                                              sources.find((s) => s.id === e.target.value)?.kind ===
+                                                              sources.find((s) => s.id === value)?.kind ===
                                                               "mcp"
                                                                   ? "/text"
                                                                   : "/stdout",
@@ -472,14 +456,11 @@ export function AutomationEditor({
                                                     : undefined,
                                             })
                                         }
-                                    >
-                                        <option value="">不引用</option>
-                                        {sources.map((s) => (
-                                            <option key={s.id} value={s.id}>
-                                                {steps.indexOf(s) + 1}. {s.name || kindLabel[s.kind]}
-                                            </option>
-                                        ))}
-                                    </select>
+                                        options={[
+                                            { value: "", label: "不引用" },
+                                            ...sources.map(s => ({ value: s.id, label: (steps.indexOf(s) + 1) + ". " + (s.name || kindLabel[s.kind]) })),
+                                        ]}
+                                    />
                                 </label>
                             )}
                             {step.input && (

@@ -1,6 +1,7 @@
+import { Checkbox } from "@/components/ui/checkbox";
 import { useState } from "react";
 import { ModelTestField } from "./ModelTestField";
-import { Check, CheckCircle2, ChevronRight, Sparkles, Zap } from "lucide-react";
+import { CheckCircle2, ChevronRight, Sparkles, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -201,14 +202,13 @@ export function ModelRoles({
                 </div>
                 <div className="space-y-2 px-5 py-3.5">
                     <label className="flex cursor-pointer items-center gap-2.5 text-sm select-none">
-                        <input
-                            type="checkbox"
-                            className="peer sr-only"
+                        <Checkbox
+                            className="rounded-full"
                             disabled={localLight}
                             checked={separate || localLight}
-                            onChange={(e) => {
-                                setSeparate(e.target.checked);
-                                if (!e.target.checked) {
+                            onCheckedChange={(next) => {
+                                setSeparate(next === true);
+                                if (next !== true) {
                                     let light = config.light ?? null;
                                     // On a rerun the light field may still be set to "沿用已有配置".
                                     if (!light && !config.clearLight && activeLight) {
@@ -222,9 +222,6 @@ export function ModelRoles({
                                 }
                             }}
                         />
-                        <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-border bg-background transition-colors peer-checked:border-foreground peer-checked:bg-foreground peer-checked:text-background peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
-                            {separate && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
-                        </span>
                         <span className="text-[13px] font-medium text-foreground">单独指定审核模型</span>
                         {!separate && !localLight && (
                             <span className="text-xs text-muted-foreground">同轻量模型</span>

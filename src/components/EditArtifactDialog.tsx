@@ -12,7 +12,7 @@ import {
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
-import { useToast } from '@/hooks/use-toast';
+import { toast } from "sonner";
 import EmojiPicker from '@/components/ui/emoji-picker';
 
 interface ArtifactForEdit {
@@ -32,7 +32,6 @@ interface EditArtifactDialogProps {
 
 export default function EditArtifactDialog({ isOpen, onClose, artifact, onUpdated }: EditArtifactDialogProps) {
     const [isLoading, setIsLoading] = useState(false);
-    const { toast } = useToast();
 
     const form = useForm<{ name: string; icon: string; description: string; tags: string }>({
         defaultValues: {
@@ -69,21 +68,14 @@ export default function EditArtifactDialog({ isOpen, onClose, artifact, onUpdate
                 },
             });
 
-            toast({
-                title: '更新成功',
-                description: 'Artifact 信息已更新',
-            });
+            toast.success('更新成功', { description: 'Artifact 信息已更新' });
 
             form.reset();
             onClose();
             onUpdated();
         } catch (error) {
             console.error('更新失败:', error);
-            toast({
-                title: '更新失败',
-                description: error as string,
-                variant: 'destructive',
-            });
+            toast.error('更新失败', { description: error as string });
         } finally {
             setIsLoading(false);
         }

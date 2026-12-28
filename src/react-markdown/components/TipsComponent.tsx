@@ -7,7 +7,7 @@ interface TipsComponentProps {
 
 const TipsComponent: React.FC<TipsComponentProps> = ({ text }) => {
     return (
-        <div className="border border-gray-300 p-2.5 rounded bg-gray-50">
+        <div className="border border-border p-2.5 rounded bg-muted">
             <Info className="inline-block mr-1" size={16} /> {text}
         </div>
     );

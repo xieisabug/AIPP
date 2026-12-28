@@ -1,3 +1,4 @@
+import { OptionSelect } from "@/components/ui/OptionSelect";
 import { useEffect, useId, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Database } from "lucide-react";
@@ -58,12 +59,17 @@ export function ArtifactStorageSetting({ target, legacyId }: { target: StorageTa
         {isPrivate && !editing && <p className="text-xs text-muted-foreground">预览与收藏共用这份数据。</p>}
         {editing && <div className="space-y-2 border-t pt-3">
             <Label htmlFor={id} className="text-xs">选择数据库</Label>
-            <select id={id} value={choice} onChange={e => setChoice(e.target.value)} disabled={loading || saving}
-                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm">
-                <option value="">此工具的专用库</option>
-                {choices.filter(row => row.id !== binding?.private_id).map(row =>
-                    <option key={row.id} value={row.id}>{row.title}{choices.filter(other => other.title === row.title).length > 1 ? " · " + row.id : ""}{row.id === legacyId ? "（此会话以前使用）" : ""}</option>)}
-            </select>
+            <OptionSelect id={id} value={choice} onValueChange={value => setChoice(value)} disabled={loading || saving}
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                options={[
+                    { value: "", label: "此工具的专用库" },
+                    ...choices.filter(row => row.id !== binding?.private_id).map(row => ({
+                        value: row.id,
+                        label: row.title + (choices.filter(other => other.title === row.title).length > 1 ? " · " + row.id : "") +
+                            (row.id === legacyId ? "（此会话以前使用）" : ""),
+                    })),
+                ]}
+            />
             <p className="text-xs text-muted-foreground">{loading ? "正在读取已有数据库…" :
                 choice ? "应用后读写所选数据库，原库记录会保留。" : "应用后使用此工具的专用库。"}</p>
             {error && <p role="alert" className="text-xs text-destructive">{error}</p>}

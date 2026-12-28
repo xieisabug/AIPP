@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useTheme } from "@/hooks/useTheme";
-import { useToast } from "@/hooks/use-toast";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
     Dialog,
@@ -56,7 +56,9 @@ function TaskListRow({ task, selected, onSelect }: { task: ScheduledTask; select
 
 export default function ScheduleWindow() {
     useTheme("schedule");
-    const { toast } = useToast();
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [saveError, setSaveError] = useState<string | null>(null);
+    const loadSequence = useRef(0);
 
     const [tasks, setTasks] = useState<ScheduledTask[]>([]);
     const [assistants, setAssistants] = useState<AssistantListItem[]>([]);
@@ -90,9 +92,13 @@ export default function ScheduleWindow() {
     );
 
     const loadTasks = useCallback(async () => {
+        const sequence = ++loadSequence.current;
+        if (activeTaskIdRef.current === null) setIsLoading(true);
         try {
             // 管家与各助手创建的任务都在这里统一查看与管理
             const result = await invoke<ScheduledTask[]>("list_scheduled_tasks");
+            if (sequence !== loadSequence.current) return;
+            setLoadError(null);
             setTasks(result);
             setActiveTaskId((current) => {
                 if (current !== null && result.some((task) => task.id === current)) return current;
@@ -100,11 +106,11 @@ export default function ScheduleWindow() {
                 return first?.id ?? null;
             });
         } catch (error) {
-            toast({ title: "加载定时任务失败", description: errorText(error), variant: "destructive" });
+            if (sequence === loadSequence.current) setLoadError(errorText(error));
         } finally {
-            setIsLoading(false);
+            if (sequence === loadSequence.current) setIsLoading(false);
         }
-    }, [toast]);
+    }, []);
 
     useAssistantListListener({ initial: true, onAssistantListChanged: setAssistants });
 
@@ -203,6 +209,7 @@ export default function ScheduleWindow() {
 
     const handleSave = useCallback(
         async (input: ScheduledTaskInput) => {
+            setSaveError(null);
             setIsSaving(true);
             try {
                 const saved = editor.task
@@ -211,15 +218,15 @@ export default function ScheduleWindow() {
                 setActiveTaskId(saved.id);
                 setEditor({ open: false, task: null });
                 if (saved.operations?.draft) setReviewStamp(saved.operations.stamp);
-                else toast({ title: editor.task ? "已保存" : "已创建", description: `${saved.scheduleText}；${saved.upcomingText[0] ? `下次 ${saved.upcomingText[0]}` : "未安排运行"}` });
+                else toast.success(editor.task ? "已保存" : "已创建", { description: `${saved.scheduleText}；${saved.upcomingText[0] ? `下次 ${saved.upcomingText[0]}` : "未安排运行"}` });
                 await loadTasks();
             } catch (error) {
-                toast({ title: "保存失败", description: errorText(error), variant: "destructive" });
+                setSaveError(errorText(error));
             } finally {
                 setIsSaving(false);
             }
         },
-        [editor.task, loadTasks, toast],
+        [editor.task, loadTasks],
     );
 
     const handleToggleEnabled = useCallback(
@@ -228,10 +235,10 @@ export default function ScheduleWindow() {
                 const updated = await invoke<ScheduledTask>("set_scheduled_task_enabled", { taskId: task.id, enabled, stamp: task.operations?.stamp });
                 setTasks((prev) => prev.map((item) => (item.id === task.id ? updated : item)));
             } catch (error) {
-                toast({ title: enabled ? "启用失败" : "暂停失败", description: errorText(error), variant: "destructive" });
+                toast.error(enabled ? "启用失败" : "暂停失败", { description: errorText(error) });
             }
         },
-        [toast],
+        [],
     );
 
     const handleRunNow = useCallback(
@@ -240,15 +247,15 @@ export default function ScheduleWindow() {
             try {
                 const runId = await invoke<string>("run_scheduled_task_now", { taskId: task.id, stamp: task.operations?.stamp, runCount: task.runCount });
                 setSelectedRunId(runId);
-                toast({ title: "已开始运行", description: `结果会按设置发到${task.deliverTargetText}` });
+                toast.success("已开始运行", { description: `结果会按设置发到${task.deliverTargetText}` });
                 await loadRuns(task.id, true);
             } catch (error) {
-                toast({ title: "无法运行", description: errorText(error), variant: "destructive" });
+                toast.error("无法运行", { description: errorText(error) });
             } finally {
                 setIsStarting(false);
             }
         },
-        [loadRuns, toast],
+        [loadRuns],
     );
 
     const handleStop = useCallback(
@@ -257,14 +264,14 @@ export default function ScheduleWindow() {
             setIsStopping(true);
             try {
                 await invoke<boolean>("stop_scheduled_task_run", { taskId: selectedTask.id, runId: run.runId });
-                toast({ title: "已请求停止", description: "已经产生的外部操作不会撤销" });
+                toast.success("已请求停止", { description: "已经产生的外部操作不会撤销" });
             } catch (error) {
-                toast({ title: "停止失败", description: errorText(error), variant: "destructive" });
+                toast.error("停止失败", { description: errorText(error) });
             } finally {
                 setIsStopping(false);
             }
         },
-        [selectedTask, toast],
+        [selectedTask],
     );
 
     const filteredTasks = useMemo(() => {
@@ -280,7 +287,11 @@ export default function ScheduleWindow() {
         [filteredTasks],
     );
 
-    const openCreate = useCallback(() => setEditor({ open: true, task: null }), []);
+    const openEditor = (task: ScheduledTask | null) => {
+        setSaveError(null);
+        setEditor({ open: true, task });
+    };
+    const openCreate = () => openEditor(null);
 
     const addButton = (
         <div className="flex items-center gap-2">
@@ -317,7 +328,7 @@ export default function ScheduleWindow() {
                 <div className="space-y-4" data-aipp-slot="schedule-task-groups">
                     {grouped.map(({ group, items }) => (
                         <div key={group} className="space-y-0.5">
-                            <div className={`px-3 pb-1 text-[11px] font-medium ${group === "attention" ? "text-destructive" : "text-muted-foreground"}`}>
+                            <div className={`px-3 pb-1 text-[11px] font-medium ${group === "attention" ? "text-status-error" : "text-muted-foreground"}`}>
                                 {taskGroupLabels[group]} · {items.length}
                             </div>
                             {items.map((task) => (
@@ -345,7 +356,7 @@ export default function ScheduleWindow() {
             onSelectRun={setSelectedRunId}
             onRefreshRuns={() => void loadRuns(selectedTask.id)}
             onToggleEnabled={(enabled) => void handleToggleEnabled(selectedTask, enabled)}
-            onEdit={() => setEditor({ open: true, task: selectedTask })}
+            onEdit={() => openEditor(selectedTask)}
             onRunNow={() => void handleRunNow(selectedTask)}
             onStop={(run) => void handleStop(run)}
             onDelete={() => setDeleteTarget(selectedTask)}
@@ -366,30 +377,40 @@ export default function ScheduleWindow() {
             <div className="flex h-screen w-full flex-col overflow-hidden bg-card shadow-none" data-aipp-slot="schedule-main-panel">
                 {/* 桌面统一标题栏：与聊天 / 管家窗口头部同高，承担拖动与窗口按钮 */}
                 <WindowTopBar title="定时任务" icon={<Clock />} data-aipp-slot="schedule-titlebar" />
+                {loadError && (
+                    <div role="alert" className="flex items-center justify-center gap-3 p-4 text-sm">
+                        <span className="min-w-0 max-h-32 overflow-auto [overflow-wrap:anywhere] text-status-error">加载定时任务失败 · {loadError}</span>
+                        <Button variant="outline" size="sm" disabled={isLoading} onClick={() => void loadTasks()}>
+                            {isLoading ? "正在重试…" : "重试"}
+                        </Button>
+                    </div>
+                )}
                 <div className="min-h-0 flex-1">
-                <ConfigPageLayout
-                    sidebar={sidebar}
-                    content={content}
-                    selectOptions={tasks.map((task) => ({ id: String(task.id), label: task.name, icon: <Clock className="h-4 w-4" /> }))}
-                    selectedOptionId={activeTaskId ? String(activeTaskId) : undefined}
-                    onSelectOption={(id) => setActiveTaskId(Number(id))}
-                    selectPlaceholder="选择任务"
-                    addButton={addButton}
-                    emptyState={
-                        <EmptyState
-                            icon={<Clock className="h-8 w-8 text-muted-foreground" />}
-                            title="还没有定时任务"
-                            description="可以在这里新建，也可以直接在聊天里让助手帮你安排，比如「每天早上 9 点提醒我看日程」。"
-                            action={
-                                <Button size="sm" onClick={openCreate}>
-                                    <Plus className="h-4 w-4" />
-                                    新建任务
-                                </Button>
+                    {(!loadError || tasks.length > 0) && (
+                        <ConfigPageLayout
+                            sidebar={sidebar}
+                            content={content}
+                            selectOptions={tasks.map((task) => ({ id: String(task.id), label: task.name, icon: <Clock className="h-4 w-4" /> }))}
+                            selectedOptionId={activeTaskId ? String(activeTaskId) : undefined}
+                            onSelectOption={(id) => setActiveTaskId(Number(id))}
+                            selectPlaceholder="选择任务"
+                            addButton={addButton}
+                            emptyState={
+                                <EmptyState
+                                    icon={<Clock className="h-8 w-8 text-muted-foreground" />}
+                                    title="还没有定时任务"
+                                    description="可以在这里新建，也可以直接在聊天里让助手帮你安排，比如「每天早上 9 点提醒我看日程」。"
+                                    action={
+                                        <Button size="sm" onClick={openCreate}>
+                                            <Plus className="h-4 w-4" />
+                                            新建任务
+                                        </Button>
+                                    }
+                                />
                             }
+                            showEmptyState={!isLoading && tasks.length === 0}
                         />
-                    }
-                    showEmptyState={!isLoading && tasks.length === 0}
-                />
+                    )}
                 </div>
             </div>
 
@@ -398,6 +419,7 @@ export default function ScheduleWindow() {
                 task={editor.task}
                 assistants={assistantOptions}
                 saving={isSaving}
+                saveError={saveError}
                 onOpenChange={(open) => setEditor((prev) => ({ open, task: open ? prev.task : null }))}
                 onSubmit={(input) => void handleSave(input)}
             />
@@ -487,10 +509,10 @@ export default function ScheduleWindow() {
                         await invoke("delete_scheduled_task", { taskId: deleteTarget.id, stamp: deleteTarget.operations?.stamp });
                         setDeleteTarget(null);
                         if (activeTaskId === deleteTarget.id) setActiveTaskId(null);
-                        toast({ title: "已删除" });
+                        toast.success("已删除");
                         await loadTasks();
                     } catch (error) {
-                        toast({ title: "删除失败", description: errorText(error), variant: "destructive" });
+                        toast.error("删除失败", { description: errorText(error) });
                     }
                 }}
             />

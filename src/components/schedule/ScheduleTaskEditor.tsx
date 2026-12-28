@@ -52,6 +52,7 @@ export interface ScheduleTaskEditorProps {
     task?: ScheduledTask | null;
     assistants: AssistantOption[];
     saving: boolean;
+    saveError?: string | null;
     onOpenChange: (open: boolean) => void;
     onSubmit: (input: ScheduledTaskInput) => void;
 }
@@ -228,7 +229,7 @@ function ScheduleFields({ draft, onChange }: { draft: ScheduleDraft; onChange: (
     );
 }
 
-export default function ScheduleTaskEditor({ open, task, assistants, saving, onOpenChange, onSubmit }: ScheduleTaskEditorProps) {
+export default function ScheduleTaskEditor({ open, task, assistants, saving, saveError, onOpenChange, onSubmit }: ScheduleTaskEditorProps) {
     const [form, setForm] = useState<FormState>(() => initialState(task, assistants));
     const [auto,setAuto]=useState(false);
     const [steps,setSteps]=useState<Step[]>([]);
@@ -371,7 +372,7 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                         <ScheduleFields draft={form.draft} onChange={(draft) => set({ draft })} />
                         <div className="rounded-md bg-muted/40 px-3 py-2 text-xs" aria-live="polite" data-aipp-slot="schedule-editor-preview">
                             {previewError ? (
-                                <span className="text-destructive">{previewError}</span>
+                                <span className="text-status-error">{previewError}</span>
                             ) : preview ? (
                                 <div className="space-y-1">
                                     <div className="font-medium text-foreground">{preview.scheduleText}</div>
@@ -397,7 +398,7 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                         <details><summary className="cursor-pointer text-xs">声明必需操作，检查任务授权</summary>
                             <AutomationEditor steps={steps} onChange={next=>{setInvalid(false);setSteps(next);}} ai/>
                         </details>}
-                    {invalid&&<p role="alert" className="text-destructive">请检查步骤中的时长、数值和 JSON 格式</p>}
+                    {invalid&&<p role="alert" className="text-status-error">请检查步骤中的时长、数值和 JSON 格式</p>}
 
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                         <div className="space-y-1.5">
@@ -462,7 +463,7 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                                         className="h-8 text-sm"
                                         aria-label="最多运行次数"
                                     />
-                                    {invalidMax && <p role="alert" className="text-xs text-destructive">请填写正整数，留空表示不限。</p>}
+                                    {invalidMax && <p role="alert" className="text-xs text-status-error">请填写正整数，留空表示不限。</p>}
                                 </div>
                                 <div className="space-y-1.5">
                                     <FieldLabel>应用没开时</FieldLabel>
@@ -486,6 +487,9 @@ export default function ScheduleTaskEditor({ open, task, assistants, saving, onO
                     </label>}
                 </CompactDialogBody>
 
+                {saveError && <p role="alert" className="max-h-24 shrink-0 overflow-auto [overflow-wrap:anywhere] px-5 py-2 text-sm text-status-error">
+                    保存失败 · {saveError}
+                </p>}
                 <CompactDialogFooter>
                     <Button type="button" variant="outline" className="min-h-11 px-4 sm:min-h-9" disabled={saving} onClick={() => onOpenChange(false)}>
                         取消

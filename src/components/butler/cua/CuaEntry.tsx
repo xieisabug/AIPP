@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/checkbox";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { AppWindow, ChevronRight, Loader2, Monitor, RefreshCw, ScreenShare } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -157,7 +158,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
     }
 
     return <>
-        <IconButton icon={<><ScreenShare className={idle || !state ? "size-4" : "size-4 text-blue-500"} />
+        <IconButton icon={<><ScreenShare className={idle || !state ? "size-4" : "size-4 text-primary"} />
             <span className="hidden min-[1180px]:inline text-xs">{idle || !state ? "实时协助" : "协助中"}</span></>}
             className="shrink-0 min-[1180px]:w-auto min-[1180px]:px-2 gap-1.5" ghost
             title={title} dataAippSlot="butler-cua" onClick={() => void quickStart()} />
@@ -187,7 +188,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                                 {list?.voiceError && <div>{list.voiceError}</div>}
                                 {model && <div>开麦后仅转写语音，不播报回复</div>}
                                 <div className="truncate">视觉：{visionModel!.name}</div>
-                                <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                                <div className="text-[11px] text-status-positive">
                                     仅在提问或执行任务时按需调用视觉服务，空闲不产生费用
                                 </div>
                             </div>
@@ -212,12 +213,12 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                         <div className="grid min-w-0 gap-2 max-h-[40vh] overflow-y-auto">
                             {monitors.map(({id, name}) => {
                                 const checked = selected.includes(id);
-                                return <label key={id} className={`flex items-center gap-3 rounded-xl border p-3 cursor-pointer text-sm ${checked ? "border-blue-500 bg-blue-500/5" : "hover:bg-muted"}`}>
-                                    <Monitor className="size-5 text-blue-600 shrink-0" />
+                                return <label key={id} className={`flex items-center gap-3 rounded-xl border p-3 cursor-pointer text-sm ${checked ? "border-primary bg-primary/5" : "hover:bg-muted"}`}>
+                                    <Monitor className="size-5 text-primary shrink-0" />
                                     <span className="flex-1 truncate">{name}</span>
                                     {selected[0] === id && <span className="text-xs text-muted-foreground">首选</span>}
-                                    <input type="checkbox" aria-label={name} checked={checked} className="size-4 accent-blue-600"
-                                        onChange={() => setSelected(checked ? selected.filter(value => value !== id) : [...selected,id])}/>
+                                    <Checkbox aria-label={name} checked={checked} className="size-4"
+                                        onCheckedChange={() => setSelected(checked ? selected.filter(value => value !== id) : [...selected,id])}/>
                                 </label>;
                             })}
                         </div>
@@ -232,7 +233,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                             return <button key={source.id} type="button" disabled={!demo && !modelsReady}
                                 onClick={() => void run(switching ? "cua_change_source" : "cua_start", source.id)}
                                 className="flex min-w-0 items-center gap-3 rounded-xl border p-3 text-left enabled:cursor-pointer enabled:hover:bg-muted disabled:opacity-50">
-                                <Icon className="size-5 shrink-0 text-blue-600" />
+                                <Icon className="size-5 shrink-0 text-primary" />
                                 <span className="min-w-0 flex-1 text-sm font-medium">
                                     <span className="block truncate" title={source.name}>{source.name}</span>
                                     <span className="mt-1 block text-xs font-normal text-muted-foreground">

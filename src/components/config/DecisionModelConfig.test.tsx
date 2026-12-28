@@ -190,6 +190,8 @@ describe("Decision model UI configuration (#340)", () => {
         mockInvokeHandler("get_filtered_models_for_select", args => (args as { assistantType: number }).assistantType === 4
             ? [{ id: 0, name: "本机 Claude Code", code: "acp", llm_provider_id: 2 }]
             : [{ id: 1, name: "OpenAI / GPT-4o", code: "gpt-4o", llm_provider_id: 1 }]);
+        mockInvokeHandler("get_voice_models_for_select", () => []);
+        mockInvokeHandler("get_vision_models_for_select", () => []);
         mockInvokeHandler("get_butler_feishu_status", () => null);
         mockInvokeHandler("get_butler_feishu_runtime_status", () => null);
         mockInvokeHandler("get_butler_chief_avatar", () => null);

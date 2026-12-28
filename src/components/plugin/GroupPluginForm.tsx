@@ -1,3 +1,5 @@
+import { Checkbox } from "@/components/ui/checkbox";
+import { OptionSelect } from "@/components/ui/OptionSelect";
 import { useState } from "react";
 import { Dialog, CompactDialogBody, CompactDialogContent, CompactDialogFooter, CompactDialogHeader } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -22,7 +24,7 @@ export function GroupPluginForm({ schema, finish }: { schema: PluginFormSchema; 
                     const items = Array.isArray(value) ? value : [];
                     return <fieldset key={f.key} className="space-y-2 text-sm"><legend>{f.label}</legend>
                         {f.type === "members" ? (f.options ?? []).map(o => <label key={o.value} className="flex gap-2">
-                            <input type="checkbox" checked={items.includes(o.value)} onChange={e => set(f.key,e.target.checked ? [...items,o.value] : items.filter(v => v !== o.value))}/>{o.label}
+                            <Checkbox checked={items.includes(o.value)} onCheckedChange={next => set(f.key,next === true ? [...items,o.value] : items.filter(v => v !== o.value))}/>{o.label}
                         </label>) : <>{items.map((v,i) => <div className="flex gap-1" key={i}><Input aria-label={f.label + (i+1)} value={v}
                             onChange={e => set(f.key,items.map((text,n) => n === i ? e.target.value : text))}/>
                             <Button size="sm" variant="ghost" onClick={() => set(f.key,items.filter((_,n) => n!==i))}>移除</Button></div>)}
@@ -32,8 +34,9 @@ export function GroupPluginForm({ schema, finish }: { schema: PluginFormSchema; 
                 const text = typeof value === "string" ? value : "";
                 return <label key={f.key} className="grid gap-2 text-sm">{f.label}
                     {f.type === "textarea" ? <Textarea value={text} onChange={e => set(f.key,e.target.value)}/>
-                        : f.type === "select" ? <select className="rounded-md border bg-background p-2" value={text} onChange={e => set(f.key,e.target.value)}>
-                            <option value="">请选择</option>{f.options?.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+                        : f.type === "select" ? <OptionSelect className="rounded-md border bg-background p-2" value={text} onValueChange={value => set(f.key,value)}
+                              options={[{ value: "", label: "请选择" }, ...(f.options ?? [])]}
+                          />
                         : <Input type={f.type} value={text} onChange={e => set(f.key,e.target.value)}/>}</label>;
             })}</CompactDialogBody>
             <CompactDialogFooter><Button disabled={!valid} onClick={() => finish(values)}>{schema.submitLabel ?? "确定"}</Button></CompactDialogFooter>

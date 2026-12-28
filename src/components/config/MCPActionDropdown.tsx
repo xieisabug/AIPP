@@ -73,34 +73,23 @@ const MCPActionDropdown: React.FC<MCPActionDropdownProps> = ({
                 </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuLabel>快速添加</DropdownMenuLabel>
-                {quickStartTemplates.map((template) => (
-                    <DropdownMenuItem
-                        key={template.id}
-                        onClick={() => handleTemplateClick(template)}
-                        className="flex items-center gap-2 cursor-pointer"
-                    >
-                        <div className="flex flex-col">
-                            <span className="font-medium">{template.name}</span>
-                            <span className="text-xs text-gray-500">{template.description}</span>
-                        </div>
-                    </DropdownMenuItem>
-                ))}
-                
-                <DropdownMenuSeparator />
-                
-                <DropdownMenuLabel>导入配置</DropdownMenuLabel>
-                {importTemplates.map((template) => (
-                    <DropdownMenuItem
-                        key={template.id}
-                        onClick={() => handleTemplateClick(template)}
-                        className="flex items-center gap-2 cursor-pointer"
-                    >
-                        <div className="flex flex-col">
-                            <span className="font-medium">{template.name}</span>
-                            <span className="text-xs text-gray-500">{template.description}</span>
-                        </div>
-                    </DropdownMenuItem>
+                {[
+                    { label: "快速添加", templates: quickStartTemplates },
+                    { label: "导入配置", templates: importTemplates },
+                ].map(({ label, templates }, index) => (
+                    <React.Fragment key={label}>
+                        {index > 0 && <DropdownMenuSeparator />}
+                        <DropdownMenuLabel>{label}</DropdownMenuLabel>
+                        {templates.map(template => (
+                            <DropdownMenuItem key={template.id} onClick={() => handleTemplateClick(template)}
+                                className="flex items-center gap-2 cursor-pointer">
+                                <div className="flex flex-col">
+                                    <span className="font-medium">{template.name}</span>
+                                    <span className="text-xs text-muted-foreground">{template.description}</span>
+                                </div>
+                            </DropdownMenuItem>
+                        ))}
+                    </React.Fragment>
                 ))}
             </DropdownMenuContent>
         </DropdownMenu>

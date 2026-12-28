@@ -303,7 +303,7 @@ function QuotaWindowRow({ window, expectedRemaining, compact = false }: QuotaWin
                     {expectedRemaining != null && (
                         <span
                             aria-hidden="true"
-                            className="pointer-events-none absolute top-1/2 h-3.5 -translate-x-1/2 -translate-y-1/2 border-l-2 border-dashed border-foreground drop-shadow-[0_0_1px_var(--background)]"
+                            className="pointer-events-none absolute top-1/2 h-3.5 -translate-x-1/2 -translate-y-1/2 border-l-2 border-dashed border-foreground drop-shadow-[0_0_1px_hsl(var(--background))]"
                             style={{ left: `${expectedRemaining}%` }}
                         />
                     )}

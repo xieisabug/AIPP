@@ -24,7 +24,7 @@ import { WindowTitleBar, dragRegionProps, useFramelessTitleBar, useWindowTitleBa
 
 /** 待审批、未读和工作中标记分别展示。 */
 function ApprovalDot() {
-    return <span aria-label="待审批" title="等待审批" className="size-2 shrink-0 rounded-full bg-amber-500"/>;
+    return <span aria-label="待审批" title="等待审批" className="size-2 shrink-0 rounded-full bg-status-warning"/>;
 }
 
 function UnreadDot() {
@@ -197,7 +197,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                         <span className="block truncate text-sm font-medium">{group.name}</span>
                         <ConversationDraftPreview draftKey={`butler-group-${group.id}`}>
                             <span className={cn("flex items-center gap-1 truncate text-xs",
-                                hasApproval ? "font-medium text-amber-600 dark:text-amber-400"
+                                hasApproval ? "font-medium text-status-warning"
                                     : isWorking ? "font-medium text-primary"
                                         : "text-muted-foreground")}>
                                 {isWorking && !hasApproval && <span aria-hidden="true" className="butler-typing-dots shrink-0"><i/><i/><i/></span>}
@@ -253,7 +253,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 <span data-contact-name="" className="block truncate text-sm font-medium">{assistant.name}</span>
                 <ConversationDraftPreview draftKey={preview?.conversationId.toString()}>
                     <span className={cn("flex items-center gap-1 truncate text-xs",
-                        hasApproval ? "font-medium text-amber-600 dark:text-amber-400"
+                        hasApproval ? "font-medium text-status-warning"
                             : isWorking ? "font-medium text-primary"
                                 : "text-muted-foreground")}>
                         {isWorking && !hasApproval && <span aria-hidden="true" className="butler-typing-dots shrink-0"><i/><i/><i/></span>}
@@ -282,10 +282,10 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
     const priority = { approval: 0, question: 0, failed: 1, done: 2, working: 3 };
     const labels = { approval: "待审批", question: "等你回答", failed: "执行出错", done: "已完成", working: "工作中" };
     const statusColors = {
-        approval: "text-amber-700 dark:text-amber-400",
-        question: "text-amber-700 dark:text-amber-400",
+        approval: "text-status-warning",
+        question: "text-status-warning",
         failed: "font-medium text-destructive",
-        done: "text-emerald-700 dark:text-emerald-400",
+        done: "text-status-positive",
         working: "text-muted-foreground",
     };
     const order = new Map<string, ActivityOrder>();
@@ -310,9 +310,9 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
     const failedCount = activeEntries.filter(entry => entry.status === "failed").length;
     const completedCount = activeEntries.filter(entry => entry.status === "done").length;
     const summary = <>
-        {pending.length > 0 && <span className="text-amber-700 dark:text-amber-400">{pending.length} {pending.some(entry => entry.status === "question") ? "待处理" : "待审批"}</span>}
+        {pending.length > 0 && <span className="text-status-warning">{pending.length} {pending.some(entry => entry.status === "question") ? "待处理" : "待审批"}</span>}
         {failedCount > 0 && <span className="text-destructive">{failedCount} 出错</span>}
-        {completedCount > 0 && <span className="text-emerald-700 dark:text-emerald-400">{completedCount} 已完成</span>}
+        {completedCount > 0 && <span className="text-status-positive">{completedCount} 已完成</span>}
         {workingCount > 0 && <span>{workingCount} 工作中</span>}
     </>;
     const iconButton = railIconButtonProps(titleBarLayout);
@@ -341,7 +341,7 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
                 <span className="inline-flex max-w-full items-center gap-1.5">{chief}{chiefApproval ? <ApprovalDot/> : null}</span>
                 <ConversationDraftPreview draftKey={mainConversationId}>
                     {visuals.get(0)?.label && <span className={cn("max-w-full truncate text-xs",
-                        chiefApproval ? "font-medium text-amber-600 dark:text-amber-400"
+                        chiefApproval ? "font-medium text-status-warning"
                             : chiefWorking ? "font-medium text-primary"
                                 : "text-muted-foreground")}>{visuals.get(0)?.label}</span>}
                 </ConversationDraftPreview>

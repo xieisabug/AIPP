@@ -2,7 +2,7 @@ import React, { useState, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { useToast } from "@/hooks/use-toast";
+import { toast } from "sonner";
 import { getEmojiCategories, validateImageFile, resizeImage, formatIconDisplay } from "@/utils/emojiUtils";
 
 interface EmojiPickerProps {
@@ -20,7 +20,6 @@ export default function EmojiPicker({ value, onChange, className }: EmojiPickerP
     const [customImages, setCustomImages] = useState<string[]>([]);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
-    const { toast } = useToast();
 
     const categories = getEmojiCategories();
 
@@ -51,11 +50,7 @@ export default function EmojiPicker({ value, onChange, className }: EmojiPickerP
 
         const validation = validateImageFile(file);
         if (!validation.valid) {
-            toast({
-                title: "文件格式错误",
-                description: validation.error,
-                variant: "destructive",
-            });
+            toast.error("文件格式错误", { description: validation.error });
             return;
         }
 
@@ -64,17 +59,10 @@ export default function EmojiPicker({ value, onChange, className }: EmojiPickerP
             setCustomImages((prev) => [...prev, base64]);
             handleSelect(base64);
 
-            toast({
-                title: "上传成功",
-                description: "图片已成功上传并设置为图标",
-            });
+            toast.success("上传成功", { description: "图片已成功上传并设置为图标" });
         } catch (error) {
             console.error("图片处理失败:", error);
-            toast({
-                title: "处理失败",
-                description: "图片处理失败，请重试",
-                variant: "destructive",
-            });
+            toast.error("处理失败", { description: "图片处理失败，请重试" });
         }
     };
 
@@ -128,7 +116,7 @@ export default function EmojiPicker({ value, onChange, className }: EmojiPickerP
                                                     <button
                                                         key={`${categoryKey}-${emoji}-${index}`}
                                                         type="button"
-                                                        onMouseDown={(e) => {
+                                                        onClick={(e) => {
                                                             e.preventDefault();
                                                             e.stopPropagation();
                                                             handleSelect(emoji);
@@ -178,7 +166,7 @@ export default function EmojiPicker({ value, onChange, className }: EmojiPickerP
                                             <button
                                                 key={index}
                                                 type="button"
-                                                onMouseDown={(e) => {
+                                                onClick={(e) => {
                                                     e.preventDefault();
                                                     e.stopPropagation();
                                                     handleSelect(imageBase64);

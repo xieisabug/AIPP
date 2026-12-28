@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { withCurrentCodeThemeOption } from "./DisplayConfigForm";
+import { withCurrentCodeThemeOption } from "@/hooks/useCodeTheme";
 
 const syntect = [
     { value: "InspiredGitHub", label: "InspiredGitHub" },

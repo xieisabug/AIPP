@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/checkbox";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -79,7 +80,7 @@ function DangerConfirmation({ settings = false, butler = false, busy, cancel, co
                 </DialogDescription>
             </DialogHeader>
             {!settings && !butler && <label className="flex items-center gap-2 text-sm">
-                <input type="checkbox" checked={persist} disabled={busy} onChange={e => setPersist(e.target.checked)} />
+                <Checkbox checked={persist} disabled={busy} onCheckedChange={next => setPersist(next === true)} />
                 同时设为此助手在本机的默认方式
             </label>}
             <p className="text-xs text-muted-foreground">

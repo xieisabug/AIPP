@@ -39,8 +39,8 @@ const ReasoningMessage = React.memo(
         const isMobilePlatform = useIsMobilePlatform();
         // 移动端：展开/收起触控区 ≥44px
         const toggleButtonClass = isMobilePlatform
-            ? "mt-1 -ml-2 min-h-11 px-2 text-sm text-gray-600 hover:text-gray-800 underline cursor-pointer"
-            : "mt-2 text-xs text-gray-600 hover:text-gray-800 underline cursor-pointer";
+            ? "mt-1 -ml-2 min-h-11 px-2 text-sm text-muted-foreground hover:text-foreground underline cursor-pointer"
+            : "mt-2 text-xs text-muted-foreground hover:text-foreground underline cursor-pointer";
 
         // 使用 start_time 和 finish_time 来判断思考状态，也考虑 streamEvent 的状态
         const isComplete =
@@ -236,20 +236,20 @@ const ReasoningMessage = React.memo(
                 <div
                     {...rowAttributes}
                     data-message-type="reasoning"
-                    className={`my-2 p-2 bg-gray-50 border-l-4 border-gray-400 rounded-r-lg ${isMobilePlatform ? "w-full min-h-11" : "w-80 max-w-[60%]"} cursor-pointer hover:bg-gray-100 transition-colors`}
-                    onClick={() => onToggleReasoningExpand?.()}
+                    className={`my-2 bg-muted border-l-4 border-border rounded-r-lg ${isMobilePlatform ? "w-full min-h-11" : "w-80 max-w-[60%]"} cursor-pointer hover:bg-accent transition-colors`}
                 >
-                    <div className="flex items-center gap-2 overflow-hidden">
-                        <div className="w-2 h-2 bg-gray-500 rounded-full flex-shrink-0"></div>
-                        <span className="text-sm font-medium text-gray-700 truncate">
+                    <button type="button" aria-expanded={false} onClick={() => onToggleReasoningExpand?.()}
+                        className="flex w-full items-center gap-2 overflow-hidden p-2 text-left cursor-pointer pointer-coarse:min-h-11">
+                        <span className="w-2 h-2 bg-muted-foreground rounded-full flex-shrink-0" />
+                        <span className="text-sm font-medium text-foreground truncate">
                             {formatStatusText("思考完成")}
                         </span>
-                        <span className="text-xs text-gray-400 ml-auto flex-shrink-0">
+                        <span className="text-xs text-muted-foreground ml-auto flex-shrink-0">
                             点击展开
                         </span>
-                    </div>
+                    </button>
                     {hasMcpToolCall && (
-                        <div className="mt-2 text-sm text-gray-600 whitespace-pre-wrap font-mono">
+                        <div className="px-2 pb-2 text-sm text-muted-foreground whitespace-pre-wrap font-mono">
                             {renderedPreviewContent}
                         </div>
                     )}
@@ -262,25 +262,25 @@ const ReasoningMessage = React.memo(
             <div
                 {...rowAttributes}
                 data-message-type="reasoning"
-                className="my-2 p-3 bg-gray-50 border-l-4 border-gray-400 rounded-r-lg max-w-[80%]"
+                className="my-2 p-3 bg-muted border-l-4 border-border rounded-r-lg max-w-[80%]"
             >
                 <div className="flex items-center gap-2 mb-2 overflow-hidden">
                     <div
-                        className={`w-2 h-2 bg-gray-500 rounded-full flex-shrink-0 ${isThinking ? "animate-pulse" : ""}`}
+                        className={`w-2 h-2 bg-muted-foreground rounded-full flex-shrink-0 ${isThinking ? "animate-pulse" : ""}`}
                     ></div>
-                    <span className="text-sm font-medium text-gray-700 truncate">
+                    <span className="text-sm font-medium text-foreground truncate">
                         {formatStatusText(
                             isComplete ? "思考完成" : "思考中...",
                         )}
                     </span>
                 </div>
-                <div className="text-sm text-gray-600 whitespace-pre-wrap break-words font-mono overflow-hidden">
+                <div className="text-sm text-muted-foreground whitespace-pre-wrap break-words font-mono overflow-hidden">
                     <MarkdownStreamingContext.Provider value={isThinking}>
                         {isThinking &&
                             contentLines.hasMoreThanThreeLines &&
                             !isReasoningExpanded ? (
                             <>
-                                <div className="text-gray-400 text-xs mb-1">
+                                <div className="text-muted-foreground text-xs mb-1">
                                     ...
                                 </div>
                                 {renderedPreviewContent}

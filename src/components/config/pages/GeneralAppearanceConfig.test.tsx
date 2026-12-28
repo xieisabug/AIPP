@@ -24,6 +24,8 @@ it("opens the guide from settings and refreshes the entry when provider or assis
     render(<GeneralAppearanceConfig />);
     fireEvent.click(await screen.findByRole("button", { name: "打开引导" }));
     expect(openGuide).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("combobox", { name: "默认主页窗口" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "系统外观主题" })).toBeInTheDocument();
 
     canOpen = false;
     await act(() => emit("llm_provider_changed"));
@@ -45,6 +47,8 @@ it("sends the Android confirmation on the reply channel after the switch is save
     mockInvokeHandler("save_feature_config", save);
     render(<GeneralAppearanceConfig />);
     fireEvent.click(await screen.findByRole("switch", { name: "消息或任务完成时通知" }));
+    expect(screen.queryByText("默认主页窗口")).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "系统外观主题" })).toBeInTheDocument();
     await waitFor(() => expect(sendNotification).toHaveBeenCalledWith(expect.objectContaining({
         channelId: "aipp_conversation_events",
     })));

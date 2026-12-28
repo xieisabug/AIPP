@@ -318,7 +318,7 @@ export function SourceForm({
                 />
             )}
             {share.trim() && !parsed && (
-                <p className="text-xs text-amber-700 dark:text-amber-400">
+                <p className="text-xs text-status-warning">
                     未识别到 AIPP 分享码，请确认已复制整段分享消息或完整分享码。
                 </p>
             )}
@@ -408,8 +408,8 @@ export function SourceForm({
                                                     <span
                                                         className={`rounded-full px-2 py-0.5 text-[11px] ${
                                                             isUsable
-                                                                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                                                                : "bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                                                                ? "bg-status-positive/10 text-status-positive"
+                                                                : "bg-status-warning/10 text-status-warning"
                                                         }`}
                                                     >
                                                         {isUsable ? "可用" : "待配置模型"}
@@ -692,10 +692,10 @@ export function SourceForm({
                 {failure && (
                     <div
                         role="alert"
-                        className="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/5 p-3.5 text-sm"
+                        className="space-y-2.5 rounded-xl border border-status-warning/40 bg-status-warning/5 p-3.5 text-sm"
                     >
                         <div className="flex items-start gap-2.5">
-                            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" />
                             <p className="font-medium text-foreground">{failure.message}</p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 pl-6">
@@ -776,7 +776,7 @@ export function SourceForm({
                 {rechargeSaved && (
                     <p
                         role="status"
-                        className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-400"
+                        className="flex items-center gap-2 rounded-lg border border-status-positive/30 bg-status-positive/5 px-3 py-2 text-xs text-status-positive"
                     >
                         <Check className="h-3.5 w-3.5 shrink-0" />
                         已保存提供商和 Key。充值后可在这里重新检查。

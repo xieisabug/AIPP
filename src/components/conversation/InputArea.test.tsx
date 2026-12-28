@@ -370,7 +370,7 @@ describe("InputArea artifact references", () => {
         mockInvokeHandler("get_artifacts_for_completion", () => [tool]);
     });
 
-    it("should insert a #name reference on Enter instead of opening the tool", async () => {
+    it.each(["Enter", "Tab"])("should insert a #name reference on %s instead of opening the tool", async (key) => {
         const opened = vi.fn();
         mockInvokeHandler("open_artifact_window", opened);
         const user = userEvent.setup();
@@ -381,7 +381,7 @@ describe("InputArea artifact references", () => {
         const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
         await user.type(textarea, "改一下 #番");
         expect(screen.getByText(/Enter 引用/)).toBeInTheDocument();
-        await user.keyboard("{Enter}");
+        await user.keyboard("{" + key + "}");
         await new Promise((resolve) => setTimeout(resolve, 0));
 
         expect(textarea.value).toBe("改一下 #番茄钟 ");

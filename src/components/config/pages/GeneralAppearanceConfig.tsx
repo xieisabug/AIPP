@@ -27,13 +27,12 @@ import {
     DEFAULT_MCP_TOOL_COMPONENT_ID,
     useMcpToolComponentRegistrySnapshot,
 } from "@/services/mcpToolComponentRegistry";
-import { AVAILABLE_CODE_THEMES } from "@/hooks/useCodeTheme";
+import { AVAILABLE_CODE_THEMES, withCurrentCodeThemeOption } from "@/hooks/useCodeTheme";
 import {
     buildDisplayFormValues,
     serializeDisplayFormValues,
     type DisplayFormValues,
 } from "@/components/config/displayConfigFormValues";
-import { withCurrentCodeThemeOption } from "@/components/config/feature/forms/DisplayConfigForm";
 import { parseSubNav, useSettingsAnchorHighlight } from "@/lib/settingsNavigation";
 import SettingsPageShell from "./SettingsPageShell";
 

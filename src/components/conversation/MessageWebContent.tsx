@@ -16,12 +16,12 @@ const MessageWebContent: React.FC<MessageWebContentProps> = (props) => {
     }, [url]);
 
     return (
-        <div 
-            className="py-3 px-4 bg-slate-50 text-gray-700 border border-gray-200 rounded-lg inline-block cursor-pointer mt-2 text-xs transition-all duration-200 hover:bg-slate-100 hover:border-slate-300 hover:-translate-y-0.5 hover:shadow-lg"
+        <button type="button"
+            className="py-3 px-4 bg-muted text-foreground border border-border rounded-lg inline-block text-left break-all cursor-pointer mt-2 text-xs transition-all duration-200 hover:bg-accent hover:border-ring hover:-translate-y-0.5 hover:shadow-lg"
             onClick={handleClick}
         >
             <span>URL：{url}</span>
-        </div>
+        </button>
     );
 };
 

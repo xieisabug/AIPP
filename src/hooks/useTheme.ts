@@ -1,7 +1,8 @@
+import { buildPluginThemeCss, normalizeWindowLabel, type StoredPluginThemeDefinition } from "@/utils/pluginThemeCss";
 import { useState, useEffect, useCallback } from 'react';
 import { useDisplayConfig } from './useDisplayConfig';
 import { invoke } from '@tauri-apps/api/core';
-import { emit, listen } from '@tauri-apps/api/event';
+import { emit } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
@@ -11,15 +12,6 @@ interface ThemeState {
     mode: ThemeMode;
     resolvedTheme: ResolvedTheme;
     systemTheme: ResolvedTheme;
-}
-
-type PluginThemeMode = 'light' | 'dark' | 'both';
-
-interface StoredPluginThemeDefinition {
-    mode?: PluginThemeMode;
-    variables?: Record<string, string>;
-    extraCss?: string;
-    windowCss?: Record<string, string>;
 }
 
 const PLUGIN_THEME_REGISTRY_STORAGE_KEY = 'aipp-plugin-theme-registry';
@@ -33,15 +25,6 @@ export const useTheme = (windowLabel?: string) => {
         systemTheme: 'light'
     });
 
-    const normalizeWindowLabel = useCallback((rawWindowLabel: string): string => {
-        return String(rawWindowLabel || '')
-            .trim()
-            .toLowerCase()
-            .replace(/[^a-z0-9_-]+/g, '-')
-            .replace(/-{2,}/g, '-')
-            .replace(/^[-_]+|[-_]+$/g, '');
-    }, []);
-
     const resolveWindowLabel = useCallback((): string => {
         if (windowLabel && windowLabel.trim()) {
             return normalizeWindowLabel(windowLabel);
@@ -52,7 +35,7 @@ export const useTheme = (windowLabel?: string) => {
         } catch {
             return '';
         }
-    }, [windowLabel, normalizeWindowLabel]);
+    }, [windowLabel]);
 
     // 检测系统主题
     const detectSystemTheme = useCallback((): ResolvedTheme => {
@@ -61,35 +44,6 @@ export const useTheme = (windowLabel?: string) => {
         }
         return 'light';
     }, []);
-
-    const resolveThemeWindowCss = useCallback((
-        windowCss: Record<string, string> | undefined,
-        selector: string,
-        activeWindowLabel: string
-    ): string => {
-        if (!windowCss || typeof windowCss !== 'object') {
-            return '';
-        }
-        const normalizedActiveWindow = normalizeWindowLabel(activeWindowLabel);
-        return Object.entries(windowCss)
-            .map(([rawWindowLabel, rawCss]) => {
-                const normalizedWindowLabel = normalizeWindowLabel(rawWindowLabel);
-                const css = String(rawCss || '').trim();
-                if (!normalizedWindowLabel || !css) {
-                    return '';
-                }
-                if (normalizedActiveWindow && normalizedActiveWindow !== normalizedWindowLabel) {
-                    return '';
-                }
-                const windowScopeSelector = `${selector}.${WINDOW_SCOPE_CLASS_PREFIX}${normalizedWindowLabel}`;
-                if (css.includes(':scope')) {
-                    return css.replace(/:scope/g, windowScopeSelector);
-                }
-                return `${windowScopeSelector} ${css}`;
-            })
-            .filter(Boolean)
-            .join('\n');
-    }, [normalizeWindowLabel]);
 
     const ensurePluginThemeStyle = useCallback((themeName?: string, activeWindowLabel?: string) => {
         if (!themeName || themeName === 'default') return;
@@ -118,26 +72,8 @@ export const useTheme = (windowLabel?: string) => {
             return;
         }
 
-        const declarations = Object.entries(registryItem.variables)
-            .map(([name, value]) => {
-                const cssVarName = String(name || '').trim();
-                const cssValue = String(value ?? '').trim();
-                if (!cssVarName || !cssValue) return '';
-                return `  ${cssVarName.startsWith('--') ? cssVarName : `--${cssVarName}`}: ${cssValue};`;
-            })
-            .filter(Boolean)
-            .join('\n');
-        if (!declarations) {
-            return;
-        }
-
-        const selectorBase = `.theme-${themeName}`;
-        const mode = registryItem.mode || 'light';
-        const selector = mode === 'dark'
-            ? `${selectorBase}.dark`
-            : mode === 'both'
-                ? selectorBase
-                : `${selectorBase}:not(.dark)`;
+        const css = buildPluginThemeCss(themeName, registryItem, activeWindowLabel);
+        if (!css) return;
 
         const styleId = `aipp-plugin-theme-preload-${themeName}`;
         let styleElement = document.getElementById(styleId) as HTMLStyleElement | null;
@@ -146,13 +82,8 @@ export const useTheme = (windowLabel?: string) => {
             styleElement.id = styleId;
             document.head.appendChild(styleElement);
         }
-        const extraCssRaw = typeof registryItem.extraCss === 'string' ? registryItem.extraCss.trim() : '';
-        const extraCss = extraCssRaw
-            ? (extraCssRaw.includes(':scope') ? extraCssRaw.replace(/:scope/g, selector) : extraCssRaw)
-            : '';
-        const windowCss = resolveThemeWindowCss(registryItem.windowCss, selector, activeWindowLabel || '');
-        styleElement.textContent = [ `${selector} {\n${declarations}\n}`, extraCss, windowCss ].filter(Boolean).join('\n');
-    }, [resolveThemeWindowCss]);
+        styleElement.textContent = css;
+    }, []);
 
     const applyWindowScopeClass = useCallback((activeWindowLabel?: string) => {
         const normalizedLabel = normalizeWindowLabel(activeWindowLabel || resolveWindowLabel() || '');
@@ -166,7 +97,7 @@ export const useTheme = (windowLabel?: string) => {
             }
         });
         root.classList.add(`${WINDOW_SCOPE_CLASS_PREFIX}${normalizedLabel}`);
-    }, [normalizeWindowLabel, resolveWindowLabel]);
+    }, [resolveWindowLabel]);
 
     // 应用主题到DOM
     const applyTheme = useCallback((theme: ResolvedTheme, themeName?: string) => {
@@ -262,22 +193,6 @@ export const useTheme = (windowLabel?: string) => {
     // 注意：不在初始化时强制设置主题，避免在子组件挂载时反复切换 .dark 导致白屏闪烁。
     // 初始主题已在 index.html 里通过内联脚本应用；当配置或系统主题变化时再更新。
 
-    // 监听跨窗口主题同步事件
-    useEffect(() => {
-        const unlistenThemeChange = listen('theme-changed', () => {
-            refreshConfig();
-        });
-        const unlistenFeatureConfigChanged = listen('feature_config_changed', () => {
-            refreshConfig();
-        });
-
-        return () => {
-            unlistenThemeChange.then(f => f());
-            unlistenFeatureConfigChanged.then(f => f());
-        };
-    }, [refreshConfig]);
-
-    // 设置主题模式
     const setThemeMode = useCallback(async (newMode: ThemeMode) => {
         try {
             // 保存到后端

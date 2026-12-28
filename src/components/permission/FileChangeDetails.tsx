@@ -1,3 +1,4 @@
+import { OptionSelect } from "@/components/ui/OptionSelect";
 import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, FileText } from "lucide-react";
 import type { EditBlock, FileChanges } from "./fileChanges";
@@ -9,7 +10,6 @@ const styles = {
 };
 const marks = { same: "", del: "−", add: "+" };
 const navButton = "grid size-8 shrink-0 place-items-center rounded-md hover:bg-muted disabled:opacity-30 pointer-coarse:size-11";
-const selectStyle = "min-w-0 cursor-pointer rounded bg-transparent py-1 hover:bg-muted pointer-coarse:min-h-11 [&>option]:bg-background [&>option]:text-foreground";
 
 function ChangeLines({ block }: { block: EditBlock }) {
     const [expanded, setExpanded] = useState(false);
@@ -76,23 +76,22 @@ export function FileChangeDetails({ changes }: { changes: FileChanges }) {
                 <div className="flex items-center gap-2">
                     <FileText aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                     {paths.size > 1
-                        ? <select aria-label="选择文件" className={`${selectStyle} flex-1 text-sm font-semibold`}
-                            value={path} onChange={event => setPosition(paths.get(event.target.value)![0])}>
-                            {names.map(({ file, label, count }) => <option key={file} value={file}>
-                                {label} · {count} 处
-                            </option>)}
-                        </select>
+                        ? <OptionSelect aria-label="选择文件" className="flex-1 text-sm font-semibold"
+                            value={path} onValueChange={value => setPosition(paths.get(value)![0])}
+                            options={names.map(({ file, label, count }) => ({ value: file, label: label + " · " + count + " 处" }))}
+                          />
                         : <span className="min-w-0 flex-1 text-sm font-semibold [overflow-wrap:anywhere]">{path.slice(split)}</span>}
                     {!multiple && !replaceAll && counts}
                 </div>
                 {split > 0 && <div className="pl-6 text-xs text-muted-foreground [overflow-wrap:anywhere]">{paths.size > 1 ? path : path.slice(0, split)}</div>}
             </div>
             {multiple && <div className="flex items-center justify-between gap-1 border-b py-1 pr-1 pl-2 text-xs">
-                <select aria-label="选择修改位置" className={selectStyle} value={index} onChange={event => setPosition(Number(event.target.value))}>
-                    {indexes.map((id, i) => <option key={id} value={id}>
-                        {blocks[id].line ? `第 ${blocks[id].line} 行` : `修改 ${i + 1}`}{blocks[id].all ? " · 全部匹配项" : ""}
-                    </option>)}
-                </select>
+                <OptionSelect aria-label="选择修改位置" className="px-2" value={index} onValueChange={value => setPosition(Number(value))}
+                    options={indexes.map((id, i) => ({
+                        value: id,
+                        label: (blocks[id].line ? "第 " + blocks[id].line + " 行" : "修改 " + (i + 1)) + (blocks[id].all ? " · 全部匹配项" : ""),
+                    }))}
+                />
                 <div className="flex shrink-0 items-center">
                     <span className="mr-1 text-muted-foreground tabular-nums">{index + 1} / {blocks.length}</span>
                     <button type="button" className={navButton} aria-label="上一处修改" disabled={!index} onClick={() => setPosition(index - 1)}><ChevronLeft className="size-4" /></button>

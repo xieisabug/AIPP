@@ -839,206 +839,116 @@ const InputArea = React.memo(
                 onAssistantListChanged: setAssistants,
             });
 
+            const updateCompletions = useCallback((textarea: HTMLTextAreaElement, origin: "selection" | "input") => {
+                const newValue = textarea.value;
+                const cursorPosition = textarea.selectionStart;
+                // 输入时跟随光标，移动选区时固定在触发符后。斜杠菜单始终跟随光标。
+                // Check for symbols
+                const atIndex = newValue.lastIndexOf("@", cursorPosition - 1);
+                const bangIndex = Math.max(
+                    newValue.lastIndexOf("!", cursorPosition - 1),
+                    newValue.lastIndexOf("！", cursorPosition - 1)
+                );
+                const hashIndex = newValue.lastIndexOf("#", cursorPosition - 1);
+                const currentSlashContext = getSlashCompletionContext(
+                    newValue,
+                    cursorPosition,
+                );
+                const slashIndex = currentSlashContext?.triggerStart ?? -1;
+
+                // Find the most recent symbol
+                const maxIndex = Math.max(
+                    atIndex,
+                    bangIndex,
+                    hashIndex,
+                    slashIndex,
+                );
+
+                if (
+                    currentSlashContext &&
+                    slashIndex !== -1 &&
+                    slashIndex === maxIndex
+                ) {
+                    showSlashCompletion(
+                        currentSlashContext,
+                        textarea,
+                        cursorPosition,
+                    );
+                } else if (hashIndex !== -1 && hashIndex === maxIndex) {
+                    // Handle # symbol for artifacts
+                    const hashInput = newValue.substring(hashIndex + 1, cursorPosition).toLowerCase();
+
+                    // Filter artifacts using pinyin
+                    const filtered = PinyinFilter.filterArtifacts(artifacts, hashInput);
+
+                    if (filtered.length > 0) {
+                        setFilteredArtifacts(filtered);
+                        setSelectedArtifactIndex(0);
+                        setArtifactListVisible(true);
+                        setBangListVisible(false);
+                        setAssistantListVisible(false);
+                        hideSlashCompletion();
+
+                        updateCompletionCursorPosition(textarea, origin === "selection" ? hashIndex + 1 : cursorPosition);
+                    } else {
+                        setArtifactListVisible(false);
+                        hideSlashCompletion();
+                    }
+                } else if (atIndex !== -1 && atIndex === maxIndex) {
+                    // Handle @ symbol for assistants
+                    const atInput = newValue.substring(atIndex + 1, cursorPosition).toLowerCase();
+
+                    // Filter assistants using pinyin
+                    const filtered = PinyinFilter.filterAssistants(mentionSource, atInput);
+
+                    if (filtered.length > 0) {
+                        setFilteredAssistants(filtered);
+                        setSelectedAssistantIndex(0);
+                        setAssistantListVisible(true);
+                        setBangListVisible(false);
+                        setArtifactListVisible(false);
+                        hideSlashCompletion();
+
+                        updateCompletionCursorPosition(textarea, origin === "selection" ? atIndex + 1 : cursorPosition);
+                    } else {
+                        setAssistantListVisible(false);
+                        hideSlashCompletion();
+                    }
+                } else if (bangIndex !== -1 && bangIndex === maxIndex) {
+                    // Handle ! symbol (existing logic)
+                    const bangInput = newValue.substring(bangIndex + 1, cursorPosition).toLowerCase();
+                    const filteredBangs = originalBangList.filter(([bang]) => bang.toLowerCase().startsWith(bangInput));
+
+                    if (filteredBangs.length > 0) {
+                        setBangList(filteredBangs);
+                        setSelectedBangIndex(0);
+                        setBangListVisible(true);
+                        setAssistantListVisible(false);
+                        setArtifactListVisible(false);
+                        hideSlashCompletion();
+
+                        updateCompletionCursorPosition(textarea, origin === "selection" ? bangIndex + 1 : cursorPosition);
+                    } else {
+                        setBangListVisible(false);
+                        hideSlashCompletion();
+                    }
+                } else {
+                    // Hide all lists when no trigger symbol is active
+                    setBangListVisible(false);
+                    setAssistantListVisible(false);
+                    setArtifactListVisible(false);
+                    hideSlashCompletion();
+                }
+            }, [originalBangList, mentionSource, artifacts, updateCompletionCursorPosition, hideSlashCompletion, showSlashCompletion]);
+
             useEffect(() => {
                 if (plainTextOnly) return;
                 const handleSelectionChange = () => {
-                    if (textareaRef.current) {
-                        const cursorPosition = textareaRef.current.selectionStart;
-                        const value = textareaRef.current.value;
-
-                        // Handle @ symbol detection
-                        const atIndex = value.lastIndexOf("@", cursorPosition - 1);
-                        const bangIndex = Math.max(
-                            value.lastIndexOf("!", cursorPosition - 1),
-                            value.lastIndexOf("！", cursorPosition - 1)
-                        );
-                        const hashIndex = value.lastIndexOf("#", cursorPosition - 1);
-                        const currentSlashContext = getSlashCompletionContext(
-                            value,
-                            cursorPosition,
-                        );
-                        const slashIndex =
-                            currentSlashContext?.triggerStart ?? -1;
-
-                        // Find the most recent symbol
-                        const maxIndex = Math.max(
-                            atIndex,
-                            bangIndex,
-                            hashIndex,
-                            slashIndex,
-                        );
-
-                        if (
-                            currentSlashContext &&
-                            slashIndex !== -1 &&
-                            slashIndex === maxIndex
-                        ) {
-                            showSlashCompletion(
-                                currentSlashContext,
-                                textareaRef.current,
-                                cursorPosition,
-                            );
-                        } else if (hashIndex !== -1 && hashIndex === maxIndex) {
-                            // Handle # symbol for artifacts
-                            const hashInput = value.substring(hashIndex + 1, cursorPosition).toLowerCase();
-
-                            // Filter artifacts using pinyin
-                            const filtered = PinyinFilter.filterArtifacts(artifacts, hashInput);
-
-                            if (filtered.length > 0) {
-                                setFilteredArtifacts(filtered);
-                                setSelectedArtifactIndex(0);
-                                setArtifactListVisible(true);
-                                setBangListVisible(false);
-                                setAssistantListVisible(false);
-                                hideSlashCompletion();
-
-                                const cursorCoords = getCaretCoordinates(textareaRef.current, hashIndex + 1);
-                                const rect = textareaRef.current.getBoundingClientRect();
-                                const style = window.getComputedStyle(textareaRef.current);
-                                const paddingTop = parseFloat(style.paddingTop);
-                                const paddingBottom = parseFloat(style.paddingBottom);
-                                const textareaHeight = parseFloat(style.height);
-
-                                const inputAreaRect = rootRef.current!.getBoundingClientRect();
-                                const left = rect.left - inputAreaRect.left + cursorCoords.cursorLeft;
-
-                                if (placement === "top") {
-                                    const top =
-                                        rect.top +
-                                        rect.height +
-                                        Math.min(textareaHeight, cursorCoords.cursorTop) -
-                                        paddingTop -
-                                        paddingBottom;
-                                    setCursorPosition({ bottom: 0, left, top });
-                                } else {
-                                    const bottom =
-                                        inputAreaRect.top -
-                                        rect.top -
-                                        cursorCoords.cursorTop +
-                                        10 +
-                                        (textareaRef.current.scrollHeight - textareaRef.current.clientHeight);
-                                    setCursorPosition({ bottom, left, top: 0 });
-                                }
-                            } else {
-                                setArtifactListVisible(false);
-                                hideSlashCompletion();
-                            }
-                        } else if (atIndex !== -1 && atIndex === maxIndex) {
-                            // Handle @ symbol for assistants
-                            const atInput = value.substring(atIndex + 1, cursorPosition).toLowerCase();
-
-                            // Filter assistants using pinyin
-                            const filtered = PinyinFilter.filterAssistants(mentionSource, atInput);
-
-                            if (filtered.length > 0) {
-                                setFilteredAssistants(filtered);
-                                setSelectedAssistantIndex(0);
-                                setAssistantListVisible(true);
-                                setBangListVisible(false);
-                                setArtifactListVisible(false);
-                                hideSlashCompletion();
-
-                                const cursorCoords = getCaretCoordinates(textareaRef.current, atIndex + 1);
-                                const rect = textareaRef.current.getBoundingClientRect();
-                                const style = window.getComputedStyle(textareaRef.current);
-                                const paddingTop = parseFloat(style.paddingTop);
-                                const paddingBottom = parseFloat(style.paddingBottom);
-                                const textareaHeight = parseFloat(style.height);
-
-                                const inputAreaRect = rootRef.current!.getBoundingClientRect();
-                                const left = rect.left - inputAreaRect.left + cursorCoords.cursorLeft;
-
-                                if (placement === "top") {
-                                    const top =
-                                        rect.top +
-                                        rect.height +
-                                        Math.min(textareaHeight, cursorCoords.cursorTop) -
-                                        paddingTop -
-                                        paddingBottom;
-                                    setCursorPosition({ bottom: 0, left, top });
-                                } else {
-                                    const bottom =
-                                        inputAreaRect.top -
-                                        rect.top -
-                                        cursorCoords.cursorTop +
-                                        10 +
-                                        (textareaRef.current.scrollHeight - textareaRef.current.clientHeight);
-                                    setCursorPosition({ bottom, left, top: 0 });
-                                }
-                            } else {
-                                setAssistantListVisible(false);
-                                hideSlashCompletion();
-                            }
-                        } else if (bangIndex !== -1 && bangIndex === maxIndex) {
-                            // Handle ! symbol (existing logic)
-                            const bangInput = value.substring(bangIndex + 1, cursorPosition).toLowerCase();
-                            const filteredBangs = originalBangList.filter(([bang]) =>
-                                bang.toLowerCase().startsWith(bangInput)
-                            );
-
-                            if (filteredBangs.length > 0) {
-                                setBangList(filteredBangs);
-                                setSelectedBangIndex(0);
-                                setBangListVisible(true);
-                                setAssistantListVisible(false);
-                                setArtifactListVisible(false);
-                                hideSlashCompletion();
-
-                                const cursorCoords = getCaretCoordinates(textareaRef.current, bangIndex + 1);
-                                const rect = textareaRef.current.getBoundingClientRect();
-                                const style = window.getComputedStyle(textareaRef.current);
-                                const paddingTop = parseFloat(style.paddingTop);
-                                const paddingBottom = parseFloat(style.paddingBottom);
-                                const textareaHeight = parseFloat(style.height);
-
-                                const inputAreaRect = rootRef.current!.getBoundingClientRect();
-                                const left = rect.left - inputAreaRect.left + cursorCoords.cursorLeft;
-
-                                if (placement === "top") {
-                                    const top =
-                                        rect.top +
-                                        rect.height +
-                                        Math.min(textareaHeight, cursorCoords.cursorTop) -
-                                        paddingTop -
-                                        paddingBottom;
-                                    setCursorPosition({ bottom: 0, left, top });
-                                } else {
-                                    const bottom =
-                                        inputAreaRect.top -
-                                        rect.top -
-                                        cursorCoords.cursorTop +
-                                        10 +
-                                        (textareaRef.current.scrollHeight - textareaRef.current.clientHeight);
-                                    setCursorPosition({ bottom, left, top: 0 });
-                                }
-                            } else {
-                                setBangListVisible(false);
-                                hideSlashCompletion();
-                            }
-                        } else {
-                            // Hide all lists when no trigger symbol is active
-                            setBangListVisible(false);
-                            setAssistantListVisible(false);
-                            setArtifactListVisible(false);
-                            hideSlashCompletion();
-                        }
-                    }
+                    if (textareaRef.current) updateCompletions(textareaRef.current, "selection");
                 };
-
                 document.addEventListener("selectionchange", handleSelectionChange);
-                return () => {
-                    document.removeEventListener("selectionchange", handleSelectionChange);
-                };
-            }, [
-                originalBangList,
-                plainTextOnly,
-                mentionSource,
-                artifacts,
-                placement,
-                hideSlashCompletion,
-                showSlashCompletion,
-            ]);
+                return () => document.removeEventListener("selectionchange", handleSelectionChange);
+            }, [plainTextOnly, updateCompletions]);
 
             // 移动端：textarea 随内容增高（44px 起，约 30vh 封顶），胶囊由 CSS 底边锚定向上生长；
             // 把增量写到根节点 CSS 变量，底部栏同步撑高，消息列表（flex 兄弟）随之收缩而非被遮挡。
@@ -1096,199 +1006,15 @@ const InputArea = React.memo(
             };
 
             const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-                const newValue = e.target.value;
-                const cursorPosition = e.target.selectionStart;
-                setInputText(newValue);
-                if (plainTextOnly) return;
-
-                // Check for symbols
-                const atIndex = newValue.lastIndexOf("@", cursorPosition - 1);
-                const bangIndex = Math.max(
-                    newValue.lastIndexOf("!", cursorPosition - 1),
-                    newValue.lastIndexOf("！", cursorPosition - 1)
-                );
-                const hashIndex = newValue.lastIndexOf("#", cursorPosition - 1);
-                const currentSlashContext = getSlashCompletionContext(
-                    newValue,
-                    cursorPosition,
-                );
-                const slashIndex = currentSlashContext?.triggerStart ?? -1;
-
-                // Find the most recent symbol
-                const maxIndex = Math.max(
-                    atIndex,
-                    bangIndex,
-                    hashIndex,
-                    slashIndex,
-                );
-
-                if (
-                    currentSlashContext &&
-                    slashIndex !== -1 &&
-                    slashIndex === maxIndex
-                ) {
-                    showSlashCompletion(
-                        currentSlashContext,
-                        e.target,
-                        cursorPosition,
-                    );
-                } else if (hashIndex !== -1 && hashIndex === maxIndex) {
-                    // Handle # symbol for artifacts
-                    const hashInput = newValue.substring(hashIndex + 1, cursorPosition).toLowerCase();
-
-                    // Filter artifacts using pinyin
-                    const filtered = PinyinFilter.filterArtifacts(artifacts, hashInput);
-
-                    if (filtered.length > 0) {
-                        setFilteredArtifacts(filtered);
-                        setSelectedArtifactIndex(0);
-                        setArtifactListVisible(true);
-                        setBangListVisible(false);
-                        setAssistantListVisible(false);
-                        hideSlashCompletion();
-
-                        // Update cursor position
-                        const textarea = e.target;
-                        const cursorCoords = getCaretCoordinates(textarea, cursorPosition);
-                        const rect = textarea.getBoundingClientRect();
-                        const style = window.getComputedStyle(textarea);
-                        const paddingTop = parseFloat(style.paddingTop);
-                        const paddingBottom = parseFloat(style.paddingBottom);
-                        const textareaHeight = parseFloat(style.height);
-                        const inputAreaRect = rootRef.current!.getBoundingClientRect();
-
-                        const left = rect.left - inputAreaRect.left + cursorCoords.cursorLeft;
-
-                        if (placement === "top") {
-                            const top =
-                                rect.top +
-                                rect.height +
-                                Math.min(textareaHeight, cursorCoords.cursorTop) -
-                                paddingTop -
-                                paddingBottom;
-
-                            setCursorPosition({ bottom: 0, left, top });
-                        } else {
-                            const bottom =
-                                inputAreaRect.top -
-                                rect.top -
-                                cursorCoords.cursorTop +
-                                10 +
-                                (textarea.scrollHeight - textarea.clientHeight);
-                            setCursorPosition({ bottom, left, top: 0 });
-                        }
-                    } else {
-                        setArtifactListVisible(false);
-                        hideSlashCompletion();
-                    }
-                } else if (atIndex !== -1 && atIndex === maxIndex) {
-                    // Handle @ symbol for assistants
-                    const atInput = newValue.substring(atIndex + 1, cursorPosition).toLowerCase();
-
-                    // Filter assistants using pinyin
-                    const filtered = PinyinFilter.filterAssistants(mentionSource, atInput);
-
-                    if (filtered.length > 0) {
-                        setFilteredAssistants(filtered);
-                        setSelectedAssistantIndex(0);
-                        setAssistantListVisible(true);
-                        setBangListVisible(false);
-                        setArtifactListVisible(false);
-                        hideSlashCompletion();
-
-                        // Update cursor position
-                        const textarea = e.target;
-                        const cursorCoords = getCaretCoordinates(textarea, cursorPosition);
-                        const rect = textarea.getBoundingClientRect();
-                        const style = window.getComputedStyle(textarea);
-                        const paddingTop = parseFloat(style.paddingTop);
-                        const paddingBottom = parseFloat(style.paddingBottom);
-                        const textareaHeight = parseFloat(style.height);
-                        const inputAreaRect = rootRef.current!.getBoundingClientRect();
-
-                        const left = rect.left - inputAreaRect.left + cursorCoords.cursorLeft;
-
-                        if (placement === "top") {
-                            const top =
-                                rect.top +
-                                rect.height +
-                                Math.min(textareaHeight, cursorCoords.cursorTop) -
-                                paddingTop -
-                                paddingBottom;
-
-                            setCursorPosition({ bottom: 0, left, top });
-                        } else {
-                            const bottom =
-                                inputAreaRect.top -
-                                rect.top -
-                                cursorCoords.cursorTop +
-                                10 +
-                                (textarea.scrollHeight - textarea.clientHeight);
-                            setCursorPosition({ bottom, left, top: 0 });
-                        }
-                    } else {
-                        setAssistantListVisible(false);
-                        hideSlashCompletion();
-                    }
-                } else if (bangIndex !== -1 && bangIndex === maxIndex) {
-                    // Handle ! symbol (existing logic)
-                    const bangInput = newValue.substring(bangIndex + 1, cursorPosition).toLowerCase();
-                    const filteredBangs = originalBangList.filter(([bang]) => bang.toLowerCase().startsWith(bangInput));
-
-                    if (filteredBangs.length > 0) {
-                        setBangList(filteredBangs);
-                        setSelectedBangIndex(0);
-                        setBangListVisible(true);
-                        setAssistantListVisible(false);
-                        setArtifactListVisible(false);
-                        hideSlashCompletion();
-
-                        // Update cursor position
-                        const textarea = e.target;
-                        const cursorCoords = getCaretCoordinates(textarea, cursorPosition);
-                        const rect = textarea.getBoundingClientRect();
-                        const style = window.getComputedStyle(textarea);
-                        const paddingTop = parseFloat(style.paddingTop);
-                        const paddingBottom = parseFloat(style.paddingBottom);
-                        const textareaHeight = parseFloat(style.height);
-                        const inputAreaRect = rootRef.current!.getBoundingClientRect();
-
-                        const left = rect.left - inputAreaRect.left + cursorCoords.cursorLeft;
-
-                        if (placement === "top") {
-                            const top =
-                                rect.top +
-                                rect.height +
-                                Math.min(textareaHeight, cursorCoords.cursorTop) -
-                                paddingTop -
-                                paddingBottom;
-
-                            setCursorPosition({ bottom: 0, left, top });
-                        } else {
-                            const bottom =
-                                inputAreaRect.top -
-                                rect.top -
-                                cursorCoords.cursorTop +
-                                10 +
-                                (textarea.scrollHeight - textarea.clientHeight);
-                            setCursorPosition({ bottom, left, top: 0 });
-                        }
-                    } else {
-                        setBangListVisible(false);
-                        hideSlashCompletion();
-                    }
-                } else {
-                    // Hide all lists when no trigger symbol is active
-                    setBangListVisible(false);
-                    setAssistantListVisible(false);
-                    setArtifactListVisible(false);
-                    hideSlashCompletion();
-                }
+                setInputText(e.target.value);
+                if (!plainTextOnly) updateCompletions(e.target, "input");
             };
 
             const handleKeyDownWithBang = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-                if (composerEnter.isEnter(e)) {
-                    if (e.shiftKey) {
+                const enter = composerEnter.isEnter(e);
+                const tabCompletion = e.key === "Tab" && (slashListVisible || artifactListVisible || assistantListVisible || bangListVisible);
+                if (enter || tabCompletion) {
+                    if (enter && e.shiftKey) {
                         // Shift + Enter for new line
                         return;
                     } else if (slashListVisible) {
@@ -1313,7 +1039,7 @@ const InputArea = React.memo(
                         const textarea = e.currentTarget as HTMLTextAreaElement;
                         const cursorPosition = textarea.selectionStart;
                         const hashIndex = textarea.value.lastIndexOf("#", cursorPosition - 1);
-                        const openInstead = e.ctrlKey || e.metaKey;
+                        const openInstead = enter && (e.ctrlKey || e.metaKey);
 
                         if (hashIndex !== -1) {
                             const beforeHash = textarea.value.substring(0, hashIndex);
@@ -1387,93 +1113,6 @@ const InputArea = React.memo(
                     } else {
                         composerEnter.submit(e, () => submit(undefined, e.ctrlKey || e.metaKey));
                     }
-                } else if (e.key === "Tab" && slashListVisible) {
-                    e.preventDefault();
-                    if (slashMode === "namespace") {
-                        const selectedNamespace =
-                            filteredSlashNamespaces[selectedSlashIndex];
-                        if (selectedNamespace?.isEnabled) {
-                            handleSlashNamespaceSelect(selectedNamespace);
-                        }
-                    } else {
-                        const selectedSkill =
-                            filteredSlashSkills[selectedSlashIndex];
-                        if (selectedSkill) {
-                            handleSlashSkillSelect(selectedSkill);
-                        }
-                    }
-                } else if (e.key === "Tab" && artifactListVisible) {
-                    // Select artifact
-                    e.preventDefault();
-                    const selectedArtifact = filteredArtifacts[selectedArtifactIndex];
-                    const textarea = e.currentTarget as HTMLTextAreaElement;
-                    const cursorPosition = textarea.selectionStart;
-                    const hashIndex = textarea.value.lastIndexOf("#", cursorPosition - 1);
-
-                    if (hashIndex !== -1) {
-                        const beforeHash = textarea.value.substring(0, hashIndex);
-                        const afterHash = textarea.value.substring(cursorPosition);
-                        setInputText(beforeHash + `#${selectedArtifact.name} ` + afterHash);
-
-                        // 设置光标位置
-                        setTimeout(() => {
-                            const newPosition = hashIndex + selectedArtifact.name.length + 2;
-                            textarea.setSelectionRange(newPosition, newPosition);
-                        }, 0);
-                    }
-                    setArtifactListVisible(false);
-                } else if (e.key === "Tab" && assistantListVisible) {
-                    // Select assistant
-                    e.preventDefault();
-                    const selectedAssistant = filteredAssistants[selectedAssistantIndex];
-                    const textarea = e.currentTarget as HTMLTextAreaElement;
-                    const cursorPosition = textarea.selectionStart;
-                    const atIndex = textarea.value.lastIndexOf("@", cursorPosition - 1);
-
-                    if (atIndex !== -1) {
-                        const beforeAt = textarea.value.substring(0, atIndex);
-                        const afterAt = textarea.value.substring(cursorPosition);
-                        setInputText(beforeAt + `@${selectedAssistant.name} ` + afterAt);
-
-                        // 设置光标位置
-                        setTimeout(() => {
-                            const newPosition = atIndex + selectedAssistant.name.length + 2;
-                            textarea.setSelectionRange(newPosition, newPosition);
-                        }, 0);
-                    }
-                    setAssistantListVisible(false);
-                } else if (e.key === "Tab" && bangListVisible) {
-                    // Select bang
-                    e.preventDefault();
-                    const selectedBang = bangList[selectedBangIndex];
-                    let complete = selectedBang[1];
-                    const textarea = e.currentTarget as HTMLTextAreaElement;
-                    const cursorPosition = textarea.selectionStart;
-                    const bangIndex = Math.max(
-                        textarea.value.lastIndexOf("!", cursorPosition - 1),
-                        textarea.value.lastIndexOf("！", cursorPosition - 1)
-                    );
-
-                    if (bangIndex !== -1) {
-                        // 找到complete中的|的位置
-                        const cursorIndex = complete.indexOf("|");
-                        // 如果有|，则将光标移动到|的位置，并且移除|
-                        if (cursorIndex !== -1) {
-                            complete = complete.substring(0, cursorIndex) + complete.substring(cursorIndex + 1);
-                        }
-
-                        const beforeBang = textarea.value.substring(0, bangIndex);
-                        const afterBang = textarea.value.substring(cursorPosition);
-                        setInputText(beforeBang + "!" + complete + " " + afterBang);
-
-                        // 设置光标位置
-                        setTimeout(() => {
-                            const newPosition =
-                                bangIndex + (cursorIndex === -1 ? selectedBang[0].length + 2 : cursorIndex + 1);
-                            textarea.setSelectionRange(newPosition, newPosition);
-                        }, 0);
-                    }
-                    setBangListVisible(false);
                 } else if (e.key === "ArrowUp" && slashListVisible) {
                     e.preventDefault();
                     const itemsCount =

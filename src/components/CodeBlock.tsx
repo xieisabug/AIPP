@@ -5,10 +5,8 @@ import InteractivePowerShellButton from "./InteractivePowerShellButton";
 import { Copy, Check, SquareTerminal } from "lucide-react";
 import { useCodeTheme } from "../hooks/useCodeTheme";
 import { useFeatureAvailableOnPlatform } from "@/lib/mobileUnsupported";
-import { listen } from "@tauri-apps/api/event";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark, oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { useTheme } from "../hooks/useTheme";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import { previewMobile } from "@/mobile/navigation";
 import { STATIC_PREVIEW_TYPES } from "@/mobile/previewDocument";
@@ -34,13 +32,11 @@ const CodeBlock = React.memo(
         const headerSentinelRef = useRef<HTMLDivElement>(null);
 
         // 获取当前主题信息
-        const { currentTheme } = useCodeTheme();
-        const { resolvedTheme } = useTheme();
+        const { currentTheme, resolvedTheme } = useCodeTheme();
         // 脚本执行依赖 shell 环境，移动端不支持，隐藏"运行"按钮
         const codeRunAvailable = useFeatureAvailableOnPlatform("script_execution");
         const mobile = useIsMobilePlatform();
         const mobilePreviewAvailable = mobile && (STATIC_PREVIEW_TYPES.has(language.toLowerCase()) || ["react", "jsx", "vue"].includes(language.toLowerCase()));
-        const [forceUpdate, setForceUpdate] = useState(0);
         const codeString = useMemo(() => (typeof children === 'string' ? children : String(children)), [children]);
         const lineCount = useMemo(() => codeString.split(/\r?\n/).length, [codeString]);
         const isLongCode = codeString.length > 3000 || lineCount > 120;
@@ -85,19 +81,6 @@ const CodeBlock = React.memo(
             return () => observer.disconnect();
         }, [mobile]);
 
-        // 监听主题变化事件
-        useEffect(() => {
-            const unlistenThemeChange = listen("theme-changed", async (event) => {
-                console.log("CodeBlock: Theme change event received:", event.payload);
-                // 强制重新渲染以应用新主题
-                setForceUpdate((prev) => prev + 1);
-            });
-
-            return () => {
-                unlistenThemeChange.then((f) => f());
-            };
-        }, []);
-
         // 使用 react-syntax-highlighter 进行客户端高亮渲染
 
         const ButtonGroup = () => (
@@ -127,7 +110,6 @@ const CodeBlock = React.memo(
                 ref={containerRef}
                 className="relative rounded-lg group/codeblock"
                 data-theme={currentTheme}
-                data-force-update={forceUpdate}
                 style={collapsed ? { maxHeight: isVeryLongCode ? 480 : 320, overflow: 'hidden' } : undefined}
             >
                 {/* 顶部 sentinel + 普通状态下的按钮 */}

@@ -80,13 +80,13 @@ export function useOnboardingEntry(desktop: boolean) {
 export const openOnboarding = () => invoke("open_onboarding_window").catch((e) => toast.error(String(e)));
 function SetupStateIcon({ state }: { state: SetupItem["state"] }) {
     if (state === "done" || state === "skipped") {
-        return <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />;
+        return <CheckCircle2 className="h-4 w-4 shrink-0 text-status-positive" />;
     }
     if (state === "running") {
         return <Loader2 className="h-4 w-4 shrink-0 animate-spin text-foreground" />;
     }
     if (state === "failed") {
-        return <AlertCircle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />;
+        return <AlertCircle className="h-4 w-4 shrink-0 text-status-warning" />;
     }
     return <Circle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60" />;
 }
@@ -103,7 +103,7 @@ export function SetupList({ items }: { items: SetupItem[] }) {
                         <span
                             className={`max-w-[220px] truncate text-right text-xs ${
                                 item.state === "failed"
-                                    ? "text-amber-700 dark:text-amber-400"
+                                    ? "text-status-warning"
                                     : item.state === "running"
                                       ? "text-foreground"
                                       : "text-muted-foreground"

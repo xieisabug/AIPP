@@ -48,7 +48,7 @@
     width: 44px; height: 44px;
 }
 .aipp-mobile-platform [data-slot="dialog-footer"] {
-    position: sticky; bottom: 0; background: var(--background); padding-top: .75rem;
+    position: sticky; bottom: 0; background: hsl(var(--background)); padding-top: .75rem;
 }
 /* Nested footers (inside <form>) sit below the fold when the IME is open. Pin them. FormDialog already grids its footer.
    The dialog shell must not scroll: an absolute footer inside an overflow:auto dialog scrolls away with the fields.
@@ -65,7 +65,7 @@
 }
 .aipp-mobile-platform [data-slot="dialog-content"]:not([data-aipp-slot="form-dialog"]) [data-slot="dialog-footer"] {
     position: absolute; bottom: 0; left: 0; right: 0; z-index: 2; margin: 0;
-    background: var(--background); border-top: 1px solid var(--border);
+    background: hsl(var(--background)); border-top: 1px solid hsl(var(--border));
     padding: .75rem max(1rem, env(safe-area-inset-right)) max(.75rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
 }
 .aipp-mobile-platform [data-slot="dialog-content"] textarea {
@@ -80,7 +80,7 @@
 }
 .aipp-mobile-platform [data-aipp-slot="legacy-modal-body"] { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 .aipp-mobile-platform [data-aipp-slot="legacy-modal-actions"] {
-    flex-shrink: 0; border-top: 1px solid var(--border); background: var(--background);
+    flex-shrink: 0; border-top: 1px solid hsl(var(--border)); background: hsl(var(--background));
     padding-bottom: max(.75rem, env(safe-area-inset-bottom));
 }
 .aipp-mobile-platform [data-mobile-panel] {
@@ -166,7 +166,7 @@
 }
 /* Consecutive sections are separated by a hairline instead of card borders. */
 .aipp-mobile-platform [data-aipp-window="config"] [data-aipp-config-section] ~ [data-aipp-config-section] {
-    border-top: 1px solid var(--border); padding-top: 1.5rem;
+    border-top: 1px solid hsl(var(--border)); padding-top: 1.5rem;
 }
 
 .aipp-mobile-platform [data-aipp-window="config"] .bottom-space { margin-bottom: 0; }

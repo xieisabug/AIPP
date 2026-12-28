@@ -1,3 +1,4 @@
+import { shouldHandleConversationRequest } from "./conversationRequest";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -78,23 +79,6 @@ function isStaleAcpElicitationError(message: string) {
         message.includes("ACP elicitation request not found or already resolved") ||
         message.includes("ACP elicitation receiver dropped before resolution")
     );
-}
-
-function shouldHandleConversationRequest(
-    requestConversationId: number | undefined,
-    conversationId?: number,
-    conversationIds?: number[]
-) {
-    if (requestConversationId === undefined) {
-        return true;
-    }
-    if (conversationIds && conversationIds.length > 0) {
-        return conversationIds.includes(requestConversationId);
-    }
-    if (conversationId !== undefined) {
-        return requestConversationId === conversationId;
-    }
-    return true;
 }
 
 /**

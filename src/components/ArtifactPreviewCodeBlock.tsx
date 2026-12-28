@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useTheme } from '@/hooks/useTheme';
 import { useCodeTheme } from '@/hooks/useCodeTheme';
 import { useRustHighlight } from '@/hooks/highlight/useRustHighlight';
 
@@ -15,8 +14,7 @@ const ArtifactPreviewCodeBlock: React.FC<ArtifactPreviewCodeBlockProps> = ({
     className = '',
 }) => {
     const code = useMemo(() => (typeof children === 'string' ? children : String(children)), [children]);
-    const { resolvedTheme } = useTheme();
-    const { currentTheme } = useCodeTheme();
+    const { currentTheme, resolvedTheme } = useCodeTheme();
     const rustHighlight = useRustHighlight();
     const [html, setHtml] = useState<string>('');
 

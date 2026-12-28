@@ -1,10 +1,10 @@
+import { Checkbox } from "@/components/ui/checkbox";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openPath } from "@tauri-apps/plugin-opener";
 import {
     AlertCircle,
-    Check,
     CheckCircle2,
     ChevronLeft,
     Cloud,
@@ -809,23 +809,19 @@ export default function OnboardingWindow() {
                                                     ready ? "cursor-default opacity-85" : "cursor-pointer hover:bg-muted/30"
                                                 }`}
                                             >
-                                                <input
-                                                    type="checkbox"
-                                                    className="peer sr-only"
+                                                <Checkbox
+                                                    className="rounded-full"
                                                     checked={checked}
                                                     disabled={ready}
-                                                    onChange={(e) =>
+                                                    onCheckedChange={(next) =>
                                                         setConfig({
                                                             ...config,
-                                                            extras: e.target.checked
+                                                            extras: next === true
                                                                 ? [...config.extras, id]
                                                                 : config.extras.filter((v) => v !== id),
                                                         })
                                                     }
                                                 />
-                                                <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-border bg-background transition-colors peer-checked:border-foreground peer-checked:bg-foreground peer-checked:text-background peer-disabled:opacity-60 peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
-                                                    {checked && <Check className="h-2.5 w-2.5" strokeWidth={3} />}
-                                                </span>
                                                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-background/80">
                                                     {extraIcons[id]}
                                                 </span>
@@ -836,7 +832,7 @@ export default function OnboardingWindow() {
                                                     </span>
                                                 </span>
                                                 {ready && (
-                                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                                                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-status-positive/10 px-2.5 py-0.5 text-xs font-medium text-status-positive">
                                                         <CheckCircle2 className="h-3.5 w-3.5" />
                                                         ✓ 已就绪
                                                     </span>
@@ -848,7 +844,7 @@ export default function OnboardingWindow() {
                                                     </span>
                                                 )}
                                                 {typeof extraChecks[id] === "string" && (
-                                                    <span className="max-w-[45%] break-words text-right text-xs text-amber-700 dark:text-amber-400">
+                                                    <span className="max-w-[45%] break-words text-right text-xs text-status-warning">
                                                         {extraChecks[id]}
                                                     </span>
                                                 )}
@@ -966,10 +962,10 @@ export default function OnboardingWindow() {
                                             )}
                                     </div>
                                     {sharedFailedAux ? (
-                                        <div className="rounded-2xl bg-amber-500/8 p-4 text-xs ring-1 ring-amber-500/25">
+                                        <div className="rounded-2xl bg-status-warning/8 p-4 text-xs ring-1 ring-status-warning/25">
                                             <div className="flex items-start justify-between gap-3">
                                                 <div className="flex items-start gap-2.5">
-                                                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                                                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" />
                                                     <div className="space-y-1">
                                                         <p className="text-sm font-medium text-foreground">
                                                             轻量与审核模型验证未通过 · {notes.light?.error || notes.review?.error || "未完成试调用"}
@@ -1000,11 +996,11 @@ export default function OnboardingWindow() {
                                     ) : (
                                         failedRoles.map(([key, name, active]) => (
                                             <div
-                                                className="flex items-start justify-between gap-3 rounded-2xl bg-amber-500/8 p-4 text-xs ring-1 ring-amber-500/25"
+                                                className="flex items-start justify-between gap-3 rounded-2xl bg-status-warning/8 p-4 text-xs ring-1 ring-status-warning/25"
                                                 key={key}
                                             >
                                                 <div className="flex items-start gap-2.5">
-                                                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                                                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" />
                                                     <div className="space-y-1">
                                                         <p className="text-sm font-medium text-foreground">
                                                             {name}验证未通过 · {notes[key]?.error || "未完成试调用"}

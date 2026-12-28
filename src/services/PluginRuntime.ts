@@ -1,3 +1,4 @@
+import { buildPluginThemeCss, normalizeWindowLabel } from "@/utils/pluginThemeCss";
 import { groupPluginApi, showPluginForm } from "./plugins/groupApi";
 import React from "react";
 import ReactDOM from "react-dom";
@@ -1244,7 +1245,7 @@ class PluginRuntime {
             styleElement.dataset.pluginTheme = theme.id;
             document.head.appendChild(styleElement);
         }
-        styleElement.textContent = this.buildThemeCss(theme);
+        styleElement.textContent = buildPluginThemeCss(theme.id, theme);
         document.getElementById(`aipp-plugin-theme-preload-${theme.id}`)?.remove();
     }
 
@@ -1256,28 +1257,6 @@ class PluginRuntime {
 
     private getThemeStyleElementId(themeId: string): string {
         return `aipp-plugin-theme-${themeId}`;
-    }
-
-    private buildThemeCss(theme: RegisteredPluginTheme): string {
-        const selector = this.getThemeSelector(theme);
-        const declarations = Object.entries(theme.variables)
-            .map(([name, value]) => `    ${name}: ${value};`)
-            .join("\n");
-        const baseRule = `${selector} {\n${declarations}\n}`;
-        const extraCss = this.resolveThemeExtraCss(theme.extraCss, selector);
-        const windowCss = this.resolveThemeWindowCss(theme.windowCss, selector);
-        return [baseRule, extraCss, windowCss].filter(Boolean).join("\n");
-    }
-
-    private getThemeSelector(theme: RegisteredPluginTheme): string {
-        const rootClass = `.theme-${theme.id}`;
-        if (theme.mode === "dark") {
-            return `${rootClass}.dark`;
-        }
-        if (theme.mode === "both") {
-            return rootClass;
-        }
-        return `${rootClass}:not(.dark)`;
     }
 
     private normalizeThemeMode(mode?: string): PluginThemeMode {
@@ -1293,41 +1272,6 @@ class PluginRuntime {
         }
         const normalized = extraCss.trim();
         return normalized || undefined;
-    }
-
-    private resolveThemeExtraCss(extraCss: string | undefined, selector: string): string {
-        const normalized = this.normalizeThemeExtraCss(extraCss);
-        if (!normalized) {
-            return "";
-        }
-        if (normalized.includes(":scope")) {
-            return normalized.replace(/:scope/g, selector);
-        }
-        return normalized;
-    }
-
-    private resolveThemeWindowCss(
-        windowCss: Record<string, string> | undefined,
-        selector: string
-    ): string {
-        if (!windowCss || typeof windowCss !== "object") {
-            return "";
-        }
-        const scopedRules: string[] = [];
-        Object.entries(windowCss).forEach(([rawWindowLabel, rawCss]) => {
-            const windowLabel = this.normalizeWindowLabel(rawWindowLabel);
-            const css = this.normalizeThemeExtraCss(rawCss);
-            if (!windowLabel || !css) {
-                return;
-            }
-            const windowScopeSelector = `${selector}.aipp-window-${windowLabel}`;
-            if (css.includes(":scope")) {
-                scopedRules.push(css.replace(/:scope/g, windowScopeSelector));
-                return;
-            }
-            scopedRules.push(`${windowScopeSelector} ${css}`);
-        });
-        return scopedRules.join("\n");
     }
 
     private normalizeThemeVariables(variables: Record<string, string>): Record<string, string> {
@@ -1356,7 +1300,7 @@ class PluginRuntime {
         }
         const normalized: Record<string, string> = {};
         Object.entries(windowCss).forEach(([rawWindowLabel, rawCss]) => {
-            const windowLabel = this.normalizeWindowLabel(rawWindowLabel);
+            const windowLabel = normalizeWindowLabel(rawWindowLabel);
             const css = this.normalizeThemeExtraCss(rawCss);
             if (!windowLabel || !css) {
                 return;
@@ -1364,15 +1308,6 @@ class PluginRuntime {
             normalized[windowLabel] = css;
         });
         return Object.keys(normalized).length > 0 ? normalized : undefined;
-    }
-
-    private normalizeWindowLabel(rawWindowLabel: string): string {
-        return String(rawWindowLabel || "")
-            .trim()
-            .toLowerCase()
-            .replace(/[^a-z0-9_-]+/g, "-")
-            .replace(/-{2,}/g, "-")
-            .replace(/^[-_]+|[-_]+$/g, "");
     }
 
     private normalizePluginAssetPath(relativePath: string): string {
