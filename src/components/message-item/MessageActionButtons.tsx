@@ -1,5 +1,6 @@
 import React, { useState, useLayoutEffect, useRef } from "react";
-import { Edit2, GitBranch, Copy, Check, RefreshCw, Send, MoreHorizontal, Info, Download } from "lucide-react";
+import { Edit2, GitBranch, Copy, Check, RefreshCw, Send, MoreHorizontal, Info, Download, Trash2 } from "lucide-react";
+import { useDeleteMessage } from "./MessageDeletion";
 import IconButton from "../IconButton";
 import { MessageTokenTooltip, MessageTokenStatsDialog } from "../token-statistics";
 import MessageExportDialog from "./MessageExportDialog";
@@ -36,6 +37,7 @@ const MessageActionButtons: React.FC<MessageActionButtonsProps> = ({
     messageContent,
     pluginActions,
 }) => {
+    const onDelete = useDeleteMessage(messageId, messageType);
     const showEditRegenerate = messageType === "assistant" || messageType === "response" || messageType === "user";
     const [isTokenTooltipPresent, setIsTokenTooltipPresent] = useState(false);
     const [isExportDialogOpen, setIsExportDialogOpen] = useState(false);
@@ -88,9 +90,13 @@ const MessageActionButtons: React.FC<MessageActionButtonsProps> = ({
         if (messageContent) {
             sheetItems.push({ key: "export", label: "导出消息", icon: <Download className="h-4 w-4" />, onSelect: runAndClose(() => setIsMobileExportOpen(true)) });
         }
+        if (onDelete) {
+            sheetItems.push({ key: "delete", label: "删除消息", icon: <Trash2 className="h-4 w-4 text-destructive" />, onSelect: runAndClose(onDelete) });
+        }
         const overflowPlugins = React.Children.toArray(pluginActions);
-        const menuOnlyItems = sheetItems.filter(item => item.key === "fork" || item.key === "export");
-        const inlineItems = sheetItems.filter(item => item.key !== "fork" && item.key !== "export");
+        const menuOnly = ["fork", "export", "delete"];
+        const menuOnlyItems = sheetItems.filter(item => menuOnly.includes(item.key));
+        const inlineItems = sheetItems.filter(item => !menuOnly.includes(item.key));
         const hasFixedMenu = menuOnlyItems.length > 0 || overflowPlugins.length > 0;
         const total = inlineItems.length;
         const slots = availableWidth === null ? total + 2 : Math.floor(availableWidth / 44);
@@ -212,6 +218,10 @@ const MessageActionButtons: React.FC<MessageActionButtonsProps> = ({
                     title="调试：重新发送到飞书"
                     dataAippSlot="message-toolbar-resend-feishu"
                 />
+            )}
+            {onDelete && (
+                <IconButton icon={<Trash2 size={16} />} className="text-icon hover:text-destructive"
+                    title="删除消息" onClick={onDelete} />
             )}
             <MessageTokenTooltip
                 messageId={messageId}

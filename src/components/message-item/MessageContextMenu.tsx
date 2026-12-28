@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { createPortal } from "react-dom";
-import { Copy, Download, Edit2, GitBranch, Image as ImageIcon, Info, RefreshCw, Send, TextSelect } from "lucide-react";
+import { Copy, Download, Edit2, GitBranch, Image as ImageIcon, Info, RefreshCw, Send, TextSelect, Trash2 } from "lucide-react";
 import { conversationExportService } from "@/services/conversationExportService";
 import {
     DropdownMenu,
@@ -12,6 +12,7 @@ import {
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import { MessageTokenStatsDialog } from "../token-statistics";
 import MessageExportDialog from "./MessageExportDialog";
+import { useDeleteMessage } from "./MessageDeletion";
 import type { MessageActionButtonsProps } from "./MessageActionButtons";
 import { MessageActionSurfaceContext } from "./messageActionSurface";
 
@@ -48,6 +49,7 @@ const afterMenuClosed = (action: () => void) => () => window.setTimeout(action, 
  */
 export default function MessageContextMenu({ actions, children, renderHeader }: Props) {
     const isMobile = useIsMobilePlatform();
+    const onDelete = useDeleteMessage(actions?.messageId ?? 0, actions?.messageType ?? "");
     const [menu, setMenu] = useState<MenuState | null>(null);
     const [tokenOpen, setTokenOpen] = useState(false);
     const [exportOpen, setExportOpen] = useState(false);
@@ -143,6 +145,14 @@ export default function MessageContextMenu({ actions, children, renderHeader }: 
                                         {pluginActions}
                                     </MessageActionSurfaceContext.Provider>
                                 </div>
+                            </>
+                        )}
+                        {onDelete && (
+                            <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem variant="destructive" onSelect={afterMenuClosed(onDelete)}>
+                                    <Trash2 className="h-4 w-4" />删除消息
+                                </DropdownMenuItem>
                             </>
                         )}
                         </div>

@@ -614,6 +614,41 @@ pub async fn get_conversation_with_messages(
 }
 
 #[tauri::command]
+pub async fn delete_chat_message(
+    app_handle: tauri::AppHandle, window: tauri::Window,
+    activity: tauri::State<'_, crate::state::activity_state::ConversationActivityManager>,
+    conversation_id: i64, message_id: i64,
+) -> Result<(), String> {
+    if window.label() != "chat_ui" || conversation_id <= 0 || message_id <= 0 {
+        return Err("请在普通聊天中删除已保存的消息".into());
+    }
+    let _turn = super::butler_peer::admit_turn(conversation_id).await;
+    if activity.get_runtime_state(conversation_id).await.is_running {
+        return Err("正在回复，请结束后再删除消息".into());
+    }
+    let app = app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let db = ConversationDatabase::new(&app).map_err(|e| e.to_string())?;
+        let conversation = db.conversation_repo().map_err(|e| e.to_string())?
+            .read(conversation_id).map_err(|e| e.to_string())?.ok_or("会话不存在")?;
+        let owner = conversation.assistant_id.ok_or("会话未绑定助手")?;
+        let _guard = super::assistant_api::type_switch::admit(owner).map_err(|e| e.to_string())?;
+        let assistant = crate::db::assistant_db::AssistantDatabase::new(&app)
+            .and_then(|db| db.get_assistant(owner)).map_err(|e| e.to_string())?;
+        if assistant.assistant_type != Some(0) {
+            return Err("只有普通助手支持删除消息".into());
+        }
+        db.with_write_connection(|conn| {
+            crate::db::message_deletion::delete(conn, conversation_id, owner, message_id)?;
+            Ok(())
+        }).map_err(|e| format!("删除会话 {conversation_id} 的消息 {message_id} 失败：{e}"))
+    }).await.map_err(|e| e.to_string())??;
+    let _ = app_handle.emit("conversation_data_changed", ());
+    crate::sync::schedule_sync_after_local_change(&app_handle);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn delete_conversation(
     app_handle: tauri::AppHandle,
     conversation_id: i64,

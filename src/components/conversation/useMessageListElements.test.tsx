@@ -674,3 +674,15 @@ it.each([true, false])("should render Ask text directly with no bubble or bottom
     expect(screen.getByText("第二段")).toHaveAttribute("data-merged-mode", "true");
     expect(container.querySelector('[data-message-type="merged"], [data-aipp-slot="chat-bottom-spacer"]')).toBeNull();
 });
+
+it("keeps two replies separately actionable after a middle question was deleted", () => {
+    const props = makeHookProps([
+        makeMessage({ id: 1, message_type: "user" }),
+        makeMessage({ id: 2, content: "上一条回复" }),
+        makeMessage({ id: 4, content: "下一条回复", metadata_json: '{"starts_reply_after_deletion":true}' }),
+        makeMessage({ id: 5, content: "补充内容" }),
+    ]);
+    const { result } = renderHook(() => useMessageListElements({ ...props, mergeAssistantMessages: true }));
+    expect(result.current.renderItems.find(row => row.key === "merged-2")?.messageIds).toEqual([2]);
+    expect(result.current.renderItems.find(row => row.key === "merged-4")?.messageIds).toEqual([4, 5]);
+});

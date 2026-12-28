@@ -5,6 +5,7 @@ import { useCodexComposerSettings } from "@/hooks/useCodexComposerSettings";
 import { useNextAgentPermissions } from "@/hooks/useNextAgentPermissions";
 import { composerKey, dropSavedComposerRows, upsertPersistedRow, type ComposerReceipt } from "@/utils/composerMessage";
 import { afterSendMotion, isSendMotionRunning } from "./conversation/sendMotion";
+import { MessageDeletionProvider } from "./message-item/MessageDeletion";
 import { usePluginMessageActions } from "./conversation/usePluginMessageActions";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 import { useMobileResume } from "@/hooks/useMobileResume";
@@ -2966,6 +2967,14 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                             <ButlerQuoteJumpContext.Provider value={jumpToQuotedMessage}>
                             <ChatSelectionJumpContext.Provider value={handleJumpToSelection}>
                             <ChatSelectionComposerContext.Provider value={selectionReview.composerApi}>
+                            <MessageDeletionProvider
+                                conversationId={Number(conversationId)}
+                                kind={conversation?.conversation_kind}
+                                windowLabel={windowLabel}
+                                assistantType={composerAssistantType}
+                                readOnly={readOnly || conversation?.is_hidden_from_normal_chat_list === true}
+                                busy={effectiveAiIsResponsing || hasActiveComposerSend || conversation?.id !== Number(conversationId)}
+                            >
                             <ConversationContent
                                 quickChat={isAsk}
                                 butlerBubbleMotion={windowLabel === "butler_experiment"}
@@ -3017,6 +3026,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                 onAgentConfigChange={handleAgentConfigChange}
                                 onInitialWorkspacesChange={setInitialWorkspaces}
                             />
+                            </MessageDeletionProvider>
                             </ChatSelectionComposerContext.Provider>
                             </ChatSelectionJumpContext.Provider>
                             </ButlerQuoteJumpContext.Provider>

@@ -761,6 +761,10 @@ export function useMessageListElements({
                     groupControl,
                 });
             } else {
+                // After deleting a question, keep both replies independently actionable.
+                if (message.metadata_json?.includes('"starts_reply_after_deletion":true')) {
+                    flushGroup({ keepExpanded: false });
+                }
                 currentGroup.push(message);
             }
         }

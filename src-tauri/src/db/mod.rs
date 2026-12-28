@@ -38,6 +38,7 @@ pub mod butler_exchange_context;
 pub mod connection;
 pub(crate) mod cascade_delete;
 pub mod conversation_db;
+pub(crate) mod message_deletion;
 pub(crate) mod conversation_identity;
 pub mod llm_db;
 pub(crate) mod model_inputs;

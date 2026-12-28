@@ -693,6 +693,53 @@ pub fn build_chat_request_from_messages(
     ChatRequestBuildResult { chat_request, tool_name_mapping }
 }
 
+/// Apply only to requests from an edited history, after tool pairing and before
+/// cache breakpoints. Keep the stored rows, message IDs and attachments intact.
+pub(crate) fn normalize_deleted_history(messages: &mut Vec<ChatMessage>) {
+    use genai::chat::ChatRole;
+    let mut output: Vec<ChatMessage> = Vec::with_capacity(messages.len());
+    for message in std::mem::take(messages) {
+        let Some(previous) = output.last_mut() else {
+            if matches!(message.role, ChatRole::Assistant) {
+                output.push(ChatMessage::user("[用户消息已删除]"));
+            }
+            output.push(message);
+            continue;
+        };
+        if matches!(message.role, ChatRole::Assistant) {
+            // A leading reply needs a user turn. Signed reasoning and tool calls
+            // must stay on their original assistant message.
+            if matches!(previous.role, ChatRole::System)
+                || (matches!(previous.role, ChatRole::Assistant)
+                    && (!plain_reply(previous) || !plain_reply(&message)))
+            {
+                output.push(ChatMessage::user("[用户消息已删除]"));
+                output.push(message);
+                continue;
+            }
+        }
+        if matches!((&previous.role, &message.role),
+            (ChatRole::User, ChatRole::User) | (ChatRole::Assistant, ChatRole::Assistant))
+        {
+            if let ([ContentPart::Text(first)], [ContentPart::Text(second)]) =
+                (previous.content.parts().as_slice(), message.content.parts().as_slice())
+            {
+                previous.content = MessageContent::from_text(format!("{first}\n\n{second}"));
+            } else {
+                previous.content.push(ContentPart::from_text("\n\n"));
+                previous.content.extend(message.content);
+            }
+        } else {
+            output.push(message);
+        }
+    }
+    *messages = output;
+}
+
+fn plain_reply(message: &ChatMessage) -> bool {
+    message.content.iter().all(|part| matches!(part, ContentPart::Text(_) | ContentPart::Binary(_)))
+}
+
 fn build_native_toolcall_paired_messages(
     init_message_list: &[(String, String, Vec<MessageAttachment>)],
 ) -> Vec<ChatMessage> {
@@ -789,13 +836,17 @@ pub fn build_message_list_from_selected_messages(
     selected_messages: &[Message],
     all_messages: &[(Message, Option<MessageAttachment>)],
 ) -> Vec<(String, String, Vec<MessageAttachment>)> {
-    let msg_to_attachment: HashMap<i64, Option<MessageAttachment>> =
-        all_messages.iter().map(|(msg, att)| (msg.id, att.clone())).collect();
+    let mut by_message: HashMap<i64, Vec<MessageAttachment>> = HashMap::new();
+    for (message, attachment) in all_messages {
+        if let Some(attachment) = attachment {
+            by_message.entry(message.id).or_default().push(attachment.clone());
+        }
+    }
 
     selected_messages
         .iter()
         .map(|message| {
-            let mut attachments: Vec<_> = msg_to_attachment.get(&message.id).cloned().flatten().into_iter().collect();
+            let mut attachments = by_message.remove(&message.id).unwrap_or_default();
             // The context fitter carries per-message attachments through branch selection,
             // compaction and plugin reordering. Keep the replay part attached to its owner.
             let mut content = message.content.clone();
@@ -875,6 +926,7 @@ pub fn build_message_list_with_metadata_from_db(
             if !sticky_response_ids.is_empty() {
                 for (message, _) in all_messages.iter() {
                     if sticky_response_ids.contains(&message.id)
+                        && !crate::db::message_deletion::superseded(message)
                         && !latest_branch.iter().any(|m| m.id == message.id)
                     {
                         latest_branch.push(message.clone());

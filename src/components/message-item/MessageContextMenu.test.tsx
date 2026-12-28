@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import MessageContextMenu from "./MessageContextMenu";
+import { MessageDeletionProvider } from "./MessageDeletion";
+import { ConfirmHost } from "../common/ConfirmHost";
 import type { MessageActionButtonsProps } from "./MessageActionButtons";
 
 const platformState = vi.hoisted(() => ({ mobile: false }));
@@ -105,4 +107,19 @@ describe("MessageContextMenu", () => {
         expect(event).toBe(true);
         expect(menu()).toBeNull();
     });
+});
+
+it("uses the shared deletion confirmation for the desktop context menu", async () => {
+    platformState.mobile = false;
+    render(<MessageDeletionProvider conversationId={3} kind="normal" assistantType={0}
+        windowLabel="chat_ui" busy={false} readOnly={false}>
+        <ConfirmHost />
+        <MessageContextMenu actions={{ messageId: 1, messageType: "user", isUserMessage: true, copyIconState: "copy", onCopy: vi.fn() }}>
+            <div>右键删除</div>
+        </MessageContextMenu>
+    </MessageDeletionProvider>);
+    fireEvent.contextMenu(screen.getByText("右键删除"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "删除消息" }));
+    expect(await screen.findByText("删除这条消息？")).toBeVisible();
+    fireEvent.click(screen.getByText("取消"));
 });

@@ -47,7 +47,11 @@ pub(crate) fn get_latest_branch_messages(
         return Vec::new();
     }
 
-    let mut ordered: Vec<&Message> = messages.iter().map(|(m, _)| m).collect();
+    // The attachment join returns one row per attachment. Branch changes apply once per message.
+    let mut seen = HashSet::new();
+    let mut ordered: Vec<&Message> = messages.iter().map(|(m, _)| m)
+        .filter(|m| (m.id <= 0 || seen.insert(m.id)) && !crate::db::message_deletion::superseded(m))
+        .collect();
     ordered.sort_by(|a, b| {
         let by_time = a.created_time.cmp(&b.created_time);
         if by_time == std::cmp::Ordering::Equal {
@@ -314,12 +318,16 @@ pub async fn generate_conversation_summary(
     }
     summary_message_list.push(("user".to_string(), summary_request_prompt.to_string(), Vec::new()));
 
-    let chat_request = crate::api::ai::conversation::build_chat_request_from_messages(
+    let mut chat_request = crate::api::ai::conversation::build_chat_request_from_messages(
         &summary_message_list,
         crate::api::ai::conversation::ToolCallStrategy::NonNative,
         None,
     )
     .chat_request;
+
+    if crate::db::message_deletion::edited(&all_messages) {
+        crate::api::ai::conversation::normalize_deleted_history(&mut chat_request.messages);
+    }
 
     // 5) 调用 AI 生成总结
     let max_retry_attempts = client.attempts(get_retry_attempts_from_config(&config_feature_map));
@@ -363,6 +371,16 @@ pub async fn generate_conversation_summary(
         }
         Ok(response_text) => {
             debug!(conversation_id, response_text, "对话总结生成成功");
+            // A deletion may have completed while the summary model was running.
+            let _turn = crate::api::butler_peer::admit_turn(conversation_id).await;
+            let current: Vec<i64> = conversation_db.get_connection()?.prepare(
+                "SELECT id FROM message WHERE conversation_id=?1 ORDER BY created_time,id"
+            )?.query_map([conversation_id], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let mut source: Vec<_> = all_messages.iter().map(|(message, _)| message.id).collect();
+            source.dedup();
+            if current != source {
+                return Ok(());
+            }
             parse_and_save_summary(&conversation_db, conversation_id, &response_text)
         }
     }

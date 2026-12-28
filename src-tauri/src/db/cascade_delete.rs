@@ -444,6 +444,21 @@ impl<'a> Tables<'a> {
     }
 }
 
+/// Called inside the prepared message transaction. Reuse one schema scan for
+/// all reasoning, reply, tool-result and checkpoint rows in this deletion.
+pub(super) fn delete_chat_rows(conn: &Connection, conversation: i64, ids: &std::collections::HashSet<i64>) -> Result<()> {
+    let tables = Tables::new(conn)?;
+    if let Some(calls) = tables.names.get("mcp_tool_call") {
+        let busy: bool = conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {calls}
+            WHERE conversation_id=?1 AND status IN ('pending','executing'))"), [conversation], |r| r.get(0))?;
+        if busy { return Err(diagnostic("工具正在执行或等待确认，请结束后再删除消息")); }
+    }
+    for &id in ids {
+        tables.messages("id=?1", id)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn delete(conn: &Connection, table: &str, id: i64) -> Result<()> {
     delete_tracked(conn, table, id).map(|_| ())
 }

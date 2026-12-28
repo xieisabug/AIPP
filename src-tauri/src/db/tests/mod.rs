@@ -33,3 +33,4 @@ mod sqlite_compatibility_tests;
 mod system_db_tests;
 
 mod cascade_delete_tests;
+mod message_deletion_tests;

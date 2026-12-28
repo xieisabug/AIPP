@@ -507,3 +507,57 @@ fn given_empty_reply_notice_when_build_message_list_then_notice_not_sent_to_mode
     assert!(contents.contains(&"第一个问题"));
     assert!(contents.contains(&"再问一次"));
 }
+
+fn edited_request(rows: &[(&str,&str)]) -> Vec<genai::chat::ChatMessage> {
+    let input = rows.iter().map(|(kind, body)| (kind.to_string(), body.to_string(), vec![])).collect::<Vec<_>>();
+    let mut messages = build_chat_request_from_messages(&input, ToolCallStrategy::NativeWithToolResponsePairing, None).chat_request.messages;
+    crate::api::ai::conversation::normalize_deleted_history(&mut messages);
+    messages
+}
+
+#[test]
+fn test_message_deletion_merges_adjacent_roles_for_provider_only() {
+    let messages = edited_request(&[("system","s"),("user","a"),("user","b"),("response","c"),("response","d"),("user","next")]);
+    assert_eq!(messages.len(),4);
+    assert_eq!(messages[1].content.first_text(),Some("a\n\nb"));
+    assert_eq!(messages[2].content.first_text(),Some("c\n\nd"));
+    assert!(matches!(messages[3].role,ChatRole::User));
+}
+
+#[test]
+fn test_message_deletion_preserves_first_reply_without_replaying_deleted_question() {
+    let messages = edited_request(&[("system","s"),("response","answer"),("user","next")]);
+    assert!(matches!(messages[1].role,ChatRole::User));
+    assert_eq!(messages[1].content.first_text(),Some("[用户消息已删除]"));
+    assert_eq!(messages[2].content.first_text(),Some("answer"));
+    assert_eq!(messages[3].content.first_text(),Some("next"));
+}
+
+#[test]
+fn test_message_deletion_keeps_reasoning_and_tools_paired() {
+    let messages = edited_request(&[("user","a"),("response","first"),("reasoning","think"),("response",&mcp_tool_call_comment(1)),("tool_result",&tool_result_content("call_1","ok")),("response","done"),("user","next")]);
+    let call = messages.iter().position(|m|!m.content.tool_calls().is_empty()).unwrap();
+    assert!(matches!(messages[call+1].role,ChatRole::Tool));
+    assert_eq!(messages[call].content.reasoning_contents(),["think"]);
+    assert_eq!(messages[call+2].content.first_text(),Some("done"));
+    assert!(!messages.windows(2).any(|w|matches!((&w[0].role,&w[1].role),(ChatRole::Assistant,ChatRole::Assistant))));
+}
+
+#[test]
+fn test_message_deletion_multi_attachment_history_is_not_duplicated() {
+    use crate::db::conversation_db::AttachmentType;
+    let m = make_message(1,"user",Utc::now(),None,None,"files");
+    let rows = [1,2].map(|id| (m.clone(),Some(MessageAttachment {
+        id, message_id:1, attachment_type:AttachmentType::Image, attachment_url:None,
+        attachment_content:Some("data:image/png;base64,AA==".into()),attachment_hash:None,use_vector:false,token_count:None,
+    })));
+    let mut history = build_message_list_from_db(&rows,BranchSelection::LatestBranch);
+    assert_eq!(history.len(),1);
+    assert_eq!(history[0].2.iter().map(|a|a.id).collect::<Vec<_>>(),[1,2]);
+    history.push(("user".into(),"next".into(),vec![]));
+    let mut messages = build_chat_request_from_messages(&history,ToolCallStrategy::NonNative,None).chat_request.messages;
+    crate::api::ai::conversation::normalize_deleted_history(&mut messages);
+    assert_eq!(messages.len(),1);
+    assert_eq!(messages[0].content.binaries().len(),2);
+    assert!(messages[0].content.texts().join("").contains("next"));
+}

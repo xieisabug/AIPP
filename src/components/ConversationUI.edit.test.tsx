@@ -5,6 +5,8 @@ import { invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import type { Message } from "@/data/Conversation";
 import { visibleText } from "@/utils/turnContext";
 import ConversationUI from "./ConversationUI";
+import { ConfirmHost } from "./common/ConfirmHost";
+import MessageActionButtons from "./message-item/MessageActionButtons";
 
 vi.mock("@tauri-apps/api/core", async () => ({ ...(await import("@/__tests__/mocks/tauri")), isTauri: () => false }));
 vi.mock("@/contexts/AntiLeakageContext", () => ({ useAntiLeakage: () => ({ resetReveal: vi.fn() }) }));
@@ -15,7 +17,10 @@ vi.mock("./conversation/ConversationContent", () => ({
     }) => <>
         <output aria-label="已选助手">{selectedAssistant}</output>
         {allDisplayMessages.filter(row => row.message_type === "user").map(row =>
-            <button key={row.id} onClick={() => onMessageEdit(row)}>{visibleText(row.content)}</button>)}
+            <div key={row.id}>
+                <button onClick={() => onMessageEdit(row)}>{visibleText(row.content)}</button>
+                <MessageActionButtons messageType="user" messageId={row.id} isUserMessage copyIconState="copy" onCopy={vi.fn()} />
+            </div>)}
     </>,
 }));
 
@@ -97,4 +102,26 @@ it("复用聊天视图切换联系人时关闭上一段会话的编辑框", asyn
     view.rerender(<ConversationUI {...props} conversationId="21" />);
     expect(await screen.findByRole("button", { name: "正文21" })).toBeVisible();
     expect(screen.queryByRole("dialog", { name: "编辑消息" })).toBeNull();
+});
+
+it("删除后按后台持久化快照刷新，保留后续消息", async () => {
+    const conversation = { id: 423, name: "普通聊天", conversation_kind: "normal", assistant_id: 7 };
+    const assistant = { id: 7, name: "普通助手", assistant_type: 0 };
+    let messages = ["原问题", "后续问题"].map((content, i) => ({
+        id: i + 1, conversation_id: 423, message_type: "user", content, created_time: new Date(i * 1000),
+    }));
+    mockInvokeHandler("get_assistants", () => [assistant]);
+    mockInvokeHandler("get_assistant", () => ({ assistant, model: [] }));
+    mockInvokeHandler("get_conversation_with_messages", () => ({ conversation, messages }));
+    mockInvokeHandler("delete_chat_message", async args => {
+        expect(args?.conversationId).toBe(423);
+        messages = messages.filter(row => row.id !== args?.messageId);
+        await emit("conversation_data_changed");
+    });
+    render(<><ConfirmHost /><ConversationUI conversationId="423" onChangeConversationId={vi.fn()}
+        pluginList={[]} hideSidebar hideHeader /></>);
+    fireEvent.click((await screen.findAllByTitle("删除消息"))[0]);
+    fireEvent.click(await screen.findByRole("button", { name: "删除" }));
+    await waitFor(() => expect(screen.queryByText("原问题")).toBeNull());
+    expect(screen.getByText("后续问题")).toBeVisible();
 });

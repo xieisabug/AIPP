@@ -2069,6 +2069,12 @@ pub async fn ask_ai(
             },
         ).await?)
     } else { None };
+    // Serialize history reads with deletion until the running state is published.
+    let history_guard = if let Some(chat) = existing_conversation.as_ref()
+        .filter(|c| c.conversation_kind == "normal" && assistant_detail.assistant.assistant_type == Some(0))
+    {
+        Some(crate::api::butler_peer::admit_turn(chat.id).await)
+    } else { None };
     let (
         conversation_id,
         _new_message_id,
@@ -2154,6 +2160,7 @@ pub async fn ask_ai(
     if contact_id.is_none() && !steering {
         activity_manager.set_user_pending(&app_handle, conversation_id, user_message_id).await;
     }
+    drop(history_guard);
     if butler_mode_conversation && !steering {
         crate::api::butler_progress::begin_turn(&app_handle, conversation_id, user_message_id, &processed_request.prompt).await;
     }
@@ -2507,6 +2514,9 @@ pub async fn ask_ai(
         validate_request_documents(&request_message_list, &model_code, &provider_api_type, &model_request_mode)?;
         let ChatRequestBuildResult { mut chat_request, tool_name_mapping } =
             build_chat_request_from_messages(&request_message_list, tool_call_strategy, tool_config);
+        if crate::db::message_deletion::edited(&all_messages_for_stateful) {
+            crate::api::ai::conversation::normalize_deleted_history(&mut chat_request.messages);
+        }
         deepseek_web::configure(web_enabled, &search_servers, provider_api_type == "deepseek" && model_code == "deepseek-flash", &mut chat_request, &mut chat_config.chat_options);
         apply_anthropic_prompt_cache_breakpoints(
             &mut chat_request,
@@ -3059,6 +3069,9 @@ async fn continue_after_tools(
     if let Some((_, prompt)) = format_correction {
         chat_request.messages.push(genai::chat::ChatMessage::user(prompt));
     }
+    if crate::db::message_deletion::edited(&all_messages) {
+        crate::api::ai::conversation::normalize_deleted_history(&mut chat_request.messages);
+    }
     deepseek_web::configure(web_enabled, &search_servers, provider_api_type == "deepseek" && model_code == "deepseek-flash", &mut chat_request, &mut chat_config.chat_options);
     apply_anthropic_prompt_cache_breakpoints(
         &mut chat_request,
@@ -3301,7 +3314,14 @@ pub async fn regenerate_ai(
         return ask_ai(app_handle.clone(), app_handle.state(), app_handle.state(), feature_config_state,
             message_token_manager, activity_manager, window, request, None, None, None, None, None).await;
     }
+    let history_guard = if conversation.conversation_kind == "normal" {
+        Some(crate::api::butler_peer::admit_turn(conversation_id).await)
+    } else { None };
     let messages = db.message_repo()?.list_by_conversation_id(conversation_id)?;
+    if !messages.iter().any(|(m,_)| m.id == message_id) {
+        return Err(AppError::DatabaseError("原消息已删除，请刷新会话".into()));
+    }
+    let edited_history = crate::db::message_deletion::edited(&messages);
     // 根据消息类型决定处理逻辑
     let (filtered_messages, _parent_message_id) = if message.message_type == "user" {
         // 用户消息重发：包含当前用户消息和之前的所有消息，新生成的assistant消息没有parent（新一轮对话）
@@ -3384,6 +3404,7 @@ pub async fn regenerate_ai(
     } else {
         activity_manager.set_assistant_streaming(&app_handle, conversation_id, message_id).await;
     }
+    drop(history_guard);
 
     if crate::mcp::builtin_mcp::templates::is_butler_conversation_kind(&conversation.conversation_kind) {
         if let Some((user, _)) = filtered_messages.iter().rev().find(|(msg, _)| msg.message_type == "user") {
@@ -3608,6 +3629,16 @@ pub async fn regenerate_ai(
         validate_request_documents(&request_message_list, &regenerate_model_code, &regenerate_provider_api_type, &regenerate_model_request_mode)?;
         let ChatRequestBuildResult { mut chat_request, tool_name_mapping } =
             build_chat_request_from_messages(&request_message_list, tool_call_strategy, tool_config);
+        if edited_history {
+            crate::api::ai::conversation::normalize_deleted_history(&mut chat_request.messages);
+            // Regenerating an answer whose question is gone can leave just a
+            // system prompt or a preceding answer. Do not prefill that answer.
+            if !matches!(chat_request.messages.last().map(|m| &m.role),
+                Some(genai::chat::ChatRole::User | genai::chat::ChatRole::Tool))
+            {
+                chat_request.messages.push(genai::chat::ChatMessage::user("[用户消息已删除]"));
+            }
+        }
         deepseek_web::configure(web_enabled, &search_servers, regenerate_provider_api_type == "deepseek" && regenerate_model_code == "deepseek-flash", &mut chat_request, &mut chat_config.chat_options);
         apply_anthropic_prompt_cache_breakpoints(
             &mut chat_request,

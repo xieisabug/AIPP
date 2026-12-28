@@ -68,7 +68,7 @@ use crate::api::butler_api::{
     list_butler_contact_previews, search_butler_messages, get_butler_cache_activity, open_butler_contact, reset_butler_contact_conversation, load_butler_main_conversation, reset_butler_main_conversation,
 };
 use crate::api::conversation_api::{
-    create_conversation_with_messages, create_message, delete_conversation, fork_conversation,
+    create_conversation_with_messages, create_message, delete_chat_message, delete_conversation, fork_conversation,
     conversation_exists, get_agent_activity_detail, get_conversation_message, get_conversation_with_messages, list_conversations, search_conversations,
     update_assistant_message, update_conversation, update_message_content,
 };
@@ -1484,6 +1484,7 @@ pub fn run() {
             crate::db::butler_reset_history::list_butler_reset_history,
             create_conversation_with_messages,
             delete_conversation,
+            delete_chat_message,
             fork_conversation,
             update_conversation,
             update_message_content,
