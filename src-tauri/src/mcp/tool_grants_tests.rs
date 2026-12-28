@@ -130,18 +130,36 @@ fn test_tool_grants_batch_snapshot_and_connection_change() {
     assert!(second.matching(&db, 1).unwrap().is_some());
     assert!(save(&db, &change, "", None).is_err());
     db.upsert_mcp_server_tool(server.id, "future", Some("changed"), None).unwrap();
-    assert!(Context::target(&db, 7, 11, &server, "future", "{}", None)
-        .unwrap()
-        .matching(&db, 1)
-        .unwrap()
-        .is_none());
+    let refreshed = Context::target(&db, 7, 11, &server, "future", "{}", None).unwrap();
+    assert!(refreshed.still_allowed(&db, &second));
     db.conn.execute("UPDATE app_connection SET request_id='account-2'", []).unwrap();
     let next =
         Context::target(&db, 7, 11, &server, &ctx.tool, &ctx.args.to_string(), None).unwrap();
     assert!(!next.still_allowed(&db, &ctx));
-    assert!(next.matching(&db, 1).unwrap().is_none());
+    // A new call on the same saved MCP server can still use the user's rule.
+    assert!(next.matching(&db, 1).unwrap().is_some());
     db.conn.execute("UPDATE app_connection SET status='disconnected'", []).unwrap();
     assert!(Context::target(&db, 7, 11, &server, &ctx.tool, "{}", None).is_none());
+}
+
+#[test]
+fn test_tool_grants_legacy_name_survives_refresh_but_respects_limits_and_revocation() {
+    let (db, server, ctx, change) = fixture();
+    save(&db, &change, "", None).unwrap();
+    db.conn.execute("UPDATE tool_grant SET fingerprint='old-definition'", []).unwrap();
+    db.conn.execute("DELETE FROM mcp_server_tool WHERE server_id=?", [server.id]).unwrap();
+    assert!(Context::target(&db, 7, 11, &server, &ctx.tool, "{}", None).is_none());
+    db.upsert_mcp_server_tool(server.id, &ctx.tool, Some("new description"),
+        Some(r#"{"properties":{"folder":{"type":"string"}}}"#)).unwrap();
+    let mut refreshed = Context::target(&db, 7, 11, &server, &ctx.tool, &ctx.args.to_string(), None).unwrap();
+    assert_eq!(refreshed.admit(&db, &server, 0).as_deref(), Some("已通过助手授权"));
+    assert!(refreshed.still_allowed(&db, &ctx));
+    refreshed.args["folder"] = json!("B");
+    assert!(refreshed.admit(&db, &server, 2).is_none());
+    db.conn.execute("UPDATE mcp_server_tool SET is_enabled=0", []).unwrap();
+    assert!(Context::target(&db, 7, 11, &server, &ctx.tool, &ctx.args.to_string(), None).is_none());
+    db.conn.execute("DELETE FROM tool_grant", []).unwrap();
+    assert!(ctx.matching(&db, 1).unwrap().is_none());
 }
 
 #[test]

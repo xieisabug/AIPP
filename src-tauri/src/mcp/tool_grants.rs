@@ -95,6 +95,16 @@ pub(crate) fn tool_key(connection: &str, tool: &MCPServerTool, task: &str) -> St
     hash(json!([connection, tool.id, tool.tool_name, tool.tool_description, tool.parameters, task]))
 }
 
+// Interactive approvals follow the exact name on this MCP server. Only bind the
+// pending request to the current connection so it cannot move to another account.
+pub(super) fn approval_key(connection: &str, tool: &MCPServerTool, task: &str) -> String {
+    if task.is_empty() {
+        hash(json!([connection, tool.tool_name]))
+    } else {
+        tool_key(connection, tool, task)
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Context {
     assistant_id: i64,
@@ -155,7 +165,7 @@ impl Context {
             server_id: server.id,
             conversation_id: cid,
             tool: name.into(),
-            fingerprint: tool_key(&connection, tool, &task.map(task_key).unwrap_or_default()),
+            fingerprint: approval_key(&connection, tool, &task.map(task_key).unwrap_or_default()),
             args,
             task: task.map_or(0, |t| t.id),
         })
@@ -171,9 +181,12 @@ impl Context {
     }
 
     fn matching(&self, db: &MCPDatabase, now: i64) -> rusqlite::Result<Option<(i64, String)>> {
+        // task=0 includes existing interactive grants written with a definition fingerprint.
+        // Keep their IDs, limits, expiry and history intact across tool refreshes.
         let mut stmt = db.conn.prepare(
             "SELECT id,conversation,conditions FROM tool_grant
-            WHERE assistant=?1 AND server=?2 AND tool=?3 AND task=?4 AND fingerprint=?5
+            WHERE assistant=?1 AND server=?2 AND tool=?3 AND task=?4
+            AND (task=0 OR fingerprint=?5)
             AND (expires IS NULL OR expires>?6)
             AND ((conversation=0 AND session='') OR (conversation=?7 AND session=?8))
             ORDER BY conversation DESC",

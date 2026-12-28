@@ -98,9 +98,9 @@ describe("ToolGrants", () => {
             task_id: 42, tools: [{ name: "generate_speech", fingerprint: "bound", conditions: { model: "a" } }],
         }) });
     });
-    it("should retain exact limits and expiry when editing the selected tool", async () => {
+    it("should retain limits and expiry when editing an older grant after a same-name update", async () => {
         mockInvokeHandler("tool_grant_catalog", () => ({ ...catalog, rules: [
-            { ...ctx, id: 12, conversation_id: 0, conditions: { model: "a", count: 2 }, expires: 2145916800 },
+            { ...ctx, fingerprint: "previous-definition", id: 12, conversation_id: 0, conditions: { model: "a", count: 2 }, expires: 2145916800 },
         ] }));
         const user = userEvent.setup();
         render(<ToolGrantsButton serverId={2} />);
@@ -111,6 +111,32 @@ describe("ToolGrants", () => {
         expect(invoke).toHaveBeenCalledWith("save_tool_grants", { change: expect.objectContaining({
             edit_id: 12, expires: 2145916800, tools: [{ name: "generate_speech", fingerprint: "bound", conditions: { model: "a", count: 2 } }],
         }) });
+    });
+    it("should keep a same-name grant active in chat and check the definition for an independent task", async () => {
+        mockInvokeHandler("tool_grant_catalog", () => ({ ...catalog, rules: [
+            { ...ctx, id: 9, conversation_id: 0, conditions: {}, fingerprint: "previous-definition" },
+        ] }));
+        const user = userEvent.setup();
+        const view = render(<ToolGrantsButton assistantId={1} />);
+        await user.click(screen.getByText("操作授权"));
+        expect(await screen.findByText("长期有效")).toBeVisible();
+        expect(screen.getByText("编辑")).toBeEnabled();
+        view.unmount();
+        render(<ToolGrantsButton taskId={42} />);
+        await user.click(screen.getByText("操作授权"));
+        expect(await screen.findByText("已失效，请撤销后重新授权")).toBeVisible();
+        expect(screen.queryByText("编辑")).toBeNull();
+    });
+    it("should let the user revoke a rule even when the tool is unavailable", async () => {
+        mockInvokeHandler("tool_grant_catalog", () => ({ ...catalog, servers: [], rules: [
+            { ...ctx, id: 9, conditions: {} },
+        ] }));
+        const user = userEvent.setup();
+        render(<ToolGrantsButton assistantId={1} />);
+        await user.click(screen.getByText("操作授权"));
+        expect(await screen.findByText("工具不可用，授权已保留")).toBeVisible();
+        expect(screen.queryByText("编辑")).toBeNull();
+        expect(screen.getByText("撤销")).toBeEnabled();
     });
     it("should revoke only the displayed rule after confirmation", async () => {
         mockInvokeHandler("tool_grant_catalog", () => ({ ...catalog, rules: [{ ...ctx, id: 9, conditions: {} }] }));

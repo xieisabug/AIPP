@@ -209,7 +209,7 @@ function GrantDialog({ scope, initial, close, pending }: {
     }
     const rules = data?.rules ?? [];
     const description = taskId ? "仅对这个定时任务生效。修改任务指令或更换助手后需重新授权。"
-        : "仅在本机生效。已授权的工具在交互会话中免审核，仍受工具开关和访问权限限制。";
+        : "仅对本机交互会话生效。同一连接下的同名工具更新后仍免审核。";
     return <Dialog open onOpenChange={value => { if (!value && !busy) close(); }}>
         <DialogContent positionerClassName="z-[200]" className="grid max-h-[90dvh] min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden sm:max-w-xl">
             <DialogHeader>
@@ -232,18 +232,22 @@ function GrantDialog({ scope, initial, close, pending }: {
                     {!rules.length && <p className="py-4 text-center text-muted-foreground">暂无授权规则</p>}
                     {rules.map(rule => {
                         const current = data.servers.find(s => s.id === rule.server_id)?.tools.find(t => t.name === rule.tool);
-                        const stale = current?.fingerprint !== rule.fingerprint;
-                        const expired = rule.expires && rule.expires * 1000 <= Date.now();
+                        const stale = !!taskId && !!current && current.fingerprint !== rule.fingerprint;
+                        let status = "长期有效";
+                        if (stale) status = "已失效，请撤销后重新授权";
+                        else if (rule.expires && rule.expires * 1000 <= Date.now()) status = "已过期";
+                        else if (!current) status = "工具不可用，授权已保留";
+                        else if (rule.conversation_id) status = "本会话 #" + rule.conversation_id;
+                        else if (rule.expires) status = time(rule.expires) + " 到期";
                         return <div key={rule.id} className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
                             <div className="min-w-0 flex-1 basis-48 space-y-1 break-all">
                                 <div>{assistantName(rule.assistant_id)} · {serverName(rule.server_id)}</div>
                                 <p className="font-mono text-xs">{rule.tool}</p>
-                                <p className="text-xs text-muted-foreground">{stale ? "已失效，请撤销后重新授权" : expired ? "已过期" :
-                                    rule.conversation_id ? "本会话 #" + rule.conversation_id : rule.expires ? time(rule.expires) + " 到期" : "长期有效"}
+                                <p className="text-xs text-muted-foreground">{status}
                                     {rule.last_used ? " · 上次放行 " + time(rule.last_used) : ""}</p>
                                 {!!Object.keys(rule.conditions).length && <code className="text-xs">{JSON.stringify(rule.conditions)}</code>}
                             </div>
-                            {!stale && <Button type="button" variant="ghost" size="sm" onClick={() => start(rule)}>编辑</Button>}
+                            {current && !stale && <Button type="button" variant="ghost" size="sm" onClick={() => start(rule)}>编辑</Button>}
                             <Button type="button" variant="outline" size="sm" onClick={() => setConfirm([rule.id])}>撤销</Button>
                         </div>;
                     })}

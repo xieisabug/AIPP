@@ -45,7 +45,7 @@ pub(crate) fn tool_grant_catalog(
             for tool in db.get_mcp_server_tools(server.id).map_err(|e| e.to_string())? {
                 if tool.is_enabled && grantable_tool(&tool.tool_name) {
                     tools.push(json!({"name":tool.tool_name,"description":tool.tool_description,
-                        "fingerprint":tool_key(&connection,&tool,&task_hash),"fields":fields(&tool),
+                        "fingerprint":approval_key(&connection,&tool,&task_hash),"fields":fields(&tool),
                         "schema":serde_json::from_str::<Value>(tool.parameters.as_deref().unwrap_or("{}")).unwrap_or_default()}));
                 }
             }
@@ -166,7 +166,7 @@ fn save(
             .ok_or("工具已禁用或移除")?;
         if !grantable_tool(&selected.name)
             || all.iter().filter(|t| t.tool_name == selected.name).count() != 1
-            || tool_key(&key, tool, task_hash) != selected.fingerprint
+            || approval_key(&key, tool, task_hash) != selected.fingerprint
         {
             return Err("连接、工具或任务已变化，请重新打开授权设置".into());
         }
