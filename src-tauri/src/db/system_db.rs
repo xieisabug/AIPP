@@ -2,7 +2,6 @@ use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, instrument, trace};
 
-use super::get_db_path;
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct FeatureConfig {
@@ -39,8 +38,8 @@ pub struct SystemDatabase {
 impl SystemDatabase {
     #[instrument(level = "debug", skip(app_handle), fields(db = "system.db"))]
     pub fn new(app_handle: &tauri::AppHandle) -> Result<Self> {
-        let db_path = get_db_path(app_handle, "system.db");
-        let conn = Connection::open(db_path.unwrap())?;
+        let db_path = super::sqlite_path(app_handle, "system.db")?;
+        let conn = Connection::open(db_path)?;
         Ok(SystemDatabase { conn })
     }
 

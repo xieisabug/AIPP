@@ -32,7 +32,6 @@ pub use preview_resources::{
     save_preview_external_resource_policy, scan_preview_code_external_resources_for_ui,
     PreviewResourceState,
 };
-pub use search::SearchHandler;
 pub use templates::{
     add_or_update_aipp_builtin_server, get_builtin_tools_for_command, init_builtin_mcp_servers,
     list_aipp_builtin_templates,
@@ -1318,8 +1317,6 @@ pub async fn execute_aipp_builtin_tool(
     conversation_id: Option<i64>,
     server_id: Option<i64>,
 ) -> Result<String, String> {
-    use search::types::{SearchRequest, SearchResponse, SearchResultType};
-
     if cfg!(mobile) {
         if let Some(issue) = crate::api::mobile_capability::tool_issue("builtin", Some(&server_command), Some(&tool_name)) {
             return Err(issue.error("builtin_dispatch", &format!("tool={}; conversation_id={:?}", tool_name, conversation_id)));
@@ -1341,107 +1338,7 @@ pub async fn execute_aipp_builtin_tool(
     }
 
     let result_value = match cmd_id.as_str() {
-        "search" => {
-            let handler = SearchHandler::new(app_handle.clone(), server_id);
-            match tool_name.as_str() {
-                "search_http" => {
-                    let query = args.get("query").and_then(|v| v.as_str())
-                        .ok_or("search_http: stage=validate; 缺少 query 字符串")?;
-                    let limit = match args.get("max_results") {
-                        None => 5,
-                        Some(value) => value.as_u64().filter(|value| (1..=20).contains(value))
-                            .ok_or("search_http: stage=validate; max_results 必须为 1–20 的整数")? as usize,
-                    };
-                    let value = handler.search_http(query, limit).await.map_err(|error| {
-                        format!("{error}; conversation_id={conversation_id:?}; tool=search_http")
-                    })?;
-                    serde_json::json!({"content": [{"type": "text", "text": value.to_string()}], "isError": false})
-                }
-                "search_web" => {
-                    let query = args
-                        .get("query")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| "Missing required parameter: query".to_string())?;
-
-                    // 获取result_type参数，默认为markdown
-                    let result_type_str = args.get("result_type").and_then(|v| v.as_str());
-
-                    let result_type = SearchResultType::from_str(result_type_str);
-                    let request = SearchRequest { query: query.to_string(), result_type };
-
-                    match handler.search_web_with_type(request).await {
-                        Ok(response) => {
-                            // 根据result_type返回不同格式的内容
-                            match response {
-                                SearchResponse::Html { html_content, search_engine, search_time_ms, .. } => {
-                                    serde_json::json!({
-                                        "content": [{"type": "text", "text": html_content}],
-                                        "isError": false,
-                                        "search_engine": search_engine,
-                                        "search_time_ms": search_time_ms
-                                    })
-                                }
-                                SearchResponse::Markdown { markdown_content, search_engine, search_time_ms, .. } => {
-                                    serde_json::json!({
-                                        "content": [{"type": "text", "text": markdown_content}],
-                                        "isError": false,
-                                        "search_engine": search_engine,
-                                        "search_time_ms": search_time_ms
-                                    })
-                                }
-                                SearchResponse::Items(search_results) => {
-                                    serde_json::json!({
-                                        "content": [{"type": "json", "json": search_results}],
-                                        "isError": false
-                                    })
-                                }
-                                SearchResponse::ItemsOnly(items) => {
-                                    serde_json::json!({
-                                        "content": [{"type": "json", "json": items}],
-                                        "isError": false
-                                    })
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            error!(error = %e, "search_web tool execution failed");
-                            serde_json::json!({
-                                "content": [{"type": "text", "text": e}],
-                                "isError": true
-                            })
-                        }
-                    }
-                }
-                "fetch_url" => {
-                    let url = args
-                        .get("url")
-                        .and_then(|v| v.as_str())
-                        .ok_or_else(|| "Missing required parameter: url".to_string())?;
-
-                    // 获取result_type参数，默认为markdown
-                    let result_type =
-                        args.get("result_type").and_then(|v| v.as_str()).unwrap_or("markdown");
-
-                    match handler.fetch_url_with_type(url, result_type).await {
-                        Ok(v) => serde_json::json!({
-                            "content": [{"type": "text", "text": v}],
-                            "isError": false
-                        }),
-                        Err(e) => {
-                            error!(error = %e, url = %url, "fetch_url tool execution failed");
-                            serde_json::json!({
-                                "content": [{"type": "text", "text": e}],
-                                "isError": true
-                            })
-                        }
-                    }
-                }
-                _ => serde_json::json!({
-                    "content": [{"type": "text", "text": format!("Unknown search tool: {}", tool_name)}],
-                    "isError": true
-                }),
-            }
-        }
+        "search" => search::dispatch(&app_handle, server_id, conversation_id, &tool_name, &args).await?,
         "operation" => {
             use operation::types::*;
 

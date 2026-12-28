@@ -1,26 +1,13 @@
-use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Stdio;
-use crate::utils::background_process::{background_command, background_group_command};
 use std::sync::LazyLock;
-use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use crate::artifacts::shared_components::{
-    kill_process_by_pid, kill_process_group_by_pid, kill_processes_by_port, SharedPreviewUtils,
-    TemplateCache,
-};
+use super::preview_runtime::{start_server, Framework, Servers, Session};
+use super::shared_components::{SharedPreviewUtils, TemplateCache};
 
-// 全局共享的服务器映射
-static GLOBAL_SERVERS: LazyLock<Arc<Mutex<HashMap<String, PreviewServer>>>> =
-    LazyLock::new(|| Arc::new(Mutex::new(HashMap::new())));
-
-#[derive(Debug, Clone)]
-pub struct PreviewServer {
-    pub port: u16,
-    pub process: Option<u32>, // PID
-}
+static SERVERS: LazyLock<Servers> = LazyLock::new(Servers::default);
 
 #[derive(Debug, Clone)]
 enum PreviewMode {
@@ -39,49 +26,14 @@ impl ReactPreviewManager {
         Self { app_handle, shared_utils }
     }
 
-    // 获取 bun 可执行文件路径
-    fn get_bun_executable(&self) -> Result<PathBuf, Box<dyn std::error::Error>> {
-        self.shared_utils.get_bun_executable()
-    }
-
-    pub fn create_preview_for_artifact(
-        &self,
-        component_code: String,
-        component_name: String,
-        target_window: Option<String>,
-        request_id: Option<String>,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        self.create_preview_internal(
-            component_code,
-            component_name,
-            PreviewMode::Artifact,
-            target_window,
-            request_id,
-        )
-    }
-
-    pub fn create_preview(
-        &self,
-        component_code: String,
-        component_name: String,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        self.create_preview_internal(
-            component_code,
-            component_name,
-            PreviewMode::Window,
-            None,
-            None,
-        )
-    }
-
-    fn create_preview_internal(
-        &self,
+    async fn create_preview_internal(
+        self,
         component_code: String,
         component_name: String,
         mode: PreviewMode,
         target_window: Option<String>,
         request_id: Option<String>,
-    ) -> Result<String, Box<dyn std::error::Error>> {
+    ) -> Result<String, String> {
         let target_window_name = target_window.unwrap_or_else(|| "artifact_preview".to_string());
         let preview_id = crate::artifacts::shared_components::preview_instance_id("react", &target_window_name);
         println!("🚀 [React Preview] 开始创建预览, ID: {}", preview_id);
@@ -95,67 +47,33 @@ impl ReactPreviewManager {
             );
         }
 
-        let port = self.find_available_port()?;
-        println!("🚀 [React Preview] 找到可用端口: {}", port);
-
-        // 关闭已存在的预览实例
-        let _ = self.close_preview(&preview_id);
-
-        let (template_path, need_install_deps) = self.setup_template_project(
-            &preview_id,
-            &component_code,
-            &component_name,
-            &target_window_name,
-            request_id.as_deref(),
-        )?;
-        println!("🚀 [React Preview] 模板项目已设置到: {:?}", template_path);
-
-        let process_id = self.start_dev_server(&template_path, port, need_install_deps)?;
-        println!("🚀 [React Preview] 开发服务器已启动, PID: {}", process_id);
-        if let Some(window) = self.app_handle.get_webview_window(&target_window_name) {
-            let _ = window.emit_to(window.label(), 
-                "artifact-preview-log",
-                serde_json::json!({ "message": "预览服务启动", "request_id": request_id }),
-            );
-        }
-
-        let server = PreviewServer { port, process: Some(process_id) };
-
-        println!(
-            "🔧 [ReactPreview] 创建服务器对象: ID={}, Port={}, PID={:?}",
-            preview_id, port, process_id
-        );
-
-        GLOBAL_SERVERS.lock().unwrap().insert(preview_id.clone(), server);
-
-        // 等待开发服务器启动并执行相应操作
         let app_handle = self.app_handle.clone();
-        let target_window_name = target_window_name.clone();
+        let target = target_window_name.clone();
+        let id = preview_id.clone();
+        let request = request_id.clone();
+        let session = tokio::task::spawn_blocking(move || {
+            SERVERS.launch(&id, 3001..4000, |port| {
+                let (project, install) = self.setup_template_project(
+                    &id, &component_code, &component_name, &target, request.as_deref(),
+                )?;
+                start_server(&self.shared_utils, Framework::React, &project, port, install)
+            })
+        }).await.map_err(|e| e.to_string())??;
+
+        let port = session.port;
         let preview_id_clone = preview_id.clone();
-        let request_id = request_id.clone();
-        std::thread::spawn(move || {
-            // 等待服务器启动
-            println!("🚀 [React Preview] 等待服务器启动...");
+        tauri::async_runtime::spawn(async move {
             if let Some(window) = app_handle.get_webview_window(&target_window_name) {
-                let _ = window.emit_to(window.label(), 
-                    "artifact-preview-log",
-                    serde_json::json!({ "message": "等待服务器启动完毕...", "request_id": request_id }),
-                );
+                let _ = window.emit_to(window.label(), "artifact-preview-log",
+                    serde_json::json!({ "message": "等待React服务器启动完毕...", "request_id": request_id }));
             }
-
-            // 检测本地的端口是否已经启动完毕
-            let mut retries = 20;
-            while retries > 0 {
-                if Self::is_port_open("127.0.0.1", port) {
-                    println!("🚀 [React Preview] 服务器已检测到完毕");
-                    break;
+            if let Err(message) = session.wait(Duration::from_secs(20)).await {
+                if let Some(window) = app_handle.get_webview_window(&target_window_name) {
+                    let _ = window.emit_to(window.label(), "artifact-preview-error",
+                        serde_json::json!({ "message": message, "request_id": request_id }));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                retries -= 1;
+                return;
             }
-
-            // std::thread::sleep(std::time::Duration::from_secs(3));
-
             match mode {
                 PreviewMode::Artifact => {
                     let preview_url = format!("http://localhost:{}", port);
@@ -187,76 +105,7 @@ impl ReactPreviewManager {
                 }
             }
         });
-
-        println!("🚀 [React Preview] 预览创建成功, ID: {}", preview_id);
         Ok(preview_id)
-    }
-
-    pub fn close_preview(&self, preview_id: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let mut servers = GLOBAL_SERVERS.lock().unwrap();
-
-        // 调试信息：显示当前所有服务器
-        println!("🔧 [ReactPreview] 当前服务器列表:");
-        for (id, server) in servers.iter() {
-            println!("  - ID: {}, Port: {}, PID: {:?}", id, server.port, server.process);
-        }
-        println!("🔧 [ReactPreview] 尝试关闭服务器 ID: {}", preview_id);
-
-        if let Some(server) = servers.remove(preview_id) {
-            println!("🔧 [ReactPreview] 找到预览服务器: {}", preview_id);
-
-            // 优先使用PID终止进程
-            if let Some(pid) = server.process {
-                println!("🔧 [ReactPreview] 准备终止进程 PID: {}", pid);
-                match self.kill_process(pid) {
-                    Ok(_) => {
-                        println!("✅ [ReactPreview] 成功终止进程 PID: {}", pid);
-                        // PID终止成功，无需再按端口清理
-                    }
-                    Err(e) => {
-                        println!("❌ [ReactPreview] 终止进程失败 PID: {}, 错误: {}", pid, e);
-                        // 尝试强制终止进程组
-                        match self.kill_process_group(pid) {
-                            Ok(_) => {
-                                println!("✅ [ReactPreview] 成功强制终止进程组");
-                            }
-                            Err(e2) => {
-                                println!("❌ [ReactPreview] 强制终止进程组也失败: {}", e2);
-                                // 作为最后手段，尝试根据端口清理
-                                println!("🔧 [ReactPreview] 尝试根据端口 {} 清理进程", server.port);
-                                if let Err(e3) = self.kill_processes_by_port(server.port) {
-                                    println!("❌ [ReactPreview] 根据端口清理进程失败: {}", e3);
-                                } else {
-                                    println!("✅ [ReactPreview] 成功根据端口清理进程");
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                println!("⚠️ [ReactPreview] 服务器记录中没有进程 PID，尝试根据端口清理");
-                // 没有PID记录，只能根据端口清理
-                if let Err(e) = self.kill_processes_by_port(server.port) {
-                    println!("❌ [ReactPreview] 根据端口清理进程失败: {}", e);
-                } else {
-                    println!("✅ [ReactPreview] 成功根据端口清理进程");
-                }
-            }
-        } else {
-            println!("⚠️ [ReactPreview] 未找到预览服务器: {}", preview_id);
-            println!("🔧 [ReactPreview] 可能的原因:");
-            println!("  1. 服务器创建失败");
-            println!("  2. 服务器已被其他地方清理");
-            println!("  3. 竞态条件导致数据不一致");
-        }
-
-        // 显示清理后的服务器列表
-        println!("🔧 [ReactPreview] 清理后的服务器列表:");
-        for (id, server) in servers.iter() {
-            println!("  - ID: {}, Port: {}, PID: {:?}", id, server.port, server.process);
-        }
-
-        Ok(())
     }
 
     fn setup_template_project(
@@ -371,138 +220,13 @@ impl ReactPreviewManager {
         )
     }
 
-    /// 启动截图用的开发服务器并登记到服务器表，`close_preview(preview_id)` 才能找到并结束它。
-    pub fn start_capture_dev_server(
-        &self,
-        preview_id: &str,
-        project_path: &PathBuf,
-        port: u16,
-        force_install: bool,
-    ) -> Result<u32, Box<dyn std::error::Error>> {
-        let _ = self.close_preview(preview_id);
-        let pid = self.start_dev_server(project_path, port, force_install)?;
-        GLOBAL_SERVERS
-            .lock()
-            .unwrap()
-            .insert(preview_id.to_string(), PreviewServer { port, process: Some(pid) });
-        Ok(pid)
-    }
-
-    fn start_dev_server(
-        &self,
-        project_path: &PathBuf,
-        port: u16,
-        force_install: bool,
-    ) -> Result<u32, Box<dyn std::error::Error>> {
-        println!("🔧 [DevServer] 在项目路径启动开发服务器: {:?}", project_path);
-        println!("🔧 [DevServer] 使用端口: {}", port);
-
-        // 获取 bun 可执行文件路径
-        let bun_executable = self.get_bun_executable()?;
-        println!("🔧 [DevServer] Bun 可执行文件: {:?}", bun_executable);
-
-        // 检查 bun 版本
-        match background_command(&bun_executable).arg("--version").output() {
-            Ok(output) => {
-                let version = String::from_utf8_lossy(&output.stdout);
-                println!("🔧 [DevServer] Bun 版本: {}", version.trim());
-            }
-            Err(e) => {
-                let error_msg = format!("无法获取 Bun 版本: {}", e);
-                println!("❌ [DevServer] {}", error_msg);
-                return Err(error_msg.into());
-            }
-        }
-
-        // 检查项目路径和package.json
-        let package_json = project_path.join("package.json");
-        if !package_json.exists() {
-            let error_msg = format!("package.json 不存在: {:?}", package_json);
-            println!("❌ [DevServer] {}", error_msg);
-            return Err(error_msg.into());
-        }
-        println!("🔧 [DevServer] package.json 存在: {:?}", package_json);
-
-        // 设置 bunfig.toml 缓存
-        self.shared_utils.setup_bunfig_cache(project_path)?;
-
-        // 先安装依赖（如果需要的话）
-        if force_install || !project_path.join("node_modules").exists() {
-            println!("🔧 [DevServer] 开始安装依赖...");
-            let install_result = background_command(&bun_executable)
-                .args(&["install", "--force"])
-                .current_dir(project_path)
-                .output();
-
-            match install_result {
-                Ok(output) => {
-                    if output.status.success() {
-                        println!("✅ [DevServer] 依赖安装成功");
-                        let stdout = String::from_utf8_lossy(&output.stdout);
-                        if !stdout.is_empty() {
-                            println!("🔧 [DevServer] Bun install 输出: {}", stdout.trim());
-                        }
-                    } else {
-                        let stderr = String::from_utf8_lossy(&output.stderr);
-                        let stdout = String::from_utf8_lossy(&output.stdout);
-                        let error_msg =
-                            format!("Bun install 失败:\nStderr: {}\nStdout: {}", stderr, stdout);
-                        println!("❌ [DevServer] {}", error_msg);
-                        return Err(error_msg.into());
-                    }
-                }
-                Err(e) => {
-                    let error_msg = format!("无法执行 bun install: {}", e);
-                    println!("❌ [DevServer] {}", error_msg);
-                    return Err(error_msg.into());
-                }
-            }
-        } else {
-            println!("✅ [DevServer] 依赖已存在，跳过安装");
-        }
-
-        // 启动 Vite 开发服务器
-        println!("🔧 [DevServer] 启动 Vite 开发服务器...");
-
-        // 首先尝试使用 bunx vite
-        let mut vite_command = background_group_command(&bun_executable);
-        vite_command
-            .args(&["x", "vite", "--port", &port.to_string(), "--host", "127.0.0.1"])
-            .current_dir(project_path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        let child = vite_command.spawn();
-
-        match child {
-            Ok(mut child) => {
-                let pid = child.id();
-                println!("✅ [DevServer] Vite 服务器启动成功, PID: {}", pid);
-
-                // 在后台线程中管理子进程生命周期，避免僵尸进程
-                std::thread::spawn(move || {
-                    // 等待子进程结束或者被终止
-                    match child.wait() {
-                        Ok(status) => {
-                            println!(
-                                "🔧 [DevServer] Vite 进程 PID {} 已结束，状态: {}",
-                                pid, status
-                            );
-                        }
-                        Err(e) => {
-                            println!("⚠️ [DevServer] 等待 Vite 进程 PID {} 结束时出错: {}", pid, e);
-                        }
-                    }
-                });
-
-                Ok(pid)
-            }
-            Err(e) => {
-                let error_msg = format!("无法启动 Vite 服务器: {}", e);
-                println!("❌ [DevServer] {}", error_msg);
-                Err(error_msg.into())
-            }
-        }
+    /// 启动截图用的开发服务器并登记到服务器表。
+    pub(super) fn start_capture_dev_server(
+        &self, preview_id: &str, project: &std::path::Path, install: bool,
+    ) -> Result<Session, String> {
+        SERVERS.launch(preview_id, 42000..52000, |port| {
+            start_server(&self.shared_utils, Framework::React, project, port, install)
+        })
     }
 
     fn open_preview_window_static(
@@ -546,31 +270,8 @@ impl ReactPreviewManager {
         }
     }
 
-    fn find_available_port(&self) -> Result<u16, Box<dyn std::error::Error>> {
-        self.shared_utils.find_available_port(3001, 4000)
-    }
-
-    fn kill_process(&self, pid: u32) -> Result<(), Box<dyn std::error::Error>> {
-        println!("🔧 [ReactPreview] 执行 kill_process PID: {}", pid);
-        kill_process_by_pid(pid)
-    }
-
-    fn kill_process_group(&self, pid: u32) -> Result<(), Box<dyn std::error::Error>> {
-        println!("🔧 [ReactPreview] 执行 kill_process_group PID: {}", pid);
-        kill_process_group_by_pid(pid)
-    }
-
-    fn kill_processes_by_port(&self, port: u16) -> Result<(), Box<dyn std::error::Error>> {
-        println!("🔧 [ReactPreview] 根据端口 {} 查找并终止进程", port);
-        kill_processes_by_port(port)
-    }
-
-    fn is_port_open(ip: &str, port: u16) -> bool {
-        SharedPreviewUtils::is_port_open(ip, port)
-    }
 }
 
-// Tauri 命令接口
 #[tauri::command]
 pub async fn create_react_preview_for_artifact(
     app_handle: AppHandle,
@@ -579,10 +280,9 @@ pub async fn create_react_preview_for_artifact(
     target_window: Option<String>,
     request_id: Option<String>,
 ) -> Result<String, String> {
-    let manager = ReactPreviewManager::new(app_handle);
-    manager
-        .create_preview_for_artifact(component_code, component_name, target_window, request_id)
-        .map_err(|e| e.to_string())
+    ReactPreviewManager::new(app_handle).create_preview_internal(
+        component_code, component_name, PreviewMode::Artifact, target_window, request_id,
+    ).await
 }
 
 #[tauri::command]
@@ -591,13 +291,13 @@ pub async fn create_react_preview(
     component_code: String,
     component_name: String,
 ) -> Result<String, String> {
-    let manager = ReactPreviewManager::new(app_handle);
-    manager.create_preview(component_code, component_name).map_err(|e| e.to_string())
+    ReactPreviewManager::new(app_handle).create_preview_internal(
+        component_code, component_name, PreviewMode::Window, None, None,
+    ).await
 }
 
 #[tauri::command]
-pub async fn close_react_preview(app_handle: AppHandle, preview_id: String) -> Result<(), String> {
+pub async fn close_react_preview(_app_handle: AppHandle, preview_id: String) -> Result<(), String> {
     println!("🔧 [ReactPreview] 关闭预览窗口: {}", preview_id);
-    let manager = ReactPreviewManager::new(app_handle);
-    manager.close_preview(&preview_id).map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || SERVERS.close(&preview_id)).await.map_err(|e| e.to_string())?
 }

@@ -18,8 +18,6 @@ use crate::artifacts::code_utils::{
 #[cfg(desktop)]
 use crate::artifacts::react_preview::ReactPreviewManager;
 #[cfg(desktop)]
-use crate::artifacts::shared_components::SharedPreviewUtils;
-#[cfg(desktop)]
 use crate::artifacts::vue_preview::VuePreviewManager;
 #[cfg(desktop)]
 use crate::mcp::builtin_mcp::search::browser::BrowserManager;
@@ -769,7 +767,7 @@ async fn run_component_runtime_check(
         1500,
     )
     .await;
-    session.cleanup(app_handle);
+    session.cleanup().await;
     result
 }
 
@@ -958,7 +956,7 @@ async fn capture_component_preview_screenshot(
     let session = launch_component_preview(app_handle, prepared).await?;
     let capture_result =
         capture_url_screenshot(app_handle, &session.url, target, width, height, delay_ms).await;
-    session.cleanup(app_handle);
+    session.cleanup().await;
     capture_result
 }
 
@@ -994,15 +992,10 @@ async fn launch_component_preview(
     prepared: &PreparedArtifactCapture,
 ) -> Result<ComponentPreviewSession, String> {
     let kind = detect_component_preview_kind(prepared)?;
-    let shared_utils = SharedPreviewUtils::new(app_handle.clone());
-    let port = shared_utils
-        .find_available_port(42000, 52000)
-        .map_err(|e| format!("Failed to find available preview port: {}", e))?;
-
     // 复制模板、安装依赖、启动进程都是阻塞操作，放到阻塞线程，避免卡住异步运行时。
     let app = app_handle.clone();
     let code = prepared.code.clone();
-    let runtime = tokio::task::spawn_blocking(move || -> Result<ComponentPreviewRuntime, String> {
+    let server = tokio::task::spawn_blocking(move || -> Result<super::preview_runtime::Session, String> {
         match kind {
             ComponentPreviewKind::React { component_name } => {
                 let manager = ReactPreviewManager::new(app);
@@ -1013,11 +1006,8 @@ async fn launch_component_preview(
                     .start_capture_dev_server(
                         CAPTURE_PREVIEW_ID,
                         &template_path,
-                        port,
                         need_install_deps,
                     )
-                    .map_err(|e| e.to_string())?;
-                Ok(ComponentPreviewRuntime::React)
             }
             ComponentPreviewKind::Vue { component_name } => {
                 let manager = VuePreviewManager::new(app);
@@ -1028,27 +1018,16 @@ async fn launch_component_preview(
                     .start_capture_dev_server(
                         CAPTURE_PREVIEW_ID,
                         &template_path,
-                        port,
                         need_install_deps,
                     )
-                    .map_err(|e| e.to_string())?;
-                Ok(ComponentPreviewRuntime::Vue)
             }
         }
     })
     .await
     .map_err(|e| format!("Preview server task failed: {}", e))??;
 
-    let session = ComponentPreviewSession {
-        url: format!("http://127.0.0.1:{port}"),
-        preview_id: CAPTURE_PREVIEW_ID.to_string(),
-        kind: runtime,
-    };
-    if let Err(e) = wait_for_local_url_ready(port, Duration::from_secs(20)).await {
-        session.cleanup(app_handle);
-        return Err(e);
-    }
-    Ok(session)
+    server.wait(Duration::from_secs(20)).await?;
+    Ok(ComponentPreviewSession { url: format!("http://127.0.0.1:{}", server.port), server })
 }
 
 #[cfg(desktop)]
@@ -1058,30 +1037,18 @@ enum ComponentPreviewKind {
 }
 
 #[cfg(desktop)]
-enum ComponentPreviewRuntime {
-    React,
-    Vue,
-}
-
-#[cfg(desktop)]
 struct ComponentPreviewSession {
     url: String,
-    preview_id: String,
-    kind: ComponentPreviewRuntime,
+    server: super::preview_runtime::Session,
 }
 
 #[cfg(desktop)]
 impl ComponentPreviewSession {
-    fn cleanup(&self, app_handle: &AppHandle) {
-        match self.kind {
-            ComponentPreviewRuntime::React => {
-                let manager = ReactPreviewManager::new(app_handle.clone());
-                let _ = manager.close_preview(&self.preview_id);
-            }
-            ComponentPreviewRuntime::Vue => {
-                let manager = VuePreviewManager::new(app_handle.clone());
-                let _ = manager.close_preview(&self.preview_id);
-            }
+    async fn cleanup(self) {
+        let result = tokio::task::spawn_blocking(move || self.server.close())
+            .await.map_err(|e| e.to_string()).and_then(|result| result);
+        if let Err(error) = result {
+            tracing::warn!(%error, "preview cleanup failed");
         }
     }
 }
@@ -1116,18 +1083,6 @@ fn detect_component_preview_kind(
         }
         other => Err(format!("Unsupported component preview type '{}'", other)),
     }
-}
-
-#[cfg(desktop)]
-async fn wait_for_local_url_ready(port: u16, timeout_duration: Duration) -> Result<(), String> {
-    let start = Instant::now();
-    while start.elapsed() < timeout_duration {
-        if SharedPreviewUtils::is_port_open("127.0.0.1", port) {
-            return Ok(());
-        }
-        sleep(Duration::from_millis(250)).await;
-    }
-    Err(format!("Timed out waiting for local preview server on port {}", port))
 }
 
 #[cfg(desktop)]

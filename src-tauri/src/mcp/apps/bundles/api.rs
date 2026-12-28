@@ -319,11 +319,31 @@ pub async fn connect_agent_plugin_stdio(app_handle: tauri::AppHandle, key: Strin
         platforms:vec!["windows".into(),"macos".into(),"linux".into()], fields:vec![],skill_ids:vec![],
         connection:ConnectionRecipe { local_mcp: None, managed_cli: None, http_api: None, transport:"stdio".into(),oauth_client_auth:None,oauth_redirect_uri:None,url:endpoint.clone(),auth:"none".into(),client_id:None,oauth_resource:None,scopes:vec![] } };
     let transaction = db.conn.unchecked_transaction().map_err(|e|e.to_string())?;
+    let config = crate::db::mcp_db::ServerConfig {
+        name: &server_label,
+        description: Some(&definition.description),
+        transport_type: "stdio",
+        command: Some(&command),
+        environment_variables: None,
+        headers: None,
+        url: None,
+        timeout: Some(60000),
+        is_long_running: false,
+        is_enabled: false,
+        is_builtin: false,
+        proxy_enabled: false,
+    };
     let id = if let Some(id) = server_id {
-        db.conn.execute("INSERT OR IGNORE INTO app_credential_cleanup(reference,server_id) SELECT credential_ref,server_id FROM app_connection WHERE server_id=?1 AND credential_ref IS NOT NULL",[id]).map_err(|e|e.to_string())?;
-        db.update_mcp_server_with_builtin(id,&server_label,Some(&definition.description),"stdio",Some(&command),None,None,None,Some(60000),false,false,false,false).map_err(|e|e.to_string())?; id
+        db.conn.execute(
+            "INSERT OR IGNORE INTO app_credential_cleanup(reference,server_id)
+             SELECT credential_ref,server_id FROM app_connection
+             WHERE server_id=?1 AND credential_ref IS NOT NULL",
+            [id],
+        ).map_err(|e| e.to_string())?;
+        db.update_server(id, config).map_err(|e| e.to_string())?;
+        id
     } else {
-        db.upsert_mcp_server_with_builtin(&server_label,Some(&definition.description),"stdio",Some(&command),None,None,None,Some(60000),false,false,false,true,false).map_err(|e|e.to_string())?
+        db.upsert_server(config, true).map_err(|e| e.to_string())?
     };
     db.conn.execute("INSERT INTO app_connection(server_id,request_id,app_id,definition,label,config,credential_ref,status) VALUES(?1,?2,?3,?4,?5,'{}',?2,'unchecked') ON CONFLICT(server_id) DO UPDATE SET request_id=excluded.request_id,definition=excluded.definition,label=excluded.label,credential_ref=excluded.credential_ref,status='unchecked',error=NULL",
         rusqlite::params![id,reference,app_id,serde_json::to_string(&definition).map_err(|e|e.to_string())?,label]).map_err(|e|e.to_string())?;

@@ -7,7 +7,6 @@
 use rusqlite::{params, Connection};
 use tracing::instrument;
 
-use crate::db::get_db_path;
 use crate::skills::types::AssistantSkillConfig;
 
 pub struct SkillDatabase {
@@ -17,8 +16,8 @@ pub struct SkillDatabase {
 impl SkillDatabase {
     #[instrument(level = "trace", skip(app_handle))]
     pub fn new(app_handle: &tauri::AppHandle) -> rusqlite::Result<Self> {
-        let db_path = get_db_path(app_handle, "assistant.db");
-        let conn = Connection::open(db_path.unwrap())?;
+        let db_path = super::sqlite_path(app_handle, "assistant.db")?;
+        let conn = Connection::open(db_path)?;
         Ok(SkillDatabase { conn })
     }
 

@@ -1,7 +1,6 @@
 use rusqlite::{params, Connection};
 use tracing::{debug, instrument};
 
-use super::get_db_path;
 
 pub const DEFAULT_MODEL_REQUEST_MODE: &str = "chat_completions";
 pub const PROVIDER_MODE_MISMATCH: &str = "provider_mode_mismatch";
@@ -201,8 +200,8 @@ pub struct LLMDatabase {
 impl LLMDatabase {
     #[instrument(level = "debug", skip(app_handle), err)]
     pub fn new(app_handle: &tauri::AppHandle) -> rusqlite::Result<Self> {
-        let db_path = get_db_path(app_handle, "llm.db");
-        let conn = Connection::open(db_path.unwrap())?;
+        let db_path = super::sqlite_path(app_handle, "llm.db")?;
+        let conn = Connection::open(db_path)?;
         Ok(LLMDatabase { conn })
     }
 

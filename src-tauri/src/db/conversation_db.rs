@@ -10,7 +10,7 @@ use tracing::{debug, instrument};
 use crate::errors::AppError;
 use crate::utils::db_utils::{get_datetime_from_row, get_required_datetime_from_row};
 
-use super::{get_db_path, get_db_write_lock};
+use super::get_db_write_lock;
 
 /// 已归档的管家联系人私聊：保留消息供检索与只读查看，不再是该助手的当前私聊（`butler_contact`）。
 pub const BUTLER_CONTACT_ARCHIVE_KIND: &str = "butler_contact_archive";
@@ -1045,67 +1045,104 @@ impl MessageRepository {
             anchored.parent_id = super::butler_goal::OUTPUT_SOURCE.try_with(|id|*id).ok().flatten();
         }
         let message=&anchored;
-        self.with_serialized_write(|conn| {
+        self.with_serialized_write(|conn| Self::insert_on(conn, message, touch_conversation, track_goal))
+    }
+
+    fn insert_on(conn: &Connection, message: &Message, touch_conversation: bool, track_goal: bool) -> Result<Message> {
+        conn.execute(
+            "INSERT INTO message (parent_id, conversation_id, message_type, content, llm_model_id, llm_model_name, created_time, start_time, finish_time, token_count, input_token_count, output_token_count, generation_group_id, parent_group_id, tool_calls_json, metadata_json, first_token_time, ttft_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            rusqlite::params![
+                &message.parent_id,
+                &message.conversation_id,
+                &message.message_type,
+                &message.content,
+                &message.llm_model_id,
+                &message.llm_model_name,
+                &message.created_time,
+                &message.start_time,
+                &message.finish_time,
+                &message.token_count,
+                &message.input_token_count,
+                &message.output_token_count,
+                &message.generation_group_id,
+                &message.parent_group_id,
+                &message.tool_calls_json,
+                &message.metadata_json,
+                &message.first_token_time,
+                &message.ttft_ms,
+            ],
+        )?;
+        if touch_conversation {
             conn.execute(
-                "INSERT INTO message (parent_id, conversation_id, message_type, content, llm_model_id, llm_model_name, created_time, start_time, finish_time, token_count, input_token_count, output_token_count, generation_group_id, parent_group_id, tool_calls_json, metadata_json, first_token_time, ttft_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-                rusqlite::params![
-                    &message.parent_id,
-                    &message.conversation_id,
-                    &message.message_type,
-                    &message.content,
-                    &message.llm_model_id,
-                    &message.llm_model_name,
-                    &message.created_time,
-                    &message.start_time,
-                    &message.finish_time,
-                    &message.token_count,
-                    &message.input_token_count,
-                    &message.output_token_count,
-                    &message.generation_group_id,
-                    &message.parent_group_id,
-                    &message.tool_calls_json,
-                    &message.metadata_json,
-                    &message.first_token_time,
-                    &message.ttft_ms,
-                ],
+                "UPDATE conversation SET updated_time = ?1 WHERE id = ?2",
+                rusqlite::params![&message.created_time, &message.conversation_id],
             )?;
-            if touch_conversation {
-                conn.execute(
-                    "UPDATE conversation SET updated_time = ?1 WHERE id = ?2",
-                    rusqlite::params![&message.created_time, &message.conversation_id],
-                )?;
+        }
+        let id = conn.last_insert_rowid();
+        if track_goal && matches!(message.message_type.as_str(), "response" | "assistant" | "reasoning") {
+            super::butler_goal::bind_output(conn, message.conversation_id, id)?;
+            super::butler_goal::mark_obsolete_output(conn, id)?;
+        }
+        Ok(Message { id, ..message.clone() })
+    }
+
+    /// One write lock, connection and transaction for deduplication, trigger and reply.
+    pub(crate) fn save_delivery_pair(
+        &self, task: i64, run: &str, kind: super::scheduled_task_db::DeliveryKind,
+        trigger: &Message, mut reply: Message,
+    ) -> anyhow::Result<i64> {
+        use super::scheduled_task_db::{counts_as_failure, DeliveryKind};
+        use rusqlite::OptionalExtension;
+        let _guard = self.write_lock.lock().map_err(|_| sqlite_write_lock_poisoned_error("conversation.db"))?;
+        let tx = super::butler_transaction::immediate(&self.conn)?;
+        let notice = kind == DeliveryKind::FailureNotice;
+        let conversation = trigger.conversation_id;
+        anyhow::ensure!(conversation == reply.conversation_id && trigger.message_type == "user"
+            && reply.message_type == "response", "投递消息类型或目标不匹配");
+        if notice {
+            // A failure can occur before any model output or hidden run conversation exists.
+            let failure = super::scheduled_task_db::ScheduledTaskDatabase::read_run_on(&tx, run)?
+                .ok_or_else(|| anyhow::anyhow!("找不到待提醒的任务运行"))?;
+            anyhow::ensure!(task > 0 && failure.task_id == task
+                && counts_as_failure(&failure.status, failure.error_message.as_deref())
+                && !failure.end_reason.as_deref().is_some_and(|r| r.starts_with("automation_")),
+                "该次运行不符合失败提醒条件");
+        }
+        let existing = |role: &str| tx.query_row(
+            "SELECT id FROM message WHERE conversation_id=?1 AND message_type=?2
+             AND json_valid(metadata_json) AND json_extract(metadata_json,'$.scheduled_run_id')=?3
+             AND COALESCE(json_extract(metadata_json,'$.failure_notice'),0)=?4
+             AND (?4 OR ?2<>'user' OR json_extract(metadata_json,'$.run_conversation_id') IS NOT 0)
+             ORDER BY id LIMIT 1",
+            rusqlite::params![conversation, role, run, notice], |r| r.get::<_, i64>(0),
+        ).optional();
+        if let Some(id) = existing("response")? {
+            return Ok(id);
+        }
+        reply.parent_id = Some(match existing("user")? {
+            Some(id) => id,
+            None => {
+                let trigger = Self::insert_on(&tx, trigger, true, false)?;
+                tx.execute("DELETE FROM conversation_summary WHERE conversation_id=?1", [conversation])?;
+                trigger.id
             }
-            let id = conn.last_insert_rowid();
-            if track_goal && matches!(message.message_type.as_str(), "response" | "assistant" | "reasoning") {
-                super::butler_goal::bind_output(conn, message.conversation_id, id)?;
-                super::butler_goal::mark_obsolete_output(conn, id)?;
-            }
-            Ok(Message {
-                id,
-                parent_id: message.parent_id,
-                conversation_id: message.conversation_id,
-                message_type: message.message_type.clone(),
-                content: message.content.clone(),
-                llm_model_id: message.llm_model_id,
-                llm_model_name: message.llm_model_name.clone(),
-                created_time: message.created_time,
-                start_time: message.start_time,
-                finish_time: message.finish_time,
-                token_count: message.token_count,
-                input_token_count: message.input_token_count,
-                output_token_count: message.output_token_count,
-                generation_group_id: message.generation_group_id.clone(),
-                parent_group_id: message.parent_group_id.clone(),
-                tool_calls_json: message.tool_calls_json.clone(),
-                metadata_json: message.metadata_json.clone(),
-                first_token_time: message.first_token_time,
-                ttft_ms: message.ttft_ms,
-            })
-        })
+        });
+        if !notice {
+            Self::validate_scheduled_delivery(&tx, &reply)?;
+        }
+        let result = Self::insert_on(&tx, &reply, true, false)?;
+        tx.commit()?;
+        Ok(result.id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn create_scheduled_delivery(&self, message: &Message) -> anyhow::Result<Message> {
+        Self::validate_scheduled_delivery(&self.conn, message)?;
+        Ok(self.insert_message(message, true, false)?)
     }
 
     /// Scheduler-only delivery: validate provenance, without borrowing or changing the chat goal.
-    pub(crate) fn create_scheduled_delivery(&self, message: &Message) -> anyhow::Result<Message> {
+    fn validate_scheduled_delivery(conn: &Connection, message: &Message) -> anyhow::Result<()> {
         let invalid = || anyhow::anyhow!("定时任务投递来源校验失败：任务运行、原始回复或触发消息不匹配（投递会话 {}，触发消息 {:?}）", message.conversation_id, message.parent_id);
         let metadata: serde_json::Value = serde_json::from_str(message.metadata_json.as_deref().unwrap_or(""))
             .map_err(|_| invalid())?;
@@ -1120,7 +1157,7 @@ impl MessageRepository {
         // Webhooks have no clock schedule. Bind the actual hidden run, assistant, source and
         // trigger instead of accepting a synthetic scheduled_task_run or trusting a UI flag.
         if metadata["webhook"] == true {
-            let valid: bool = self.conn.query_row(
+            let valid: bool = conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM conversation c
                  JOIN conversation dest ON dest.id=?6 AND dest.assistant_id=c.assistant_id
                  JOIN message s ON s.id=?3 AND s.conversation_id=c.id AND s.message_type IN ('response','assistant')
@@ -1139,9 +1176,9 @@ impl MessageRepository {
             if !valid {
                 return Err(anyhow::anyhow!("Webhook {run} 投递来源与执行会话 {conversation} 或私聊不匹配"));
             }
-            return Ok(self.insert_message(message, true, false)?);
+            return Ok(());
         }
-        let valid: bool = self.conn.query_row(
+        let valid: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM scheduled_task_run r
              JOIN message s ON s.id=?3 AND s.conversation_id=?4 AND s.message_type IN ('response','assistant')
              JOIN message t ON t.id=?5 AND t.conversation_id=?6 AND t.message_type='user'
@@ -1154,7 +1191,7 @@ impl MessageRepository {
              AND json_extract(t.metadata_json,'$.run_conversation_id')=?4)",
             rusqlite::params![task, run, source, conversation, parent, message.conversation_id], |r| r.get(0))?;
         if !valid { return Err(invalid().into()); }
-        Ok(self.insert_message(message, true, false)?)
+        Ok(())
     }
 
     #[instrument(level = "debug", skip(self, message), fields(conversation_id = message.conversation_id, message_type = message.message_type))]
@@ -2196,8 +2233,7 @@ impl ConversationDatabase {
     }
 
     pub fn new(app_handle: &tauri::AppHandle) -> rusqlite::Result<Self> {
-        let db_path = get_db_path(app_handle, "conversation.db");
-        let db_path = db_path.unwrap();
+        let db_path = super::sqlite_path(app_handle, "conversation.db")?;
         let write_lock = get_db_write_lock(&db_path);
 
         Ok(ConversationDatabase { db_path, write_lock })

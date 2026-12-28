@@ -74,10 +74,17 @@ pub(crate) fn ensure_wal_once(conn: &rusqlite::Connection, db_path: &PathBuf) ->
 }
 
 pub(crate) fn get_db_path(app_handle: &tauri::AppHandle, db_name: &str) -> Result<PathBuf, String> {
-    let app_dir = app_handle.path().app_data_dir().unwrap();
+    let app_dir = app_handle.path().app_data_dir().map_err(|e| e.to_string())?;
     let db_path = crate::sync::profiles::directory(&app_dir)?;
     std::fs::create_dir_all(&db_path).map_err(|e| e.to_string())?;
     Ok(db_path.join(db_name))
+}
+
+/// Preserve the path failure in constructors whose public error type is rusqlite::Error.
+pub(crate) fn sqlite_path(app: &tauri::AppHandle, name: &str) -> rusqlite::Result<PathBuf> {
+    get_db_path(app, name).map_err(|reason| {
+        rusqlite::Error::InvalidPath(PathBuf::from(format!("{name} ({reason})")))
+    })
 }
 
 pub(crate) fn get_db_write_lock(db_path: &PathBuf) -> Arc<Mutex<()>> {

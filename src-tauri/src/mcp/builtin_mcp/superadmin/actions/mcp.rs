@@ -328,21 +328,20 @@ impl ActionHandler for McpAddHandler {
         }
 
         let server_id = db
-            .upsert_mcp_server_with_builtin(
-                &name,
-                description.as_deref(),
-                &transport_type,
-                command.as_deref(),
-                environment_variables.as_deref(),
-                headers.as_deref(),
-                url.as_deref(),
+            .upsert_server(crate::db::mcp_db::ServerConfig {
+                name: &name,
+                description: description.as_deref(),
+                transport_type: &transport_type,
+                command: command.as_deref(),
+                environment_variables: environment_variables.as_deref(),
+                headers: headers.as_deref(),
+                url: url.as_deref(),
                 timeout,
                 is_long_running,
                 is_enabled,
                 is_builtin,
-                true,
                 proxy_enabled,
-            )
+            }, true)
             .map_err(|e| e.to_string())?;
         db.rebuild_dynamic_mcp_catalog().map_err(|e| e.to_string())?;
 
@@ -520,21 +519,20 @@ impl ActionHandler for McpUpdateHandler {
             }));
         }
 
-        db.update_mcp_server_with_builtin(
-            server_id,
-            &name,
-            description.as_deref(),
-            &transport_type,
-            command.as_deref(),
-            environment_variables.as_deref(),
-            headers.as_deref(),
-            url.as_deref(),
+        db.update_server(server_id, crate::db::mcp_db::ServerConfig {
+            name: &name,
+            description: description.as_deref(),
+            transport_type: &transport_type,
+            command: command.as_deref(),
+            environment_variables: environment_variables.as_deref(),
+            headers: headers.as_deref(),
+            url: url.as_deref(),
             timeout,
             is_long_running,
             is_enabled,
             is_builtin,
             proxy_enabled,
-        )
+        })
         .map_err(|e| e.to_string())?;
         db.rebuild_dynamic_mcp_catalog().map_err(|e| e.to_string())?;
 
@@ -604,8 +602,7 @@ impl ActionHandler for McpUpdateHandler {
             .ok_or("Missing proxy_enabled in snapshot")?;
 
         let db = MCPDatabase::new(app_handle).map_err(|e| e.to_string())?;
-        db.update_mcp_server_with_builtin(
-            server_id,
+        db.update_server(server_id, crate::db::mcp_db::ServerConfig {
             name,
             description,
             transport_type,
@@ -618,7 +615,7 @@ impl ActionHandler for McpUpdateHandler {
             is_enabled,
             is_builtin,
             proxy_enabled,
-        )
+        })
         .map_err(|e| e.to_string())?;
         db.rebuild_dynamic_mcp_catalog().map_err(|e| e.to_string())?;
 

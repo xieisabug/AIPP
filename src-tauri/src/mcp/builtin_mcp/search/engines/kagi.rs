@@ -88,25 +88,25 @@ impl KagiEngine {
     /// 解析主要搜索结果卡片 (div._0_SRI.search-result)
     fn parse_main_result_card(card: scraper::ElementRef<'_>, rank: usize) -> Option<SearchItem> {
         // 标题：从 a.__sri_title_link 或 a._0_sri_title_link 获取
-        let title = Self::first_text_in(
+        let title = super::first_text_in(
             card,
             &["a.__sri_title_link", "a._0_sri_title_link", "h3.__sri-title-box a", "h3 a"],
         );
 
         // URL：从标题链接获取 href
-        let url = Self::first_href_in(
+        let url = super::first_href_in(
             card,
             &["a.__sri_title_link", "a._0_sri_title_link", "h3.__sri-title-box a", "a._0_URL"],
         );
 
         // 摘要：从 div._0_DESC.__sri-desc 获取
-        let snippet = Self::first_text_in(
+        let snippet = super::first_text_in(
             card,
             &["div._0_DESC.__sri-desc", "div.__sri-desc", "div._0_DESC", "div.__sri-body"],
         );
 
         // 显示 URL：从 a.__sri-url 或 div.__sri_url_path_box 获取
-        let display_url = Self::first_text_in(card, &["div.__sri_url_path_box", "a.__sri-url"]);
+        let display_url = super::first_text_in(card, &["div.__sri_url_path_box", "a.__sri-url"]);
 
         let title = title?;
         let url = url?;
@@ -128,13 +128,13 @@ impl KagiEngine {
     fn parse_group_item_card(card: scraper::ElementRef<'_>, rank: usize) -> Option<SearchItem> {
         // 标题：从 h3.__srgi-title a 获取
         let title =
-            Self::first_text_in(card, &["h3.__srgi-title a", "h3.__srgi-title", "a._0_URL"]);
+            super::first_text_in(card, &["h3.__srgi-title a", "h3.__srgi-title", "a._0_URL"]);
 
         // URL：从标题链接获取 href
-        let url = Self::first_href_in(card, &["h3.__srgi-title a", "a._0_URL"]);
+        let url = super::first_href_in(card, &["h3.__srgi-title a", "a._0_URL"]);
 
         // 摘要：从 div.__sri-desc 获取
-        let snippet = Self::first_text_in(card, &["div.__sri-desc", "div.__sri-body"]);
+        let snippet = super::first_text_in(card, &["div.__sri-desc", "div.__sri-body"]);
 
         let title = title?;
         let url = url?;
@@ -152,37 +152,6 @@ impl KagiEngine {
         })
     }
 
-    /// 在元素内按给定选择器列表找到首个文本
-    fn first_text_in(root: scraper::ElementRef<'_>, selectors: &[&str]) -> Option<String> {
-        for sel in selectors {
-            if let Ok(selector) = Selector::parse(sel) {
-                if let Some(node) = root.select(&selector).next() {
-                    let text = node.text().collect::<String>();
-                    let text = text.trim();
-                    if !text.is_empty() {
-                        return Some(text.to_string());
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// 在元素内按选择器列表找到首个链接的真实 URL
-    fn first_href_in(root: scraper::ElementRef<'_>, selectors: &[&str]) -> Option<String> {
-        for sel in selectors {
-            if let Ok(selector) = Selector::parse(sel) {
-                for node in root.select(&selector) {
-                    if let Some(href) = node.value().attr("href") {
-                        if href.starts_with("http") {
-                            return Some(href.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        None
-    }
 }
 
 #[cfg(test)]

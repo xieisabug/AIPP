@@ -154,18 +154,18 @@ impl GoogleEngine {
     /// 从结果卡片元素中抽取一个条目
     fn parse_card_element(card: scraper::ElementRef<'_>, rank: usize) -> Option<SearchItem> {
         // 标题：优先 .yuRUbf h3，其次任意 h3 / role=heading
-        let title = Self::first_text_in(card, &[".yuRUbf h3", "h3", "[role=heading]"])
+        let title = super::first_text_in(card, &[".yuRUbf h3", "h3", "[role=heading]"])
             .unwrap_or_else(|| format!("Search Result {}", rank));
 
         // URL：优先 .yuRUbf a[href]，否则任意 a[href]
         let url = Self::first_href_in(card, &[".yuRUbf a[href]", "a[href]"]).unwrap_or_default();
 
         // 摘要：兼容多版本类名
-        let snippet = Self::first_text_in(card, &["div.VwiC3b", "span.VwiC3b", "span[data-ved]"])
+        let snippet = super::first_text_in(card, &["div.VwiC3b", "span.VwiC3b", "span[data-ved]"])
             .unwrap_or_default();
 
         // 显示 URL（有些页面会有）
-        let display_url = Self::first_text_in(card, &["cite", "span.dDKKM"]);
+        let display_url = super::first_text_in(card, &["cite", "span.dDKKM"]);
 
         if !title.trim().is_empty() && !url.trim().is_empty() {
             Some(SearchItem {
@@ -178,22 +178,6 @@ impl GoogleEngine {
         } else {
             None
         }
-    }
-
-    /// 在元素内按选择器列表找到首个文本
-    fn first_text_in(root: scraper::ElementRef<'_>, selectors: &[&str]) -> Option<String> {
-        for sel in selectors {
-            if let Ok(selector) = Selector::parse(sel) {
-                if let Some(node) = root.select(&selector).next() {
-                    let text = node.text().collect::<String>();
-                    let text = text.trim();
-                    if !text.is_empty() {
-                        return Some(text.to_string());
-                    }
-                }
-            }
-        }
-        None
     }
 
     /// 在元素内按选择器列表找到首个链接的真实 URL

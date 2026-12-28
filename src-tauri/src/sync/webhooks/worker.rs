@@ -282,6 +282,7 @@ pub(super) async fn retry(app: &AppHandle, c: &Client, hook: &str, id: &str) -> 
             app,
             &task,
             &DeliveryContent {
+                kind: crate::db::scheduled_task_db::DeliveryKind::Result,
                 run_id: &format!("webhook:{id}"),
                 scheduled_for: None,
                 run_conversation_id: result.conversation_id.ok_or("执行结果缺少会话编号")?,

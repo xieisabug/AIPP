@@ -1,4 +1,3 @@
-use super::get_db_path;
 use chrono::prelude::*;
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::{Deserialize, Serialize};
@@ -130,8 +129,8 @@ pub struct PluginInstallSource {
 impl PluginDatabase {
     #[instrument(level = "debug", skip(app_handle), fields(db = "plugin.db"))]
     pub fn new(app_handle: &tauri::AppHandle) -> rusqlite::Result<Self> {
-        let db_path = get_db_path(app_handle, "plugin.db");
-        let conn = Connection::open(db_path.unwrap())?;
+        let db_path = super::sqlite_path(app_handle, "plugin.db")?;
+        let conn = Connection::open(db_path)?;
         debug!("Opened plugin database");
         Ok(PluginDatabase { conn })
     }

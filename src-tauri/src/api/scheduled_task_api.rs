@@ -454,6 +454,7 @@ fn store_run_delivery(
     } else if outcome.status == RUN_DELIVERED || automation_notice {
         let scheduled_for = run.and_then(|r| r.scheduled_for);
         let content = DeliveryContent {
+            kind: crate::db::scheduled_task_db::DeliveryKind::Result,
             run_id: &entry.run_id,
             scheduled_for,
             run_conversation_id: outcome.conversation_id.unwrap_or_default(),
@@ -518,6 +519,7 @@ fn retry_notification(
     let (cid, mid) = db.automation_notification_source(task_id, run_id, text)
         .map_err(|e| format!("读取自动化通知原文失败（运行 {run_id}）：{e}"))?;
     let sent = deliver(&task, &DeliveryContent {
+        kind: crate::db::scheduled_task_db::DeliveryKind::Result,
         run_id, scheduled_for: run.scheduled_for, run_conversation_id: cid,
         final_message_id: Some(mid), text,
         llm_model_id: None, llm_model_name: None,
@@ -569,18 +571,38 @@ pub async fn retry_automation_notification(
 
 fn after_finish(app_handle: &tauri::AppHandle, task_id: i64, run_id: &str, failures: i64) {
     let Ok(db) = ScheduledTaskDatabase::new(app_handle) else { return };
+    handle_failure_notice(&db, task_id, run_id, failures, || {
+        let _ = app_handle.emit(SCHEDULED_TASK_CHANGED_EVENT, serde_json::json!({ "taskId": task_id }));
+    }, |target, content| {
+        if let Err(error) = delivery::deliver(app_handle, target, content) {
+            log_task_message(app_handle, task_id, run_id, "delivery_error", format!("发送失败提醒失败：{error}"));
+        }
+    });
+}
+
+fn handle_failure_notice(
+    db: &ScheduledTaskDatabase,
+    task_id: i64,
+    run_id: &str,
+    failures: i64,
+    on_paused: impl FnOnce(),
+    deliver: impl FnOnce(&ScheduledTask, &DeliveryContent<'_>),
+) {
     let Ok(Some(task)) = db.read_task(task_id) else { return };
     let Ok(Some(run)) = db.read_run(run_id) else { return };
+    if run.task_id != task_id {
+        return;
+    }
     if !crate::db::scheduled_task_db::counts_as_failure(&run.status, run.error_message.as_deref()) {
         return;
     }
     let reason = run.error_message.clone().unwrap_or_else(|| "未记录原因".to_string());
     let notice = if failures >= AUTO_PAUSE_AFTER && task.is_enabled {
         let pause_reason = format!("连续失败 {failures} 次，已自动暂停");
-        if db.pause_task(task.id, &pause_reason, Utc::now()).is_err() {
+        if !matches!(db.pause_task(task.id, &pause_reason, Utc::now()), Ok(true)) {
             return;
         }
-        let _ = app_handle.emit(SCHEDULED_TASK_CHANGED_EVENT, serde_json::json!({ "taskId": task.id }));
+        on_paused();
         Some(format!(
             "定时任务《{}》已经连续 {failures} 次没有完成，我先把它暂停了。最近一次的原因：{reason}\n\n需要的话告诉我怎么调整，或者在「定时任务」里修改后恢复。",
             task.name
@@ -593,7 +615,9 @@ fn after_finish(app_handle: &tauri::AppHandle, task_id: i64, run_id: &str, failu
     } else {
         None
     };
-    if run.end_reason.as_deref().is_some_and(|r|r.starts_with("automation_")) {return;}
+    if run.end_reason.as_deref().is_some_and(|r| r.starts_with("automation_")) {
+        return;
+    }
     let Some(text) = notice else { return };
     // 修复提醒总是发到执行助手能接着处理的地方；单独会话模式没有固定会话，改投执行助手的私聊。
     let target = if task.deliver_to == DELIVER_RUN_CONVERSATION {
@@ -601,9 +625,9 @@ fn after_finish(app_handle: &tauri::AppHandle, task_id: i64, run_id: &str, failu
     } else {
         task.clone()
     };
-    let notice_id = format!("{run_id}:notice");
     let content = DeliveryContent {
-        run_id: &notice_id,
+        kind: crate::db::scheduled_task_db::DeliveryKind::FailureNotice,
+        run_id,
         scheduled_for: run.scheduled_for,
         run_conversation_id: run.conversation_id.unwrap_or_default(),
         final_message_id: None,
@@ -611,9 +635,7 @@ fn after_finish(app_handle: &tauri::AppHandle, task_id: i64, run_id: &str, failu
         llm_model_id: None,
         llm_model_name: None,
     };
-    if let Err(error) = delivery::deliver(app_handle, &target, &content) {
-        log_task_message(app_handle, task.id, run_id, "delivery_error", format!("发送失败提醒失败：{error}"));
-    }
+    deliver(&target, &content);
 }
 
 // ── 运行 ────────────────────────────────────────────────────────────────

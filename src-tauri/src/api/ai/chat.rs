@@ -26,8 +26,7 @@ use crate::utils::window_utils::{
 use anyhow::Context as _;
 use futures::StreamExt;
 use genai::chat::ChatStreamEvent;
-use genai::chat::{Binary, BinarySource, ChatOptions, ChatRequest, ContentPart, ToolCall, Usage};
-use crate::api::genai_client::Client;
+use genai::chat::{Binary, BinarySource, ChatRequest, ContentPart, ToolCall, Usage};
 use scraper::{Html, Selector};
 use serde::Serialize;
 use serde_json;
@@ -2536,27 +2535,57 @@ fn ensure_model_execution_current(
     )
 }
 
-pub async fn handle_stream_chat(
-    client: &Client,
-    model_name: &str,
-    chat_request: &ChatRequest,
-    chat_options: &ChatOptions,
-    conversation_id: i64,
-    conversation_db: &ConversationDatabase,
-    window: &tauri::Window,
-    app_handle: &tauri::AppHandle,
-    need_generate_title: bool,
-    user_prompt: String,
-    config_feature_map: HashMap<String, HashMap<String, FeatureConfig>>,
-    generation_group_id_override: Option<String>,
-    parent_group_id_override: Option<String>,
-    llm_model_id: i64,
-    llm_model_name: String,
-    mcp_override_config: Option<McpOverrideConfig>,
-    tool_name_mapping: ToolNameMapping,
-) -> Result<(), anyhow::Error> {
+#[derive(Clone)]
+pub(crate) struct ChatExecution<'a> {
+    pub config: &'a super::config::ChatConfig,
+    pub chat_request: &'a ChatRequest,
+    pub conversation_id: i64,
+    pub conversation_db: &'a ConversationDatabase,
+    pub window: &'a tauri::Window,
+    pub app_handle: &'a tauri::AppHandle,
+    pub need_generate_title: bool,
+    pub user_prompt: String,
+    pub config_feature_map: &'a HashMap<String, HashMap<String, FeatureConfig>>,
+    pub generation_group_id_override: Option<String>,
+    pub parent_group_id_override: Option<String>,
+    pub llm_model_id: i64,
+    pub llm_model_name: String,
+    pub mcp_override_config: Option<McpOverrideConfig>,
+    pub tool_name_mapping: ToolNameMapping,
+}
+
+impl ChatExecution<'_> {
+    pub async fn run(self, source: Option<i64>) -> anyhow::Result<()> {
+        crate::db::butler_goal::OUTPUT_SOURCE.scope(source, async move {
+            if self.config.stream {
+                handle_stream_chat(self).await
+            } else {
+                handle_non_stream_chat(self).await
+            }
+        }).await
+    }
+}
+
+#[cfg(test)]
+#[path = "chat_log_tests.rs"]
+mod chat_log_tests;
+
+fn log_chat_request(request: &ChatRequest) {
+    debug!(messages = request.messages.len(), "chat request");
+    for message in &request.messages {
+        for call in message.content.tool_calls() {
+            info!(call_id = %call.call_id, fn_name = %call.fn_name, "chat request assistant tool call");
+        }
+    }
+}
+
+async fn handle_stream_chat(execution: ChatExecution<'_>) -> anyhow::Result<()> {
+    let ChatExecution {
+        conversation_id, conversation_db, app_handle, window, config_feature_map,
+        need_generate_title, llm_model_id, ref llm_model_name,
+        ref generation_group_id_override, ref parent_group_id_override, ..
+    } = execution;
     let mut main_attempts = 0;
-    let app_handle_clone = app_handle.clone();
     let cancel_token = if let Some(token_manager) = app_handle.try_state::<MessageTokenManager>() {
         token_manager.get_cancel_token(conversation_id).await
     } else {
@@ -2564,7 +2593,7 @@ pub async fn handle_stream_chat(
     };
 
     // 从配置中获取最大重试次数
-    let max_retry_attempts = get_retry_attempts_from_config(&config_feature_map);
+    let max_retry_attempts = get_retry_attempts_from_config(config_feature_map);
 
     // 同一轮 ask 的多次流式重试共享 session_id，供前端按尝试分组（LeaderAI #159）
     let retry_session_id = uuid::Uuid::new_v4().to_string();
@@ -2576,23 +2605,7 @@ pub async fn handle_stream_chat(
         info!(attempt = main_attempts, max_attempts = max_retry_attempts, "stream chat attempt");
 
         let stream_result = attempt_stream_chat(
-            client,
-            model_name,
-            chat_request,
-            chat_options,
-            conversation_id,
-            conversation_db,
-            window,
-            &app_handle_clone,
-            need_generate_title,
-            user_prompt.clone(),
-            config_feature_map.clone(),
-            generation_group_id_override.clone(),
-            parent_group_id_override.clone(),
-            llm_model_id,
-            llm_model_name.clone(),
-            mcp_override_config.clone(),
-            tool_name_mapping.clone(),
+            execution.clone(),
             cancel_token.clone(),
             main_attempts,
             &retry_session_id,
@@ -2648,7 +2661,7 @@ pub async fn handle_stream_chat(
                             conversation_id,
                             "stream",
                             &user_friendly,
-                            &config_feature_map,
+                            config_feature_map,
                             false,
                         );
                         crate::api::mobile_recovery::record_mobile_interruption(
@@ -2686,7 +2699,7 @@ pub async fn handle_stream_chat(
                         None,
                         "stream",
                         &payload,
-                        &llm_model_name,
+                        llm_model_name,
                     );
 
                     if need_generate_title {
@@ -2720,27 +2733,19 @@ pub async fn handle_stream_chat(
 
 // 单次流式聊天尝试
 async fn attempt_stream_chat(
-    client: &Client,
-    model_name: &str,
-    chat_request: &ChatRequest,
-    chat_options: &ChatOptions,
-    conversation_id: i64,
-    conversation_db: &ConversationDatabase,
-    window: &tauri::Window,
-    app_handle: &tauri::AppHandle,
-    need_generate_title: bool,
-    user_prompt: String,
-    config_feature_map: HashMap<String, HashMap<String, FeatureConfig>>,
-    generation_group_id_override: Option<String>,
-    parent_group_id_override: Option<String>,
-    llm_model_id: i64,
-    llm_model_name: String,
-    mcp_override_config: Option<McpOverrideConfig>,
-    tool_name_mapping: ToolNameMapping,
+    execution: ChatExecution<'_>,
     cancel_token: Option<CancellationToken>,
     attempt_index: u32,
     retry_session_id: &str,
-) -> Result<(), anyhow::Error> {
+) -> anyhow::Result<()> {
+    let ChatExecution {
+        config, chat_request, conversation_id, conversation_db, window, app_handle,
+        need_generate_title, user_prompt, config_feature_map, generation_group_id_override,
+        parent_group_id_override, llm_model_id, llm_model_name, mcp_override_config, tool_name_mapping,
+    } = execution;
+    let client = &config.client;
+    let model_name = config.model_name.as_str();
+    let chat_options = &config.chat_options;
     if let Some(token) = cancel_token.as_ref() {
         if token.is_cancelled() {
             info!(conversation_id, "stream chat cancelled before start");
@@ -2753,58 +2758,7 @@ async fn attempt_stream_chat(
     let generation_group_id =
         generation_group_id_override.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
-    debug!("stream chat_request messages");
-    for (i, msg) in chat_request.messages.iter().enumerate() {
-        let preview =
-            msg.content.first_text().map(|text| text.chars().take(60).collect::<String>());
-        let tool_calls_count = msg.content.tool_calls().len();
-        debug!(
-            message_index = i,
-            role = ?msg.role,
-            generation_group_id = %generation_group_id,
-            parent_group_id = ?parent_group_id_override,
-            tool_calls_count,
-            preview = preview.as_deref().unwrap_or(""),
-            "stream message"
-        );
-        match &msg.role {
-            genai::chat::ChatRole::Assistant => {
-                if let Some(text) = msg.content.first_text() {
-                    debug!(preview = %text.chars().take(100).collect::<String>(), "assistant content");
-                } else if msg.content.contains_tool_call() {
-                    let tool_calls = msg.content.tool_calls();
-                    debug!(tool_calls_count = tool_calls.len(), "assistant tool calls");
-                    for tc in tool_calls {
-                        info!(
-                            call_id = %tc.call_id,
-                            fn_name = %tc.fn_name,
-                            fn_arguments = %tc.fn_arguments,
-                            "chat request assistant tool call"
-                        );
-                    }
-                } else {
-                    debug!("assistant content other type");
-                }
-            }
-            genai::chat::ChatRole::Tool => {
-                if let Some(text) = msg.content.first_text() {
-                    debug!(
-                        "    Tool response content: {}",
-                        text.chars().take(100).collect::<String>()
-                    );
-                } else {
-                    debug!("tool response other type");
-                }
-            }
-            _ => {
-                if let Some(text) = msg.content.first_text() {
-                    debug!(preview = %text.chars().take(100).collect::<String>(), "other content");
-                } else {
-                    debug!("other content other type");
-                }
-            }
-        }
-    }
+    log_chat_request(chat_request);
 
     let stream_request_start_time = chrono::Utc::now();
 
@@ -3168,7 +3122,6 @@ async fn attempt_stream_chat(
                             // Never render an executable-looking hint for a rejected call.
                             continue;
                         }
-                        debug!(?tool_call_chunk, "tool call chunk");
 
                         // 累积流式工具调用数据
                         let tc = &tool_call_chunk.tool_call;
@@ -3177,7 +3130,6 @@ async fn attempt_stream_chat(
                         debug!(
                             llm_call_id = %tc.call_id,
                             fn_name = %tc.fn_name,
-                            fn_arguments = %tc.fn_arguments,
                             "received native tool call chunk"
                         );
                         match streaming_tool_calls.entry(tc.call_id.clone()) {
@@ -3692,7 +3644,7 @@ async fn attempt_stream_chat(
                         }
 
                         if super::events::output_goal_current(app_handle, conversation_id, response_message_id) {
-                            super::agent_completion::notify_completion(app_handle, conversation_id, response_message_id, &response_content, &config_feature_map, None);
+                            super::agent_completion::notify_completion(app_handle, conversation_id, response_message_id, &response_content, config_feature_map, None);
                         }
                         #[cfg(mobile)]
                         crate::api::mobile_recovery::clear_mobile_interruption(app_handle, conversation_id).await;
@@ -3910,25 +3862,15 @@ async fn create_error_message(
     Ok(())
 }
 
-pub async fn handle_non_stream_chat(
-    client: &Client,
-    model_name: &str,
-    chat_request: &ChatRequest,
-    chat_options: &ChatOptions,
-    conversation_id: i64,
-    conversation_db: &ConversationDatabase,
-    window: &tauri::Window,
-    app_handle: &tauri::AppHandle,
-    need_generate_title: bool,
-    user_prompt: String,
-    config_feature_map: HashMap<String, HashMap<String, FeatureConfig>>,
-    generation_group_id_override: Option<String>,
-    parent_group_id_override: Option<String>,
-    llm_model_id: i64,
-    llm_model_name: String,
-    mcp_override_config: Option<McpOverrideConfig>,
-    tool_name_mapping: ToolNameMapping,
-) -> Result<(), anyhow::Error> {
+async fn handle_non_stream_chat(execution: ChatExecution<'_>) -> anyhow::Result<()> {
+    let ChatExecution {
+        config, chat_request, conversation_id, conversation_db, window, app_handle,
+        need_generate_title, user_prompt, config_feature_map, generation_group_id_override,
+        parent_group_id_override, llm_model_id, llm_model_name, mcp_override_config, tool_name_mapping,
+    } = execution;
+    let client = &config.client;
+    let model_name = config.model_name.as_str();
+    let chat_options = &config.chat_options;
     let generation_group_id =
         generation_group_id_override.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
@@ -3947,7 +3889,7 @@ pub async fn handle_non_stream_chat(
     }
 
     // 从配置中获取最大重试次数
-    let max_retry_attempts = get_retry_attempts_from_config(&config_feature_map);
+    let max_retry_attempts = get_retry_attempts_from_config(config_feature_map);
 
     // 非流式：强制捕获工具调用，便于将工具以 UI 注释形式插入
     let non_stream_options = chat_options.clone()
@@ -3955,58 +3897,7 @@ pub async fn handle_non_stream_chat(
         .with_include_reasoning(true)
         .with_capture_raw_body(true);
 
-    debug!("non_stream chat_request messages");
-    for (i, msg) in chat_request.messages.iter().enumerate() {
-        let preview =
-            msg.content.first_text().map(|text| text.chars().take(60).collect::<String>());
-        let tool_calls_count = msg.content.tool_calls().len();
-        debug!(
-            message_index = i,
-            role = ?msg.role,
-            generation_group_id = %generation_group_id,
-            parent_group_id = ?parent_group_id_override,
-            tool_calls_count,
-            preview = preview.as_deref().unwrap_or(""),
-            "non stream message"
-        );
-        match &msg.role {
-            genai::chat::ChatRole::Assistant => {
-                if let Some(text) = msg.content.first_text() {
-                    debug!(preview = %text.chars().take(100).collect::<String>(), "assistant content non stream");
-                } else if msg.content.contains_tool_call() {
-                    let tool_calls = msg.content.tool_calls();
-                    debug!(tool_calls_count = tool_calls.len(), "assistant tool calls non stream");
-                    for tc in tool_calls {
-                        info!(
-                            call_id = %tc.call_id,
-                            fn_name = %tc.fn_name,
-                            fn_arguments = %tc.fn_arguments,
-                            "chat request assistant tool call non stream"
-                        );
-                    }
-                } else {
-                    debug!("assistant content other type non stream");
-                }
-            }
-            genai::chat::ChatRole::Tool => {
-                if let Some(text) = msg.content.first_text() {
-                    debug!(
-                        "    Tool response content: {}",
-                        text.chars().take(100).collect::<String>()
-                    );
-                } else {
-                    debug!("tool response other type non stream");
-                }
-            }
-            _ => {
-                if let Some(text) = msg.content.first_text() {
-                    debug!(preview = %text.chars().take(100).collect::<String>(), "other content non stream");
-                } else {
-                    debug!("other content other type non stream");
-                }
-            }
-        }
-    }
+    log_chat_request(chat_request);
 
     let chat_result = {
         let mut attempts = 0;
@@ -4342,7 +4233,7 @@ pub async fn handle_non_stream_chat(
             }
 
             if super::events::output_goal_current(app_handle, conversation_id, Some(response_message_id)) {
-                super::agent_completion::notify_completion(app_handle, conversation_id, Some(response_message_id), &content, &config_feature_map, None);
+                super::agent_completion::notify_completion(app_handle, conversation_id, Some(response_message_id), &content, config_feature_map, None);
             }
             #[cfg(mobile)]
             crate::api::mobile_recovery::clear_mobile_interruption(app_handle, conversation_id).await;
@@ -4386,7 +4277,7 @@ pub async fn handle_non_stream_chat(
                     conversation_id,
                     "non_stream",
                     &user_friendly_error,
-                    &config_feature_map,
+                    config_feature_map,
                     false,
                 );
                 crate::api::mobile_recovery::record_mobile_interruption(

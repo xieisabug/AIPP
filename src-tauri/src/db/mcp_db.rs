@@ -189,6 +189,21 @@ pub struct ConversationLoadedMCPToolResolved {
     pub parameters: String,
 }
 
+pub struct ServerConfig<'a> {
+    pub name: &'a str,
+    pub description: Option<&'a str>,
+    pub transport_type: &'a str,
+    pub command: Option<&'a str>,
+    pub environment_variables: Option<&'a str>,
+    pub headers: Option<&'a str>,
+    pub url: Option<&'a str>,
+    pub timeout: Option<i32>,
+    pub is_long_running: bool,
+    pub is_enabled: bool,
+    pub is_builtin: bool,
+    pub proxy_enabled: bool,
+}
+
 pub struct MCPDatabase {
     pub conn: Connection,
 }
@@ -798,22 +813,11 @@ impl MCPDatabase {
         Ok(result)
     }
 
-    pub fn update_mcp_server_with_builtin(
-        &self,
-        id: i64,
-        name: &str,
-        description: Option<&str>,
-        transport_type: &str,
-        command: Option<&str>,
-        environment_variables: Option<&str>,
-        headers: Option<&str>,
-        url: Option<&str>,
-        timeout: Option<i32>,
-        is_long_running: bool,
-        is_enabled: bool,
-        is_builtin: bool,
-        proxy_enabled: bool,
-    ) -> Result<()> {
+    pub fn update_server(&self, id: i64, config: ServerConfig<'_>) -> Result<()> {
+        let ServerConfig {
+            name, description, transport_type, command, environment_variables, headers,
+            url, timeout, is_long_running, is_enabled, is_builtin, proxy_enabled,
+        } = config;
         self.guard_app_connection_config(id, transport_type, command, headers, url, is_builtin)?;
         if is_enabled { self.guard_app_connection_enable(id)?; }
         self.conn.execute(
@@ -955,7 +959,53 @@ impl MCPDatabase {
         Ok(())
     }
 
-    #[instrument(level = "trace", skip(self, description, command, environment_variables, headers, url), fields(name = name, transport_type = transport_type))]
+    pub fn upsert_server(&self, config: ServerConfig<'_>, is_deletable: bool) -> Result<i64> {
+        let existing_id = self.conn.query_row(
+            "SELECT id FROM mcp_server WHERE name = ?", [config.name], |row| row.get::<_, i64>(0),
+        ).optional()?;
+        if let Some(id) = existing_id {
+            // Updating a server never changes its original deletability.
+            self.update_server(id, config)?;
+            return Ok(id);
+        }
+        let ServerConfig {
+            name, description, transport_type, command, environment_variables, headers,
+            url, timeout, is_long_running, is_enabled, is_builtin, proxy_enabled,
+        } = config;
+        self.conn.execute(
+            "INSERT INTO mcp_server (name, description, transport_type, command, environment_variables,
+             headers, url, timeout, is_long_running, is_enabled, is_builtin, is_deletable, proxy_enabled)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![name, description, transport_type, command, environment_variables, headers, url,
+                timeout, is_long_running, is_enabled, is_builtin, is_deletable, proxy_enabled],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    #[cfg(test)]
+    pub fn update_mcp_server_with_builtin(
+        &self,
+        id: i64,
+        name: &str,
+        description: Option<&str>,
+        transport_type: &str,
+        command: Option<&str>,
+        environment_variables: Option<&str>,
+        headers: Option<&str>,
+        url: Option<&str>,
+        timeout: Option<i32>,
+        is_long_running: bool,
+        is_enabled: bool,
+        is_builtin: bool,
+        proxy_enabled: bool,
+    ) -> Result<()> {
+        self.update_server(id, ServerConfig {
+            name, description, transport_type, command, environment_variables, headers,
+            url, timeout, is_long_running, is_enabled, is_builtin, proxy_enabled,
+        })
+    }
+
+    #[cfg(test)]
     pub fn upsert_mcp_server_with_builtin(
         &self,
         name: &str,
@@ -972,52 +1022,10 @@ impl MCPDatabase {
         is_deletable: bool,
         proxy_enabled: bool,
     ) -> Result<i64> {
-        // First try to get existing server by name
-        let existing_id = self
-            .conn
-            .prepare("SELECT id FROM mcp_server WHERE name = ?")?
-            .query_row([name], |row| row.get::<_, i64>(0))
-            .optional()?;
-
-        match existing_id {
-            Some(id) => {
-                self.guard_app_connection_config(id, transport_type, command, headers, url, is_builtin)?;
-                if is_enabled { self.guard_app_connection_enable(id)?; }
-                // Update existing server (不更新 is_deletable，保持原值)
-                self.conn.execute(
-                    "UPDATE mcp_server SET description = ?, transport_type = ?, command = ?, \
-                     environment_variables = ?, headers = ?, url = ?, timeout = ?, is_long_running = ?, is_enabled = ?, is_builtin = ?, proxy_enabled = ?
-                     WHERE id = ?",
-                    params![description, transport_type, command, environment_variables, headers, url, timeout, is_long_running, is_enabled, is_builtin, proxy_enabled, id],
-                )?;
-                Ok(id)
-            }
-            None => {
-                // Insert new server
-                let mut stmt = self.conn.prepare(
-                    "INSERT INTO mcp_server (name, description, transport_type, command, environment_variables, headers, url, timeout, is_long_running, is_enabled, is_builtin, is_deletable, proxy_enabled)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                )?;
-
-                stmt.execute(params![
-                    name,
-                    description,
-                    transport_type,
-                    command,
-                    environment_variables,
-                    headers,
-                    url,
-                    timeout,
-                    is_long_running,
-                    is_enabled,
-                    is_builtin,
-                    is_deletable,
-                    proxy_enabled
-                ])?;
-
-                Ok(self.conn.last_insert_rowid())
-            }
-        }
+        self.upsert_server(ServerConfig {
+            name, description, transport_type, command, environment_variables, headers,
+            url, timeout, is_long_running, is_enabled, is_builtin, proxy_enabled,
+        }, is_deletable)
     }
 
     pub fn get_mcp_server_tools(&self, server_id: i64) -> Result<Vec<MCPServerTool>> {

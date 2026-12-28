@@ -8,7 +8,7 @@ use tracing::{debug, instrument, warn};
 use crate::scheduler::expr::{self, Schedule};
 use crate::utils::db_utils::{get_datetime_from_row, get_required_datetime_from_row};
 
-use super::{get_db_path, get_db_write_lock};
+use super::get_db_write_lock;
 
 /// 投递到执行助手与用户的管家私聊（总管家即主会话），每次投递时解析，私聊重开后自动跟随。
 pub const DELIVER_OWNER_CHAT: &str = "owner_chat";
@@ -16,6 +16,12 @@ pub const DELIVER_OWNER_CHAT: &str = "owner_chat";
 pub const DELIVER_CONVERSATION: &str = "conversation";
 /// 运行会话本身出现在聊天列表里（不经管家的普通任务）。
 pub const DELIVER_RUN_CONVERSATION: &str = "run_conversation";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryKind {
+    Result,
+    FailureNotice,
+}
 
 pub const RUN_RUNNING: &str = "running";
 pub const RUN_DELIVERED: &str = "delivered";
@@ -265,7 +271,7 @@ pub struct ScheduledTaskDatabase {
 impl ScheduledTaskDatabase {
     #[instrument(level = "debug", skip(app_handle), fields(db = "conversation.db"))]
     pub fn new(app_handle: &tauri::AppHandle) -> rusqlite::Result<Self> {
-        let db_path = get_db_path(app_handle, "conversation.db").unwrap();
+        let db_path = super::sqlite_path(app_handle, "conversation.db")?;
         let conn = Connection::open(&db_path)?;
         let write_lock = get_db_write_lock(&db_path);
         Ok(ScheduledTaskDatabase { conn, write_lock })
@@ -725,8 +731,11 @@ impl ScheduledTaskDatabase {
 
     #[instrument(level = "debug", skip(self), fields(run_id))]
     pub fn read_run(&self, run_id: &str) -> Result<Option<ScheduledTaskRun>> {
-        self.conn
-            .query_row(&format!("SELECT {RUN_COLUMNS} FROM scheduled_task_run r WHERE run_id = ?"), [run_id], scheduled_task_run_from_row)
+        Self::read_run_on(&self.conn, run_id)
+    }
+
+    pub(super) fn read_run_on(conn: &Connection, run_id: &str) -> Result<Option<ScheduledTaskRun>> {
+        conn.query_row(&format!("SELECT {RUN_COLUMNS} FROM scheduled_task_run r WHERE run_id = ?"), [run_id], scheduled_task_run_from_row)
             .optional()
     }
 

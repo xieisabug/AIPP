@@ -13,6 +13,37 @@
 use crate::db::mcp_db::*;
 use rusqlite::Connection;
 
+#[test]
+fn test_server_save_preserves_identity_flags_and_connection_guards() {
+    let db = MCPDatabase { conn: Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    let url = "https://example.invalid/mcp";
+    let save = |desc, enabled, deletable, proxy| db.upsert_mcp_server_with_builtin(
+        "test", Some(desc), "http", None, None, Some("{}"), Some(url), Some(42),
+        true, enabled, false, deletable, proxy,
+    );
+    let id = save("first", true, false, false).unwrap();
+    assert_eq!(save("second", false, true, true).unwrap(), id);
+    let saved = db.get_mcp_server(id).unwrap();
+    assert_eq!(saved.description, "second");
+    assert_eq!(saved.timeout, Some(42));
+    assert!(saved.proxy_enabled && saved.is_long_running);
+    assert!(!saved.is_enabled && !saved.is_deletable && !saved.is_builtin);
+    db.conn.execute_batch("CREATE TABLE IF NOT EXISTS app_connection(server_id INTEGER,status TEXT)").unwrap();
+    db.conn.execute("INSERT INTO app_connection(server_id,status) VALUES(?1,'disconnected')", [id]).unwrap();
+    assert!(save("blocked", true, true, false).is_err());
+    let rename = |endpoint| db.update_mcp_server_with_builtin(
+        id, "renamed", None, "http", None, None, Some("{}"), Some(endpoint), None,
+        false, false, false, false,
+    );
+    assert!(rename("https://other.invalid").is_err());
+    assert_eq!(db.get_mcp_server(id).unwrap().description, "second");
+    rename(url).unwrap();
+    let renamed = db.get_mcp_server(id).unwrap();
+    assert_eq!(renamed.name, "renamed");
+    assert!(!renamed.is_deletable && !renamed.proxy_enabled);
+}
+
 // ============================================================================
 // 测试辅助函数
 // ============================================================================

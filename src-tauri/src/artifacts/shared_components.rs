@@ -33,61 +33,6 @@ impl SharedPreviewUtils {
         BunUtils::get_bun_executable(&self.app_handle)
     }
 
-    /// 查找可用端口
-    pub fn find_available_port(
-        &self,
-        start_port: u16,
-        end_port: u16,
-    ) -> Result<u16, Box<dyn std::error::Error>> {
-        use std::net::TcpListener;
-
-        for port in start_port..end_port {
-            // Check if port is available on both 127.0.0.1 and 0.0.0.0
-            let localhost_available = TcpListener::bind(("127.0.0.1", port)).is_ok();
-            let wildcard_available = TcpListener::bind(("0.0.0.0", port)).is_ok();
-
-            if localhost_available && wildcard_available {
-                return Ok(port);
-            }
-        }
-
-        Err("No available port found".into())
-    }
-
-    /// 检查端口是否开放
-    pub fn is_port_open(ip: &str, port: u16) -> bool {
-        use std::net::{TcpStream, ToSocketAddrs};
-        use std::time::Duration;
-
-        let addr = format!("{}:{}", ip, port);
-
-        // 尝试解析地址
-        let socket_addrs: Vec<_> = match addr.to_socket_addrs() {
-            Ok(addrs) => addrs.collect(),
-            Err(e) => {
-                println!("🔧 [SharedUtils] 地址解析失败 {}: {}", addr, e);
-                return false;
-            }
-        };
-
-        // 尝试连接到端口，设置较短的超时时间以快速检测
-        for socket_addr in socket_addrs {
-            match TcpStream::connect_timeout(&socket_addr, Duration::from_millis(200)) {
-                Ok(_) => {
-                    println!("🔧 [SharedUtils] 端口 {} 已开放", addr);
-                    return true;
-                }
-                Err(_) => {
-                    continue;
-                }
-            }
-        }
-
-        println!("🔧 [SharedUtils] 端口 {} 未开放", addr);
-        false
-    }
-
-    /// 计算模板文件的哈希值
     pub fn calculate_template_files_hash(
         &self,
         template_path: &PathBuf,
@@ -431,7 +376,7 @@ impl SharedPreviewUtils {
     /// 修改 bunfig.toml 中的缓存目录
     pub fn setup_bunfig_cache(
         &self,
-        project_path: &PathBuf,
+        project_path: &std::path::Path,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let app_data_dir = self
             .app_handle
@@ -553,74 +498,6 @@ pub fn inject_console_script(html: &str) -> String {
     }
 }
 
-pub fn kill_process_by_pid(pid: u32) -> Result<(), Box<dyn std::error::Error>> {
-    println!("🔧 [SharedProcess] 执行 kill_process PID: {}", pid);
-
-    #[cfg(target_os = "windows")]
-    {
-        println!("🔧 [Windows] 尝试终止进程 PID: {}", pid);
-        let output = background_command("taskkill").args(&["/F", "/PID", &pid.to_string()]).output()?;
-
-        if output.status.success() {
-            println!("✅ [Windows] taskkill 成功");
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            println!("❌ [Windows] taskkill 失败: {}", stderr);
-            return Err(format!("taskkill 失败: {}", stderr).into());
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        println!("🔧 [Unix] 尝试终止进程 PID: {}", pid);
-
-        // 先检查进程是否存在
-        if !process_exists(pid) {
-            println!("✅ [Unix] 进程 PID {} 不存在或已终止", pid);
-            return Ok(());
-        }
-
-        // 发送 TERM 信号
-        let output = Command::new("kill").args(&["-TERM", &pid.to_string()]).output()?;
-
-        if output.status.success() {
-            println!("✅ [Unix] kill -TERM 成功");
-            // 等待进程终止
-            std::thread::sleep(std::time::Duration::from_millis(500));
-
-            // 检查进程是否已经终止
-            if !process_exists(pid) {
-                println!("✅ [Unix] 进程 PID {} 已成功终止", pid);
-                return Ok(());
-            }
-
-            // 进程仍然存在，发送 SIGKILL
-            println!("🔧 [Unix] 进程仍在运行，发送 SIGKILL");
-            let output = Command::new("kill").args(&["-9", &pid.to_string()]).output()?;
-
-            if output.status.success() {
-                println!("✅ [Unix] kill -9 成功");
-                // 再次检查进程状态
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                if !process_exists(pid) {
-                    println!("✅ [Unix] 进程 PID {} 已被强制终止", pid);
-                } else {
-                    println!("⚠️ [Unix] 进程 PID {} 可能仍在运行", pid);
-                }
-            } else {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                println!("❌ [Unix] kill -9 失败: {}", stderr);
-            }
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            println!("❌ [Unix] kill -TERM 失败: {}", stderr);
-            return Err(format!("kill 失败: {}", stderr).into());
-        }
-    }
-
-    Ok(())
-}
-
 /// 检查进程是否存在 (Unix only)
 #[cfg(not(target_os = "windows"))]
 fn process_exists(pid: u32) -> bool {
@@ -696,75 +573,6 @@ pub fn kill_process_group_by_pid(pid: u32) -> Result<(), Box<dyn std::error::Err
             let stderr = String::from_utf8_lossy(&output.stderr);
             println!("❌ [Unix] kill -TERM 进程组失败: {}", stderr);
             return Err(format!("kill 进程组失败: {}", stderr).into());
-        }
-    }
-
-    Ok(())
-}
-
-/// 根据端口查找并终止进程
-pub fn kill_processes_by_port(port: u16) -> Result<(), Box<dyn std::error::Error>> {
-    println!("🔧 [SharedProcess] 根据端口 {} 查找并终止进程", port);
-
-    #[cfg(target_os = "windows")]
-    {
-        println!("🔧 [Windows] 查找端口 {} 上的进程", port);
-
-        // 使用 netstat 查找占用端口的进程
-        let output = background_command("netstat").args(&["-ano"]).output()?;
-
-        if !output.status.success() {
-            return Err("netstat 命令失败".into());
-        }
-
-        let output_str = String::from_utf8_lossy(&output.stdout);
-        let mut pids_to_kill = Vec::new();
-
-        for line in output_str.lines() {
-            if line.contains(&format!(":{}", port)) && line.contains("LISTENING") {
-                // 解析 PID（最后一列）
-                if let Some(pid_str) = line.split_whitespace().last() {
-                    if let Ok(pid) = pid_str.parse::<u32>() {
-                        pids_to_kill.push(pid);
-                        println!("🔧 [Windows] 找到占用端口 {} 的进程 PID: {}", port, pid);
-                    }
-                }
-            }
-        }
-
-        // 终止所有找到的进程
-        for pid in pids_to_kill {
-            println!("🔧 [Windows] 终止端口 {} 相关进程 PID: {}", port, pid);
-            let _ = kill_process_by_pid(pid); // 继续处理其他进程，即使某个失败
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    {
-        println!("🔧 [Unix] 查找端口 {} 上的进程", port);
-
-        // 使用 lsof 查找占用端口的进程
-        let output = Command::new("lsof").args(&["-ti", &format!(":{}", port)]).output()?;
-
-        if !output.status.success() {
-            println!("⚠️ [Unix] lsof 未找到端口 {} 上的进程", port);
-            return Ok(());
-        }
-
-        let output_str = String::from_utf8_lossy(&output.stdout);
-        let mut pids_to_kill = Vec::new();
-
-        for line in output_str.lines() {
-            if let Ok(pid) = line.trim().parse::<u32>() {
-                pids_to_kill.push(pid);
-                println!("🔧 [Unix] 找到占用端口 {} 的进程 PID: {}", port, pid);
-            }
-        }
-
-        // 终止所有找到的进程
-        for pid in pids_to_kill {
-            println!("🔧 [Unix] 终止端口 {} 相关进程 PID: {}", port, pid);
-            let _ = kill_process_by_pid(pid); // 继续处理其他进程，即使某个失败
         }
     }
 

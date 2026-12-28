@@ -2,6 +2,108 @@ use super::*;
 use crate::api::ai::reply_protocol::ReplyMode;
 
 #[test]
+fn test_failed_delivery_does_not_leave_orphan_trigger() {
+    let (chats, conn) = ConversationDatabase::shared_in_memory();
+    chats.create_tables().unwrap();
+    let db = ScheduledTaskDatabase::from_connection(conn);
+    db.create_tables().unwrap();
+    let target = chats.conversation_repo().unwrap().open_butler_contact(40, "助手").unwrap();
+    let input = TaskInput { name: "报表".into(), schedule: "every 1h".into(),
+        assistant_id: 40, prompt: "汇总".into(),
+        deliver_to: Some(crate::db::scheduled_task_db::DELIVER_OWNER_CHAT.into()), ..Default::default() };
+    let task = db.create_task(&service::build_task(&input, &TaskDefaults::default(), Utc::now()).unwrap()).unwrap();
+    let invalid = DeliveryContent {
+        kind: crate::db::scheduled_task_db::DeliveryKind::Result,
+        run_id: "unknown", scheduled_for: None, run_conversation_id: 123,
+        final_message_id: Some(999), text: "无效结果", llm_model_id: None, llm_model_name: None };
+    assert!(delivery::deliver_to_chat(&chats, &task, &invalid, target).is_err());
+    assert!(chats.message_repo().unwrap().list_by_conversation_id(target).unwrap().is_empty());
+}
+
+#[test]
+fn test_failure_notices_without_output_are_idempotent_and_require_failed_run() {
+    use crate::db::scheduled_task_db::{ScheduledTaskRun, RUN_RUNNING, DELIVER_OWNER_CHAT};
+    let (chats, conn) = ConversationDatabase::shared_in_memory();
+    chats.create_tables().unwrap();
+    let db = ScheduledTaskDatabase::from_connection(conn);
+    db.create_tables().unwrap();
+    let now = Utc::now();
+    let target = chats.conversation_repo().unwrap().open_butler_contact(40, "助手").unwrap();
+    let input = TaskInput { name: "报表".into(), schedule: "every 1h".into(),
+        assistant_id: 40, prompt: "汇总".into(), deliver_to: Some(DELIVER_OWNER_CHAT.into()),
+        ..Default::default() };
+    let task = db.create_task(&service::build_task(&input, &TaskDefaults::default(), now).unwrap()).unwrap();
+    let repo = chats.message_repo().unwrap();
+    for (run_id, status) in [("second", RUN_FAILED), ("fifth", RUN_FAILED), ("active", RUN_RUNNING)] {
+        db.create_run(&ScheduledTaskRun::new(task.id, run_id, status, now)).unwrap();
+        let notice = DeliveryContent {
+            kind: crate::db::scheduled_task_db::DeliveryKind::FailureNotice,
+            run_id, scheduled_for: None, run_conversation_id: 0,
+            final_message_id: None, text: "任务失败提醒", llm_model_id: None, llm_model_name: None };
+        let send = || delivery::deliver_to_chat(&chats, &task, &notice, target);
+        if status == RUN_RUNNING {
+            assert!(send().is_err());
+            continue;
+        }
+        if run_id == "second" {
+            db.conn.execute_batch(
+                "CREATE TRIGGER reject_reply BEFORE INSERT ON message
+                 WHEN NEW.message_type='response' BEGIN SELECT RAISE(ABORT, 'write failed'); END;"
+            ).unwrap();
+            assert!(send().err().unwrap().contains("write failed"));
+            assert!(repo.list_by_conversation_id(target).unwrap().is_empty());
+            db.conn.execute_batch("DROP TRIGGER reject_reply").unwrap();
+        }
+        let id = send().unwrap().message_id;
+        assert_eq!(send().unwrap().message_id, id);
+        let message = repo.read(id).unwrap().unwrap();
+        assert_eq!(message.content, notice.text);
+        let parent = repo.read(message.parent_id.unwrap()).unwrap().unwrap();
+        assert_eq!(parent.message_type, "user");
+    }
+    assert_eq!(repo.list_by_conversation_id(target).unwrap().len(), 4);
+}
+
+#[test]
+fn test_scheduled_delivery_warns_on_second_failure_and_pauses_on_fifth() {
+    use crate::db::scheduled_task_db::{ScheduledTaskRun, DELIVER_OWNER_CHAT, RUN_RUNNING};
+    let (chats, conn) = ConversationDatabase::shared_in_memory();
+    chats.create_tables().unwrap();
+    let db = ScheduledTaskDatabase::from_connection(conn);
+    db.create_tables().unwrap();
+    let now = Utc::now();
+    let target = chats.conversation_repo().unwrap().open_butler_contact(40, "助手").unwrap();
+    let input = TaskInput {
+        name: "报表".into(), schedule: "every 1h".into(), assistant_id: 40,
+        prompt: "汇总".into(), deliver_to: Some(DELIVER_RUN_CONVERSATION.into()),
+        ..Default::default()
+    };
+    let task = db.create_task(&service::build_task(&input, &TaskDefaults::default(), now).unwrap()).unwrap();
+    let mut paused = 0;
+    let mut sent = Vec::new();
+    for index in 1..=5 {
+        let run_id = format!("attempt-{index}");
+        db.create_run(&ScheduledTaskRun::new(task.id, &run_id, RUN_RUNNING, now)).unwrap();
+        let failures = db.save_run_outcome(&run_id, &RunFinish {
+            status: RUN_FAILED.into(), error_message: Some("模型不可用".into()), ..Default::default()
+        }, "{}").unwrap();
+        assert_eq!(failures, index);
+        handle_failure_notice(&db, task.id, &run_id, failures, || paused += 1, |destination, content| {
+            assert_eq!(destination.deliver_to, DELIVER_OWNER_CHAT);
+            assert_eq!(content.run_id, run_id);
+            assert!(content.text.contains("模型不可用"));
+            assert_eq!(content.text.contains("暂停"), index == 5);
+            sent.push(index);
+            delivery::deliver_to_chat(&chats, destination, content, target).unwrap();
+        });
+        assert_eq!(db.read_task(task.id).unwrap().unwrap().is_enabled, index < 5);
+    }
+    assert_eq!(sent, [2, 5]);
+    assert_eq!(paused, 1);
+    assert_eq!(chats.message_repo().unwrap().list_by_conversation_id(target).unwrap().len(), 4);
+}
+
+#[test]
 fn dsml_failure_preserves_original_text_in_message_metadata() {
     use genai::chat::{ChatResponse, ContentPart, MessageContent};
 
@@ -169,9 +271,15 @@ fn test_automation_notification_source_replay_and_retry() {
         let entry = ScheduledOutcomeJournal { task_id: task.id, run_id: run_id.into(), finished_time: now, outcome };
         if run_id == "legacy" {
             // An older client persisted a failed delivery, including a trigger with no source.
-            let content = DeliveryContent { run_id, scheduled_for: None, run_conversation_id: 0,
+            let content = DeliveryContent {
+                kind: crate::db::scheduled_task_db::DeliveryKind::Result,
+                run_id, scheduled_for: None, run_conversation_id: 0,
                 final_message_id: None, text: &text, llm_model_id: None, llm_model_name: None };
-            assert!(delivery::deliver_to_chat(&chats, &task, &content, target).is_err());
+            crate::api::ai_api::save_message_with_metadata(
+                &chats, None, target, "user".into(), "旧版触发消息".into(),
+                None, None, Some(now), Some(now), 0, None, None,
+                Some(delivery::delivery_metadata(&task, &content, "trigger")),
+            ).unwrap();
             let mut stored = serde_json::to_value(&entry.outcome).unwrap();
             stored["deliveryScope"] = delivery_scope(&task);
             db.save_run_outcome(run_id, &RunFinish {
@@ -212,6 +320,11 @@ fn test_automation_notification_source_replay_and_retry() {
         let result = repo.read(run.delivered_message_id.unwrap()).unwrap().unwrap();
         assert_eq!(result.content, text);
         assert_eq!(result.conversation_id, target);
+        if run_id == "legacy" {
+            let parent = repo.read(result.parent_id.unwrap()).unwrap().unwrap();
+            let metadata: serde_json::Value = serde_json::from_str(&parent.metadata_json.unwrap()).unwrap();
+            assert_eq!(metadata["run_conversation_id"], cid);
+        }
         if run_id == "failed" {
             assert_eq!(run.delivered_message_id, saved.delivered_message_id);
             assert_eq!(run.final_message_id, saved.final_message_id);

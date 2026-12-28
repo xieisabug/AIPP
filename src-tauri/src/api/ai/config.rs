@@ -65,6 +65,20 @@ pub struct ChatConfig {
 
 pub struct ConfigBuilder;
 
+pub(crate) struct StreamCapture {
+    pub reasoning: bool,
+    pub accumulate: bool,
+}
+
+pub(crate) fn stream_capture(
+    stream: bool, provider: &str, mode: &str, tools: bool, effort: bool,
+) -> StreamCapture {
+    StreamCapture {
+        reasoning: stream && is_openai_like_provider(provider) && tools && effort,
+        accumulate: (stream && mode.eq_ignore_ascii_case("responses")) || tools,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct OpenAiCacheContext {
     pub provider_id: i64,

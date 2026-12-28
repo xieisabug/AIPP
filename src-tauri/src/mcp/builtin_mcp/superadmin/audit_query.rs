@@ -5,6 +5,19 @@ use tracing::error;
 use super::audit;
 use crate::db::conversation_db::ConversationDatabase;
 
+#[cfg(test)]
+#[path = "audit_query_tests.rs"]
+mod audit_query_tests;
+
+fn preview(value: serde_json::Value) -> serde_json::Value {
+    let compact = value.to_string();
+    if compact.len() <= 200 {
+        return value;
+    }
+    let end = compact.floor_char_boundary(197);
+    json!(format!("{}...", &compact[..end]))
+}
+
 /// Handle the `superadmin_audit_query` tool call.
 ///
 /// Allows querying the audit log with filters:
@@ -83,13 +96,7 @@ pub async fn handle_audit_query(
                     // Include a brief summary of args (not full JSON to save tokens)
                     if let Some(ref args_str) = e.args_json {
                         if let Ok(args_val) = serde_json::from_str::<serde_json::Value>(args_str) {
-                            // Include compact version for readability
-                            let compact = args_val.to_string();
-                            if compact.len() <= 200 {
-                                entry["args_preview"] = args_val;
-                            } else {
-                                entry["args_preview"] = json!(format!("{}...", &compact[..197]));
-                            }
+                            entry["args_preview"] = preview(args_val);
                         }
                     }
                     // Include result preview for successful actions
@@ -98,13 +105,7 @@ pub async fn handle_audit_query(
                             if let Ok(result_val) =
                                 serde_json::from_str::<serde_json::Value>(result_str)
                             {
-                                let compact = result_val.to_string();
-                                if compact.len() <= 200 {
-                                    entry["result_preview"] = result_val;
-                                } else {
-                                    entry["result_preview"] =
-                                        json!(format!("{}...", &compact[..197]));
-                                }
+                                entry["result_preview"] = preview(result_val);
                             }
                         }
                     }

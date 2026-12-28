@@ -29,6 +29,27 @@ fn test_queue_support_includes_native_agents_and_excludes_plugins() {
 }
 
 #[test]
+fn test_continuation_selects_latest_matching_result_only() {
+    use crate::db::conversation_db::Message;
+    let row = |id, kind: &str, key: &str| {
+        let message = Message {
+            id, message_type: kind.to_string(),
+            content: format!("Tool execution completed:\n\nTool Call ID: {key}\nResult:\nOK"),
+            conversation_id: 1, parent_id: None, llm_model_id: None, llm_model_name: None,
+            created_time: chrono::Utc::now(), start_time: None, finish_time: None,
+            token_count: 0, input_token_count: 0, output_token_count: 0,
+            generation_group_id: None, parent_group_id: None, tool_calls_json: None,
+            metadata_json: None, first_token_time: None, ttft_ms: None,
+        };
+        (message, None)
+    };
+    let rows = vec![row(7, "tool_result", "a"), row(4, "tool_result", "a"),
+        row(9, "response", "a"), row(11, "tool_result", "ab")];
+    assert_eq!(super::find_existing_tool_result_message(&rows, "a").unwrap().id, 7);
+    assert!(super::find_existing_tool_result_message(&rows, "missing").is_none());
+}
+
+#[test]
 fn handoff_requires_original_conversation_identity_not_goal_freshness() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch("CREATE TABLE conversation(id INTEGER PRIMARY KEY,conversation_kind TEXT); INSERT INTO conversation VALUES(1,'butler_main'),(2,'butler_contact'); CREATE TABLE message(id INTEGER PRIMARY KEY,conversation_id INTEGER); INSERT INTO message VALUES(10,1),(20,2);").unwrap();

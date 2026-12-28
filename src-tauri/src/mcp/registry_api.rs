@@ -76,6 +76,25 @@ pub struct MCPServerRequest {
     pub proxy_enabled: bool,
 }
 
+impl MCPServerRequest {
+    fn server_config(&self) -> crate::db::mcp_db::ServerConfig<'_> {
+        crate::db::mcp_db::ServerConfig {
+            name: &self.name,
+            description: self.description.as_deref(),
+            transport_type: &self.transport_type,
+            command: self.command.as_deref(),
+            environment_variables: self.environment_variables.as_deref(),
+            headers: self.headers.as_deref(),
+            url: self.url.as_deref(),
+            timeout: self.timeout,
+            is_long_running: self.is_long_running,
+            is_enabled: self.is_enabled,
+            is_builtin: self.is_builtin.unwrap_or(false),
+            proxy_enabled: self.proxy_enabled,
+        }
+    }
+}
+
 // 打开数据库的辅助函数，减少重复样板代码
 fn open_db(app_handle: &tauri::AppHandle) -> Result<MCPDatabase, String> {
     MCPDatabase::new(app_handle).map_err(|e: rusqlite::Error| e.to_string())
@@ -227,21 +246,7 @@ pub async fn add_mcp_server(
     validate_vault_references(&app_handle, &request)?;
 
     let server_id = db
-        .upsert_mcp_server_with_builtin(
-            &request.name,
-            request.description.as_deref(),
-            &request.transport_type,
-            request.command.as_deref(),
-            request.environment_variables.as_deref(),
-            request.headers.as_deref(),
-            request.url.as_deref(),
-            request.timeout,
-            request.is_long_running,
-            request.is_enabled,
-            request.is_builtin.unwrap_or(false),
-            true, // is_deletable - 通过 API 添加的默认可删除
-            request.proxy_enabled,
-    )
+        .upsert_server(request.server_config(), true)
     .map_err(|e| e.to_string())?;
     confirm_vault_references(&app_handle, server_id, &request)?;
     let _ = db.rebuild_dynamic_mcp_catalog();
@@ -262,21 +267,7 @@ pub async fn update_mcp_server(
     validate_vault_references(&app_handle, &request)?;
     let db = open_db(&app_handle)?;
 
-    db.update_mcp_server_with_builtin(
-        id,
-        &request.name,
-        request.description.as_deref(),
-        &request.transport_type,
-        request.command.as_deref(),
-        request.environment_variables.as_deref(),
-        request.headers.as_deref(),
-        request.url.as_deref(),
-        request.timeout,
-        request.is_long_running,
-        request.is_enabled,
-        request.is_builtin.unwrap_or(false),
-        request.proxy_enabled,
-    )
+    db.update_server(id, request.server_config())
     .map_err(|e| e.to_string())?;
     confirm_vault_references(&app_handle, id, &request)?;
     let _ = db.rebuild_dynamic_mcp_catalog();

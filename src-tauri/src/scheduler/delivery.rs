@@ -5,7 +5,8 @@ use tauri::{Emitter, Manager};
 
 use crate::api::ai::events::ConversationEvent;
 use crate::db::assistant_db::AssistantDatabase;
-use crate::db::conversation_db::{ConversationDatabase, Repository};
+use crate::db::conversation_db::{ConversationDatabase, Message, Repository};
+use crate::db::scheduled_task_db::DeliveryKind;
 use crate::db::scheduled_task_db::{ScheduledTask, DELIVER_CONVERSATION, DELIVER_OWNER_CHAT, DELIVER_RUN_CONVERSATION};
 
 pub const SCHEDULED_TASK_DELIVERED_EVENT: &str = "scheduled_task_delivered";
@@ -20,6 +21,7 @@ pub struct Delivered {
 }
 
 pub struct DeliveryContent<'a> {
+    pub kind: DeliveryKind,
     pub run_id: &'a str,
     /// 这次运行的计划时间，写进触发消息。
     pub scheduled_for: Option<chrono::DateTime<chrono::Utc>>,
@@ -31,7 +33,7 @@ pub struct DeliveryContent<'a> {
 }
 
 pub(crate) fn delivery_metadata(task: &ScheduledTask, content: &DeliveryContent<'_>, role: &str) -> String {
-    serde_json::json!({
+    let mut metadata = serde_json::json!({
         "origin": DELIVERY_ORIGIN,
         "webhook": task.is_webhook(),
         "role": role,
@@ -40,8 +42,11 @@ pub(crate) fn delivery_metadata(task: &ScheduledTask, content: &DeliveryContent<
         "scheduled_run_id": content.run_id,
         "run_conversation_id": content.run_conversation_id,
         "final_message_id": content.final_message_id,
-    })
-    .to_string()
+    });
+    if content.kind == DeliveryKind::FailureNotice {
+        metadata["failure_notice"] = true.into();
+    }
+    metadata.to_string()
 }
 
 /// 投递结果前的一条用户侧触发消息：保持用户/助手交替（部分模型接口不接受连续两条助手消息），
@@ -95,26 +100,11 @@ pub(crate) fn resolve_target(
     }
 }
 
-fn existing_delivery(db: &ConversationDatabase, conversation_id: i64, run_id: &str, message_type: &str) -> Result<Option<i64>, String> {
-    use rusqlite::OptionalExtension;
-    let conn = db.get_connection().map_err(|e| e.to_string())?;
-    // 旧版纯命令任务可能留下来源会话为 0 的触发消息，重发时不能把它当作有效父消息。
-    conn.query_row(
-        "SELECT id FROM message WHERE conversation_id = ?1 AND message_type = ?3 AND json_valid(metadata_json)
-           AND json_extract(metadata_json, '$.scheduled_run_id') = ?2
-           AND (?3 <> 'user' OR json_extract(metadata_json, '$.run_conversation_id') IS NOT 0)
-         ORDER BY id LIMIT 1",
-        rusqlite::params![conversation_id, run_id, message_type],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(|e| e.to_string())
-}
-
 /// 投递产出。`run_conversation` 方式把运行会话本身放进聊天列表。
 pub fn deliver(app: &tauri::AppHandle, task: &ScheduledTask, content: &DeliveryContent<'_>) -> Result<Delivered, String> {
     let db = ConversationDatabase::new(app).map_err(|e| e.to_string())?;
     let delivered = if task.deliver_to == DELIVER_RUN_CONVERSATION {
+        let message_id = content.final_message_id.ok_or("运行会话里没有可展示的答复")?;
         let repo = db.conversation_repo().map_err(|e| e.to_string())?;
         let mut conversation = repo
             .read(content.run_conversation_id)
@@ -124,7 +114,6 @@ pub fn deliver(app: &tauri::AppHandle, task: &ScheduledTask, content: &DeliveryC
         conversation.conversation_kind = "normal".to_string();
         conversation.is_hidden_from_normal_chat_list = false;
         repo.update(&conversation).map_err(|e| e.to_string())?;
-        let message_id = content.final_message_id.ok_or("运行会话里没有可展示的答复")?;
         if let Some(cache) = app.try_state::<crate::NameCacheState>() {
             let name = assistant_name(app, task.assistant_id);
             let assistant_id = task.assistant_id;
@@ -172,50 +161,26 @@ pub fn deliver(app: &tauri::AppHandle, task: &ScheduledTask, content: &DeliveryC
 pub(crate) fn deliver_to_chat(
     db: &ConversationDatabase, task: &ScheduledTask, content: &DeliveryContent<'_>, conversation_id: i64,
 ) -> Result<Delivered, String> {
-    let message_id = match existing_delivery(db, conversation_id, content.run_id, "response")? {
-        Some(id) => id,
-        None => {
-            let now = chrono::Utc::now();
-            let trigger_id = match existing_delivery(db, conversation_id, content.run_id, "user")? {
-                Some(id) => id,
-                None => {
-                    crate::api::ai_api::save_message_with_metadata(
-                        db,
-                        None,
-                        conversation_id,
-                        "user".to_string(),
-                        trigger_text(task, content.scheduled_for),
-                        None,
-                        None,
-                        Some(now),
-                        Some(now),
-                        0,
-                        None,
-                        None,
-                        Some(delivery_metadata(task, content, "trigger")),
-                    )
-                    .map_err(|e| format!("写入触发消息失败：{e}"))?.id
-                }
-            };
-            crate::api::ai_api::add_scheduled_delivery_message(
-                db,
-                Some(trigger_id),
-                conversation_id,
-                "response".to_string(),
-                content.text.to_string(),
-                content.llm_model_id,
-                content.llm_model_name.clone(),
-                Some(now),
-                Some(now),
-                0,
-                None,
-                None,
-                Some(delivery_metadata(task, content, "result")),
-            )
-            .map_err(|e| format!("写入投递消息失败：{e}"))?
-            .id
-        }
+    let now = chrono::Utc::now();
+    let trigger = Message {
+        id: 0, parent_id: None, conversation_id,
+        message_type: "user".into(), content: trigger_text(task, content.scheduled_for),
+        created_time: now, start_time: Some(now), finish_time: Some(now),
+        llm_model_id: None, llm_model_name: None,
+        token_count: 0, input_token_count: 0, output_token_count: 0,
+        generation_group_id: None, parent_group_id: None, tool_calls_json: None,
+        metadata_json: Some(delivery_metadata(task, content, "trigger")),
+        first_token_time: None, ttft_ms: None,
     };
+    let reply = Message {
+        message_type: "response".into(), content: content.text.to_owned(),
+        llm_model_id: content.llm_model_id, llm_model_name: content.llm_model_name.clone(),
+        metadata_json: Some(delivery_metadata(task, content, "result")),
+        ..trigger.clone()
+    };
+    let repo = db.message_repo().map_err(|e| e.to_string())?;
+    let message_id = repo.save_delivery_pair(task.id, content.run_id, content.kind, &trigger, reply)
+        .map_err(|e| format!("写入投递消息失败：{e}"))?;
     Ok(Delivered { conversation_id, message_id })
 }
 
@@ -251,6 +216,7 @@ mod tests {
             paused_reason: None, created_time: now, updated_time: now,
         };
         let content = DeliveryContent {
+            kind: crate::db::scheduled_task_db::DeliveryKind::Result,
             run_id: "run-9", scheduled_for: None, run_conversation_id: 77, final_message_id: Some(5), text: "今天休息",
             llm_model_id: None, llm_model_name: None,
         };

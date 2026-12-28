@@ -1,7 +1,6 @@
 use super::assistant_api::AssistantDetail;
 use crate::api::ai::chat::{
-    extract_assistant_from_message, handle_non_stream_chat as ai_handle_non_stream_chat,
-    handle_stream_chat as ai_handle_stream_chat,
+    extract_assistant_from_message, ChatExecution,
 };
 #[cfg(test)]
 use crate::api::ai::claude_sdk::is_claude_code_provider;
@@ -2363,23 +2362,17 @@ pub async fn ask_ai(
             && !mcp_info.enabled_servers.is_empty()
             && !force_non_native_for_invalid_tool_args;
 
-        let provider_api_type_lc = provider_api_type.to_lowercase();
-        let is_openai_like =
-            provider_api_type_lc == "openai" || provider_api_type_lc == "openai_api";
-        let capture_content = stream && model_request_mode.eq_ignore_ascii_case("responses");
-
-        let capture_reasoning_content = stream
-            && is_openai_like
-            && has_available_tools
-            && config_map.contains_key("reasoning_effort");
-
+        let capture = crate::api::ai::config::stream_capture(
+            stream, &provider_api_type, &model_request_mode,
+            has_available_tools, config_map.contains_key("reasoning_effort"),
+        );
         let mut chat_config = ChatConfig {
             model_name,
             stream,
             chat_options: chat_options
                 .with_normalize_reasoning_content(true)
-                .with_include_reasoning(capture_reasoning_content)
-                .with_stream_accumulation(capture_content || has_available_tools), // 动态设置
+                .with_include_reasoning(capture.reasoning)
+                .with_stream_accumulation(capture.accumulate), // 动态设置
             client,
         };
 
@@ -2388,9 +2381,8 @@ pub async fn ask_ai(
             stream = chat_config.stream,
             has_tools = has_available_tools,
             provider_api_type = %provider_api_type,
-            capture_content = capture_content,
-            capture_reasoning_content = capture_reasoning_content,
-            is_openai_like = is_openai_like,
+            accumulate = capture.accumulate,
+            capture_reasoning_content = capture.reasoning,
             force_non_native_for_invalid_tool_args,
             "chat configuration established"
         );
@@ -2531,51 +2523,24 @@ pub async fn ask_ai(
         );
 
         stage = MODEL_REQUEST;
-        if chat_config.stream {
-            // 使用 genai 流式处理
-            crate::db::butler_goal::OUTPUT_SOURCE.scope(Some(user_message_id), ai_handle_stream_chat(
-                &chat_config.client,
-                &chat_config.model_name,
-                &chat_request,
-                &chat_config.chat_options,
-                conversation_id,
-                &conversation_db,
-                &window_clone,
-                &app_handle_clone,
-                _need_generate_title,
-                processed_request.prompt.clone(),
-                _config_feature_map.clone(),
-                None,                      // 普通ask_ai不需要复用generation_group_id
-                None,                      // 普通ask_ai不需要parent_group_id
-                model_id,                  // 传递模型ID
-                model_code.clone(),        // 传递模型名称
-                override_mcp_config,       // MCP override配置
-                tool_name_mapping.clone(), // 工具名称映射表
-            ))
-            .await?;
-        } else {
-            // Use genai non-streaming
-            crate::db::butler_goal::OUTPUT_SOURCE.scope(Some(user_message_id), ai_handle_non_stream_chat(
-                &chat_config.client,
-                &chat_config.model_name,
-                &chat_request,
-                &chat_config.chat_options,
-                conversation_id,
-                &conversation_db,
-                &window_clone,
-                &app_handle_clone,
-                _need_generate_title,
-                processed_request.prompt.clone(),
-                _config_feature_map.clone(),
-                None,                // 普通ask_ai不需要复用generation_group_id
-                None,                // 普通ask_ai不需要parent_group_id
-                model_id,            // 传递模型ID
-                model_code.clone(),  // 传递模型名称
-                override_mcp_config, // MCP override配置
-                tool_name_mapping,   // 工具名称映射表
-            ))
-            .await?;
-        }
+        let execution = ChatExecution {
+            config: &chat_config,
+            chat_request: &chat_request,
+            conversation_id,
+            conversation_db: &conversation_db,
+            window: &window_clone,
+            app_handle: &app_handle_clone,
+            need_generate_title: _need_generate_title,
+            user_prompt: processed_request.prompt.clone(),
+            config_feature_map: &_config_feature_map,
+            generation_group_id_override: None,
+            parent_group_id_override: None,
+            llm_model_id: model_id,
+            llm_model_name: model_code.clone(),
+            mcp_override_config: override_mcp_config,
+            tool_name_mapping,
+        };
+        execution.run(Some(user_message_id)).await?;
 
         let _ = PluginHookBus::new(app_handle_clone.clone())
             .emit_event(
@@ -2648,493 +2613,10 @@ pub(crate) async fn tool_result_continue_ask_ai_impl(
     tool_result: String,
     source_message_id: Option<i64>,
 ) -> Result<AiResponse, AppError> {
-    info!("Tool result continuation start");
-    debug!(
-        tool_result_preview = tool_result.chars().take(200).collect::<String>(),
-        "incoming tool result (truncated)"
-    );
-
-    let conversation_id_i64 = conversation_id.parse::<i64>()?;
-    let execution_cancel_token = app_handle.state::<MessageTokenManager>().get_cancel_token(conversation_id_i64).await;
-    crate::api::ai::context_manager::summarizer::ensure_summary_execution(&|| Ok(()), execution_cancel_token.as_ref())?;
-    // A delayed tool result is part of the original execution, not a new user
-    // request. Keep its cancellation token cancelled instead of reviving it.
-    let db = ConversationDatabase::new(&app_handle).map_err(AppError::from)?;
-    crate::db::butler_control::ensure_turn(&db.get_connection()?, conversation_id_i64)
-        .map_err(|e| AppError::UnknownError(e.to_string()))?;
-    let _admission = crate::api::assistant_api::type_switch::admit(assistant_id)?;
-    crate::api::assistant_api::type_switch::ensure_writable(&db.get_connection()?, conversation_id_i64)?;
-    validate_continuation_identity(&db.get_connection()?, conversation_id_i64, source_message_id)?;
-
-
-    // Get conversation details (validate exists)
-    let _conversation = db
-        .conversation_repo()
-        .unwrap()
-        .read(conversation_id_i64)
-        .map_err(AppError::from)?
-        .ok_or_else(|| AppError::DatabaseError("对话未找到".to_string()))?;
-
-    // Get assistant details
-    let assistant_detail = get_assistant(app_handle.clone(), assistant_id).unwrap();
-    if assistant_detail.model.is_empty() {
-        return Err(AppError::NoModelFound);
-    }
-
-    // Create tool_result message in database
-    let tool_result_content = format!(
-        "Tool execution completed:\n\nTool Call ID: {}\nResult:\n{}",
-        tool_call_id, tool_result
-    );
-    let now = chrono::Utc::now();
-
-    // 查找对应的 response 消息的 generation_group_id，使 tool_result 与 response 同组
-    let all_msgs_for_group =
-        db.message_repo().unwrap().list_by_conversation_id(conversation_id_i64)?;
-    let tool_result_group_id = all_msgs_for_group
-        .iter()
-        .filter(|(m, _)| m.message_type == "response")
-        .max_by_key(|(m, _)| m.id)
-        .and_then(|(m, _)| m.generation_group_id.clone());
-    let existing_tool_result_message =
-        find_existing_tool_result_message(&all_msgs_for_group, &tool_call_id);
-    let tool_result_message = if let Some(mut existing_message) = existing_tool_result_message {
-        existing_message.content = tool_result_content.clone();
-        existing_message.finish_time = Some(now);
-        if existing_message.start_time.is_none() {
-            existing_message.start_time = Some(now);
-        }
-        db.message_repo().unwrap().update(&existing_message)?;
-        existing_message
-    } else {
-        let tool_result_message = add_message(
-            &app_handle,
-            None,
-            conversation_id_i64,
-            "tool_result".to_string(),
-            tool_result_content.clone(),
-            Some(assistant_detail.model[0].id),
-            Some(assistant_detail.model[0].model_code.clone()),
-            Some(now),
-            Some(now),
-            0,
-            tool_result_group_id,
-            None,
-        )?;
-
-        let add_event = ConversationEvent {
-            r#type: "message_add".to_string(),
-            data: serde_json::to_value(MessageAddEvent {
-                message_id: tool_result_message.id,
-                message_type: "tool_result".to_string(),
-            })
-            .unwrap(),
-        };
-        let _ =
-            window.emit(format!("conversation_event_{}", conversation_id_i64).as_str(), add_event);
-        tool_result_message
-    };
-
-    // 2) message_update (is_done = true)
-    let update_event = ConversationEvent {
-        r#type: "message_update".to_string(),
-        data: serde_json::to_value(MessageUpdateEvent {
-            message_id: tool_result_message.id,
-            message_type: "tool_result".to_string(),
-            content: tool_result_message.content.clone(),
-            is_done: true,
-            token_count: None,
-            input_token_count: None,
-            output_token_count: None,
-            ttft_ms: None,
-            tps: None,
-        })
-        .unwrap(),
-    };
-    let _ =
-        window.emit(format!("conversation_event_{}", conversation_id_i64).as_str(), update_event);
-
-    if (_conversation.conversation_kind == crate::db::butler_group::MEMBER_KIND
-        && yield_to_group_interjection(&app_handle, &db, conversation_id_i64, source_message_id).await?)
-        || try_dispatch_queued_message(&app_handle, &window, conversation_id_i64, true).await
-        || crate::api::butler_peer::after_model_tools(&app_handle, conversation_id_i64, source_message_id).await? {
-        info!(
-            conversation_id = conversation_id_i64,
-            tool_call_id = %tool_call_id,
-            "interrupt queued message dispatched before tool-result continuation"
-        );
-        return Ok(AiResponse {
-            user_message_id: None,
-            conversation_id: conversation_id_i64,
-            request_prompt_result_with_context: "Queued interrupt message dispatched".to_string(),
-            error_message: None,
-        });
-    }
-
-    crate::db::butler_control::ensure_execution(
-        &db.get_connection()?, conversation_id_i64, source_message_id,
-    ).map_err(|e| AppError::UnknownError(e.to_string()))?;
-
-    // Get all existing messages
-    let all_messages = db.message_repo().unwrap().list_by_conversation_id(conversation_id_i64)?;
-
-    // 使用 get_latest_branch_messages 获取最新分支的消息（正确过滤掉废弃分支）
-    let latest_branch = crate::api::ai::summary::get_latest_branch_messages(&all_messages);
-    debug!(
-        total_messages = all_messages.len(),
-        branch_messages = latest_branch.len(),
-        "filtered messages to latest branch for tool_result_continue"
-    );
-
-    // 复用当前分支中最近一条 assistant response 的 generation_group_id，
-    // 这样工具调用、工具结果和续写响应仍然归属于同一个逻辑 generation。
-    let reuse_generation_group_id: Option<String> = latest_branch
-        .iter()
-        .filter(|msg| msg.message_type == "response")
-        .max_by_key(|msg| msg.id)
-        .and_then(|m| m.generation_group_id.clone());
-
-    let (init_message_list, init_metadata) =
-        build_message_list_with_metadata_from_db(&all_messages, BranchSelection::LatestBranch);
-
-    let override_mcp_config = enforce_butler_mcp_override(&assistant_detail.assistant.name, None);
-
-    // 收集 MCP 信息
-    let mcp_info = collect_mcp_info_for_conversation(
-        &app_handle,
-        assistant_id,
-        override_mcp_config.as_ref(),
-        None,
-        Some(conversation_id_i64),
-    )
-    .await?;
-
-    // 按会话类型裁剪管家工具：普通会话去掉全部管家工具，成员会话去掉总管家专用工具
-    let conversation_kind = ConversationDatabase::new(&app_handle)
-        .ok()
-        .and_then(|db| db.conversation_repo().ok())
-        .and_then(|repo| repo.read(conversation_id_i64).ok().flatten())
-        .map(|c| c.conversation_kind);
-    let mcp_info = filter_butler_tools_for_kind(mcp_info, conversation_kind.as_deref());
-    let is_native_toolcall = mcp_info.use_native_toolcall;
-
-    // Get model details (same as ask_ai)
-    let llm_db = LLMDatabase::new(&app_handle).map_err(AppError::from)?;
-    let provider_id = &assistant_detail.model[0].provider_id;
-    let model_code = &assistant_detail.model[0].model_code;
-    let model_detail = llm_db
-        .get_model_for_request(provider_id, model_code)
-        .map_err(|e| AppError::ProviderError(e.to_string()))?;
-
-    let web_enabled = deepseek_web::enabled(&model_detail);
-    let mut mcp_info = mcp_info;
-    let search_servers = deepseek_web::filter_search(&mut mcp_info, web_enabled);
-    let window_clone = window.clone();
-    let model_id = model_detail.model.id;
-    let provider_id = model_detail.provider.id;
-    let model_code = model_detail.model.code.clone();
-    let model_request_mode = model_detail.model.request_mode.clone();
-    let model_configs = model_detail.configs.clone();
-    let provider_api_type = model_detail.provider.api_type.clone();
-    let assistant_model_configs = assistant_detail.model_configs.clone();
-
-    // 获取配置
-    let config_feature_map = feature_config_state.config_feature_map.lock().await.clone();
-
-    let conversation_db = ConversationDatabase::new(&app_handle).map_err(AppError::from)?;
-    // Build chat configuration (same as ask_ai)
-    let temp_model_detail = crate::db::llm_db::ModelDetail {
-        model: crate::db::llm_db::LLMModel {
-            id: model_id,
-            name: model_code.clone(),
-            code: model_code.clone(),
-            llm_provider_id: 0,
-            description: String::new(),
-            vision_support: false,
-            audio_support: false,
-            video_support: false,
-            request_mode: model_request_mode.clone(),
-        },
-        provider: crate::db::llm_db::LLMProvider {
-            id: 0,
-            name: String::new(),
-            api_type: provider_api_type.clone(),
-            description: String::new(),
-            is_official: false,
-            is_enabled: true,
-        },
-        configs: model_configs.clone(),
-    };
-
-    let model_config_clone =
-        ConfigBuilder::merge_model_configs(assistant_model_configs, &temp_model_detail, None);
-
-    let config_map = model_config_clone
-        .iter()
-        .filter_map(|config| {
-            config.value.as_ref().map(|value| (config.name.clone(), value.clone()))
-        })
-        .collect::<HashMap<String, String>>();
-
-    let stream = crate::api::ai::config::stream_enabled(config_map.get("stream").map(String::as_str));
-
-    let model_name = config_map.get("model").cloned().unwrap_or_else(|| model_code.clone());
-
-    let openai_cache_context = OpenAiCacheContext {
-        provider_id,
-        provider_api_type: provider_api_type.clone(),
-        model_code: model_code.clone(),
-        request_mode: model_request_mode.clone(),
-        assistant_id,
-        conversation_id: conversation_id_i64,
-    };
-    let chat_options = ConfigBuilder::build_chat_options(
-        &config_map,
-        Some(&config_feature_map),
-        Some(&openai_cache_context),
-    );
-
-    // 先计算强制降级条件
-    let force_non_native_for_gemini_toolresult =
-        provider_api_type == "openai" && model_code.to_lowercase().contains("gemini");
-    let force_non_native_for_invalid_tool_args =
-        has_missing_required_parameter_tool_error(&latest_branch);
-    if force_non_native_for_invalid_tool_args {
-        warn!(
-            conversation_id = conversation_id_i64,
-            "detected missing required parameter tool error; forcing non-native continuation"
-        );
-    }
-
-    let client = genai_client::create_client_with_config(
-        Some((&app_handle, conversation_id_i64)),
-        &crate::api::copilot_token_manager::prepare_provider_configs(
-            &app_handle,
-            &provider_api_type,
-            &model_configs,
-            None,
-        )
-        .await
-        .map_err(|e| AppError::ProviderError(e))?,
-        &model_code,
-        &provider_api_type,
-        Some(&model_request_mode),
-        None,
-        false,
-        None,
-        stream,
-        &config_feature_map,
-    )
-    .map_err(|e| {
-        error!(error = %e, "failed to create client in tool_result_continue_ask_ai");
-        e
-    })?;
-
-    // 动态判断是否有可用的工具（考虑强制降级的情况）
-    let has_available_tools = is_native_toolcall
-        && !mcp_info.enabled_servers.is_empty()
-        && !force_non_native_for_gemini_toolresult
-        && !force_non_native_for_invalid_tool_args;
-
-    let provider_api_type_lc = provider_api_type.to_lowercase();
-    let is_openai_like = provider_api_type_lc == "openai" || provider_api_type_lc == "openai_api";
-    let capture_content = stream && model_request_mode.eq_ignore_ascii_case("responses");
-
-    let capture_reasoning_content = stream
-        && is_openai_like
-        && has_available_tools
-        && config_map.contains_key("reasoning_effort");
-
-    let mut chat_config = ChatConfig {
-        model_name,
-        stream,
-        chat_options: chat_options
-            .with_normalize_reasoning_content(true)
-            .with_include_reasoning(capture_reasoning_content)
-            .with_stream_accumulation(capture_content || has_available_tools), // 动态设置
-        client,
-    };
-
-    info!(
-        model = chat_config.model_name,
-        stream = chat_config.stream,
-        has_tools = has_available_tools,
-        provider_api_type = %provider_api_type,
-        capture_content = capture_content,
-        capture_reasoning_content = capture_reasoning_content,
-        is_openai_like = is_openai_like,
-        force_non_native_for_gemini_toolresult,
-        force_non_native_for_invalid_tool_args,
-        "chat configuration (tool_result_continue)"
-    );
-
-    info!(
-        model = chat_config.model_name,
-        stream = chat_config.stream,
-        has_tools = has_available_tools,
-        "chat configuration (tool_result_continue)"
-    );
-
-    let tool_call_strategy = select_tool_call_strategy(has_available_tools);
-    let tool_config =
-        build_tool_config(&app_handle, &mcp_info, has_available_tools, Some(conversation_id_i64));
-    let init_message_ids_for_stateful = init_metadata.message_ids.clone();
-    let has_unfinished_tool_call = has_active_mcp_calls(&app_handle, conversation_id_i64);
-
-    // Context budget management with compaction for continuation
-    let budget = ContextBudget::from_config(&config_feature_map);
-    let is_butler_cont = is_butler_system_assistant_name(&assistant_detail.assistant.name);
-    let checkpoint_store = AppCheckpointStore { app: &app_handle, db: &conversation_db };
-    let compaction_ctx = CompactionContext {
-            source_message_id: source_message_id,
-            cancel_token: execution_cancel_token.clone(),
-        client: &chat_config.client,
-        model_name: &chat_config.model_name,
-        model_id: Some(model_id),
-        conversation_id: conversation_id_i64,
-        checkpoint_store: &checkpoint_store,
-        summary_role: context_summary_role(&conversation_db, conversation_id_i64, is_butler_cont),
-        require_complete_summary: is_butler_cont || requires_complete_context_summary(&conversation_db, conversation_id_i64),
-        message_ids: init_metadata.message_ids,
-    };
-    emit_chat_context_event(
-        &app_handle,
-        "chat.beforeBuildContext",
-        conversation_id_i64,
-        assistant_detail.assistant.id,
-        &init_message_list,
-    )
-    .await;
-    let fit_result = fit_chat_context(
-        &app_handle,
-        init_message_list,
-        &budget,
-        &init_metadata.db_token_counts,
-        compaction_ctx,
-        &mcp_info,
-        has_available_tools,
-    )
-    .await?;
-    emit_chat_context_event(
-        &app_handle,
-        "chat.afterBuildContext",
-        conversation_id_i64,
-        assistant_detail.assistant.id,
-        &fit_result.messages,
-    )
-    .await;
-    let init_message_list = run_before_model_request_hook(
-        &app_handle,
-        conversation_id_i64,
-        assistant_detail.assistant.id,
-        fit_result.messages,
-    )
-    .await?;
-    if fit_result.compacted {
-        info!(
-            conversation_id = conversation_id_i64,
-            estimated_tokens = fit_result.estimated_tokens,
-            "compaction triggered in tool_result_continue"
-        );
-    }
-
-    let (request_message_list, previous_response_id, store_response, instructions) =
-        maybe_select_openai_responses_stateful_messages(
-            &config_feature_map,
-            &provider_api_type,
-            &model_request_mode,
-            conversation_id_i64,
-            &init_message_list,
-            &init_message_ids_for_stateful,
-        &all_messages,
-        false,
-        has_unfinished_tool_call,
-        has_available_tools,
-    );
-    let (request_message_list, instructions) = prepare_openai_responses_request_messages(
-        &provider_api_type,
-        &model_request_mode,
-        request_message_list,
-        instructions,
-    );
-    let request_message_list = backfill_request_message_list(
-        &app_handle,
-        conversation_id_i64,
-        request_message_list,
-        false,
-    )
-    .await?;
-
-    validate_request_documents(&request_message_list, &model_code, &provider_api_type, &model_request_mode)?;
-    let ChatRequestBuildResult { mut chat_request, tool_name_mapping } =
-        build_chat_request_from_messages(&request_message_list, tool_call_strategy, tool_config);
-    deepseek_web::configure(web_enabled, &search_servers, provider_api_type == "deepseek" && model_code == "deepseek-flash", &mut chat_request, &mut chat_config.chat_options);
-    apply_anthropic_prompt_cache_breakpoints(
-        &mut chat_request,
-        &model_code,
-        &provider_api_type,
-        &model_request_mode,
-        &config_feature_map,
-    );
-    let chat_request = apply_openai_responses_stateful_request_options(
-        chat_request,
-        previous_response_id,
-        store_response,
-        instructions,
-    );
-
-    if chat_config.stream {
-        crate::db::butler_goal::OUTPUT_SOURCE.scope(source_message_id, ai_handle_stream_chat(
-            &chat_config.client,
-            &chat_config.model_name,
-            &chat_request,
-            &chat_config.chat_options,
-            conversation_id_i64,
-            &conversation_db,
-            &window_clone,
-            &app_handle,
-            false,                             // no title generation needed
-            String::new(),                     // no user prompt
-            HashMap::new(),                    // no feature config needed
-            reuse_generation_group_id.clone(), // 复用上一条assistant响应的generation_group_id
-            None,                              // no parent_group_id
-            model_id,
-            model_code.clone(),
-            override_mcp_config.clone(), // preserve Butler MCP override config
-            tool_name_mapping.clone(),   // 工具名称映射表
-        ))
-        .await?;
-    } else {
-        crate::db::butler_goal::OUTPUT_SOURCE.scope(source_message_id, ai_handle_non_stream_chat(
-            &chat_config.client,
-            &chat_config.model_name,
-            &chat_request,
-            &chat_config.chat_options,
-            conversation_id_i64,
-            &conversation_db,
-            &window_clone,
-            &app_handle,
-            false,                             // no title generation needed
-            String::new(),                     // no user prompt
-            HashMap::new(),                    // no feature config needed
-            reuse_generation_group_id.clone(), // 复用上一条assistant响应的generation_group_id
-            None,                              // no parent_group_id
-            model_id,
-            model_code.clone(),
-            override_mcp_config,       // preserve Butler MCP override config
-            tool_name_mapping.clone(), // 工具名称映射表
-        ))
-        .await?;
-    }
-
-    info!("Tool result continuation end");
-
-    Ok(AiResponse {
-        user_message_id: None,
-        conversation_id: conversation_id_i64,
-        request_prompt_result_with_context: format!("Tool result: {}", tool_result),
-        error_message: None,
-    })
+    continue_after_tools(
+        app_handle, feature_config_state, window, conversation_id.parse()?, assistant_id,
+        source_message_id, Continuation::Single { tool_call_id, tool_result },
+    ).await
 }
 
 /// 批量工具结果续写：不创建新的 tool_result 消息，只触发 AI 续写
@@ -3149,39 +2631,132 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
     source_message_id: Option<i64>,
     format_correction: Option<(i64, &str)>,
 ) -> Result<AiResponse, AppError> {
-    info!("Batch tool result continuation start");
+    continue_after_tools(
+        app_handle, feature_config_state, window, conversation_id, assistant_id,
+        source_message_id, Continuation::Batch { format_correction },
+    ).await
+}
+
+enum Continuation<'a> {
+    Single { tool_call_id: String, tool_result: String },
+    Batch { format_correction: Option<(i64, &'a str)> },
+}
+
+async fn continue_after_tools(
+    app_handle: tauri::AppHandle,
+    feature_config_state: State<'_, FeatureConfigState>,
+    window: tauri::Window,
+    conversation_id: i64,
+    assistant_id: i64,
+    source_message_id: Option<i64>,
+    continuation: Continuation<'_>,
+) -> Result<AiResponse, AppError> {
     let execution_cancel_token = app_handle.state::<MessageTokenManager>().get_cancel_token(conversation_id).await;
     crate::api::ai::context_manager::summarizer::ensure_summary_execution(&|| Ok(()), execution_cancel_token.as_ref())?;
-    // Do not clear cancellation for a late batch of results from the old turn.
-    let db = ConversationDatabase::new(&app_handle).map_err(AppError::from)?;
-    crate::db::butler_control::ensure_turn(&db.get_connection()?, conversation_id)
-        .map_err(|e| AppError::UnknownError(e.to_string()))?;
-    let _admission = crate::api::assistant_api::type_switch::admit(assistant_id)?;
-    crate::api::assistant_api::type_switch::ensure_writable(&db.get_connection()?, conversation_id)?;
-    validate_continuation_identity(&db.get_connection()?, conversation_id, source_message_id)?;
-
-
-    // Get conversation details (validate exists)
-    let _conversation = db
-        .conversation_repo()
-        .unwrap()
-        .read(conversation_id)
-        .map_err(AppError::from)?
+    // A late result must not revive a stopped turn.
+    let db = ConversationDatabase::new(&app_handle)?;
+    let _admission = {
+        let conn = db.get_connection()?;
+        crate::db::butler_control::ensure_turn(&conn, conversation_id)
+            .map_err(|e| AppError::UnknownError(e.to_string()))?;
+        let admission = crate::api::assistant_api::type_switch::admit(assistant_id)?;
+        crate::api::assistant_api::type_switch::ensure_writable(&conn, conversation_id)?;
+        validate_continuation_identity(&conn, conversation_id, source_message_id)?;
+        admission
+    };
+    let conversation = db.conversation_repo()?.read(conversation_id)?
         .ok_or_else(|| AppError::DatabaseError("对话未找到".to_string()))?;
-
-    // Get assistant details
-    let assistant_detail = get_assistant(app_handle.clone(), assistant_id).unwrap();
+    let assistant_detail = get_assistant(app_handle.clone(), assistant_id).map_err(AppError::UnknownError)?;
     if assistant_detail.model.is_empty() {
         return Err(AppError::NoModelFound);
     }
 
-    if (_conversation.conversation_kind == crate::db::butler_group::MEMBER_KIND
+    let format_correction = match &continuation {
+        Continuation::Batch { format_correction } => *format_correction,
+        Continuation::Single { tool_call_id, tool_result } => {
+            // A single result is persisted before the interjection check. Batch results are already stored.
+            let tool_result_content = format!(
+                "Tool execution completed:\n\nTool Call ID: {}\nResult:\n{}",
+                tool_call_id, tool_result
+            );
+            let now = chrono::Utc::now();
+
+            // Reuse the generation group of the latest response.
+            let all_msgs_for_group =
+                db.message_repo()?.list_by_conversation_id(conversation_id)?;
+            let tool_result_group_id = all_msgs_for_group
+                .iter()
+                .filter(|(m, _)| m.message_type == "response")
+                .max_by_key(|(m, _)| m.id)
+                .and_then(|(m, _)| m.generation_group_id.clone());
+            let existing_tool_result_message =
+                find_existing_tool_result_message(&all_msgs_for_group, tool_call_id);
+            let tool_result_message = if let Some(mut existing_message) = existing_tool_result_message {
+                existing_message.content = tool_result_content.clone();
+                existing_message.finish_time = Some(now);
+                if existing_message.start_time.is_none() {
+                    existing_message.start_time = Some(now);
+                }
+                db.message_repo()?.update(&existing_message)?;
+                existing_message
+            } else {
+                let tool_result_message = add_message(
+                    &app_handle,
+                    None,
+                    conversation_id,
+                    "tool_result".to_string(),
+                    tool_result_content.clone(),
+                    Some(assistant_detail.model[0].id),
+                    Some(assistant_detail.model[0].model_code.clone()),
+                    Some(now),
+                    Some(now),
+                    0,
+                    tool_result_group_id,
+                    None,
+                )?;
+
+                let add_event = ConversationEvent {
+                    r#type: "message_add".to_string(),
+                    data: serde_json::to_value(MessageAddEvent {
+                        message_id: tool_result_message.id,
+                        message_type: "tool_result".to_string(),
+                    })
+                    .unwrap(),
+                };
+                let _ =
+                    window.emit(format!("conversation_event_{}", conversation_id).as_str(), add_event);
+                tool_result_message
+            };
+
+            // 2) message_update (is_done = true)
+            let update_event = ConversationEvent {
+                r#type: "message_update".to_string(),
+                data: serde_json::to_value(MessageUpdateEvent {
+                    message_id: tool_result_message.id,
+                    message_type: "tool_result".to_string(),
+                    content: tool_result_message.content.clone(),
+                    is_done: true,
+                    token_count: None,
+                    input_token_count: None,
+                    output_token_count: None,
+                    ttft_ms: None,
+                    tps: None,
+                })
+                .unwrap(),
+            };
+            let _ =
+                window.emit(format!("conversation_event_{}", conversation_id).as_str(), update_event);
+            None
+        }
+    };
+
+    if (conversation.conversation_kind == crate::db::butler_group::MEMBER_KIND
         && yield_to_group_interjection(&app_handle, &db, conversation_id, source_message_id).await?)
         || try_dispatch_queued_message(&app_handle, &window, conversation_id, true).await
         || crate::api::butler_peer::after_model_tools(&app_handle, conversation_id, source_message_id).await? {
         info!(
             conversation_id,
-            "interrupt queued message dispatched before batch tool-result continuation"
+            "interrupt queued message dispatched before tool-result continuation"
         );
         return Ok(AiResponse {
             user_message_id: None,
@@ -3196,7 +2771,7 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
     ).map_err(|e| AppError::UnknownError(e.to_string()))?;
 
     // Get all existing messages (including the just-created tool_result messages)
-    let all_messages = db.message_repo().unwrap().list_by_conversation_id(conversation_id)?;
+    let all_messages = db.message_repo()?.list_by_conversation_id(conversation_id)?;
 
     // 使用 get_latest_branch_messages 获取最新分支的消息（正确过滤掉废弃分支）
     let latest_branch = crate::api::ai::summary::get_latest_branch_messages(&all_messages);
@@ -3357,7 +2932,7 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         &config_feature_map,
     )
     .map_err(|e| {
-        error!(error = %e, "failed to create client in batch_tool_result_continue_ask_ai");
+        error!(error = %e, "failed to create client in continue_after_tools");
         e
     })?;
 
@@ -3367,22 +2942,17 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         && !force_non_native_for_gemini_toolresult
         && !force_non_native_for_invalid_tool_args;
 
-    let provider_api_type_lc = provider_api_type.to_lowercase();
-    let is_openai_like = provider_api_type_lc == "openai" || provider_api_type_lc == "openai_api";
-    let capture_content = stream && model_request_mode.eq_ignore_ascii_case("responses");
-
-    let capture_reasoning_content = stream
-        && is_openai_like
-        && has_available_tools
-        && config_map.contains_key("reasoning_effort");
-
+    let capture = crate::api::ai::config::stream_capture(
+        stream, &provider_api_type, &model_request_mode,
+        has_available_tools, config_map.contains_key("reasoning_effort"),
+    );
     let mut chat_config = ChatConfig {
         model_name,
         stream,
         chat_options: chat_options
             .with_normalize_reasoning_content(true)
-            .with_include_reasoning(capture_reasoning_content)
-            .with_stream_accumulation(capture_content || has_available_tools),
+            .with_include_reasoning(capture.reasoning)
+            .with_stream_accumulation(capture.accumulate),
         client,
     };
 
@@ -3391,11 +2961,11 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         stream = chat_config.stream,
         has_tools = has_available_tools,
         provider_api_type = %provider_api_type,
-        capture_content = capture_content,
-        capture_reasoning_content = capture_reasoning_content,
+        accumulate = capture.accumulate,
+        capture_reasoning_content = capture.reasoning,
         force_non_native_for_gemini_toolresult,
         force_non_native_for_invalid_tool_args,
-        "chat configuration (batch_tool_result_continue)"
+        "chat configuration (continue_after_tools)"
     );
 
     let tool_call_strategy = select_tool_call_strategy(has_available_tools);
@@ -3504,56 +3074,34 @@ pub(crate) async fn batch_tool_result_continue_ask_ai_impl(
         instructions,
     );
 
-    if chat_config.stream {
-        Box::pin(crate::db::butler_goal::OUTPUT_SOURCE.scope(source_message_id, ai_handle_stream_chat(
-            &chat_config.client,
-            &chat_config.model_name,
-            &chat_request,
-            &chat_config.chat_options,
-            conversation_id,
-            &conversation_db,
-            &window_clone,
-            &app_handle,
-            false,
-            String::new(),
-            HashMap::new(),
-            reuse_generation_group_id.clone(),
-            None,
-            model_id,
-            model_code.clone(),
-            override_mcp_config.clone(),
-            tool_name_mapping.clone(),
-        )))
-        .await?;
-    } else {
-        Box::pin(crate::db::butler_goal::OUTPUT_SOURCE.scope(source_message_id, ai_handle_non_stream_chat(
-            &chat_config.client,
-            &chat_config.model_name,
-            &chat_request,
-            &chat_config.chat_options,
-            conversation_id,
-            &conversation_db,
-            &window_clone,
-            &app_handle,
-            false,
-            String::new(),
-            HashMap::new(),
-            reuse_generation_group_id,
-            None,
-            model_id,
-            model_code.clone(),
-            override_mcp_config,
-            tool_name_mapping,
-        )))
-        .await?;
-    }
+    let execution = ChatExecution {
+        config: &chat_config,
+        chat_request: &chat_request,
+        conversation_id,
+        conversation_db: &conversation_db,
+        window: &window_clone,
+        app_handle: &app_handle,
+        need_generate_title: false,
+        user_prompt: String::new(),
+        config_feature_map: &config_feature_map,
+        generation_group_id_override: reuse_generation_group_id,
+        parent_group_id_override: None,
+        llm_model_id: model_id,
+        llm_model_name: model_code,
+        mcp_override_config: override_mcp_config,
+        tool_name_mapping,
+    };
+    Box::pin(execution.run(source_message_id)).await?;
 
-    info!("Batch tool result continuation end");
+    let result = match continuation {
+        Continuation::Single { tool_result, .. } => format!("Tool result: {tool_result}"),
+        Continuation::Batch { .. } => "Batch tool results sent".to_string(),
+    };
 
     Ok(AiResponse {
         user_message_id: None,
         conversation_id,
-        request_prompt_result_with_context: "Batch tool results sent".to_string(),
+        request_prompt_result_with_context: result,
         error_message: None,
     })
 }
@@ -3753,7 +3301,7 @@ pub async fn regenerate_ai(
         return ask_ai(app_handle.clone(), app_handle.state(), app_handle.state(), feature_config_state,
             message_token_manager, activity_manager, window, request, None, None, None, None, None).await;
     }
-    let messages = db.message_repo().unwrap().list_by_conversation_id(conversation_id)?;
+    let messages = db.message_repo()?.list_by_conversation_id(conversation_id)?;
     // 根据消息类型决定处理逻辑
     let (filtered_messages, _parent_message_id) = if message.message_type == "user" {
         // 用户消息重发：包含当前用户消息和之前的所有消息，新生成的assistant消息没有parent（新一轮对话）
@@ -3778,7 +3326,7 @@ pub async fn regenerate_ai(
         let mut parent_group_id: Option<String> = None;
 
         // 获取对话中的所有消息，按ID排序
-        let all_messages = db.message_repo().unwrap().list_by_conversation_id(conversation_id)?;
+        let all_messages = db.message_repo()?.list_by_conversation_id(conversation_id)?;
 
         // 找到当前user message在列表中的位置
         if let Some(message_index) = all_messages.iter().position(|(msg, _)| msg.id == message_id) {
@@ -3966,24 +3514,17 @@ pub async fn regenerate_ai(
             && !mcp_info.enabled_servers.is_empty()
             && !force_non_native_for_invalid_tool_args;
 
-        let provider_api_type_lc = regenerate_provider_api_type.to_lowercase();
-        let is_openai_like =
-            provider_api_type_lc == "openai" || provider_api_type_lc == "openai_api";
-        let capture_content =
-            stream && regenerate_model_request_mode.eq_ignore_ascii_case("responses");
-
-        let capture_reasoning_content = stream
-            && is_openai_like
-            && has_available_tools
-            && config_map.contains_key("reasoning_effort");
-
+        let capture = crate::api::ai::config::stream_capture(
+            stream, &regenerate_provider_api_type, &regenerate_model_request_mode,
+            has_available_tools, config_map.contains_key("reasoning_effort"),
+        );
         let mut chat_config = ChatConfig {
             model_name,
             stream,
             chat_options: chat_options
                 .with_normalize_reasoning_content(true)
-                .with_include_reasoning(capture_reasoning_content)
-                .with_stream_accumulation(capture_content || has_available_tools), // 动态设置
+                .with_include_reasoning(capture.reasoning)
+                .with_stream_accumulation(capture.accumulate), // 动态设置
             client,
         };
 
@@ -3992,9 +3533,8 @@ pub async fn regenerate_ai(
             stream = chat_config.stream,
             has_tools = has_available_tools,
             provider_api_type = %regenerate_provider_api_type,
-            capture_content = capture_content,
-            capture_reasoning_content = capture_reasoning_content,
-            is_openai_like = is_openai_like,
+            accumulate = capture.accumulate,
+            capture_reasoning_content = capture.reasoning,
             force_non_native_for_invalid_tool_args,
             "chat configuration (regenerate)"
         );
@@ -4084,51 +3624,24 @@ pub async fn regenerate_ai(
         );
 
         model_request_started = true;
-        if chat_config.stream {
-            // 使用 genai 流式处理
-            crate::db::butler_goal::OUTPUT_SOURCE.scope(Some(message_id), ai_handle_stream_chat(
-                &chat_config.client,
-                &chat_config.model_name,
-                &chat_request,
-                &chat_config.chat_options,
-                conversation_id,
-                &conversation_db,
-                &window_clone,
-                &app_handle_clone,
-                false,                                  // regenerate 不需要生成标题
-                String::new(),                          // regenerate 不需要用户提示
-                HashMap::new(),                         // regenerate 不需要配置
-                regenerate_generation_group_id.clone(), // 传递generation_group_id用于复用
-                regenerate_parent_group_id.clone(),     // 传递parent_group_id设置版本关系
-                regenerate_model_id,                    // 传递模型ID
-                regenerate_model_code.clone(),          // 传递模型名称
-                None,                                   // regenerate 不使用 MCP override
-                tool_name_mapping.clone(),              // 工具名称映射表
-            ))
-            .await?;
-        } else {
-            // Use genai non-streaming
-            crate::db::butler_goal::OUTPUT_SOURCE.scope(Some(message_id), ai_handle_non_stream_chat(
-                &chat_config.client,
-                &chat_config.model_name,
-                &chat_request,
-                &chat_config.chat_options,
-                conversation_id,
-                &conversation_db,
-                &window_clone,
-                &app_handle_clone,
-                false,                                  // regenerate 不需要生成标题
-                String::new(),                          // regenerate 不需要用户提示
-                HashMap::new(),                         // regenerate 不需要配置
-                regenerate_generation_group_id.clone(), // 传递generation_group_id用于复用
-                regenerate_parent_group_id.clone(),     // 传递parent_group_id设置版本关系
-                regenerate_model_id,                    // 传递模型ID
-                regenerate_model_code.clone(),          // 传递模型名称
-                None,                                   // regenerate 不使用 MCP override
-                tool_name_mapping,                      // 工具名称映射表
-            ))
-            .await?;
-        }
+        let execution = ChatExecution {
+            config: &chat_config,
+            chat_request: &chat_request,
+            conversation_id,
+            conversation_db: &conversation_db,
+            window: &window_clone,
+            app_handle: &app_handle_clone,
+            need_generate_title: false,
+            user_prompt: String::new(),
+            config_feature_map: &_config_feature_map,
+            generation_group_id_override: regenerate_generation_group_id.clone(),
+            parent_group_id_override: regenerate_parent_group_id.clone(),
+            llm_model_id: regenerate_model_id,
+            llm_model_name: regenerate_model_code.clone(),
+            mcp_override_config: None,
+            tool_name_mapping,
+        };
+        execution.run(Some(message_id)).await?;
 
         Ok::<(), anyhow::Error>(())
         }.await;
@@ -4290,49 +3803,6 @@ pub(crate) fn save_message_with_metadata(
     Ok(message.clone())
 }
 
-pub(crate) fn add_scheduled_delivery_message(
-    db: &ConversationDatabase,
-    parent_id: Option<i64>,
-    conversation_id: i64,
-    message_type: String,
-    content: String,
-    llm_model_id: Option<i64>,
-    llm_model_name: Option<String>,
-    start_time: Option<chrono::DateTime<chrono::Utc>>,
-    finish_time: Option<chrono::DateTime<chrono::Utc>>,
-    token_count: i32,
-    generation_group_id: Option<String>,
-    parent_group_id: Option<String>,
-    metadata_json: Option<String>,
-) -> Result<Message, AppError> {
-    let message = db
-        .message_repo()?
-        .create_scheduled_delivery(&Message {
-            id: 0,
-            parent_id,
-            conversation_id,
-            message_type,
-            content,
-            llm_model_id,
-            llm_model_name,
-            start_time,
-            finish_time,
-            created_time: chrono::Utc::now(),
-            token_count,
-            input_token_count: 0,
-            output_token_count: 0,
-            generation_group_id,
-            parent_group_id,
-            tool_calls_json: None,
-            metadata_json,
-            first_token_time: None,
-            ttft_ms: None,
-        })
-        .map_err(AppError::from)?;
-
-    Ok(message.clone())
-}
-
 async fn initialize_conversation(
     app_handle: &tauri::AppHandle,
     request: &AiRequest,
@@ -4478,7 +3948,7 @@ async fn initialize_conversation(
     } else {
         // 已存在对话逻辑
         let conversation_id = request.conversation_id.parse::<i64>()?;
-        let all_messages = db.message_repo().unwrap().list_by_conversation_id(conversation_id)?;
+        let all_messages = db.message_repo()?.list_by_conversation_id(conversation_id)?;
 
         let (message_list, metadata) =
             build_message_list_with_metadata_from_db(&all_messages, BranchSelection::LatestBranch);
@@ -4734,7 +4204,7 @@ pub async fn regenerate_conversation_title(
 
     // 获取对话的消息
     let messages =
-        conversation_db.message_repo().unwrap().list_by_conversation_id(conversation_id)?;
+        conversation_db.message_repo()?.list_by_conversation_id(conversation_id)?;
 
     if messages.is_empty() {
         return Err(AppError::InsufficientMessages);

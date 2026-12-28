@@ -21,6 +21,7 @@ fn test_webhook_delivers_only_final_answer_to_current_private_chat_once() {
         INSERT INTO message(id,conversation_id,message_type,content,created_time)
         VALUES(200,100,'response','测试结果',CURRENT_TIMESTAMP);").unwrap();
     let content = DeliveryContent {
+        kind: crate::db::scheduled_task_db::DeliveryKind::Result,
         run_id: "webhook:evt",
         scheduled_for: None,
         run_conversation_id: 100,

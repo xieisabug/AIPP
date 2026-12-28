@@ -3,6 +3,10 @@ use crate::db::assistant_db::AssistantDatabase;
 use crate::db::conversation_db::{ConversationDatabase, Repository};
 use crate::db::system_db::FeatureConfig;
 use crate::FeatureConfigState;
+
+#[cfg(test)]
+#[path = "chat_execution_tests.rs"]
+mod chat_execution_tests;
 use std::collections::HashMap;
 use tauri::{Emitter, Manager};
 use tracing::warn;

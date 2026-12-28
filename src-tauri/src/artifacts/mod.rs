@@ -11,6 +11,7 @@ mod collection_source_tests;
 pub mod env_installer;
 pub mod powershell;
 pub mod preview_router;
+mod preview_runtime;
 pub mod react_preview;
 pub mod react_runner;
 pub mod references;

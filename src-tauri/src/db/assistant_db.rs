@@ -1,4 +1,3 @@
-use super::get_db_path;
 use crate::utils::path_utils::is_path_under_trusted;
 use rusqlite::{params, Connection, Result};
 use serde::{Deserialize, Serialize};
@@ -102,11 +101,11 @@ pub struct AssistantDatabase {
 
 impl AssistantDatabase {
     pub fn new(app_handle: &tauri::AppHandle) -> rusqlite::Result<Self> {
-        let db_path = get_db_path(app_handle, "assistant.db");
-        let conn = Connection::open(db_path.unwrap())?;
+        let db_path = super::sqlite_path(app_handle, "assistant.db")?;
+        let conn = Connection::open(db_path)?;
 
-        let mcp_db_path = get_db_path(app_handle, "mcp.db");
-        let mcp_conn = Connection::open(mcp_db_path.unwrap())?;
+        let mcp_db_path = super::sqlite_path(app_handle, "mcp.db")?;
+        let mcp_conn = Connection::open(mcp_db_path)?;
 
         Ok(AssistantDatabase { conn, mcp_conn })
     }

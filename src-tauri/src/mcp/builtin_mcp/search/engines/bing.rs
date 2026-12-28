@@ -79,21 +79,21 @@ impl BingEngine {
     /// 从结果卡片元素中抽取一个条目
     fn parse_card_element(card: scraper::ElementRef<'_>, rank: usize) -> Option<SearchItem> {
         // 标题：Bing 通常使用 h2 > a 结构或 .b_title 类
-        let title = Self::first_text_in(card, &["h2 a", "a.b_title", "h2"])
+        let title = super::first_text_in(card, &["h2 a", "a.b_title", "h2"])
             .unwrap_or_else(|| format!("Bing Result {}", rank));
 
         // URL：寻找标题链接
-        let url = Self::first_href_in(card, &["h2 a", "a.b_title", "a[href]"]).unwrap_or_default();
+        let url = super::first_href_in(card, &["h2 a", "a.b_title", "a[href]"]).unwrap_or_default();
 
         // 摘要：Bing 使用 .b_caption 类或其他描述元素
-        let snippet = Self::first_text_in(
+        let snippet = super::first_text_in(
             card,
             &["p.b_caption", "div.b_caption", "span.b_snippetBigText", "p", "div"],
         )
         .unwrap_or_default();
 
         // 显示 URL
-        let display_url = Self::first_text_in(card, &["cite", "span.b_attribution"]);
+        let display_url = super::first_text_in(card, &["cite", "span.b_attribution"]);
 
         if !title.trim().is_empty() && !url.trim().is_empty() {
             Some(SearchItem {
@@ -106,38 +106,6 @@ impl BingEngine {
         } else {
             None
         }
-    }
-
-    /// 在元素内按给定选择器列表找到首个文本
-    fn first_text_in(root: scraper::ElementRef<'_>, selectors: &[&str]) -> Option<String> {
-        for sel in selectors {
-            if let Ok(selector) = Selector::parse(sel) {
-                if let Some(node) = root.select(&selector).next() {
-                    let text = node.text().collect::<String>();
-                    let text = text.trim();
-                    if !text.is_empty() {
-                        return Some(text.to_string());
-                    }
-                }
-            }
-        }
-        None
-    }
-
-    /// 在元素内按选择器列表找到首个链接的真实 URL
-    fn first_href_in(root: scraper::ElementRef<'_>, selectors: &[&str]) -> Option<String> {
-        for sel in selectors {
-            if let Ok(selector) = Selector::parse(sel) {
-                for node in root.select(&selector) {
-                    if let Some(href) = node.value().attr("href") {
-                        if href.starts_with("http") {
-                            return Some(href.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        None
     }
 
     /// 提取搜索结果总数
