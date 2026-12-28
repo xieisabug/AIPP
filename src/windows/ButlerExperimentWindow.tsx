@@ -1323,9 +1323,6 @@ function ButlerExperimentWindow() {
                                         assistantId={contact?.assistantId ?? null}
                                         className="mr-1"
                                     />
-                                    {import.meta.env.DEV && groupId === null && !!activeConversationId && (
-                                        <CuaEntry key={activeConversationId} conversationId={Number(activeConversationId)} />
-                                    )}
                                     <IconButton
                                         icon={detailsConversation === activeConversationId
                                             ? <MessageSquareText className="h-4 w-4 text-icon" />
@@ -1379,6 +1376,9 @@ function ButlerExperimentWindow() {
                     <ButlerContactList chief={butlerDisplayName} mainConversationId={mainConversationId} contacts={assistants} selected={contact?.assistantId}
                         focused={focused} ready={!!mainConversationId} previews={previews} plugins={pluginList ?? []} activity={contactActivity}
                         error={rosterError} onRefresh={loadAssistants} onSelect={selectContact} onPrefetch={prefetchContact}
+                        cuaEntry={import.meta.env.DEV && !loadError && !!mainConversationId && !historyView && groupId === null && !!activeConversationId && (
+                            <CuaEntry key={activeConversationId} conversationId={Number(activeConversationId)} />
+                        )}
                         onSearch={() => setSearchOpen(true)} onOpenSettings={handleOpenSettings}
                         onOpenProactive={proactiveEnabled ? () => setProactiveCenterOpen(true) : undefined}
                         onAssistantAction={(assistant, action) => { void assistantItemActions.run(assistant, action); }}

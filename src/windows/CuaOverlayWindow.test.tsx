@@ -161,3 +161,38 @@ it("should preserve strokes between turns and render themed and custom shapes at
     expect(container.querySelector(".cua-shapes")).toBeNull();
     expect(container.querySelector(".cua-pointer")).not.toBeNull();
 });
+
+it("should animate four edges only for the current microphone and fade after silence", async () => {
+    const state = {...annotation, sourceName: "显示器 1", voice: true, shapes: [], primary: null};
+    mockInvokeHandler("cua_snapshot", () => state);
+    const {container} = render(<CuaOverlayWindow />);
+    await screen.findByText(/共享中/);
+    const spectrum = container.querySelector(".cua-spectrum")!;
+    expect(spectrum.querySelectorAll("rect")).toHaveLength(4);
+    const bands = Array(16).fill(0.3);
+    const level = (sessionId: string, scopeEpoch: number) => act(async () => {
+        await emit("cua:level", {sessionId, scopeEpoch, bands});
+    });
+    await level("0", 1);
+    await level("1", 0);
+    expect(spectrum).not.toHaveClass("is-speaking");
+    vi.useFakeTimers();
+    await level("1", 1);
+    expect(spectrum).toHaveClass("is-speaking");
+    const path = spectrum.querySelector("path")!;
+    const before = path.getAttribute("d")!;
+    expect(before.match(/M/g)).toHaveLength(1);
+    expect(before.match(/Q/g)).toHaveLength(bands.length);
+    expect(before).toMatch(/Z$/);
+    bands[3] = 1;
+    await level("1", 1);
+    expect(path.getAttribute("d")).not.toBe(before);
+    act(() => { vi.advanceTimersByTime(180); });
+    expect(spectrum).not.toHaveClass("is-speaking");
+    await level("1", 1);
+    await act(async () => {
+        await emit("cua:annotation", {...state, seq: 11, voice: false, taskRunning: true});
+    });
+    expect(container.querySelector(".cua-spectrum")).toBeNull();
+    expect(container.querySelector(".cua-frame-glow")).toHaveClass("is-running");
+});

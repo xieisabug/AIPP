@@ -1,4 +1,4 @@
-//! Voice and local commands share one action owner. Read-only questions can run alongside it.
+//! Voice and typed requests share a single model-driven task and cancellation token.
 use super::{execution, input::Worker, session::Phase, tools::{self, VoiceTool}, vision, Desktop, Runtime};
 use std::{sync::Arc, time::Instant};
 use tauri::{AppHandle, Manager};
@@ -9,17 +9,17 @@ pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceT
     let frame = live.current.clone().filter(|_| live.paused_notice.is_none()).ok_or("共享画面已暂停或未就绪")?;
     let drawing = matches!(tool, VoiceTool::Point(_));
     let pending = live.drawing.pending.clone();
+    let mode = match &tool {
+        VoiceTool::Operate(_) => "operate", VoiceTool::See(_) => "see",
+        VoiceTool::Point(_) => "point", VoiceTool::Clear => "clear",
+    };
     let action = matches!(tool, VoiceTool::Operate(_));
     if let VoiceTool::Operate(ref goal) = tool {
-        #[cfg(not(windows))]
-        if super::portable::wayland() {
-            return Err("当前共享仅支持看屏，可询问画面内容和操作位置".into());
-        }
         if live.task.paused { return Err("任务已暂停，请先继续".into()); }
         if live.task.running { return Err("正在执行任务，请勿重复提交".into()); }
         live.task.running = true;
         live.task.goal = Some(goal.clone());
-        live.task.progress = "正在核对目标".into();
+        live.task.progress = "正在查看屏幕".into();
         live.task.hold_until = None;
     } else {
         live.observe.queries += 1;
@@ -54,11 +54,14 @@ pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceT
             _ = pending.cancelled(), if drawing => Err("已清除标注".to_owned()),
             result = job => result,
         };
+        super::replay::save(version, "tool_result", || serde_json::json!({
+            "mode": mode, "cancelled": token.is_cancelled(), "result": outcome,
+        }));
+        let failed = outcome.is_err();
         let runtime = app.state::<Runtime>();
         let mut d = runtime.0.lock().await;
         if d.session.check(version, Phase::Active).is_ok() && !token.is_cancelled() {
             let Some(live) = d.live.as_mut() else { return };
-            let failed = outcome.is_err();
             let text = outcome.unwrap_or_else(|reason| reason);
             if action {
                 live.task.running = false;
@@ -66,7 +69,9 @@ pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceT
                 live.task.progress = text.clone();
                 live.notice = text.clone();
                 if !failed {
-                    live.task.goal = None;
+                    if let Some(goal) = live.task.goal.take() {
+                        live.last_exchange = Some((goal.chars().take(2000).collect(), text.chars().take(2000).collect()));
+                    }
                 } else if live.task.needs_foreground && execution::foreground_granted(live) {
                     live.task.needs_foreground = false;
                 }
@@ -80,7 +85,9 @@ pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceT
             d.publish(&app);
         }
         drop(d);
-        super::diagnostics::record(version, "tool_finished", &[("elapsed_ms", start.elapsed().as_millis() as u64)]);
+        super::diagnostics::record(version, "tool_finished", &[
+            ("elapsed_ms", start.elapsed().as_millis() as u64), ("failed", failed as u64),
+        ]);
     });
     Ok(())
 }

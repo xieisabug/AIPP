@@ -23,7 +23,9 @@ fn version() -> Version {
 #[test]
 fn test_cua_speech_tolerates_background_and_requires_sustained_barge_in() {
     let mut detector = SpeechDetector::default();
-    assert!(!detector.update(0.10, false));
+    for _ in 0..3 {
+        assert!(!detector.update(0.10, false));
+    }
     assert!(detector.update(0.10, false));
     // Debounce window prevents rapid re-triggering
     assert!(!detector.update(0.10, false));
@@ -132,7 +134,7 @@ fn test_cua_soft_barge_in_keeps_events_while_explicit_interrupt_clears_all() {
         name: "isolated".into(),
         handle: 0,
         additional: vec![],
-        artifacts: vec![],
+        aipp_windows: Default::default(),
         window: None,
         monitor: Some(frame().transform.bounds),
         listed: Instant::now(),
@@ -268,7 +270,7 @@ fn active_desktop() -> Desktop {
     d.session.ready(v).unwrap();
     let source = Source {
         id: "fixture".into(), name: "isolated".into(), handle: 0, additional: vec![],
-        artifacts: vec![], window: None, monitor: Some(frame().transform.bounds), listed: Instant::now(),
+        aipp_windows: Default::default(), window: None, monitor: Some(frame().transform.bounds), listed: Instant::now(),
     };
     d.live = Some(Live::new(source,
         None,
@@ -322,6 +324,10 @@ fn test_cua_negative_instruction_cannot_dispatch_a_click() {
     assert!(live.queries.is_empty() && live.task.paused);
     assert!(live.task.foreground.load(Ordering::SeqCst));
 
+    let mut query = active_desktop();
+    query.submit(query.session.version, "不要操作只告诉我这个是什么").unwrap();
+    assert_eq!(query.live.as_ref().unwrap().task.queued.as_deref(), Some("不要操作只告诉我这个是什么"));
+
     // Compound instruction with a negation clause followed by an explicit action proceeds normally.
     let mut d2 = active_desktop();
     d2.submit(d2.session.version, "不要保存，直接关掉弹窗").unwrap();
@@ -331,21 +337,17 @@ fn test_cua_negative_instruction_cannot_dispatch_a_click() {
 }
 
 #[test]
-fn test_cua_free_form_text_without_voice_and_independent_questions() {
+fn test_cua_new_instruction_keeps_goal_and_cancels_stale_plan() {
     let mut d = active_desktop();
     d.submit(d.session.version, "把表格中未发货的订单整理出来").unwrap();
-    let version = d.session.version;
     let live = d.live.as_mut().unwrap();
-    assert!(live.model.is_none() && live.audio.is_none());
-    assert_eq!(live.task.queued.take().as_deref(), Some("把表格中未发货的订单整理出来"));
+    live.task.queued.take();
     live.task.running = true;
     let token = live.task.token.clone();
-    d.submit(version, "帮助在哪里").unwrap();
-    assert!(matches!(d.live.as_ref().unwrap().queries.front(), Some(VoiceTool::Point(_))));
-    assert!(!token.is_cancelled());
-    d.submit(version, "改成只整理昨天的").unwrap();
+    d.submit(d.session.version, "改成只整理昨天的").unwrap();
     assert!(token.is_cancelled());
-    assert!(d.live.as_ref().unwrap().task.queued.as_ref().unwrap().contains("昨天"));
+    let goal = d.live.as_ref().unwrap().task.queued.as_ref().unwrap();
+    assert!(goal.contains("昨天") && goal.contains("未发货"));
 }
 
 #[test]
@@ -419,12 +421,7 @@ fn test_cua_drawing_projects_shapes_accumulates_and_invalidates_pending_on_clear
     assert_eq!(d.live.as_ref().unwrap().drawing.shapes.len(), 134);
     assert_eq!(d.state()["hasAnnotations"], true);
     let v = d.session.version;
-    d.submit(v, "再加一个绿色三角形").unwrap();
-    assert!(matches!(d.live.as_ref().unwrap().queries.front(), Some(VoiceTool::Point(_))));
-    d.submit(v, "再画一个圆").unwrap();
-    d.submit(v, "再加一个星星").unwrap();
     let live = d.live.as_ref().unwrap();
-    assert_eq!(live.queries.len(), 3);
     let mut next = live.fresh();
     next.drawing.align(map.bounds);
     next.drawing.align(Bounds { x: 10, y: 20, width: 960, height: 540 });
@@ -440,17 +437,16 @@ fn test_cua_drawing_projects_shapes_accumulates_and_invalidates_pending_on_clear
 }
 
 #[test]
-fn test_cua_drawing_commands_do_not_type_or_drag() {
-    use crate::cua::commands;
-    for text in ["在屏幕上写你好", "在右上角写你好", "画一个笑脸", "给设置加个红箭头", "绘制一个蓝色实心三角形"] {
-        assert!(matches!(commands::question(text), Some(VoiceTool::Point(_))), "{text}");
+fn test_cua_ordinary_instructions_are_always_sent_verbatim_to_the_model() {
+    for text in ["能打开网易云音乐吗？", "帮我打开我的网易云音乐", "怎么打开设置？", "画个圈",
+        "在主题框写上春天", "点击搜索", "按回车", "输入「画一个笑脸」", "切换到右边屏幕"] {
+        let mut d = active_desktop();
+        d.submit(d.session.version, text).unwrap();
+        let live = d.live.as_ref().unwrap();
+        assert_eq!(live.task.queued.as_deref(), Some(text));
+        assert!(live.queries.is_empty());
+        assert_eq!(live.sequence.steps, 0);
     }
-    assert!(matches!(commands::question("描述当前画面"), Some(VoiceTool::See(_))));
-    assert!(commands::question("打开画图").is_none());
-    assert!(matches!(commands::question("在输入框周围画个圈"), Some(VoiceTool::Point(_))));
-    assert!(commands::question("在主题框写上春天").is_none());
-    assert!(matches!(commands::question("在输入框旁边写上注意事项"), Some(VoiceTool::Point(_))));
-    assert!(commands::question("输入「画一个笑脸」").is_none());
 }
 
 #[test]
@@ -466,15 +462,12 @@ fn test_cua_long_instructions_and_corrections_keep_original_context() {
 }
 
 #[test]
-fn test_cua_followup_before_first_drawing_finishes_is_queued() {
+fn test_cua_followup_before_dispatch_keeps_both_instructions() {
     let mut d = active_desktop();
-    let version = d.session.version;
-    d.submit(version, "画一个圆").unwrap();
-    d.submit(version, "再加一个绿色三角形").unwrap();
-    let live = d.live.as_ref().unwrap();
-    assert_eq!(live.queries.len(), 2);
-    assert!(live.queries.iter().all(|q| matches!(q, VoiceTool::Point(_))));
-    assert!(live.task.queued.is_none());
+    d.submit(d.session.version, "画一个圆").unwrap();
+    d.submit(d.session.version, "再加一个绿色三角形").unwrap();
+    let queued = d.live.as_ref().unwrap().task.queued.as_ref().unwrap();
+    assert!(queued.contains("画一个圆") && queued.contains("再加一个绿色三角形"));
 }
 
 #[test]
@@ -521,14 +514,126 @@ fn test_cua_streamed_edits_preserve_order_style_and_pending_request() {
 }
 
 #[test]
-fn test_cua_erase_followup_does_not_launch_desktop_actions() {
+fn test_cua_switch_screen_invalidates_old_commands_and_waits_for_new_capture() {
+    let mut d = active_desktop();
+    d.session.set_voice(d.session.version, true).unwrap();
+    d.submit(d.session.version, "到右边的屏幕打开网易云音乐").unwrap();
+    let v = d.session.version;
+    let live = d.live.as_mut().unwrap();
+    let token = live.task.token.clone();
+    live.current = Some(frame());
+    let mut right = live.source.clone();
+    right.id = "right".into();
+    right.monitor = Some(Bounds { x: 0, y: 0, width: 2560, height: 1440 });
+    live.screens = vec![live.source.clone(), right];
+    assert!(d.switch_screen(v, 2, true, true).is_err());
+    assert!(!token.is_cancelled());
+    d.switch_screen(v, 1, true, true).unwrap();
+    assert!(token.is_cancelled());
+    assert!(d.session.voice);
+    assert_eq!(d.session.version.scope_epoch, v.scope_epoch + 1);
+    assert!(d.submit(v, "点一下").is_err());
+    let live = d.live.as_ref().unwrap();
+    assert_eq!(live.source.id, "right");
+    assert_eq!(live.source.tiles().count(), 1);
+    assert!(live.current.is_none());
+    assert!(live.task.queued.as_deref().unwrap().contains("网易云音乐"));
+    assert!(d.switch_screen(d.session.version, 0, true, true).is_err());
+    d.switch_screen(d.session.version, 0, false, false).unwrap();
+    assert!(d.live.as_ref().unwrap().task.queued.is_none());
+}
+
+#[test]
+fn test_cua_model_can_search_three_screens_without_a_screen_in_the_request() {
+    let mut d = active_desktop();
+    let goal = "找到网易云音乐的窗口";
+    d.submit(d.session.version, goal).unwrap();
+    let live = d.live.as_mut().unwrap();
+    for i in 0..3 {
+        let mut screen = live.source.clone();
+        screen.id = format!("display-{i}");
+        screen.monitor = Some(Bounds { x: i * 1920, y: 0, width: 1920, height: 1080 });
+        live.screens.push(screen);
+    }
+    live.source = live.screens[1].clone();
+    d.switch_screen(d.session.version, 0, true, true).unwrap();
+    let live = d.live.as_ref().unwrap();
+    assert!(live.screen_context().contains("可切换至 [3]"));
+    assert_eq!(live.task.queued.as_deref(), Some(goal));
+    d.switch_screen(d.session.version, 2, true, true).unwrap();
+    let live = d.live.as_ref().unwrap();
+    assert_eq!(live.source.id, "display-2");
+    assert!(live.screen_context().contains("没有其他可切换"));
+    assert_eq!(live.task.queued.as_deref(), Some(goal));
+    for i in 0..=3 {
+        assert!(d.switch_screen(d.session.version, i, true, true).is_err());
+    }
+}
+
+#[test]
+fn test_cua_busy_feedback_follows_transcription_and_user_queries_only() {
     let mut d = active_desktop();
     let version = d.session.version;
-    for text in ["先画一个笑脸", "把笑脸改成黄色", "擦掉第二个箭头", "删除左侧的圆圈"] {
-        d.submit(version, text).unwrap();
+    d.session.set_voice(version, true).unwrap();
+    d.live.as_mut().unwrap().transcribing = true;
+    assert_eq!(d.state()["transcribing"], true);
+    d.submit(version, "打开设置").unwrap();
+    assert_eq!(d.state()["transcribing"], false);
+    assert_eq!(d.state()["taskRunning"], true);
+    d.control_task(d.session.version, crate::cua::commands::Control::Stop).unwrap();
+    assert_eq!(d.state()["taskRunning"], false);
+    d.submit(d.session.version, "屏幕上有什么").unwrap();
+    assert_eq!(d.state()["taskRunning"], true);
+    assert_eq!(d.state()["queryRunning"], false);
+    let live = d.live.as_mut().unwrap();
+    live.observe.queries = 1;
+    assert_eq!(d.state()["queryRunning"], true);
+    d.live.as_mut().unwrap().observe.queries = 0;
+    assert_eq!(d.state()["queryRunning"], false);
+}
+
+#[test]
+fn test_cua_model_controls_answer_annotate_and_screen_transition() {
+    use super::super::vision::{parse_dsl_line, DslCommand};
+    assert_eq!(parse_dsl_line("answer 这是设置页"), Some(DslCommand::Answer("这是设置页".into())));
+    assert_eq!(parse_dsl_line("annotate"), Some(DslCommand::Annotate));
+    assert_eq!(parse_dsl_line("screen 2 continue"), Some(DslCommand::Screen { index: 1, resume: true }));
+    assert_eq!(parse_dsl_line("screen 1"), Some(DslCommand::Screen { index: 0, resume: false }));
+    for bad in ["screen 0", "screen 1 click 200 200", "screen -1", "annotate click"] {
+        assert!(parse_dsl_line(bad).is_none());
     }
-    let live = d.live.as_ref().unwrap();
-    assert_eq!(live.queries.len(), 4);
-    assert!(live.queries.iter().all(|q| matches!(q, VoiceTool::Point(_))));
-    assert!(live.task.queued.is_none());
+}
+
+#[test]
+#[ignore = "checks actual Windows display geometry without capturing images or sending input"]
+fn test_cua_native_monitors_keep_toolbar_and_action_coordinates_on_one_screen() {
+    let monitors: Vec<_> = super::super::source::enumerate(&[]).unwrap().into_iter()
+        .filter(|s| s.window.is_none()).collect();
+    assert!(!monitors.is_empty());
+    let mut d = active_desktop();
+    let ids: Vec<_> = monitors.iter().skip(1).map(|s| s.id.clone()).collect();
+    let first = monitors[0].clone();
+    let live = d.live.as_mut().unwrap();
+    live.source = Source::choose(&monitors, &first.id, &ids).unwrap();
+    live.select_monitors(first.clone());
+    assert_eq!(live.source.id, first.id);
+    for index in 0..monitors.len() {
+        if d.live.as_ref().unwrap().screen_index() != Some(index) {
+            d.switch_screen(d.session.version, index, false, false).unwrap();
+        }
+        let live = d.live.as_ref().unwrap();
+        let bounds = live.source.bounds().unwrap();
+        assert_eq!(live.source.overlay_regions().unwrap(), vec![bounds]);
+        let work = live.source.work_area().unwrap();
+        let viewport = super::super::geometry::Viewport {
+            origin: [work.x, work.y], size: [work.width as u32, work.height as u32], scale: 1.0,
+        };
+        let [x, y, w, h] = viewport.bar(178.).unwrap();
+        let center = [x + w / 2, y + h / 2];
+        assert_eq!(live.screen_at(center), Some(index));
+        let search = Transform::new(bounds).unwrap().norm_point([500.,985.]).unwrap();
+        assert!(live.source.includes(search));
+        assert_eq!(live.screen_at(search), Some(index));
+        println!("screen {} bounds {:?} toolbar {:?} model point {:?}", index, bounds, center, search);
+    }
 }

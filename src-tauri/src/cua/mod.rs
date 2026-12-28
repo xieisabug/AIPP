@@ -10,6 +10,7 @@ pub(crate) mod portable;
 pub(crate) use portable::{capture, input, native, source, ui_tree};
 pub(crate) mod commands;
 mod task;
+mod screens;
 
 // Text enters from the toolbar, speech recognition and model-generated desktop actions.
 pub(crate) const TEXT_BYTES: usize = 2 * 1024 * 1024;
@@ -19,6 +20,7 @@ mod drawing;
 pub(crate) mod speech;
 mod observe;
 pub(crate) mod diagnostics;
+pub(crate) mod replay;
 mod geometry;
 #[cfg(windows)]
 mod input;
@@ -138,11 +140,14 @@ impl Desktop {
             "turnRev": s.version.turn_rev, "seq": s.seq,
             "sourceId": s.owner.map(|_| self.live.as_ref().map_or(SOURCE, |l| l.source.id.as_str())),
             "sourceName": self.live.as_ref().map(|l| &l.source.name),
+            "screenCount": self.live.as_ref().map_or(0, |l| l.screens.len()),
             "notice": notice,
             "hasAnnotations": self.live.as_ref().is_some_and(|l| {
                 !l.drawing.shapes.is_empty()
                     || l.ink.is_some()
             }),
+            "transcribing": s.voice && self.live.as_ref().is_some_and(|l| l.transcribing),
+            "queryRunning": self.live.as_ref().is_some_and(|l| l.observe.queries > 0 || !l.queries.is_empty()),
             "taskPaused": self.live.as_ref().is_some_and(|l| l.task.paused),
             "taskRunning": self.live.as_ref().is_some_and(|l| l.task.running || l.task.queued.is_some()),
             "viewOnly": view_only,

@@ -55,7 +55,7 @@ pub(super) fn window_title(hwnd: HWND) -> String {
 }
 
 /// Choose the target window to inspect: the shared window if single-window sharing,
-/// otherwise the foreground non-AIPP window inside the shared monitor bounds,
+/// otherwise the foreground eligible window inside the shared monitor bounds,
 /// falling back to the topmost visible window intersecting the shared bounds.
 pub fn active_target_hwnd(source: &Source, bounds: Bounds) -> Option<HWND> {
     if source.window.is_some() {

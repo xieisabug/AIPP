@@ -82,15 +82,18 @@ fn test_cua_native_wgc_only_own_window() {
             window: Some((std::process::id(), 0)),
             monitor: None,
             additional: vec![],
-            artifacts: vec![],
+            aipp_windows: Default::default(),
             listed: Instant::now(),
         };
-        assert!(source.bounds().is_err(), "normal picker must reject AIPP itself");
+        assert!(source.bounds().is_err(), "unregistered AIPP windows are excluded");
         let handle = source.handle;
         let mut artifact = source.clone();
-        artifact.artifacts.push(handle);
-        artifact.window = crate::cua::source::identity(own.0, &artifact.artifacts);
+        artifact.aipp_windows.replace(vec![(handle, crate::cua::source::WindowKind::Artifact)]);
+        artifact.window = crate::cua::source::identity(own.0, &artifact.aipp_windows);
         assert!(artifact.window.is_some() && artifact.bounds().is_ok());
+        SetWindowDisplayAffinity(own.0, WDA_EXCLUDEFROMCAPTURE).unwrap();
+        assert!(artifact.bounds().is_err());
+        SetWindowDisplayAffinity(own.0, WDA_NONE).unwrap();
         let mut capture = Capture::open(&source).unwrap();
         let mut msg = MSG::default();
         let start = Instant::now();

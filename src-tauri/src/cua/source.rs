@@ -6,7 +6,7 @@ use ::windows::Win32::{
     System::{StationsAndDesktops::*, Threading::*},
     UI::WindowsAndMessaging::*,
 };
-use std::{mem::size_of, time::Instant};
+use std::{mem::size_of, sync::{Arc, RwLock}, time::Instant};
 use windows_core::BOOL;
 
 const CANDIDATE_TTL_SECS: u64 = 600;
@@ -28,8 +28,40 @@ pub struct Source {
     pub(super) monitor: Option<Bounds>,
     pub listed: Instant,
     pub additional: Vec<Source>,
-    // Only registered standalone artifact hosts, never arbitrary AIPP dialogs.
-    pub(super) artifacts: Vec<isize>,
+    // Shared with capture and UIA workers so opening settings mid-session works.
+    pub(super) aipp_windows: AippWindows,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowKind {
+    Workspace,
+    Artifact,
+}
+
+pub(crate) fn window_kind(label: &str) -> Option<WindowKind> {
+    match label {
+        super::HOST | "chat_ui" | "ask" | "config" | "schedule" | "artifact_collections" => {
+            Some(WindowKind::Workspace)
+        }
+        "artifact" | "artifact_preview" => Some(WindowKind::Artifact),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct AippWindows(Arc<RwLock<Vec<(isize, WindowKind)>>>);
+
+impl AippWindows {
+    pub(super) fn replace(&self, handles: Vec<(isize, WindowKind)>) {
+        if let Ok(mut current) = self.0.write() {
+            *current = handles;
+        }
+    }
+
+    pub(super) fn kind(&self, handle: isize) -> Option<WindowKind> {
+        let windows = self.0.read().ok()?;
+        windows.iter().find(|(hwnd, _)| *hwnd == handle).map(|(_, kind)| *kind)
+    }
 }
 
 pub fn pid(hwnd: HWND) -> u32 {
@@ -40,9 +72,18 @@ pub fn pid(hwnd: HWND) -> u32 {
     id
 }
 
-pub(super) fn identity(hwnd: HWND, artifacts: &[isize]) -> Option<(u32, u64)> {
+pub(super) fn allowed_window(hwnd: HWND, id: u32, aipp_windows: &AippWindows) -> bool {
+    if id != std::process::id() {
+        return id != 0;
+    }
+    let mut affinity = 0;
+    aipp_windows.kind(hwnd.0 as isize).is_some()
+        && !(unsafe { GetWindowDisplayAffinity(hwnd, &mut affinity) }.is_ok() && affinity != 0)
+}
+
+pub(super) fn identity(hwnd: HWND, aipp_windows: &AippWindows) -> Option<(u32, u64)> {
     let id = pid(hwnd);
-    if id == 0 || (id == std::process::id() && !artifacts.contains(&(hwnd.0 as isize))) {
+    if !allowed_window(hwnd, id, aipp_windows) {
         return None;
     }
     unsafe {
@@ -125,7 +166,7 @@ unsafe extern "system" fn monitor_item(h: HMONITOR, _: HDC, _: *mut RECT, data: 
             handle: h.0 as isize,
             window: None,
             monitor: Some(bounds),
-            artifacts: vec![],
+            aipp_windows: AippWindows::default(),
             listed: Instant::now(),
             additional: vec![],
         });
@@ -133,22 +174,23 @@ unsafe extern "system" fn monitor_item(h: HMONITOR, _: HDC, _: *mut RECT, data: 
     BOOL(1)
 }
 
-pub fn enumerate(artifacts: &[isize]) -> Result<Vec<Source>, String> {
+pub(crate) fn enumerate(aipp_windows: &[(isize, WindowKind)]) -> Result<Vec<Source>, String> {
     let mut list: Vec<Source> = Vec::new();
     unsafe { EnumDisplayMonitors(None, None, Some(monitor_item), LPARAM(&mut list as *mut _ as isize)).ok() }
         .map_err(|_| "无法读取显示器")?;
     // Ensure the primary monitor is always first so 1-click all-monitor sharing anchors
     // the floating bar and initial AI cursor on the primary display.
     list.sort_by_key(|m| !m.name.contains("主屏"));
+    let aipp_windows = AippWindows(Arc::new(RwLock::new(aipp_windows.to_vec())));
     for display in &mut list {
-        display.artifacts = artifacts.to_vec();
+        display.aipp_windows = aipp_windows.clone();
     }
     for handle in visible_list()? {
         let hwnd = HWND(handle as _);
         if unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOOLWINDOW.0 != 0 {
             continue;
         }
-        let Some(window) = identity(hwnd, artifacts) else { continue };
+        let Some(window) = identity(hwnd, &aipp_windows) else { continue };
         let name = super::ui_tree::window_title(hwnd);
         if name.is_empty() || !frame(hwnd).is_some_and(|r| r.width > 0 && r.height > 0) {
             continue;
@@ -159,7 +201,7 @@ pub fn enumerate(artifacts: &[isize]) -> Result<Vec<Source>, String> {
             handle,
             window: Some(window),
             monitor: None,
-            artifacts: artifacts.to_vec(),
+            aipp_windows: aipp_windows.clone(),
             listed: Instant::now(),
             additional: vec![],
         });
@@ -275,7 +317,7 @@ impl Source {
         if !visible(hwnd) || !self.regions().any(|r| frame(hwnd).is_some_and(|b| r.intersects(b))) {
             return None;
         }
-        let (process, birth) = identity(hwnd, &self.artifacts)?;
+        let (process, birth) = identity(hwnd, &self.aipp_windows)?;
         Some((handle, process, birth))
     }
 
@@ -291,7 +333,7 @@ impl Source {
         if self.window.is_some() {
             let hwnd = self.hwnd();
             if !unsafe { IsWindow(Some(hwnd)).as_bool() }
-                || identity(hwnd, &self.artifacts) != self.window
+                || identity(hwnd, &self.aipp_windows) != self.window
             {
                 return Err("共享窗口已关闭".into());
             }
@@ -314,7 +356,7 @@ impl Source {
     pub fn bounds(&self) -> Result<Bounds, String> {
         if self.window.is_some() {
             let hwnd = self.hwnd();
-            if identity(hwnd, &self.artifacts) != self.window || !visible(hwnd) {
+            if identity(hwnd, &self.aipp_windows) != self.window || !visible(hwnd) {
                 return Err("共享窗口已关闭、隐藏或最小化".into());
             }
             let mut affinity = 0;

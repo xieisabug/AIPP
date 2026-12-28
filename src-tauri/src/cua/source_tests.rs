@@ -9,7 +9,7 @@ fn monitor(handle: isize, x: i32, y: i32) -> Source {
         monitor: Some(Bounds { x, y, width: 1200, height: 800 }),
         listed: Instant::now(),
         additional: vec![],
-        artifacts: vec![],
+        aipp_windows: Default::default(),
     }
 }
 
@@ -62,4 +62,21 @@ fn test_cua_drawing_spans_monitors_without_extending_control_scope() {
     let line = spec.shapes.into_iter().next().unwrap().resolve(&selected, bounds).unwrap();
     assert_eq!(line["points"], serde_json::json!([[-600,400],[600,400]]));
     assert!(!selected.covers([-600,400,1201,1]));
+}
+
+#[test]
+fn test_cua_workspace_windows_exclude_session_controls_and_unknown_dialogs() {
+    for label in [crate::cua::HOST, "chat_ui", "ask", "config", "schedule", "artifact", "artifact_preview", "artifact_collections"] {
+        assert!(window_kind(label).is_some());
+    }
+    for label in ["cua_bar", "cua_test", "cua_overlay", "cua_overlay_2", "onboarding", "unknown"] {
+        assert!(window_kind(label).is_none());
+    }
+    let display = monitor(1, 0, 0);
+    let worker = display.clone();
+    assert_eq!(window_kind("artifact_preview"), Some(WindowKind::Artifact));
+    display.aipp_windows.replace(vec![(123, window_kind("config").unwrap())]);
+    assert_eq!(worker.aipp_windows.kind(123), Some(WindowKind::Workspace));
+    display.aipp_windows.replace(vec![]);
+    assert_eq!(worker.aipp_windows.kind(123), None);
 }

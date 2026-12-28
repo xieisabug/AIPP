@@ -45,7 +45,7 @@ fn test_cua_native_uia_only_own_edit() {
             assert!(owned());
             let element = uia.ElementFromHandle(hwnd).unwrap();
             assert_eq!(element.CurrentProcessId().unwrap() as u32, std::process::id());
-            let mut source = source::enumerate(&[handle]).unwrap().into_iter()
+            let source = source::enumerate(&[(handle, source::WindowKind::Workspace)]).unwrap().into_iter()
                 .find(|item| item.monitor.is_some_and(|area| area.contains(80, 60))).unwrap();
             let ticket = Ticket {
                 cancel: CancellationToken::new(),
@@ -55,7 +55,7 @@ fn test_cua_native_uia_only_own_edit() {
                 bounds: source.bounds().unwrap(),
                 foreground_allowed: Arc::new(AtomicBool::new(false)),
             };
-            let target = Target::locate(&source, Some(&uia), [80, 60], &ticket).expect("artifact target");
+            let target = Target::locate(&source, Some(&uia), [80, 60], &ticket).expect("AIPP workspace target");
             assert_eq!(target.root, handle);
             assert!(uia.CompareElements(target.element.as_ref().unwrap(), &element).unwrap().as_bool());
             assert!(write_empty_edit(&element, "cancel", || false).is_none());
@@ -67,7 +67,7 @@ fn test_cua_native_uia_only_own_edit() {
             };
             let written = target.act(&source, Some(&uia), &action, &ticket).expect("visible edit");
             assert!(matches!(written, Reply::Applied("已核对输入内容")));
-            source.artifacts.clear();
+            source.aipp_windows.replace(vec![]);
             assert!(hit(&source, [80, 60]).is_none());
             assert!(hit_window(&source, [80, 60]).unwrap_err().contains("AIPP"));
             assert!(hit_window(&source, [i32::MIN, 60]).unwrap_err().contains("共享范围"));
@@ -157,4 +157,18 @@ fn test_cua_permitted_guards_sensitive_labels_and_inputs() {
     assert!(!permitted(&action(Kind::Key, Some("Win+R"), None), "搜索"));
     assert!(permitted(&action(Kind::Key, Some("Enter"), None), "搜索"));
     assert!(permitted(&action(Kind::Key, Some("Ctrl+A"), None), "搜索"));
+}
+
+#[test]
+fn test_cua_aipp_approval_controls_need_separate_confirmation() {
+    let mut action = Action { kind: Kind::Click, target_id: "t".into(), value: None, to: None };
+    for name in ["允许一次", "总是允许", "本会话允许", "批准", ""] {
+        assert!(needs_aipp_confirmation(&action, name));
+    }
+    assert!(!needs_aipp_confirmation(&action, "设置"));
+    action.kind = Kind::Key;
+    for key in ["Enter", "Space", "Ctrl + Return"] {
+        action.value = Some(key.into());
+        assert!(needs_aipp_confirmation(&action, "确定"));
+    }
 }

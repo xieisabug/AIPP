@@ -6,7 +6,7 @@ use super::{
     source::{Bounds, Source},
     tools::{self, VoiceTool},
     vision::{self, VisionModel},
-    windows, Desktop, Runtime, BAR,
+    windows, Desktop, Runtime,
 };
 use crate::modelbest::audio::Audio;
 use super::voice::VoiceModel;
@@ -14,7 +14,9 @@ use super::voice::VoiceModel;
 use std::collections::HashMap;
 #[cfg(all(windows, debug_assertions))]
 use crate::modelbest::{protocol::{self, Mode}, realtime::{connect, receive, send}};
-use serde_json::{json, Value};
+use serde_json::Value;
+#[cfg(all(windows, any(test, debug_assertions)))]
+use serde_json::json;
 use std::{
     sync::{
         atomic::AtomicU64,
@@ -22,7 +24,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tokio::{
     sync::Notify,
     time::{interval, timeout, MissedTickBehavior},
@@ -35,7 +37,11 @@ pub struct Live {
     pub vision_calls: u64,
     pub resume_on_frame: bool,
     pub transcript: String,
+    pub transcribing: bool,
     pub source: Source,
+    pub screens: Vec<Source>,
+    pub visited: Vec<usize>,
+    pub last_exchange: Option<(String, String)>,
     pub model: Option<VoiceModel>,
     pub vision: VisionModel,
     pub transport: Arc<crate::api::genai_client::SessionTransport>,
@@ -73,7 +79,11 @@ impl Live {
             vision_calls: 0,
             resume_on_frame: false,
             transcript: String::new(),
+            transcribing: false,
             source,
+            screens: Vec::new(),
+            visited: Vec::new(),
+            last_exchange: None,
             model,
             vision,
             transport: Default::default(),
@@ -108,6 +118,7 @@ impl Live {
         let source = self.source.fresh();
         let mut next = Self::new(source, self.model.clone(), self.vision.clone());
         next.task.foreground = Arc::new(self.task.foreground.load(std::sync::atomic::Ordering::SeqCst).into());
+        next.screens = self.screens.clone();
         next.drawing = self.drawing.snapshot();
         next.task.goal = self.task.goal.clone();
         next.task.paused = next.task.goal.is_some();
@@ -146,7 +157,11 @@ pub fn select(
     if expected_vision != Some(vision.value().as_str()) {
         return Err("实时协助视觉模型已变化，请刷新后重新选择共享范围".into());
     }
-    let live = Live::new(source, model, vision);
+    let mut live = Live::new(source, model, vision);
+    #[cfg(windows)]
+    if !others.is_empty() {
+        live.select_monitors(Source::choose(&desktop.candidates, id, &[])?);
+    }
     if desktop.live.as_ref().is_some_and(|prior| !prior.task.foreground.load(std::sync::atomic::Ordering::SeqCst)) {
         live.task.foreground.store(false, std::sync::atomic::Ordering::SeqCst);
     }
@@ -156,6 +171,13 @@ pub fn select(
 pub fn launch(app: &AppHandle, desktop: &mut Desktop, version: Version) {
     let live = desktop.live.as_mut().unwrap();
     live.task.token = live.cancel.child_token();
+    super::replay::begin(version);
+    super::replay::save(version, "session_start", || serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "source": live.source.name, "conversation": desktop.session.owner,
+        "regions": live.source.regions().map(|b| [b.x, b.y, b.width, b.height]).collect::<Vec<_>>(),
+        "vision": live.vision, "speech": live.model, "screens": live.screen_context(),
+    }));
     diag::record(
         version,
         "launch",
@@ -181,6 +203,9 @@ pub fn launch(app: &AppHandle, desktop: &mut Desktop, version: Version) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let result = run(&app, version, conversation_id, source, wake, cancel.clone()).await;
+        if let Err(reason) = &result {
+            super::replay::save(version, "stream_error", || serde_json::json!({"reason": reason}));
+        }
         diag::record(
             version,
             "stream_end",
@@ -197,6 +222,7 @@ pub fn launch(app: &AppHandle, desktop: &mut Desktop, version: Version) {
         }
         if let Some(live) = d.live.as_mut() {
             live.audio = None;
+            live.transcribing = false;
             live.current = None;
             live.task.token.cancel();
             live.barge_in_playback();
@@ -209,18 +235,6 @@ pub fn launch(app: &AppHandle, desktop: &mut Desktop, version: Version) {
             d.publish(&app);
         }
     });
-}
-
-#[cfg(not(windows))]
-fn control_handles(_: &AppHandle) -> Vec<isize> { Vec::new() }
-
-#[cfg(windows)]
-fn control_handles(app: &AppHandle) -> Vec<isize> {
-    app.webview_windows()
-        .into_iter()
-        .filter(|(label, _)| super::is_cua_window(label))
-        .filter_map(|(_, win)| win.hwnd().ok().map(|h| h.0 as isize))
-        .collect()
 }
 
 // Sampled every 40 ms. Detects sustained near-end user speech during playback
@@ -236,7 +250,7 @@ impl SpeechDetector {
         if self.cooldown > 0 {
             self.cooldown -= 1;
         }
-        let (threshold, ticks) = if playing_or_tail { (0.30, 5) } else { (0.08, 2) };
+        let (threshold, ticks) = if playing_or_tail { (0.30, 5) } else { (0.08, 4) };
         if level < threshold {
             self.consecutive = 0;
             return false;
@@ -306,24 +320,24 @@ async fn monitor_controls(app: &AppHandle, initial: Version) -> Result<(), Strin
         }
         prev_esc = esc_now;
 
+        #[cfg(windows)]
+        source.aipp_windows.replace(windows::workspace_handles(app));
         let fg = input::foreground();
-        let controls = control_handles(app);
-        let outside = !controls.contains(&fg);
-        let new_focus = if outside && prev_fg != Some(fg) {
+        // focus_target applies the same window allowlist as the hit test.
+        let new_focus = if prev_fg != Some(fg) {
             source.focus_target(fg)
         } else {
             None
         };
 
         let mut device_lost = false;
-        let mut level = 0.0f32;
         let mut should_barge_in = false;
         let mut was_playing = false;
         if let Some(audio) = &audio {
             if audio.try_failed().await {
                 device_lost = true;
             } else {
-                level = audio.level();
+                let level = audio.level();
                 was_playing = audio.playing();
                 let speech = detector.update(level, audio.playing_or_tail());
                 should_barge_in = speech;
@@ -332,19 +346,11 @@ async fn monitor_controls(app: &AppHandle, initial: Version) -> Result<(), Strin
             detector = SpeechDetector::default();
         }
 
-        if audio.is_some() && !device_lost {
-            let _ = app.emit_to(
-                BAR,
-                "cua:level",
-                json!({"sessionId": initial.session_id.to_string(), "level": level}),
-            );
-        }
-
         if !double_esc_stop && new_focus.is_none() && !device_lost && !should_barge_in {
             continue;
         }
         let mut d = runtime.0.lock().await;
-        if d.session.version.session_id != initial.session_id || d.session.phase != Phase::Active {
+        if d.session.version.session_id != version.session_id || d.session.phase != Phase::Active {
             continue;
         }
         let current_ver = d.session.version;
@@ -360,11 +366,12 @@ async fn monitor_controls(app: &AppHandle, initial: Version) -> Result<(), Strin
             }
         }
         if let Some(live) = d.live.as_mut() {
-            if let Some(target) = new_focus {
+            if let Some(target) = new_focus.filter(|_| current_ver.scope_epoch == version.scope_epoch) {
                 live.previous_focus = Some(target);
             }
             if device_lost {
                 live.audio = None;
+                live.transcribing = false;
                 diag::record(version, "audio_device_lost", &[]);
                 live.notice = "音频设备中断".into();
                 lost_voice = true;
@@ -421,8 +428,11 @@ async fn run(
     };
     let controls = monitor_controls(app, initial);
     let stream = async {
-        let worker = Arc::new(input::Worker::new(source.clone())?);
-        let mut frames = capture::start(source.clone(), cancel.clone())?;
+        let mut source = source;
+        let mut scope = initial.scope_epoch;
+        let mut capture_token = cancel.child_token();
+        let mut worker = Arc::new(input::Worker::new(source.clone())?);
+        let mut frames = capture::start(source.clone(), capture_token.clone())?;
         let mut last_regions: Option<Vec<Bounds>> = None;
         let mut monitor = interval(Duration::from_millis(500));
         monitor.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -430,10 +440,25 @@ async fn run(
         let mut capture_paused = false;
         loop {
             tokio::select! {
+                biased;
                 _ = wake.notified() => {
                     let mut d = runtime.0.lock().await;
-                    if d.session.version.session_id != initial.session_id { return Ok(()); }
+                    let version = d.session.version;
+                    if version.session_id != initial.session_id { return Ok(()); }
                     let Some(live) = d.live.as_mut() else { return Ok(()) };
+                    if version.scope_epoch != scope {
+                        scope = version.scope_epoch;
+                        source = live.source.clone();
+                        capture_token.cancel();
+                        capture_token = cancel.child_token();
+                        worker = Arc::new(input::Worker::new(source.clone())?);
+                        frames = capture::start(source.clone(), capture_token.clone())?;
+                        last_regions = None;
+                        waiting_since = Some(Instant::now());
+                        capture_paused = false;
+                        continue;
+                    }
+                    if live.current.is_none() { continue; }
                     let work = live.task.queued.take().map(VoiceTool::Operate);
                     // Process in submission order so a follow-up drawing sees all earlier strokes.
                     let question = if live.observe.queries == 0 && live.current.is_some() {
@@ -441,6 +466,7 @@ async fn run(
                     } else { None };
                     for tool in [work, question].into_iter().flatten() {
                         if let Err(reason) = dispatch::start(app, &mut d, worker.clone(), tool) {
+                            super::replay::save(d.session.version, "dispatch_error", || serde_json::json!({"reason": reason}));
                             if let Some(live) = d.live.as_mut() {
                                 live.notice = reason;
                                 if !live.queries.is_empty() { live.wake.notify_one(); }
@@ -461,6 +487,7 @@ async fn run(
                             waiting_since = None;
                             let mut d = runtime.0.lock().await;
                             if d.session.version.session_id != initial.session_id { return Ok(()); }
+                            if d.session.version.scope_epoch != scope { continue; }
                             if let Some(live) = d.live.as_mut() {
                                 let resume_after_pause = !live.task.paused;
                                 live.current = None;
@@ -479,19 +506,21 @@ async fn run(
                         CaptureUpdate::Frame(frame) => {
                             capture_paused = false;
                             waiting_since = None;
+                            let mut d = runtime.0.lock().await;
+                            if d.session.version.session_id != initial.session_id { return Ok(()); }
+                            if d.session.version.scope_epoch != scope { continue; }
                             let regions = source.overlay_regions().unwrap_or_else(|_| vec![frame.transform.bounds]);
                             let need_align = last_regions.as_ref() != Some(&regions);
                             let aligned = if need_align {
-                                let gen = runtime.0.lock().await.window_generation;
-                                Some(windows::align_live_regions(app, gen, &regions)?)
+                                Some(windows::align_live_regions(app, d.window_generation, &regions)?)
                             } else {
                                 None
                             };
-                            let mut d = runtime.0.lock().await;
-                            if d.session.version.session_id != initial.session_id { return Ok(()); }
                             let Some(live) = d.live.as_mut() else { return Ok(()) };
                             if live.drawing.align(frame.transform.bounds) { live.ink = None; }
-                            if live.current.is_none() && !live.queries.is_empty() { live.wake.notify_one(); }
+                            if live.current.is_none() && (live.task.queued.is_some() || !live.queries.is_empty()) {
+                                live.wake.notify_one();
+                            }
                             let was_paused = live.paused_notice.take().is_some();
                             live.observe.accept(live.current.as_deref(), &frame);
                             live.current = Some(frame);

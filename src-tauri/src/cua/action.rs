@@ -79,6 +79,19 @@ pub fn is_sensitive(action: &Action, name: &str) -> bool {
     .any(|s| lower.contains(s))
 }
 
+/// AIPP approval cards can appear inside ordinary chat windows. Ask on
+/// the separate toolbar before activating them, including unnamed buttons.
+pub fn needs_aipp_confirmation(action: &Action, name: &str) -> bool {
+    match action.kind {
+        Kind::Move | Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight => false,
+        Kind::Key => action.value.as_deref().is_some_and(|key| {
+            matches!(key.to_ascii_lowercase().rsplit('+').next().map(str::trim), Some("enter" | "space" | "return"))
+        }),
+        _ => name.trim().is_empty() || ["允许", "批准", "同意", "授权", "确认执行", "危险模式", "保险箱", "密钥"]
+            .iter().any(|word| name.contains(word)),
+    }
+}
+
 /// Validate action parameters and block sensitive labels when caller does not handle confirmation.
 pub fn permitted(action: &Action, name: &str) -> bool {
     if is_sensitive(action, name) {
@@ -141,7 +154,7 @@ pub enum Request {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reply {
-    Located { id: String, name: String },
+    Located { id: String, name: String, aipp: bool },
     Status(&'static str),
     Applied(&'static str),
     /// Action was not performed and nothing was sent; the code is one of

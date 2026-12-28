@@ -111,6 +111,7 @@ pub(super) async fn transcribe(
     model: &VoiceModel,
     pcm: &[u8],
     prepared: Option<SpeechHttp>,
+    version: super::session::Version,
 ) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use genai::chat::{ChatMessage, ChatRequest, ContentPart, MessageContent};
@@ -137,7 +138,10 @@ pub(super) async fn transcribe(
             Some(http) if http.proxy == proxy => http,
             _ => speech_http(proxy)?,
         };
-        return request_transcript(&http.client, &url, key, &model.code, audio).await;
+        super::replay::save(version, "speech_request", || serde_json::json!({
+            "model": model, "mode": "transcriptions", "media": [format!("data:audio/wav;base64,{}", STANDARD.encode(&audio))],
+        }));
+        return request_transcript(&http.client, &url, key, &model.code, audio, version).await;
     }
     if !detail.model.audio_support {
         return Err("该模型未启用音频输入".into());
@@ -156,11 +160,21 @@ pub(super) async fn transcribe(
         ContentPart::from_text("逐字转写这段语音，保留否定、数字、专有名词和改口。不要回答、执行或补写。听不清或没有人声时返回空串。只输出 JSON 对象 {\"transcript\":\"原话\"}。"),
         ContentPart::from_binary_base64("audio/wav", STANDARD.encode(audio), None),
     ]);
-    let request = ChatRequest::new(vec![ChatMessage::user(content)]);
+    let messages = vec![ChatMessage::user(content)];
+    super::replay::save(version, "speech_request", || {
+        let mut data = super::replay::messages(&messages);
+        data["model"] = serde_json::json!(model);
+        data
+    });
+    let request = ChatRequest::new(messages);
     let reply = client
-        .complete(request)
-        .await
-        .map_err(|_| "语音转写失败，请检查模型和请求接口是否支持音频输入")?;
+        .complete_with_error_mapper(request, None, |error| {
+            let failure = super::diagnostics::ModelFailure::from_api(&error);
+            failure.record(version, "transcription_failed", &[]);
+            failure.message("语音模型")
+        })
+        .await?;
+    super::replay::save(version, "speech_response", || serde_json::json!({"text": reply.text}));
     transcript(&reply.text)
 }
 
@@ -170,7 +184,9 @@ async fn request_transcript(
     key: &str,
     code: &str,
     audio: Vec<u8>,
+    version: super::session::Version,
 ) -> Result<String, String> {
+    use super::diagnostics::ModelFailure;
     let file = reqwest::multipart::Part::bytes(audio)
         .file_name("speech.wav")
         .mime_str("audio/wav")
@@ -180,12 +196,22 @@ async fn request_transcript(
     if !key.is_empty() {
         request = request.bearer_auth(key);
     }
-    let response = request.send().await.map_err(|_| "无法连接语音服务")?;
+    let report = |failure: ModelFailure| {
+        failure.record(version, "transcription_failed", &[]);
+        failure.message("语音转写")
+    };
+    let response = request.send().await.map_err(|error| {
+        let kind = if error.is_timeout() {
+            "transport_timeout"
+        } else if error.is_connect() {
+            "connect"
+        } else {
+            "transport"
+        };
+        report(ModelFailure { kind, status: None })
+    })?;
     if !response.status().is_success() {
-        return Err(format!(
-            "语音转写失败（HTTP {}），请检查模型、接口地址和账号",
-            response.status().as_u16()
-        ));
+        return Err(report(ModelFailure { kind: "http", status: Some(response.status().as_u16()) }));
     }
     let body: serde_json::Value = response.json().await.map_err(|_| "转写结果格式无效")?;
     body["text"].as_str().map(str::to_owned).ok_or_else(|| "没有收到转写文本".into())

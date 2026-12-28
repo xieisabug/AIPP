@@ -233,7 +233,7 @@ pub mod input {
                     let Some(node) = selected else { return Reply::Status("无法核对辅助功能控件，请检查授权") };
                     let id = uuid::Uuid::new_v4().to_string();
                     *target = Some((id.clone(), node.clone()));
-                    Reply::Located { id, name: node.name.clone() }
+                    Reply::Located { id, name: node.name.clone(), aipp: false }
                 }
                 Request::Act(a) => {
                     let Some((id, node)) = target.take() else { return Reply::Status("目标已失效") };

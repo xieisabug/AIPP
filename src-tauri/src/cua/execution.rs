@@ -1,7 +1,7 @@
 //! Verification and task continuation run independently of the audio transport.
 use super::{
-    capture::Frame, commands, input::{Action, Kind, Worker}, session::{Phase, Version},
-    source::Source, tools::{self, ActSpec}, ui_tree, Runtime,
+    capture::Frame, input::Worker, session::{Phase, Version},
+    source::Source, tools::{self, ActSpec}, Runtime,
 };
 use std::{sync::{Arc, atomic::Ordering}, time::{Duration, Instant}};
 use tauri::{AppHandle, Manager};
@@ -121,68 +121,6 @@ pub async fn apply_step(
         settle_after_action(app, version, &frame, submitted, point, Duration::from_millis(settle_ms)).await?
     };
     Ok((summary, next_frame))
-}
-
-pub async fn direct(app: &AppHandle, worker: &Arc<Worker>, version: Version,
-    source: &Source, text: &str) -> Result<Option<String>, String> {
-    let runtime = app.state::<Runtime>();
-    let cmd = if text == "再来一点" {
-        let d = runtime.0.lock().await;
-        d.session.check(version, Phase::Active)?;
-        let live = d.live.as_ref().ok_or("共享已结束")?;
-        let Some((prior, _)) = live.task.recent_scroll.as_ref()
-            .filter(|(_, window)| *window == super::input::foreground()) else {
-            return Ok(None);
-        };
-        let Some(mut cmd) = commands::direct(prior) else { return Ok(None) };
-        cmd.repeat = 1;
-        cmd
-    } else if let Some(cmd) = commands::direct(text) {
-        cmd
-    } else { return Ok(None) };
-    let scroll = matches!(cmd.kind, Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight);
-    restore_target_focus(app, version, source).await?;
-    let mut completed = 0;
-    while completed < cmd.repeat {
-        let frame = current(app, version).await?;
-        let mut target = cmd.target.clone();
-        let point = if let Some(label) = target.take() {
-            let src = source.clone();
-            let bounds = frame.transform.bounds;
-            let kind = cmd.kind;
-            let node = tokio::task::spawn_blocking(move || ui_tree::resolve_target(&src, bounds, &label, Some(kind), None))
-                .await.ok().flatten();
-            // Seamless fallback to Vision LLM if UIA cannot uniquely locate the target!
-            let Some(node) = node else {
-                if completed == 0 {
-                    return Ok(None);
-                }
-                break;
-            };
-            target = Some(node.name);
-            Some(node.center)
-        } else { None };
-        let spec = ActSpec {
-            focus: None,
-            point, target, to_target: None,
-            action: Action { target_id: String::new(), kind: cmd.kind, value: cmd.value.clone(), to: None },
-        };
-        apply_step(app, worker, version, frame, spec, if completed + 1 < cmd.repeat { 120 } else { 350 }).await?;
-        completed += 1;
-        let mut d = runtime.0.lock().await;
-        d.session.check(version, Phase::Active)?;
-        let live = d.live.as_mut().ok_or("共享已结束")?;
-        if scroll {
-            let direction = match cmd.kind {
-                Kind::ScrollLeft => "往左滚",
-                Kind::ScrollRight => "往右滚",
-                Kind::ScrollUp => "往上滚",
-                _ => "往下滚",
-            };
-            live.task.recent_scroll = Some((direction.into(), super::input::foreground()));
-        }
-    }
-    Ok(Some(format!("已完成 {completed} 次{}", cmd.kind.label())))
 }
 
 pub fn foreground_granted(live: &super::live::Live) -> bool {

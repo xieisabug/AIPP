@@ -151,16 +151,25 @@ beforeEach(() => {
     mockInvokeHandler("get_butler_proactive_config", () => ({ enabled: false }));
 });
 
-it("实时协助入口仅随当前总管家和联系人私聊显示，群聊不可发起", async () => {
+it("should show only the live assistance icon first in the left title bar for current private chats", async () => {
+    async function checkCuaEntry() {
+        const entry = await screen.findByRole("button", {name: "实时协助"});
+        expect(entry).toBeVisible();
+        expect(entry).toHaveTextContent(/^$/);
+        expect(entry.querySelector("svg")).toBeTruthy();
+        const titleBar = document.querySelector('[data-aipp-slot="butler-rail-titlebar"]');
+        expect(titleBar?.firstElementChild).toBe(entry);
+        expect(entry.nextElementSibling).toHaveAccessibleName("搜索管家消息");
+    }
     inTauri.mockReturnValue(true);
     mockInvokeHandler("cua_snapshot", () => ({phase:"idle",seq:0}));
     mockInvokeHandler("list_butler_groups", () => [{id:7,name:"测试小组",members:[],typing:[],last_message:null}]);
     render(<ButlerExperimentWindow />);
     await screen.findByText("10", {selector:"output"});
-    expect(await screen.findByTitle("实时协助")).toBeVisible();
+    await checkCuaEntry();
     fireEvent.click(await screen.findByRole("button", {name:/^测试联系人/}));
     await screen.findByText("20", {selector:"output"});
-    expect(await screen.findByTitle("实时协助")).toBeVisible();
+    await checkCuaEntry();
     fireEvent.click(screen.getByRole("button",{name:"群聊"}));
     fireEvent.click(await screen.findByRole("button",{name:/^测试小组/}));
     await screen.findByLabelText("群聊视图");
@@ -181,13 +190,17 @@ it("点击总管家设置时直接请求打开全局设置的总管家页", asyn
 });
 
 it("从设置窗口打开整理阶段后直接查看只读执行记录", async () => {
+    inTauri.mockReturnValue(true);
+    mockInvokeHandler("cua_snapshot", () => ({phase: "idle", seq: 0}));
     mockInvokeHandler("take_notification_destination", () => ({ kind: "proactive_run", id: 77, title: "管家主动整理" }));
     render(<ButlerExperimentWindow />);
     await screen.findByText("77", { selector: "output" });
     expect(screen.getByText("只读")).toBeInTheDocument();
+    expect(screen.queryByTitle("实时协助")).toBeNull();
     expect(screen.getByTitle("返回简洁聊天")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "返回当前会话" }));
     await screen.findByText("10", { selector: "output" });
+    expect(await screen.findByTitle("实时协助")).toBeVisible();
 });
 
 it("主动整理配置在设置窗口保存后更新工作台入口", async () => {

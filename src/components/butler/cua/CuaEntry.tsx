@@ -1,6 +1,6 @@
 import { Checkbox } from "@/components/ui/checkbox";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { AppWindow, ChevronRight, Loader2, Monitor, RefreshCw, ScreenShare } from "lucide-react";
+import { AppWindow, ChevronRight, Loader2, Monitor, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import IconButton from "@/components/IconButton";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -158,16 +158,28 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
     }
 
     return <>
-        <IconButton icon={<><ScreenShare className={idle || !state ? "size-4" : "size-4 text-primary"} />
-            <span className="hidden min-[1180px]:inline text-xs">{idle || !state ? "实时协助" : "协助中"}</span></>}
-            className="shrink-0 min-[1180px]:w-auto min-[1180px]:px-2 gap-1.5" ghost
-            title={title} dataAippSlot="butler-cua" onClick={() => void quickStart()} />
+        <IconButton
+            icon={
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5">
+                    <path d="M3 5.5 16.5 12l-5 1.2 6 6-2.6 2.6-6-6L7.5 20Z"
+                        stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"
+                        fill={idle || !state ? "none" : "currentColor"} />
+                    <path d="M17.5 1c.7 3.7 1.8 4.8 5.5 5.5-3.7.7-4.8 1.8-5.5 5.5-.7-3.7-1.8-4.8-5.5-5.5 3.7-.7 4.8-1.8 5.5-5.5Z"
+                        fill="currentColor" />
+                </svg>
+            }
+            className={idle || !state ? "mr-auto text-muted-foreground hover:text-foreground" : "mr-auto text-primary"}
+            ghost
+            title={title}
+            dataAippSlot="butler-cua"
+            onClick={() => void quickStart()}
+        />
         <Dialog open={open} onOpenChange={changeOpen}>
             <DialogContent className="sm:max-w-[440px] max-h-[88vh] overflow-y-auto rounded-2xl gap-3 p-5">
                 <DialogTitle>{choosing ? "共享什么？" : "实时协助"}</DialogTitle>
                 <DialogDescription>
                     {choosing
-                        ? "开始共享后，画面上会显示助手的独立蓝色指针，仅在提问或执行任务时按需发送当前画面给视觉服务（空闲不发图）。你可随时操作自己的鼠标与助手同屏互动互不干扰；连按两次 Esc 可随时急停。整屏可能包含通知，麦克风默认关闭。"
+                        ? "开始共享后，画面上会显示助手的独立蓝色指针，仅在收到指令后向视觉服务发送悬浮条所在屏幕或所选窗口的画面。你可随时操作自己的鼠标与助手同屏互动互不干扰；连按两次 Esc 可随时急停。整屏可能包含通知，麦克风默认关闭。"
                         : state?.sourceId === "local-test" ? "本机模拟，不录音、不上传画面。" : state?.sourceName}
                 </DialogDescription>
                 {state?.phase === "disconnected" && state.notice && <p role="alert" className="text-sm text-destructive">{state.notice}</p>}
@@ -204,7 +216,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                     </div>
                     {!list && !error && <span role="status">正在读取共享范围…</span>}
                     {monitors.length > 1 && <div className="flex items-center justify-between text-sm">
-                        <span className="text-muted-foreground">{selected ? "悬浮条显示在首选屏幕" : "窗口或显示器"}</span>
+                        <span className="text-muted-foreground">{selected ? "从首选屏开始，只共享悬浮条所在屏" : "窗口或显示器"}</span>
                         <Button type="button" variant="ghost" size="sm" onClick={() => setSelected(selected ? null : [])}>
                             {selected ? "返回单选" : "多选显示器"}
                         </Button>
@@ -224,7 +236,9 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                         </div>
                         <Button disabled={!modelsReady || !selected.length} onClick={() => void run(
                             switching ? "cua_change_source" : "cua_start", selected[0], selected.slice(1)
-                        )}>{selected.length ? `共享选中的 ${selected.length} 块屏幕` : "请选择显示器"}</Button>
+                        )}>{!selected.length ? "请选择显示器"
+                            : selected.length === 1 ? "共享选中的屏幕"
+                            : `在选中的 ${selected.length} 块屏幕间切换`}</Button>
                     </> : <div className="grid min-w-0 gap-2 max-h-[45vh] overflow-y-auto">
                         {list?.sources.map(source => {
                             const demo = source.id === "local-test";

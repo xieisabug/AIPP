@@ -67,13 +67,13 @@ it("should disable real sources when vision model is missing", async () => {
     expect(screen.getByRole("button",{name:/显示器 2/})).toBeDisabled();
 });
 
-it("should start controlling all monitors immediately on click without opening a picker", async () => {
+it("should start on the primary monitor with the other monitors available for switching", async () => {
     const allMonitors = [
         {id:"m1", name:"显示器 1（主屏）", screen:true},
         {id:"m2", name:"显示器 2", screen:true},
     ];
     mockInvokeHandler("cua_list_sources", () => ({sources: [...allMonitors, sources[1]], model, visionModel}));
-    const start = vi.fn(() => ({...active, sourceName:"显示器 1、显示器 2", sourceId:"m1"}));
+    const start = vi.fn(() => ({...active, sourceName:"显示器 1（主屏）", screenCount:2, sourceId:"m1"}));
     mockInvokeHandler("cua_start", start);
     render(<CuaEntry conversationId={10} />);
     fireEvent.click(screen.getByRole("button", {name:"实时协助"}));
@@ -91,7 +91,9 @@ it("should bind switching a disconnected source to the previous version and owne
     const change = vi.fn(() => ({...active, seq:5, sessionId:"2", scopeEpoch:2, sourceId:"screen"}));
     mockInvokeHandler("cua_change_source",change);
     render(<CuaEntry conversationId={10} />);
-    fireEvent.click(await screen.findByRole("button",{name:"返回正在进行的协助"}));
+    const activeEntry = await screen.findByRole("button",{name:"返回正在进行的协助"});
+    expect(activeEntry).toHaveTextContent(/^$/);
+    fireEvent.click(activeEntry);
     fireEvent.click(await screen.findByText("切换共享范围"));
     fireEvent.click(await screen.findByRole("button",{name:/显示器 2/}));
     await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith({
@@ -155,9 +157,11 @@ it("should allow switching monitors via multi-select from an active session", as
     fireEvent.click(await screen.findByText("多选显示器"));
     expect(screen.getByText("请选择显示器")).toBeDisabled();
     expect(screen.queryByText("测试记事本")).toBeNull();
-    for (const i of [3,2,1,2]) fireEvent.click(screen.getByLabelText("屏幕" + i));
+    fireEvent.click(screen.getByLabelText("屏幕3"));
+    expect(screen.getByText("共享选中的屏幕")).toBeEnabled();
+    for (const i of [2,1,2]) fireEvent.click(screen.getByLabelText("屏幕" + i));
     expect(change).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByText("共享选中的 2 块屏幕"));
+    fireEvent.click(screen.getByText("在选中的 2 块屏幕间切换"));
     await waitFor(() => expect(change).toHaveBeenCalledExactlyOnceWith({
         expected:version, sourceId:"m3", additionalSourceIds:["m1"], conversationId:10, duplexModel:"whisper-1%%4", visionModel:"deepseek-vl%%7",
     }));

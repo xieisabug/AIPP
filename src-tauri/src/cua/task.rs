@@ -20,7 +20,6 @@ pub struct Task {
     pub goal: Option<String>,
     pub progress: String,
     pub ledger: Ledger,
-    pub recent_scroll: Option<(String, isize)>,
     pub last_point: Option<(Instant, [i32; 2])>,
     pub hold_until: Option<Instant>,
     pub confirm: Option<PendingConfirm>,
@@ -83,6 +82,7 @@ impl Ledger {
 impl Live {
     pub fn replace_turn(&mut self, version: Version, keep: bool) {
         self.observe.preempt();
+        self.transcribing = false;
         self.observe.queries = 0;
         self.observe.drawing = false;
         self.task.token.cancel();
@@ -116,6 +116,7 @@ impl Desktop {
     pub fn control_task(&mut self, expected: Version, command: Control) -> Result<String, String> {
         self.session.check(expected, Phase::Active)?;
         let live = self.live.as_mut().ok_or("请先开始共享")?;
+        super::replay::save(expected, "control", || serde_json::json!({"command": format!("{command:?}")}));
         match command {
             Control::Progress => return Ok(if live.task.progress.is_empty() {
                 "当前没有执行中的操作".into()
@@ -153,6 +154,14 @@ impl Desktop {
     }
 
     pub fn submit(&mut self, expected: Version, text: &str) -> Result<(), String> {
+        let result = self.route_command(expected, text);
+        super::replay::save(self.session.version, "instruction", || serde_json::json!({
+            "text": text, "from_turn": expected.turn_rev, "error": result.as_ref().err(),
+        }));
+        result
+    }
+
+    fn route_command(&mut self, expected: Version, text: &str) -> Result<(), String> {
         if text.len() > super::TEXT_BYTES { return Err("指令超过内存预算，请分段发送".into()); }
         if let Some(control) = commands::control(text) {
             let notice = self.control_task(expected, control)?;
@@ -163,45 +172,30 @@ impl Desktop {
         self.session.check(expected, Phase::Active)?;
         let live = self.live.as_mut().ok_or("协助已结束")?;
         if live.paused_notice.is_some() { return Err("共享画面已暂停".into()); }
-        let pure_negation = ["不要", "别点", "不许", "不执行"].iter().any(|p| text.starts_with(p))
+        // A direct veto must stop pending input immediately, even while the model is offline.
+        let pure_negation = ["不要点", "别点", "不许点", "不要执行", "不执行", "不要发送", "别发送"]
+            .iter().any(|p| text.starts_with(p))
             && !["，", ",", "然后", "改为", "改成", "直接", "而是", "先"].iter().any(|c| text.contains(c));
         if pure_negation {
             self.control_task(expected, Control::Pause)?;
             self.live.as_mut().unwrap().notice = "已暂停，未执行否定指令".into();
             return Ok(());
         }
-        let drawing_context = !live.drawing.shapes.is_empty() || live.observe.drawing
-            || live.queries.iter().any(|q| matches!(q, tools::VoiceTool::Point(_)));
-        let drawing_ref = ["图形", "箭头", "圆圈", "笔画", "标注", "矩形", "笑脸", "折线"]
-            .iter().any(|word| text.contains(word));
-        let edit = ["改", "换成", "移除", "删掉", "删除", "去掉", "擦"]
-            .iter().any(|word| text.contains(word));
-        let followup = ["再画", "再给它", "给它加", "在图上", "再添", "再加个", "再加一个", "擦掉", "擦除", "把它改", "把刚才画的"]
-            .iter().any(|prefix| text.starts_with(prefix));
-        let adding_to_drawing = drawing_context && commands::direct(text).is_none()
-            && (followup || (drawing_ref && edit) || (text.starts_with("把第") && text.contains("改成") && text.contains('色')));
-        let question = if adding_to_drawing {
-            Some(super::tools::VoiceTool::Point(text.to_owned()))
-        } else {
-            commands::question(text)
-        };
-        if let Some(query) = question {
-            let queued: usize = live.queries.iter().map(tools::VoiceTool::retained_bytes).sum();
-            if queued + query.retained_bytes() > super::TEXT_BYTES { return Err("待处理请求占用内存过多，请稍后再试".into()); }
-            live.queries.push_back(query);
-            live.wake.notify_one();
-            return Ok(());
-        }
-        let keep = live.task.running || live.task.paused || live.task.ledger.pending.is_some();
-        let direct = commands::direct(text).is_some() || text == "再来一点";
-        let goal = if keep && !direct {
-            let previous = live.task.goal.as_deref().unwrap_or("");
+        // Only explicit session controls bypass the model. Preserve the original
+        // request on corrections, even if it was waiting for the first frame.
+        let keep = live.task.running || live.task.queued.is_some()
+            || live.task.paused || live.task.ledger.pending.is_some();
+        let goal = if let Some(previous) = live.task.goal.as_deref().filter(|_| keep) {
             format!("原任务：{previous}。以最新指令为准，先核对已执行的操作。最新指令：{text}")
         } else { text.to_owned() };
         if goal.len() > super::TEXT_BYTES { return Err("任务指令超过内存预算，请结束当前任务后重新发送".into()); }
         let version = self.session.interrupt(expected)?;
         let live = self.live.as_mut().ok_or("协助已结束")?;
         live.replace_turn(version, keep);
+        live.visited.clear();
+        super::replay::save(version, "route", || serde_json::json!({
+            "mode": "model", "inherited": keep, "goal": goal,
+        }));
         live.task.goal = Some(goal.clone());
         live.task.queued = Some(goal);
         live.wake.notify_one();

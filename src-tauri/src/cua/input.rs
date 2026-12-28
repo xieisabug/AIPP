@@ -66,8 +66,12 @@ pub(super) fn hit_window(source: &Source, [x, y]: [i32; 2]) -> Result<isize, &'s
     if hwnd.0.is_null() {
         return Err("目标点没有可命中的窗口");
     }
-    if source::pid(hwnd) == std::process::id() && !source.artifacts.contains(&(hwnd.0 as isize)) {
-        return Err("命中了 AIPP 窗口，请移开悬浮条或切换到目标应用");
+    let pid = source::pid(hwnd);
+    if pid == 0 {
+        return Err("目标窗口已关闭，请重新定位");
+    }
+    if !source::allowed_window(hwnd, pid, &source.aipp_windows) {
+        return Err("目标点位于实时协助控件或受保护的 AIPP 窗口，请移开遮挡后重试");
     }
     if source.window.is_some() && hwnd != source.hwnd() {
         return Err("目标点被其他窗口遮挡，请将共享窗口切到前台");
@@ -94,7 +98,11 @@ impl Worker {
                         Request::Locate(point) => {
                             target = None;
                             unsafe { Target::locate(&source, uia.as_ref(), point, &ticket) }.map(|found| {
-                                let reply = Reply::Located { id: found.id.clone(), name: found.name.clone() };
+                                let reply = Reply::Located {
+                                    id: found.id.clone(),
+                                    name: found.name.clone(),
+                                    aipp: source.aipp_windows.kind(found.root) == Some(source::WindowKind::Workspace),
+                                };
                                 target = Some(found);
                                 reply
                             })
@@ -134,7 +142,7 @@ struct Target {
     root: isize,
     pid: u32,
     /// Process + process birth time of the target window; catches a closed
-    /// and reopened window reusing the same handle. `None` for AIPP artifacts.
+    /// and reopened window reusing the same handle. `None` when process metadata is unavailable.
     identity: Option<(u32, u64)>,
     element: Option<IUIAutomationElement>,
     edit: bool,
@@ -183,11 +191,11 @@ impl Target {
         if !source.includes(point) || !ticket.bounds.contains(point[0], point[1]) {
             return Err("目标不在当前共享画面内");
         }
-        let root = match hit_window(source, point) {
-            Ok(hwnd) => hwnd,
+        let (root, visible_target) = match hit_window(source, point) {
+            Ok(hwnd) => (hwnd, true),
             Err(_) if source.window.is_some() && ticket.foreground_allowed() => {
                 // Single shared window may currently sit behind another window; bring it forward during act().
-                source.handle
+                (source.handle, false)
             }
             Err(reason) => return Err(reason),
         };
@@ -196,13 +204,14 @@ impl Target {
             "hit",
             &[
                 ("foreground", (foreground() == root) as u64),
-                ("artifact", source.artifacts.contains(&root) as u64),
+                ("aipp_window", source.aipp_windows.kind(root).is_some() as u64),
             ],
         );
 
         let mut element = None;
         let mut name = String::new();
-        if let Some(uia) = uia {
+        // Never save a control from the covering window, even if both belong to AIPP.
+        if let Some(uia) = uia.filter(|_| visible_target) {
             if let Ok(el) = uia.ElementFromPoint(POINT { x: point[0], y: point[1] }) {
                 if el.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
                     return Err("密码框需要手动操作");
@@ -236,7 +245,7 @@ impl Target {
             point,
             root,
             pid: source::pid(root_hwnd),
-            identity: source::identity(root_hwnd, &source.artifacts),
+            identity: source::identity(root_hwnd, &source.aipp_windows),
             edit: element.as_ref().is_some_and(|el|
                 el.CurrentControlType().is_ok_and(|kind| kind == UIA_EditControlTypeId)),
             element,
@@ -254,7 +263,7 @@ impl Target {
             return false;
         }
         let same_window = match self.identity {
-            Some(id) => source::identity(root, &source.artifacts) == Some(id),
+            Some(id) => source::identity(root, &source.aipp_windows) == Some(id),
             None => source::pid(root) == self.pid,
         };
         if !same_window || !source.includes(self.point) {

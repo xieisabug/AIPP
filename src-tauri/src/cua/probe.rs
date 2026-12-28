@@ -108,8 +108,9 @@ async fn check(app: &AppHandle) -> Result<(), &'static str> {
     println!("CUA_MODEL_PROBE connected");
     let fixture = fixture()?;
     let root = HWND(fixture.root as _);
-    let artifacts = vec![fixture.root];
-    let owner = super::super::source::identity(root, &artifacts).ok_or("fixture_identity")?;
+    let aipp_windows = super::super::source::AippWindows::default();
+    aipp_windows.replace(vec![(fixture.root, super::super::source::WindowKind::Artifact)]);
+    let owner = super::super::source::identity(root, &aipp_windows).ok_or("fixture_identity")?;
     let source = Source {
         id: "probe".into(),
         name: "probe".into(),
@@ -117,7 +118,7 @@ async fn check(app: &AppHandle) -> Result<(), &'static str> {
         window: Some(owner),
         monitor: None,
         additional: vec![],
-        artifacts,
+        aipp_windows,
         listed: Instant::now(),
     };
     let template = packet_frame(source.bounds().map_err(|_| "fixture_bounds")?)?;

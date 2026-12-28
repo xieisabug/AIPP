@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { useCua, useCuaTheme, type Annotation } from "@/components/butler/cua/useCua";
+import { CuaSpectrum } from "./CuaSpectrum";
+import { cuaProcessing, useCua, useCuaTheme, type Annotation } from "@/components/butler/cua/useCua";
 import { ShineBorder } from "@/components/magicui/shine-border";
 import { DEFAULT_SHINE_BORDER_CONFIG } from "@/utils/shineConfig";
 import { CuaDrawing } from "./CuaDrawing";
@@ -154,6 +155,7 @@ export function Ink({data}: {data: Annotation}) {
 }
 
 function Surface({state, first}: {state: Annotation; first: boolean}) {
+    const processing = cuaProcessing(state);
     const notice = state.notice?.trim() || "";
     const progress = state.progress?.trim() || "";
     const message = state.message?.trim() || "";
@@ -163,12 +165,13 @@ function Surface({state, first}: {state: Annotation; first: boolean}) {
     return <>
         {state && <Ink data={state} />}
         {state?.sourceName && state.phase === "active" && <>
-            <div className={`cua-frame-glow${state.taskRunning ? " is-running" : ""}`}>
+            <div className={`cua-frame-glow${processing ? " is-running" : ""}`}>
                 <ShineBorder
-                    borderWidth={state.taskRunning ? 6 : 5}
-                    duration={state.taskRunning ? 4 : 7}
+                    borderWidth={processing ? 6 : 5}
+                    duration={processing ? 4 : 7}
                     shineColor={DEFAULT_SHINE_BORDER_CONFIG.shineColor}
                 />
+                {state.voice && <CuaSpectrum sessionId={state.sessionId} scopeEpoch={state.scopeEpoch} />}
             </div>
             <span className="cua-sharing">
                 共享中 · {state.sourceName}

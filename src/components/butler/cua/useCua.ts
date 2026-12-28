@@ -93,6 +93,8 @@ export interface CuaCapabilities {
 }
 
 export type CuaControlAction =
+    | "next_screen"
+    | "move_screen"
     | "clear_annotations"
     | "pause"
     | "resume"
@@ -113,11 +115,14 @@ export interface CuaState {
     transcript?: string;
     sourceId: string | null;
     sourceName?: string;
+    screenCount?: number;
     notice?: string;
     message?: string;
     hasAnnotations?: boolean;
     taskPaused?: boolean;
     taskRunning?: boolean;
+    queryRunning?: boolean;
+    transcribing?: boolean;
     viewOnly?: boolean;
     foregroundAllowed?: boolean;
     foregroundNeeded?: boolean;
@@ -125,6 +130,13 @@ export interface CuaState {
     visionCalls?: number;
     progress?: string;
     confirmPrompt?: string | null;
+}
+
+// Include both submitted instructions and independent overlay work.
+export function cuaProcessing(state: CuaState) {
+    return state.phase === "active" && Boolean(
+        (state.voice && state.transcribing) || state.queryRunning || (state.taskRunning && !state.taskPaused)
+    );
 }
 
 export interface Annotation extends CuaState {

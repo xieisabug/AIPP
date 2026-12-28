@@ -55,13 +55,13 @@ async fn test_cua_transcription_api_uses_multipart_and_returns_only_text() {
         .with_body(r#"{"text":"往上翻两页","answer":"点发送"}"#)
         .create();
     let result =
-        request_transcript(&client, &endpoint, "test-key", "whisper-1", wave(&[0; 640])).await;
+        request_transcript(&client, &endpoint, "test-key", "whisper-1", wave(&[0; 640]), Default::default()).await;
     assert_eq!(result.unwrap(), "往上翻两页");
     success.assert();
     drop(success);
     let failure = mockito::mock("POST", path).with_status(429).with_body("private error").create();
     let reason =
-        request_transcript(&client, &endpoint, "", "whisper-1", wave(&[0; 640])).await.unwrap_err();
+        request_transcript(&client, &endpoint, "", "whisper-1", wave(&[0; 640]), Default::default()).await.unwrap_err();
     assert!(reason.contains("429") && !reason.contains("private error"));
     failure.assert();
 }

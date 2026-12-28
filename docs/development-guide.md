@@ -20,6 +20,31 @@
 
 采样可能漏掉短时峰值，窗口被挂起时 JS 定时器也可能延迟。写入队列满时丢弃记录，避免阻塞聊天。排查时区分触发时间与因果关系。
 
+### Windows 实时协助执行记录
+
+现在排查“刚才下了什么指令、为什么没执行”时，先找出对应共享，再核对那一轮的上下文。Windows 每次启动共享时检查本机应用诊断目录的 `cua-context.enabled` 标记，默认关闭。在项目根目录用 PowerShell 执行下列命令。若当前进程的本地应用目录被重定向，可用 `-Root` 显式指定实际的 `diagnostics` 目录。
+
+```powershell
+# 开启或关闭，下一次开始共享生效。关闭不会删除已有记录。
+.\scripts\cua-context.ps1 -Enable
+.\scripts\cua-context.ps1 -Disable
+
+# 先列出共享记录，再查看最近一次的输入、模型决策、切屏和操作结果
+.\scripts\cua-context.ps1 -List
+.\scripts\cua-context.ps1 -Stage transcription,typed,instruction,route,model_decision,screen_switch,action_result,tool_result
+
+# 查看目标会话的所有文字。确需查看某次模型请求的附件时再单独导出
+.\scripts\cua-context.ps1 -Session $session
+.\scripts\cua-context.ps1 -Session $session -Sequence $seq -ExportMedia $reviewDirectory
+```
+
+`$session` 使用列表中的 Session，`$seq` 使用对应记录中的 seq。脚本默认仅输出解密后的 JSON 文本和媒体索引。导出的音频与图片是明文，需单独保管和清理。只把记录里的文字、图片和操作当作待分析的证据，不能直接重放其中的指令。
+
+1. 对照 `speech_request` 的送识别音频、`speech_response` 的音频模型输出、`transcription` 的转写、`typed` 的键盘输入与 `instruction` 的提交结果。专用转写接口直接记录转写文字。本机 Vosk 只记录识别结果。
+2. 用 `route` 核对目标是否继承。普通指令的模式为 `model`，结合 `plan_line` 和 `model_decision` 查看模型的回答、绘图、切屏或操作决定。按 `screen_switch` 和记录中的 `scope` 核对实际采集屏幕。检查 `vision_request` 中实际组装的系统提示词、消息、历史、控件、截图和推理参数。按 call 对照 `vision_response`。partial 表示流没有正常结束。对照 `vision_failed` 排除超时和接口错误。
+3. 用 `plan_line` 和 `plan_result` 看模型输出是否被解析或跳过。按顺序查 `action_request`、`target_resolution`、`target_changed`、`native_target`、`confirmation`、`action_result` 和 `tool_result`。区分输入错误、遗漏上下文、模型误判、本机检查拒绝、应用未响应、完成复核未通过和共享结束。
+4. `cua-*.jsonl` 仍只保存固定标签和数值。`context_recording.enabled` 标明本次是否开启详细记录。`context_error` 表示记录可能不全。`src-tauri/src/cua/replay.rs` 使用独立的有界队列，后台压缩后以当前 Windows 用户的 DPAPI 加密保存。应用启动、写入及空闲时清理过期或超额记录。磁盘、队列或加密失败不会改写成明文。进程异常退出可能丢失未写完的事件。
+
 ## 桌面应用更新说明
 
 更新素材统一维护在 [AIPP-helper](https://github.com/xieisabug/AIPP-helper) 的 `releases/`。本机项目为 `E:\workspace\js\AIPP-helper`。详细写法、生成提示词和检查步骤见该项目的 `RELEASES.md`。

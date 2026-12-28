@@ -1,12 +1,13 @@
 //! One microphone feeds either the selected transcription service or local Vosk.
 //! Audio is held in memory only and is never played back.
 use super::{
+    diagnostics as diag,
     session::{Phase, Version},
     Runtime,
 };
 use crate::modelbest::audio::Audio;
 use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, EventTarget, Manager};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -29,37 +30,11 @@ while True:
         print(r.PartialResult().replace('\n',' '), flush=True)
 "#;
 
-#[derive(Default)]
-struct Utterance {
-    candidate: String,
-    consumed: Option<String>,
-}
-
-impl Utterance {
-    fn update(&mut self, text: &str, complete: bool) -> Option<String> {
-        let text = text.replace(' ', "");
-        if complete {
-            let prefix = self.consumed.take();
-            self.candidate.clear();
-            let remaining = match prefix {
-                Some(prefix) => text.strip_prefix(&prefix)?.strip_prefix("然后")?,
-                None => &text,
-            };
-            return (!remaining.is_empty()).then(|| remaining.to_owned());
-        }
-        let (first, _) = text.split_once("然后")?;
-        if self.consumed.is_some()
-            || !matches!(first, "往下翻一页" | "往上翻一页" | "往下滚" | "往上滚")
-        {
-            return None;
-        }
-        if self.candidate != first {
-            self.candidate = first.into();
-            return None;
-        }
-        self.consumed = Some(first.into());
-        Some(first.into())
-    }
+// Local recognition may repeat or revise partial results. Dispatch the
+// complete utterance once so the model sees both clauses of a request.
+fn local_command(text: &str, complete: bool) -> Option<String> {
+    if !complete || text.trim().is_empty() { return None; }
+    Some(text.replace(' ', ""))
 }
 
 pub fn local_available() -> bool {
@@ -109,9 +84,12 @@ pub(super) fn same_mic(d: &super::Desktop, version: Version, mic: &std::sync::We
             .is_some_and(|a| std::sync::Weak::ptr_eq(&Arc::downgrade(a), mic))
 }
 
-// 16 kHz mono, 20 ms frames. Keep 160 ms before speech and wait 380 ms for
-// the end. Discard an overlong utterance in full rather than act on a fragment.
+// 16 kHz mono. Allow a breath between clauses without submitting the first half.
+const FRAME_MS: usize = 20;
 const FRAME_BYTES: usize = 640;
+const MIN_SPEECH_FRAMES: usize = 120 / FRAME_MS;
+const END_SILENCE_FRAMES: usize = 1100 / FRAME_MS;
+const PRE_ROLL_FRAMES: usize = 160 / FRAME_MS;
 const PCM_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Default)]
 struct Segment {
@@ -142,12 +120,12 @@ impl Segment {
         } else {
             self.quiet += 1;
         }
-        if self.voiced < 4 && self.quiet >= 4 {
+        if self.voiced < MIN_SPEECH_FRAMES && self.quiet >= 4 {
             self.voiced = 0;
             self.quiet = 0;
-            self.data.drain(..self.data.len().saturating_sub(8 * FRAME_BYTES));
+            self.data.drain(..self.data.len().saturating_sub(PRE_ROLL_FRAMES * FRAME_BYTES));
         }
-        if self.quiet < 19 {
+        if self.quiet < END_SILENCE_FRAMES {
             return None;
         }
         let utterance = std::mem::take(self);
@@ -157,6 +135,49 @@ impl Segment {
             Ok(utterance.data)
         })
     }
+}
+
+// Read the same 16 kHz PCM as transcription. A second consumer could
+// find the microphone ring empty just after the transcription cursor advances.
+fn spectrum(pcm: &[u8]) -> [f32; 16] {
+    let mut bands = [0.0; 16];
+    let Some(frame) = pcm.last_chunk::<FRAME_BYTES>() else { return bands };
+    let samples: [f32; 320] = std::array::from_fn(|i| {
+        f32::from(i16::from_le_bytes([frame[2 * i], frame[2 * i + 1]])) / 32768.0
+    });
+    let power: f32 = samples.iter().map(|x| x * x).sum();
+    if power < 320.0 * (300.0_f32 / 32768.0).powi(2) {
+        return bands;
+    }
+    // Goertzel bins, 50 Hz apart. Group wider bands at higher frequencies.
+    let mut start = 2;
+    for (band, end) in bands.iter_mut().zip([3, 4, 5, 6, 8, 10, 13, 16, 20, 25, 32, 40, 50, 64, 84, 120]) {
+        let mut energy = 0.0_f32;
+        for bin in start..end {
+            let coeff = 2.0 * (std::f32::consts::TAU * bin as f32 / 320.0).cos();
+            let (mut prev, mut prev2) = (0.0, 0.0);
+            for x in &samples {
+                let next = x + coeff * prev - prev2;
+                prev2 = prev;
+                prev = next;
+            }
+            energy += prev * prev + prev2 * prev2 - coeff * prev * prev2;
+        }
+        *band = (energy.max(0.0).sqrt() / 16.0).sqrt().min(1.0);
+        start = end;
+    }
+    bands
+}
+
+fn publish_spectrum(app: &AppHandle, version: Version, pcm: &[u8]) {
+    let bands = spectrum(pcm);
+    if bands.iter().all(|&level| level == 0.0) { return; }
+    let payload = serde_json::json!({
+        "sessionId": version.session_id.to_string(), "scopeEpoch": version.scope_epoch, "bands": bands,
+    });
+    let _ = app.emit_filter("cua:level", payload, |target| {
+        matches!(target, EventTarget::WebviewWindow { label } if super::is_overlay_label(label))
+    });
 }
 
 async fn remote(
@@ -170,7 +191,7 @@ async fn remote(
     let mut tick = tokio::time::interval(Duration::from_millis(40));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // Build only a local HTTP client, with no request or microphone data. An utterance
-    // is still sent exactly once, after the original 380 ms silence boundary.
+    // is sent only after the full silence interval.
     let prepared = if model.transcription {
         let app = app.clone();
         tokio::task::spawn_blocking(move || super::voice::prepare_http(&app)).await.ok().flatten()
@@ -203,22 +224,49 @@ async fn remote(
                 let end = bytes.len() / FRAME_BYTES * FRAME_BYTES;
                 for frame in bytes[..end].chunks_exact(FRAME_BYTES) {
                     let complete = segment.push(frame);
-                    if segment.voiced == 4 && segment.quiet == 0 {
-                        // A fresh utterance supersedes a slow unfinished recognition.
-                        pending = None;
+                    if segment.voiced == MIN_SPEECH_FRAMES && segment.quiet == 0 && pending.take().is_some() {
+                        diag::record(current, "transcription_superseded", &[]);
                     }
                     if let Some(clip) = complete {
                         let (app, model, http) = (app.clone(), model.clone(), prepared.clone());
                         pending = Some(Box::pin(async move {
                             let pcm = clip?;
-                            tokio::time::timeout(Duration::from_secs(12), super::voice::transcribe(&app, &model, &pcm, http))
-                                .await.map_err(|_| "语音转写超时，请重试")?
+                            diag::record(current, "transcription_sent", &[
+                                ("audio_ms", (pcm.len() / FRAME_BYTES * FRAME_MS) as u64),
+                                ("silence_ms", (END_SILENCE_FRAMES * FRAME_MS) as u64),
+                            ]);
+                            let started = std::time::Instant::now();
+                            let result = tokio::time::timeout(Duration::from_secs(12),
+                                super::voice::transcribe(&app, &model, &pcm, http, current)).await;
+                            let outcome = match &result {
+                                Err(_) => "timeout",
+                                Ok(Err(_)) => "failed",
+                                Ok(Ok(text)) if text.trim().is_empty() => "empty",
+                                Ok(Ok(text)) if text.len() > super::TEXT_BYTES => "too_long",
+                                Ok(Ok(_)) => "recognized",
+                            };
+                            super::replay::save(current, "transcription", || serde_json::json!({
+                                "status": outcome,
+                                "text": result.as_ref().ok().and_then(|r| r.as_ref().ok()),
+                            }));
+                            diag::timed(current, "transcription_finished", outcome, started);
+                            result.map_err(|_| "语音转写超时，请重试")?
                         }));
                     }
                 }
+                let last_frame = bytes[..end].last_chunk::<FRAME_BYTES>().copied();
                 bytes.drain(..end);
-                if segment.voiced >= 4 || pending.is_some() {
+                if segment.voiced >= MIN_SPEECH_FRAMES || pending.is_some() {
                     live.task.hold_until = Some(std::time::Instant::now() + Duration::from_millis(200));
+                }
+                if live.transcribing != pending.is_some() {
+                    live.transcribing = pending.is_some();
+                    d.session.seq += 1;
+                    d.publish(app);
+                }
+                drop(d);
+                if let Some(frame) = last_frame {
+                    publish_spectrum(app, current, &frame);
                 }
             }
             reply = async { pending.as_mut().unwrap().await }, if pending.is_some() => {
@@ -227,6 +275,7 @@ async fn remote(
                 if !same_mic(&d, version, mic) { return; }
                 if d.session.version != origin || d.live.as_ref().unwrap().paused_notice.is_some() { continue; }
                 let live = d.live.as_mut().unwrap();
+                live.transcribing = false;
                 live.task.hold_until = None;
                 match reply {
                     Ok(text) if !text.trim().is_empty() && text.len() <= super::TEXT_BYTES => {
@@ -236,7 +285,8 @@ async fn remote(
                         }
                         origin = d.session.version;
                     }
-                    Ok(_) => live.notice = "没有识别到完整指令，未执行".into(),
+                    Ok(text) if text.trim().is_empty() => live.notice = "没有识别到完整指令，未执行".into(),
+                    Ok(_) => live.notice = "语音指令过长，请分句说".into(),
                     Err(reason) => live.notice = reason,
                 }
                 d.session.seq += 1;
@@ -272,7 +322,6 @@ async fn recognize(
     let mut cursor = 0;
     let mut tick = tokio::time::interval(Duration::from_millis(40));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut utterance = Utterance::default();
     let mut origin = None;
     let mut ready = false;
     let runtime = app.state::<Runtime>();
@@ -283,6 +332,12 @@ async fn recognize(
                 if !ready { continue; }
                 let samples = current.speech_samples(&mut cursor);
                 drop(current);
+                let scope = {
+                    let d = runtime.0.lock().await;
+                    if !same_mic(&d, version, audio) { return None; }
+                    d.session.version
+                };
+                publish_spectrum(app, scope, &samples);
                 tokio::time::timeout(Duration::from_millis(400), input.write_all(&samples)).await.ok()?.ok()?;
             }
             line = lines.next_line() => {
@@ -304,13 +359,14 @@ async fn recognize(
                 if !text.is_empty() { origin.get_or_insert(current); }
                 let valid = origin == Some(current);
                 if complete { origin = None; }
-                let Some(command) = utterance.update(text, complete) else { continue };
+                let Some(command) = local_command(text, complete) else { continue };
                 if !valid || live.paused_notice.is_some() { continue; }
+                super::replay::save(current, "transcription", || serde_json::json!({
+                    "status": "local", "text": command, "complete": complete,
+                }));
                 live.transcript = command.clone();
                 if let Err(reason) = d.submit(current, &command) {
                     d.live.as_mut().unwrap().notice = reason;
-                } else if !complete {
-                    origin = Some(d.session.version);
                 }
                 d.session.seq += 1;
                 d.publish(app);

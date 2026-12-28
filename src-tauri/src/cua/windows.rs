@@ -16,6 +16,16 @@ use windows_sys::Win32::{
     },
 };
 
+#[cfg(windows)]
+pub(crate) fn workspace_handles(app: &AppHandle) -> Vec<(isize, super::source::WindowKind)> {
+    app.webview_windows().into_iter()
+        .filter_map(|(label, window)| {
+            let kind = super::source::window_kind(&label)?;
+            Some((window.hwnd().ok()?.0 as isize, kind))
+        })
+        .collect()
+}
+
 fn get(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
     app.get_webview_window(label).ok_or_else(|| format!("实时协助窗口 {label} 已关闭"))
 }

@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { ShineBorder } from "@/components/magicui/shine-border";
+import { DEFAULT_SHINE_BORDER_CONFIG } from "@/utils/shineConfig";
 import {
     Check,
     Eraser,
     Keyboard,
     Mic,
+    Monitor,
     MonitorOff,
     MicOff,
     Pause,
@@ -26,6 +28,7 @@ import {
     type PointerEvent,
 } from "react";
 import {
+    cuaProcessing,
     expected,
     useCua,
     useCuaTheme,
@@ -35,7 +38,6 @@ import {
 import "./cua.css";
 
 export const BAR_MIN_WIDTH = 56;
-const wave = [9, 17, 24, 14, 27, 19, 11, 22, 29, 18, 10, 16, 8];
 
 export function clampBarWidth(width: number): number {
     if (!Number.isFinite(width)) return BAR_MIN_WIDTH;
@@ -89,6 +91,7 @@ export function estimateBarWidth(params: {
     taskRunning?: boolean;
     taskPaused?: boolean;
     hasAnnotations?: boolean;
+    multipleScreens?: boolean;
     confirmPrompt?: string | null;
     statusLabel: string;
     recoverText: string;
@@ -106,7 +109,8 @@ export function estimateBarWidth(params: {
         return BAR_MIN_WIDTH;
     }
     const parts: number[] = [];
-    parts.push(params.live ? 108 : 40);
+    parts.push(40);
+    if (params.multipleScreens) parts.push(36);
     parts.push(params.promptOpen ? 300 : 36);
     if (params.hasAnnotations) parts.push(36);
     if (params.confirmPrompt) {
@@ -156,10 +160,11 @@ export default function CuaBarWindow() {
     useCuaTheme();
     const { state, accept, error, setError, retry } = useCua();
     const pending = useRef(false);
+    const screenDrag = useRef<{x: number; y: number} | null>(null);
+    const suppressClick = useRef(false);
     const inputRef = useRef<HTMLInputElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
 
-    const [level, setLevel] = useState(0);
     const [promptOpen, setPromptOpen] = useState(false);
     const [draft, setDraft] = useState("");
     const [busy, setBusy] = useState(false);
@@ -169,6 +174,7 @@ export default function CuaBarWindow() {
     const live = state?.voice === true;
     const connecting = state?.phase === "connecting";
     const active = state?.phase === "active";
+    const processing = state && cuaProcessing(state);
     const taskPaused = state?.taskPaused === true;
     const taskRunning = state?.taskRunning === true;
     const foregroundAllowed = state?.foregroundAllowed === true;
@@ -188,15 +194,6 @@ export default function CuaBarWindow() {
         }
     }, [promptOpen]);
 
-    useEffect(() => {
-        if (!live || !state?.sourceName) return;
-        let closed = false;
-        const listen = getCurrentWebviewWindow().listen<{ sessionId: string; level: number }>("cua:level", ({ payload }) => {
-            if (!closed && payload.sessionId === state.sessionId) setLevel(payload.level);
-        });
-        return () => { closed = true; void listen.then(off => off()); };
-    }, [live, state?.sessionId, state?.sourceName]);
-
     const fallbackWidth = estimateBarWidth({
         phase: state?.phase,
         hasError: Boolean(error),
@@ -207,6 +204,7 @@ export default function CuaBarWindow() {
         taskRunning,
         taskPaused,
         hasAnnotations: state?.hasAnnotations,
+        multipleScreens: (state?.screenCount ?? 0) > 1,
         confirmPrompt,
         statusLabel: "",
         recoverText,
@@ -263,6 +261,7 @@ export default function CuaBarWindow() {
         taskRunning,
         taskPaused,
         state?.hasAnnotations,
+        state?.screenCount,
         confirmPrompt,
         foregroundAllowed,
         foregroundNeeded,
@@ -376,20 +375,15 @@ export default function CuaBarWindow() {
                     </div>
                 </div>
             ) : active && (
-                <div className="cua-bar" data-open={promptOpen ? "true" : "false"} role="group" aria-label="实时协助">
+                <div className="cua-bar" data-open={promptOpen ? "true" : "false"} role="group" aria-label="实时协助" aria-busy={processing}>
+                    {processing && <ShineBorder
+                        className="cua-bar-shine"
+                        shineColor={DEFAULT_SHINE_BORDER_CONFIG.shineColor}
+                        borderWidth={3}
+                        duration={2.6}
+                    />}
                     <div ref={contentRef} className="cua-bar-inner">
-                        {live ? (
-                            <div className="cua-wave" role="status" aria-label={state.sourceName ? "语音中" : "模拟语音中"}>
-                                {wave.map((height, i) => (
-                                    <i
-                                        key={i}
-                                        style={state.sourceName
-                                            ? { height: Math.max(3, height * level), animation: "none", transition: "height 70ms" }
-                                            : { height, animationDelay: -(i * 317 % 920) + "ms" }}
-                                    />
-                                ))}
-                            </div>
-                        ) : (
+                        {!live && (
                             <button
                                 type="button"
                                 aria-label="开始语音"
@@ -404,6 +398,36 @@ export default function CuaBarWindow() {
                         )}
                         {stopVoice}
 
+                        {(state.screenCount ?? 0) > 1 && (
+                            <button
+                                type="button"
+                                className="cua-tool cua-switch-screen"
+                                aria-label="切换屏幕"
+                                title="点击切换到下一屏，或拖到目标屏幕后松开"
+                                disabled={busy || !!confirmPrompt}
+                                onMouseDown={e => e.preventDefault()}
+                                onPointerDown={e => {
+                                    if (e.button !== 0) return;
+                                    suppressClick.current = false;
+                                    screenDrag.current = {x: e.clientX, y: e.clientY};
+                                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                                }}
+                                onPointerCancel={() => { screenDrag.current = null; }}
+                                onPointerUp={e => {
+                                    const start = screenDrag.current;
+                                    screenDrag.current = null;
+                                    if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) < 5) return;
+                                    suppressClick.current = true;
+                                    void control("move_screen");
+                                }}
+                                onClick={e => {
+                                    if (!suppressClick.current || e.detail === 0) void control("next_screen");
+                                    suppressClick.current = false;
+                                }}
+                            >
+                                <Monitor size={17} />
+                            </button>
+                        )}
                         {promptOpen ? (
                             <form className="cua-prompt" onSubmit={e => void submitText(e)}>
                                 <input
@@ -454,7 +478,7 @@ export default function CuaBarWindow() {
                                 type="button"
                                 className="cua-tool"
                                 aria-label="清空标注"
-                                title="清空所有屏幕绘图和标注"
+                                title="清空当前屏幕绘图和标注"
                                 disabled={busy}
                                 {...noFocusProps()}
                                 onClick={() => void control("clear_annotations")}

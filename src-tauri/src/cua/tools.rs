@@ -422,6 +422,28 @@ pub async fn execute_act(
     worker: Arc<Worker>,
     version: Version,
     frame: Arc<Frame>,
+    spec: ActSpec,
+) -> Result<String, &'static str> {
+    super::replay::save(version, "action_request", || {
+        let b = frame.transform.bounds;
+        json!({
+            "kind": spec.action.kind, "value": spec.action.value,
+            "target": spec.target, "to_target": spec.to_target,
+            "point": spec.point, "to": spec.action.to,
+            "bounds": [b.x, b.y, b.width, b.height],
+        })
+    });
+    // Capture every exit, including checks before the native worker sees a request.
+    let result = execute_checked(app, worker, version, frame, spec).await;
+    super::replay::save(version, "action_result", || json!({"result": result}));
+    result
+}
+
+async fn execute_checked(
+    app: AppHandle,
+    worker: Arc<Worker>,
+    version: Version,
+    frame: Arc<Frame>,
     mut spec: ActSpec,
 ) -> Result<String, &'static str> {
     let runtime = app.state::<Runtime>();
@@ -503,6 +525,12 @@ pub async fn execute_act(
     .await
     .unwrap_or_default();
 
+    super::replay::save(version, "target_resolution", || json!({
+        "point": resolved_point, "to": resolved_to, "name": resolved_name,
+        "exact": exact, "exact_to": exact_to, "implicit_focus": implicit,
+        "included": resolved_point.map(|pt| source.includes(pt)),
+        "to_included": resolved_to.map(|pt| source.includes(pt)),
+    }));
     let point = match resolved_point {
         Some(p) => p,
         None => {
@@ -529,8 +557,12 @@ pub async fn execute_act(
     let point_frame = if exact { &located_frame } else { &frame };
     let end_frame = if exact_to { &located_frame } else { &frame };
     let check_point = hint_pt.is_some() || spec.target.is_some();
-    if (check_point && !point_frame.stable_at(&located_frame, point))
-        || spec.action.to.is_some_and(|to| !end_frame.stable_at(&located_frame, to)) {
+    let changed = check_point && !point_frame.stable_at(&located_frame, point);
+    let end_changed = spec.action.to.is_some_and(|to| !end_frame.stable_at(&located_frame, to));
+    if changed || end_changed {
+        super::replay::save(version, "target_changed", || json!({
+            "check": "before_locate", "point_changed": changed, "end_changed": end_changed,
+        }));
         finish_step(&app, ticket.version, false, Some(TARGET_CHANGED)).await;
         return Err(TARGET_CHANGED);
     }
@@ -547,8 +579,8 @@ pub async fn execute_act(
             ("uia_snapped", (!resolved_name.is_empty()) as u64),
         ],
     );
-    let (id, uia_name) = match worker.request(Request::Locate(point), ticket.clone()).await {
-        Reply::Located { id, name } => (id, name),
+    let (id, uia_name, aipp) = match worker.request(Request::Locate(point), ticket.clone()).await {
+        Reply::Located { id, name, aipp } => (id, name, aipp),
         Reply::Status(status) => {
             finish_step(&app, ticket.version, false, Some(status)).await;
             diag::status(ticket.version, "locate_failed", status);
@@ -560,6 +592,7 @@ pub async fn execute_act(
         }
     };
     diag::record(ticket.version, "located", &[("elapsed_ms", started.elapsed().as_millis() as u64)]);
+    let confirm_aipp = aipp && input::needs_aipp_confirmation(&spec.action, &uia_name);
     let display_name = if !uia_name.is_empty() { uia_name } else { resolved_name };
     spec.action.target_id = id;
     if !input::valid_args(&spec.action) {
@@ -567,10 +600,14 @@ pub async fn execute_act(
         return Err("操作参数无效");
     }
     let sensitive = input::is_sensitive(&spec.action, &display_name);
-    if sensitive {
+    super::replay::save(version, "native_target", || json!({
+        "name": display_name, "sensitive": sensitive, "aipp": aipp, "confirm_aipp": confirm_aipp,
+    }));
+    if sensitive || confirm_aipp {
         // Instead of hard-killing the task, ask the user for a 1-click inline confirmation on the bar.
         let desc = format_action_desc(kind, &display_name, spec.action.value.as_deref(), point);
         let approved = request_inline_confirm(&app, ticket.version, desc).await;
+        super::replay::save(version, "confirmation", || json!({"decision": approved}));
         match approved {
             Ok(true) => {}
             Ok(false) => {
@@ -609,6 +646,7 @@ pub async fn execute_act(
         tokio::time::sleep(duration.min(Duration::from_millis(40))).await;
     }
     if implicit && spec.focus.is_some() && Focus::read(&source).await != spec.focus {
+        super::replay::save(version, "target_changed", || json!({"check": "keyboard_focus"}));
         finish_step(&app, ticket.version, false, Some(TARGET_CHANGED)).await;
         return Err(TARGET_CHANGED);
     }
@@ -629,6 +667,7 @@ pub async fn execute_act(
         if live.current.as_ref().is_none_or(|now| now.transform != frame.transform
             || ((sensitive || check_point) && !point_frame.stable_at(now, point))
             || drag_end.is_some_and(|to| !end_frame.stable_at(now, to))) {
+            super::replay::save(version, "target_changed", || json!({"check": "before_input"}));
             live.sequence.finish(false);
             return Err(TARGET_CHANGED);
         }

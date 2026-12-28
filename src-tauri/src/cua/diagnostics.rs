@@ -17,12 +17,99 @@ fn event(version: Version, stage: &'static str, reason: Option<&'static str>, me
     row
 }
 
+fn emit(version: Version, stage: &'static str, row: Value) {
+    // The encrypted archive can mirror public metrics, never the other way around.
+    if !matches!(stage, "context_error" | "speech_detected") {
+        super::replay::save(version, stage, || row.clone());
+    }
+    crate::memory_diagnostics::record(row);
+}
+
 pub(crate) fn record(version: Version, stage: &'static str, metrics: &[(&'static str, u64)]) {
-    crate::memory_diagnostics::record(event(version, stage, None, metrics));
+    emit(version, stage, event(version, stage, None, metrics));
 }
 
 pub(super) fn status(version: Version, stage: &'static str, reason: &'static str) {
-    crate::memory_diagnostics::record(event(version, stage, Some(reason), &[]));
+    emit(version, stage, event(version, stage, Some(reason), &[]));
+}
+
+pub(super) fn timed(version: Version, stage: &'static str, reason: &'static str, start: std::time::Instant) {
+    emit(version, stage, event(version, stage, Some(reason), &[
+        ("elapsed_ms", start.elapsed().as_millis() as u64),
+    ]));
+}
+
+// Extract structured fields before genai formats its error with URLs, bodies or request payloads.
+#[derive(Clone, Copy)]
+pub(super) struct ModelFailure {
+    pub kind: &'static str,
+    pub status: Option<u16>,
+}
+
+impl ModelFailure {
+    pub fn from_api(error: &genai::Error) -> Self {
+        use genai::{webc, Error};
+        if let Error::StreamResponseNotSse { status, .. } = error {
+            return Self { kind: "not_sse", status: Some(status.as_u16()) };
+        }
+        if let Some(status) = error.status() {
+            return Self { kind: "http", status: Some(status.as_u16()) };
+        }
+        let kind = match error {
+            Error::WebModelCall { webc_error, .. } | Error::WebAdapterCall { webc_error, .. } => {
+                match webc_error {
+                    webc::Error::Reqwest(e) if e.is_timeout() => "transport_timeout",
+                    webc::Error::Reqwest(e) if e.is_connect() => "connect",
+                    webc::Error::Reqwest(_) => "transport",
+                    _ => "response_format",
+                }
+            }
+            Error::WebStream { .. } => "stream_interrupted",
+            Error::StreamParse { .. } | Error::ChatResponseGeneration { .. } => "response_format",
+            Error::ChatResponse { .. } => "provider_event",
+            _ => "model_request",
+        };
+        Self { kind, status: None }
+    }
+
+    fn row(&self, version: Version, stage: &'static str, metrics: &[(&'static str, u64)]) -> Value {
+        let mut row = event(version, stage, Some(self.kind), metrics);
+        if let Some(status) = self.status {
+            row["http_status"] = json!(status);
+        }
+        row
+    }
+
+    pub fn record(&self, version: Version, stage: &'static str, metrics: &[(&'static str, u64)]) {
+        emit(version, stage, self.row(version, stage, metrics));
+    }
+
+    pub fn message(&self, model: &str) -> String {
+        if self.kind == "not_sse" {
+            return format!("{model}返回的不是事件流（HTTP {}），请检查接口的流式响应设置", self.status.unwrap_or_default());
+        }
+        if let Some(code) = self.status {
+            let hint = match code {
+                401 | 403 => "请检查账号认证和模型权限",
+                413 => "请求过大，请缩小共享范围或缩短语音",
+                429 => "请检查限流和剩余额度",
+                408 | 504 => "服务端等待超时，请稍后重试",
+                500..=599 => "服务端暂时不可用，请稍后重试",
+                _ => "请检查模型和接口设置",
+            };
+            return format!("{model}请求失败（HTTP {code}），{hint}");
+        }
+        let cause = match self.kind {
+            "connect" => "连接失败，请检查网络和接口地址",
+            "transport_timeout" => "网络请求超时",
+            "transport" => "网络传输失败",
+            "stream_interrupted" => "响应流中断，请核对已执行的操作",
+            "response_format" => "响应格式无法解析",
+            "provider_event" => "在响应流中返回了错误",
+            _ => "请求失败，未收到 HTTP 状态码",
+        };
+        format!("{model}{cause}")
+    }
 }
 
 pub(super) fn received(version: Version, packet: &Value) {

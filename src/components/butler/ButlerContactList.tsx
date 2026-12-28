@@ -70,6 +70,7 @@ interface Props {
     onPrefetch?: (assistant?: AssistantListItem) => void;
     /** 打开管家消息搜索（与 ChatUI 搜索一致，范围限定为管家模式产生的消息） */
     onSearch: () => void;
+    cuaEntry?: ReactNode;
     /** 打开总管家设置。入口在联系人列表左上角（macOS 由窗口放到侧栏底部）。 */
     onOpenSettings: () => void;
     /** 打开主动整理（跟进事项与整理手记）。只在主动整理已开启时传入，不传则不显示入口。 */
@@ -91,7 +92,7 @@ function groupUnread(group: ButlerGroupSummary, selected: boolean) {
 
 /**
  * 侧栏图标按钮样式：移动端沿用描边圆钮；桌面统一布局下按钮在标题栏行里，用无边框图标，
- * 像系统标题栏工具按钮一样轻，且 3 个按钮在最窄侧栏（200px）也不压到 macOS 红黄绿按钮。
+ * 标题栏空间不足时等比收窄按钮，给 macOS 红黄绿按钮保留空间。
  */
 function railIconButtonProps(titleBarLayout: boolean) {
     return titleBarLayout
@@ -132,7 +133,7 @@ export function ButlerAppActions({ ready, onOpenSettings, onOpenProactive, onOpe
     </>;
 }
 
-export default function ButlerContactList({chief, mainConversationId, contacts, selected, focused, ready, previews, plugins, error, onRefresh, onSelect, onPrefetch, onSearch, onOpenSettings, onOpenProactive, onAssistantAction,
+export default function ButlerContactList({chief, mainConversationId, contacts, selected, focused, ready, previews, plugins, error, onRefresh, onSelect, onPrefetch, onSearch, cuaEntry, onOpenSettings, onOpenProactive, onAssistantAction,
     groups, selectedGroup, onSelectGroup, onCreateGroup, onDeleteGroup, activity}: Props) {
     const titleBarLayout = useWindowTitleBarLayout();
     const framelessTitleBar = useFramelessTitleBar();
@@ -327,7 +328,10 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
     return <>
         {titleBarLayout
             // 桌面统一布局：列表操作放在标题栏行（macOS 与红黄绿按钮同排）；设置类入口由窗口放到侧栏底部（ButlerAppActions）
-            ? <WindowTitleBar data-aipp-slot="butler-rail-titlebar">{listActions}</WindowTitleBar>
+            ? <WindowTitleBar data-aipp-slot="butler-rail-titlebar" className="[&>button]:shrink">
+                {cuaEntry}
+                {listActions}
+            </WindowTitleBar>
             : <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-1.5 px-3 py-1">
                 <div className="flex items-center gap-1.5">
                     <ButlerAppActions ready={ready} onOpenSettings={onOpenSettings} onOpenProactive={onOpenProactive}/>

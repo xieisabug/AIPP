@@ -40,7 +40,7 @@ it("should cancel while connecting without offering microphone access", async ()
     await waitFor(() => expect(end).toHaveBeenCalledExactlyOnceWith({expected: version}));
 });
 
-it("should start voice on a single click without expanding text input on hover and adapt bar width", async () => {
+it("should start voice on a single click without expanding the toolbar or text input", async () => {
     const voice = vi.fn(({enabled}) => ({...active, voice: enabled, seq: enabled ? 4 : 5}));
     const widthCalls = vi.fn();
     mockInvokeHandler("cua_set_voice", voice);
@@ -64,7 +64,7 @@ it("should start voice on a single click without expanding text input on hover a
     expect(voice).toHaveBeenCalledExactlyOnceWith({expected: version, enabled: true});
     await waitFor(() => {
         const liveWidth = widthCalls.mock.calls.at(-1)?.[0].width as number;
-        expect(liveWidth).toBeGreaterThan(idleWidth);
+        expect(liveWidth).toBe(idleWidth);
         expect(liveWidth).toBeLessThanOrEqual(window.screen.width || window.innerWidth);
     });
 
@@ -323,4 +323,59 @@ it("should offer clear only while annotations exist and keep the task running", 
     await waitFor(() => expect(screen.queryByLabelText("清空标注")).toBeNull());
     expect(clear).toHaveBeenCalledExactlyOnceWith({expected: version, action: "clear_annotations"});
     expect(screen.getByLabelText("暂停任务")).toBeVisible();
+});
+
+it("should shine continuously from transcription through work and stop on completion or pause", async () => {
+    const {container} = render(<CuaBarWindow />);
+    const bar = await screen.findByRole("group");
+    const update = (seq: number, patch: object) => act(async () => {
+        await emit("cua:state", {...active, voice: true, seq, ...patch});
+    });
+    await update(4, {transcribing: true});
+    const shine = container.querySelector(".cua-bar-shine");
+    expect(shine).not.toBeNull();
+    expect(container.querySelector(".cua-wave")).toBeNull();
+    expect(screen.queryByLabelText("暂停任务")).toBeNull();
+    await update(5, {queryRunning: true});
+    expect(container.querySelector(".cua-bar-shine")).toBe(shine);
+    expect(screen.queryByLabelText("暂停任务")).toBeNull();
+    await update(6, {taskRunning: true, voice: false});
+    expect(container.querySelector(".cua-bar-shine")).toBe(shine);
+    expect(bar).toHaveAttribute("aria-busy", "true");
+    await update(7, {taskPaused: true});
+    expect(container.querySelector(".cua-bar-shine")).toBeNull();
+    await update(8, {taskRunning: true});
+    expect(bar).toHaveAttribute("aria-busy", "true");
+    await update(9, {notice: "完成"});
+    expect(bar).toHaveAttribute("aria-busy", "false");
+    expect(container.querySelector(".cua-bar-shine")).toBeNull();
+    await update(10, {transcribing: true});
+    await update(11, {notice: "语音转写超时"});
+    expect(bar).toHaveAttribute("aria-busy", "false");
+});
+
+it("should switch one screen at a time without turning off voice or double switching on drop", async () => {
+    const state = {...active, voice: true, screenCount: 3};
+    mockInvokeHandler("cua_snapshot", () => state);
+    const switchScreen = vi.fn(({expected}) => ({
+        ...state, seq: expected.scopeEpoch + 3, scopeEpoch: expected.scopeEpoch + 1,
+    }));
+    mockInvokeHandler("cua_control", switchScreen);
+    render(<CuaBarWindow />);
+    const button = await screen.findByLabelText("切换屏幕");
+    fireEvent.click(button);
+    await waitFor(() => expect(switchScreen).toHaveBeenCalledWith({expected: version, action: "next_screen"}));
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.pointerDown(button, {button: 0, clientX: 60, clientY: 12});
+    fireEvent.pointerUp(button, {button: 0, clientX: -980, clientY: 60});
+    fireEvent.click(button, {detail: 1});
+    await waitFor(() => expect(switchScreen).toHaveBeenCalledTimes(2));
+    expect(switchScreen).toHaveBeenLastCalledWith({expected: {...version, scopeEpoch: 2}, action: "move_screen"});
+    expect(screen.getByLabelText("结束语音")).toBeVisible();
+});
+
+it("should hide screen switching for a single display or window", async () => {
+    render(<CuaBarWindow />);
+    await screen.findByLabelText("开始语音");
+    expect(screen.queryByLabelText("切换屏幕")).toBeNull();
 });

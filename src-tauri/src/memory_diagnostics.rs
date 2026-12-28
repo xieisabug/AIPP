@@ -130,6 +130,7 @@ pub(crate) fn init<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("memory-diagnostics")
         .setup(|app, _| {
             if let Ok(dir) = app.path().app_local_data_dir() {
+                crate::cua::replay::init(dir.join("diagnostics"));
                 let (tx, rx) = mpsc::sync_channel(256);
                 let handle = app.clone();
                 let started = std::thread::Builder::new().name("memory-diagnostics".into())
