@@ -14,6 +14,17 @@ type Choice = {id:string; name:string; screen?:boolean};
 type ModelSummary = {llm_provider_id:number;name:string;code:string};
 type Discovery = {sources:Choice[];model?:ModelSummary | null;visionModel?:ModelSummary | null;modelError?:string;voiceError?:string;localSpeech?:boolean};
 
+const ENTRY_CLICKED_KEY = "butler-cua-entry-clicked";
+const POINTER_PATH = "M3 5.5 16.5 12l-5 1.2 6 6-2.6 2.6-6-6L7.5 20Z";
+
+function shouldHighlightEntry() {
+    try {
+        return localStorage.getItem(ENTRY_CLICKED_KEY) !== "1";
+    } catch {
+        return true;
+    }
+}
+
 export default function CuaEntry({conversationId}: {conversationId: number}) {
     const platform = usePlatform();
     const tauri = isTauri();
@@ -24,6 +35,7 @@ export default function CuaEntry({conversationId}: {conversationId: number}) {
 
 function PrivateEntry({conversationId}: {conversationId: number}) {
     const { state, accept, error, setError, retry } = useCua();
+    const [highlightEntry, setHighlightEntry] = useState(shouldHighlightEntry);
     const [open, setOpen] = useState(false);
     const [list, setList] = useState<Discovery>();
     const model = list?.model;
@@ -41,7 +53,8 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
     const skipNextFetch = useRef(false);
     const idle = state?.phase === "idle";
     const choosing = idle || switching;
-    const title = !state || idle ? "实时协助" : "返回正在进行的协助";
+    const active = !!state && !idle;
+    const title = active ? "返回正在进行的协助" : "实时协助";
 
     useEffect(() => {
         if (!open || !choosing) return;
@@ -109,6 +122,14 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
 
     async function quickStart() {
         if (pending.current) return;
+        if (highlightEntry) {
+            setHighlightEntry(false);
+            try {
+                localStorage.setItem(ENTRY_CLICKED_KEY, "1");
+            } catch {
+                // The hint must never block sharing if local storage is unavailable.
+            }
+        }
         if (state && !idle) {
             changeOpen(true);
             return;
@@ -160,15 +181,20 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
     return <>
         <IconButton
             icon={
-                <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5">
-                    <path d="M3 5.5 16.5 12l-5 1.2 6 6-2.6 2.6-6-6L7.5 20Z"
-                        stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"
-                        fill={idle || !state ? "none" : "currentColor"} />
-                    <path d="M17.5 1c.7 3.7 1.8 4.8 5.5 5.5-3.7.7-4.8 1.8-5.5 5.5-.7-3.7-1.8-4.8-5.5-5.5 3.7-.7 4.8-1.8 5.5-5.5Z"
-                        fill="currentColor" />
+                <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5" fill="none"
+                    strokeWidth={active ? 0.5 : 1.35} strokeLinejoin="round">
+                    <path d={POINTER_PATH} stroke="currentColor" fill={active ? "currentColor" : "none"} />
+                    {highlightEntry && idle && (
+                        <g data-aipp-slot="butler-cua-hint" strokeLinecap="round">
+                            <path d={POINTER_PATH} pathLength="100" stroke="hsl(var(--shine-primary))" strokeDasharray="42 58" />
+                            <path d={POINTER_PATH} pathLength="100" stroke="hsl(var(--shine-secondary))" strokeDasharray="22 78" />
+                            <path d={POINTER_PATH} pathLength="100" stroke="hsl(var(--shine-tertiary))" strokeDasharray="8 92" />
+                        </g>
+                    )}
+                    <path d="M17.5 1.5Q18 6 22.5 6.5Q18 7 17.5 11.5Q17 7 12.5 6.5Q17 6 17.5 1.5Z" fill="currentColor" />
                 </svg>
             }
-            className={idle || !state ? "mr-auto text-muted-foreground hover:text-foreground" : "mr-auto text-primary"}
+            className="ml-auto"
             ghost
             title={title}
             dataAippSlot="butler-cua"

@@ -70,7 +70,6 @@ interface Props {
     onPrefetch?: (assistant?: AssistantListItem) => void;
     /** 打开管家消息搜索（与 ChatUI 搜索一致，范围限定为管家模式产生的消息） */
     onSearch: () => void;
-    cuaEntry?: ReactNode;
     /** 打开总管家设置。入口在联系人列表左上角（macOS 由窗口放到侧栏底部）。 */
     onOpenSettings: () => void;
     /** 打开主动整理（跟进事项与整理手记）。只在主动整理已开启时传入，不传则不显示入口。 */
@@ -133,7 +132,7 @@ export function ButlerAppActions({ ready, onOpenSettings, onOpenProactive, onOpe
     </>;
 }
 
-export default function ButlerContactList({chief, mainConversationId, contacts, selected, focused, ready, previews, plugins, error, onRefresh, onSelect, onPrefetch, onSearch, cuaEntry, onOpenSettings, onOpenProactive, onAssistantAction,
+export default function ButlerContactList({chief, mainConversationId, contacts, selected, focused, ready, previews, plugins, error, onRefresh, onSelect, onPrefetch, onSearch, onOpenSettings, onOpenProactive, onAssistantAction,
     groups, selectedGroup, onSelectGroup, onCreateGroup, onDeleteGroup, activity}: Props) {
     const titleBarLayout = useWindowTitleBarLayout();
     const framelessTitleBar = useFramelessTitleBar();
@@ -329,7 +328,6 @@ export default function ButlerContactList({chief, mainConversationId, contacts, 
         {titleBarLayout
             // 桌面统一布局：列表操作放在标题栏行（macOS 与红黄绿按钮同排）；设置类入口由窗口放到侧栏底部（ButlerAppActions）
             ? <WindowTitleBar data-aipp-slot="butler-rail-titlebar" className="[&>button]:shrink">
-                {cuaEntry}
                 {listActions}
             </WindowTitleBar>
             : <div className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-1.5 px-3 py-1">

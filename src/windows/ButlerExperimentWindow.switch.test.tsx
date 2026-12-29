@@ -151,15 +151,18 @@ beforeEach(() => {
     mockInvokeHandler("get_butler_proactive_config", () => ({ enabled: false }));
 });
 
-it("should show only the live assistance icon first in the left title bar for current private chats", async () => {
+it("should place the live assistance icon last in the sidebar footer only for current private chats", async () => {
     async function checkCuaEntry() {
         const entry = await screen.findByRole("button", {name: "实时协助"});
         expect(entry).toBeVisible();
         expect(entry).toHaveTextContent(/^$/);
         expect(entry.querySelector("svg")).toBeTruthy();
         const titleBar = document.querySelector('[data-aipp-slot="butler-rail-titlebar"]');
-        expect(titleBar?.firstElementChild).toBe(entry);
-        expect(entry.nextElementSibling).toHaveAccessibleName("搜索管家消息");
+        expect(titleBar).not.toContainElement(entry);
+        expect(titleBar?.firstElementChild).toHaveAccessibleName("搜索管家消息");
+        const footer = document.querySelector('[data-aipp-slot="butler-rail-footer"]');
+        expect(footer?.lastElementChild).toBe(entry);
+        expect(entry.previousElementSibling).toHaveAccessibleName("定时任务");
     }
     inTauri.mockReturnValue(true);
     mockInvokeHandler("cua_snapshot", () => ({phase:"idle",seq:0}));

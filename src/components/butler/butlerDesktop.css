@@ -1,4 +1,16 @@
 .butler-avatar { border-radius: 45% 50% 40% 50%; }
+/* The three strokes inherit one offset. One cycle traces the pointer exactly once. */
+[data-aipp-slot="butler-cua-hint"] + path { fill: hsl(var(--shine-primary)); }
+@media (prefers-reduced-motion: no-preference) {
+    [data-aipp-slot="butler-cua-hint"] { animation: butler-cua-trace 2.8s linear infinite; }
+    [data-aipp-slot="butler-cua-hint"] + path { animation: butler-cua-star 2.8s ease-in-out infinite; }
+}
+@keyframes butler-cua-trace { to { stroke-dashoffset: 100; } }
+@keyframes butler-cua-star {
+    0%, 55%, 100% { fill: hsl(var(--shine-primary)); }
+    68%, 88% { fill: hsl(var(--shine-secondary)); }
+    77% { fill: hsl(var(--shine-tertiary)); }
+}
 .butler-eyes { width: 36%; height: 32%; transform: rotate(-24deg); display: flex; justify-content: space-between; }
 .butler-eyes::before, .butler-eyes::after { content: ""; width: 28%; height: 100%; border-radius: 50%; background: #fff; }
 .butler-contact { display:flex; width:100%; align-items:center; gap:.6rem; text-align:left; padding:.45rem .55rem; border-radius:.65rem; }

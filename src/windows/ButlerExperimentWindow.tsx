@@ -1376,20 +1376,20 @@ function ButlerExperimentWindow() {
                     <ButlerContactList chief={butlerDisplayName} mainConversationId={mainConversationId} contacts={assistants} selected={contact?.assistantId}
                         focused={focused} ready={!!mainConversationId} previews={previews} plugins={pluginList ?? []} activity={contactActivity}
                         error={rosterError} onRefresh={loadAssistants} onSelect={selectContact} onPrefetch={prefetchContact}
-                        cuaEntry={import.meta.env.DEV && !loadError && !!mainConversationId && !historyView && groupId === null && !!activeConversationId && (
-                            <CuaEntry key={activeConversationId} conversationId={Number(activeConversationId)} />
-                        )}
                         onSearch={() => setSearchOpen(true)} onOpenSettings={handleOpenSettings}
                         onOpenProactive={proactiveEnabled ? () => setProactiveCenterOpen(true) : undefined}
                         onAssistantAction={(assistant, action) => { void assistantItemActions.run(assistant, action); }}
                         groups={groups} selectedGroup={groupId ?? undefined} onSelectGroup={selectGroup}
                         onCreateGroup={ids => { setInitialGroupMembers(ids); setCreateGroupOpen(true); }} onDeleteGroup={setDeleteGroupTarget}/>
                     {titleBarLayout && (
-                        // 桌面统一布局：侧栏标题栏行放列表操作，设置、更新与主动整理入口收在侧栏底部
-                        <div className="flex shrink-0 items-center gap-0.5 border-t border-border px-2 py-1.5" data-aipp-slot="butler-rail-footer">
+                        // 图标在窄侧栏等宽收缩，更新后的「重启 AIPP」文字按钮需要时可换行。
+                        <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-t border-border px-2 py-1.5 [&>.aipp-icon-button]:max-w-8 [&>.aipp-icon-button]:flex-[1_1_24px]" data-aipp-slot="butler-rail-footer">
                             <ButlerAppActions ready={!!mainConversationId} onOpenSettings={handleOpenSettings}
                                 onOpenProactive={proactiveEnabled ? () => setProactiveCenterOpen(true) : undefined}
                                 onOpenSchedule={openButlerSchedule} scheduleAttention={scheduleAttentionTask !== undefined}/>
+                            {import.meta.env.DEV && !loadError && !!mainConversationId && !historyView && groupId === null && !!activeConversationId && (
+                                <CuaEntry key={activeConversationId} conversationId={Number(activeConversationId)} />
+                            )}
                         </div>
                     )}
                 </div>

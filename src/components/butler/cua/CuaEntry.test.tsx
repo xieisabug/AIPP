@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import type { AppPlatform } from "@/hooks/use-platform";
 import CuaEntry from "./CuaEntry";
@@ -30,11 +30,47 @@ const model = { llm_provider_id: 4, code: "whisper-1", name: "工作账号 / whi
 const visionModel = { llm_provider_id: 7, code: "deepseek-vl", name: "DeepSeek / deepseek-vl" };
 
 beforeEach(() => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+    });
     currentPlatform = "windows";
     currentIsTauri = true;
     mockInvokeHandler("cua_snapshot", () => ({...active, phase:"idle", seq:0, conversationId:null}));
     mockInvokeHandler("cua_list_sources", () => ({sources:[{id:"local-test",name:"本地测试窗口"}],model:null,visionModel:null}));
     mockInvokeHandler("cua_capabilities", () => ({available: false, reason: ""}));
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("should stop highlighting on the first click even before sharing starts and across private chats", async () => {
+    const hint = '[data-aipp-slot="butler-cua-hint"]';
+    const {unmount} = render(<CuaEntry conversationId={10} />);
+    const entry = screen.getByRole("button", {name:"实时协助"});
+    await waitFor(() => expect(entry.querySelector(hint)).toBeInTheDocument());
+    const outline = entry.querySelector("svg > path");
+    const strokes = entry.querySelectorAll(`svg > ${hint} > path[stroke-dasharray]`);
+    expect(strokes.length).toBeGreaterThan(0);
+    for (const stroke of strokes) expect(stroke.getAttribute("d")).toBe(outline?.getAttribute("d"));
+    fireEvent.click(entry);
+    expect(entry.querySelector(hint)).toBeNull();
+    expect(outline).toBeInTheDocument();
+    await screen.findByRole("button", {name:/本地测试窗口/});
+    unmount();
+    await act(async () => { render(<CuaEntry conversationId={20} />); });
+    expect(screen.getByTitle("实时协助").querySelector(hint)).toBeNull();
+});
+
+it("should keep the entry usable when the hint cannot be saved", async () => {
+    vi.stubGlobal("localStorage", {
+        getItem: () => { throw new Error("storage disabled"); },
+        setItem: () => { throw new Error("storage disabled"); },
+    });
+    render(<CuaEntry conversationId={10} />);
+    const entry = screen.getByRole("button", {name:"实时协助"});
+    fireEvent.click(entry);
+    expect(await screen.findByRole("button", {name:/本地测试窗口/})).toBeVisible();
 });
 
 it.each([10,20])("should start only after choosing the local window in private chat %i", async conversationId => {
