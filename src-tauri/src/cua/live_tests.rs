@@ -637,3 +637,32 @@ fn test_cua_native_monitors_keep_toolbar_and_action_coordinates_on_one_screen() 
         println!("screen {} bounds {:?} toolbar {:?} model point {:?}", index, bounds, center, search);
     }
 }
+
+#[test]
+fn test_cua_follow_up_remembers_viewed_screens_without_carrying_over_input() {
+    let mut d = active_desktop();
+    let live = d.live.as_mut().unwrap();
+    for i in 1..=3 {
+        let mut screen = live.source.clone();
+        screen.id = format!("display-{i}");
+        live.screens.push(screen);
+    }
+    live.source = live.screens[0].clone();
+    live.remember_exchange("这是什么", "管家窗口");
+    d.switch_screen(d.session.version, 1, false, true).unwrap();
+    d.live.as_mut().unwrap().remember_exchange("中间呢", "终端窗口");
+    d.submit(d.session.version, "还有一个屏幕呢？").unwrap();
+    let live = d.live.as_ref().unwrap();
+    assert!(live.visited.is_empty());
+    assert!(live.screen_context().contains("其余尚未查看的屏幕 [3]"));
+    d.switch_screen(d.session.version, 2, true, true).unwrap();
+    let live = d.live.as_mut().unwrap();
+    assert_eq!(live.exchanges[0].2, "管家窗口");
+    assert_eq!(live.exchanges[1].0, 2);
+    assert!(live.current.is_none() && live.task.last_point.is_none());
+    assert_eq!(live.task.queued.as_deref(), Some("还有一个屏幕呢？"));
+    for _ in 0..10 { live.remember_exchange("问", &"答".repeat(1000)); }
+    assert_eq!(live.exchanges.len(), 8);
+    assert_eq!(live.exchanges[0].2.chars().count(), 512);
+    assert!(live.fresh().exchanges.is_empty());
+}

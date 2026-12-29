@@ -82,6 +82,39 @@ pub struct Frame {
     pub samples: Vec<(Bounds, Instant)>,
 }
 
+// Bilinear RGB downsampling for the planning image. Precompute source byte
+// offsets and fixed-point weights once per axis instead of per channel.
+fn planning_preview(pixels: &image::RgbImage, width: u32, height: u32) -> image::RgbImage {
+    fn samples(input: u32, output: u32, stride: usize) -> Vec<(usize, usize, u32)> {
+        let scale = input as f64 / output as f64;
+        (0..output).map(|i| {
+            let center = (i as f64 + 0.5) * scale - 0.5;
+            let low = center as u32;
+            let high = (low + 1).min(input - 1);
+            let weight = ((center - low as f64) * 256.0).round() as u32;
+            (low as usize * stride, high as usize * stride, weight)
+        }).collect()
+    }
+
+    let rows = samples(pixels.height(), height, pixels.width() as usize * 3);
+    let columns = samples(pixels.width(), width, 3);
+    let rgb = pixels.as_raw();
+    let mut preview = image::RgbImage::new(width, height);
+    let bytes: &mut [u8] = &mut preview;
+    for ((top, bottom, dy), row) in rows.into_iter().zip(bytes.chunks_exact_mut(width as usize * 3)) {
+        for (&(left, right, dx), pixel) in columns.iter().zip(row.chunks_exact_mut(3)) {
+            for channel in 0..3 {
+                let a = left + channel;
+                let b = right + channel;
+                let upper = rgb[top + a] as u32 * (256 - dx) + rgb[top + b] as u32 * dx;
+                let lower = rgb[bottom + a] as u32 * (256 - dx) + rgb[bottom + b] as u32 * dx;
+                pixel[channel] = ((upper * (256 - dy) + lower * dy + 32768) >> 16) as u8;
+            }
+        }
+    }
+    preview
+}
+
 impl Frame {
     pub fn from_pixels(pixels: image::RgbImage, transform: Transform, sampled: Instant) -> Self {
         // Fast rejection only. same_image also compares all pixels when the sample matches.
@@ -150,6 +183,40 @@ impl Frame {
 
     pub fn after_at(&self, point: [i32; 2], sent: Instant) -> bool {
         self.samples.iter().any(|(area, at)| area.contains(point[0], point[1]) && *at > sent)
+    }
+
+    // Composite into a separate model input. Never mutate captured pixels used
+    // for identity, scene stability, or for subsequent capture comparisons.
+    pub(super) fn composite(&self, png: &str) -> Option<Self> {
+        let mut rgb = self.pixels.as_deref()?.clone();
+        let bytes = STANDARD.decode(png).ok()?;
+        let reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+        if reader.into_dimensions().ok()? != rgb.dimensions() { return None; }
+        let layer = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?.into_rgba8();
+        let dest: &mut [u8] = &mut rgb;
+        for (p, color) in dest.chunks_exact_mut(3).zip(layer.as_raw().chunks_exact(4)) {
+            let alpha = color[3] as u32;
+            if alpha == 0 { continue; }
+            for i in 0..3 {
+                p[i] = ((color[i] as u32 * alpha + p[i] as u32 * (255 - alpha) + 127) / 255) as u8;
+            }
+        }
+        Some(Self::from_pixels(rgb, self.transform, self.sampled))
+    }
+
+    // Scale only the model input. Pixel stability, capture timestamps and
+    // normalized desktop coordinates must still refer to the full frame.
+    pub fn planning_jpeg(&self) -> Result<String, String> {
+        let Some(pixels) = self.pixels.as_ref() else { return self.jpeg().map(str::to_owned) };
+        let (width, height) = pixels.dimensions();
+        let edge = width.max(height);
+        if edge <= 1600 { return self.jpeg().map(str::to_owned); }
+        let scaled = |value: u32| ((value * 1600 + edge / 2) / edge).max(1);
+        let small = planning_preview(pixels, scaled(width), scaled(height));
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 82)
+            .encode_image(&small).map_err(|_| "无法编码共享画面")?;
+        Ok(STANDARD.encode(bytes))
     }
 
     /// Lazily encodes the native RGB image to Base64 JPEG once on first upload.

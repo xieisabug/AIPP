@@ -21,6 +21,10 @@ pub struct Task {
     pub progress: String,
     pub ledger: Ledger,
     pub last_point: Option<(Instant, [i32; 2])>,
+    #[cfg(windows)]
+    pub hover_point: Option<[i32; 2]>,
+    pub hover_frame: Option<Arc<super::capture::Frame>>,
+    pub preview: Option<(String, oneshot::Sender<String>)>,
     pub hold_until: Option<Instant>,
     pub confirm: Option<PendingConfirm>,
 }
@@ -33,6 +37,8 @@ pub struct Ledger {
     pub confirmed: HashSet<String>,
     pub stalled: usize,
     pub checkpoint: String,
+    pub requires_review: bool,
+    pub sent_input: bool,
 }
 
 impl Ledger {
@@ -92,6 +98,10 @@ impl Live {
         self.task.queued = None;
         self.task.needs_foreground = false;
         self.task.hold_until = None;
+        self.task.hover_frame = None;
+        self.task.preview = None;
+        #[cfg(windows)]
+        { self.task.hover_point = None; }
         self.task.paused = false;
         if let Some(confirm) = self.task.confirm.take() {
             let _ = confirm.responder.send(false);

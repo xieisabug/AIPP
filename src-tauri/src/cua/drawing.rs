@@ -245,14 +245,17 @@ impl Drawing {
         Ok(())
     }
 
-    // Capture excludes the overlay. Give subsequent requests positions without replaying all strokes.
+    // Editable geometry also works as a fallback if the SVG preview is not available.
     pub fn reference(&self, map: Transform) -> Vec<Value> {
         self.shapes.iter().rev().map(|shape| {
             let r = &shape["rect"];
             let [x, y, w, h] = std::array::from_fn(|i| r[i].as_i64().unwrap_or_default() as i32);
             let title = if shape["kind"] == "text" { &shape["text"] } else { &shape["caption"] };
             json!([shape["kind"], map.normalized([x, y]), map.normalized([x + w, y + h]),
-                shape["color"], title, shape["targetId"], shape["fill"]])
+                shape["color"], title, shape["targetId"], shape["fill"],
+                shape["points"].as_array().into_iter().flatten().filter_map(|p| {
+                    Some(map.normalized([p[0].as_i64()? as i32, p[1].as_i64()? as i32]))
+                }).collect::<Vec<_>>()])
         }).collect()
     }
 

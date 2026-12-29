@@ -38,6 +38,7 @@ import {
 import "./cua.css";
 
 export const BAR_MIN_WIDTH = 56;
+const PREPARING_DELAY_MS = 500;
 
 export function clampBarWidth(width: number): number {
     if (!Number.isFinite(width)) return BAR_MIN_WIDTH;
@@ -130,23 +131,30 @@ export function estimateBarWidth(params: {
 }
 
 // Snap native window once per target state width within the monitor work area.
-function useBarWidth(target: number, onError: (error: string) => void) {
-    const width = useRef(BAR_MIN_WIDTH);
+function useBarWidth(target: number | null, connecting: boolean, onError: (error: string) => void) {
+    const width = useRef<number | null>(null);
     const inFlight = useRef<Promise<void>>(Promise.resolve());
     useEffect(() => {
+        if (target === null) return;
         let disposed = false;
         const clamped = clampBarWidth(target);
-        if (clamped === width.current) return;
-        const run = inFlight.current.then(async () => {
-            if (disposed || clamped === width.current) return;
-            await invoke<void>("cua_bar_width", { width: clamped });
-            width.current = clamped;
-        }).catch(e => {
-            if (!disposed) onError(String(e));
-        });
-        inFlight.current = run;
-        return () => { disposed = true; };
-    }, [target, onError]);
+        const place = () => {
+            inFlight.current = inFlight.current.then(async () => {
+                if (disposed || clamped === width.current) return;
+                await invoke<void>("cua_bar_width", { width: clamped });
+                width.current = clamped;
+            }).catch(e => {
+                if (!disposed) onError(String(e));
+            });
+        };
+        // Fast connections can show the controls directly. Slow ones still need Cancel.
+        const timer = connecting && width.current === null ? window.setTimeout(place, PREPARING_DELAY_MS) : undefined;
+        if (timer === undefined) place();
+        return () => {
+            disposed = true;
+            window.clearTimeout(timer);
+        };
+    }, [target, connecting, onError]);
 }
 
 function noFocusProps() {
@@ -222,7 +230,7 @@ export default function CuaBarWindow() {
             setMeasuredWidth(null);
             return;
         }
-        const isRecover = connecting || Boolean(error) || disconnected;
+        const isRecover = Boolean(error) || disconnected;
         const gap = isRecover ? 8 : 4;
         let sum = 0;
         let anyMeasured = false;
@@ -244,7 +252,7 @@ export default function CuaBarWindow() {
         }
         const extra = isRecover ? 34 : 14;
         setMeasuredWidth(clampBarWidth(sum + Math.max(0, children.length - 1) * gap + extra));
-    }, [connecting, error, disconnected]);
+    }, [error, disconnected]);
 
     useLayoutEffect(() => {
         measureContent();
@@ -268,8 +276,9 @@ export default function CuaBarWindow() {
         recoverText,
     ]);
 
-    const targetWidth = measuredWidth ?? fallbackWidth;
-    useBarWidth(targetWidth, setError);
+    const hasContent = connecting || active || disconnected || Boolean(error);
+    const targetWidth = connecting ? fallbackWidth : measuredWidth ?? fallbackWidth;
+    useBarWidth(hasContent ? targetWidth : null, connecting, setError);
 
     async function runCommand(invokeFn: () => Promise<CuaState>) {
         if (!state || pending.current) return false;
@@ -347,7 +356,8 @@ export default function CuaBarWindow() {
         <div className="cua-surface">
             {connecting ? (
                 <div className="cua-recover">
-                    <div ref={contentRef} className="cua-recover-inner">
+                    {/* Fixed copy uses a stable width even before the window and fonts are ready. */}
+                    <div className="cua-recover-inner">
                         <span role="status">正在准备共享…</span>
                         <button type="button" disabled={busy} onClick={() => void send("cua_end")}>取消</button>
                     </div>

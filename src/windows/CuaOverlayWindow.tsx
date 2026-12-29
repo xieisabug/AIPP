@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { CuaSpectrum } from "./CuaSpectrum";
 import { cuaProcessing, useCua, useCuaTheme, type Annotation } from "@/components/butler/cua/useCua";
 import { ShineBorder } from "@/components/magicui/shine-border";
@@ -121,6 +123,50 @@ function Labels({data}: {data: Annotation}) {
     </div>;
 }
 
+function MovingPointer({x, y, duration, children}: {
+    x: number; y: number; duration?: number; children: React.ReactNode;
+}) {
+    const pointer = useRef<HTMLDivElement>(null);
+    const current = useRef({x, y});
+    useLayoutEffect(() => {
+        const node = pointer.current!;
+        const from = current.current;
+        const dx = x - from.x;
+        const dy = y - from.y;
+        const distance = Math.hypot(dx, dy);
+        const place = (t: number) => {
+            const position = {x: from.x + dx * t, y: from.y + dy * t};
+            current.current = position;
+            node.style.transform = 'translate(' + position.x + 'px, ' + position.y + 'px)';
+        };
+        if (!distance || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            place(1);
+            return;
+        }
+        // Retarget from the on-screen position if a new command arrives mid-flight.
+        const ms = duration || Math.min(260, 115 + distance / 8);
+        const start = performance.now();
+        node.style.setProperty("--trail-angle", Math.atan2(-dy, -dx) + "rad");
+        node.dataset.moving = "true";
+        let frame = 0;
+        const step = (now: number) => {
+            const t = Math.min(1, Math.max(0, (now - start) / ms));
+            const eased = t * t * (3 - 2 * t);
+            place(eased);
+            const length = Math.min(110, distance * 0.28, distance * eased);
+            node.style.setProperty("--trail-length", length * (1 - t * t) + "px");
+            if (t < 1) frame = requestAnimationFrame(step);
+            else delete node.dataset.moving;
+        };
+        frame = requestAnimationFrame(step);
+        return () => {
+            cancelAnimationFrame(frame);
+            delete node.dataset.moving;
+        };
+    }, [x, y, duration]);
+    return <div ref={pointer} className="cua-pointer">{children}</div>;
+}
+
 export function Ink({data}: {data: Annotation}) {
     if (data.phase !== "active" || !data.origin || !data.scale) return null;
     if (!data.primary && data.shapes.length === 0) return null;
@@ -137,7 +183,7 @@ export function Ink({data}: {data: Annotation}) {
                 shape={shape} origin={origin} scale={scale}
             />)}
         </svg>}
-        {primary && <div className="cua-pointer" style={{transform: `translate(${x}px, ${y}px)`}}>
+        {primary && <MovingPointer key={data.sessionId + "/" + data.scopeEpoch} x={x} y={y} duration={primary.travelMs}>
             {data.actionPulse && <span key={`${data.seq}-${x}-${y}`} className="cua-ripple" />}
             <svg viewBox="0 0 46 51">
                 <defs><linearGradient id="glow" x1=".05" y1="0" x2=".78" y2="1">
@@ -149,7 +195,7 @@ export function Ink({data}: {data: Annotation}) {
                     fill="url(#glow)" stroke="hsl(var(--primary-foreground))" strokeWidth="3.4" strokeLinejoin="round"/>
             </svg>
             {data.caption && <Caption key={`${version}-${data.caption}`} x={x} y={y} text={data.caption} />}
-        </div>}
+        </MovingPointer>}
         {data.shapes.some(item => item.caption) && <Labels data={data} />}
     </>;
 }
@@ -205,9 +251,52 @@ function Screens({state}: {state: Annotation}) {
     });
 }
 
+type PreviewRequest = {
+    id: string; sessionId: string; scopeEpoch: number; count: number;
+    x: number; y: number; width: number; height: number;
+};
+
+// Serialize only our own SVG primitives. No DOM screenshot, captions, toolbar,
+// or cursor. Render to physical pixels to match the native frame exactly.
+async function renderPreview(request: PreviewRequest, state?: Annotation | null) {
+    const {width, height, x, y} = request;
+    if (!state?.origin || !state.scale || state.sessionId !== request.sessionId
+        || state.scopeEpoch !== request.scopeEpoch || state.shapes.length !== request.count
+        || state.origin[0] !== x || state.origin[1] !== y || width * height > 33554432) return "";
+    const layers = document.querySelectorAll<SVGSVGElement>("svg.cua-shapes");
+    if (layers.length !== 1) return "";
+    const svg = layers[0].cloneNode(true) as SVGSVGElement;
+    svg.setAttribute("width", String(width));
+    svg.setAttribute("height", String(height));
+    svg.setAttribute("viewBox", "0 0 " + width / state.scale + " " + height / state.scale);
+    const styles = getComputedStyle(layers[0]);
+    for (const name of ["--primary", "--background"]) {
+        svg.style.setProperty(name, styles.getPropertyValue(name));
+    }
+    const image = new Image();
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return "";
+    ctx.drawImage(image, 0, 0);
+    return canvas.toDataURL("image/png").split(",")[1] ?? "";
+}
+
 export default function CuaOverlayWindow() {
     useCuaTheme();
     const {state, error} = useCua<Annotation>("cua:annotation");
+    const latest = useRef(state);
+    useLayoutEffect(() => { latest.current = state; }, [state]);
+    useEffect(() => {
+        const subscription = getCurrentWebviewWindow().listen<PreviewRequest>("cua:preview", async ({payload}) => {
+            const png = await renderPreview(payload, latest.current).catch(() => "");
+            await invoke("cua_drawing_preview", {id:payload.id, png}).catch(() => {});
+        });
+        return () => { void subscription.then(stop => stop()); };
+    }, []);
     useEffect(() => {
         if (error) console.error("标注窗口初始化失败", error);
     }, [error]);

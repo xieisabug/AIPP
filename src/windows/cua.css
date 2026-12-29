@@ -1,5 +1,7 @@
 html:has(.cua-surface), body:has(.cua-surface), #root:has(.cua-surface) {
     background: transparent !important;
+    /* Don't fade the startup page's rectangular background over the desktop. */
+    transition: none !important;
     overflow: hidden;
 }
 body:has(.cua-surface) #loading { display: none; }
@@ -15,18 +17,13 @@ body:has(.cua-surface) #loading { display: none; }
     color: hsl(var(--popover-foreground));
     border: 1px solid hsl(var(--border));
     padding: 5px;
-    backdrop-filter: blur(18px) saturate(1.25);
-    -webkit-backdrop-filter: blur(18px) saturate(1.25);
-    box-shadow:
-        0 8px 24px hsl(var(--foreground) / 0.14),
-        inset 0 1px 0 hsl(var(--background) / 0.35);
+    /* The native window ends at the pill bounds. Outer shadows get cropped there. */
+    box-shadow: inset 0 1px 0 hsl(var(--background) / 0.35);
 }
 .dark .cua-bar, .dark .cua-recover {
     background: hsl(var(--popover) / 0.92);
     border-color: hsl(var(--border));
-    box-shadow:
-        0 10px 28px rgb(0 0 0 / 0.48),
-        inset 0 1px 0 hsl(var(--foreground) / 0.08);
+    box-shadow: inset 0 1px 0 hsl(var(--foreground) / 0.08);
 }
 .cua-bar { position: relative; }
 .cua-bar[aria-busy="true"] {
@@ -36,7 +33,7 @@ body:has(.cua-surface) #loading { display: none; }
 .cua-bar-inner, .cua-recover-inner {
     display: inline-flex; align-items: center; gap: 4px; width: max-content; max-width: 100%; min-width: 0; height: 100%; margin: 0 auto;
 }
-.cua-recover-inner { gap: 8px; flex: 1; }
+.cua-recover-inner { gap: 8px; }
 .cua-bar button, .cua-recover button {
     display: inline-grid; place-items: center; cursor: pointer; flex: none; border-radius: 40px;
     color: hsl(var(--icon, var(--muted-foreground))); padding: 0; width: 36px; height: 36px; border: 0; background: transparent;
@@ -104,7 +101,21 @@ body:has(.cua-surface) #loading { display: none; }
     paint-order: stroke; stroke-width: 2px;
 }
 @keyframes cua-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-.cua-pointer { position: absolute; top: 0; left: 0; transition: transform .26s cubic-bezier(.2,.8,.2,1); }
+.cua-pointer { position: absolute; top: 0; left: 0; will-change: transform; }
+.cua-pointer[data-moving]::before {
+    content: "";
+    position: absolute;
+    top: -2px;
+    left: 0;
+    width: var(--trail-length, 0px);
+    height: 4px;
+    transform-origin: left center;
+    transform: rotate(var(--trail-angle));
+    border-radius: 4px;
+    background: linear-gradient(90deg, hsl(var(--primary) / .94), hsl(var(--shine-primary) / .48), transparent);
+    filter: drop-shadow(0 0 4px hsl(var(--primary) / .8));
+}
+.cua-pointer[data-moving] .cua-ripple { visibility: hidden; animation-play-state: paused; }
 .cua-ripple {
     position: absolute; top: -22px; left: -22px; width: 44px; height: 44px; border-radius: 999px;
     border: 3px solid hsl(var(--primary)); box-shadow: 0 0 12px hsl(var(--primary) / .6);
@@ -137,7 +148,8 @@ body:has(.cua-surface) #loading { display: none; }
     .cua-caption { font-size: 12px; padding: 6px 9px; }
 }
 .cua-recover { padding: 8px 12px 8px 18px; }
-.cua-recover span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Growing the label to fill the window feeds the previous width back into ResizeObserver. */
+.cua-recover span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cua-recover button { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); height: 36px; width: auto; padding: 0 14px; flex-shrink: 0; }
 .cua-recover .cua-recover-end { width: 36px; padding: 0; background: hsl(var(--secondary)); color: hsl(var(--secondary-foreground)); }
 .cua-recover .cua-recover-end:hover:not(:disabled) { background: hsl(var(--destructive)); color: hsl(var(--destructive-foreground)); }

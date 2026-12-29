@@ -65,8 +65,10 @@ fn test_cua_native_uia_only_own_edit() {
                 value: Some("测试421".into()),
                 to: None,
             };
+            let started = Instant::now();
             let written = target.act(&source, Some(&uia), &action, &ticket).expect("visible edit");
             assert!(matches!(written, Reply::Applied("已核对输入内容")));
+            assert!(started.elapsed() >= Duration::from_millis(130));
             source.aipp_windows.replace(vec![]);
             assert!(hit(&source, [80, 60]).is_none());
             assert!(hit_window(&source, [80, 60]).unwrap_err().contains("AIPP"));
@@ -171,4 +173,36 @@ fn test_cua_aipp_approval_controls_need_separate_confirmation() {
         action.value = Some(key.into());
         assert!(needs_aipp_confirmation(&action, "确定"));
     }
+}
+
+#[test]
+fn test_cua_document_refinement_rejects_wrong_window_point_or_button() {
+    let target = |name: &str| Target {
+        id: String::new(), name: name.into(), point: [30, 40], root: 1, pid: 123,
+        identity: Some((123, 1)), element: None, edit: false, rev: 1, created: Instant::now(),
+    };
+    let document = target("网页标题");
+    assert_eq!(document.accept_child(&document, "点赞", true), Ok(false));
+    for name in ["点赞", "投币", "确定"] {
+        assert_eq!(document.accept_child(&target(name), name, false), Ok(true));
+    }
+    assert!(document.accept_child(&target("付款"), "点赞", false).is_err());
+    assert!(document.accept_child(&target(""), "", false).is_err());
+    let mut next = target("点赞");
+    next.root += 1;
+    assert!(document.accept_child(&next, "点赞", false).is_err());
+    next.root -= 1;
+    next.point[0] += 1;
+    assert!(document.accept_child(&next, "点赞", false).is_err());
+}
+
+#[test]
+fn test_cua_named_targets_reject_tray_conflicts_and_allow_visual_fallback() {
+    assert!(!target_matches("飞书托盘图标", "音量 扬声器: 86%"));
+    assert!(!target_matches("展开隐藏图标", "音量 扬声器: 86%"));
+    assert!(!target_matches("保存", "另存为"));
+    assert!(target_matches("飞书托盘图标", "飞书"));
+    assert!(target_matches("桌面空白处", "桌面"));
+    assert!(target_matches("分享按钮", "分享"));
+    assert!(target_matches("背包装备", ""));
 }

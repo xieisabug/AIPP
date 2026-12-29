@@ -173,8 +173,8 @@ fn watch(window: &WebviewWindow, generation: u64) {
                 return;
             }
             let placement = align(&app).and_then(|visible| {
-                if moved {
-                    bar_width(&app, desktop.bar_width, None)?;
+                if let Some(width) = desktop.bar_width.filter(|_| moved) {
+                    bar_width(&app, width, None)?;
                 }
                 Ok(visible)
             });

@@ -281,3 +281,30 @@ fn test_cua_partial_input_releases_only_actually_pressed_keys() {
     assert!(releases_for(&clicks).is_empty());
     assert_eq!(releases_for(&clicks[..1]).len(), 1);
 }
+
+#[test]
+fn test_cua_unicode_pacing_stops_on_lost_focus_without_sending_suffix() {
+    let mut out = String::new();
+    let sent = type_text("测试🎯OK", |prefix, ch| {
+        assert_eq!(out, prefix);
+        if prefix == "测试🎯" { return false; }
+        out.push(ch);
+        true
+    });
+    assert!(!sent);
+    assert_eq!(out, "测试🎯");
+}
+
+#[test]
+fn test_cua_hover_holds_position_then_restores() {
+    let mut count = 0;
+    let started = std::time::Instant::now();
+    assert!(pointer_sequence(
+        &pointer_action(Kind::Move), [10, 80], Some([300, 500]),
+        Bounds { x: 0, y: 0, width: 800, height: 600 },
+        || true, |_| true, |_| false, || Some([10, 80]),
+        |_| { count += 1; true },
+    ));
+    assert_eq!(count, 2);
+    assert!(started.elapsed() >= Duration::from_millis(650));
+}

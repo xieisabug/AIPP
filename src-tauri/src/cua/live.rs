@@ -41,7 +41,7 @@ pub struct Live {
     pub source: Source,
     pub screens: Vec<Source>,
     pub visited: Vec<usize>,
-    pub last_exchange: Option<(String, String)>,
+    pub exchanges: std::collections::VecDeque<(usize, String, String)>,
     pub model: Option<VoiceModel>,
     pub vision: VisionModel,
     pub transport: Arc<crate::api::genai_client::SessionTransport>,
@@ -83,7 +83,7 @@ impl Live {
             source,
             screens: Vec::new(),
             visited: Vec::new(),
-            last_exchange: None,
+            exchanges: Default::default(),
             model,
             vision,
             transport: Default::default(),
@@ -523,6 +523,14 @@ async fn run(
                             }
                             let was_paused = live.paused_notice.take().is_some();
                             live.observe.accept(live.current.as_deref(), &frame);
+                            // Save only a frame sampled while parked. The current live
+                            // frame remains authoritative for every subsequent input.
+                            #[cfg(windows)]
+                            if let (Some(point), Some((sent, _))) = (live.task.hover_point, live.task.last_point) {
+                                if frame.after_at(point, sent) && super::native::cursor_pos() == Some(point) {
+                                    live.task.hover_frame = Some(frame.clone());
+                                }
+                            }
                             live.current = Some(frame);
                             let resume = std::mem::take(&mut live.resume_on_frame) && live.task.paused;
                             if resume {
@@ -532,7 +540,9 @@ async fn run(
                             if let Some(aligned) = aligned {
                                 d.live.as_mut().unwrap().scale = aligned.first().map(|(_, _, s)| *s).unwrap_or(1.0);
                                 d.overlay_regions = aligned;
-                                windows::bar_width(app, d.bar_width, Some(&source))?;
+                                if let Some(width) = d.bar_width {
+                                    windows::bar_width(app, width, Some(&source))?;
+                                }
                                 last_regions = Some(regions);
                                 if d.session.phase == Phase::Connecting {
                                     d.session.ready(initial)?;

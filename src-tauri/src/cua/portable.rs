@@ -192,6 +192,9 @@ pub mod native {
 
 pub mod ui_tree {
     use super::*;
+    pub fn planning_summary(source: &source::Source, bounds: Bounds, _goal: &str) -> (String, Option<crate::cua::vision::ControlSnapshot>) {
+        (summarize(source, bounds).chars().take(2200).collect(), None)
+    }
     pub fn summarize(source: &source::Source, bounds: Bounds) -> String {
         let Ok(map) = Transform::new(bounds) else { return String::new() };
         source.shared.nodes.read().unwrap().iter().filter(|n| source.covers(n.rect))
@@ -224,7 +227,7 @@ pub mod input {
             if wayland() { return Reply::Rejected("当前 Portal 会话仅共享屏幕，无法输入"); }
             let mut target = self.target.lock().await;
             match job {
-                Request::Locate(p) => {
+                Request::Locate { point: p, .. } => {
                     let nodes = self.source.shared.nodes.read().unwrap();
                     let selected = nodes.iter().filter(|n| {
                         let [x,y,w,h] = n.rect;

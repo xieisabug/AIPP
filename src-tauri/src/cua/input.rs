@@ -95,9 +95,9 @@ impl Worker {
                 let mut target = None;
                 while let Some((request, ticket, response)) = rx.blocking_recv() {
                     let reply = match request {
-                        Request::Locate(point) => {
+                        Request::Locate { point, expected_click } => {
                             target = None;
-                            unsafe { Target::locate(&source, uia.as_ref(), point, &ticket) }.map(|found| {
+                            unsafe { Target::locate_for_action(&source, uia.as_ref(), point, &ticket, expected_click.as_deref()) }.map(|found| {
                                 let reply = Reply::Located {
                                     id: found.id.clone(),
                                     name: found.name.clone(),
@@ -120,7 +120,7 @@ impl Worker {
     }
 
     pub async fn request(&self, job: Request, ticket: Ticket) -> Reply {
-        let locating = matches!(job, Request::Locate(_));
+        let locating = matches!(job, Request::Locate { .. });
         let (send, rx) = oneshot::channel();
         let deadline = ticket.deadline;
         if self.0.try_send((job, ticket, send)).is_err() {
@@ -174,6 +174,24 @@ unsafe fn is_focused_password(uia: Option<&IUIAutomation>) -> bool {
     uia.GetFocusedElement()
         .and_then(|f| f.CurrentIsPassword())
         .is_ok_and(|b| b.as_bool())
+}
+
+// A semantic hit must agree with the requested control. A canvas with no
+// accessible name still depends on the independent visual stability checks.
+fn target_matches(expected: &str, actual: &str) -> bool {
+    fn normalize(text: &str) -> String {
+        let value = text.trim().to_lowercase();
+        for suffix in ["托盘图标", "桌面快捷方式", "快捷方式", "图标", "按钮", "菜单项", "空白处"] {
+            if let Some(base) = value.strip_suffix(suffix).filter(|s| !s.trim().is_empty()) {
+                return base.trim().to_owned();
+            }
+        }
+        value
+    }
+    let expected = normalize(expected);
+    let actual = normalize(actual);
+    actual.is_empty() || expected == actual || actual.strip_prefix(&expected).is_some_and(|rest|
+        rest.starts_with([' ', '（', '(', '：', ':', '，', ',']))
 }
 
 impl Target {
@@ -254,37 +272,96 @@ impl Target {
         })
     }
 
-    /// Lightweight re-check right before acting: window must still be the same
-    /// instance and inside the shared scope, without brittle UIA CompareElements
-    /// checks that false-fail on dynamic Chrome/Electron/React DOM re-renders.
-    unsafe fn verify(&self, source: &Source, uia: Option<&IUIAutomation>, check_occlusion: bool) -> bool {
-        let root = HWND(self.root as _);
-        if !IsWindow(Some(root)).as_bool() {
-            return false;
+    // Browsers sometimes resolve the first hit to the document. Give UIA a
+    // bounded chance to expose the named child before approval or any input.
+    unsafe fn locate_for_action(
+        source: &Source,
+        uia: Option<&IUIAutomation>,
+        point: [i32; 2],
+        ticket: &Ticket,
+        expected: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        let first = Self::locate(source, uia, point, ticket)?;
+        let Some(expected) = expected else { return Ok(first) };
+        let document = |target: &Self| target.element.as_ref().is_some_and(|el|
+            el.CurrentControlType().is_ok_and(|id| id == UIA_DocumentControlTypeId));
+        if !document(&first) {
+            if !target_matches(expected, &first.name) {
+                diag::record(ticket.version, "target_mismatch", &[]);
+                super::replay::save(ticket.version, "target_changed", || serde_json::json!({
+                    "check": "name", "expected": expected, "actual": first.name, "point": point,
+                }));
+                return Err("目标控件名称与指令不符，未操作，请重新查看控件位置");
+            }
+            return Ok(first);
         }
+        if first.name == expected { return Ok(first); }
+        for (index, delay) in [35, 65, 100].into_iter().enumerate() {
+            ticket.check()?;
+            std::thread::sleep(Duration::from_millis(delay));
+            ticket.check()?;
+            first.check_window(source, true)?;
+            let next = Self::locate(source, uia, point, ticket)?;
+            let still_document = document(&next);
+            diag::record(ticket.version, "document_recheck", &[
+                ("attempt", index as u64 + 1), ("document", still_document as u64),
+                ("matched", (next.name.trim() == expected.trim()) as u64),
+            ]);
+            if first.accept_child(&next, expected, still_document)? {
+                return Ok(next);
+            }
+        }
+        // Canvas-only pages may never expose children. Keep the original
+        // coordinate fallback and all its normal frame and identity checks.
+        Ok(first)
+    }
+
+    fn accept_child(&self, next: &Self, expected: &str, document: bool) -> Result<bool, &'static str> {
+        if self.root != next.root || self.pid != next.pid || self.identity != next.identity
+            || self.point != next.point || self.rev != next.rev {
+            return Err("重新定位时目标窗口或位置已变化，未点击");
+        }
+        if document && self.name == next.name { return Ok(false); }
+        if document || next.name.trim().is_empty() || expected.trim().is_empty()
+            || !target_matches(expected, &next.name) {
+            return Err("重新定位的控件与预期名称不符，未点击");
+        }
+        Ok(true)
+    }
+
+    unsafe fn check_window(&self, source: &Source, check_occlusion: bool) -> Result<(), &'static str> {
+        let root = HWND(self.root as _);
+        if !IsWindow(Some(root)).as_bool() { return Err("目标窗口已关闭，请重新定位"); }
         let same_window = match self.identity {
             Some(id) => source::identity(root, &source.aipp_windows) == Some(id),
             None => source::pid(root) == self.pid,
         };
-        if !same_window || !source.includes(self.point) {
-            return false;
+        if !same_window { return Err("目标窗口身份已变化，请重新定位"); }
+        if !source.includes(self.point) { return Err("目标点不在共享范围内"); }
+        if check_occlusion && hit_window(source, self.point)? != self.root {
+            return Err("目标已被其他窗口遮挡");
         }
-        if check_occlusion && hit_window(source, self.point).ok() != Some(self.root) {
-            return false;
-        }
+        Ok(())
+    }
+
+    unsafe fn verify(&self, source: &Source, uia: Option<&IUIAutomation>, check_occlusion: bool)
+        -> Result<(), &'static str> {
+        self.check_window(source, check_occlusion)?;
         if let Some(uia) = uia {
             if let Ok(fresh) = uia.ElementFromPoint(POINT { x: self.point[0], y: self.point[1] }) {
-                if fresh.CurrentIsPassword().is_ok_and(|b| b.as_bool())
-                    || fresh.CurrentIsEnabled().is_ok_and(|b| !b.as_bool()) {
-                    return false;
+                if fresh.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
+                    return Err("密码框需要手动操作");
+                }
+                if fresh.CurrentIsEnabled().is_ok_and(|b| !b.as_bool()) {
+                    return Err("目标控件已禁用");
                 }
                 if check_occlusion && !self.name.is_empty()
                     && fresh.CurrentName().is_ok_and(|name| name.to_string() != self.name) {
-                    return false;
+                    return Err("目标控件名称已变化，未发送输入");
                 }
             }
         }
-        true
+        Ok(())
     }
 
     unsafe fn keyboard_target(&self, uia: Option<&IUIAutomation>) -> bool {
@@ -365,13 +442,11 @@ impl Target {
             }
         }
         let valid = || source::desktop_unlocked() && ticket.valid();
-        let on_target_bg = || valid() && self.verify(source, uia, true);
-        let on_target_any = || valid() && self.verify(source, uia, false);
+        let on_target_bg = || valid() && self.verify(source, uia, true).is_ok();
+        let on_target_any = || valid() && self.verify(source, uia, false).is_ok();
         // Global input is tied to the target still owning the foreground.
         let fg_valid = || ticket.foreground_allowed() && on_target_any() && foreground() == self.root;
-        if !on_target_any() {
-            return Err("目标窗口已关闭或不可操作");
-        }
+        self.verify(source, uia, false)?;
         let ok = Reply::Applied("已执行操作");
         let unknown = Reply::Status("已发送输入，请核对画面效果");
 
@@ -420,9 +495,8 @@ impl Target {
             return Ok(reply);
         }
         ticket.check()?;
-        if !on_target_bg() {
-            return Err("目标已被其他窗口遮挡");
-        }
+        if !source::desktop_unlocked() { return Err("桌面已锁定，无法操作"); }
+        self.verify(source, uia, true)?;
 
         match action.kind {
             Kind::Focus => {
@@ -556,7 +630,7 @@ unsafe fn background_scroll(
 unsafe fn write_empty_edit(
     element: &IUIAutomationElement,
     value: &str,
-    commit: impl FnOnce() -> bool,
+    commit: impl Fn() -> bool,
 ) -> Option<Reply> {
     if element.CurrentControlType().ok()? != UIA_EditControlTypeId
         || element.CurrentIsPassword().ok()?.as_bool()
@@ -573,8 +647,16 @@ unsafe fn write_empty_edit(
     if edit.CurrentIsReadOnly().ok()?.as_bool() || !edit.CurrentValue().ok()?.is_empty() || !commit() {
         return None;
     }
-    if edit.SetValue(&windows_core::BSTR::from(value)).is_ok()
-        && edit.CurrentValue().is_ok_and(|v| v.to_string() == value)
+    // Recheck ownership and the prefix on each write. Never overwrite a concurrent
+    // user edit or fall through to keyboard injection after a partial write.
+    let written = native::type_text(value, |prefix, ch| {
+        if !commit() || !edit.CurrentValue().is_ok_and(|v| v.to_string() == prefix) {
+            return false;
+        }
+        let next = &value[..prefix.len() + ch.len_utf8()];
+        edit.SetValue(&windows_core::BSTR::from(next)).is_ok()
+    });
+    if written && edit.CurrentValue().is_ok_and(|v| v.to_string() == value)
     {
         Some(Reply::Status("已核对输入内容"))
     } else {

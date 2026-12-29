@@ -20,6 +20,15 @@ impl Live {
         self.screens.iter().position(|s| s.includes(point))
     }
 
+    // Keep only completed exchanges, never pixels, input tickets or pending commands.
+    pub(super) fn remember_exchange(&mut self, goal: &str, answer: &str) {
+        let number = self.screen_index().map_or(1, |i| i + 1);
+        if self.exchanges.len() >= 8 { self.exchanges.pop_front(); }
+        self.exchanges.push_back((
+            number, goal.chars().take(512).collect(), answer.chars().take(512).collect(),
+        ));
+    }
+
     pub(super) fn screen_context(&self) -> String {
         let Some(index) = self.screen_index() else {
             return "只有当前共享画面，不能切屏。".into();
@@ -35,6 +44,13 @@ impl Live {
             "每次只能看到悬浮条所在屏幕。当前 N={}。以下桌面中心只供判断左右上下，不能作为点击坐标。{}",
             index + 1, items.join("；")
         );
+        let recent: Vec<_> = self.exchanges.iter().map(|(screen, _, _)| *screen).collect();
+        if !recent.is_empty() {
+            let unseen: Vec<_> = (1..=self.screens.len())
+                .filter(|n| *n != index + 1 && !recent.contains(n) && !self.visited.contains(n))
+                .collect();
+            text.push_str(&format!("。最近答复所在屏幕（从早到晚）{recent:?}，其余尚未查看的屏幕 {unseen:?}。"));
+        }
         if !self.visited.is_empty() {
             let remaining: Vec<_> = (1..=self.screens.len())
                 .filter(|n| *n != index + 1 && !self.visited.contains(n))
@@ -81,7 +97,6 @@ impl Desktop {
         live.observe.reset();
         live.current = None;
         live.paused_notice = None;
-        live.last_exchange = None;
         if by_model { live.visited.push(previous + 1); } else { live.visited.clear(); }
         live.source = next;
         self.overlay_regions.clear();

@@ -13,6 +13,10 @@ pub(crate) fn run() -> bool {
         .plugin(crate::memory_diagnostics::init())
         .build(tauri::generate_context!())
         .expect("probe runtime");
+    if let Some(mode) = std::env::args_os().nth(2) {
+        if mode != "--synthetic" { return false; }
+        return tauri::async_runtime::block_on(vision::synthetic_probe::run(app.handle()));
+    }
     let result = tauri::async_runtime::block_on(async {
         timeout(Duration::from_secs(50), check(app.handle())).await
             .unwrap_or(Err("probe_timeout"))

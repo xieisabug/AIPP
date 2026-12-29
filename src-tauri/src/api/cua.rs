@@ -51,11 +51,7 @@ pub async fn cua_snapshot(window: WebviewWindow) -> Result<Value, String> {
                 }
             }
         } else if label == BAR {
-            windows::bar_width(
-                window.app_handle(),
-                desktop.bar_width,
-                desktop.live.as_ref().map(|l| &l.source),
-            )?;
+            // Let capture start, but keep the empty window hidden until its content is measured.
             desktop.bar_ready = true;
         }
     }
@@ -141,7 +137,7 @@ pub async fn cua_start(
     desktop.ready_overlays.clear();
     desktop.overlay_regions.clear();
     desktop.publish(app);
-    desktop.bar_width = 56.;
+    desktop.bar_width = None;
     if let Err(error) = windows::open(app, version.session_id, fixture, overlay_count) {
         desktop.end(app);
         return Err(error);
@@ -175,7 +171,7 @@ pub async fn cua_bar_width(window: WebviewWindow, width: f64) -> Result<(), Stri
     let runtime = window.state::<Runtime>();
     let mut desktop = runtime.0.lock().await;
     windows::bar_width(window.app_handle(), width, desktop.live.as_ref().map(|l| &l.source))?;
-    desktop.bar_width = width;
+    desktop.bar_width = Some(width);
     Ok(())
 }
 
@@ -434,4 +430,22 @@ pub async fn cua_change_source(
     desktop.overlay_regions.clear();
     live::launch(app, &mut desktop, version);
     Ok(desktop.publish(app))
+}
+
+/// Only the local overlay may answer one outstanding preview request. This IPC
+/// carries its own transparent drawing, never screen capture or input rights.
+#[tauri::command]
+pub async fn cua_drawing_preview(window: WebviewWindow, id: String, png: String) -> Result<(), String> {
+    allow(&window, &[OVERLAY])?;
+    if png.len() > 8 * 1024 * 1024 { return Err("标注图像过大".into()); }
+    let runtime = window.state::<Runtime>();
+    let mut desktop = runtime.0.lock().await;
+    if let Some(live) = desktop.live.as_mut() {
+        if live.task.preview.as_ref().is_some_and(|(expected, _)| expected == &id) {
+            if let Some((_, sender)) = live.task.preview.take() {
+                let _ = sender.send(png);
+            }
+        }
+    }
+    Ok(())
 }

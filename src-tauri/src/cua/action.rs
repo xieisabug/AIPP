@@ -148,7 +148,7 @@ impl Ticket {
 }
 
 pub enum Request {
-    Locate([i32; 2]),
+    Locate { point: [i32; 2], expected_click: Option<String> },
     Act(Action),
 }
 

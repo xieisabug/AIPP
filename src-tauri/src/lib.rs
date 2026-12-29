@@ -1143,6 +1143,8 @@ pub fn run() {
             #[cfg(desktop)]
             api::cua::cua_snapshot,
             #[cfg(desktop)]
+            api::cua::cua_drawing_preview,
+            #[cfg(desktop)]
             api::cua::cua_list_sources,
             #[cfg(desktop)]
             api::cua::cua_change_source,

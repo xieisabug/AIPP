@@ -45,6 +45,18 @@
 3. 用 `plan_line` 和 `plan_result` 看模型输出是否被解析或跳过。按顺序查 `action_request`、`target_resolution`、`target_changed`、`native_target`、`confirmation`、`action_result` 和 `tool_result`。区分输入错误、遗漏上下文、模型误判、本机检查拒绝、应用未响应、完成复核未通过和共享结束。
 4. `cua-*.jsonl` 仍只保存固定标签和数值。`context_recording.enabled` 标明本次是否开启详细记录。`context_error` 表示记录可能不全。`src-tauri/src/cua/replay.rs` 使用独立的有界队列，后台压缩后以当前 Windows 用户的 DPAPI 加密保存。应用启动、写入及空闲时清理过期或超额记录。磁盘、队列或加密失败不会改写成明文。进程异常退出可能丢失未写完的事件。
 
+### 实时协助响应时间
+
+对照 `transcription_finished.elapsed_ms`、`screen_prepared.elapsed_ms`、`vision_llm.content_ttft_ms` 和 `vision_llm.total_ms`。语音和操作可能重叠，按指令与时间戳计算等待。`document_recheck` 表示在发送点击前重查浏览器控件，结合 `native_target`、`action_result` 核对。`detail` 表示模型要求下一轮使用完整画面。
+
+检查实时协助的额外请求时，按会话和轮次对齐记录。绘图的 `drawing_result.inline=true` 表示主回复直接绘图，`screen_prepared.overlay_preview=1` 表示模型输入已经合入标注层。模型只回复旧版 `annotate` 时仍走 `point_screen`。出现 `completion_evidence` 代表操作后的控件变化和本机复查一致，跳过 `verify_done`。对照 `target_mismatch` 和 `target_changed.check=name` 检查预期与实际命中名称。真实动作结果以 `action_result` 为准。
+
+Windows 开发版可显式运行合成图测速。环境变量 `AIPP_CUA_BENCH_MODELS` 使用分号分隔的 `型号代码%%本机提供商编号`，只填已启用、允许发送测试请求的视觉接口。每个型号发出三次可能计费的请求，分别用原图、相同画面的精简图和换位置的精简图。只解析输出的点击坐标，不读取桌面画面，也不执行鼠标操作。分别核对命中结果、首字与总耗时，单次值可能受预热和服务商负载影响。
+
+```powershell
+cargo run --manifest-path src-tauri/Cargo.toml -- --cua-model-probe --synthetic
+```
+
 ## 桌面应用更新说明
 
 更新素材统一维护在 [AIPP-helper](https://github.com/xieisabug/AIPP-helper) 的 `releases/`。本机项目为 `E:\workspace\js\AIPP-helper`。详细写法、生成提示词和检查步骤见该项目的 `RELEASES.md`。

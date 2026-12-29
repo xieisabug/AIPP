@@ -145,7 +145,7 @@ export interface Annotation extends CuaState {
     first?: boolean;
     actionPulse?: boolean;
     regions?: [number,number,number,number][];
-    primary: { targetId: string; x: number; y: number } | null;
+    primary: { targetId: string; x: number; y: number; travelMs?: number } | null;
     caption: string;
     shapes: {
         targetId: string;

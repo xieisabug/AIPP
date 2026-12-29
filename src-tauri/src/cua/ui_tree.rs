@@ -163,19 +163,56 @@ pub fn scan_window(hwnd: HWND, bounds: Bounds) -> (String, Vec<UiNode>) {
 
 /// Produce a compact human-and-model-readable summary of visible controls for `inspect_ui`.
 pub fn summarize(source: &Source, bounds: Bounds) -> String {
+    summary(source, bounds, None).0
+}
+
+pub(super) fn planning_summary(source: &Source, bounds: Bounds, goal: &str) -> (String, Option<super::vision::ControlSnapshot>) {
+    summary(source, bounds, Some(goal))
+}
+
+fn summary(source: &Source, bounds: Bounds, goal: Option<&str>) -> (String, Option<super::vision::ControlSnapshot>) {
     let Some(hwnd) = active_target_hwnd(source, bounds) else {
-        return "当前共享区域内未找到活动应用窗口。".into();
+        return ("当前共享区域内未找到活动应用窗口。".into(), None);
     };
     let (title, mut nodes) = scan_window(hwnd, bounds);
     nodes.retain(|n| source.covers(n.rect));
+    let title = if goal.is_some() { title.chars().take(128).collect() } else { title };
     if nodes.is_empty() {
-        return format!("当前窗口「{title}」未暴露可读控件树，请直接根据画面坐标操作。");
+        return (format!("当前窗口「{title}」未暴露可读控件树，请直接根据画面坐标操作。"), None);
     }
+    let list = control_list(&nodes, goal);
+    let evidence = (goal.is_some() && !list.contains("其余控件已省略")).then(|| super::vision::ControlSnapshot {
+        window: hwnd.0 as isize,
+        title: title.clone(),
+        names: nodes.iter().map(|node| node.name.clone()).collect(),
+    });
+    (format!("当前窗口「{title}」可见内容（0~1000坐标）：{list}"), evidence)
+}
+
+pub(super) fn control_list(nodes: &[UiNode], goal: Option<&str>) -> String {
+    let render = |n: &UiNode| format!("{}「{}」[{},{}]", n.role, n.name, n.norm[0], n.norm[1]);
+    let Some(goal) = goal else { return nodes.iter().map(render).collect::<Vec<_>>().join("；") };
+    let mut ranked: Vec<_> = nodes.iter().collect();
+    let start = goal.char_indices().rev().nth(511).map_or(0, |(index, _)| index);
+    let query = &goal[start..];
+    ranked.sort_by_cached_key(|n| {
+        if !n.name.is_empty() && query.contains(&n.name) { 0 }
+        else if is_interactive(n.control_type) { 1 }
+        else { 2 }
+    });
+    let mut left = 2200usize;
     let mut lines = Vec::new();
-    for n in &nodes {
-        lines.push(format!("{}「{}」[{},{}]", n.role, n.name, n.norm[0], n.norm[1]));
+    for node in ranked {
+        if left < 12 { break; }
+        if node.name.len() > 300 { continue; }
+        let line = render(node);
+        if let Some(rest) = left.checked_sub(line.chars().count() + 1) {
+            left = rest;
+            lines.push(line);
+        }
     }
-    format!("当前窗口「{title}」可见内容（0~1000坐标）：{}", lines.join("；"))
+    if lines.len() < nodes.len() { lines.push("其余控件已省略".into()); }
+    lines.join("；")
 }
 
 /// Resolve a semantic target name (e.g. "设置", "主题", "蓝块", "绿色区域") to the best

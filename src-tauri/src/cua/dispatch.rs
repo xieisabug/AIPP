@@ -70,7 +70,7 @@ pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceT
                 live.notice = text.clone();
                 if !failed {
                     if let Some(goal) = live.task.goal.take() {
-                        live.last_exchange = Some((goal.chars().take(2000).collect(), text.chars().take(2000).collect()));
+                        live.remember_exchange(&goal, &text);
                     }
                 } else if live.task.needs_foreground && execution::foreground_granted(live) {
                     live.task.needs_foreground = false;

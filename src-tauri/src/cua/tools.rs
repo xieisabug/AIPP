@@ -439,6 +439,15 @@ pub async fn execute_act(
     result
 }
 
+// Completion of destructive or externally visible operations still needs a
+// fresh, independent verdict, including when the control did not need a prompt.
+fn review_required(kind: Kind, name: &str) -> bool {
+    if matches!(kind, Kind::Key | Kind::Type | Kind::Drag) { return true; }
+    let label = name.to_lowercase();
+    ["删除", "提交", "发送", "下单", "转账", "投币", "授权", "确认", "确定", "发布", "清空",
+     "send", "submit", "delete", "confirm", "publish"].iter().any(|s| label.contains(s))
+}
+
 async fn execute_checked(
     app: AppHandle,
     worker: Arc<Worker>,
@@ -579,7 +588,12 @@ async fn execute_checked(
             ("uia_snapped", (!resolved_name.is_empty()) as u64),
         ],
     );
-    let (id, uia_name, aipp) = match worker.request(Request::Locate(point), ticket.clone()).await {
+    // Preserve the original name even when the resolver chose a fuzzy match.
+    let expected_click = spec.target.clone().filter(|name| !name.trim().is_empty() &&
+        matches!(kind, Kind::Click | Kind::DoubleClick | Kind::RightClick | Kind::MiddleClick
+            | Kind::Drag | Kind::Focus | Kind::Type));
+    let locate = Request::Locate { point, expected_click };
+    let (id, uia_name, aipp) = match worker.request(locate, ticket.clone()).await {
         Reply::Located { id, name, aipp } => (id, name, aipp),
         Reply::Status(status) => {
             finish_step(&app, ticket.version, false, Some(status)).await;
@@ -596,8 +610,9 @@ async fn execute_checked(
     let display_name = if !uia_name.is_empty() { uia_name } else { resolved_name };
     spec.action.target_id = id;
     if !input::valid_args(&spec.action) {
-        finish_step(&app, ticket.version, false, Some("操作参数无效")).await;
-        return Err("操作参数无效");
+        let reason = if kind == Kind::Key { "不支持该快捷键，未发送，请勿更换拼写重试" } else { "操作参数无效" };
+        finish_step(&app, ticket.version, false, Some(reason)).await;
+        return Err(reason);
     }
     let sensitive = input::is_sensitive(&spec.action, &display_name);
     super::replay::save(version, "native_target", || json!({
@@ -621,16 +636,28 @@ async fn execute_checked(
         }
     }
 
-    // Show the glowing virtual pointer & action cue on screen before executing.
-    {
+    // Animate the overlay, not the user's hardware cursor. Revalidate after the flight.
+    let travel_ms = {
         let mut desktop = runtime.0.lock().await;
-        if desktop.session.version == ticket.version && desktop.session.phase == Phase::Active {
-            if let Some(live) = desktop.live.as_mut() {
-                live.ink = Some(action_ink(point, kind, &display_name, frame.transform.bounds, scale, false));
-                desktop.session.seq += 1;
-                desktop.publish(&app);
-            }
-        }
+        desktop.session.check(version, Phase::Active).map_err(|_| "协助状态已变化")?;
+        let live = desktop.live.as_mut().ok_or("共享已结束")?;
+        let bounds = frame.transform.bounds;
+        let from = live.ink.as_ref().and_then(|ink| {
+            let p = &ink["primary"];
+            Some([p["x"].as_i64()? as i32, p["y"].as_i64()? as i32])
+        }).or_else(|| live.task.last_point.map(|(_, pt)| pt))
+          .unwrap_or([bounds.x + bounds.width / 2, bounds.y + bounds.height / 2]);
+        let distance = (from[0] as f64 - point[0] as f64).hypot(from[1] as f64 - point[1] as f64);
+        let ms = if distance < 2. { 0 } else { (115. + distance / scale.max(1.) / 8.).min(260.) as u64 };
+        let mut ink = action_ink(point, kind, &display_name, bounds, scale, false);
+        ink["primary"]["travelMs"] = json!(ms);
+        live.ink = Some(ink);
+        desktop.session.seq += 1;
+        desktop.publish(&app);
+        ms
+    };
+    if travel_ms > 0 {
+        tokio::time::sleep(Duration::from_millis(travel_ms + 25)).await;
     }
 
     // Local voice activity is a soft hold. Let it expire or let a new command
@@ -651,10 +678,10 @@ async fn execute_checked(
         return Err(TARGET_CHANGED);
     }
     let mut act_ticket = ticket.clone();
-    // Native input sends 32 characters per batch and revalidates focus for each batch.
+    // Include per-character pacing and focus checks in the worker deadline.
     let typing = if spec.action.kind == Kind::Type {
         let chars = spec.action.value.as_deref().unwrap_or("").chars().count();
-        Duration::from_millis(chars.div_ceil(32) as u64 * 20)
+        Duration::from_millis(chars as u64 * 65)
     } else { Duration::ZERO };
     act_ticket.deadline = Instant::now() + Duration::from_millis(3500) + typing;
     let drag_end = spec.action.to;
@@ -676,6 +703,13 @@ async fn execute_checked(
             return Err("指令已变化，操作未提交");
         }
         live.task.last_point = Some((Instant::now(), drag_end.unwrap_or(point)));
+        live.task.hover_frame = None;
+        #[cfg(windows)]
+        { live.task.hover_point = (kind == Kind::Move).then_some(point); }
+        live.task.ledger.sent_input |= kind != Kind::Move;
+        if sensitive || confirm_aipp || review_required(kind, &display_name) {
+            live.task.ledger.requires_review = true;
+        }
     }
     let reply = worker.request(Request::Act(spec.action), act_ticket.clone()).await;
     match &reply {
@@ -689,6 +723,8 @@ async fn execute_checked(
         return Err("协助已结束");
     }
     let Some(live) = desktop.live.as_mut() else { return Err("协助已结束") };
+    #[cfg(windows)]
+    { live.task.hover_point = None; }
     match reply {
         Reply::Located { .. } => {
             live.sequence.finish(false);
@@ -697,7 +733,10 @@ async fn execute_checked(
         Reply::Applied(_) => {
             live.sequence.finish(true);
             let step = live.sequence.steps;
-            live.ink = Some(action_ink(drag_end.unwrap_or(point), kind, &display_name, frame.transform.bounds, scale, true));
+            let pulse = matches!(kind, Kind::Click | Kind::DoubleClick | Kind::RightClick | Kind::MiddleClick | Kind::Drag);
+            let mut ink = action_ink(drag_end.unwrap_or(point), kind, &display_name, frame.transform.bounds, scale, pulse);
+            if drag_end.is_none() { ink["primary"]["travelMs"] = json!(travel_ms); }
+            live.ink = Some(ink);
             live.notice = action_desc.clone();
             live.task.progress = format!("第 {step} 步 · {action_desc}");
             desktop.session.seq += 1;

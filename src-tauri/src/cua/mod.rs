@@ -78,7 +78,7 @@ pub struct Desktop {
     pub layout: Option<Layout>,
     pub window_generation: u64,
     pub visible: bool,
-    pub bar_width: f64,
+    pub bar_width: Option<f64>,
     pub overlay_ready: bool,
     pub ready_overlays: HashSet<String>,
     pub overlay_regions: Vec<(String, source::Bounds, f64)>,

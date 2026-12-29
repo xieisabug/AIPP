@@ -237,22 +237,21 @@ pub fn keyboard(action: &Action, valid: impl Fn() -> bool) -> bool {
         let Some(keys) = chord(value) else { return false };
         return valid() && dispatch(&press(&keys));
     }
-    let chars: Vec<char> = value.chars().collect();
-    if chars.is_empty() {
-        return false;
-    }
-    // Send in bounded chunks so Electron/terminal queues never drop characters on long text.
-    for (idx, chunk) in chars.chunks(32).enumerate() {
-        if idx > 0 {
-            sleep(Duration::from_millis(4));
-        }
-        if !valid() {
-            return false;
-        }
-        let events: Vec<_> = chunk.iter().copied().flat_map(unicode).collect();
-        if !dispatch(&events) {
-            return false;
-        }
+    type_text(value, |_, ch| valid() && dispatch(&unicode(ch)))
+}
+
+/// One Unicode scalar per dispatch, keeping both halves of surrogate pairs together.
+/// A slow target cannot build up a queue of pending input after cancellation.
+pub(super) fn type_text(value: &str, mut send: impl FnMut(&str, char) -> bool) -> bool {
+    let delay = match value.chars().count() {
+        0 => return false,
+        1..=24 => 38,
+        25..=100 => 24,
+        _ => 12,
+    };
+    for (offset, ch) in value.char_indices() {
+        if offset > 0 { sleep(Duration::from_millis(delay)); }
+        if !send(&value[..offset], ch) { return false; }
     }
     true
 }
@@ -383,17 +382,22 @@ fn pointer_sequence(
     };
     match action.kind {
         Kind::Move => {
-            // Brief hover ping without hijacking the user's hardware mouse cursor.
-            if !dispatch(&[start]) {
-                return false;
-            }
-            if let Some(back) = restore {
+            if !dispatch(&[start]) { return false; }
+            // Keep the cursor over the target long enough for tooltip capture.
+            // Never pull it back once the user has moved it.
+            let mut active = true;
+            for _ in 0..35 {
                 sleep(Duration::from_millis(20));
-                if parked(from) {
-                    let _ = dispatch(&[back]);
+                if !parked(from) { return true; }
+                if !valid() {
+                    active = false;
+                    break;
                 }
             }
-            true
+            if let Some(back) = restore.filter(|_| parked(from)) {
+                let _ = dispatch(&[back]);
+            }
+            active
         }
         Kind::Click => click_and_restore(&mut dispatch, &left),
         Kind::DoubleClick => {

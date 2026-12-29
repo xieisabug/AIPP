@@ -29,12 +29,35 @@ beforeEach(() => {
     mockInvokeHandler("cua_bar_width", () => undefined);
 });
 
+it("should show only the final toolbar width when the first frame arrives quickly", async () => {
+    const widths = vi.fn();
+    mockInvokeHandler("cua_snapshot", () => ({...active, seq: 2, phase: "connecting"}));
+    mockInvokeHandler("cua_bar_width", widths);
+    vi.useFakeTimers();
+    try {
+        await act(async () => { render(<CuaBarWindow />); });
+        expect(screen.getByText("取消")).toBeInTheDocument();
+        await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+        expect(widths).not.toHaveBeenCalled();
+        await act(async () => { await emit("cua:state", active); });
+        expect(screen.getByLabelText("开始语音")).toBeVisible();
+        expect(widths).toHaveBeenCalledExactlyOnceWith({width: 134});
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        expect(widths).toHaveBeenCalledTimes(1);
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
 it("should cancel while connecting without offering microphone access", async () => {
     mockInvokeHandler("cua_snapshot", () => ({...active, phase: "connecting", sourceName: "测试窗口"}));
+    const widths = vi.fn();
+    mockInvokeHandler("cua_bar_width", widths);
     const end = vi.fn(() => ({...active, seq: 4, phase: "idle"}));
     mockInvokeHandler("cua_end", end);
     render(<CuaBarWindow />);
     expect(await screen.findByText(/正在准备共享/)).toBeVisible();
+    await waitFor(() => expect(widths).toHaveBeenCalledExactlyOnceWith({width: 236}));
     expect(screen.queryByLabelText("开始语音")).toBeNull();
     fireEvent.click(screen.getByText("取消"));
     await waitFor(() => expect(end).toHaveBeenCalledExactlyOnceWith({expected: version}));

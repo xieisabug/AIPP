@@ -196,3 +196,35 @@ it("should animate four edges only for the current microphone and fade after sil
     expect(container.querySelector(".cua-spectrum")).toBeNull();
     expect(container.querySelector(".cua-frame-glow")).toHaveClass("is-running");
 });
+
+it("should travel between positions and reset when switching displays", () => {
+    vi.useFakeTimers();
+    const {container, rerender} = render(<Ink data={annotation}/>);
+    const dest = {...annotation, primary:{targetId:"action", x:-750, y:100, travelMs:200}};
+    rerender(<Ink data={dest}/>);
+    const pointer = container.querySelector<HTMLElement>(".cua-pointer")!;
+    expect(pointer.dataset.moving).toBe("true");
+    act(() => vi.advanceTimersByTime(96));
+    const x = parseFloat(pointer.style.transform.slice(10));
+    expect(x).toBeGreaterThan(100);
+    expect(x).toBeLessThan(500);
+    act(() => vi.advanceTimersByTime(150));
+    expect(pointer.style.transform).toBe("translate(500px, 200px)");
+    expect(pointer.dataset.moving).toBeUndefined();
+    rerender(<Ink data={{...annotation,scopeEpoch:2}}/>);
+    expect(container.querySelector(".cua-pointer")).toHaveStyle({transform:"translate(100px, 100px)"});
+});
+
+it("should discard preview requests from a different display generation", async () => {
+    mockInvokeHandler("cua_snapshot", () => annotation);
+    const receive = vi.fn();
+    mockInvokeHandler("cua_drawing_preview", receive);
+    const {container} = render(<CuaOverlayWindow />);
+    await waitFor(() => expect(container.querySelector(".cua-shapes")).toBeTruthy());
+    await act(async () => {
+        await emit("cua:preview", {
+            id:"old", sessionId:"1", scopeEpoch:0, x:-1500, y:-200, width:1500, height:900, count:3,
+        });
+    });
+    await waitFor(() => expect(receive.mock.calls[0][0]).toEqual({id:"old",png:""}));
+});
