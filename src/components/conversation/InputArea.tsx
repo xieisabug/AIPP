@@ -160,6 +160,7 @@ interface InputAreaProps {
     /** 输入框的无障碍名称 */
     ariaLabel?: string;
 }
+const SUBMIT_GUARD_MS = 500;
 // 桌面胶囊内附件行的高度，必须与 InputArea.css 里附件行的 height 一致
 const IMAGE_AREA_HEIGHT = 62;
 const TOP_CHIP_HEIGHT = 30;
@@ -597,8 +598,25 @@ const InputArea = React.memo(
             const hasInput = Boolean(inputText.trim() || hasSelectionItems || (allowAttachmentOnlySend && fileInfoList?.length));
             const isStopAction = aiIsResponsing && !hasInput;
             const waitingForAttachments = !isStopAction && fileInfoList?.some(file => "pending" in file);
+            const guardUntil = useRef(0);
+            const attachmentIds = fileInfoList?.map(file => file.id).join(",") ?? "";
+            // 分别监听新输入和失败后恢复的草稿，避免分步清空正文、附件和选区时提前解除保护。
+            useLayoutEffect(() => {
+                if (inputText.trim()) guardUntil.current = 0;
+            }, [inputText]);
+            useLayoutEffect(() => {
+                if (attachmentIds) guardUntil.current = 0;
+            }, [attachmentIds]);
+            useLayoutEffect(() => {
+                if (hasSelectionItems) guardUntil.current = 0;
+            }, [hasSelectionItems]);
+
             const submit = (emptyPrompt?: string, alternate = false) => {
                 if (waitingForAttachments) return;
+                const now = performance.now();
+                if (now < guardUntil.current) return;
+                // 空闲时空回车不发消息。其余操作共用保护，防止第二次点击误停刚开始的回复。
+                if (hasInput || emptyPrompt || isStopAction) guardUntil.current = now + SUBMIT_GUARD_MS;
                 const text = inputText.trim();
                 if (commandMode && !hasSelectionItems && (text === "/compact" || (commandMode === "butler" && text === "/reload"))) {
                     void executeCommand(text === "/reload" ? "reload" : "compact");
@@ -1409,6 +1427,9 @@ const InputArea = React.memo(
                     {!sendButtonPending && <CircleButton
                         size={isMobile ? "medium" : placement === "bottom" ? "large" : "medium"}
                         disabled={waitingForAttachments}
+                        onKeyDown={event => {
+                            if (event.key === "Enter" && event.repeat) event.preventDefault();
+                        }}
                         onClick={event => submit(!aiIsResponsing && !hasInput ? "继续你的工作" : undefined, event.ctrlKey || event.metaKey)}
                         title={waitingForAttachments ? "正在准备附件" : busySendBehavior && aiIsResponsing && hasInput ? (
                             busySendBehavior === "queue" ? "排队发送（Ctrl/⌘ + Enter 插队）" : "插队发送（Ctrl/⌘ + Enter 排队）"

@@ -584,11 +584,15 @@ describe("ButlerGroupChat", () => {
         await act(async () => finish());
     });
 
-    it("should post a continuation when clicking send in an idle group with an empty draft", async () => {
+    it("should post one continuation when double-clicking send in an idle group with an empty draft", async () => {
         renderChat();
         await screen.findByText("初稿如下");
-        fireEvent.click(screen.getByLabelText("发送"));
-        await waitFor(() => expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "继续你的工作", null, []));
+        const button = screen.getByLabelText("发送");
+        await act(async () => { fireEvent.click(button); });
+        expect(api.postButlerGroupMessage).toHaveBeenCalledWith(7, expect.any(String), "继续你的工作", null, []);
+        await act(async () => { fireEvent.click(button); });
+        expect(api.postButlerGroupMessage).toHaveBeenCalledOnce();
+        expect(api.stopButlerGroupReplies).not.toHaveBeenCalled();
     });
 
     it("should page past 200 older messages and keep the loaded history when the group refreshes", async () => {

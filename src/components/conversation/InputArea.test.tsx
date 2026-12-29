@@ -155,6 +155,104 @@ describe("InputArea window focus", () => {
     });
 });
 
+describe("InputArea repeat submissions", () => {
+    beforeEach(() => {
+        clearAllMockHandlers();
+        mockInvokeHandler("get_platform", () => "windows");
+        mockInvokeHandler("get_skills_for_slash_completion", () => []);
+        mockInvokeHandler("get_bang_list", () => []);
+        mockInvokeHandler("get_assistants", () => []);
+        mockInvokeHandler("get_artifacts_for_completion", () => []);
+        vi.useFakeTimers({ toFake: ["performance"] });
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it.each([
+        { placement: "top", isMobile: false },
+        { placement: "bottom", isMobile: false },
+        { placement: "bottom", isMobile: true },
+    ] as const)("should send one continuation per 500 ms from $placement (mobile=$isMobile)", async props => {
+        const onSend = vi.fn();
+        const { rerender } = await act(async () => render(<InputAreaHarness {...props} onSend={onSend} />));
+        fireEvent.click(screen.getByLabelText("发送"));
+        expect(onSend).toHaveBeenCalledWith("继续你的工作");
+        rerender(<InputAreaHarness {...props} onSend={onSend} />);
+        vi.advanceTimersByTime(499);
+        fireEvent.click(screen.getByLabelText("发送"));
+        expect(onSend).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(1);
+        fireEvent.click(screen.getByLabelText("发送"));
+        expect(onSend).toHaveBeenCalledTimes(2);
+    });
+
+    it("should ignore a second click after clearing the draft and switching to stop", async () => {
+        const onSend = vi.fn();
+        const view = (text: string, busy: boolean) => (
+            <InputArea inputText={text} setInputText={vi.fn()} aiIsResponsing={busy} handleSend={onSend} />
+        );
+        const { rerender } = await act(async () => render(view("开始", false)));
+        fireEvent.click(screen.getByLabelText("发送"));
+        rerender(view("", false));
+        fireEvent.click(screen.getByLabelText("发送"));
+        rerender(view("", true));
+        fireEvent.click(screen.getByLabelText("停止"));
+        expect(onSend).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(500);
+        fireEvent.click(screen.getByLabelText("停止"));
+        expect(onSend).toHaveBeenCalledTimes(2);
+    });
+
+    it("should share the guard with Enter and immediately allow a retyped draft", async () => {
+        const onSend = vi.fn();
+        await act(async () => {
+            render(<InputAreaHarness initialText="继续" aiIsResponsing busySendBehavior="queue" onSend={onSend} />);
+        });
+        const input = screen.getByRole("textbox");
+        fireEvent.keyDown(input, { key: "Enter" });
+        fireEvent.keyDown(input, { key: "Enter" });
+        fireEvent.click(screen.getByLabelText("发送"));
+        expect(onSend).toHaveBeenCalledOnce();
+        fireEvent.change(input, { target: { value: "" } });
+        fireEvent.change(input, { target: { value: "继续" } });
+        fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+        expect(onSend).toHaveBeenCalledTimes(2);
+        expect(onSend).toHaveBeenLastCalledWith(undefined, "interrupt");
+    });
+
+    it("should keep guarding while text and attachments clear separately and allow a new attachment", async () => {
+        const onSend = vi.fn();
+        const view = (text: string, fileId?: number) => (
+            <InputArea inputText={text} setInputText={vi.fn()} aiIsResponsing={false} handleSend={onSend}
+                allowAttachmentOnlySend fileInfoList={fileId ? [{ id: fileId, type: 2, name: "a.txt", path: "a.txt" }] : []} />
+        );
+        const { rerender } = await act(async () => render(view("阅读", 1)));
+        fireEvent.click(screen.getByLabelText("发送"));
+        rerender(view("", 1));
+        rerender(view(""));
+        fireEvent.click(screen.getByLabelText("发送"));
+        expect(onSend).toHaveBeenCalledOnce();
+        rerender(view("", 2));
+        fireEvent.click(screen.getByLabelText("发送"));
+        expect(onSend).toHaveBeenCalledTimes(2);
+    });
+
+    it("should ignore auto-repeat from a held Enter key even after 500 ms", async () => {
+        const onSend = vi.fn();
+        await act(async () => { render(<InputAreaHarness initialText="开始" onSend={onSend} />); });
+        const input = screen.getByRole("textbox");
+        fireEvent.keyDown(input, { key: "Enter" });
+        vi.advanceTimersByTime(600);
+        fireEvent.keyDown(input, { key: "Enter", repeat: true });
+        expect(onSend).toHaveBeenCalledOnce();
+        const button = screen.getByLabelText("发送");
+        expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+        expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+    });
+});
+
 describe("InputArea slash completion", () => {
     let bangList: [string, string, string, unknown?][];
 

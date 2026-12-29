@@ -14,7 +14,7 @@ export function useComposerEnter() {
     function submit(event: KeyboardEvent, send: () => void) {
         if (!isEnter(event) || event.shiftKey) return;
         event.preventDefault();
-        send();
+        if (!event.repeat) send();
     }
 
     return {
