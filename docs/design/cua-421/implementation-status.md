@@ -34,15 +34,33 @@
 | 环境 | 代码路径和依赖 | 当前限制 |
 | --- | --- | --- |
 | Windows | WGC 采集、UI Automation、Win32。可选窗口或多屏 | 只在测试窗口验证取图和 UIA 编辑框。浏览器、Electron、跨 DPI、管理员窗口、中文输入法以及完整悬浮条仍需联合验证 |
-| macOS | Python 3 和 PyObjC 的 Quartz、ApplicationServices、AppKit。需录屏、辅助功能授权，开麦时另需麦克风权限 | 主显示器、当前应用的部分辅助功能操作和快捷键。标注用位置描述。尚未验证原生全屏、权限重启、应用绑定与多屏 |
-| Linux X11 | Python 3、PyGObject、GDK 3、AT-SPI 2、会话 D-Bus。无法读取锁屏状态时暂停 | 主显示器和部分控件点击、空输入框写入、聚焦。缺少完整键鼠和按窗口共享 |
-| Linux Wayland | Python 3、PyGObject、dbus-python、ScreenCast Portal 和带 PipeWire、PNG 插件的 GStreamer | 由系统选择单屏，仅看屏和口述位置。尚无 RemoteDesktop 控制、全局标注或授权恢复 |
+| macOS（实验版） | Rust 调用 ScreenCaptureKit 的截图接口（macOS 14 起），旧版使用 Quartz。辅助功能通过 AX 接口访问，按键与滚动使用 CGEvent。需屏幕录制、辅助功能授权，开麦时另需麦克风权限 | 主显示器、当前应用的部分按钮、空文本框、聚焦和快捷键。用文字说明位置。原生全屏、权限重启与 Retina 均待真机验收 |
+| Linux X11（未验证） | Rust 通过 x11rb 访问 X11 和 XRandR 1.5，通过 D-Bus 访问 AT-SPI 2 和 org.freedesktop.ScreenSaver。无法确认解锁时暂停 | 主显示器和部分控件点击、空文本框写入、聚焦。缺少完整键鼠和按窗口共享 |
+| Linux Wayland（未验证） | Rust 通过 ashpd 访问 XDG Desktop Portal 的 ScreenCast 接口，需要桌面对应的 Portal 后端、PipeWire、GStreamer 1.0、libgstapp 及 pipewiresrc、videoconvert、appsink 插件 | 由系统选择单屏，仅看屏和文字说明位置。不请求 RemoteDesktop 控制，不支持全局标注或授权恢复 |
 
-macOS 和 Linux 的采集辅助程序随 Rust 二进制嵌入，解释器默认使用 /usr/bin/python3，可用 AIPP_CUA_PYTHON 指定绝对路径。解释器以隔离模式启动，需要在该环境内安装相应模块。缺少依赖时可能不显示实时协助入口。没有随安装包分发解释器、系统组件或识别模型。
+macOS 和 Linux 的屏幕采集与控件操作在 AIPP 进程内执行，不再启动 Python。文字指令和远程语音转写也不依赖 Python。Linux 的系统服务和媒体插件由桌面环境提供。
 
 可选本机中文转写需要 AIPP_CUA_PYTHON 指向安装了 vosk 的解释器，AIPP_CUA_VOSK_MODEL 指向已解压的中文识别模型目录。两者均为绝对路径，启动 AIPP 前设置。选择「不使用云端语音」时才启用本机转写。未配置语音或识别失败仍可打字。使用远程转写时，按句发送 16 kHz 单声道 WAV 给所选服务，语音模型不接收画面和工具结果。
 
-本次回归中，Rust 定向测试 74 项通过。4 项默认忽略的测试中，另行运行了 2 项 Windows 原生测试，均通过，仅访问自有测试窗口。真实桌面和云端模型联合测试未运行。前端 5 个文件 46 项测试及类型检查通过。模拟窗口中 720 × 56 的悬浮条可同时容纳语音、文字输入和任务操作。985 × 688 的模拟界面中，靠近底部的指针气泡与控制条相隔 82 像素。尚未验证实际 Windows 窗口的高 DPI 渲染。
+## 1.12.0 原生共享验证范围
+
+Windows 下运行 `cargo test --manifest-path src-tauri/Cargo.toml --lib cua:: --offline`，99 项通过，6 项按默认设置跳过。新增的 5 项 Rust 测试覆盖采集前后保护、暂停清理、只读共享、输入权限与控件失效。
+
+在 Windows 上单独检查了实时协助的采集、控件、输入及相关测试代码。Apple Silicon（`aarch64-apple-darwin`）和 Linux x86_64（`x86_64-unknown-linux-gnu`）的模块级 Rust 类型检查均通过。没有在这两个平台上编译、链接完整的 Tauri 应用或运行真实桌面会话。
+
+本地会议预约表在 Windows Chrome 下通过了填表、勾选、模拟提交、重置与密码框聚焦检查，页面没有发出外部请求。该检查只覆盖测试页面自身的行为。使用实时协助测试时，视觉模型仍会接收共享画面。
+
+## macOS 实验版验收
+
+1. 使用已开放入口的构建，在「设置 → 总管家 → 基础与模型」选择实时协助视觉模型。先不开麦，将测试表单放在主屏，关闭包含真实信息的窗口。
+2. 从管家私聊开始共享。分别检查拒绝录屏、拒绝辅助功能时的提示，按系统要求授权并重启 AIPP，再次共享。核对悬浮条在 Retina 屏幕上的位置、大小以及画面方向。
+3. 用 Safari 打开[本地会议预约表](./meeting-test.html)，将它置于前台，再从悬浮条发送「按会议通知填写主题、时间和人数，勾选投影仪，保留联系人，先别提交」。检查是否回到原应用，填入产品周会、周五 14:00 到 15:00、8 人，勾选投影仪，联系人仍是陈然，页面显示「尚未提交」。停用前台键鼠再试，确认不会自动切回目标应用。
+4. 将焦点放入测试密码框，再锁屏、解锁。分别检查暂停和恢复，确认暂停期间不能执行旧指令。切到其他应用或移走目标后，核对助手不会操作同位置的其他控件。
+5. 点击「结束共享」，检查系统录屏指示消失、悬浮条关闭、后续没有输入。重新开启共享，确认上次的控件和指令已经失效。
+
+## 之前的 Windows 回归
+
+Rust 定向测试 74 项通过。4 项默认忽略的测试中，另行运行了 2 项 Windows 原生测试，均通过，仅访问自有测试窗口。真实桌面和云端模型联合测试未运行。前端 5 个文件 46 项测试及类型检查通过。模拟窗口中 720 × 56 的悬浮条可同时容纳语音、文字输入和任务操作。985 × 688 的模拟界面中，靠近底部的指针气泡与控制条相隔 82 像素。尚未验证实际 Windows 窗口的高 DPI 渲染。
 
 ## 语音输入改版验证
 
@@ -56,7 +74,7 @@ macOS 和 Linux 的采集辅助程序随 Rust 二进制嵌入，解释器默认�
 | --- | --- |
 | Windows Rust 定向测试 | CUA 45 项、面壁音频与协议 13 项通过。默认跳过 4 项，其中 2 项另行实测通过 |
 | React 和 TypeScript | 5 个文件共 40 项通过，类型检查通过。包括只读模式不显示前台授权按钮 |
-| 桌面辅助程序 | 3 项模拟测试通过，覆盖 X11 截图前后锁屏、macOS 密码框与 Wayland 指定屏幕且拒绝输入。运行命令为 `python -I src-tauri/src/cua/desktop_tests.py -v` |
+| 旧版 Python 辅助程序（已移除） | 当时 3 项模拟测试通过，覆盖 X11 截图前后锁屏、macOS 密码框与 Wayland 指定屏幕且拒绝输入 |
 | Windows 编译 | `cargo check --manifest-path src-tauri/Cargo.toml --lib --offline` 通过，有警告 |
 | Linux 交叉编译 | 已获取所需的 Rust 依赖。在 Windows 上检查 x86_64-unknown-linux-gnu 时，ring 和 aws-lc-sys 因缺少 x86_64-linux-gnu-gcc 停止，尚未编译到应用代码。本机 WSL Ubuntu 24.04 未找到 Cargo、rustc 和 pkg-config，运行仅检测能力的 probe 时缺少 Gst 1.0 |
 | macOS 编译 | 当前机器没有 Apple SDK 和 macOS 目标，未验证 |

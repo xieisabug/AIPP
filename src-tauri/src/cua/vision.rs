@@ -1069,8 +1069,14 @@ pub(crate) use progress::ControlSnapshot;
 use progress::{clean_commands, completion, control_changes, supported, Progress};
 
 fn operate_prompt() -> String {
+    if cfg!(target_os = "macos") {
+        return format!("{OPERATE_PROMPT}\n当前为 macOS 实验版。只共享主屏，不可切屏。请用 answer 描述位置，不要使用 annotate。只可操作前台应用可识别的辅助功能控件，支持点击、聚焦、空文本框写入及焦点控件的按键与滚动。");
+    }
     let (_, grammar) = draw::PROMPT.split_once('\n').expect("drawing commands");
-    format!("{OPERATE_PROMPT}\n仅绘图时以 annotate 开头，后续行遵守以下格式。重画时保留原主题，除非用户要求换主题。\n{grammar}")
+    let platform = if cfg!(target_os = "linux") {
+        "\n当前为 X11。只共享主屏，不可切屏。只能操作前台应用可识别的辅助功能控件，支持点击、聚焦、空文本框写入。"
+    } else { "" };
+    format!("{OPERATE_PROMPT}\n仅绘图时以 annotate 开头，后续行遵守以下格式。重画时保留原主题，除非用户要求换主题。\n{grammar}{platform}")
 }
 
 const OPERATE_PROMPT: &str = r#"你是实时桌面助手。根据用户原话、当前画面和上文自行判断要直接回答、标注、切屏还是实际操作。只输出纯指令行，不要 Markdown 代码块、不要编号、不要多余解释。每输出一行本机就会立刻流式执行！

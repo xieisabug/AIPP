@@ -176,24 +176,6 @@ unsafe fn is_focused_password(uia: Option<&IUIAutomation>) -> bool {
         .is_ok_and(|b| b.as_bool())
 }
 
-// A semantic hit must agree with the requested control. A canvas with no
-// accessible name still depends on the independent visual stability checks.
-fn target_matches(expected: &str, actual: &str) -> bool {
-    fn normalize(text: &str) -> String {
-        let value = text.trim().to_lowercase();
-        for suffix in ["托盘图标", "桌面快捷方式", "快捷方式", "图标", "按钮", "菜单项", "空白处"] {
-            if let Some(base) = value.strip_suffix(suffix).filter(|s| !s.trim().is_empty()) {
-                return base.trim().to_owned();
-            }
-        }
-        value
-    }
-    let expected = normalize(expected);
-    let actual = normalize(actual);
-    actual.is_empty() || expected == actual || actual.strip_prefix(&expected).is_some_and(|rest|
-        rest.starts_with([' ', '（', '(', '：', ':', '，', ',']))
-}
-
 impl Target {
     /// Hybrid locate: validates screen scope & window hit, then queries UIA as an
     /// optional semantic enrichment (hard-blocking only explicit password fields or disabled controls).

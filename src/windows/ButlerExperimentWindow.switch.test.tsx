@@ -28,7 +28,10 @@ vi.mock("@/components/butler/ButlerGroupChat", () => ({
     default: ({ groupId }: { groupId: number }) => <output aria-label="群聊视图">{groupId}</output>,
 }));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+});
 
 it.each([
     ["butler_reply_received", 20],
@@ -149,6 +152,25 @@ beforeEach(() => {
     mockInvokeHandler("take_notification_destination", () => null);
     mockInvokeHandler("get_platform", () => "windows");
     mockInvokeHandler("get_butler_proactive_config", () => ({ enabled: false }));
+});
+
+it("should show live assistance without the local test window in production", async () => {
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("PROD", true);
+    inTauri.mockReturnValue(true);
+    mockInvokeHandler("cua_snapshot", () => ({ phase: "idle", seq: 0 }));
+    mockInvokeHandler("cua_list_sources", () => ({
+        sources: [
+            { id: "screen", name: "主显示器", screen: true },
+            { id: "local-test", name: "本地测试窗口" },
+        ],
+        visionModel: null,
+    }));
+    render(<ButlerExperimentWindow />);
+    fireEvent.click(await screen.findByRole("button", { name: "实时协助" }));
+    expect(await screen.findByRole("button", { name: /主显示器/ })).toBeDisabled();
+    expect(screen.getByText("配置语音与视觉模型")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /本地测试窗口/ })).toBeNull();
 });
 
 it("should place the live assistance icon last in the sidebar footer only for current private chats", async () => {

@@ -104,6 +104,12 @@ agent-client-protocol = { version = "2.0.0", features = ["unstable_end_turn_toke
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 macos-accessibility-client = "0.0.1"
+block2 = "0.6.2"
+objc2 = "0.6.4"
+core-foundation = "0.10.1"
+core-graphics = { version = "0.25", features = ["elcapitan", "highsierra"] }
+foreign-types = "0.5"
+libloading = "0.8.9"
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22.5"
@@ -158,4 +164,8 @@ windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Wi
 
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4"
+x11rb = { version = "0.13.2", features = ["randr", "image"] }
+zbus = { version = "5.13.2", default-features = false, features = ["tokio"] }
+ashpd = { version = "0.11", default-features = false, features = ["tokio"] }
+libloading = "0.8.9"
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

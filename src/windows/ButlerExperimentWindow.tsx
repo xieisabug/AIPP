@@ -1387,7 +1387,7 @@ function ButlerExperimentWindow() {
                             <ButlerAppActions ready={!!mainConversationId} onOpenSettings={handleOpenSettings}
                                 onOpenProactive={proactiveEnabled ? () => setProactiveCenterOpen(true) : undefined}
                                 onOpenSchedule={openButlerSchedule} scheduleAttention={scheduleAttentionTask !== undefined}/>
-                            {import.meta.env.DEV && !loadError && !!mainConversationId && !historyView && groupId === null && !!activeConversationId && (
+                            {!loadError && !!mainConversationId && !historyView && groupId === null && !!activeConversationId && (
                                 <CuaEntry key={activeConversationId} conversationId={Number(activeConversationId)} />
                             )}
                         </div>

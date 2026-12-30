@@ -11,13 +11,17 @@ dependencies = [
  "aho-corasick",
  "anyhow",
  "arboard",
+ "ashpd",
  "async-trait",
  "base64 0.22.1",
+ "block2 0.6.2",
  "cc",
  "chromiumoxide",
  "chromiumoxide_cdp",
  "chrono",
  "config",
+ "core-foundation 0.10.1",
+ "core-graphics 0.25.0",
  "cpal",
  "dirs 5.0.1",
  "docx-rs",
@@ -26,6 +30,7 @@ dependencies = [
  "encoding_rs",
  "fastrand",
  "flate2",
+ "foreign-types 0.5.0",
  "futures",
  "genai",
  "get-selected-text",
@@ -44,10 +49,12 @@ dependencies = [
  "keyring",
  "lark-websocket-protobuf",
  "libc",
+ "libloading 0.8.9",
  "macos-accessibility-client",
  "mime_guess",
  "mockito",
  "notify-rust",
+ "objc2 0.6.4",
  "open 3.2.0",
  "openlark-client",
  "pbkdf2 0.12.2",
@@ -105,8 +112,10 @@ dependencies = [
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-sys 0.61.2",
+ "x11rb",
  "xml-rs",
  "yaml-rust2",
+ "zbus 5.13.2",
  "zip 2.4.2",
  "zip-extract",
 ]
@@ -416,6 +425,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "516b6b4f0e40d50dcda9365d53964ec74560ad4284da2e7fc97122cd83174516"
 dependencies = [
  "stable_deref_trait",
+]
+
+[[package]]
+name = "ashpd"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2f3f79755c74fd155000314eb349864caa787c6592eace6c6882dad873d9c39"
+dependencies = [
+ "enumflags2",
+ "futures-channel",
+ "futures-util",
+ "rand 0.9.2",
+ "serde",
+ "serde_repr",
+ "tokio",
+ "url",
+ "zbus 5.13.2",
 ]
 
 [[package]]
@@ -3661,7 +3687,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.56.0",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -7203,7 +7229,7 @@ dependencies = [
  "security-framework 3.7.0",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8751,6 +8777,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -11344,6 +11371,7 @@ dependencies = [
  "rustix 1.1.7",
  "serde",
  "serde_repr",
+ "tokio",
  "tracing",
  "uds_windows",
  "uuid",
@@ -11696,6 +11724,7 @@ dependencies = [
  "endi",
  "enumflags2",
  "serde",
+ "url",
  "winnow 0.7.14",
  "zvariant_derive 5.9.2",
  "zvariant_utils 3.3.0",

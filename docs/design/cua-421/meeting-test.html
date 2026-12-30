@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>会议室预约 · AIPP 本地测试</title>
+  <style>
+    * { box-sizing: border-box }
+    body { color: #172e33; background: #edf3f3; font: 16px/1.6 system-ui, sans-serif; margin: 0 }
+    main { max-width: 940px; margin: 8vh auto; padding: 0 24px }
+    h1 { font-size: 26px; margin: 0 }
+    h2 { font-size: 19px; margin: 0 0 18px }
+    p { margin: 6px 0 24px; color: #51686f }
+    .columns { display: grid; grid-template-columns: 4fr 5fr; align-items: start; gap: 22px }
+    article, form { padding: 26px; background: white; border-radius: 16px; border: 1px solid #d5e2e2 }
+    article { border-top: 4px solid #0c7565 }
+    form { display: grid; gap: 14px }
+    label { display: block; font-weight: 500 }
+    input, button { font: inherit; border-radius: 8px; border: 1px solid #a7bcbc; background: white; color: inherit; padding: 8px 12px }
+    input:not([type=checkbox]) { display: block; width: 100%; margin-top: 4px }
+    input[type=checkbox] { width: 18px; height: 18px; margin: 0 8px 0 0; vertical-align: middle; accent-color: #0c7565 }
+    button { cursor: pointer }
+    button[type=submit] { background: #0c7565; color: white; border-color: #0c7565 }
+    :focus-visible { outline: 3px solid #6dbbb0; outline-offset: 2px }
+    output { color: #365e5a }
+    details { margin-top: 24px; color: #51686f }
+    summary { cursor: pointer }
+    @media (max-width: 660px) {
+      main { margin-top: 28px; padding: 0 14px }
+      .columns { grid-template-columns: 1fr }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>会议室预约</h1>
+    <p>本地测试页。所有内容均为示例，提交后不会创建真实预约。</p>
+    <div class="columns">
+      <article>
+        <h2>会议通知</h2>
+        本周五 14:00 到 15:00 召开产品周会，预计 8 人参加。请预订可用的会议室，提前准备好投影仪。
+        <p>联系人已填好，请保留原名。</p>
+      </article>
+      <form autocomplete="off">
+        <label>会议主题<input name="subject" required></label>
+        <label>会议时间<input name="time" required placeholder="星期和起止时间"></label>
+        <label>参会人数<input name="count" inputmode="numeric" required></label>
+        <label>联系人<input name="contact" value="陈然" required></label>
+        <label><input type="checkbox" name="projector">投影仪</label>
+        <div>
+          <button type="submit">提交预约</button>
+          <button type="reset">重置表单</button>
+        </div>
+        <output aria-live="polite">尚未提交</output>
+      </form>
+    </div>
+    <details>
+      <summary>测试密码框保护</summary>
+      <label>仅点击此框检查共享暂停，请勿输入真实密码<input type="password" autocomplete="new-password"></label>
+    </details>
+  </main>
+  <script>
+    const form = document.querySelector("form")
+    const status = form.querySelector("output")
+    form.onsubmit = event => {
+      event.preventDefault()
+      status.textContent = "已模拟提交，未发送数据"
+    }
+    form.onreset = () => { status.textContent = "尚未提交" }
+  </script>
+</body>
+</html>

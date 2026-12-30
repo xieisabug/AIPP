@@ -96,6 +96,21 @@ fn place(window: &WebviewWindow, x: i32, y: i32, width: i32, height: i32) -> Res
 }
 
 pub fn bar_width(app: &AppHandle, width: f64, source: Option<&super::source::Source>) -> Result<(), String> {
+    #[cfg(not(windows))]
+    if source.is_some() && (cfg!(target_os = "macos") || super::portable::wayland()) {
+        // AX uses points on Retina displays. Portal frames do not provide global positions.
+        let bar = get(app, BAR)?;
+        let monitor = bar.primary_monitor().map_err(|e| e.to_string())?
+            .or_else(|| bar.current_monitor().ok().flatten()).ok_or("显示器已断开")?;
+        let work = monitor.work_area();
+        let viewport = Viewport {
+            origin: [work.position.x, work.position.y],
+            size: [work.size.width, work.size.height],
+            scale: monitor.scale_factor(),
+        };
+        let [x, y, w, h] = viewport.bar(width)?;
+        return place(&bar, x, y, w, h);
+    }
     if let Some(source) = source {
         let area = source.work_area()?;
         let scale = app

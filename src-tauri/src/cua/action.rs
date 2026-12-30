@@ -92,6 +92,24 @@ pub fn needs_aipp_confirmation(action: &Action, name: &str) -> bool {
     }
 }
 
+// A semantic hit must agree with the requested control. A canvas with no
+// accessible name still depends on the independent visual stability checks.
+pub(super) fn target_matches(expected: &str, actual: &str) -> bool {
+    fn normalize(text: &str) -> String {
+        let value = text.trim().to_lowercase();
+        for suffix in ["托盘图标", "桌面快捷方式", "快捷方式", "图标", "按钮", "菜单项", "空白处"] {
+            if let Some(base) = value.strip_suffix(suffix).filter(|s| !s.trim().is_empty()) {
+                return base.trim().to_owned();
+            }
+        }
+        value
+    }
+    let expected = normalize(expected);
+    let actual = normalize(actual);
+    actual.is_empty() || expected == actual || actual.strip_prefix(&expected).is_some_and(|rest|
+        rest.starts_with([' ', '（', '(', '：', ':', '，', ',']))
+}
+
 /// Validate action parameters and block sensitive labels when caller does not handle confirmation.
 pub fn permitted(action: &Action, name: &str) -> bool {
     if is_sensitive(action, name) {

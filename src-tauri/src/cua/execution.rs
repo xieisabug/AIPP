@@ -79,7 +79,35 @@ pub async fn restore_target_focus(app: &AppHandle, version: Version, source: &So
             sleep(Duration::from_millis(30)).await;
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let Some(bar) = app.get_webview_window(super::BAR) else { return Ok(()) };
+        if !bar.is_focused().unwrap_or(false) { return Ok(()); }
+        let runtime = app.state::<Runtime>();
+        let ticket = {
+            let d = runtime.0.lock().await;
+            d.session.check(version, Phase::Active)?;
+            let live = d.live.as_ref().ok_or("共享已结束")?;
+            if !foreground_granted(live) { return Ok(()); }
+            super::action::Ticket {
+                cancel: live.task.token.clone(),
+                foreground_allowed: live.task.foreground.clone(),
+                epoch: live.epoch.clone(),
+                version,
+                deadline: Instant::now() + Duration::from_millis(1500),
+                bounds: source.bounds()?,
+            }
+        };
+        if source.restore(ticket, move || bar.is_focused().unwrap_or(false)).await {
+            // Wait for the first frame sampled after switching back to the target.
+            let switched = Instant::now();
+            while switched.elapsed() < Duration::from_millis(1500) {
+                sleep(Duration::from_millis(50)).await;
+                if current(app, version).await?.sampled >= switched { break; }
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (app, version, source);
     }
