@@ -931,7 +931,7 @@ pub(crate) fn route_in(tx: &Connection, group:i64, seq:i64, responders:&[i64], r
     }
     if responders.is_empty() {
         tx.execute("UPDATE butler_chat_group_message SET route_state='done' WHERE group_id=?1 AND seq=?2", params![group, seq])?;
-        notice(&tx, group, "notice", "请 @ 一位成员来回复（配置轻量模型后可以自动安排）")?;
+        notice(&tx, group, "notice", "请 @ 一位成员来回复（配置小型辅助模型后可以自动安排）")?;
         return Ok(Vec::new());
     }
     ensure!(!selected.is_empty(), "调度结果没有有效的群成员");

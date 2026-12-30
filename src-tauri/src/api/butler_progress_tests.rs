@@ -73,8 +73,6 @@ fn test_progress_steps_merge_updates_and_keep_latest_fifteen() {
 fn test_clean_summary_strips_wrapping_and_clips() {
     assert_eq!(clean_summary("\n「正在对比三家报价。」\n多余"), "正在对比三家报价");
     assert!(clean_summary(&"长".repeat(80)).ends_with('…'));
-    assert_eq!(parse_model("gpt%%7"), Some(("gpt".into(), 7)));
-    assert_eq!(parse_model(""), None);
 }
 
 #[test]

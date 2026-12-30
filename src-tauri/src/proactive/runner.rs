@@ -213,37 +213,19 @@ pub(super) fn has_scheduled_task_activity(
     Ok(false)
 }
 
-pub(super) async fn light_model(app: &AppHandle, cfg: &Config) -> Result<Option<String>> {
-    let state = app.state::<crate::FeatureConfigState>();
-    let map = state.config_feature_map.lock().await;
-    let configured = |group: &str, key: &str| map.get(group).and_then(|g| g.get(key)).map(|v| v.value.as_str());
+pub(super) async fn light_model(app: &AppHandle) -> Result<Option<String>> {
+    let selection = {
+        let state = app.state::<crate::FeatureConfigState>();
+        let map = state.config_feature_map.lock().await;
+        crate::api::ai::config::resolve_default_light_model(&map)
+    };
+    let Some((code, id)) = selection else { return Ok(None) };
     let db = crate::db::llm_db::LLMDatabase::new(app)?;
-    let default_light = configured("conversation_summary", crate::api::ai::config::DEFAULT_LIGHT_MODEL_KEY);
-    // 统一复用管家辅助模型或全局轻量模型（保留旧版 small_model 兼容）；不再静默回退到昂贵的总管家主力模型。
-    for raw in [
-        Some(cfg.small_model.as_str()),
-        configured("experimental", crate::api::butler_progress::HELPER_MODEL_KEY),
-        default_light,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if raw.trim().is_empty() {
-            continue;
-        }
-        let (_, id) = raw.rsplit_once("%%").context("轻量模型缺少提供商编号")?;
-        let provider = match db.get_llm_provider(id.parse()?) {
-            Ok(provider) => provider,
-            Err(rusqlite::Error::QueryReturnedNoRows) => continue,
-            Err(e) => return Err(e.into()),
-        };
-        if provider.is_enabled
-            && (Some(raw) == default_light || !crate::db::llm_db::is_local_agent_api_type(&provider.api_type))
-        {
-            return Ok(Some(raw.to_owned()));
-        }
+    match db.get_llm_provider(id) {
+        Ok(provider) if provider.is_enabled => Ok(Some(format!("{code}%%{id}"))),
+        Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
     }
-    Ok(None)
 }
 
 fn enrich_run_trace(
@@ -439,14 +421,14 @@ async fn run_batch(
     } else {
         base_kind
     };
-    // 聊后、定期巡检和自动 Watch 巡检优先交由轻量模型多轮全工具侦察；每日复盘、手动整理与事项唤醒直达主力深度执行。
+    // 聊后、定期巡检和自动 Watch 巡检优先交由小型辅助模型多轮全工具侦察；每日复盘、手动整理与事项唤醒直达主力深度执行。
     let prefer_light_scout = matches!(kind, "idle_after_chat" | "pulse") || (kind == "patrol" && target_watch_id.is_none());
     let light_selection = if prefer_light_scout {
-        light_model(app, &cfg).await?
+        light_model(app).await?
     } else {
         None
     };
-    // 聊后与定期巡检没有配置轻量模型时直接跳过，绝不静默消耗昂贵的主力模型额度。
+    // 聊后与定期巡检没有配置小型辅助模型时直接跳过，绝不静默消耗昂贵的主力模型额度。
     if matches!(kind, "idle_after_chat" | "pulse") && light_selection.is_none() {
         return Ok(String::new());
     }

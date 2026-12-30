@@ -181,7 +181,7 @@ describe("first-run window", () => {
         });
         render(<OnboardingWindow />);
         fireEvent.click(await screen.findByRole("button", { name: "换一个" }));
-        fireEvent.change(await screen.findByLabelText("轻量模型"), { target: { value: "" } });
+        fireEvent.change(await screen.findByLabelText("小型辅助模型"), { target: { value: "" } });
         fireEvent.click(screen.getByRole("button", { name: "应用" }));
         fireEvent.click(await screen.findByRole("button", { name: "重试应用" }));
         await screen.findByRole("button", { name: "打开聊天" });
@@ -223,9 +223,9 @@ describe("first-run window", () => {
         const primary = await screen.findByLabelText("新对话默认使用");
         await waitFor(() => expect(primary.querySelector("option[value='main%%6']")).not.toBeNull());
         fireEvent.change(primary, { target: { value: "main%%6" } });
-        expect(screen.getByLabelText("轻量模型")).toHaveDisplayValue("沿用已有配置");
+        expect(screen.getByLabelText("小型辅助模型")).toHaveDisplayValue("沿用已有配置");
         expect(screen.getByLabelText("审核模型")).toHaveDisplayValue("沿用已有配置");
-        fireEvent.change(screen.getByLabelText("轻量模型"), { target: { value: "" } });
+        fireEvent.change(screen.getByLabelText("小型辅助模型"), { target: { value: "" } });
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
         await screen.findByRole("heading", { name: "选择主界面" });
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
@@ -332,7 +332,7 @@ describe("first-run window", () => {
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
         expect(await screen.findByRole("combobox", { name: "主力模型" })).toBeVisible();
         fireEvent.change(screen.getByLabelText("主力模型"), { target: { value: "chat-13" } });
-        fireEvent.change(screen.getByLabelText("轻量模型"), { target: { value: "chat-7" } });
+        fireEvent.change(screen.getByLabelText("小型辅助模型"), { target: { value: "chat-7" } });
         fireEvent.change(screen.getByLabelText("审核模型"), { target: { value: "chat-7" } });
         expect(invoke.mock.calls.some(([cmd]) => cmd === "probe_chat_model")).toBe(false);
         fireEvent.click(screen.getByRole("button", { name: "应用" }));
@@ -371,16 +371,16 @@ describe("first-run window", () => {
         expect(invoke.mock.calls.filter(([cmd]) => cmd === "probe_chat_model").map(([, args]) => args))
             .toEqual([{ providerId: 44, modelCode: "main" }, { providerId: 44, modelCode: "small" }]);
     });
-    it("点击本机轻量模型的测试按钮时，通过该实例的原生通道发送请求", async () => {
+    it("点击本机小型辅助模型的测试按钮时，通过该实例的原生通道发送请求", async () => {
         setup();
         mockInvokeHandler("test_onboarding_agent_model", () => null);
         render(<OnboardingWindow />);
         fireEvent.click(await screen.findByRole("button", { name: /躺平/ }));
         fireEvent.click(await screen.findByRole("button", { name: "Codex · 已安装" }));
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
-        fireEvent.change(await screen.findByLabelText("轻量模型"), { target: { value: "agent-small%%44" } });
+        fireEvent.change(await screen.findByLabelText("小型辅助模型"), { target: { value: "agent-small%%44" } });
         expect(invoke.mock.calls.some(([cmd]) => cmd === "test_onboarding_agent_model")).toBe(false);
-        fireEvent.click(screen.getByRole("button", { name: "测试轻量模型" }));
+        fireEvent.click(screen.getByRole("button", { name: "测试小型辅助模型" }));
         expect(await screen.findByText("测试成功")).toBeVisible();
         fireEvent.click(screen.getByRole("button", { name: "应用" }));
         await screen.findByRole("heading", { name: "好了，可以开始了" });
@@ -450,7 +450,7 @@ describe("first-run window", () => {
         await screen.findByRole("heading", { name: "好了，可以开始了" });
         expect(invoke.mock.calls.some(([cmd]) => cmd === "probe_chat_model")).toBe(false);
     });
-    it("躺平保留全部型号，审核默认跟随轻量", async () => {
+    it("躺平保留全部型号，审核默认跟随小型辅助模型", async () => {
         setup();
         const codes = ["small", "deepseek-flash", "main", "embedding-test"];
         mockInvokeHandler("preview_model_list", () => ({
@@ -485,7 +485,7 @@ describe("first-run window", () => {
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
         await selectRecommendedAndApply();
         fireEvent.click(await screen.findByRole("button", { name: "换一个" }));
-        fireEvent.change(await screen.findByLabelText("轻量模型"), { target: { value: "main%%44" } });
+        fireEvent.change(await screen.findByLabelText("小型辅助模型"), { target: { value: "main%%44" } });
         fireEvent.click(screen.getByRole("button", { name: "应用" }));
         await waitFor(() => expect(invoke).toHaveBeenCalledWith("update_onboarding_roles", expect.objectContaining({
             light: { providerId: 44, code: "main", verified: true },
@@ -532,7 +532,7 @@ describe("first-run window", () => {
         fireEvent.click(await screen.findByRole("button", { name: /躺平/ }));
         fireEvent.click(await screen.findByRole("button", { name: name + " · 已安装" }));
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
-        fireEvent.change(await screen.findByLabelText("轻量模型"), { target: { value: "agent-small%%44" } });
+        fireEvent.change(await screen.findByLabelText("小型辅助模型"), { target: { value: "agent-small%%44" } });
         expect(screen.getByText(/额外消耗大量 token/)).toBeVisible();
         expect(screen.queryByLabelText("审核模型")).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "应用" }));
@@ -575,7 +575,7 @@ describe("first-run window", () => {
         fireEvent.click(await screen.findByRole("button", { name: "Claude Code · 已安装" }));
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
         expect((await screen.findAllByText(/Claude Code 未登录/)).length).toBeGreaterThan(0);
-        expect(screen.queryByLabelText("轻量模型")).toBeNull();
+        expect(screen.queryByLabelText("小型辅助模型")).toBeNull();
         expect(invoke.mock.calls.some(([cmd]) => cmd === "apply_onboarding_config")).toBe(false);
         mockInvokeHandler("check_onboarding_agent", () => ["actual-cli-model"]);
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
@@ -615,7 +615,7 @@ describe("first-run window", () => {
         fireEvent.click(await screen.findByRole("button", { name: /专家/ }));
         fireEvent.click(await screen.findByRole("button", { name: "下一步" }));
         fireEvent.change(await screen.findByLabelText("新对话默认使用"), { target: { value: "acp%%5" } });
-        fireEvent.change(screen.getByLabelText("轻量模型"), { target: { value: "quick%%6" } });
+        fireEvent.change(screen.getByLabelText("小型辅助模型"), { target: { value: "quick%%6" } });
         expect(screen.getByText(/Ask 弹窗.*未配置模型或智能体/)).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
         fireEvent.click(await screen.findByRole("button", { name: "聊天" }));
@@ -650,7 +650,7 @@ describe("first-run window", () => {
             }),
         });
         fireEvent.click(screen.getByRole("button", { name: "换一个" }));
-        fireEvent.change(await screen.findByLabelText("轻量模型"), { target: { value: "quick-2%%6" } });
+        fireEvent.change(await screen.findByLabelText("小型辅助模型"), { target: { value: "quick-2%%6" } });
         fireEvent.click(screen.getByRole("button", { name: "应用" }));
         await screen.findByRole("button", { name: "打开聊天" });
         expect(invoke).toHaveBeenCalledWith("update_onboarding_roles", {
@@ -748,7 +748,7 @@ describe("first-run window", () => {
         }) });
         fireEvent.click(screen.getByRole("button", { name: "换一个" }));
         expect(screen.queryByText(/选择依据/)).toBeNull();
-        fireEvent.change(screen.getByLabelText("轻量模型"), { target: { value: "manual%%6" } });
+        fireEvent.change(screen.getByLabelText("小型辅助模型"), { target: { value: "manual%%6" } });
         expect(screen.queryByText(/选择依据/)).toBeNull();
         expect(screen.queryByText("选择依据 · 推荐表第 3 名")).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "应用" }));

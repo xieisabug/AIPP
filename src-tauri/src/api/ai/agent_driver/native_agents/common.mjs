@@ -143,12 +143,12 @@ export async function lightText(open, config, prompt) {
   const done = new Promise((resolve, reject) => { succeed = resolve; fail = reject; });
   const event = frame => {
     if (frame.type === 'fatal' || frame.type === 'permission' || frame.type === 'question')
-      fail(new Error(frame.error || `轻量模型请求了交互操作 ${frame.type}`));
+      fail(new Error(frame.error || `小型辅助模型请求了交互操作 ${frame.type}`));
     if (frame.turn !== 'light') return;
     if (frame.type === 'usage') reports.push(frame.usage);
     if (frame.type === 'text') text += frame.text;
     if (frame.type === 'done') {
-      if (frame.error || frame.cancelled) fail(new Error(frame.error || '轻量模型调用已取消'));
+      if (frame.error || frame.cancelled) fail(new Error(frame.error || '小型辅助模型调用已取消'));
       else succeed({ text: frame.final_text ?? text, reports });
     }
   };

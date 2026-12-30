@@ -3,6 +3,14 @@ import { parseSubNav, resolveConfigNavigation } from "./settingsNavigation";
 import { searchSettings } from "./settingsSearchIndex";
 
 describe("settingsNavigation", () => {
+    it.each(["小型辅助模型", "默认轻量模型", "轻量模型"])("should find the shared helper setting for %s", query => {
+        expect(searchSettings(query, { isMobilePlatform: false })[0]).toMatchObject({
+            title: "小型辅助模型与决策审核模型",
+            menu: "ai-automation-config",
+            subNav: "#default-models",
+        });
+    });
+
     it("resolves legacy feature-assistant-config subNavs to flat top-level pages", () => {
         expect(resolveConfigNavigation("feature-assistant-config", "display")).toEqual({
             menu: "general-config",

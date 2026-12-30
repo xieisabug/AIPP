@@ -43,6 +43,26 @@ it("uses a legacy review model when no global choice exists and preserves it on 
     }
 });
 
+it("should save unrelated settings when the shared helper was cleared in Butler", async () => {
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "conversation_summary", key: "default_light_model", value: "" },
+        { feature_code: "conversation_summary", key: "title_summary_enabled", value: "true" },
+        { feature_code: "experimental", key: "conversation_summary_enabled", value: "true" },
+        { feature_code: "experimental", key: "butler_helper_model_id", value: "old%%1" },
+    ]);
+    const save = vi.fn();
+    mockInvokeHandler("save_feature_config", save);
+    render(<AiAutomationConfig />);
+    expect(await screen.findByRole("combobox", { name: "小型辅助模型" })).toHaveTextContent("未设置");
+    fireEvent.click(screen.getByRole("switch", { name: "工具错误后继续对话" }));
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(3));
+    for (const [args] of save.mock.calls) {
+        expect(args.config).not.toHaveProperty("default_light_model");
+        expect(args.config).not.toHaveProperty("butler_helper_model_id");
+    }
+});
+
 it("shows each service error during a manual run and keeps the reasons after completion", async () => {
     const start = vi.fn(() => ({ started: true, message: "已启动" }));
     mockInvokeHandler("trigger_mcp_summary_generation", start);
@@ -128,8 +148,8 @@ it.each(["explicit", "inherited"])("generates with the unsaved %s model and prov
         fireEvent.keyDown(await screen.findByRole("option", { name: option }), { key: "Enter" });
     }
     if (selection === "inherited") {
-        await choose("默认轻量模型", "DeepSeek API / Flash");
-        await choose("MCP 摘要模型", "沿用默认轻量模型（DeepSeek API / Flash）");
+        await choose("小型辅助模型", "DeepSeek API / Flash");
+        await choose("MCP 摘要模型", "沿用小型辅助模型（DeepSeek API / Flash）");
     } else {
         await choose("MCP 摘要模型", "DeepSeek API / Flash");
     }

@@ -81,7 +81,7 @@ export interface ProbeResult {
     message: string;
     latency_ms?: number;
 }
-export const localLightWarning = "标题、摘要等后台任务会频繁调用轻量模型。本机智能体每次还会加载自身指令，可能额外消耗大量 token，建议优先选择低成本 API 模型。";
+export const localLightWarning = "标题、摘要等后台任务会频繁调用小型辅助模型。本机智能体每次还会加载自身指令，可能额外消耗大量 token，建议优先选择低成本 API 模型。";
 export const local = isLocalAgentApiType;
 export const role = (providerId: number, code: string): Role => ({ providerId, code, verified: false });
 export const roleKey = (r?: Role | null) => (r ? `${r.code}%%${r.providerId}` : "");

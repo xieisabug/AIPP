@@ -12,7 +12,6 @@ import {
     Brain,
     CalendarHeart,
     ChevronRight,
-    CircleHelp,
     FolderLock,
     MessageSquareCode,
     Pencil,
@@ -24,7 +23,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Form, FormControl, FormItem, FormMessage } from "@/components/ui/form";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -52,6 +51,7 @@ import ButlerProactiveCenter from "@/components/butler/ButlerProactiveCenter";
 import ButlerMemoryPanel from "@/components/butler/ButlerMemoryPanel";
 import { useButlerProactiveConfig } from "@/components/butler/useButlerProactiveConfig";
 import { appearanceKey, defaultAppearance, parseAppearance, type ButlerAppearance } from "@/components/butler/butlerAppearance";
+import { LightModelRow, useLightModelOptions } from "@/components/config/LightModelRow";
 import { DecisionModelRow } from "@/components/config/DecisionModelRow";
 import { decisionModelPatch } from "@/lib/decisionModel";
 import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
@@ -65,8 +65,6 @@ import { useModels } from "@/hooks/useModels";
 import { useUnsavedLeaveGuard } from "@/hooks/useUnsavedLeaveGuard";
 import { parseSubNav, useSettingsAnchorHighlight } from "@/lib/settingsNavigation";
 import { getErrorMessage } from "@/utils/error";
-
-const HELPER_MODEL_NONE = "__none__";
 
 type ButlerTabId = "basic" | "workspaces" | "proactive" | "feishu" | "advanced" | "memory";
 
@@ -176,13 +174,7 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         includeDecision: true,
     });
 
-    const modelOptions = useMemo(
-        () => models.map((m) => ({ value: `${m.code}%%${m.llm_provider_id}`, label: m.name })),
-        [models]
-    );
-
-    const defaultLightModelValue = featureConfig.get("conversation_summary")?.get("default_light_model") || "";
-    const defaultLightLabel = modelOptions.find((o) => o.value === defaultLightModelValue)?.label;
+    const light = useLightModelOptions(agents.models, butlerEnabled);
 
     const chiefAppearance: ButlerAppearance = useMemo(
         () => parseAppearance(featureConfig.get("butler_appearance")?.get(appearanceKey(undefined))) ?? defaultAppearance,
@@ -247,23 +239,24 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
         const values = form.getValues();
         const baseline = JSON.parse(baselineFormRef.current) as ExperimentalConfigFormState;
         const decisionChanged = values.default_decision_model !== baseline.default_decision_model;
-        const onlyDecisionChanged = decisionChanged && !proactiveDirty &&
+        const lightChanged = values.default_light_model !== baseline.default_light_model;
+        const onlySharedModelsChanged = (decisionChanged || lightChanged) && !proactiveDirty &&
             (Object.keys(values) as (keyof ExperimentalConfigFormState)[]).every(
-                key => key === "default_decision_model" || values[key] === baseline[key]
+                key => key === "default_decision_model" || key === "default_light_model" || values[key] === baseline[key]
             );
-        if (!onlyDecisionChanged && butlerEnabled && !butlerModelId) {
+        if (!onlySharedModelsChanged && butlerEnabled && !butlerModelId) {
             toast.error("请先在「基础与模型」中选择总管家主模型");
             setTab("basic");
             throw new Error("missing butler_model_id");
         }
-        if (!onlyDecisionChanged && butlerEnabled && !butlerMainWorkspacePath.trim()) {
+        if (!onlySharedModelsChanged && butlerEnabled && !butlerMainWorkspacePath.trim()) {
             toast.error("请先在「工作区与权限」中配置主工作区");
             setTab("workspaces");
             throw new Error("missing butler_main_workspace_path");
         }
         setIsSaving(true);
         try {
-            if (!onlyDecisionChanged) {
+            if (!onlySharedModelsChanged) {
                 const saved = await saveButlerModel(butlerModelId, () =>
                     saveExperimentalConfigValues(saveFeatureConfig, values, "butler", baseline));
                 if (!saved) {
@@ -274,8 +267,11 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                 const latestFeishuStatus = await invoke<FeishuRuntimeStatus>("refresh_butler_feishu_runtime_command");
                 setFeishuStatus(latestFeishuStatus);
             }
-            if (decisionChanged) {
-                await saveFeatureConfig("conversation_summary", decisionModelPatch(String(values.default_decision_model)), true);
+            if (lightChanged || decisionChanged) {
+                await saveFeatureConfig("conversation_summary", {
+                    ...(lightChanged ? { default_light_model: String(values.default_light_model) } : {}),
+                    ...(decisionChanged ? decisionModelPatch(String(values.default_decision_model)) : {}),
+                }, true);
             }
             const cleaned = { ...form.getValues(), butler_feishu_app_secret: "" };
             baselineFormRef.current = JSON.stringify(cleaned);
@@ -585,41 +581,14 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
 
                                 <Controller
                                     control={form.control}
-                                    name="butler_helper_model_id"
+                                    name="default_light_model"
                                     render={({ field }) => (
-                                        <FormItem className={settingRowClassName}>
-                                            <SettingRowText
-                                                label={
-                                                    <span className="inline-flex items-center gap-1">
-                                                        小型辅助模型
-                                                        <button type="button" className="aipp-icon-button cursor-help" aria-label="小型辅助模型说明"
-                                                            title="用于实时进度状态总结、主动整理初筛等轻量后台任务；留空自动沿用默认轻量模型。">
-                                                            <CircleHelp className="size-3.5" />
-                                                        </button>
-                                                    </span>
-                                                }
-                                                description="留空时自动沿用默认轻量模型。"
-                                            />
-                                            <div className="w-64 shrink-0">
-                                                <Select
-                                                    value={String(field.value || HELPER_MODEL_NONE)}
-                                                    onValueChange={(v) => field.onChange(v === HELPER_MODEL_NONE ? "" : v)}
-                                                    disabled={modelsLoading}
-                                                >
-                                                    <SelectTrigger className="w-full" aria-label="小型辅助模型">
-                                                        <SelectValue />
-                                                    </SelectTrigger>
-                                                    <SelectContent>
-                                                        <SelectItem value={HELPER_MODEL_NONE}>
-                                                            {defaultLightLabel ? `沿用默认轻量模型（${defaultLightLabel}）` : "沿用默认轻量模型 / 不使用"}
-                                                        </SelectItem>
-                                                        {modelOptions.map((o) => (
-                                                            <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
-                                                        ))}
-                                                    </SelectContent>
-                                                </Select>
-                                            </div>
-                                        </FormItem>
+                                        <LightModelRow
+                                            options={light.options}
+                                            value={String(field.value || "")}
+                                            onChange={field.onChange}
+                                            disabled={isSaving || light.loading || agents.loading}
+                                        />
                                     )}
                                 />
 

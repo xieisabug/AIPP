@@ -15,7 +15,7 @@ import { decisionModelPatch, readDecisionModel } from "@/lib/decisionModel";
 import { ReviewOutputCapability } from "@/components/config/feature/forms/SummaryConfigForm";
 import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName } from "@/components/config/SettingsGroup";
 import { useFeatureConfig, type FeatureConfig } from "@/hooks/feature/useFeatureConfig";
-import { localLightWarning } from "@/components/onboarding/onboardingService";
+import { LightModelRow, useLightModelOptions } from "@/components/config/LightModelRow";
 import { useFilteredModels } from "@/hooks/useFilteredModels";
 import { useModels } from "@/hooks/useModels";
 import { useUnsavedLeaveGuard } from "@/hooks/useUnsavedLeaveGuard";
@@ -196,14 +196,11 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
 
     const pendingSave = useRef<Promise<void> | null>(null);
 
-    const { models: lightModels, loading: lightLoading } = useModels(true);
     const { models: decisionModels, loading: decisionLoading } = useModels(true, { includeDecision: true });
 
-    const { models: agentModels } = useFilteredModels(4);
-    const lightOptions = useMemo(
-        () => [...lightModels, ...agentModels.filter(m => m.id > 0)].map((m) => ({ value: `${m.code}%%${m.llm_provider_id}`, label: m.name })),
-        [agentModels, lightModels]
-    );
+    const agents = useFilteredModels(4);
+    const { options: lightOptions, loading: apiLoading } = useLightModelOptions(agents.models);
+    const lightLoading = apiLoading || agents.loading;
 
     const lightModelLabel = useMemo(
         () => lightOptions.find((o) => o.value === defaultLightModel)?.label,
@@ -266,27 +263,35 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
             const parsedTitle = parseModelPair(titleModel);
             const parsedAutofill = parseModelPair(formAutofillModel);
             const decisionChanged = defaultDecisionModel !== saved.defaultDecisionModel;
-            if (decisionChanged && editKeys.length === 1) {
-                await saveFeatureConfig("conversation_summary", decisionModelPatch(defaultDecisionModel), true);
+            const lightChanged = defaultLightModel !== saved.defaultLightModel;
+            const sharedModels = {
+                ...(lightChanged ? { default_light_model: defaultLightModel } : {}),
+                ...(decisionChanged ? decisionModelPatch(defaultDecisionModel) : {}),
+            };
+            if (editKeys.every(key => key === "defaultLightModel" || key === "defaultDecisionModel")) {
+                await saveFeatureConfig("conversation_summary", sharedModels, true);
                 setEdits({});
-                toast.success("默认决策模型已保存");
+                toast.success("辅助模型配置已保存");
                 return;
             }
             const parsedConv = parseModelPair(conversationSummaryModel);
 
-            if (titleSummaryEnabled && !parsedTitle.provider_id && !defaultLightModel) {
-                throw new Error("请为对话标题生成选择模型，或在顶部配置「默认轻量模型」");
+            // 另一页也能清空全局模型。仅在启用任务或更改任务模型时检查依赖，避免拦住无关设置。
+            const titleChanged = titleSummaryEnabled !== saved.titleSummaryEnabled || titleModel !== saved.titleModel;
+            const summaryChanged = conversationSummaryEnabled !== saved.conversationSummaryEnabled
+                || conversationSummaryModel !== saved.conversationSummaryModel;
+            if (titleChanged && titleSummaryEnabled && !parsedTitle.provider_id && !defaultLightModel) {
+                throw new Error("请为对话标题生成选择模型，或在顶部配置「小型辅助模型」");
             }
-            if (conversationSummaryEnabled && !parsedConv.provider_id && !defaultLightModel) {
-                throw new Error("请为空闲对话总结选择模型，或在顶部配置「默认轻量模型」");
+            if (summaryChanged && conversationSummaryEnabled && !parsedConv.provider_id && !defaultLightModel) {
+                throw new Error("请为空闲对话总结选择模型，或在顶部配置「小型辅助模型」");
             }
 
             await saveFeatureConfig(
                 "conversation_summary",
                 {
                     assistant_ai_enabled: "true",
-                    default_light_model: defaultLightModel,
-                    ...(decisionChanged ? decisionModelPatch(defaultDecisionModel) : {}),
+                    ...sharedModels,
                     title_summary_enabled: String(titleSummaryEnabled),
                     title_model: parsedTitle.model_code,
                     title_provider_id: parsedTitle.provider_id,
@@ -390,33 +395,14 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                 <SettingsGroup
                     id="default-models"
                     title="系统默认辅助模型"
-                    description="轻量模型用于日常辅助任务。决策模型可选普通对话模型或标有 [决策] 的专用模型。"
+                    description="小型辅助模型用于日常辅助任务。决策模型可选普通对话模型或标有 [决策] 的专用模型。"
                 >
-                    <div className={settingRowClassName}>
-                        <SettingRowText
-                            label="默认轻量模型"
-                            description={agentModels.some(m => `${m.code}%%${m.llm_provider_id}` === defaultLightModel) ? localLightWarning : "用于标题生成、表单自动填写、对话总结、MCP 摘要、管家状态总结与主动整理初筛。建议选响应快、价格低的小模型。"}
-                        />
-                        <div className="w-64 shrink-0">
-                            <Select
-                                disabled={saving || lightLoading}
-                                value={defaultLightModel || INHERIT_VALUE}
-                                onValueChange={(v) => edit("defaultLightModel", v === INHERIT_VALUE ? "" : v)}
-                            >
-                                <SelectTrigger className="w-full" aria-label="默认轻量模型">
-                                    <SelectValue placeholder={lightLoading ? "加载中…" : "未设置"} />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value={INHERIT_VALUE}>未设置</SelectItem>
-                                    {lightOptions.map((o) => (
-                                        <SelectItem key={o.value} value={o.value}>
-                                            {o.label}
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                        </div>
-                    </div>
+                    <LightModelRow
+                        options={lightOptions}
+                        value={defaultLightModel}
+                        onChange={value => edit("defaultLightModel", value)}
+                        disabled={saving || lightLoading}
+                    />
                     <DecisionModelRow
                         models={decisionModels}
                         value={defaultDecisionModel}
@@ -519,8 +505,8 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                     <SelectContent>
                                         <SelectItem value={INHERIT_VALUE}>
                                             {lightModelLabel
-                                                ? `沿用默认轻量模型（${lightModelLabel}）`
-                                                : "沿用默认轻量模型"}
+                                                ? `沿用小型辅助模型（${lightModelLabel}）`
+                                                : "沿用小型辅助模型"}
                                         </SelectItem>
                                         {lightOptions.map((o) => (
                                             <SelectItem key={o.value} value={o.value}>
@@ -721,8 +707,8 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                         <SelectContent>
                                             <SelectItem value={INHERIT_VALUE}>
                                                 {lightModelLabel
-                                                    ? `沿用默认轻量模型（${lightModelLabel}）`
-                                                    : "沿用默认轻量模型"}
+                                                    ? `沿用小型辅助模型（${lightModelLabel}）`
+                                                    : "沿用小型辅助模型"}
                                             </SelectItem>
                                             {lightOptions.map((o) => (
                                                 <SelectItem key={o.value} value={o.value}>
@@ -797,8 +783,8 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                         <SelectContent>
                                             <SelectItem value={INHERIT_VALUE}>
                                                 {lightModelLabel
-                                                    ? `沿用默认轻量模型（${lightModelLabel}）`
-                                                    : "沿用默认轻量模型"}
+                                                    ? `沿用小型辅助模型（${lightModelLabel}）`
+                                                    : "沿用小型辅助模型"}
                                             </SelectItem>
                                             {lightOptions.map((o) => (
                                                 <SelectItem key={o.value} value={o.value}>
@@ -814,10 +800,10 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                     {summaryTasks.conversation_running
                                         ? `后台运行中：${summaryTasks.conversation_running_count || 1} 个总结任务`
                                         : lightLoading
-                                            ? "正在检查轻量模型配置…"
+                                            ? "正在检查小型辅助模型配置…"
                                             : lightOptions.some(o => o.value === (conversationSummaryModel || defaultLightModel))
                                                 ? "空闲，保存不会阻塞后台总结任务。"
-                                                : "未配置轻量模型，已暂停"}
+                                                : "未配置小型辅助模型，已暂停"}
                                 </span>
                                 <Button
                                     type="button"
@@ -869,8 +855,8 @@ export const AiAutomationConfig: React.FC<AiAutomationConfigProps> = ({
                                     <SelectContent>
                                         <SelectItem value={INHERIT_VALUE}>
                                             {lightModelLabel
-                                                ? `沿用默认轻量模型（${lightModelLabel}）`
-                                                : "沿用默认轻量模型"}
+                                                ? `沿用小型辅助模型（${lightModelLabel}）`
+                                                : "沿用小型辅助模型"}
                                         </SelectItem>
                                         {lightOptions.map((o) => (
                                             <SelectItem key={o.value} value={o.value}>

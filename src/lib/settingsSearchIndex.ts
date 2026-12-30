@@ -125,10 +125,10 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
     },
     {
         id: "ai-default-models",
-        title: "默认轻量模型与决策审核模型",
+        title: "小型辅助模型与决策审核模型",
         section: "AI 与自动化",
-        description: "设置默认轻量模型，以及工具审核和管家群聊共用的决策模型",
-        keywords: ["default", "light", "decision", "model", "默认模型", "轻量模型", "决策模型", "小模型", "继承"],
+        description: "设置小型辅助模型，以及工具审核和管家群聊共用的决策模型",
+        keywords: ["default", "light", "decision", "model", "默认模型", "默认轻量模型", "小型辅助模型", "决策模型", "小模型", "继承"],
         menu: "ai-automation-config",
         subNav: "#default-models",
     },

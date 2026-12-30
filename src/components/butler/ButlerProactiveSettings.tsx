@@ -111,13 +111,8 @@ export default function ButlerProactiveSettings({ value, error, onChange, onOpen
 
     const apiModelMap = new Map(models.map(m => [`${m.code}%%${m.llm_provider_id}`, m.name]));
     const agentModelMap = new Map(agentModels.filter(m => m.id > 0).map(m => [`${m.code}%%${m.llm_provider_id}`, m.name]));
-    const helperLight = getConfigValue("experimental", "butler_helper_model_id");
     const defaultLight = getConfigValue("conversation_summary", "default_light_model");
-    const activeLightModelName =
-        (value.small_model && apiModelMap.get(value.small_model))
-        || (helperLight && apiModelMap.get(helperLight))
-        || (defaultLight && (apiModelMap.get(defaultLight) || agentModelMap.get(defaultLight)))
-        || undefined;
+    const activeLightModelName = apiModelMap.get(defaultLight) || agentModelMap.get(defaultLight);
     const lightPatrolPaused = !modelsLoading && !agentsLoading && !activeLightModelName;
 
     return <>
@@ -167,7 +162,7 @@ export default function ButlerProactiveSettings({ value, error, onChange, onOpen
                     label="整理执行者"
                     description={
                         lightPatrolPaused
-                            ? "未设置轻量模型，聊后与定期轻巡检已暂停。"
+                            ? "小型辅助模型未设置或不可用，聊后与定期轻巡检已暂停。"
                             : activeLightModelName && `日常巡检用「${activeLightModelName}」，深度复盘和复杂事项由所选模型处理。`
                     }
                 >

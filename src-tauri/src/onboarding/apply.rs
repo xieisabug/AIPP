@@ -153,7 +153,7 @@ fn role_allowed(llm: &LLMDatabase, role: &Role, purpose: ModelRole) -> Result<()
             ModelRole::Chat => {}
             ModelRole::Light => {
                 llm.get_llm_model_detail(&p.id, &role.code)
-                    .map_err(|e| format!("{} 的轻量模型 {} 尚未登记：{e}", p.name, role.code))?;
+                    .map_err(|e| format!("{} 的小型辅助模型 {} 尚未登记：{e}", p.name, role.code))?;
             }
             ModelRole::Review => return Err("审核角色需要 API 聊天模型".into()),
         }

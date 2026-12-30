@@ -77,8 +77,30 @@ impl SystemDatabase {
             )",
             [],
         )?;
+        self.migrate_butler_helper_model()?;
         debug!("System tables ensured");
         Ok(())
+    }
+
+    // 旧版可能只在管家里选过模型。已有全局选择优先，迁移后清空不能再恢复旧值。
+    fn migrate_butler_helper_model(&self) -> Result<()> {
+        const MIGRATED: &str = "butler_helper_model_migrated";
+        if !self.get_config(MIGRATED)?.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO feature_config (feature_code, key, value, data_type)
+             SELECT 'conversation_summary', 'default_light_model', value, 'string'
+             FROM feature_config
+             WHERE feature_code = 'experimental' AND key = 'butler_helper_model_id'
+               AND trim(value) <> ''
+             ON CONFLICT(feature_code, key) DO UPDATE SET value = excluded.value
+             WHERE trim(feature_config.value) = ''",
+            [],
+        )?;
+        self.add_system_config(MIGRATED, "1")?;
+        tx.commit()
     }
 
     #[instrument(level = "debug", skip(self, value), fields(key))]

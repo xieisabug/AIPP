@@ -168,7 +168,7 @@ export function ModelRoles({
                 <div className="space-y-2 px-5 py-3.5">
                     <div className="grid grid-cols-[1fr_auto] items-end gap-2">
                         <RoleSelect
-                            label="轻量模型"
+                            label="小型辅助模型"
                             optional
                             value={config.light}
                             keepExisting={!!activeLight && !config.clearLight}
@@ -197,7 +197,7 @@ export function ModelRoles({
                     <p className={`text-xs ${hasLight ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400"}`}>
                         {hasLight
                             ? "用于标题、摘要与进度总结"
-                            : "缺少轻量模型时，标题取第一句话，对话总结暂停。"}
+                            : "缺少小型辅助模型时，标题取第一句话，对话总结暂停。"}
                     </p>
                 </div>
                 <div className="space-y-2 px-5 py-3.5">
@@ -224,7 +224,7 @@ export function ModelRoles({
                         />
                         <span className="text-[13px] font-medium text-foreground">单独指定审核模型</span>
                         {!separate && !localLight && (
-                            <span className="text-xs text-muted-foreground">同轻量模型</span>
+                            <span className="text-xs text-muted-foreground">同小型辅助模型</span>
                         )}
                     </label>
                     <p className="text-xs text-muted-foreground">审核模型会设为全局默认决策模型，供工具自动审核和管家群聊调度共用。</p>

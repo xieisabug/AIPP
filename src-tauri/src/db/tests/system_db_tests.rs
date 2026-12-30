@@ -572,3 +572,29 @@ fn test_id_autoincrement() {
     assert_eq!(id2, id1 + 1);
     assert_eq!(id3, id2 + 1);
 }
+
+#[test]
+fn test_shared_light_model_migrates_only_once_and_preserves_global_choice() {
+    use crate::db::system_db::SystemDatabase;
+    for global in [None, Some(""), Some("global%%2")] {
+        let db = SystemDatabase { conn: create_test_db() };
+        db.conn.execute(
+            "INSERT INTO feature_config(feature_code,key,value,data_type)
+             VALUES ('experimental','butler_helper_model_id','helper%%1','string')", [],
+        ).unwrap();
+        if let Some(value) = global {
+            db.conn.execute(
+                "INSERT INTO feature_config(feature_code,key,value,data_type)
+                 VALUES ('conversation_summary','default_light_model',?1,'string')", [value],
+            ).unwrap();
+        }
+        db.create_tables().unwrap();
+        let read = || db.get_feature_config("conversation_summary", "default_light_model").unwrap().unwrap();
+        let mut selection = read();
+        assert_eq!(selection.value, global.filter(|v| !v.is_empty()).unwrap_or("helper%%1"));
+        selection.value.clear();
+        db.update_feature_config(&selection).unwrap();
+        db.create_tables().unwrap();
+        assert_eq!(read().value, "");
+    }
+}

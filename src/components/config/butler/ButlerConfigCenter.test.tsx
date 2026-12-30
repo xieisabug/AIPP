@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { clearAllMockHandlers, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import { __resetPlatformCacheForTests } from "@/hooks/use-platform";
 import ButlerConfigCenter from "./ButlerConfigCenter";
+import { AiAutomationConfig } from "../pages/AiAutomationConfig";
 
 beforeEach(() => {
     __resetPlatformCacheForTests();
@@ -89,6 +90,49 @@ it("keeps manual Open ID entry in advanced settings even when an app needs accou
     render(<ButlerConfigCenter subNav="feishu" />);
     expect(await screen.findByText("给机器人发一句「你好」")).toBeVisible();
     expect(screen.queryByText("允许的用户 Open ID")).toBeNull();
+});
+
+it("should share the helper model in both directions and keep it cleared despite an old Butler choice", async () => {
+    let selection = "fast%%1";
+    mockInvokeHandler("get_all_feature_config", () => [
+        { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
+        { feature_code: "experimental", key: "butler_helper_model_id", value: "old%%3" },
+        { feature_code: "conversation_summary", key: "default_light_model", value: selection },
+    ]);
+    mockInvokeHandler("get_models_for_select", () => [
+        { id: 1, llm_provider_id: 1, code: "fast", name: "API / Fast" },
+    ]);
+    mockInvokeHandler("get_filtered_models_for_select", args => args?.assistantType === 4 ? [
+        { id: 0, llm_provider_id: 2, code: "acp", name: "通道默认模型" },
+        { id: 7, llm_provider_id: 2, code: "local", name: "Codex / Local" },
+    ] : []);
+    mockInvokeHandler("get_experimental_summary_task_status", () => ({ mcp_running: false }));
+    const save = vi.fn(args => { selection = args.config.default_light_model; });
+    mockInvokeHandler("save_feature_config", save);
+    const view = render(<ButlerConfigCenter />);
+    const picker = () => screen.getByRole("combobox", { name: "小型辅助模型" });
+    async function chooseAndSave(current: string, next: string, expected: string) {
+        await waitFor(() => expect(picker()).toHaveTextContent(current));
+        fireEvent.keyDown(picker(), { key: "Enter" });
+        const option = await screen.findByRole("option", { name: next });
+        expect(screen.queryByRole("option", { name: "通道默认模型" })).toBeNull();
+        fireEvent.keyDown(option, { key: "Enter" });
+        fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+        await waitFor(() => expect(selection).toBe(expected));
+        expect(save.mock.calls.at(-1)?.[0]).toMatchObject({
+            featureCode: "conversation_summary", partial: true,
+            config: { default_light_model: expected },
+        });
+        expect(Object.keys(save.mock.calls.at(-1)?.[0].config)).toEqual(["default_light_model"]);
+    }
+    await chooseAndSave("API / Fast", "Codex / Local", "local%%2");
+    view.rerender(<AiAutomationConfig />);
+    await chooseAndSave("Codex / Local", "API / Fast", "fast%%1");
+    view.rerender(<ButlerConfigCenter />);
+    await chooseAndSave("API / Fast", "未设置", "");
+    view.rerender(<AiAutomationConfig />);
+    await waitFor(() => expect(picker()).toHaveTextContent("未设置"));
+    expect(save).toHaveBeenCalledTimes(3);
 });
 
 it("should show the saved voice and vision models directly below the helper model", async () => {

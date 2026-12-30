@@ -8,7 +8,7 @@ use tokio::io::AsyncReadExt;
 use super::{git_failure, pending_files, read_porcelain_status, require_repo_root,
     resolve_conversation_working_directory, spawn_git, AgentGitChangedFile, GitKind};
 use crate::api::ai::{config, light_model::LightClient};
-use crate::api::{butler_progress::HELPER_MODEL_KEY, token_statistics_api};
+use crate::api::token_statistics_api;
 use crate::db::{conversation_db::ConversationDatabase, llm_db::LLMDatabase, token_stats};
 
 const FILE_LIST_BYTES: usize = 8000;
@@ -23,14 +23,8 @@ pub async fn generate_workspace_commit_message(
 ) -> Result<String, String> {
     let directory = resolve_conversation_working_directory(&app_handle, conversation_id, workspace_path.as_deref())?;
     let features = app_handle.state::<crate::FeatureConfigState>().config_feature_map.lock().await.clone();
-    let helper = features.get("experimental").and_then(|group| group.get(HELPER_MODEL_KEY))
-        .map(|entry| entry.value.trim()).filter(|value| !value.is_empty());
-    let (model, provider) = match helper {
-        Some(value) => config::parse_combined_model_selection(value)
-            .ok_or("小型辅助模型配置无效，请在管家设置中重新选择模型")?,
-        None => config::resolve_default_light_model(&features)
-            .ok_or("请在管家设置中选择小型辅助模型，或在「AI 与自动化」中设置默认轻量模型")?,
-    };
+    let (model, provider) = config::resolve_default_light_model(&features)
+        .ok_or("请在「总管家」或「AI 与自动化」中选择小型辅助模型")?;
     let detail = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?
         .get_light_model(&provider, &model).map_err(|e| format!("辅助模型不可用：{e}"))?;
     let changes = pending_change_context(&directory).await?;

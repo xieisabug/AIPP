@@ -5,7 +5,7 @@ export interface ProactiveConfig {
     release_pending?: boolean;
     enabled: boolean; private_chats: boolean; groups: boolean; normal_chats: boolean; scheduled_tasks: boolean;
     allow_notifications: boolean; custom_instructions: string; pulse_hours: number; daily_limit: number;
-    quiet_start: string; quiet_end: string; release: string; digest: string; small_model: string; deep_model: string;
+    quiet_start: string; quiet_end: string; release: string; digest: string; deep_model: string;
     adaptive_window: boolean;
 }
 export interface ProactiveItem {

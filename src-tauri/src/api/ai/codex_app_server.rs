@@ -1131,7 +1131,7 @@ struct LightRequests;
 #[async_trait::async_trait]
 impl CodexServerRequests for LightRequests {
     async fn handle(&self, _: &mut tokio::process::ChildStdin, frame: &Value) -> Result<bool, String> {
-        Err(format!("轻量模型请求了交互操作 {}", frame["method"]))
+        Err(format!("小型辅助模型请求了交互操作 {}", frame["method"]))
     }
 }
 

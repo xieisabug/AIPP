@@ -79,6 +79,7 @@ it("should save and clear duplex and vision selections independently of the help
         ["butler_duplex_model_id", "MiniCPM-o-5.5%%22"],
         ["butler_cua_vision_model_id", "deepseek-vl%%7"],
     ])]]));
+    expect(settings.default_light_model).toBe("");
     expect(settings.butler_duplex_model_id).toBe("MiniCPM-o-5.5%%22");
     expect(settings.butler_cua_vision_model_id).toBe("deepseek-vl%%7");
     for (const value of ["MiniCPM-o-5.5%%33", ""]) {
@@ -86,7 +87,6 @@ it("should save and clear duplex and vision selections independently of the help
         expect(save).toHaveBeenLastCalledWith("experimental", expect.objectContaining({
             butler_duplex_model_id: value,
             butler_cua_vision_model_id: "deepseek-vl%%7",
-            butler_helper_model_id: "normal%%12",
         }), true);
     }
     for (const value of ["qwen-vl%%9", ""]) {
@@ -94,7 +94,10 @@ it("should save and clear duplex and vision selections independently of the help
         expect(save).toHaveBeenLastCalledWith("experimental", expect.objectContaining({
             butler_duplex_model_id: "MiniCPM-o-5.5%%22",
             butler_cua_vision_model_id: value,
-            butler_helper_model_id: "normal%%12",
         }), true);
+    }
+    for (const [, config] of save.mock.calls) {
+        expect(config).not.toHaveProperty("butler_helper_model_id");
+        expect(config).not.toHaveProperty("default_light_model");
     }
 });

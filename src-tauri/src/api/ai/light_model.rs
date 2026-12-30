@@ -71,7 +71,7 @@ impl LocalChannel {
     }
 
     pub(crate) async fn text(&self, model: Option<&str>, prompt: &str) -> Result<Reply, String> {
-        let cwd = tempfile::tempdir().map_err(|e| format!("创建轻量模型工作目录失败：{e}"))?;
+        let cwd = tempfile::tempdir().map_err(|e| format!("创建小型辅助模型工作目录失败：{e}"))?;
         let run = async {
             match self {
                 Self::Codex(c) => {
@@ -217,7 +217,7 @@ impl LightClient {
                 for message in request.messages {
                     prompt.push_str(&format!("\n\n{:?}\n{}", message.role, message.content.joined_texts().unwrap_or_default()));
                 }
-                channel.text(Some(&self.model), &prompt).await.map_err(|e| format!("本机轻量模型 {}（提供商 #{}）：{e}", self.model, self.provider))
+                channel.text(Some(&self.model), &prompt).await.map_err(|e| format!("本机小型辅助模型 {}（提供商 #{}）：{e}", self.model, self.provider))
             }
         }
     }
@@ -315,7 +315,7 @@ impl LightClient {
                     prompt.push_str(&format!("\n\n{:?}\n{}", message.role, message.content.joined_texts().unwrap_or_default()));
                 }
                 let reply = channel.text(Some(&self.model), &prompt).await
-                    .map_err(|e| format!("本机轻量模型 {}（提供商 #{}）：{e}", self.model, self.provider))?;
+                    .map_err(|e| format!("本机小型辅助模型 {}（提供商 #{}）：{e}", self.model, self.provider))?;
                 if !reply.text.is_empty() {
                     on_chunk(&reply.text)?;
                 }

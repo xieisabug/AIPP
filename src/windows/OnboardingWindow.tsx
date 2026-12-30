@@ -636,7 +636,7 @@ export default function OnboardingWindow() {
             : ["welcome", "sources", "models", "done"];
     const startHome = () => invoke<void>("finish_onboarding");
     const effectiveRoles = [
-        ["light", "轻量模型", status?.activeLight],
+        ["light", "小型辅助模型", status?.activeLight],
         ["review", "审核模型", status?.activeReview],
     ] as const;
     const failedRoles = effectiveRoles.filter(([key]) => config[key] && !config[key].verified);
@@ -968,14 +968,14 @@ export default function OnboardingWindow() {
                                                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-status-warning" />
                                                     <div className="space-y-1">
                                                         <p className="text-sm font-medium text-foreground">
-                                                            轻量与审核模型验证未通过 · {notes.light?.error || notes.review?.error || "未完成试调用"}
+                                                            小型辅助模型与审核模型验证未通过 · {notes.light?.error || notes.review?.error || "未完成试调用"}
                                                         </p>
                                                         <p className="text-muted-foreground">
                                                             候选模型 · {label(roleKey(config.light))}
                                                         </p>
 
                                                         <p className="text-muted-foreground">
-                                                            当前生效 · 轻量：{label(status.activeLight)} / 审核：{label(status.activeReview)}
+                                                            当前生效 · 小型辅助模型：{label(status.activeLight)} / 审核：{label(status.activeReview)}
                                                         </p>
                                                         {(notes.light?.chooseProtocol || notes.review?.chooseProtocol) && protocolPicker(config.light)}
                                                         {!status.activeLight && <p className="text-muted-foreground">对话总结暂停，群聊可用 @ 指定成员。</p>}
@@ -989,7 +989,7 @@ export default function OnboardingWindow() {
                                                     onClick={() => void run(() => retryRole("light"))}
                                                 >
                                                     <RefreshCw className="h-3.5 w-3.5" />
-                                                    重试轻量与审核
+                                                    重试小型辅助模型与审核模型
                                                 </Button>
                                             </div>
                                         </div>
@@ -1319,7 +1319,7 @@ export default function OnboardingWindow() {
                                 {pending?.checked.config.home === "butler_experiment"
                                     ? "、总管家模型和工作区"
                                     : ""}
-                                {pending?.checked.config.light?.verified ? "、轻量模型" : ""}
+                                {pending?.checked.config.light?.verified ? "、小型辅助模型" : ""}
                                 {pending?.checked.config.review?.verified ? "、审核模型" : ""}
                                 。首页、助手和模型设置会同步到你的其他设备。
                             </p>

@@ -14,7 +14,11 @@ fn test_dispatch_uses_shared_decision_and_ignores_old_group_override() {
         entry("experimental", "butler_group_dispatch_model_id", "old%%999"),
         entry("experimental", "butler_helper_model_id", &format!("helper%%{id}")),
     ]))]);
-    assert_eq!(select_dispatch_model(&map, &db).unwrap().unwrap().0, "helper");
+    assert_eq!(select_dispatch_model(&map, &db).unwrap(), None);
+    map.insert("conversation_summary".into(), HashMap::from([
+        entry("conversation_summary", "default_light_model", &format!("light%%{id}")),
+    ]));
+    assert_eq!(select_dispatch_model(&map, &db).unwrap(), Some(("light".into(), id, "小型辅助模型")));
     map.insert("conversation_summary".into(), HashMap::from([
         entry("conversation_summary", "default_decision_model", &format!("shared%%{id}")),
         entry("conversation_summary", "auto_review_model", "old-review"),

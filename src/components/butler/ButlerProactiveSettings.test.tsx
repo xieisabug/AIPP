@@ -22,7 +22,6 @@ const base: ProactiveConfig = {
     quiet_end: "08:00",
     release: "08:30",
     digest: "23:00",
-    small_model: "",
     deep_model: "",
     adaptive_window: false,
 };

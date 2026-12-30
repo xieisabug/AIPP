@@ -34,6 +34,7 @@ fn test_proactive_config_migrates_legacy_fields_and_ignores_removed_keys() {
     assert!(cfg.enabled);
     assert!(cfg.scheduled_tasks, "missing scheduled_tasks should default to true");
     assert!(!cfg.allow_notifications, "legacy reminders=false should map to allow_notifications=false");
+    assert!(serde_json::to_value(&cfg).unwrap().get("small_model").is_none());
     assert_eq!(cfg.deep_model, "assistant:42");
     assert_eq!(agent::parse_native_assistant_id(&cfg.deep_model), Some(42));
     assert_eq!(agent::parse_native_assistant_id("gpt-4o%%1"), None);

@@ -11,7 +11,6 @@ use crate::api::ai::events::ConversationEvent;
 use crate::db::llm_db::LLMDatabase;
 use crate::state::activity_state::ConversationActivityManager;
 
-pub const HELPER_MODEL_KEY: &str = "butler_helper_model_id";
 pub const PROGRESS_EVENT: &str = "butler_progress_summary";
 /// 同一会话两次摘要之间的最小间隔；间隔内的新进展合并到下一次。
 const MIN_INTERVAL: Duration = Duration::from_secs(15);
@@ -250,12 +249,11 @@ pub(crate) fn observe(conversation: i64, event: &ConversationEvent, response_id:
 
 pub(crate) async fn begin_turn(app: &AppHandle, conversation: i64, user_id: i64, request: &str) {
     let started_at_ms = chrono::Utc::now().timestamp_millis();
-    let model = super::butler_api::get_experimental_config_value(app, HELPER_MODEL_KEY).await;
-    let model = model.as_deref().and_then(parse_model).or_else(|| {
-        let state = app.try_state::<crate::FeatureConfigState>()?;
-        let map = state.config_feature_map.try_lock().ok()?;
+    let model = {
+        let state = app.state::<crate::FeatureConfigState>();
+        let map = state.config_feature_map.lock().await;
         crate::api::ai::config::resolve_default_light_model(&map)
-    });
+    };
     let Some(model) = model else { return };
     let manager = app.state::<ConversationActivityManager>();
     let epoch = manager.get_runtime_state(conversation).await.epoch;
@@ -301,12 +299,6 @@ pub(super) fn cached_progress(runtime: &crate::api::ai::events::ConversationRunt
     if !runtime.is_running { return None; }
     cache().lock().unwrap_or_else(|e| e.into_inner()).get(&runtime.conversation_id)
         .filter(|s| s.latest.epoch == runtime.epoch).cloned()
-}
-
-fn parse_model(value: &str) -> Option<(String, i64)> {
-    let (code, provider) = value.trim().split_once("%%")?;
-    let provider = provider.trim().parse().ok()?;
-    (!code.trim().is_empty()).then(|| (code.trim().to_string(), provider))
 }
 
 fn clip(text: &str, max: usize) -> String {

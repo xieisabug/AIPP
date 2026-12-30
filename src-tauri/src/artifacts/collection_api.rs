@@ -451,7 +451,7 @@ pub fn get_artifacts_for_completion(
 }
 
 fn form_autofill_model(config_feature_map: &std::collections::HashMap<String, std::collections::HashMap<String, crate::db::system_db::FeatureConfig>>) -> Result<(i64, String), String> {
-    let config = config_feature_map.get("conversation_summary").ok_or("需要轻量模型")?;
+    let config = config_feature_map.get("conversation_summary").ok_or("需要小型辅助模型")?;
         // 检查表单自动填写功能是否启用
         let autofill_enabled = config
             .get("form_autofill_enabled")
@@ -462,7 +462,7 @@ fn form_autofill_model(config_feature_map: &std::collections::HashMap<String, st
             return Err("表单自动填写功能已禁用，请在辅助AI配置中开启".to_string());
         }
 
-        // 解析模型配置 - 优先新格式，其次兼容旧格式，再回退到默认轻量模型
+        // 解析模型配置 - 优先新格式，其次兼容旧格式，再回退到小型辅助模型
         let parse_form_model = |raw: &str| -> Option<(i64, String)> {
             let trimmed = raw.trim();
             let (left, right) = trimmed.rsplit_once("%%")?;
@@ -502,7 +502,7 @@ fn form_autofill_model(config_feature_map: &std::collections::HashMap<String, st
             (fallback_pid, fallback_code)
         } else {
             return Err(
-                "表单填写模型未配置，请在「设置 → AI 与自动化」中配置表单填写模型或默认轻量模型"
+                "表单填写模型未配置，请在「设置 → AI 与自动化」中配置表单填写模型或小型辅助模型"
                     .to_string(),
             );
         };
@@ -516,10 +516,10 @@ pub async fn artifact_autofill_unavailable_reason(app_handle: tauri::AppHandle, 
     let (provider, code) = match form_autofill_model(&map) {
         Ok(model) => model,
         Err(reason) if reason.contains("已禁用") => return Ok(Some("表单自动填写已关闭".into())),
-        Err(_) => return Ok(Some("需要轻量模型".into())),
+        Err(_) => return Ok(Some("需要小型辅助模型".into())),
     };
     let db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
-    Ok(db.get_light_model(&provider, &code).err().map(|_| "需要轻量模型".into()))
+    Ok(db.get_light_model(&provider, &code).err().map(|_| "需要小型辅助模型".into()))
 }
 
 #[tauri::command]

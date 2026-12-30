@@ -365,7 +365,6 @@ fn direct_summary(rows: &[Reminder]) -> String {
 
 async fn api_wording_selection(
     app: &AppHandle,
-    cfg: &Config,
     member_type: i64,
     models: &[crate::db::assistant_db::AssistantModel],
 ) -> Result<Option<String>> {
@@ -379,7 +378,7 @@ async fn api_wording_selection(
             }
         }
     }
-    if let Some(selection) = super::runner::light_model(app, cfg).await? {
+    if let Some(selection) = super::runner::light_model(app).await? {
         if let Some((_, raw_id)) = selection.rsplit_once("%%") {
             if let Ok(provider_id) = raw_id.parse::<i64>() {
                 let llm_db = LLMDatabase::new(app)?;
@@ -397,7 +396,6 @@ async fn api_wording_selection(
 async fn contact_wording(
     app: &AppHandle,
     session: Option<i64>,
-    cfg: &Config,
     owner: i64,
     name: &str,
     rows: &[Reminder],
@@ -408,7 +406,7 @@ async fn contact_wording(
         let models = db.get_assistant_model(owner)?;
         (member.assistant_type.unwrap_or(0), member.description, models)
     };
-    let Some(selection) = api_wording_selection(app, cfg, member_type, &models).await? else {
+    let Some(selection) = api_wording_selection(app, member_type, &models).await? else {
         return Ok(None);
     };
     let input =
@@ -435,7 +433,6 @@ async fn contact_wording(
 async fn resolve_contact_wording(
     app: &AppHandle,
     session: Option<i64>,
-    cfg: &Config,
     owner: i64,
     name: &str,
     rows: &[Reminder],
@@ -444,7 +441,7 @@ async fn resolve_contact_wording(
     if rows.iter().any(|row| row.kind == "proposal") {
         return direct_summary(rows);
     }
-    match contact_wording(app, session, cfg, owner, name, rows).await {
+    match contact_wording(app, session, owner, name, rows).await {
         Ok(Some(wording)) => wording,
         Ok(None) => direct_summary(rows),
         Err(e) => {
@@ -603,7 +600,7 @@ pub async fn flush(app: &AppHandle, conn: &mut Connection, cfg: &Config) -> Resu
                     .optional()
                     .ok()
                     .flatten();
-                let wording = resolve_contact_wording(app, session, cfg, owner, &name, &rows).await;
+                let wording = resolve_contact_wording(app, session, owner, &name, &rows).await;
                 let message = publish(conn, target, &rows, &wording, None, cfg, today)?;
                 Ok::<_, anyhow::Error>((target, message, name, wording))
             }

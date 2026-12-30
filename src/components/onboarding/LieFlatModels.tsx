@@ -60,14 +60,14 @@ export function LieFlatModels({ source, footer, busy, run, onChecked }: Props) {
                     </label>
                 )}
             </ModelTestField>
-            {source.apiError && <p role="alert" className="text-sm text-destructive">{provider.name} 模型列表读取失败：{source.apiError}。仍可选择 {agent?.name} 的轻量模型。</p>}
+            {source.apiError && <p role="alert" className="text-sm text-destructive">{provider.name} 模型列表读取失败：{source.apiError}。仍可选择 {agent?.name} 的小型辅助模型。</p>}
             {!agent && !codes.length && <p className="text-sm text-muted-foreground">该来源没有可用的聊天模型。</p>}
             <div className="grid gap-3 sm:grid-cols-2">
                 {(["light", "review"] as const).filter(key => key === "light" || codes.length > 0).map(key => (
-                    <ModelTestField key={key} label={key === "light" ? "轻量模型" : "审核模型"} selected={config[key]}
+                    <ModelTestField key={key} label={key === "light" ? "小型辅助模型" : "审核模型"} selected={config[key]}
                         provider={agent && config[key]?.providerId === agent.id ? agent : provider}>
                         <label className="grid gap-1.5 text-sm">
-                            {key === "light" ? "轻量模型" : "审核模型"}
+                            {key === "light" ? "小型辅助模型" : "审核模型"}
                             <Select
                                 value={(agent && config[key]?.providerId === agent.id ? roleKey(config[key]) : config[key]?.code) || NONE}
                                 onValueChange={picked => {
@@ -80,7 +80,7 @@ export function LieFlatModels({ source, footer, busy, run, onChecked }: Props) {
                                         setConfig(selectAuxiliaryRole(next, "review", selected ? null : model));
                                     } else setConfig(next);
                                 }}>
-                                <SelectTrigger aria-label={key === "light" ? "轻量模型" : "审核模型"} className={triggerClass}><SelectValue /></SelectTrigger>
+                                <SelectTrigger aria-label={key === "light" ? "小型辅助模型" : "审核模型"} className={triggerClass}><SelectValue /></SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value={NONE}>不配置</SelectItem>
                                     {codes.map(code => <SelectItem key={code} value={code}>{code}</SelectItem>)}

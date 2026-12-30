@@ -52,7 +52,6 @@ pub struct Config {
     pub quiet_end: String,
     pub release: String,
     pub digest: String,
-    pub small_model: String,
     /// 整理执行者：""=沿用总管家模型；"code%%provider_id"=普通模型；"assistant:<id>"=原生 Agent 助手
     pub deep_model: String,
     pub adaptive_window: bool,
@@ -73,7 +72,6 @@ impl Default for Config {
             quiet_end: "08:00".into(),
             release: "08:30".into(),
             digest: "23:00".into(),
-            small_model: String::new(),
             deep_model: String::new(),
             adaptive_window: false,
         }

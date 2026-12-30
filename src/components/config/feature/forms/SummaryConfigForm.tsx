@@ -253,7 +253,7 @@ export const SummaryConfigForm: React.FC<SummaryConfigFormProps> = ({
                                                 onChange={field.onChange}
                                                 placeholder="选择总结模型"
                                                 allowClear={Boolean(defaultLightModelLabel)}
-                                                clearLabel={defaultLightModelLabel ? `沿用默认轻量模型（${defaultLightModelLabel}）` : "不使用"}
+                                                clearLabel={defaultLightModelLabel ? `沿用小型辅助模型（${defaultLightModelLabel}）` : "不使用"}
                                                 disabled={!form.watch("title_summary_enabled")}
                                             />
                                         </FormControl>
@@ -331,7 +331,7 @@ export const SummaryConfigForm: React.FC<SummaryConfigFormProps> = ({
                                             onChange={field.onChange}
                                             placeholder="选择表单填写模型"
                                             allowClear={Boolean(defaultLightModelLabel)}
-                                            clearLabel={defaultLightModelLabel ? `沿用默认轻量模型（${defaultLightModelLabel}）` : "不使用"}
+                                            clearLabel={defaultLightModelLabel ? `沿用小型辅助模型（${defaultLightModelLabel}）` : "不使用"}
                                             disabled={!form.watch("form_autofill_enabled")}
                                         />
                                     </FormControl>

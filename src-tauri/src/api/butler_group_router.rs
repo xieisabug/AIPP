@@ -336,8 +336,7 @@ fn select_dispatch_model(
         return Err("默认决策模型配置无效，请重新选择模型".into());
     }
     for (group, key, source) in [
-        (experimental, super::butler_progress::HELPER_MODEL_KEY, "小型辅助模型"),
-        (summary, "default_light_model", "默认轻量模型"),
+        (summary, super::ai::config::DEFAULT_LIGHT_MODEL_KEY, "小型辅助模型"),
         (experimental, "butler_model_id", "总管家模型"),
     ] {
         let Some(raw) = group.and_then(|g| g.get(key)).map(|v| v.value.trim()).filter(|v| !v.is_empty()) else { continue };
@@ -348,7 +347,7 @@ fn select_dispatch_model(
             Err(rusqlite::Error::QueryReturnedNoRows) => continue,
             Err(e) => return Err(format!("读取{source}提供商 #{provider}：{e}")),
         };
-        if selected.is_enabled && (key == "default_light_model" || !crate::db::llm_db::is_local_agent_api_type(&selected.api_type)) {
+        if selected.is_enabled && (key == super::ai::config::DEFAULT_LIGHT_MODEL_KEY || !crate::db::llm_db::is_local_agent_api_type(&selected.api_type)) {
             return Ok(Some((code, provider, source)));
         }
     }

@@ -759,7 +759,7 @@ async fn run_batch(app_handle: &tauri::AppHandle, model: Option<(String, i64)>) 
     };
     let model = if model.is_none() && !servers.is_empty() {
         let config = get_feature_config_map(app_handle).await.map_err(|e| e.to_string())?;
-        Some(configured_summary_model(&config).ok_or("请先配置默认轻量模型或 MCP 摘要模型")?)
+        Some(configured_summary_model(&config).ok_or("请先配置小型辅助模型或 MCP 摘要模型")?)
     } else {
         model
     };
