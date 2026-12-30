@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { TriangleAlert } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ComposerPermissionPill, type PermissionPillChoice } from "./ComposerPermissionPill";
 
@@ -19,20 +20,27 @@ const choices: PermissionPillChoice[] = [
 function useLocalReview(assistantId: number, conversationId: number) {
     const key = assistantId + "/" + conversationId;
     const [snapshot, setSnapshot] = useState<(ReviewState & { key: string })>();
+    const [failedKey, setFailedKey] = useState<string>();
     const [busy, setBusy] = useState(false);
     const sequence = useRef(0);
     const reload = async () => {
         const seq = ++sequence.current;
-        const data = await invoke<ReviewState>("chat_review_state", { assistantId, conversationId });
-        if (sequence.current === seq && data?.mode) setSnapshot({ ...data, key });
+        try {
+            const data = await invoke<ReviewState>("chat_review_state", { assistantId, conversationId });
+            if (sequence.current !== seq) return;
+            setFailedKey(undefined);
+            if (data?.mode) setSnapshot({ ...data, key });
+        } catch {
+            if (sequence.current !== seq) return;
+            setSnapshot(undefined);
+            setFailedKey(key);
+        }
     };
     useEffect(() => {
         if (assistantId <= 0) return;
         let active = true;
         const refresh = () => {
-            if (active) void reload().catch(() => {
-                if (active) setSnapshot(undefined);
-            });
+            if (active) void reload();
         };
         const listeners = ["chat-review-changed", "assistant_list_changed"].map(event =>
             listen<number>(event, message => {
@@ -60,7 +68,7 @@ function useLocalReview(assistantId: number, conversationId: number) {
             setBusy(false);
         }
     }
-    return { key, state: snapshot?.key === key ? snapshot : undefined, busy, write };
+    return { key, state: snapshot?.key === key ? snapshot : undefined, busy, write, reload, failed: failedKey === key };
 }
 
 function DangerConfirmation({ settings = false, butler = false, busy, cancel, confirm }: {
@@ -137,25 +145,54 @@ export function useChatReviewMode(assistantId: number, conversationId: number) {
     return { control, initial };
 }
 
-// A local grant never enters assistant model_configs, exports or sync. It is revoked immediately.
-export function LocalReviewDefault({ assistantId, children }: { assistantId: number; children: ReactNode }) {
-    const { state, busy, write } = useLocalReview(assistantId, 0);
+// Keep the local grant out of the form, exports and sync. Only ordinary modes reach onChange.
+export function LocalReviewDefault({ assistantId, value, onChange, children, id }: {
+    assistantId: number;
+    value: string;
+    onChange: (mode: "off" | "auto_model") => void;
+    children?: ReactNode;
+    id?: string;
+}) {
+    const { state, busy, write, reload, failed } = useLocalReview(assistantId, 0);
     const [confirming, setConfirming] = useState(false);
-    if (!state) return <>{children}</>;
-    return <div className="space-y-2">
-        {!state.persistent && children}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            {state.persistent ? <>
-                <span className="text-destructive font-medium">审核方式 · 一直允许（本机危险模式）</span>
-                <Button type="button" variant="outline" size="sm" disabled={busy}
-                    onClick={() => void write("off", true)}>关闭危险模式</Button>
-            </> : <>
-                <span className="text-muted-foreground">本机危险模式单独保存，开启后立即生效。</span>
-                <Button type="button" className="text-destructive" variant="outline" size="sm"
-                    disabled={busy} onClick={() => setConfirming(true)}>一直允许…</Button>
-            </>}
-        </div>
+    const mounted = useRef(false);
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
+    const active = state?.persistent;
+    const mode = active ? "always" : value === "auto_model" ? "auto_model" : "off";
+
+    async function choose(next: string) {
+        if (!state || next === mode || busy) return;
+        if (next === "always") {
+            setConfirming(true);
+            return;
+        }
+        if (next !== "off" && next !== "auto_model") return;
+        if (active && !(await write("off", true))) return;
+        if (mounted.current) onChange(next);
+    }
+
+    return <>
+        <Select value={state ? mode : ""} disabled={busy || !state} onValueChange={choose}>
+            <SelectTrigger id={id} aria-label="审核方式" className={active ? "w-full text-destructive" : "w-full"}>
+                <SelectValue placeholder={failed ? "未能读取本机审核方式" : "正在读取审核方式…"} />
+            </SelectTrigger>
+            <SelectContent>
+                {choices.map(choice => (
+                    <SelectItem key={choice.value} value={choice.value}
+                        className={choice.risk ? "text-destructive focus:text-destructive" : undefined}
+                        description={choice.risk ? "仅本机生效，确认后跳过工具审核" : undefined}>
+                        {choice.risk ? `${choice.label}（危险模式）` : choice.label}
+                    </SelectItem>
+                ))}
+            </SelectContent>
+        </Select>
+        {failed && <Button type="button" variant="outline" size="sm" onClick={reload}>重新读取</Button>}
+        {active && <p className="text-xs text-destructive">本机已跳过工具审核。切换到其他方式会立即关闭「一直允许」。</p>}
+        {state && mode === "auto_model" && children}
         {confirming && <DangerConfirmation settings busy={busy} cancel={() => setConfirming(false)}
             confirm={async () => { if (await write("always", true)) setConfirming(false); }} />}
-    </div>;
+    </>;
 }

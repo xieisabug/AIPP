@@ -277,10 +277,21 @@ export const AssistantFormRenderer: React.FC<AssistantFormRendererProps> = ({
         if (item.key === "tool_review_model_hint") return null;
         if (item.key !== "tool_review_mode") return renderField(item);
         const hint = groupedFields.permissions.find(field => field.key === "tool_review_model_hint");
-        return <LocalReviewDefault key={assistantId} assistantId={assistantId}>
-            {renderField(item)}
-            {hint && renderField(hint)}
-        </LocalReviewDefault>;
+        return <ConfigFormField
+            key={assistantId}
+            name={item.key}
+            control={form.control}
+            data={fieldData}
+            field={{
+                ...item.config,
+                type: "custom",
+                customRender: ({ value }) => (
+                    <LocalReviewDefault assistantId={assistantId} value={value} onChange={mode => item.config.onChange?.(mode)}>
+                        {hint && renderField(hint)}
+                    </LocalReviewDefault>
+                ),
+            }}
+        />;
     };
 
     const roleNonPrompt = groupedFields.role.filter((item) => item.key !== "prompt" && item.key !== "assistantType");

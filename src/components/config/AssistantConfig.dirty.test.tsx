@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AssistantConfig from "./AssistantConfig";
 import { buildAssistantFormValues, buildAssistantSaveDetail } from "./assistant/assistantEditorModel";
@@ -38,6 +39,35 @@ const detail = (id: number): AssistantDetail => ({
 });
 describe("AssistantConfig real form initialization", () => {
     afterEach(() => { clearAllMockHandlers(); vi.clearAllMocks(); });
+    it("should clear the existing effort and sampling overrides when restoring model defaults", async () => {
+        const user = userEvent.setup();
+        const existing = detail(1);
+        for (const config of existing.model_configs) {
+            if (config.name === "temperature") config.value = "0.7";
+            if (config.name === "top_p") config.value = "1.0";
+        }
+        mockInvokeHandler("get_assistants", () => [existing.assistant]);
+        mockInvokeHandler("get_assistant", () => existing);
+        mockInvokeHandler("get_default_new_chat_assistant", () => null);
+        mockInvokeHandler("get_filtered_models_for_select", () => []);
+        const save = vi.fn();
+        mockInvokeHandler("save_assistant", save);
+        render(<AssistantConfig pluginList={[]} navigateTo={() => undefined} />);
+        const effort = (await screen.findByText("中")).closest("button")!;
+        await user.click(effort);
+        await user.click(await screen.findByRole("option", { name: "跟随模型默认值" }));
+        await user.click(screen.getByRole("tab", { name: /参数与高级/ }));
+        await user.clear(await screen.findByDisplayValue("0.7"));
+        await user.clear(screen.getByDisplayValue("1.0"));
+        await user.click(screen.getByRole("button", { name: "保存配置" }));
+        await waitFor(() => expect(save).toHaveBeenCalledOnce());
+        const saved = save.mock.calls[0][0].assistantDetail as AssistantDetail;
+        for (const name of ["temperature", "top_p", "reasoning_effort"]) {
+            const original = existing.model_configs.find(config => config.name === name);
+            expect(saved.model_configs.find(config => config.name === name)).toMatchObject({ id: original?.id, value: "" });
+        }
+        expect(saved.model_configs.find(config => config.name === "max_tokens")?.value).toBe("32000");
+    });
     it("should preserve inherited agent review when saving unrelated edits and persist an explicit manual choice", () => {
         const agent = detail(2);
         agent.assistant.assistant_type = 4;
@@ -66,7 +96,40 @@ describe("AssistantConfig real form initialization", () => {
         expect(screen.queryByText("Skills")).toBeNull();
         expect(screen.queryByText("Workspace")).toBeNull();
     });
+    it("should keep local approval out of the saved assistant when changing other fields", async () => {
+        const user = userEvent.setup();
+        const existing = detail(1);
+        mockInvokeHandler("get_assistants", () => [existing.assistant]);
+        mockInvokeHandler("get_assistant", () => existing);
+        mockInvokeHandler("get_default_new_chat_assistant", () => null);
+        mockInvokeHandler("get_filtered_models_for_select", () => []);
+        let persistent = false;
+        mockInvokeHandler("chat_review_state", () => ({
+            mode: persistent ? "always" : "auto_model", persistent, butler: false,
+        }));
+        mockInvokeHandler("set_chat_review_mode", args => { persistent = args?.mode === "always"; });
+        const save = vi.fn();
+        mockInvokeHandler("save_assistant", save);
+        render(<AssistantConfig pluginList={[]} navigateTo={() => undefined} />);
+        await user.click(await screen.findByRole("tab", { name: /权限与工作区/ }));
+        await screen.findByText("模型自动审核");
+        const select = screen.getByRole("combobox", { name: "审核方式" });
+        await user.click(select);
+        await user.click(screen.getByRole("option", { name: /一直允许/ }));
+        await user.click(screen.getByRole("button", { name: "开启并设为默认" }));
+        await waitFor(() => expect(select).toHaveTextContent("一直允许"));
+        const saveButton = screen.getByRole("button", { name: "保存配置" });
+        expect(saveButton).toBeDisabled();
+        await user.click(screen.getByRole("tab", { name: /角色与模型/ }));
+        fireEvent.change(screen.getByDisplayValue("prompt-1"), { target: { value: "updated" } });
+        await user.click(saveButton);
+        await waitFor(() => expect(save).toHaveBeenCalledOnce());
+        const saved = save.mock.calls[0][0].assistantDetail as AssistantDetail;
+        expect(saved.model_configs.find(config => config.name === "tool_review_mode")?.value).toBe("auto_model");
+        expect(saved.model_configs.some(config => config.value === "always")).toBe(false);
+    });
     it("should remain clean when opening and expanding an untouched assistant", async () => {
+        mockInvokeHandler("chat_review_state", () => ({ mode: "off", persistent: false, butler: false }));
         mockInvokeHandler("get_assistants", () => [detail(1).assistant, detail(2).assistant]);
         const readDetail = vi.fn((args?: Record<string, unknown>) => detail(Number(args?.assistantId)));
         mockInvokeHandler("get_assistant", readDetail);
@@ -98,7 +161,7 @@ describe("AssistantConfig real form initialization", () => {
         expect(screen.getByRole("heading", { name: "assistant-2" })).toBeVisible();
         await screen.findByRole("button", { name: /编辑资料与形象/ });
         fireEvent.mouseDown(screen.getByRole("tab", { name: /权限与工作区/ }), { button: 0 });
-        expect(screen.getByText("人工审核")).toBeInTheDocument();
+        expect(await screen.findByText("人工审核")).toBeInTheDocument();
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 100)); });
         const proceed = vi.fn();
         act(() => { requestConfigLeave(proceed); });

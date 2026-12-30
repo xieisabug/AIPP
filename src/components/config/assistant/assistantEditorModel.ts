@@ -214,6 +214,7 @@ export function buildAssistantSaveDetail(
         )
         .filter(([key]) => {
             const config = currentAssistant.model_configs.find((config) => config.name === key);
+            if (!isAgent && key === "reasoning_effort" && !config?.id && !values[key]) return false;
             if (key === "use_native_toolcall" && !config && values[key] === false) return false;
             if (isAgent && key === "acp_additional_args" && !config && !values[key]) return false;
             if (isAgent && key === "tool_review_mode" && !values[key]) return false;

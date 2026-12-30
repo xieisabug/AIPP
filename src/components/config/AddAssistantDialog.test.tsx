@@ -22,7 +22,9 @@ const detail = (id: number, type: number, extra: Partial<AssistantDetail> = {}):
     // 与后端一致：没有传入提示词时写入默认提示词
     prompts: [{ id: 1, assistant_id: id, prompt: "You are a helpful assistant.", created_time: "" }],
     model: [{ id: 3, assistant_id: id, model_code: type === 4 ? "" : "test", provider_id: type === 4 ? 20 : 10, alias: "" }],
-    model_configs: type === 4 ? [] : [{ id: 5, assistant_id: id, name: "temperature", value: "0.7", value_type: "float", assistant_model_id: 3 }],
+    model_configs: type === 4 ? [] : ["temperature", "top_p"].map((name, index) => ({
+        id: 5 + index, assistant_id: id, name, value: "", value_type: "float", assistant_model_id: 3,
+    })),
     prompt_params: [], mcp_configs: [], mcp_tool_configs: [],
     ...extra,
 });
@@ -87,14 +89,20 @@ describe("AddAssistantDialog wizard", () => {
 
         const advanced = await screen.findByRole("region", { name: "高级配置" });
         expect(within(advanced).getByText("MCP 字段")).toBeInTheDocument();
-        const temperature = within(advanced).getByDisplayValue("0.7");
-        fireEvent.change(temperature, { target: { value: "0.2" } });
+        const [temperature, topP] = within(advanced).getAllByPlaceholderText("跟随模型默认值");
+        expect(temperature).toHaveValue("");
+        expect(topP).toHaveValue("");
+        expect(within(advanced).getByText("跟随模型默认值")).toBeVisible();
+        fireEvent.change(temperature, { target: { value: "0" } });
+        fireEvent.change(topP, { target: { value: "0.85" } });
         await user.click(screen.getByRole("button", { name: "完成" }));
 
         await waitFor(() => expect(save).toHaveBeenCalledOnce());
         const saved = save.mock.calls[0][0].assistantDetail as AssistantDetail;
         expect(saved.assistant).toMatchObject({ id: 9, name: "New" });
-        expect(saved.model_configs.find(item => item.name === "temperature")).toMatchObject({ id: 5, value: "0.2" });
+        expect(saved.model_configs.find(item => item.name === "temperature")).toMatchObject({ id: 5, value: "0" });
+        expect(saved.model_configs.find(item => item.name === "top_p")).toMatchObject({ id: 6, value: "0.85" });
+        expect(saved.model_configs.some(item => item.name === "reasoning_effort")).toBe(false);
         await waitFor(() => expect(added).toHaveBeenCalledWith(expect.objectContaining({ assistant: expect.objectContaining({ id: 9 }) })));
     });
 

@@ -504,6 +504,9 @@ export const useAssistantFormConfig = ({
                         type: config.value_type === "boolean" ? ("checkbox" as const) : ("input" as const),
                         label: assistantTypeCustomLabel.get(config.name) ?? config.name,
                         value: config.value_type === "boolean" ? config.value == "true" : config.value,
+                        placeholder: config.name === "temperature" || config.name === "top_p"
+                            ? "跟随模型默认值"
+                            : undefined,
                         tooltip: assistantTypeCustomTips.get(config.name),
                         onChange: (value: string | boolean) =>
                             handleConfigChange(config.name, value, config.value_type),
@@ -554,17 +557,21 @@ export const useAssistantFormConfig = ({
                 key: "reasoning_effort",
                 config: {
                     type: "select" as const,
-                    label: assistantTypeCustomLabel.get("reasoning_effort") ?? "思考级别",
-                    value: reasoningConfig?.value ?? "medium",
+                    label: assistantTypeCustomLabel.get("reasoning_effort") ?? "思考强度",
+                    value: reasoningConfig?.value || "default",
+                    inheritedValue: "default",
                     options: [
+                        { value: "default", label: "跟随模型默认值" },
                         { value: "minimal", label: "最低" },
                         { value: "low", label: "低" },
                         { value: "medium", label: "中" },
                         { value: "high", label: "高" },
+                        { value: "xhigh", label: "极高" },
+                        { value: "max", label: "最高" },
                     ],
                     tooltip: assistantTypeCustomTips.get("reasoning_effort"),
                     onChange: (value: string | boolean) =>
-                        handleConfigChange("reasoning_effort", value, "string"),
+                        handleConfigChange("reasoning_effort", value === "default" ? "" : value, "string"),
                 },
             });
         }

@@ -101,8 +101,13 @@ pub(crate) fn validate_binding(llm: &LLMDatabase, assistant_type: i64, provider:
 
 pub(super) fn sampling_defaults(db: &AssistantDatabase, id: i64, model: i64, system: &SystemDatabase, api_type: &str, code: &str) -> Result<(), String> {
     let limit = crate::onboarding::preset::assistant_output_limit(system, api_type, code)?.to_string();
-    for (name, value, ty) in [("max_tokens", limit.as_str(), "number"), ("temperature", "0.7", "float"),
-        ("top_p", "1.0", "float"), ("stream", "true", "boolean")] {
+    // 空值保留设置页的输入框，发送请求时沿用模型默认值。
+    for (name, value, ty) in [
+        ("max_tokens", limit.as_str(), "number"),
+        ("temperature", "", "float"),
+        ("top_p", "", "float"),
+        ("stream", "true", "boolean"),
+    ] {
         db.add_assistant_model_config(id, model, name, value, ty).map_err(|e| e.to_string())?;
     }
     Ok(())

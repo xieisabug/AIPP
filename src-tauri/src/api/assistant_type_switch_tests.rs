@@ -250,7 +250,9 @@ fn test_type_switch_first_api_channel_has_sampling_defaults_and_preserves_launch
         )
     };
     switch(0, normal, "chat").unwrap();
-    assert_eq!(management::config_value(&db, id, "temperature").unwrap().as_deref(), Some("0.7"));
+    for key in ["temperature", "top_p"] {
+        assert_eq!(management::config_value(&db, id, key).unwrap().as_deref(), Some(""), "{key}");
+    }
     let backup: String = db
         .conn
         .query_row("SELECT settings FROM assistant_type_profile WHERE assistant_type=4", [], |row| row.get(0))

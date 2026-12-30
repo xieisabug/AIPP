@@ -67,13 +67,46 @@ describe("ordinary chat review", () => {
         expect(await screen.findByRole("button", { name: /模型自动审核/ })).toBeEnabled();
         expect(screen.getByRole("status")).toBeEmptyDOMElement();
     });
-    it("should allow revoking the local default without saving it to assistant settings", async () => {
+    it("should confirm the local default separately and preserve the regular option on cancellation", async () => {
         const user = userEvent.setup();
-        state.persistent = true;
-        render(<LocalReviewDefault assistantId={7}>常规设置</LocalReviewDefault>);
-        await user.click(await screen.findByText("关闭危险模式"));
-        expect(await screen.findByText("常规设置")).toBeVisible();
+        const change = vi.fn();
+        render(<LocalReviewDefault assistantId={7} value="auto_model" onChange={change}>审核模型提示</LocalReviewDefault>);
+        const select = await screen.findByRole("combobox", { name: "审核方式" });
+        await screen.findByText("审核模型提示");
+        await user.click(select);
+        expect(screen.getAllByRole("option")).toHaveLength(3);
+        await user.click(screen.getByRole("option", { name: /一直允许/ }));
+        await user.click(screen.getByText("取消"));
+        expect(select).toHaveTextContent("模型自动审核");
+        expect(invoke).not.toHaveBeenCalledWith("set_chat_review_mode", expect.anything());
+        await user.click(select);
+        await user.click(screen.getByRole("option", { name: /一直允许/ }));
+        await user.click(screen.getByText("开启并设为默认"));
+        await waitFor(() => expect(select).toHaveTextContent("一直允许"));
+        expect(invoke).toHaveBeenCalledWith("set_chat_review_mode", { assistantId: 7, conversationId: 0, mode: "always", persistent: true });
+        expect(change).not.toHaveBeenCalled();
+        expect(screen.queryByText("审核模型提示")).toBeNull();
+        await user.click(select);
+        await user.click(screen.getByRole("option", { name: "人工审核" }));
         expect(invoke).toHaveBeenCalledWith("set_chat_review_mode", {assistantId: 7, conversationId: 0, mode: "off", persistent: true});
+        expect(change).toHaveBeenCalledExactlyOnceWith("off");
+    });
+    it("should show the saved grant after a read retry and keep it if revoking fails", async () => {
+        const user = userEvent.setup();
+        const change = vi.fn();
+        mockInvokeHandler("chat_review_state", () => { throw Error("read failed"); });
+        render(<LocalReviewDefault assistantId={7} value="off" onChange={change} />);
+        const retry = await screen.findByRole("button", { name: "重新读取" });
+        const select = screen.getByRole("combobox");
+        expect(select).toBeDisabled();
+        mockInvokeHandler("chat_review_state", () => ({ mode: "always", persistent: true, butler: false }));
+        await user.click(retry);
+        await waitFor(() => expect(select).toHaveTextContent("一直允许"));
+        mockInvokeHandler("set_chat_review_mode", () => { throw Error("write failed"); });
+        await user.click(select);
+        await user.click(screen.getByRole("option", { name: "模型自动审核" }));
+        expect(select).toHaveTextContent("一直允许");
+        expect(change).not.toHaveBeenCalled();
     });
     it("should keep Butler overrides conversation-only", async () => {
         state.butler = true;

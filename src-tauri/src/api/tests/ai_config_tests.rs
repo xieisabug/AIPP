@@ -27,9 +27,41 @@ fn test_build_chat_options_empty_config() {
     let config_map: HashMap<String, String> = HashMap::new();
     let options = ConfigBuilder::build_chat_options(&config_map, None, None);
 
-    // 默认选项，温度/max_tokens/top_p 都是 None
-    // 由于 ChatOptions 没有公开的字段访问，我们只能验证它不会崩溃
-    assert!(format!("{:?}", options).contains("ChatOptions"));
+    assert_eq!(options.temperature, None);
+    assert_eq!(options.top_p, None);
+    assert_eq!(options.max_tokens, None);
+    assert!(options.reasoning_effort.is_none());
+}
+
+#[test]
+fn test_merge_model_configs_restore_model_defaults_after_override() {
+    let model = create_test_model_detail();
+    let explicit = HashMap::from([
+        ("temperature".into(), serde_json::json!(0)),
+        ("top_p".into(), serde_json::json!(0.9)),
+        ("reasoning_effort".into(), serde_json::json!("high")),
+        ("max_tokens".into(), serde_json::json!(64000)),
+    ]);
+    let configs = ConfigBuilder::merge_model_configs(vec![], &model, Some(explicit));
+    let request = |configs: &[AssistantModelConfig]| {
+        configs.iter().filter_map(|c| Some((c.name.clone(), c.value.clone()?)))
+            .collect::<HashMap<_, _>>()
+    };
+    let options = ConfigBuilder::build_chat_options(&request(&configs), None, None);
+    assert_eq!(options.temperature, Some(0.0));
+    assert_eq!(options.top_p, Some(0.9));
+    assert!(matches!(options.reasoning_effort, Some(genai::chat::ReasoningEffort::High)));
+
+    let clear = ["temperature", "top_p", "reasoning_effort"].into_iter()
+        .map(|key| (key.into(), serde_json::json!(""))).collect();
+    let merged = ConfigBuilder::merge_model_configs(configs, &model, Some(clear));
+    let map = request(&merged);
+    assert!(!map.contains_key("reasoning_effort"));
+    let options = ConfigBuilder::build_chat_options(&map, None, None);
+    assert_eq!(options.temperature, None);
+    assert_eq!(options.top_p, None);
+    assert!(options.reasoning_effort.is_none());
+    assert_eq!(options.max_tokens, Some(64000));
 }
 
 /// 测试温度配置

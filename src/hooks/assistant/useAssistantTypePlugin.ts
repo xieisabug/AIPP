@@ -110,12 +110,12 @@ export const useAssistantTypePlugin = (pluginList: any[]) => {
         assistantTypeApi.changeFieldLabel("temperature", "温度");
         assistantTypeApi.changeFieldLabel("top_p", "核采样概率");
         assistantTypeApi.changeFieldLabel("stream", "流式输出");
-        assistantTypeApi.changeFieldLabel("reasoning_effort", "思考级别");
+        assistantTypeApi.changeFieldLabel("reasoning_effort", "思考强度");
         assistantTypeApi.addFieldTips("max_tokens", "最大输出词元数，影响回复的长度");
         assistantTypeApi.addFieldTips("temperature", "控制生成的随机性，越高越随机");
         assistantTypeApi.addFieldTips("top_p", "控制生成的多样性，越高越多样");
-        assistantTypeApi.addFieldTips("stream", "是否流式输出，开启后可能会有延迟");
-        assistantTypeApi.addFieldTips("reasoning_effort", "思考级别，仅在推理模型中生效");
+        assistantTypeApi.addFieldTips("stream", "开启后，回复内容会随生成进度逐步显示。关闭后，等待完整回复生成再显示。");
+        assistantTypeApi.addFieldTips("reasoning_effort", "支持的强度因模型而异。选择「跟随模型默认值」时，助手不指定思考强度。");
         assistantTypeApi.hideField("use_native_toolcall");
     }, [assistantTypeApi]);
 

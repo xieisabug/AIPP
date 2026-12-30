@@ -174,6 +174,13 @@ impl ConfigBuilder {
             }
         }
 
+        // 恢复默认后，流式工具调用也应按未指定思考强度处理。
+        model_config_clone.retain(|config| match config.name.as_str() {
+            "temperature" | "top_p" | "reasoning_effort" => {
+                config.value.as_deref().is_some_and(|value| !value.trim().is_empty())
+            }
+            _ => true,
+        });
         model_config_clone
     }
 }

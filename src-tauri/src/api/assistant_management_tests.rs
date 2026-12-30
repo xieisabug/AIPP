@@ -228,6 +228,11 @@ fn test_assistant_management_create_defaults_and_partial_update() {
     let id = create(&db,&llm,normal,0);
     assert_eq!(config_value(&db,id,"dynamic_mcp_loading_enabled").unwrap().as_deref(),Some("true"));
     assert_eq!(config_value(&db,id,"max_tokens").unwrap().as_deref(),Some("32000"));
+    for key in ["temperature", "top_p"] {
+        assert_eq!(config_value(&db, id, key).unwrap().as_deref(), Some(""), "{key}");
+    }
+    assert_eq!(config_value(&db, id, "stream").unwrap().as_deref(), Some("true"));
+    assert_eq!(config_value(&db, id, "reasoning_effort").unwrap(), None);
     assert_eq!(config_value(&db,id,"tool_review_mode").unwrap(),None);
     assert_eq!(db.conn.query_row("SELECT count(*) FROM assistant_skill_config WHERE assistant_id=?1 AND is_enabled=1",[id],|r|r.get::<_,i64>(0)).unwrap(),0);
     profile(&db,&llm,"update",&json!({"assistant_id":id,"name":"新名称"}),&system(),false).unwrap();
