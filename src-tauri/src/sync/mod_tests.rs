@@ -77,6 +77,99 @@ fn change(object_type: &str, object_id: &str, version: i64, payload: JsonValue) 
     })).unwrap()
 }
 
+#[test]
+fn test_builtin_mcp_replay_merges_same_name_and_keeps_references() {
+    for (local, remote) in [(17, 20), (20, 17)] {
+        let sync = sync_db();
+        let data = Connection::open_in_memory().unwrap();
+        data.execute_batch(
+            "CREATE TABLE mcp_server(id INTEGER PRIMARY KEY, name TEXT UNIQUE, is_builtin INTEGER, is_enabled INTEGER);
+             CREATE TABLE mcp_server_tool(id INTEGER PRIMARY KEY, server_id INTEGER, tool_name TEXT, UNIQUE(server_id, tool_name));
+             CREATE TABLE assistant_mcp_config(id INTEGER PRIMARY KEY, assistant_id INTEGER, mcp_server_id INTEGER, UNIQUE(assistant_id,mcp_server_id));"
+        ).unwrap();
+        data.execute("INSERT INTO mcp_server VALUES(?1,'凭据保险箱',1,0)", [local]).unwrap();
+        data.execute("INSERT INTO mcp_server_tool VALUES(3,?1,'vault_list')", [local]).unwrap();
+        data.execute("INSERT INTO assistant_mcp_config VALUES(5,9,?1)", [local]).unwrap();
+        let old = upsert_official_object_map(&sync, "mcp.server", "mcp_server", local).unwrap();
+        let incoming = official_object_id("mcp.server", remote);
+        let server = change("mcp.server", &incoming, 1,
+            json!({"fields":{"name":"凭据保险箱","is_builtin":1,"is_enabled":1},"refs":{}}));
+        record_dead_letter(&sync, &server, "UNIQUE constraint failed: mcp_server.name").unwrap();
+        let apply = |event: &PullChange| {
+            apply_change_to_db(&sync, &data, &spec(&event.object_type), event, "local", |_| Ok(()))
+        };
+        assert_eq!(replay_dead_letter_rows(&sync, apply).unwrap(), (1, 0));
+        apply(&server).unwrap();
+        save_object_map(&sync, "assistant", "assistant", 9, "helper").unwrap();
+        for id in [&old, &incoming] {
+            assert_eq!(find_local_id_by_object_id(&sync, "mcp.server", id).unwrap(), Some(local));
+            apply(&change("mcp.server_tool", &format!("tool-{id}"), 2,
+                json!({"fields":{"tool_name":"vault_list"},"refs":{"server_id":id}}))).unwrap();
+            apply(&change("assistant.mcp_config", &format!("binding-{id}"), 2,
+                json!({"fields":{},"refs":{"assistant_id":"helper","mcp_server_id":id}}))).unwrap();
+        }
+        let (rows, _) = read_local_snapshots_from_db(&data, &spec("mcp.server"), &sync,
+            &mut DanglingFkScanReport::default(), |_, _| Ok(true)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(!enqueue_snapshot_if_changed(&sync, &rows[0], "local").unwrap());
+        let linked: i64 = data.query_row(
+            "SELECT COUNT(*) FROM mcp_server s JOIN mcp_server_tool t ON t.server_id=s.id
+             JOIN assistant_mcp_config a ON a.mcp_server_id=s.id
+             WHERE s.id=?1 AND s.is_enabled=1 AND t.id=3 AND a.id=5", [local], |r| r.get(0)
+        ).unwrap();
+        assert_eq!(linked, 1);
+
+        // A later edit via the other identity must not be uploaded back, and
+        // replaying an older page must not revert the edit.
+        let edit = change("mcp.server", &old, 4,
+            json!({"fields":{"name":"凭据保险箱","is_builtin":1,"is_enabled":0},"refs":{}}));
+        apply(&edit).unwrap();
+        let mut delayed = server.clone();
+        delayed.seq = 3;
+        delayed.version = 2;
+        apply(&delayed).unwrap();
+        let (rows, _) = read_local_snapshots_from_db(&data, &spec("mcp.server"), &sync,
+            &mut DanglingFkScanReport::default(), |_, _| Ok(true)).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].object_id, old);
+        assert!(!enqueue_snapshot_if_changed(&sync, &rows[0], "local").unwrap());
+        assert_eq!(find_local_id_by_object_id(&sync, "mcp.server", &incoming).unwrap(), Some(local));
+    }
+}
+
+#[test]
+fn test_builtin_mcp_does_not_take_over_another_server_or_lose_alias_on_scan() {
+    let sync = sync_db();
+    let data = Connection::open_in_memory().unwrap();
+    data.execute_batch(
+        "CREATE TABLE mcp_server(id INTEGER PRIMARY KEY, name TEXT UNIQUE, is_builtin INTEGER);
+         INSERT INTO mcp_server VALUES(17,'凭据保险箱',1),(21,'我的连接',0);"
+    ).unwrap();
+    let apply = |id: &str, name: &str| {
+        let event = change("mcp.server", id, 1, json!({"fields":{"name":name,"is_builtin":1},"refs":{}}));
+        apply_change_to_db(&sync, &data, &spec("mcp.server"), &event, "local", |_| Ok(()))
+    };
+    assert!(apply("official:mcp.server:30", "我的连接").unwrap_err().contains("同名"));
+    assert_eq!(find_local_id_by_object_id(&sync, "mcp.server", "official:mcp.server:30").unwrap(), None);
+    // First pull before the local scan. The number 17 belongs to a different builtin here.
+    apply("official:mcp.server:17", "内置搜索").unwrap();
+    let search = find_local_id_by_object_id(&sync, "mcp.server", "official:mcp.server:17").unwrap().unwrap();
+    assert_ne!(search, 17);
+    let scan = || read_local_snapshots_from_db(&data, &spec("mcp.server"), &sync,
+        &mut DanglingFkScanReport::default(), |_, _| Ok(true)).unwrap();
+    scan();
+    apply("official:mcp.server:20", "凭据保险箱").unwrap();
+    scan();
+    assert_eq!(find_local_id_by_object_id(&sync, "mcp.server", "official:mcp.server:17").unwrap(), Some(search));
+    assert_eq!(find_local_id_by_object_id(&sync, "mcp.server", "official:mcp.server:20").unwrap(), Some(17));
+    let intact: i64 = data.query_row(
+        "SELECT COUNT(*) FROM mcp_server WHERE (id=17 AND name='凭据保险箱')
+          OR (id=21 AND name='我的连接' AND is_builtin=0) OR (id=?1 AND name='内置搜索')",
+        [search], |r| r.get(0)
+    ).unwrap();
+    assert_eq!(intact, 3);
+}
+
 fn snapshot(conn: &Connection, content: &str) -> LocalObjectSnapshot {
     let payload = json!({"fields": {"content": content}, "refs": {}});
     LocalObjectSnapshot {

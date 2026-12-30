@@ -3640,9 +3640,20 @@ fn apply_change_to_db_inner(
     let provider_link = if mapped_id.is_none() {
         provider_merge::find_link_target(sync_conn, conn, change, &field_values)?
     } else { None };
-    let merge_target = mapped_id
-        .or(find_row_by_unique_key(&conn, &spec, &field_values)?)
-        .or(provider_link);
+    let unique_target = find_row_by_unique_key(conn, spec, &field_values)?;
+    let merge_target = mapped_id.or(unique_target).or(provider_link);
+    // Never turn a user's same-named connection into a built-in server.
+    if let ("mcp.server", Some(id)) = (spec.object_type, merge_target) {
+        let builtin: bool = conn.query_row(
+            "SELECT is_builtin FROM mcp_server WHERE id=?1", [id], |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if builtin != (field_as_i64(&field_values, "is_builtin") == Some(1)) {
+            return Err("内置 MCP 与自定义连接同名或共用同步标识，已保留本地配置".into());
+        }
+        if unique_target.is_some_and(|named| named != id) {
+            return Err("MCP 同步标识和名称分别对应两个本地连接，已保留本地配置".into());
+        }
+    }
     if let Some(local_id) = provider_link {
         let stale = remote_row_change_is_stale(sync_conn, change, local_id)?;
         provider_merge::link(sync_conn, conn, spec, change, local_id, &field_values, stale)?;
@@ -3664,6 +3675,14 @@ fn apply_change_to_db_inner(
 
     butler::merge_member(sync_conn, conn, change, &mut field_values)?;
     let goal_changed = butler::prepare_intent(conn, spec.object_type, &mut field_values, merge_target)?;
+    // Built-ins are numbered locally. After the stale check, link the latest
+    // identity to the existing row so the next scan uses its shadow. Older
+    // references (including queued tool bindings) still resolve via aliases.
+    if let ("mcp.server", Some(id)) = (spec.object_type, unique_target) {
+        if field_as_i64(&field_values, "is_builtin") == Some(1) {
+            remap_sync_object_map(sync_conn, spec.object_type, spec.table, id, &change.object_id)?;
+        }
+    }
     if let Some(local_id) = find_local_id_by_object_id(sync_conn, &change.object_type, &change.object_id)? {
         if change.object_type == "conversation.message" {
             // Streaming updates must stay with the message already placed in a fork.
@@ -3699,7 +3718,8 @@ fn apply_change_to_db_inner(
                 params![official_id], |r| r.get::<_, bool>(0)).map_err(|e| e.to_string())?
         } else { false };
         let unrelated_slot = occupied && !spec.seed_official_ids.contains(&official_id)
-            && (known_identity.as_ref().is_some_and(|id| id != &change.object_id)
+            && (spec.object_type == "mcp.server"
+                || known_identity.as_ref().is_some_and(|id| id != &change.object_id)
                 || (known_identity.is_none() && !seeded_slot));
         if unrelated_slot {
             // The number inside an official sync ID is not a reservation of
@@ -5437,7 +5457,16 @@ fn upsert_shadow_from_remote_with_fields(
         return upsert_shadow_from_remote(conn, change);
     };
     let mut normalized = payload.clone();
-    normalized["fields"] = JsonValue::Object(resolved_fields.clone());
+    // JSON field order participates in the hash. A replayed builtin may come
+    // from a client with a different column order. Match our next local scan.
+    let fields = if spec.object_type == "mcp.server" && field_as_i64(resolved_fields, "is_builtin") == Some(1) {
+        spec.columns.iter().filter_map(|&column| {
+            resolved_fields.get(column).map(|value| (column.to_owned(), value.clone()))
+        }).collect()
+    } else {
+        resolved_fields.clone()
+    };
+    normalized["fields"] = JsonValue::Object(fields);
     if let Some(refs) = normalized.get_mut("refs").and_then(JsonValue::as_object_mut) {
         // A routed insert or an update on an existing fork keeps its local owner.
         // Compare against the same UUID the next scan will emit. Normalizing the
@@ -6079,6 +6108,13 @@ fn upsert_official_object_map(
     local_id: i64,
 ) -> Result<String, String> {
     let sync_id = official_object_id(object_type, local_id);
+    // A different builtin may already use this number as a remote identity
+    // or alias. A later local insert must not take its children away.
+    if object_type == "mcp.server"
+        && find_local_id_by_object_id(conn, object_type, &sync_id)?.is_some_and(|owner| owner != local_id)
+    {
+        return ensure_object_id(conn, object_type, local_table, local_id);
+    }
     remap_sync_object_map(conn, object_type, local_table, local_id, &sync_id)?;
     Ok(sync_id)
 }
