@@ -1,10 +1,16 @@
 //! Only speech recognition lives here. A shared screen never needs a voice connection.
 use crate::db::{
-    llm_db::{is_local_agent_api_type, LLMDatabase},
+    llm_db::{is_local_agent_api_type, LLMDatabase, LLMProviderConfig},
     system_db::SystemDatabase,
 };
 use serde::Serialize;
 use tauri::AppHandle;
+
+// DeepSeek exposes a provider tool, with no model ID in the request or model catalog.
+const DEEPSEEK_ASR: &str = "DeepseekASR";
+const DEEPSEEK_ASR_URL: &str = "https://api.deepseek.com/v1/tools/asr";
+const SAMPLE_RATE: u32 = 16_000;
+const PCM_BYTES_PER_SECOND: u32 = SAMPLE_RATE * 2;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct VoiceModel {
@@ -29,17 +35,57 @@ pub fn transcription_api(api: &str, code: &str) -> bool {
             || name.starts_with("gpt-4o-mini-transcribe-"))
 }
 
+fn setting<'a>(configs: &'a [LLMProviderConfig], name: &str) -> Option<&'a str> {
+    configs.iter().find(|c| c.name == name).map(|c| c.value.trim())
+}
+
+fn official_deepseek_endpoint(raw: Option<&str>) -> bool {
+    let endpoint = crate::api::genai_client::provider_destination("deepseek", raw);
+    matches!(endpoint.as_deref(), Ok("https://api.deepseek.com/" | "https://api.deepseek.com/v1/"))
+}
+
+// Listing accounts needs only the presence of a key, never the credential itself.
+fn deepseek_asr_models(db: &LLMDatabase) -> rusqlite::Result<Vec<VoiceModel>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT p.id, p.name,
+                (SELECT value FROM llm_provider_config WHERE llm_provider_id=p.id AND name='endpoint'
+                 ORDER BY id LIMIT 1)
+         FROM llm_provider p
+         WHERE p.is_enabled=1 AND p.api_type='deepseek'
+           AND EXISTS (SELECT 1 FROM llm_provider_config WHERE llm_provider_id=p.id
+                       AND name='api_key' AND trim(value, char(9,10,13,32)) <> '')
+         ORDER BY p.id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut models = Vec::new();
+    while let Some(row) = rows.next()? {
+        let endpoint: Option<String> = row.get(2)?;
+        if official_deepseek_endpoint(endpoint.as_deref()) {
+            let name: String = row.get(1)?;
+            models.push(VoiceModel {
+                name: format!("{name} / {DEEPSEEK_ASR}"),
+                code: DEEPSEEK_ASR.into(),
+                llm_provider_id: row.get(0)?,
+                transcription: true,
+            });
+        }
+    }
+    Ok(models)
+}
+
 pub fn available(db: &LLMDatabase) -> Result<Vec<VoiceModel>, String> {
-    Ok(inputs(db)?
+    let mut models: Vec<_> = inputs(db)?
         .into_iter()
-        .filter(|m| m.audio || m.transcription)
+        .filter(|m| m.code != DEEPSEEK_ASR && (m.audio || m.transcription))
         .map(|m| VoiceModel {
             name: format!("{} / {}", m.provider, m.name),
             code: m.code,
             llm_provider_id: m.provider_id,
             transcription: m.transcription,
         })
-        .collect())
+        .collect();
+    models.extend(deepseek_asr_models(db).map_err(|e| e.to_string())?);
+    Ok(models)
 }
 
 #[tauri::command]
@@ -76,8 +122,8 @@ fn wave(samples: &[u8]) -> Vec<u8> {
     data.extend(16u32.to_le_bytes());
     data.extend(1u16.to_le_bytes());
     data.extend(1u16.to_le_bytes());
-    data.extend(16000u32.to_le_bytes());
-    data.extend(32000u32.to_le_bytes());
+    data.extend(SAMPLE_RATE.to_le_bytes());
+    data.extend(PCM_BYTES_PER_SECOND.to_le_bytes());
     data.extend(2u16.to_le_bytes());
     data.extend(16u16.to_le_bytes());
     data.extend(b"data");
@@ -106,6 +152,30 @@ pub(super) fn prepare_http(app: &AppHandle) -> Option<SpeechHttp> {
     speech_http(crate::api::ai::config::get_network_proxy_from_config(&features)).ok()
 }
 
+fn transcription_target(
+    db: &LLMDatabase,
+    model: &VoiceModel,
+) -> Result<(String, Vec<LLMProviderConfig>), String> {
+    let id = model.llm_provider_id;
+    if model.code == DEEPSEEK_ASR {
+        let provider = db.get_provider_for_request(id).map_err(|_| "DeepSeek 提供商不可用")?;
+        let configs = db.get_llm_provider_config(id).map_err(|_| "无法读取 DeepSeek 设置")?;
+        if provider.api_type != "deepseek"
+            || !official_deepseek_endpoint(setting(&configs, "endpoint"))
+            || setting(&configs, "api_key").unwrap_or_default().is_empty()
+        {
+            return Err("请检查 DeepSeek 官方服务地址和 API Key".into());
+        }
+        return Ok((DEEPSEEK_ASR_URL.into(), configs));
+    }
+    let detail = db.get_model_for_request(&id, &model.code).map_err(|_| "语音模型不可用")?;
+    let endpoint = crate::api::genai_client::provider_destination(
+        &detail.provider.api_type,
+        setting(&detail.configs, "endpoint"),
+    )?;
+    Ok((format!("{}/audio/transcriptions", endpoint.trim_end_matches('/')), detail.configs))
+}
+
 pub(super) async fn transcribe(
     app: &AppHandle,
     model: &VoiceModel,
@@ -118,22 +188,26 @@ pub(super) async fn transcribe(
     if configured(app)?.as_ref() != Some(model) {
         return Err("语音设置已变化，请重新选择共享范围".into());
     }
-    let detail = LLMDatabase::new(app)
-        .map_err(|_| "无法读取提供商")?
-        .get_model_for_request(&model.llm_provider_id, &model.code)
-        .map_err(|_| "语音模型不可用")?;
-    let audio = wave(pcm);
+    if model.code == DEEPSEEK_ASR && pcm.len() > 120 * PCM_BYTES_PER_SECOND as usize {
+        return Err("DeepSeek 单次语音最长 120 秒，请分句说".into());
+    }
     let features = super::vision::load_feature_map(app);
+    let audio = wave(pcm);
     if model.transcription {
-        use crate::{api::genai_client, vault::config_ref};
-        let configs = config_ref::prepare_provider_configs(app, detail.configs).await?;
-        let get = |key: &str| configs.iter().find(|r| r.name == key).map(|r| r.value.trim());
-        let endpoint =
-            genai_client::provider_destination(&detail.provider.api_type, get("endpoint"))?;
-        let url = format!("{}/audio/transcriptions", endpoint.trim_end_matches('/'));
-        let key = get("api_key").unwrap_or_default();
+        use crate::vault::config_ref;
+        let (url, configs) =
+            transcription_target(&LLMDatabase::new(app).map_err(|_| "无法读取提供商")?, model)?;
+        let configs = config_ref::prepare_provider_configs(app, configs).await?;
+        let key = setting(&configs, "api_key").unwrap_or_default();
+        if model.code == DEEPSEEK_ASR && key.is_empty() {
+            return Err("请检查 DeepSeek API Key".into());
+        }
         config_ref::check_provider_destination(&configs, key, &url)?;
-        let proxy = crate::api::ai::config::get_network_proxy_from_config(&features);
+        let proxy = if model.code == DEEPSEEK_ASR {
+            crate::api::ai::config::agent_network_proxy(&configs, &features)
+        } else {
+            crate::api::ai::config::get_network_proxy_from_config(&features)
+        };
         let http = match prepared {
             Some(http) if http.proxy == proxy => http,
             _ => speech_http(proxy)?,
@@ -143,6 +217,10 @@ pub(super) async fn transcribe(
         }));
         return request_transcript(&http.client, &url, key, &model.code, audio, version).await;
     }
+    let detail = LLMDatabase::new(app)
+        .map_err(|_| "无法读取提供商")?
+        .get_model_for_request(&model.llm_provider_id, &model.code)
+        .map_err(|_| "语音模型不可用")?;
     if !detail.model.audio_support {
         return Err("该模型未启用音频输入".into());
     }
@@ -191,8 +269,11 @@ async fn request_transcript(
         .file_name("speech.wav")
         .mime_str("audio/wav")
         .map_err(|_| "无法编码语音")?;
-    let form = reqwest::multipart::Form::new().text("model", code.to_owned()).part("file", file);
-    let mut request = client.post(url).multipart(form);
+    let mut form = reqwest::multipart::Form::new();
+    if code != DEEPSEEK_ASR {
+        form = form.text("model", code.to_owned());
+    }
+    let mut request = client.post(url).multipart(form.part("file", file));
     if !key.is_empty() {
         request = request.bearer_auth(key);
     }

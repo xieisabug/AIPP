@@ -1,6 +1,72 @@
 use super::*;
 
 #[test]
+fn test_deepseek_asr_follows_official_account_without_a_chat_model() {
+    let db = LLMDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    let id = db.add_llm_provider("个人", "deepseek", "", true, true).unwrap();
+    let other = db.add_llm_provider("DeepSeek", "openai_api", "", false, true).unwrap();
+    db.conn.execute("UPDATE llm_provider SET description=NULL WHERE id=?", [other]).unwrap();
+    db.update_llm_provider_config(other, "api_key", "other-key").unwrap();
+    db.add_llm_model("DeepseekASR", other, DEEPSEEK_ASR, "", false, true, false).unwrap();
+    let set = |name, value| db.update_llm_provider_config(id, name, value).unwrap();
+    assert!(available(&db).unwrap().is_empty());
+    set("api_key", "  ");
+    assert!(available(&db).unwrap().is_empty());
+    set("api_key", "vault://00000000-0000-4000-8000-000000000001");
+    let models = available(&db).unwrap();
+    assert_eq!(models.len(), 1);
+    let model = &models[0];
+    assert_eq!(model.name, "个人 / DeepseekASR");
+    assert_eq!(model.value(), format!("DeepseekASR%%{id}"));
+    assert!(model.transcription);
+    assert!(db.get_model_for_request(&id, DEEPSEEK_ASR).is_err());
+    assert!(vision_models(&db).unwrap().is_empty());
+    for endpoint in ["", "https://api.deepseek.com/", "https://api.deepseek.com/v1"] {
+        set("endpoint", endpoint);
+        assert_eq!(available(&db).unwrap(), models);
+        assert_eq!(transcription_target(&db, model).unwrap().0, "https://api.deepseek.com/v1/tools/asr");
+    }
+    for endpoint in [
+        "https://proxy.example/v1", "https://api.deepseek.com.example/v1",
+        "http://api.deepseek.com", "https://api.deepseek.com:8443", "invalid",
+    ] {
+        set("endpoint", endpoint);
+        assert!(available(&db).unwrap().is_empty());
+        assert!(transcription_target(&db, model).is_err());
+    }
+    set("endpoint", "");
+    let second = db.add_llm_provider("工作", "deepseek", "", false, true).unwrap();
+    db.update_llm_provider_config(second, "api_key", "test-key").unwrap();
+    assert_eq!(available(&db).unwrap().len(), 2);
+    db.update_llm_provider(id, "个人", "deepseek", "", false).unwrap();
+    assert!(transcription_target(&db, model).is_err());
+    assert_eq!(available(&db).unwrap()[0].llm_provider_id, second);
+    db.update_llm_provider_config(second, "api_key", "").unwrap();
+    assert!(available(&db).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_deepseek_asr_posts_only_the_wav_file() {
+    let path = "/v1/tools/asr";
+    let endpoint = format!("{}{path}", mockito::server_url());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mock = mockito::mock("POST", path)
+        .match_header("authorization", "Bearer test-key")
+        .match_body(mockito::Matcher::Regex(concat!(
+            r#"(?is)^--[^\r\n]+\r\ncontent-disposition: form-data; name="file"; filename="speech.wav"\r\n"#,
+            r"content-type: audio/wav\r\n\r\nRIFF.{4}WAVE.{32}\x00{640}\r\n--[^\r\n]+--\r\n$"
+        ).into()))
+        .with_body(r#"{"request_id":"demo","duration_ms":20,"text":"打开设置"}"#)
+        .create();
+    let text = request_transcript(
+        &client, &endpoint, "test-key", DEEPSEEK_ASR, wave(&[0; 640]), Default::default(),
+    ).await.unwrap();
+    assert_eq!(text, "打开设置");
+    mock.assert();
+}
+
+#[test]
 fn test_cua_input_override_is_scoped_and_reversible() {
     let db = LLMDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
     db.create_tables().unwrap();
@@ -48,6 +114,7 @@ async fn test_cua_transcription_api_uses_multipart_and_returns_only_text() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let success = mockito::mock("POST", path)
         .match_header("authorization", "Bearer test-key")
+        .match_body(mockito::Matcher::Regex(r#"name="model"\r\n\r\nwhisper-1\r\n"#.into()))
         .match_header(
             "content-type",
             mockito::Matcher::Regex("^multipart/form-data; boundary=".into()),

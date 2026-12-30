@@ -115,6 +115,39 @@ it("should show the saved voice and vision models directly below the helper mode
     expect(selects[selects.indexOf(row) + 1]).toBe(visionRow);
 });
 
+it("should save DeepseekASR for the selected account and require reselection when it disappears", async () => {
+    const settings = {
+        butler_experiment_enabled: "true",
+        butler_model_id: "main%%1",
+        butler_main_workspace_path: "C:/work",
+        butler_duplex_model_id: "",
+    };
+    mockInvokeHandler("get_all_feature_config", () => Object.entries(settings).map(([key, value]) =>
+        ({ feature_code: "experimental", key, value })));
+    mockInvokeHandler("butler_channel_change_required", () => false);
+    mockInvokeHandler("save_feature_config", args => Object.assign(settings, args?.config));
+    mockInvokeHandler("refresh_butler_feishu_runtime_command", () => ({ configured: false }));
+    const accounts = [
+        { name: "个人 / DeepseekASR", code: "DeepseekASR", llm_provider_id: 2 },
+        { name: "工作 / DeepseekASR", code: "DeepseekASR", llm_provider_id: 3 },
+    ];
+    mockInvokeHandler("get_voice_models_for_select", () => [...accounts]);
+    const view = render(<ButlerConfigCenter />);
+    const voice = () => screen.getByRole("combobox", { name: "语音模型" });
+    await waitFor(() => expect(voice()).toBeEnabled());
+    fireEvent.keyDown(voice(), { key: "Enter" });
+    fireEvent.keyDown(await screen.findByRole("option", { name: "工作 / DeepseekASR" }), { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "保存配置" }));
+    await waitFor(() => expect(settings.butler_duplex_model_id).toBe("DeepseekASR%%3"));
+    view.unmount();
+    render(<ButlerConfigCenter />);
+    await waitFor(() => expect(voice()).toHaveTextContent("工作 / DeepseekASR"));
+    accounts.pop();
+    await (await import("@tauri-apps/api/event")).emit("llm_provider_changed");
+    await waitFor(() => expect(voice()).toHaveTextContent("请重新选择语音模型"));
+    expect(settings.butler_duplex_model_id).toBe("DeepseekASR%%3");
+});
+
 it("should link to providers when there are no voice or vision models", async () => {
     mockInvokeHandler("get_all_feature_config", () => [
         { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
