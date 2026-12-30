@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { expect, it, vi } from "vitest";
 import { AskUserQuestionCard, PreviewFileCard, type PreviewFileRequest } from "./InlineInteractionCards";
@@ -171,6 +171,104 @@ it("should start folded when mounted inside an earlier turn", () => {
     );
     expect(screen.queryByRole("img", { name: "封面" })).toBeNull();
     expect(screen.getByText("封面")).toBeInTheDocument();
+});
+
+const localCover = {
+    title: "封面", type: "image", localPath: "E:/成片/封面.png", url: "aipp-preview://localhost/expired",
+};
+const preparePreview = "prepare_preview_file_request_for_ui";
+
+it("should renew an expired local image when switching tabs in a historical preview", async () => {
+    const other = { ...localCover, title: "剧照", localPath: "E:/成片/剧照.png", url: "aipp-preview://localhost/still" };
+    const request = { request_id: "history", conversation_id: 27, files: [other, localCover] };
+    const prepare = vi.fn(() => ({ files: [{ ...localCover, url: "aipp-preview://localhost/renewed" }] }));
+    mockInvokeHandler(preparePreview, prepare);
+    try {
+        render(<MessageTurnContext.Provider value={false}>
+            <PreviewFileCard request={request} isOpen />
+        </MessageTurnContext.Provider>);
+        fireEvent.click(screen.getByRole("button", { name: "封面" }));
+        expect(prepare).not.toHaveBeenCalled();
+        fireEvent.error(screen.getByRole("img", { name: "封面" }));
+        await waitFor(() => expect(screen.getByRole("img", { name: "封面" })).toHaveAttribute("src", "asset://renewed"));
+        expect(prepare).toHaveBeenCalledExactlyOnceWith({
+            conversationId: 27, request: { files: [{ type: "image", title: "封面", url: localCover.localPath }] },
+        });
+        fireEvent.load(screen.getByRole("img"));
+        fireEvent.click(screen.getByRole("button", { name: "窗口预览" }));
+        expect(within(screen.getByRole("dialog")).getByRole("img")).toHaveAttribute("src", "asset://renewed");
+    } finally {
+        clearMockHandler(preparePreview);
+    }
+});
+
+it("should stop after one automatic retry and allow a manual retry when the window image still fails", async () => {
+    const prepare = vi.fn()
+        .mockResolvedValueOnce({ files: [{ ...localCover, url: "aipp-preview://localhost/invalid" }] })
+        .mockRejectedValueOnce(new Error("file missing"))
+        .mockResolvedValueOnce({ files: [{ ...localCover, url: "aipp-preview://localhost/restored" }] });
+    mockInvokeHandler(preparePreview, prepare);
+    try {
+        render(<PreviewFileCard request={{ request_id: "window", files: [localCover] }} isOpen />);
+        fireEvent.click(screen.getByRole("button", { name: "窗口预览" }));
+        const dialog = within(screen.getByRole("dialog"));
+        fireEvent.error(dialog.getByRole("img"));
+        await waitFor(() => expect(dialog.getByRole("img")).toHaveAttribute("src", "asset://invalid"));
+        fireEvent.error(dialog.getByRole("img"));
+        expect(dialog.getByRole("alert")).toBeVisible();
+        expect(prepare).toHaveBeenCalledTimes(1);
+        fireEvent.click(dialog.getByRole("button", { name: "重试" }));
+        await dialog.findByRole("alert");
+        fireEvent.click(dialog.getByRole("button", { name: "重试" }));
+        await waitFor(() => expect(dialog.getByRole("img")).toHaveAttribute("src", "asset://restored"));
+        expect(prepare).toHaveBeenCalledTimes(3);
+    } finally {
+        clearMockHandler(preparePreview);
+    }
+});
+
+it("should keep literal percent escapes in filenames when the renewed image expires again", async () => {
+    const file = { ...localCover, localPath: "E:/成片/封面%20.png" };
+    const prepare = vi.fn()
+        .mockResolvedValueOnce({ files: [{ ...file, url: "aipp-preview://localhost/first" }] })
+        .mockResolvedValueOnce({ files: [{ ...file, url: "aipp-preview://localhost/second" }] });
+    mockInvokeHandler(preparePreview, prepare);
+    try {
+        render(<PreviewFileCard request={{ request_id: "repeat", files: [file] }} isOpen />);
+        for (const token of ["first", "second"]) {
+            fireEvent.error(screen.getByRole("img"));
+            const image = await screen.findByRole("img");
+            expect(image).toHaveAttribute("src", `asset://${token}`);
+            fireEvent.load(image);
+            expect(screen.getByRole("img")).toBe(image);
+        }
+        expect(prepare).toHaveBeenCalledTimes(2);
+        expect(prepare.mock.calls.map(([args]) => args.request.files[0].url)).toEqual([
+            "E:/成片/封面%2520.png", "E:/成片/封面%2520.png",
+        ]);
+    } finally {
+        clearMockHandler(preparePreview);
+    }
+});
+
+it("should keep the selected external image when a previous local retry completes late", async () => {
+    const remote = { title: "外部图片", type: "image", url: "aipp-preview://localhost/external" };
+    let finish!: (value: unknown) => void;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const prepare = vi.fn(() => pending);
+    mockInvokeHandler(preparePreview, prepare);
+    try {
+        render(<PreviewFileCard request={{ request_id: "tabs", files: [localCover, remote] }} isOpen />);
+        fireEvent.error(screen.getByRole("img"));
+        fireEvent.click(screen.getByRole("button", { name: remote.title }));
+        await act(async () => finish({ files: [{ ...localCover, url: "aipp-preview://localhost/late" }] }));
+        const image = screen.getByRole("img", { name: remote.title });
+        expect(image).toHaveAttribute("src", "asset://external");
+        fireEvent.error(image);
+        expect(prepare).toHaveBeenCalledTimes(1);
+    } finally {
+        clearMockHandler(preparePreview);
+    }
 });
 
 it("should render the WebView relay image when the user allows a pending URL", async () => {

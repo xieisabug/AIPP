@@ -1,5 +1,5 @@
-import { useState, useMemo, useEffect, useId } from "react";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { createContext, useContext, useState, useMemo, useEffect, useId } from "react";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
@@ -526,6 +526,59 @@ const resolveImageSrc = (file: PreviewFileItem): string | null => {
     return `data:image/png;base64,${file.content}`;
 };
 
+const LocalImageContext = createContext<{
+    conversationId?: number;
+    onLoaded: (file: PreviewFileItem, url: string) => void;
+} | null>(null);
+
+function LocalPreviewImage({ file, src, className }: { file: PreviewFileItem; src: string; className: string }) {
+    const card = useContext(LocalImageContext);
+    const [retry, setRetry] = useState<"loading" | "failed" | { url: string }>();
+
+    async function reload() {
+        setRetry("loading");
+        try {
+            // 只重新准备这张本地图片，保留原会话和其他文件的外部资源授权。
+            // localPath 已是解码后的文件名，避免后端把字面量 %20 再解析成空格。
+            const path = file.localPath?.replaceAll("%", "%25");
+            const result = await invoke<PreviewFileRequest>("prepare_preview_file_request_for_ui", {
+                conversationId: card?.conversationId,
+                request: { files: [{ type: "image", title: file.title, url: path }] },
+            });
+            const refreshed = result.files[0];
+            if (refreshed?.localPath !== file.localPath || !refreshed.url || !extractPreviewRelayToken(refreshed.url)) {
+                setRetry("failed");
+                return;
+            }
+            setRetry({ url: refreshed.url });
+        } catch {
+            setRetry("failed");
+        }
+    }
+
+    if (retry === "loading") return <span role="status" className="text-sm text-muted-foreground">正在重新加载图片…</span>;
+    if (retry === "failed") {
+        return (
+            <div role="alert" className="flex items-center gap-2 text-sm text-muted-foreground">
+                无法加载图片，请检查原文件是否可用。
+                <Button variant="outline" size="sm" onClick={reload}>重试</Button>
+            </div>
+        );
+    }
+    return (
+        <img
+            src={retry ? webviewPreviewUrl(retry.url) : src}
+            alt={file.title}
+            className={className}
+            onError={retry ? () => setRetry("failed") : reload}
+            onLoad={retry && card ? () => {
+                card.onLoaded(file, retry.url);
+                setRetry(undefined);
+            } : undefined}
+        />
+    );
+}
+
 const resolvePdfSrc = (file: PreviewFileItem): string | null => {
     if (file.url?.trim()) return webviewPreviewUrl(file.url.trim());
     if (!file.content?.trim()) return null;
@@ -567,9 +620,12 @@ export const PreviewFileContent: React.FC<{ file: PreviewFileItem; expanded?: bo
         if (!src) {
             return <div className="px-3 py-2 text-sm text-muted-foreground">无法展示图片内容。</div>;
         }
+        const className = cn("my-0! max-w-full rounded-md object-contain", expanded ? "size-full" : "max-h-[60vh]");
         return (
             <div className={cn("flex justify-center bg-muted/30 p-2", expanded && "h-full")}>
-                <img src={src} alt={file.title} className={cn("my-0! max-w-full rounded-md object-contain", expanded ? "size-full" : "max-h-[60vh]")} />
+                {file.localPath && extractPreviewRelayToken(file.url)
+                    ? <LocalPreviewImage key={file.localPath} file={file} src={src} className={className} />
+                    : <img src={src} alt={file.title} className={className} />}
             </div>
         );
     }
@@ -712,6 +768,14 @@ export function PreviewFileCard({
     const headerFile = activeFile ?? (files.length === 1 ? files[0] : undefined);
     const origin = currentRequest.metadata?.origin;
 
+    // 只共享已经成功显示的新地址，避免把损坏的图片反复当成新请求重试。
+    function rememberImage(file: PreviewFileItem, url: string) {
+        setCurrentRequest(current => {
+            if (!current?.files.includes(file)) return current;
+            return { ...current, files: current.files.map(item => item === file ? { ...item, url } : item) };
+        });
+    }
+
     const renderHeading = () => {
         if (useTabs) {
             return (
@@ -799,12 +863,10 @@ export function PreviewFileCard({
         );
     };
 
-    return (
-        <div
-            className="w-full flex justify-center"
-            data-message-item
-            data-message-type="ui_interaction_preview_file"
-            data-request-id={currentRequest.request_id}
+    const card = (
+        <LocalImageContext.Provider
+            key={currentRequest.request_id}
+            value={{ conversationId: currentRequest.conversation_id, onLoaded: rememberImage }}
         >
             <div className={cn(CARD_CLASS, "min-w-0 max-w-5xl")}>
                 <div className={cn(CARD_HEADER_CLASS, collapsed && "border-b-0")}>
@@ -838,6 +900,17 @@ export function PreviewFileCard({
                     {renderBody()}
                 </div>
             </div>
+        </LocalImageContext.Provider>
+    );
+
+    return (
+        <div
+            className="w-full flex justify-center"
+            data-message-item
+            data-message-type="ui_interaction_preview_file"
+            data-request-id={currentRequest.request_id}
+        >
+            {card}
         </div>
     );
 }
