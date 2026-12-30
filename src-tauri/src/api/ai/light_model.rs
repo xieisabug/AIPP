@@ -189,6 +189,15 @@ impl LightClient {
         request: ChatRequest,
         options: Option<&ChatOptions>,
     ) -> Result<Reply, String> {
+        self.complete_with_error_mapper(request, options, |e| e.to_string()).await
+    }
+
+    pub(crate) async fn complete_with_error_mapper(
+        &self,
+        request: ChatRequest,
+        options: Option<&ChatOptions>,
+        map_error: impl FnOnce(genai::Error) -> String,
+    ) -> Result<Reply, String> {
         match &self.channel {
             Channel::Api(client) => {
                 let default_options = ChatOptions::default().with_include_usage(true);
@@ -196,7 +205,7 @@ impl LightClient {
                 let response = client
                     .exec_chat(&self.model, request, Some(effective))
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(map_error)?;
                 Ok(Reply {
                     text: response.first_text().unwrap_or_default().to_owned(),
                     usage: response.usage,
@@ -230,7 +239,7 @@ impl LightClient {
         self.stream_with_checked_callback(request, options, |chunk| {
             on_chunk(chunk);
             Ok(())
-        }).await
+        }, |e| e.to_string()).await
     }
 
     /// Check each chunk before retaining or dispatching it. A rejected chunk drops the stream.
@@ -239,6 +248,7 @@ impl LightClient {
         request: ChatRequest,
         options: Option<&ChatOptions>,
         mut on_chunk: impl FnMut(&str) -> Result<(), String>,
+        mut map_error: impl FnMut(genai::Error) -> String,
     ) -> Result<StreamReply, String> {
         let start = Instant::now();
         match &self.channel {
@@ -248,7 +258,7 @@ impl LightClient {
                 let mut stream_res = client
                     .exec_chat_stream(&self.model, request, Some(effective))
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(&mut map_error)?;
                 let mut text = String::new();
                 let mut reasoning_chars = 0usize;
                 let mut usage = Usage::default();
@@ -256,7 +266,7 @@ impl LightClient {
                 let mut ttft_ms = None;
                 let mut content_ttft_ms = None;
                 while let Some(item) = stream_res.stream.next().await {
-                    match item.map_err(|e| e.to_string())? {
+                    match item.map_err(&mut map_error)? {
                         ChatStreamEvent::ReasoningChunk(chunk) => {
                             if !chunk.content.is_empty() {
                                 if ttft_ms.is_none() {
