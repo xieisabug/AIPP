@@ -11,6 +11,8 @@ export default defineConfig(async () => ({
 		"import.meta.env.AIPP_RELEASE": JSON.stringify(readRelease(process.env.AIPP_RELEASE_FILE)),
 	},
 	plugins: [react(), svgr(), tailwindcss()],
+	// 仓库内的独立预览会重建默认的 node_modules/.vite/deps，主应用单独缓存。
+	cacheDir: "node_modules/.vite-aipp",
 	optimizeDeps: {
 		// Only scan the app entry; artifact templates and tmp backups are separate apps.
 		entries: ["index.html"],
