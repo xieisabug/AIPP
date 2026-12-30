@@ -1,3 +1,5 @@
+import { agentDirectories } from "./agentDirectories";
+import { FolderPicker } from "./FolderPicker";
 import React from "react";
 import { AlertTriangle, Check, Loader2 } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
@@ -131,6 +133,12 @@ const EnvironmentList: React.FC<{ status: LocalAgentStatus | undefined }> = ({ s
 const LocalAgentSetup: React.FC<LocalAgentSetupProps> = ({ apiType, status, acpClis, defaults, values, onChange }) => {
     const isCodex = apiType.value === "codex_app_server";
     const isAcp = apiType.value === "acp";
+    const directories = agentDirectories(apiType.value, values.acp_cli_command);
+    const renderDirectory = ({ key, config }: (typeof directories)[number]) => (
+        <Section key={key} title={config.label} aside={<span className="text-xs text-muted-foreground">仅本机</span>}>
+            <FolderPicker value={values[key] ?? ""} onChange={path => onChange(key, path)} placeholder={config.placeholder} />
+        </Section>
+    );
     const loaded = defaults?.status === "done" ? defaults.defaults : null;
     const sourceLabel = loaded?.source ? (
         <span className="min-w-0 truncate text-xs text-muted-foreground" title={loaded.source}>
@@ -164,6 +172,19 @@ const LocalAgentSetup: React.FC<LocalAgentSetupProps> = ({ apiType, status, acpC
                 )}
             </Section>
 
+            {(apiType.value === "opencode" ? directories.slice(0, 2) : directories).map(renderDirectory)}
+            {apiType.value === "opencode" && (
+                <div className="space-y-3 text-xs text-muted-foreground">
+                    <p>请选择各个 opencode 文件夹的上级目录。凭据与会话保存在数据根目录下。</p>
+                    <details>
+                        <summary className="cursor-pointer font-medium">缓存与状态目录</summary>
+                        <div className="mt-3 space-y-3">{directories.slice(2).map(renderDirectory)}</div>
+                    </details>
+                </div>
+            )}
+            {apiType.value === "antigravity" && (
+                <p className="text-xs text-muted-foreground">请在 agy 中完成登录或配置凭据。切换目录不一定会切换系统钥匙串中的账号。</p>
+            )}
             {defaults && (
                 <Section title="默认配置" aside={sourceLabel} testId="local-agent-defaults">
                     {defaults.status === "loading" && (

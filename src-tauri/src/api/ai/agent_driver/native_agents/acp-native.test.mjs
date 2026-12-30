@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
-import { antigravityLaunch, antigravitySignedIn, authorizationUrl } from './acp-native.mjs';
+import { antigravityLaunch } from './acp-native.mjs';
 import { RequestRejected } from './common.mjs';
 import { tick } from './test-helpers.mjs';
 
@@ -16,16 +16,13 @@ test('Kiro appends assistant arguments after the managed ACP options', async () 
 });
 
 test('Antigravity appends assistant arguments on CLI and standalone launches only for conversations', async () => {
-  const fs = { mkdir: async () => {}, writeFile: async () => {}, mkdtemp: async path => path };
   const additionalArgs = ['--disable-telemetry', '--log-file', 'log folder/output.log'];
-  const config = { profile: resolve('profile'), additionalArgs, antigravity_mode: 'yolo' };
-  const cli = await antigravityLaunch(config, {}, fs);
+  const config = { additionalArgs, antigravity_mode: 'yolo' };
+  const cli = await antigravityLaunch(config, {});
   assert.deepEqual(cli.args, ['acp', '--dangerously-skip-permissions', ...additionalArgs]);
-  const standalone = await antigravityLaunch({ ...config, runtime: 'standalone', harness: resolve('harness') }, {}, fs);
+  const standalone = await antigravityLaunch({ ...config, runtime: 'standalone', harness: resolve('harness') }, {});
   assert.deepEqual(standalone.args, [...(process.platform === 'linux' ? ['--uid='] : []), ...additionalArgs]);
-  for (const action of ['login', 'logout', 'probe']) {
-    assert.deepEqual((await antigravityLaunch({ ...config, [action]: true }, {}, fs)).args, ['acp']);
-  }
+  assert.deepEqual((await antigravityLaunch({ ...config, probe: true }, {})).args, ['acp']);
 });
 
 test('Kiro and Antigravity send workspace roots on negotiated session lifecycle requests', async () => {
@@ -552,71 +549,30 @@ test('should fail ambiguous Antigravity interaction IDs instead of consuming a d
   } finally { await runtime.close(); }
 });
 
-const url = 'https://accounts.google.com/o/oauth2/v2/auth?state=synthetic&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A3456%2F';
-test('should check sign-in without creating a session and distinguish an auth challenge from a runtime failure', async () => {
-  for (const outcome of ['ok', 'challenge', 'auth_required', 'failure']) {
-    const f = fixture({ respond(frame, { child }) {
-      if (frame.method !== 'authenticate' || outcome === 'ok') return;
-      if (outcome === 'challenge') {
-        child.stdout.write(`Open the following link to authenticate the ACP server: ${url}\n`);
-        return false;
-      }
-      return { error: { code: outcome === 'auth_required' ? -32000 : -32603, message: 'native diagnostic' } };
-    } });
-    const check = antigravitySignedIn({ cwd: process.cwd() }, f);
-    if (outcome === 'failure') await assert.rejects(check, /native diagnostic/);
-    else assert.equal(await check, outcome === 'ok');
-    assert.deepEqual(f.commands.map(cmd => cmd.method), ['initialize', 'authenticate']);
-    assert.equal(f.cleaned, true);
-  }
-});
-test('should validate Antigravity OAuth origin, callback and state', () => {
-  assert.equal(authorizationUrl(url), url);
-  for (const value of [url.replace('accounts.google.com', 'example.org'), url.replace('3456', '80'), `${url}&state=duplicate`, url.replace('127.0.0.1', 'example.org'), url.replace('synthetic', '')]) assert.throws(() => authorizationUrl(value));
+test('should reject interactive auth without exposing links or starting a session', async () => {
+  const f = fixture({ respond(frame, { child }) {
+    if (frame.method !== 'authenticate') return;
+    child.stdout.write('Open the following link to authenticate the ACP server: https://example.invalid/secret\n');
+    return false;
+  } });
+  await assert.rejects(f.open('antigravity'), e => e.message.includes('运行 agy') && !e.message.includes('secret'));
+  assert.equal(f.events.length, 0);
+  assert.deepEqual(f.commands.map(c => c.method), ['initialize', 'authenticate']);
 });
 
-test('should present an authorization URL only during explicit login and wait for authenticate completion', async () => {
-  for (const login of [false, true]) {
-    let authenticate;
-    const f = fixture({ respond: (frame, { child }) => {
-      if (frame.method !== 'authenticate') return;
-      authenticate = frame;
-      child.stdout.write(`Open the following link to authenticate the ACP server: ${url}\n`);
-      return false;
-    } });
-    const opening = f.open('antigravity', { login });
-    if (!login) { await assert.rejects(opening, /提供商设置/); assert.equal(f.events.length, 0); }
-    else {
-      await tick(); assert.equal(f.events[0].url, url);
-      assert.equal(f.commands.some(c => c.method === 'session/new'), false);
-      f.child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: authenticate.id, result: {} })}\n`);
-      const runtime = await opening;
-      assert.deepEqual(await runtime.models(), [{ id: 'auto', name: 'auto' }, { id: 'model-a', name: 'model-a' }]);
-      assert.equal(f.commands.filter(c => c.method === 'session/new').length, 1);
-      await runtime.close(); assert.equal(f.cleaned, true);
-    }
-  }
-});
-
-test('should isolate Antigravity credentials and clean only the owned temporary directory', async () => {
-  const operations = [];
-  const fs = { mkdir: async (...args) => operations.push(['mkdir', ...args]), writeFile: async (...args) => operations.push(['write', ...args]),
-    mkdtemp: async path => `${path}owned`, rm: async (...args) => operations.push(['rm', ...args]) };
-  const profile = resolve('synthetic-profile'), temp_root = resolve('synthetic-bridge');
-  const plan = await antigravityLaunch({ profile, temp_root }, { GEMINI_API_KEY: 'wrong-account', GOOGLE_API_KEY: 'wrong-key', GEMINI_HOME: 'wrong-profile', PATH: 'keep' }, fs);
-  assert.deepEqual(plan.args, ['acp']); assert.equal(plan.command, 'agy');
-  assert.equal(plan.env.GEMINI_API_KEY, undefined); assert.equal(plan.env.GOOGLE_API_KEY, undefined);
-  assert.equal(plan.env.GEMINI_HOME, profile); assert.equal(plan.env.PATH, 'keep');
-  assert.equal(plan.env.AGY_ACP_FORCE_FILE_STORAGE, '1');
-  assert.ok(plan.env.TEMP.startsWith(temp_root));
-  assert.deepEqual(JSON.parse(operations.find(op => op[0] === 'write')[2]), { auth: { type: 'oauth-personal' } });
-  await plan.cleanup(); assert.equal(operations.at(-1)[1], plan.env.TEMP);
-  const keyPlan = await antigravityLaunch({ profile, temp_root, auth_method: 'gemini-api-key', auth_key: 'explicit', runtime: 'standalone', harness: resolve('harness'), command: resolve('antigravity') }, {}, fs);
-  assert.equal(keyPlan.env.GEMINI_API_KEY, 'explicit'); assert.equal(keyPlan.env.ANTIGRAVITY_HARNESS_PATH, resolve('harness'));
-  assert.deepEqual(keyPlan.args, process.platform === 'linux' ? ['--uid='] : []);
-  await keyPlan.cleanup();
-  await assert.rejects(antigravityLaunch({ profile, runtime: 'standalone' }, {}, fs), /matching localharness/);
-  await assert.rejects(antigravityLaunch({ profile, auth_method: 'gemini-api-key' }, {}, fs), /key is missing/);
+test('should leave external Antigravity credentials and directories under CLI control', async () => {
+  const dir = resolve('user profile');
+  const env = { GEMINI_HOME: dir, GEMINI_API_KEY: 'placeholder', GOOGLE_CLOUD_PROJECT: 'local' };
+  const plan = await antigravityLaunch({}, env);
+  assert.deepEqual(plan.args, ['acp', '--gemini-dir', dir]);
+  for (const [name, value] of Object.entries(env)) assert.equal(plan.env[name], value);
+  assert.equal(plan.env.AGY_ACP_FORCE_FILE_STORAGE, undefined);
+  assert.equal((await antigravityLaunch({}, {})).env.GEMINI_HOME, undefined);
+  await assert.rejects(antigravityLaunch({ runtime: 'standalone' }, {}), /matching localharness/);
+  const f = fixture();
+  const session = await f.open('antigravity', {}, { antigravityLaunch: async () => plan });
+  assert.equal(f.commands.find(c => c.method === 'authenticate').params.methodId, 'gemini-api-key');
+  await session.close();
 });
 
 test('should keep Kiro Autopilot off by default and enable it only when the assistant opts in', async () => {
@@ -637,15 +593,14 @@ test('should apply the chosen Antigravity permission mode through its advertised
 });
 
 test('should enable CLI auto-approval only for a yolo conversation', async () => {
-  const fs = { mkdir: async () => {}, writeFile: async () => {}, mkdtemp: async path => path };
-  const config = { profile: resolve('profile'), antigravity_mode: 'yolo' };
+  const config = { antigravity_mode: 'yolo' };
   for (const [overrides, expected] of [
     [{}, ['acp', '--dangerously-skip-permissions']],
-    [{ probe: true }, ['acp']], [{ login: true }, ['acp']], [{ logout: true }, ['acp']],
+    [{ probe: true }, ['acp']],
     [{ antigravity_mode: 'auto' }, ['acp']],
     [{ runtime: 'standalone', harness: resolve('harness') }, process.platform === 'linux' ? ['--uid='] : []],
   ]) {
-    const plan = await antigravityLaunch({ ...config, ...overrides }, {}, fs);
+    const plan = await antigravityLaunch({ ...config, ...overrides }, {});
     assert.deepEqual(plan.args, expected);
   }
 });
@@ -732,13 +687,6 @@ test('should use the advertised Antigravity system append on resume without repe
     assert.deepEqual(f.commands.at(-1).params.prompt, [{type:'text', text:'hello'}]);
     f.finish(); await pending;
   } finally { await runtime.close(); }
-});
-
-test('should log out through native ACP without authenticating or opening a session', async () => {
-  const f = fixture({ capabilities: { auth: { logout: true } } });
-  const runtime = await f.open('antigravity', { logout: true });
-  try { assert.deepEqual(f.commands.map(c => c.method), ['initialize', 'logout']); }
-  finally { await runtime.close(); }
 });
 
 test('should discover and switch models advertised through legacy ACP session models', async () => {

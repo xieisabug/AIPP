@@ -454,3 +454,27 @@ fn test_agent_permission_review_requires_unambiguous_one_time_choice() {
         assert!(matches!(review_outcome(&options, "safe", "读取文件"), ReviewOutcome::Ask(_)));
     }
 }
+
+#[test]
+fn test_pi_directory_switch_never_passes_original_session_path_or_approval_to_new_runtime() {
+    let (db, conn) = ConversationDatabase::shared_in_memory();
+    db.create_tables().unwrap();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let launch = |path: &std::path::Path| {
+        let settings = HashMap::from([("agent_dir_PI_CODING_AGENT_DIR".to_string(), path.display().to_string())]);
+        configuration(&[], &env::provider_settings(&settings), None).unwrap()
+    };
+    let first = launch(a.path());
+    let path = a.path().join("sessions").join("fixture.jsonl").display().to_string();
+    db.upsert_agent_session_id_for_instance(7, "pi", Some(21), &path, &first.directory_scope).unwrap();
+    super::super::next_permissions::save(&conn, 7, "pi", 21, &path, "pi_approval", "none").unwrap();
+    let mut second = launch(b.path());
+    second.load_dispatch_permissions(&conn, 7, "pi", 21).unwrap();
+    assert_eq!(second.wire["pi_approval"], "all");
+    assert!(db.get_agent_session_id_for_instance(7, "pi", Some(21), &second.directory_scope).unwrap().is_none());
+    let mut original = launch(a.path());
+    original.load_dispatch_permissions(&conn, 7, "pi", 21).unwrap();
+    assert_eq!(original.wire["pi_approval"], "none");
+    assert_eq!(db.get_agent_session_id_for_instance(7, "pi", Some(21), &original.directory_scope).unwrap(), Some(path));
+}

@@ -26,7 +26,7 @@ async fn two_turns(driver: &str, key: &str, old: &str, intermediate: &str, final
     let session = first["session"].as_str().unwrap();
     let first_prompt = json!([[session, "first", old]]);
     assert_eq!(first["sent"], first_prompt);
-    queue.db.upsert_agent_session_id_for_instance(queue.cid, driver, Some(provider), session).unwrap();
+    queue.db.upsert_agent_session_id_for_instance(queue.cid, driver, Some(provider), session, "").unwrap();
     let id = queue.enqueue("{}");
     for value in [intermediate, final_value] {
         next_permissions::save(&queue.conn, queue.cid, driver, provider, session, key, value).unwrap();
@@ -42,7 +42,7 @@ async fn two_turns(driver: &str, key: &str, old: &str, intermediate: &str, final
     let needs_restart = signature != first_signature;
     assert_eq!(needs_restart, restart, "{driver} {final_value}");
     if needs_restart {
-        config.wire["session"] = json!(queue.db.get_agent_session_id_for_instance(queue.cid, driver, Some(provider)).unwrap());
+        config.wire["session"] = json!(queue.db.get_agent_session_id_for_instance(queue.cid, driver, Some(provider), "").unwrap());
     }
     write_frame(&mut input, &json!({"restart":needs_restart,"control":control,"config":config.wire,"text":second.prompt,"reject":reject})).await.unwrap();
     let observed = observe(&mut lines).await;

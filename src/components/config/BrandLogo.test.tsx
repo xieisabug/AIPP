@@ -19,7 +19,7 @@ it("ships a local brand mark for every provider and ACP CLI option", () => {
         expect(url, type.label).toBeTruthy();
         expectMark(container.firstElementChild, url![1]);
     }
-    const cliMarks = ["claudecode", "geminicli", "kimi", "deepseek"];
+    const cliMarks = ["claudecode", "kimi", "deepseek"];
     ACP_CLI_OPTIONS.forEach((cli, index) => {
         rerender(<ProviderLogo apiType="acp" cli={cli.value} />);
         expectMark(container.firstElementChild, cliMarks[index]);

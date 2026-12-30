@@ -1,10 +1,12 @@
+import { OpenCodeDirectories } from "./OpenCodeDirectories";
 import React, { useCallback, useMemo } from "react";
 import { useWatch, type UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
 import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FolderPicker } from "@/components/config/FolderPicker";
-import AntigravityLogin from "@/components/config/AntigravityLogin";
+import { agentDirectories } from "../agentDirectories";
+import { AntigravityModels } from "./AntigravityModels";
 import EnvVarEditor from "@/components/config/EnvVarEditor";
 import {
     NATIVE_AGENT_DETECTION_KEYS,
@@ -16,7 +18,7 @@ import { CursorLogin } from "./CursorLogin";
 import { PathInput, ProgramPicker, ProgramStatus, samePath } from "./ProgramPicker";
 
 export const NATIVE_AGENT_API_TYPES = ["pi", "cursor", "opencode", "kiro", "antigravity"];
-const WATCHED_KEYS = [...NATIVE_AGENT_DETECTION_KEYS, "antigravity_auth_method", "antigravity_api_key", "antigravity_harness", "proxy_enabled"] as const;
+const WATCHED_KEYS = [...NATIVE_AGENT_DETECTION_KEYS, "antigravity_harness", "antigravity_reconfigure", "proxy_enabled"] as const;
 
 type FieldRenderData = { value?: unknown; onChange: (value: string) => void };
 const text = (value: unknown) => (typeof value === "string" ? value : "");
@@ -180,7 +182,6 @@ export function useNativeAgentProviderFields({ apiType, apiTypeLabel, providerId
     const state = useNativeAgentEnvironment(enabled && active ? apiType : "", settings, 400, providerId);
     const workingDirectory = state.environment?.working_directory;
     const standalone = apiType === "antigravity" && values.antigravity_runtime === "standalone";
-    const authMethod = values.antigravity_auth_method || "oauth-personal";
     const formSnapshot = useCallback(
         () => Object.fromEntries(Object.entries(form.getValues()).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
         [form],
@@ -227,6 +228,11 @@ export function useNativeAgentProviderFields({ apiType, apiTypeLabel, providerId
                     options: [{ value: "cli", label: "官方 agy CLI（acp 子命令）" }, { value: "standalone", label: "独立 ACP 程序" }] } },
             ] : []),
             ...programField,
+            ...(apiType === "opencode" ? [
+                { key: "opencode_directories", config: custom("本机目录", () => (
+                    <OpenCodeDirectories key={providerId} providerId={providerId} saved={formSnapshot()} />
+                ), "仅在本机生效，选择的目录优先于对应的 XDG 环境变量。") },
+            ] : agentDirectories(apiType)),
             ...(apiType === "kiro" ? [
                 { key: "kiro_agent", config: { type: "input" as const, label: "Kiro Agent", value: "", placeholder: "留空使用 Kiro 当前 Agent",
                     tooltip: "填写原生 mode 选项中的 Agent ID，不可用时明确报错" } },
@@ -234,12 +240,9 @@ export function useNativeAgentProviderFields({ apiType, apiTypeLabel, providerId
                     tooltip: "填写模型公布的 effortLevel，不支持时明确报错" } },
             ] : []),
             ...(apiType === "antigravity" ? [
-                { key: "antigravity_auth_method", config: { type: "select" as const, label: "认证方式", value: "oauth-personal",
-                    options: [{ value: "oauth-personal", label: "Google 个人账号" }, { value: "gemini-api-key", label: "Gemini API Key" }] } },
-                ...(authMethod === "gemini-api-key" ? [
-                    { key: "antigravity_api_key", config: { type: "password" as const, label: "Gemini API Key", value: "", tooltip: "在 Google AI Studio 创建" } },
-                ] : []),
-                { key: "antigravity_login", config: custom("认证", () => <AntigravityLogin key={providerId} providerId={providerId} settings={formSnapshot} />) },
+                { key: "antigravity_models", config: custom("可用模型", () => (
+                    <AntigravityModels key={providerId} providerId={providerId} settings={formSnapshot} pending={values.antigravity_reconfigure} />
+                )) },
             ] : []),
             { key: "acp_working_directory", config: { type: "folder-picker" as const, label: "默认工作目录", value: "", placeholder: "留空使用用户主目录",
                 tooltip: "助手可单独覆盖",
@@ -257,10 +260,8 @@ export function useNativeAgentProviderFields({ apiType, apiTypeLabel, providerId
                         ariaLabel={`${apiTypeLabel} 环境变量`}
                     />
                 ),
-                apiType === "antigravity"
-                    ? "支持每行 KEY=VALUE 或粘贴 JSON；账号与认证目录由上方认证设置管理"
-                    : "支持每行 KEY=VALUE 或粘贴 JSON 对象；默认复用本机登录与配置"
+                "支持每行 KEY=VALUE 或粘贴 JSON 对象；默认复用本机登录与配置"
             ) },
         ];
-    }, [enabled, apiType, apiTypeLabel, providerId, standalone, authMethod, state, workingDirectory, formSnapshot]);
+    }, [enabled, apiType, apiTypeLabel, providerId, standalone, state, workingDirectory, formSnapshot, values.antigravity_reconfigure]);
 }

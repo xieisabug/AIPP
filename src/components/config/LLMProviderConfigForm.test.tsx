@@ -29,6 +29,15 @@ vi.mock("../ConfigForm", async () => {
         const endpoint = config.find(item => item.key === "endpoint")?.config;
         const quota = config.find(item => item.key === "subscription_quota")?.config;
         return <div data-testid="mock-config-form" data-field-keys={config.map(item => item.key).join(",")}>
+            {config.filter(item => item.key.startsWith("agent_dir_")).map(({ key }) => (
+                <div key={key}>
+                    <input aria-label={key} {...useFormReturn.register(key)} />
+                    <span>{useFormReturn.formState.errors[key]?.message}</span>
+                </div>
+            ))}
+            {config.find(item => item.key === "acp_cli_command")?.config.options?.map((option: { value: string; label: string }) => (
+                <span key={option.value}>{option.label}</span>
+            ))}
             {config.find(item => item.key === "vertex_connection")?.config.customRender()}
             {endpoint?.customRender
                 ? <Controller control={useFormReturn.control} name="endpoint" render={({ field }) => endpoint.customRender(field)} />
@@ -70,6 +79,35 @@ describe("LLM provider field autosave", () => {
             expect(keys.indexOf("subscription_quota")).toBeLessThan(keys.indexOf("advanced_config"));
         }
     });
+    it("should show a directory save error and allow restoring defaults by clearing the field", async () => {
+        mocks.invoke.mockImplementation(async (cmd, args) => {
+            if (cmd === "get_llm_provider_config") return [{ name: "agent_dir_CODEX_HOME", value: "/work" }];
+            if (cmd === "update_llm_provider_config" && args.value === "missing") throw "目录不存在";
+            return [];
+        });
+        render(<LLMProviderConfigForm id={7} index={0} apiType="codex_app_server" name="test" description=""
+            isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
+        await refresh();
+        const input = screen.getByLabelText("agent_dir_CODEX_HOME");
+        expect(input).toHaveValue("/work");
+        fireEvent.change(input, { target: { value: "missing" } });
+        await screen.findByText(/目录未保存.*目录不存在/);
+        fireEvent.change(input, { target: { value: "" } });
+        await waitFor(() => expect(screen.queryByText(/目录未保存/)).toBeNull());
+        expect(mocks.invoke).toHaveBeenCalledWith("update_llm_provider_config", {
+            llmProviderId: 7, name: "agent_dir_CODEX_HOME", value: "",
+        });
+    });
+
+    it("should retain the Gemini CLI selection on an existing ACP provider", async () => {
+        mocks.invoke.mockImplementation(async cmd => cmd === "get_llm_provider_config"
+            ? [{ name: "acp_cli_command", value: "gemini" }] : []);
+        render(<LLMProviderConfigForm id={7} index={0} apiType="acp" name="old" description=""
+            isOffical={false} enabled onDelete={() => {}} onToggleEnabled={() => {}} />);
+        await refresh();
+        expect(screen.getByText("Gemini CLI（旧版）")).toBeInTheDocument();
+    });
+
     it("should restore and update the Google Cloud project and region when editing Vertex", async () => {
         mocks.invoke.mockImplementation(async command => command === "get_llm_provider_config" ? [
             { name: "endpoint", value: "https://us-east5-aiplatform.googleapis.com/v1/projects/demo-project/locations/us-east5/" },

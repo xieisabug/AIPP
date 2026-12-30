@@ -8,7 +8,7 @@ fn test_next_permissions_follow_original_session_and_provider() {
                         INSERT INTO acp_session VALUES (1,'original',CURRENT_TIMESTAMP)").unwrap();
     ensure_agent_session_table(&conn).unwrap();
     let bind = |provider, session| ConversationDatabase::upsert_agent_session_id_for_instance_with_conn(
-        &conn, 1, "acp", Some(provider), session).unwrap();
+        &conn, 1, "acp", Some(provider), session, "").unwrap();
     let selections = |provider, session| read(&conn, 1, "acp", Some(provider), Some(session)).unwrap();
     assert!(selections(2, "original").is_empty());
     bind(2, "original");
@@ -32,7 +32,7 @@ fn test_next_permissions_queued_message_uses_latest_selection_at_dispatch() {
     db.create_tables().unwrap();
     conn.execute("INSERT INTO conversation (name, created_time, updated_time) VALUES ('test', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)", []).unwrap();
     let cid = conn.last_insert_rowid();
-    db.upsert_agent_session_id_for_instance(cid, "kiro", Some(2), "original").unwrap();
+    db.upsert_agent_session_id_for_instance(cid, "kiro", Some(2), "original", "").unwrap();
     let queue = db.queued_message_repo().unwrap();
     let row = queue.enqueue(cid, "normal", "{}", "second", 1).unwrap();
     for value in ["on", "off"] {

@@ -1,6 +1,4 @@
-//! Explicit browser sign-in; normal chat/model probes never start OAuth.
-//! Antigravity signs in through its own ACP runtime; Cursor through the SDK's
-//! `Cursor.auth.login()`, storing the minted key per provider instance.
+//! Cursor browser login and explicit local model discovery.
 use super::*;
 use tauri::Emitter;
 
@@ -17,17 +15,7 @@ fn cancel_login(provider_id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn cancel_antigravity_login(provider_id: i64) -> Result<(), String> { cancel_login(provider_id) }
-
-#[tauri::command]
 pub async fn cancel_native_agent_login(provider_id: i64) -> Result<(), String> { cancel_login(provider_id) }
-
-#[tauri::command]
-pub async fn login_antigravity(app: tauri::AppHandle, provider_id: i64, settings: HashMap<String, String>, on_url: tauri::ipc::Channel<String>, action: Option<String>) -> Result<(), String> {
-    let action = action.as_deref().unwrap_or("login");
-    if !matches!(action, "login" | "refresh" | "logout") { return Err("未知的 Antigravity 账号操作".into()); }
-    browser_login(&app, provider_id, "antigravity", "Antigravity", settings, on_url, action).await.map(|_| ())
-}
 
 /// Per-provider Cursor credential written by the bridge in the SDK's StoredSdkCredentials shape.
 pub(crate) fn cursor_auth_store(app: &tauri::AppHandle, provider_id: i64) -> Result<PathBuf, AppError> {
@@ -82,7 +70,7 @@ pub(crate) fn cursor_quota_key(app: &tauri::AppHandle, id: i64, configs: &[LLMPr
 
 #[tauri::command]
 pub async fn login_cursor(app: tauri::AppHandle, provider_id: i64, settings: HashMap<String, String>, on_url: tauri::ipc::Channel<String>) -> Result<CursorAccount, String> {
-    let data = browser_login(&app, provider_id, "cursor", "Cursor", settings, on_url, "login").await?;
+    let data = browser_login(&app, provider_id, "cursor", "Cursor", settings, on_url).await?;
     let _ = app.emit(&format!("cursor-account-changed-{provider_id}"), ());
     Ok(CursorAccount { signed_in: true, email: data["email"].as_str().map(str::to_string), expires_at_ms: data["expires_at_ms"].as_i64(), expired: false })
 }
@@ -129,17 +117,47 @@ async fn account_configuration(app: &tauri::AppHandle, provider_id: i64, driver:
 }
 
 #[tauri::command]
-pub async fn get_antigravity_login_status(app: tauri::AppHandle, provider_id: i64, settings: HashMap<String, String>) -> Result<bool, String> {
-    let (mut config, _) = account_configuration(&app, provider_id, "antigravity", "Antigravity", settings).await?;
-    let gate = catalog::gate(provider_id);
-    let _guard = gate.lock().await;
-    let node = env::prepare_bridge_launch("antigravity", &mut config).await?;
-    let result = env::bridge_call(&node, &config.cwd, &config.env,
-        json!({"type":"antigravity_login_status","id":"status","config":config.wire}), Duration::from_secs(65), |_| {}).await?;
-    result.as_bool().ok_or_else(|| format!("Antigravity 登录状态响应缺少布尔值 [provider_id={provider_id}]"))
+pub async fn refresh_antigravity_models(
+    app: tauri::AppHandle, provider_id: i64, settings: HashMap<String, String>, confirm_external: Option<bool>,
+) -> Result<usize, String> {
+    use crate::api::local_agent_dirs::{AGY_NOTICE, AGY_PENDING};
+    use crate::db::llm_db::LLMDatabase;
+
+    // Confirmation must verify the persisted settings, not an unsaved form
+    // snapshot that might subsequently fail to save.
+    let verify_saved = |db: &LLMDatabase| -> Result<bool, String> {
+        let stored = db.get_llm_provider_config(provider_id).map_err(|e| e.to_string())?;
+        let pending = setting(&[], &stored, AGY_PENDING).is_some();
+        if pending && confirm_external != Some(true) { return Err(AGY_NOTICE.into()); }
+        for key in ["agent_dir_GEMINI_HOME", "acp_env_vars", "agent_cli_command", "agent_node_command",
+            "antigravity_runtime", "antigravity_harness", "acp_working_directory", "proxy_enabled"] {
+            let default = match key { "antigravity_runtime" => "cli", "proxy_enabled" => "false", _ => "" };
+            let saved = stored.iter().find(|c| c.name == key).map(|c| c.value.as_str()).unwrap_or(default);
+            if settings.get(key).map(String::as_str).unwrap_or(default).trim() != saved.trim() {
+                return Err("配置尚未保存，请检查目录和环境变量，保存后重试".into());
+            }
+        }
+        Ok(pending)
+    };
+    let pending = verify_saved(&LLMDatabase::new(&app).map_err(|e| e.to_string())?)?;
+    let mut snapshot = settings.clone();
+    snapshot.remove(AGY_PENDING);
+    snapshot.remove("antigravity_auth_method");
+    snapshot.remove("antigravity_api_key");
+    let (config, _) = account_configuration(&app, provider_id, "antigravity", "Antigravity", snapshot).await?;
+    let models = catalog::models(&app, provider_id, config, true).await?;
+    if pending {
+        let db = LLMDatabase::new(&app).map_err(|e| e.to_string())?;
+        let tx = db.conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        verify_saved(&db)?;
+        db.update_llm_provider_config(provider_id, AGY_PENDING, "").map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        let _ = app.emit("llm_provider_changed", ());
+    }
+    Ok(models.len())
 }
 
-async fn browser_login(app: &tauri::AppHandle, provider_id: i64, driver: &'static str, display: &str, settings: HashMap<String, String>, on_url: tauri::ipc::Channel<String>, action: &str) -> Result<Value, String> {
+async fn browser_login(app: &tauri::AppHandle, provider_id: i64, driver: &'static str, display: &str, settings: HashMap<String, String>, on_url: tauri::ipc::Channel<String>) -> Result<Value, String> {
     let (mut config, provider_name) = account_configuration(app, provider_id, driver, display, settings).await?;
     if driver == "cursor" {
         if config.env.contains_key("CURSOR_API_KEY") { return Err("已配置 Cursor API Key（或 CURSOR_API_KEY 环境变量），会优先使用它；如需浏览器登录请先清除".into()); }
@@ -152,19 +170,7 @@ async fn browser_login(app: &tauri::AppHandle, provider_id: i64, driver: &'stati
         logins.insert(provider_id, cancel.clone());
     }
     let _guard = LoginGuard(provider_id);
-    if action == "refresh" {
-        catalog::models(app, provider_id, config, true).await?;
-        return Ok(Value::Null);
-    }
     let node = env::prepare_bridge_launch(driver, &mut config).await?;
-    let account_lock = catalog::gate(provider_id);
-    let _account_guard = if driver == "antigravity" {
-        let guard = account_lock.lock().await;
-        env::release_instance_sessions(driver, Some(provider_id)).await?;
-        if action == "login" { catalog::clear(app, provider_id)?; }
-        Some(guard)
-    } else { None };
-    config.wire["logout"] = json!(action == "logout");
     let files = bridge_files().await?;
     config.wire["temp_root"] = json!(files.0);
     let mut command = tokio::process::Command::new(&node);
@@ -198,15 +204,5 @@ async fn browser_login(app: &tauri::AppHandle, provider_id: i64, driver: &'stati
     terminate_tree(&mut child).await;
     let _ = timeout(Duration::from_secs(2), stderr_task).await;
     let data = result.map_err(|e|format!("{} [provider_id={provider_id}]; diagnostics: {:?}", diagnostics.sanitize(&e), diagnostics.diagnostics(child.try_wait().ok().flatten().map(|s|s.to_string()), None)))?;
-    if driver == "antigravity" {
-        catalog::clear(app, provider_id)?;
-        if action == "login" {
-            if let Some(error) = data["model_error"].as_str() {
-                return Err(format!("Antigravity 已登录，读取模型失败：{}", diagnostics.sanitize(error)));
-            }
-            let models = parse_models(&data["models"])?;
-            catalog::Catalog::open(app, provider_id, &config)?.save_models(app, &models)?;
-        }
-    }
     Ok(data)
 }

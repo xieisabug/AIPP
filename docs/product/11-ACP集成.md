@@ -51,7 +51,7 @@ Pi、Cursor、OpenCode、Kiro、Antigravity 的提供商表单打开时会自动
 
 - **Codex**：支持通过 Bun 一键安装 `@openai/codex`，也可使用官方独立安装脚本、Homebrew、npm、pnpm、Bun 等任意方式安装。检查更新查 npm 上的 `@openai/codex` 最新版本；更新优先运行 Codex 自带的 `codex update`（由当前选中的安装按原安装方式升级，不依赖 AIPP 反查安装来源），旧版本不支持 `codex update` 时回退到已确认的 npm、pnpm 或 Bun 包管理器更新，完成后重新检测启动器和实际版本。失败时保留输出，可使用全局代理重试。
 - **Claude Code**：按官方说明自行安装；检查更新查 npm 上的 `@anthropic-ai/claude-code`，更新运行 Claude Code 自带的 `claude update`，更新的是实际检测到的那份安装（原生安装或 npm 安装）。失败时保留输出，可使用全局代理重试。
-- **Gemini、Kimi Code、DeepSeek Harness**：由用户自行安装和更新，只提供重新检测。
+- **Kimi Code、DeepSeek Harness**：由用户自行安装和更新，只提供重新检测。
 
 通过 AIPP 安装或更新 Codex 成功后，AIPP 会立即清除 Codex 模型列表缓存，重新读取已启用的 Codex 助手可用的模型。新建对话、助手设置和管家助手资料里已经打开的模型列表会自动更新。正在运行的会话继续使用原来的 Codex 进程。
 
@@ -118,7 +118,11 @@ Kiro 提供「允许一次」时，AIPP 不显示其持久化允许选项；只�
 
 **Antigravity**：默认使用官方 `agy acp`，建议使用 1.5.1 或更新版本（低于时表单会提示并可一键更新）。也可显式选择「独立 ACP 程序」，选择其可执行文件和相同版本的 `localharness_external`。独立程序由用户自行安装，本次不包含 Registry 安装管理。
 
-认证支持 Google 个人账号和 Gemini API Key。选择个人账号时，打开提供商详情会检测当前运行程序的登录状态。已登录时可刷新模型、退出登录；未登录或登录已过期时可点「登录 Antigravity」，再点「在浏览器中继续登录」。登录等待最多 5 分钟，可取消。检测失败会显示具体原因，可点「重新检测」。选择 Gemini API Key 时显示密钥是否已填写，可通过刷新模型验证配置。
+先在 agy 中完成登录或配置凭据，再在 AIPP 选择程序和可选的配置目录。AIPP 只完成连接需要的 ACP 认证握手，不打开登录页、退出账号、保存专用 Key 或改写 agy 的 `settings.json`。认证失效时，请在 agy 中重新登录后刷新模型。子进程继承本机环境，已有的 `GEMINI_API_KEY` 或 `GOOGLE_API_KEY` 会影响认证方式。
+
+升级时，原来使用独立登录目录的提供商会沿用本机已有的 `agent-profiles/antigravity/<provider-id>`，已有的目录选择保留。AIPP 仅记录路径，不移动或修改原目录。曾使用专用 Key、原个人登录目录已丢失，或升级时检测到本机或提供商的 Google 环境凭据可能替代原个人登录时，AIPP 会暂停使用该提供商。请先在 agy 中配置凭据，在提供商详情核对目录后点「确认外部配置并刷新模型」。读取成功后恢复使用。旧专用 Key 保留在原处，不再注入进程。
+
+切换目录无法保证隔离操作系统钥匙串中的 Google 登录。设置和聊天里的「本机 Antigravity CLI 额度」由本机默认 agy 查询，不跟随提供商切换。
 
 助手设置中的模型选择框从当前提供商账号读取模型。读取时只请求模型目录，助手已保存的执行模式不可用时仍可查看和选择模型。
 
@@ -126,9 +130,9 @@ Claude Code 的助手设置、新建对话和会话控制共用模型目录。�
 
 Claude Code 助手的「默认思考强度」位于默认模型下方，可跟随提供商、使用 CLI 默认值，或指定档位。新建对话会带入生效的默认强度，可为本次对话调整；会话中的「思考强度」从下一轮生效。CLI 公布模型支持的强度时，选项按模型显示，包括支持时的极高（xhigh）。
 
-Antigravity 在登录成功、建立会话和收到模型选项更新时，将账号返回的模型保存在本机。重启 AIPP 后可直接选择；首次使用且没有记录时会等待模型探测。在提供商设置可点「刷新模型」，刷新失败会显示原因并保留同一账号上次成功的列表。使用 Google 账号时可从这里退出登录，需运行程序支持原生退出。切换认证配置或重新登录后会重新获取对应账号的列表。
+建立会话、刷新模型和接收原生模型更新时，AIPP 在本机缓存当前 Antigravity 提供商、运行程序与认证环境对应的模型。刷新失败时保留同一配置上次成功的列表。同一目录内更换登录后请点「刷新模型」。刷新成功后，旧进程不能再更新该列表，正在执行的对话不被中断，下一轮将重新连接。
 
-Antigravity 的账号保存在应用数据目录 `agent-profiles/antigravity/<provider-id>`，与 IDE 和其他提供商实例分离，不继承主机的 Google 凭据变量。运行时临时文件归属当前桥接进程并在关闭或取消后清理。使用真实 AIPP 客户端身份，只展示该账号和运行程序实际公布的模型。会话启动会设为助手选择的原生权限模式（默认 `default`），不继承之前保存的 `yolo` 或 `auto_edit`。原生 `interaction_` 选择题显示为 AIPP 问题卡片，答案必须匹配选项（当前卡片支持 2–4 项，超出时明确报错）；其他请求显示为权限卡片。
+使用真实 AIPP 客户端身份，只展示该账号和运行程序实际公布的模型。会话启动会设为助手选择的原生权限模式（默认 `default`），不继承之前保存的 `yolo` 或 `auto_edit`。原生 `interaction_` 选择题显示为 AIPP 问题卡片，答案必须匹配选项（当前卡片支持 2–4 项，超出时明确报错）；其他请求显示为权限卡片。
 
 当前未接入：Kiro steer/fork/compact、Antigravity 企业认证和 Agent Platform、多媒体输入、完整原生子代理执行树。真实登录、真实模型、工作区工具和 MCP 执行仍需在已安装运行程序的机器验收；协议回放测试不代表真实账号验证通过。
 
@@ -337,9 +341,28 @@ Claude Code 的流式思考和完整思考消息合并为同一段，工具完�
 
 ## 配置输入
 
+### 本机配置目录
+
+在新增向导或提供商详情中给同一种智能体添加多个提供商，分别选择自己准备好的目录。配置目录和项目工作目录分开设置。AIPP 只在本机保存路径，在启动子进程时传入，既不复制或删除目录，也不把路径随提供商同步。凭据、服务地址和原生会话文件仍由相应智能体管理。
+
+| 智能体 | 启动时使用的目录 |
+| --- | --- |
+| Codex | `CODEX_HOME` |
+| Claude Code、Claude Code ACP | `CLAUDE_CONFIG_DIR` |
+| Pi | `PI_CODING_AGENT_DIR` |
+| Kiro | `KIRO_HOME`，不能选根目录、用户主目录或其上级 |
+| OpenCode | `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME`、`XDG_STATE_HOME`，分别选择各自 `opencode` 目录的上级。需要区分凭据和会话时还要设置数据根目录 |
+| Antigravity | `GEMINI_HOME`，官方 CLI 同时传 `--gemini-dir`。独立 ACP 程序对目录的支持取决于其版本 |
+| Kimi Code ACP | `KIMI_CODE_HOME` |
+| DeepSeek Harness ACP | `DSH_HOME` |
+
+留空沿用该通道的默认行为和已配置的环境变量。显式选择的目录优先于同名环境变量，必须是存在的绝对路径或以 `~/` 开头的路径。目录失效时启动报错。Cursor 沿用原有 SDK 认证。切换提供商的配置目录后，下一轮使用新目录创建原生会话，不再恢复前一个目录的会话和权限选择。AIPP 保存的聊天记录仍可查看。
+
+OpenCode 的配置、数据、缓存和状态目录一起保存。修改提供商时，点「保存目录」后四项一起生效。任一目录校验失败或写入出错时，四项仍使用上一次保存的值，可原地修正并重试。
+
 ### 支持的 ACP CLI
 - `claude-code-acp`（`@zed-industries/claude-code-acp`）支持 Bun 一键安装。环境检测实际启动适配器，通过 ACP `initialize` 读取版本，无需新建会话。npm、pnpm 和 Bun 安装都可检测，自动更新与 Codex 使用相同的安装来源核验。
-- `gemini`：Gemini CLI 原生支持 ACP，需用户自行安装
+- 已保存的 `gemini` 提供商保留为「Gemini CLI（旧版）」。新增提供商和首次引导不再预设或自动选择它。Gemini API 不受影响。
 - `kimi`：在「ACP」中选择 Kimi Code CLI。检测和会话启动按相同顺序查找程序，先查 PATH，再查用户安装目录（含 `~/.kimi-code/bin`）。首次使用需在 Kimi 中完成 `/login`。AIPP 自动运行 `kimi acp`，可在助手或新对话中选择 Kimi 通过 `session/new` 返回的模型与 Thinking 选项。
 - `dsh-acp-server`：DeepSeek Harness 的 ACP 插件，需 Node.js >= 22 并手动安装 `@deepseek-ai/dsh` 与 `dsh-acp-server`，模型与密钥在 dsh 中配置
 - node-shebang 脚本类 CLI（如 npm/bun 全局 bin）统一通过显式 node 运行时启动，保证 Windows 可用

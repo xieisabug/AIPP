@@ -348,6 +348,7 @@ fn reported_claude_models(frame: &Value) -> Option<ClaudeModels> {
 pub struct ClaudeSdkConfig {
     /// Provider-row identity captured when this native runtime is prepared.
     pub instance_id: Option<i64>,
+    pub directory_scope: String,
     pub cli_command: String,
     pub additional_args: Vec<String>,
     pub working_directory: PathBuf,
@@ -635,8 +636,10 @@ pub fn extract_claude_sdk_config(
     {
         crate::api::ai::acp::merge_acp_env_blob(&mut env_vars, &raw);
     }
+    crate::api::local_agent_dirs::apply(&mut env_vars, providers, &["CLAUDE_CONFIG_DIR"])?;
     let mut config = ClaudeSdkConfig {
         instance_id: None,
+        directory_scope: crate::api::local_agent_dirs::session_scope(providers, &env_vars, &["CLAUDE_CONFIG_DIR"]),
         cli_command,
         additional_args: Vec::new(),
         working_directory,
@@ -662,7 +665,7 @@ pub fn extract_claude_sdk_config(
 
 pub fn refresh_claude_session_signature(config: &mut ClaudeSdkConfig) {
     config.session_signature = serde_json::to_string(&json!({
-        "instance_id": config.instance_id, "cli": config.cli_command, "cwd": config.working_directory,
+        "directory_scope": config.directory_scope, "instance_id": config.instance_id, "cli": config.cli_command, "cwd": config.working_directory,
         "additional_dirs": config.additional_directories, "args": config.additional_args, "model": config.model,
         "interactive_permissions": config.interactive_permissions, "effort": config.effort, "env": config.env_vars,
         "selected_mcp": config.selected_mcp_tools_payload,
@@ -1488,7 +1491,7 @@ enum ClaudeModeError {
 impl ClaudeSdkConfig {
     pub(super) fn apply_saved_turn_permission(&mut self, conn: &rusqlite::Connection, conversation_id: i64) -> Result<(), AppError> {
         if let Some(provider) = self.instance_id {
-            let mut selected = super::agent_driver::next_permissions::read(conn, conversation_id, CLAUDE_SDK_API_TYPE, Some(provider), None)?;
+            let mut selected = super::agent_driver::next_permissions::read_scoped(conn, conversation_id, CLAUDE_SDK_API_TYPE, Some(provider), None, Some(&self.directory_scope))?;
             if let Some(mode) = selected.remove("permission_mode") {
                 self.turn_permission_mode = Some(mode);
             }
@@ -1768,7 +1771,7 @@ pub fn spawn_claude_session_task(
     tauri::async_runtime::spawn(async move {
         let session_lookup = ConversationDatabase::new(&app)
             .map_err(|error| format!("Claude Code restore database unavailable: {error}"))
-            .and_then(|db| db.get_agent_session_id_for_instance(_conversation_id, CLAUDE_SDK_API_TYPE, config.instance_id)
+            .and_then(|db| db.get_agent_session_id_for_instance(_conversation_id, CLAUDE_SDK_API_TYPE, config.instance_id, &config.directory_scope)
                 .map_err(|error| format!("Claude Code persisted session lookup failed: {error}")));
         let stored_session = session_lookup.as_ref().ok().cloned().flatten();
         let startup_failure_stage = if session_lookup.is_err() { AgentFailureStage::Persistence }
@@ -2196,7 +2199,7 @@ pub fn spawn_claude_session_task(
                         let state = app.state::<crate::ClaudeSessionState>();
                         let sessions = state.sessions.lock().await;
                         super::agent_driver::persistence::persist_session_id(&app, &event_identity,
-                            sessions.get(&_conversation_id).map(|entry| entry.run_id.as_str()), id)
+                            sessions.get(&_conversation_id).map(|entry| entry.run_id.as_str()), id, &config.directory_scope)
                     };
                     if let Err(error) = save_result {
                         stream_failure_stage = AgentFailureStage::Persistence;
@@ -2818,6 +2821,7 @@ mod tests {
     fn test_claude_command_emits_repeatable_add_dir_and_updates_signature() {
         let mut config = ClaudeSdkConfig {
             instance_id: Some(1),
+            directory_scope: String::new(),
             cli_command: "claude".to_string(),
             additional_args: Vec::new(),
             working_directory: PathBuf::from("/repo/main"),

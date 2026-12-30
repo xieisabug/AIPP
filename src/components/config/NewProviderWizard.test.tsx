@@ -631,14 +631,52 @@ describe("NewProviderWizard", () => {
         expect(within(screen.getByTestId("local-agent-defaults")).getByText("按需询问")).toBeInTheDocument();
     });
 
+    it("should reload Codex defaults from the chosen directory before saving", async () => {
+        const { onCreated } = setup();
+        mockInvokeHandler("read_local_agent_defaults", args => ({
+            source: "config.toml", found: true, info: [], notes: [],
+            settings: { codex_sandbox: args?.configDir ? "read-only" : "workspace-write" },
+        }));
+        fireEvent.click(screen.getByRole("button", { name: /Codex/ }));
+        await screen.findByText("工作区可写");
+        fireEvent.change(screen.getByPlaceholderText("留空使用 ~/.codex"), { target: { value: "D:/profiles/work" } });
+        await waitFor(() => expect(invoke).toHaveBeenCalledWith("read_local_agent_defaults", {
+            apiType: "codex_app_server", configDir: "D:/profiles/work",
+        }));
+        await waitFor(() => expect(screen.getByRole("button", { name: "完成" })).toBeEnabled());
+        fireEvent.click(screen.getByRole("button", { name: "完成" }));
+        await waitFor(() => expect(onCreated).toHaveBeenCalledWith(DRAFT_ID));
+        expect(configWrites()).toContainEqual(["agent_dir_CODEX_HOME", "D:/profiles/work"]);
+        expect(configWrites()).toContainEqual(["codex_sandbox", "read-only"]);
+    });
+
+    it("should save OpenCode roots together before enabling a new provider", async () => {
+        const { onCreated } = setup({ installedNative: ["opencode"] });
+        mockInvokeHandler("save_opencode_directories", () => undefined);
+        fireEvent.click(screen.getByRole("button", { name: /^OpenCode\s*本机/ }));
+        fireEvent.change(screen.getByPlaceholderText("留空使用 ~/.config"), { target: { value: "/new" } });
+        fireEvent.change(screen.getByPlaceholderText("留空使用 ~/.local/share"), { target: { value: "/data" } });
+        const finish = screen.getByRole("button", { name: "完成" });
+        await waitFor(() => expect(finish).toBeEnabled());
+        fireEvent.click(finish);
+        await waitFor(() => expect(onCreated).toHaveBeenCalledWith(DRAFT_ID));
+        expect(invoke).toHaveBeenCalledWith("save_opencode_directories", {
+            llmProviderId: DRAFT_ID, directories: {
+                agent_dir_XDG_CONFIG_HOME: "/new", agent_dir_XDG_DATA_HOME: "/data",
+                agent_dir_XDG_CACHE_HOME: "", agent_dir_XDG_STATE_HOME: "",
+            },
+        });
+        expect(configWrites().some(([key]) => key.startsWith("agent_dir_XDG_"))).toBe(false);
+    });
+
     it("should select the first installed ACP CLI and save it", async () => {
         const { onCreated } = setup({ installedClis: { kimi: "1.0.0", gemini: "0.9.0" } });
         fireEvent.click(screen.getByRole("button", { name: /ACP/ }));
-        // 按选项顺序取第一个已安装的：gemini 在 kimi 之前
-        await waitFor(() => expect(screen.getByLabelText("CLI 命令")).toHaveTextContent(/Gemini CLI/));
+        // 旧版 Gemini 不再参与检测或自动选择。
+        await waitFor(() => expect(screen.getByLabelText("CLI 命令")).toHaveTextContent(/Kimi Code CLI/));
         fireEvent.click(screen.getByRole("button", { name: "完成" }));
         await waitFor(() => expect(onCreated).toHaveBeenCalledWith(DRAFT_ID));
-        expect(configWrites()).toEqual([["proxy_enabled", "false"], ["acp_cli_command", "gemini"]]);
+        expect(configWrites()).toEqual([["proxy_enabled", "false"], ["acp_cli_command", "kimi"]]);
     });
 
     it("should show the detected program and Node.js for native agents", async () => {

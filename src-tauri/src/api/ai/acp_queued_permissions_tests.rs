@@ -73,7 +73,7 @@ async fn exercise_two_turns(reject_change: bool) {
             db.create_tables().unwrap();
             keeper.execute("INSERT INTO conversation (name, created_time, updated_time) VALUES ('queue',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)", []).unwrap();
             let cid = keeper.last_insert_rowid();
-            db.upsert_agent_session_id_for_instance(cid, "acp", Some(PROVIDER), &id).unwrap();
+            db.upsert_agent_session_id_for_instance(cid, "acp", Some(PROVIDER), &id, "").unwrap();
 
             let mut state = AcpConversationSessionState::default();
             apply_config_options_to_snapshot(&mut state, opened.config_options.as_deref());

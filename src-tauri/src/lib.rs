@@ -908,6 +908,9 @@ pub fn run() {
             llm_db.create_tables()?;
             assistant_db.create_tables()?;
             conversation_db.create_tables()?;
+            #[cfg(desktop)]
+            api::local_agent_dirs::migrate_antigravity(&llm_db, &conversation_db.get_connection()?,
+                &app_handle.path().app_data_dir()?.join("agent-profiles").join("antigravity"))?;
             conversation_db.queued_message_repo()?.recover_interrupted_dispatches()?;
             plugin_db.create_tables()?;
             api::plugin_api::file_changes::recover(&plugin_db, &app_handle.path().app_data_dir()?)
@@ -1277,6 +1280,7 @@ pub fn run() {
             delete_llm_provider,
             get_llm_provider_config,
             update_llm_provider_config,
+            api::llm_api::save_opencode_directories,
             get_llm_models,
             fetch_model_list,
             api::provider_quota::get_provider_quota,
@@ -1333,9 +1337,7 @@ pub fn run() {
             onboarding::test_onboarding_agent_model,
             get_agent_model_options,
             api::ai::agent_driver::native_agents::catalog::get_antigravity_effort_options,
-            api::ai::agent_driver::native_agents::auth::login_antigravity,
-            api::ai::agent_driver::native_agents::auth::get_antigravity_login_status,
-            api::ai::agent_driver::native_agents::auth::cancel_antigravity_login,
+            api::ai::agent_driver::native_agents::auth::refresh_antigravity_models,
             api::ai::agent_driver::native_agents::auth::cancel_native_agent_login,
             api::ai::agent_driver::native_agents::auth::login_cursor,
             api::ai::agent_driver::native_agents::auth::logout_cursor,

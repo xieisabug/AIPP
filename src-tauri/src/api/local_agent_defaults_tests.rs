@@ -113,7 +113,7 @@ fn test_read_defaults_from_home_directory() {
     let codex = home.path().join(".codex");
     std::fs::create_dir_all(&codex).unwrap();
     std::fs::write(codex.join("config.toml"), "sandbox_mode = \"danger-full-access\"\n").unwrap();
-    let locations = Locations { home: home.path().to_path_buf(), claude_config_dir: None };
+    let locations = Locations { home: home.path().to_path_buf(), config_dir: None };
 
     let defaults = read_defaults("codex_app_server", &locations);
     assert_eq!(defaults.source.as_deref(), Some("~/.codex/config.toml"));
@@ -132,7 +132,7 @@ fn test_read_defaults_honours_claude_config_dir() {
     let custom = home.path().join("claude-alt");
     std::fs::create_dir_all(&custom).unwrap();
     std::fs::write(custom.join("settings.json"), r#"{"permissions":{"defaultMode":"plan"}}"#).unwrap();
-    let locations = Locations { home: home.path().to_path_buf(), claude_config_dir: Some(custom) };
+    let locations = Locations { home: home.path().to_path_buf(), config_dir: Some(custom) };
 
     let defaults = read_defaults("claude_sdk", &locations);
     assert_eq!(defaults.source.as_deref(), Some("~/claude-alt/settings.json"));

@@ -59,7 +59,11 @@ async fn test_antigravity_effort_cache_retries_after_error_and_manual_refresh() 
     }
     catalog.effort_options(&mut db.conn, code, async { Ok(serde_json::json!([])) }).await.unwrap();
     catalog.save(&db.conn, &vec![("a".into(), "A".into())], true).unwrap();
-    let levels = catalog.effort_options(&mut db.conn, code, async {
+    assert!(catalog.save(&db.conn, &vec![("old".into(), "Stale".into())], false).is_err());
+    let refreshed = Catalog::bind(&db.conn, 7, "a").unwrap();
+    assert_ne!(catalog.generation, refreshed.generation);
+    assert_eq!(refreshed.read(&db.conn).unwrap().unwrap()[0].0, "a");
+    let levels = refreshed.effort_options(&mut db.conn, code, async {
         Ok(serde_json::json!([{"value": "low", "label": "Low"}]))
     }).await.unwrap();
     assert_eq!(levels[0].value, "low");

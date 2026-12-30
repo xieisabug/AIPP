@@ -6,7 +6,7 @@ use crate::db::conversation_db::ConversationDatabase;
 
 pub(crate) fn persist_session_id(
     app: &tauri::AppHandle, identity: &AgentEventIdentity,
-    current_native_run: Option<&str>, native_session_id: &str,
+    current_native_run: Option<&str>, native_session_id: &str, directory_scope: &str,
 ) -> Result<(), String> {
     if !current_native_run.is_some_and(|run| matches_native_run(run, identity.run_id.as_deref())) {
         return Err(format!("Native session persistence rejected for unregistered or replaced actor [driver={}, conversation_id={}, run_id={:?}]",
@@ -19,7 +19,7 @@ pub(crate) fn persist_session_id(
     let current = super::lifecycle::publish_if_current_binding(app, identity.conversation_id,
         &identity.driver_id, identity.run_id.as_deref(), || {
             result = db.upsert_agent_session_id_for_instance(identity.conversation_id,
-                &identity.driver_id, instance_id, native_session_id).map_err(|error| error.to_string());
+                &identity.driver_id, instance_id, native_session_id, directory_scope).map_err(|error| error.to_string());
         }).map_err(|error| error.to_string())?;
     if !current {
         return Err(format!("Native session persistence rejected because its provider/run binding was replaced [driver={}, conversation_id={}, run_id={:?}]",

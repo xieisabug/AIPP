@@ -11,7 +11,6 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({ open: mocks.open }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(), Channel: class {} }));
 vi.mock("sonner", () => ({ toast: { success: mocks.toastSuccess, error: mocks.toastError } }));
-vi.mock("@/components/config/AntigravityLogin", () => ({ default: () => null }));
 // Radix Select renders through a portal with pointer heuristics; a button list keeps tests about our logic.
 vi.mock("@/components/ui/select", () => {
     const Context = React.createContext<(value: string) => void>(() => {});
@@ -190,11 +189,15 @@ describe("useNativeAgentProviderFields", () => {
 
     it("should show only the fields that apply to the chosen Antigravity runtime and authentication", () => {
         const cli = keys("antigravity");
-        expect(cli).toEqual(expect.arrayContaining(["agent_node_command", "antigravity_runtime", "agent_cli_command", "antigravity_auth_method", "antigravity_login", "acp_working_directory"]));
+        expect(cli).toEqual(expect.arrayContaining(["agent_node_command", "antigravity_runtime", "agent_cli_command", "agent_dir_GEMINI_HOME", "antigravity_models", "acp_working_directory"]));
         expect(cli).not.toContain("antigravity_harness");
         expect(cli).not.toContain("antigravity_api_key");
         const standalone = keys("antigravity", { antigravity_runtime: "standalone", antigravity_auth_method: "gemini-api-key" });
-        expect(standalone).toEqual(expect.arrayContaining(["antigravity_harness", "antigravity_api_key"]));
+        expect(standalone).toContain("antigravity_harness");
+        for (const key of ["antigravity_auth_method", "antigravity_login", "antigravity_api_key"]) {
+            expect(standalone).not.toContain(key);
+            expect(cli).not.toContain(key);
+        }
     });
 
     it("should replace the CLI picker with SDK and API key fields for Cursor", () => {

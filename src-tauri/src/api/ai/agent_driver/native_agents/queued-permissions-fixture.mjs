@@ -26,10 +26,7 @@ async function open(config, restore) {
         sent.push([frame.params.sessionId, frame.params.prompt[0].text,
           f.launches[0][1].includes('--dangerously-skip-permissions') ? 'yolo' : options[0].currentValue]);
     } });
-    const runtime = await f.open(driver, config, { antigravityLaunch: cfg =>
-      antigravityLaunch({ ...cfg, profile: process.cwd() }, {}, {
-        mkdir: async () => {}, writeFile: async () => {}, mkdtemp: async path => path, rm: async () => {},
-      }) });
+    const runtime = await f.open(driver, config, { antigravityLaunch: cfg => antigravityLaunch(cfg, {}) });
     if (restore && !f.commands.some(c => c.method === 'session/resume' && c.params.sessionId === restore)) throw Error('ACP did not resume the original session');
     let pending;
     return { runtime, async start(text) { pending = runtime.prompt(text, text); },

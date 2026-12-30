@@ -8,10 +8,17 @@ pub type Selections = BTreeMap<String, String>;
 /// A user selection belongs to the existing native session and provider. Queue
 /// entries store the message; the dispatcher reads the latest selection separately.
 pub fn read(conn: &Connection, cid: i64, driver: &str, provider: Option<i64>, session: Option<&str>) -> Result<Selections, AppError> {
+    read_scoped(conn, cid, driver, provider, session, None)
+}
+
+// Startup permissions belong to the original native session, even if the
+// provider ID is unchanged. Live controls already pass the native session ID.
+pub fn read_scoped(conn: &Connection, cid: i64, driver: &str, provider: Option<i64>,
+    session: Option<&str>, scope: Option<&str>) -> Result<Selections, AppError> {
     let json: Option<String> = conn.query_row(
         "SELECT next_permissions FROM acp_session WHERE conversation_id=?1 AND agent_kind=?2
-         AND (?3 IS NULL OR provider_instance_id=?3) AND (?4 IS NULL OR session_id=?4)",
-        params![cid, driver, provider, session], |row| row.get(0),
+         AND (?3 IS NULL OR provider_instance_id=?3) AND (?4 IS NULL OR session_id=?4) AND (?5 IS NULL OR directory_scope=?5)",
+        params![cid, driver, provider, session, scope], |row| row.get(0),
     ).optional()?;
     serde_json::from_str(json.as_deref().unwrap_or("{}"))
         .map_err(|e| AppError::ProviderError(format!("读取会话 {cid} 的 {driver} 权限选择失败：{e}")))

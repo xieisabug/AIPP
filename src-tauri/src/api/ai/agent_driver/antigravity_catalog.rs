@@ -24,16 +24,19 @@ pub(super) fn gate(provider_id: i64) -> Arc<AsyncMutex<()>> {
 
 pub(super) struct Catalog {
     provider_id: i64,
-    generation: String,
+    pub(super) generation: String,
 }
 
 impl Catalog {
     pub(super) fn open(app: &tauri::AppHandle, id: i64, config: &NativeConfig) -> Result<Self, String> {
         let wire = &config.wire;
-        let method = wire["auth_method"].as_str().unwrap_or("oauth-personal");
-        let key = (method == "gemini-api-key").then(||wire["auth_key"].as_str()).flatten();
-        let scope = serde_json::json!([wire["profile"], method, key,
-            wire["runtime"].as_str().unwrap_or("cli"), wire["command"], wire["harness"]]);
+        // Match the credentials inherited by the bridge even when no form override is set.
+        // Do not invalidate a catalog for unrelated changes such as Node's PATH.
+        let effective = |name: &str| config.env.get(name).cloned().or_else(|| std::env::var(name).ok());
+        let env = ["GEMINI_HOME", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
+            "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"].map(effective);
+        let scope = serde_json::json!([env, wire["runtime"].as_str().unwrap_or("cli"),
+            wire["command"], wire["harness"]]);
         let hash = hex::encode(Sha256::digest(scope.to_string()));
         Self::bind(&LLMDatabase::new(app).map_err(|e|e.to_string())?.conn, id, &hash)
             .map_err(|e|e.to_string())
@@ -59,6 +62,7 @@ impl Catalog {
         if models.is_empty() { return Err("Antigravity 未返回可用模型".into()); }
         let raw = serde_json::to_string(models).map_err(|e|e.to_string())?;
         let updated = conn.execute("UPDATE antigravity_model_catalog SET models=?1,
+            generation=CASE WHEN ?4 THEN lower(hex(randomblob(16))) ELSE generation END,
             efforts_by_model=CASE WHEN ?4 THEN '{}' ELSE efforts_by_model END WHERE provider_id=?2 AND generation=?3",
             params![raw, self.provider_id, self.generation, refresh]).map_err(|e|e.to_string())?;
         if updated == 0 { return Err("Antigravity 账号或配置已更改".into()); }
@@ -105,12 +109,6 @@ impl Catalog {
             tracing::warn!(provider_id=self.provider_id, %error, "Antigravity session catalog update skipped");
         }
     }
-}
-
-pub(super) fn clear(app: &tauri::AppHandle, id: i64) -> Result<(), String> {
-    LLMDatabase::new(app).map_err(|e|e.to_string())?.conn.execute(
-        "DELETE FROM antigravity_model_catalog WHERE provider_id=?", [id]).map_err(|e|e.to_string())?;
-    Ok(())
 }
 
 pub(crate) async fn models(app: &tauri::AppHandle, id: i64, config: NativeConfig, refresh: bool) -> Result<Models, String> {

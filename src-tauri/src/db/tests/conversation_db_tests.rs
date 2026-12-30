@@ -1005,13 +1005,13 @@ fn agent_session_instance_db() -> Connection {
 
 fn scoped_agent_session(conn: &Connection, conversation_id: i64, driver: &str, instance: Option<i64>) -> Option<String> {
     ConversationDatabase::get_agent_session_id_for_instance_with_conn(
-        conn, conversation_id, driver, instance,
+        conn, conversation_id, driver, instance, "",
     ).unwrap()
 }
 
 fn save_scoped_agent_session(conn: &Connection, conversation_id: i64, driver: &str, instance: Option<i64>, session_id: &str) {
     ConversationDatabase::upsert_agent_session_id_for_instance_with_conn(
-        conn, conversation_id, driver, instance, session_id,
+        conn, conversation_id, driver, instance, session_id, "",
     ).unwrap();
 }
 
@@ -1068,7 +1068,7 @@ fn test_agent_session_instance_unscoped_write_cannot_erase_established_owner() {
     let conn = agent_session_instance_db();
     save_scoped_agent_session(&conn, 7, "acp", Some(11), "owned-session");
     let error = ConversationDatabase::upsert_agent_session_id_for_instance_with_conn(
-        &conn, 7, "acp", None, "unowned-replacement",
+        &conn, 7, "acp", None, "unowned-replacement", "",
     ).unwrap_err().to_string();
     assert!(error.contains("without instance identity"));
     assert_eq!(scoped_agent_session(&conn, 7, "acp", Some(11)).as_deref(), Some("owned-session"));
@@ -1145,4 +1145,27 @@ fn test_agent_session_instance_schema_rebuild_preserves_known_owner() {
     ensure_agent_session_table(&conn).unwrap();
     assert_eq!(scoped_agent_session(&conn, 7, "codex_app_server", Some(12)).as_deref(), Some("owned-thread"));
     assert_eq!(scoped_agent_session(&conn, 7, "codex_app_server", Some(11)), None);
+}
+
+#[test]
+fn test_agent_session_directory_change_blocks_restore_and_old_permissions() {
+    let conn = agent_session_instance_db();
+    for driver in ["pi", "opencode", "kiro", "antigravity", "claude_sdk", "codex_app_server", "acp"] {
+        let lookup = |scope| ConversationDatabase::get_agent_session_id_for_instance_with_conn(
+            &conn, 7, driver, Some(11), scope).unwrap();
+        let save = |scope| ConversationDatabase::upsert_agent_session_id_for_instance_with_conn(
+            &conn, 7, driver, Some(11), "same-id", scope).unwrap();
+        save("");
+        assert!(lookup("").is_some());
+        assert!(lookup("A").is_none());
+        save("A");
+        assert!(lookup("A").is_some());
+        assert!(lookup("B").is_none());
+        assert!(lookup("").is_none());
+        conn.execute("UPDATE acp_session SET next_permissions='{\"mode\":\"allow\"}' WHERE agent_kind=?1", [driver]).unwrap();
+        save("B");
+        assert!(lookup("A").is_none());
+        let permissions: String = conn.query_row("SELECT next_permissions FROM acp_session WHERE agent_kind=?1", [driver], |r| r.get(0)).unwrap();
+        assert_eq!(permissions, "{}");
+    }
 }

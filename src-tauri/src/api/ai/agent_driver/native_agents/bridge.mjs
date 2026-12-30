@@ -2,7 +2,7 @@ import { RequestRejected, jsonLines, probeModels, lightText } from './common.mjs
 import { openPi } from './pi.mjs';
 import { loginCursor, openCursor } from './cursor.mjs';
 import { openOpenCode } from './opencode.mjs';
-import { antigravitySignedIn, openAcpNative } from './acp-native.mjs';
+import { openAcpNative } from './acp-native.mjs';
 import { detect, npmCli, run, runtime as nodeRuntime } from './tools.mjs';
 
 const drivers = { pi: openPi, cursor: openCursor, opencode: openOpenCode,
@@ -29,20 +29,9 @@ jsonLines(process.stdin, request => {
   void (async () => {
     if (fatal) throw new Error('Native agent bridge has failed');
     let data;
-    if (request.type === 'antigravity_login_status') {
-      data = await antigravitySignedIn(request.config);
-    } else if (request.type === 'login') {
-      if (request.driver === 'cursor') data = await loginCursor(request.config, emit);
-      else if (request.driver === 'antigravity') {
-        const login = await drivers.antigravity({ ...request.config, login: true }, emit);
-        try {
-          data = { authenticated: true };
-          if (!request.config.logout) {
-            try { data.models = await login.models(); }
-            catch (error) { data.model_error = error.message; }
-          }
-        } finally { await login.close(); }
-      } else throw new Error(`Browser login is not supported by ${request.driver}`);
+    if (request.type === 'login') {
+      if (request.driver !== 'cursor') throw new Error('Only Cursor supports browser login');
+      data = await loginCursor(request.config, emit);
     } else if (request.type === 'antigravity_efforts') {
       const probe = await drivers.antigravity({ ...request.config, probe: true }, emit);
       try { data = await probe.effortLevels(); }

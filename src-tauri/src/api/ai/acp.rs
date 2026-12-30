@@ -70,6 +70,7 @@ use tracing::{debug, error, info, warn};
 pub struct AcpConfig {
     /// Provider-row identity captured when this native runtime is prepared.
     pub instance_id: Option<i64>,
+    pub directory_scope: String,
     pub cli_command: String,
     pub working_directory: PathBuf,
     pub env_vars: HashMap<String, String>,
@@ -1450,8 +1451,9 @@ fn acp_config_signature(config: &AcpConfig) -> String {
     env_entries.sort();
 
     format!(
-        "instance_id={:?}\ncli={}\ncwd={}\nmodel={}\nthought_level={}\nselected_mcp={}\nbutler={:?}\nargs={}\nenv={}",
+        "instance_id={:?}\ndirectory_scope={}\ncli={}\ncwd={}\nmodel={}\nthought_level={}\nselected_mcp={}\nbutler={:?}\nargs={}\nenv={}",
         config.instance_id,
+        config.directory_scope,
         config.cli_command,
         config.working_directory.display(),
         config.model.as_deref().unwrap_or_default(),
@@ -2964,13 +2966,13 @@ impl AcpTauriClient {
         identity
     }
 
-    async fn persist_session_id(&self, native_session_id: &str) -> Result<(), String> {
+    async fn persist_session_id(&self, native_session_id: &str, directory_scope: &str) -> Result<(), String> {
         *self.native_session_id.lock().await = Some(native_session_id.to_string());
         let identity = self.event_identity().await;
         let state = self.app_handle.state::<crate::AcpSessionState>();
         let sessions = state.sessions.lock().await;
         super::agent_driver::persistence::persist_session_id(&self.app_handle, &identity,
-            sessions.get(&self.conversation_id).map(|entry| entry.run_id.as_str()), native_session_id)
+            sessions.get(&self.conversation_id).map(|entry| entry.run_id.as_str()), native_session_id, directory_scope)
     }
 
     /// Convert ACP session_id to conversation_id
@@ -5459,7 +5461,7 @@ async fn run_acp_connected_session(
     let mut should_build_history_fallback = false;
     let mut initial_config_options: Option<Vec<acp::SessionConfigOption>> = None;
 
-    let stored_session_id = match conversation_db.get_agent_session_id_for_instance(conversation_id, "acp", acp_config.instance_id) {
+    let stored_session_id = match conversation_db.get_agent_session_id_for_instance(conversation_id, "acp", acp_config.instance_id, &acp_config.directory_scope) {
         Ok(value) => value,
         Err(error) => {
             let err_msg = format!("ACP failed to read stored session id: {error}");
@@ -5494,7 +5496,7 @@ async fn run_acp_connected_session(
                     }
                     session_id = Some(stored_session_id.clone());
                     restored_session_method = Some("resume");
-                    if let Err(error) = client_handle.persist_session_id(session_id.as_deref().unwrap_or_default()).await {
+                    if let Err(error) = client_handle.persist_session_id(session_id.as_deref().unwrap_or_default(), &acp_config.directory_scope).await {
                         let err_msg = format!("ACP failed to persist session id: {error}");
                         error!("ACP: {}", err_msg);
                         fail_connected_startup!(err_msg);
@@ -5538,7 +5540,7 @@ async fn run_acp_connected_session(
                     }
                     session_id = Some(stored_session_id);
                     restored_session_method = Some("load");
-                    if let Err(error) = client_handle.persist_session_id(session_id.as_deref().unwrap_or_default()).await {
+                    if let Err(error) = client_handle.persist_session_id(session_id.as_deref().unwrap_or_default(), &acp_config.directory_scope).await {
                         let err_msg = format!("ACP failed to persist session id: {error}");
                         error!("ACP: {}", err_msg);
                         fail_connected_startup!(err_msg);
@@ -5602,7 +5604,7 @@ async fn run_acp_connected_session(
         let session_id = session_response.session_id.to_string();
         info!("ACP: Session created, session_id={:?}", session_id);
 
-        if let Err(error) = client_handle.persist_session_id(&session_id).await {
+        if let Err(error) = client_handle.persist_session_id(&session_id, &acp_config.directory_scope).await {
             let err_msg = format!("ACP failed to persist session id: {error}");
             error!("ACP: {}", err_msg);
             fail_connected_startup!(err_msg);
@@ -6367,17 +6369,6 @@ fn extract_acp_config_with_auth(
     // 收集环境变量
     // 从两个配置源收集，model_config 优先级更高
     let mut env_vars = HashMap::new();
-
-    if claude_auth_mode.as_deref() == Some(CLAUDE_SETTINGS_AUTH_MODE) {
-        let home = dirs::home_dir().ok_or_else(|| AppError::UnknownError("无法确定用户 home 目录".to_string()))?;
-        let settings_env = load_claude_settings_env_vars_from_path(&home.join(".claude/settings.json"), require_auth)?;
-        info!(
-            "ACP Claude auth env loaded from ~/.claude/settings.json: {} vars",
-            settings_env.len()
-        );
-        env_vars.extend(settings_env);
-    }
-
     // 先从 provider_configs 收集
     for config in provider_configs {
         if config.name == "acp_claude_env_vars" {
@@ -6422,8 +6413,23 @@ fn extract_acp_config_with_auth(
         }
     }
 
-    // 获取额外参数
-    // 优先级: assistant_model_config > llm_provider_config > empty
+    if let Some(variable) = crate::api::local_agent_dirs::variable(&cli_command) {
+        crate::api::local_agent_dirs::apply(&mut env_vars, provider_configs, &[variable])?;
+    }
+    if claude_auth_mode.as_deref() == Some(CLAUDE_SETTINGS_AUTH_MODE) {
+        let dir = env_vars.get("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+            .or_else(|| std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from))
+            .or_else(|| dirs::home_dir().map(|p| p.join(".claude")))
+            .ok_or_else(|| AppError::UnknownError("无法确定 Claude 配置目录".to_string()))?;
+        let mut settings_env = load_claude_settings_env_vars_from_path(&dir.join("settings.json"), require_auth)?;
+        // Explicit provider and assistant environment entries keep priority over settings.json.
+        for (key, value) in env_vars {
+            insert_cli_env(&mut settings_env, &key, value);
+        }
+        env_vars = settings_env;
+    }
+
+    // 获取额外参数：assistant_model_config > llm_provider_config > empty
     let additional_args = get_model_config("acp_additional_args")
         .or_else(|| get_provider_config("acp_additional_args"))
         .map(|args| args.split_whitespace().map(|s| s.to_string()).collect())
@@ -6440,6 +6446,7 @@ fn extract_acp_config_with_auth(
 
     let mut config = AcpConfig {
         instance_id: None,
+        directory_scope: crate::api::local_agent_dirs::session_scope(provider_configs, &env_vars, crate::api::local_agent_dirs::variable(&cli_command).as_slice()),
         cli_command,
         working_directory,
         env_vars,

@@ -223,7 +223,7 @@ async fn test_queued_permissions_claude_overrides_enqueue_mode_only_after_matchi
     for reject in [false, true] {
         let queue = Queue::new();
         let session = "original-claude-session";
-        queue.db.upsert_agent_session_id_for_instance(queue.cid, CLAUDE_SDK_API_TYPE, Some(3), session).unwrap();
+        queue.db.upsert_agent_session_id_for_instance(queue.cid, CLAUDE_SDK_API_TYPE, Some(3), session, "").unwrap();
         let (client, peer) = tokio::io::duplex(4096);
         let (read, mut write) = tokio::io::split(client);
         let mut lines = BufReader::new(read).lines();

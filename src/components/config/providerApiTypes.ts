@@ -52,12 +52,11 @@ export function newProviderNameError(name: string, existingNames: readonly strin
 /**
  * ACP CLI 命令选项。大多数 AI 需要安装专门的 ACP 适配器：
  * - Claude Code: npm install -g @zed-industries/claude-code-acp -> 命令 claude-code-acp
- * - Gemini / Kimi Code CLI: 原生支持 ACP（kimi 启动时自动附加 acp 子命令）
+ * - Kimi Code CLI 启动时自动附加 acp 子命令
  * - DeepSeek Harness: npm install -g @deepseek-ai/dsh dsh-acp-server -> 命令 dsh-acp-server
  */
 export const ACP_CLI_OPTIONS = [
     { value: "claude-code-acp", label: "Claude Code (需安装 @zed-industries/claude-code-acp)" },
-    { value: "gemini", label: "Gemini CLI (原生支持)" },
     { value: "kimi", label: "Kimi Code CLI (原生支持)" },
     { value: "dsh-acp-server", label: "DeepSeek Harness (需安装 dsh-acp-server)" },
 ] as const;

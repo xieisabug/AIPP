@@ -1,3 +1,4 @@
+import { agentDirectories } from "./agentDirectories";
 import { CLAUDE_PERMISSION_MODES, PLAN_CHOICE, permissionSelectOptions } from "@/data/agentPermissions";
 import { useDataRefresh } from "@/hooks/useDataRefresh";
 import React, { useEffect, useCallback, useMemo, useState } from "react";
@@ -137,7 +138,6 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
     };
     const apiTypeLabel = apiTypeLabels[apiType] || apiType;
 
-    const acpCliOptions = ACP_CLI_OPTIONS;
 
     // GitHub Copilot 授权管理
     const copilot = useCopilot({
@@ -181,14 +181,12 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             claude_permission_mode: "default",
             claude_effort: "default",
             acp_env_vars: "",
-            // Antigravity 运行时的实际默认值（未保存时 bridge 也按这两个值运行）
             antigravity_runtime: "cli",
-            antigravity_auth_method: "oauth-personal",
         }),
         [],
     );
 
-    const form = useForm({
+    const form = useForm<Record<string, string>>({
         defaultValues,
     });
 
@@ -251,11 +249,14 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
 
     // 监听 ACP CLI 命令变化
     const acpCliCommand = form.watch("acp_cli_command");
+    const acpCliOptions = useMemo(() => acpCliCommand === "gemini"
+        ? [...ACP_CLI_OPTIONS, { value: "gemini", label: "Gemini CLI（旧版）" }]
+        : ACP_CLI_OPTIONS, [acpCliCommand]);
     const claudeAuthMode = form.watch("acp_claude_auth_mode") || "claude_settings";
 
     // Keep the probe on the same provider environment while edits are being saved.
     const environmentValues = Object.entries(form.watch()).filter(([key, value]) =>
-        typeof value === "string" && (key.startsWith("acp_env_") || key === "proxy_enabled"
+        typeof value === "string" && (key.startsWith("agent_dir_") || key.startsWith("acp_env_") || key === "proxy_enabled"
             || (isAcpProvider && (key === "acp_claude_auth_mode" || key === "acp_claude_env_vars"))
             || (isClaudeSdkProvider && ["api_key", "endpoint", "base_url"].includes(key))));
     const environmentKey = JSON.stringify(environmentValues);
@@ -277,9 +278,19 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             const { value, revision } = field;
             field.running = true;
             void invoke("update_llm_provider_config", { llmProviderId: id, name: key, value })
-                .then(() => { if (field.revision === revision) field.pending = false; })
+                .then(() => {
+                    if (field.revision !== revision) return;
+                    field.pending = false;
+                    if (key.startsWith("agent_dir_")) form.clearErrors(key);
+                })
                 .catch((error) => {
                     const detail = String(error);
+                    if (key.startsWith("agent_dir_")) {
+                        if (field.revision === revision) {
+                            form.setError(key, { type: "save", message: "目录未保存，仍使用之前的配置。" + detail });
+                        }
+                        return;
+                    }
                     const safeDetail = value ? detail.split(value).join("[已隐藏]") : detail;
                     toast.error(`保存提供商字段 ${key} 失败: ${safeDetail}`);
                 })
@@ -296,7 +307,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                 field.pending = true;
                 fields.set(key, field);
                 if (field.timer) clearTimeout(field.timer);
-                field.timer = setTimeout(() => flush(key), 50);
+                field.timer = setTimeout(() => flush(key), key.startsWith("agent_dir_") ? 450 : 50);
             },
             snapshot: () => new Map(Array.from(fields, ([key, field]) => [key, { revision: field.revision, pending: field.pending }])),
             merge(config: Record<string, string>, snapshot?: Map<string, { revision: number; pending: boolean }>) {
@@ -314,7 +325,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             },
             flushAll() { for (const [key, field] of fields) if (field.timer) flush(key); },
         };
-    }, [id, defaultValues, isClaudeSdkProvider]);
+    }, [id, defaultValues, isClaudeSdkProvider, form]);
     const updateField = useCallback((key: string, value: string) => saves.update(key, value), [saves]);
     useEffect(() => () => saves.flushAll(), [saves]);
 
@@ -351,14 +362,14 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             if (supportsQuota) {
                 const identity = apiType === "antigravity" ? JSON.stringify([id, config.proxy_enabled])
                     : JSON.stringify([id, config.api_key, config.cursor_api_key, config.codex_cli_command,
-                        config.codex_additional_args, config.acp_env_vars, config.acp_working_directory, config.proxy_enabled]);
+                        config.codex_additional_args, config.agent_dir_CODEX_HOME, config.acp_env_vars, config.acp_working_directory, config.proxy_enabled]);
                 if (quotaSettings.current !== identity) {
                     quotaSettings.current = identity;
                     setQuotaRevision(revision => revision + 1);
                 }
             }
             const merged = saves.merge(config, snapshot);
-            form.reset(merged);
+            form.reset(merged, { keepErrors: true });
             setHasApiKey(!!merged.api_key);
             setTags(visibleProviderModels(modelList, apiType).map(toModelTagItem));
             setLoadedId(id);
@@ -680,6 +691,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                         ),
                     },
                 },
+                ...agentDirectories(apiType, acpCliCommand),
                 {
                     key: "codex_approval_policy",
                     config: {
@@ -713,7 +725,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                         type: "custom" as const,
                         label: "环境变量",
                         value: "",
-                        tooltip: "默认复用 ~/.codex 登录态；这里只填写需要覆盖的环境变量",
+                        tooltip: "默认使用所选配置目录，按需填写环境变量",
                         customRender: (field: { value?: string; onChange: (value: string) => void }) => (
                             <EnvVarEditor
                                 value={field.value ?? ""}
@@ -764,6 +776,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                         ),
                     },
                 },
+                ...agentDirectories(apiType, acpCliCommand),
                 {
                     key: "claude_permission_mode",
                     config: {
@@ -853,6 +866,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                         tooltip: "选择要使用的 ACP 兼容 CLI 工具",
                     },
                 },
+                ...agentDirectories(apiType, acpCliCommand),
                 {
                     key: "acp_environment",
                     config: {
@@ -874,7 +888,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                                 options: [
                                     {
                                         value: "claude_settings",
-                                        label: "自动读取 ~/.claude/settings.json",
+                                        label: "自动读取配置目录中的 settings.json",
                                         tooltip:
                                             "读取 settings.json 中 env 对象里的环境变量，例如 ANTHROPIC_API_KEY、ANTHROPIC_BASE_URL",
                                     },
@@ -1149,6 +1163,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             config: {
                 type: "custom" as const,
                 label: quotaLabel,
+                ...(apiType === "antigravity" ? { tooltip: "由本机默认 agy 查询，不跟随此提供商的配置目录或环境变量。" } : {}),
                 value: "",
                 customRender: () => (
                     <ProviderQuota

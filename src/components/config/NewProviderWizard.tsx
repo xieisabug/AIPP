@@ -1,3 +1,4 @@
+import { agentDirectories, saveOpenCodeDirectories } from "./agentDirectories";
 import { checkAgent, loginAgent, type Provider } from "@/components/onboarding/onboardingService";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -126,7 +127,11 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
     const [suiteError, setSuiteError] = useState<string | null>(null);
     // 本地智能体写入新提供商的设置；初值与详情页表单默认值一致，读到智能体自身配置后覆盖
     const [localValues, setLocalValues] = useState<Record<string, string>>(LOCAL_DEFAULT_VALUES);
-    const [defaultsByType, setDefaultsByType] = useState<Record<string, DefaultsState>>({});
+    const [localDefaults, setLocalDefaults] = useState<DefaultsState>();
+    const localType = apiType?.value ?? "";
+    const directoryKey = agentDirectories(localType, localValues.acp_cli_command)[0]?.key;
+    const configDir = directoryKey ? localValues[directoryKey]?.trim() : undefined;
+    const readingDefaults = LOCAL_AGENT_DEFAULTS_READABLE.has(localType) && localDefaults?.status === "loading";
     // 用户手动改过的设置，读取结果晚到时不覆盖
     const touchedLocalRef = useRef(new Set<string>());
 
@@ -225,24 +230,43 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
         setAgentError(undefined);
         setApiType(type);
         setStep(2);
-        if (LOCAL_AGENT_DEFAULTS_READABLE.has(type.value) && !defaultsByType[type.value]) {
-            setDefaultsByType((prev) => ({ ...prev, [type.value]: { status: "loading" } }));
-            invoke<LocalAgentDefaults>("read_local_agent_defaults", { apiType: type.value })
-                .then((defaults) => {
-                    setDefaultsByType((prev) => ({ ...prev, [type.value]: { status: "done", defaults } }));
-                    setLocalValues((prev) => {
-                        const next = { ...prev };
-                        for (const [key, value] of Object.entries(defaults.settings)) {
-                            if (!touchedLocalRef.current.has(key)) next[key] = value;
-                        }
-                        return next;
-                    });
-                })
-                .catch((error) => {
-                    setDefaultsByType((prev) => ({ ...prev, [type.value]: { status: "error", message: String(error) } }));
-                });
+    }, [busy, deleteDraft, name, endpoint, otherNames, isVertex, vertexDrafts, apiType]);
+
+    useEffect(() => {
+        if (!LOCAL_AGENT_DEFAULTS_READABLE.has(localType)) {
+            setLocalDefaults(undefined);
+            return;
         }
-    }, [busy, deleteDraft, name, endpoint, otherNames, defaultsByType, isVertex, vertexDrafts, apiType]);
+        let active = true;
+        setLocalDefaults({ status: "loading" });
+        const applyDefaults = (settings: Record<string, string>) => {
+            setLocalValues(prev => {
+                const next = { ...prev };
+                for (const key of LOCAL_SETTING_KEYS[localType] ?? []) {
+                    if (!touchedLocalRef.current.has(key)) next[key] = settings[key] ?? LOCAL_DEFAULT_VALUES[key];
+                }
+                return next;
+            });
+        };
+        const load = async () => {
+            try {
+                const defaults = await invoke<LocalAgentDefaults>("read_local_agent_defaults", {
+                    apiType: localType, ...(configDir ? { configDir } : {}),
+                });
+                if (!active) return;
+                setLocalDefaults({ status: "done", defaults });
+                applyDefaults(defaults.settings);
+            } catch (error) {
+                if (!active) return;
+                setLocalDefaults({ status: "error", message: String(error) });
+                // Do not retain approval or sandbox defaults from another directory.
+                applyDefaults({});
+            }
+        };
+        const timer = configDir ? setTimeout(load, 300) : undefined;
+        if (!timer) void load();
+        return () => { active = false; clearTimeout(timer); };
+    }, [localType, configDir]);
 
     // ACP 默认选中第一个已安装的 CLI
     useEffect(() => {
@@ -252,9 +276,14 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
     }, [detection.acpClis]);
 
     const changeLocalValue = useCallback((key: string, value: string) => {
+        if (key.startsWith("agent_dir_") && key === directoryKey) {
+            for (const setting of LOCAL_SETTING_KEYS[localType] ?? []) {
+                if (setting !== "acp_cli_command") touchedLocalRef.current.delete(setting);
+            }
+        }
         touchedLocalRef.current.add(key);
         setLocalValues((prev) => ({ ...prev, [key]: value }));
-    }, []);
+    }, [directoryKey, localType]);
 
     const loadModels = useCallback(async (providerId: number, keepSelected: ReadonlySet<string>) => {
         const seq = ++fetchSeqRef.current;
@@ -288,6 +317,14 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
         else if (type.kind === "http" && !type.noEndpoint) await write("endpoint", endpoint.trim());
         await write("proxy_enabled", proxyConfigured && proxyEnabled ? "true" : "false");
         if (type.kind === "http" && type.value !== "vertex") await write("api_key", apiKey.trim());
+        const dirs = agentDirectories(type.value, localValues.acp_cli_command);
+        if (type.value === "opencode") {
+            if (dirs.some(({ key }) => key in localValues)) await saveOpenCodeDirectories(id, localValues);
+        } else {
+            for (const { key } of dirs) {
+                if (key in localValues) await write(key, localValues[key].trim());
+            }
+        }
         for (const key of LOCAL_SETTING_KEYS[type.value] ?? []) {
             const value = localValues[key]?.trim();
             if (value || (embedded && key in localValues)) await write(key, value ?? "");
@@ -332,7 +369,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
     }, [name, apiKey, endpoint, vault, onClose]);
 
     const submitConnection = useCallback(async () => {
-        if (!apiType || busy) return;
+        if (!apiType || busy || readingDefaults) return;
         setVertexError("");
         const error = newProviderNameError(name, otherNames);
         if (error) {
@@ -377,7 +414,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
         } finally {
             setBusy(false);
         }
-    }, [apiType, busy, name, otherNames, isHttp, embedded, endpointStatus.kind, saveConnection, enableProvider, models, loadModels, apiKey, isVertex, vertex]);
+    }, [apiType, busy, readingDefaults, name, otherNames, isHttp, embedded, endpointStatus.kind, saveConnection, enableProvider, models, loadModels, apiKey, isVertex, vertex]);
 
     const selectedCount = models.filter((model) => model.is_selected).length + customCodes.length;
     const finishDisabled = busy || fetchState.status === "loading" || (!finishedRef.current && selectedCount === 0);
@@ -644,7 +681,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                                 apiType={apiType}
                                 status={detection.statuses[apiType.value]}
                                 acpClis={detection.acpClis}
-                                defaults={defaultsByType[apiType.value]}
+                                defaults={localDefaults}
                                 values={localValues}
                                 onChange={changeLocalValue}
                             />
@@ -851,7 +888,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                             </span>
                         )}
                         {step === 2 ? (
-                            <Button type="button" className="min-h-11 px-5 sm:min-h-9" disabled={busy || (apiType?.value === "moss" && !apiKey.trim())} onClick={() => void submitConnection()}>
+                            <Button type="button" className="min-h-11 px-5 sm:min-h-9" disabled={busy || readingDefaults || (apiType?.value === "moss" && !apiKey.trim())} onClick={() => void submitConnection()}>
                                 {busy && <Loader2 className="h-4 w-4 animate-spin" />}
                                 {busy && embedded && apiType?.kind === "local" ? "正在验证智能体…" : isHttp && embedded !== "lie_flat" ? "下一步" : "完成"}
                             </Button>

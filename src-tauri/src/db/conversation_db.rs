@@ -2218,6 +2218,7 @@ pub(crate) fn ensure_agent_session_table(conn: &Connection) -> rusqlite::Result<
     // NULL means historical ownership is unknown. Never infer an owner from
     // the conversation's current assistant/provider configuration during migration.
     ensure_column_exists(conn, "acp_session", "provider_instance_id", "INTEGER")?;
+    ensure_column_exists(conn, "acp_session", "directory_scope", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column_exists(conn, "acp_session", "next_permissions", "TEXT NOT NULL DEFAULT '{}'")?;
     Ok(())
 }
@@ -2736,9 +2737,10 @@ impl ConversationDatabase {
         conversation_id: i64,
         agent_kind: &str,
         instance_id: Option<i64>,
+        directory_scope: &str,
     ) -> Result<Option<String>, AppError> {
         let conn = self.get_connection().map_err(AppError::from)?;
-        Self::get_agent_session_id_for_instance_with_conn(&conn, conversation_id, agent_kind, instance_id)
+        Self::get_agent_session_id_for_instance_with_conn(&conn, conversation_id, agent_kind, instance_id, directory_scope)
     }
 
     pub(crate) fn get_agent_session_id_for_instance_with_conn(
@@ -2746,11 +2748,12 @@ impl ConversationDatabase {
         conversation_id: i64,
         agent_kind: &str,
         instance_id: Option<i64>,
+        directory_scope: &str,
     ) -> Result<Option<String>, AppError> {
         let row: Option<(String, Option<i64>)> = conn.query_row(
             "SELECT session_id, provider_instance_id FROM acp_session
-             WHERE conversation_id = ?1 AND agent_kind = ?2",
-            params![conversation_id, agent_kind],
+             WHERE conversation_id = ?1 AND agent_kind = ?2 AND directory_scope = ?3",
+            params![conversation_id, agent_kind, directory_scope],
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional().map_err(AppError::from)?;
         match row {
@@ -2782,7 +2785,7 @@ impl ConversationDatabase {
         agent_kind: &str,
         session_id: &str,
     ) -> Result<(), AppError> {
-        self.upsert_agent_session_id_for_instance(conversation_id, agent_kind, None, session_id)
+        self.upsert_agent_session_id_for_instance(conversation_id, agent_kind, None, session_id, "")
     }
 
     /// Keep the existing latest-session mapping per conversation/driver. A
@@ -2795,10 +2798,11 @@ impl ConversationDatabase {
         agent_kind: &str,
         instance_id: Option<i64>,
         session_id: &str,
+        directory_scope: &str,
     ) -> Result<(), AppError> {
         self.with_write_connection(|conn| {
             Self::upsert_agent_session_id_for_instance_with_conn(
-                conn, conversation_id, agent_kind, instance_id, session_id,
+                conn, conversation_id, agent_kind, instance_id, session_id, directory_scope,
             )
         })
     }
@@ -2809,19 +2813,22 @@ impl ConversationDatabase {
         agent_kind: &str,
         instance_id: Option<i64>,
         session_id: &str,
+        directory_scope: &str,
     ) -> Result<(), AppError> {
         let changed = conn.execute(
-            "INSERT INTO acp_session (conversation_id, agent_kind, provider_instance_id, session_id, updated_time)
-             VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)
+            "INSERT INTO acp_session (conversation_id, agent_kind, provider_instance_id, session_id, directory_scope, updated_time)
+             VALUES (?1, ?2, ?3, ?4, ?5, CURRENT_TIMESTAMP)
              ON CONFLICT(conversation_id, agent_kind)
              DO UPDATE SET session_id = excluded.session_id,
                            next_permissions = CASE WHEN acp_session.session_id = excluded.session_id
                                AND acp_session.provider_instance_id IS excluded.provider_instance_id
+                               AND acp_session.directory_scope = excluded.directory_scope
                                THEN acp_session.next_permissions ELSE '{}' END,
+                           directory_scope = excluded.directory_scope,
                            provider_instance_id = excluded.provider_instance_id,
                            updated_time = CURRENT_TIMESTAMP
              WHERE excluded.provider_instance_id IS NOT NULL OR acp_session.provider_instance_id IS NULL",
-            params![conversation_id, agent_kind, instance_id, session_id],
+            params![conversation_id, agent_kind, instance_id, session_id, directory_scope],
         ).map_err(AppError::from)?;
         if changed == 0 {
             return Err(AppError::ProviderError(format!(

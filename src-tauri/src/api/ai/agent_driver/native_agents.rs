@@ -59,7 +59,7 @@ impl AgentDriver for NativeDriver {
     fn matches_provider(&self, api_type: &str, _: &[LLMProviderConfig]) -> bool { api_type == self.0 }
     fn config_schema(&self) -> Vec<AgentConfigField> {
         ["agent_node_command", "agent_cli_command", "agent_sdk_directory", "acp_working_directory", "acp_env_vars",
-            "antigravity_runtime", "antigravity_harness", "antigravity_auth_method", "antigravity_api_key", "kiro_agent", "kiro_effort", "cursor_api_key",
+            "antigravity_runtime", "antigravity_harness", "kiro_agent", "kiro_effort", "cursor_api_key",
             "pi_approval", "kiro_autopilot", "antigravity_mode", "antigravity_effort", "cursor_auto_review", "opencode_permission", "tool_review_mode"]
             .iter().map(|name| AgentConfigField { name: name.to_string(), required: false, value_type: AgentConfigValueType::String })
             .chain(std::iter::once(AgentConfigField { name: "proxy_enabled".into(), required: false, value_type: AgentConfigValueType::Boolean })).collect()
@@ -107,6 +107,7 @@ enum PermissionReview { Manual, Model, Unattended }
 
 #[derive(Clone)]
 pub(crate) struct NativeConfig {
+    directory_scope: String,
     node: String, pub cwd: PathBuf, env: HashMap<String, String>, wire: Value,
     review: PermissionReview,
 }
@@ -122,7 +123,7 @@ impl NativeConfig {
             if self.wire[key].is_null() { self.wire[key] = json!(default); }
         }
         if self.review != PermissionReview::Unattended {
-            let selections = super::next_permissions::read(conn, cid, driver, Some(provider), None)?;
+            let selections = super::next_permissions::read_scoped(conn, cid, driver, Some(provider), None, Some(&self.directory_scope))?;
             self.apply_next_permissions(driver, selections)?;
         }
         Ok(())
@@ -184,9 +185,6 @@ impl NativeConfig {
     }
 }
 pub(crate) fn configure_instance(app: &tauri::AppHandle, provider_id: i64, driver: &str, config: &mut NativeConfig) -> Result<(), AppError> {
-    if driver == "antigravity" {
-        config.wire["profile"] = json!(app.path().app_data_dir().map_err(error)?.join("agent-profiles").join("antigravity").join(provider_id.to_string()));
-    }
     if driver == "cursor" {
         config.wire["auth_store"] = json!(auth::cursor_auth_store(app, provider_id)?);
         let managed = env::managed_sdk_directory(app).map_err(error)?;
@@ -220,6 +218,7 @@ pub(crate) fn agent_environment(models: &[AssistantModelConfig], providers: &[LL
         .chain(models.iter().filter(|c|c.name == "acp_env_vars").filter_map(|c|c.value.as_deref())) {
         env.extend(parse_environment(raw)?);
     }
+    crate::api::local_agent_dirs::apply(&mut env, providers, crate::api::local_agent_dirs::NATIVE)?;
     with_node_on_path(node, &mut env, std::env::var_os("PATH"), false);
     Ok(env)
 }
@@ -246,20 +245,22 @@ pub(crate) fn configuration(models: &[AssistantModelConfig], providers: &[LLMPro
 }
 
 fn configuration_with_review_default(models: &[AssistantModelConfig], providers: &[LLMProviderConfig], model: Option<String>, review_model_configured: bool) -> Result<NativeConfig, AppError> {
+    if setting(&[], providers, crate::api::local_agent_dirs::AGY_PENDING).is_some() {
+        return Err(error(crate::api::local_agent_dirs::AGY_NOTICE));
+    }
     let get = |key: &str| setting(models, providers, key);
     let cwd = crate::api::ai::working_directory::from_configs(models, providers, true)?;
     if !cwd.is_dir() { return Err(error(format!("Agent working directory does not exist: {}", cwd.display()))); }
     let node = get("agent_node_command").map(|value| value.trim().to_string()).unwrap_or_else(|| "node".into());
-    let mut env = agent_environment(models, providers, &node)?;
+    let env = agent_environment(models, providers, &node)?;
     if setting(&[], providers, "acp_additional_args").is_some() {
         return Err(error("此通道不支持提供商级 acp_additional_args，请在助手的「参数与高级」中设置启动参数"));
     }
-    if let Some(key) = get("antigravity_api_key") { env.insert("AIPP_ANTIGRAVITY_API_KEY".into(), key); }
     let mode = setting(models, &[], "tool_review_mode").or_else(|| setting(&[], providers, "tool_review_mode"));
     let review = crate::mcp::tool_review::agent_permission_uses_model(mode.as_deref(), review_model_configured);
     let wire = json!({ "cwd": cwd, "command": get("agent_cli_command"), "sdk_directory": get("agent_sdk_directory"), "model": model,
-        "runtime": get("antigravity_runtime"), "harness": get("antigravity_harness"), "auth_method": get("antigravity_auth_method"),
-        "auth_key": get("antigravity_api_key"), "kiro_agent": get("kiro_agent"), "kiro_effort": get("kiro_effort"),
+        "runtime": get("antigravity_runtime"), "harness": get("antigravity_harness"),
+        "kiro_agent": get("kiro_agent"), "kiro_effort": get("kiro_effort"),
         "antigravity_effort": setting(models, &[], "antigravity_effort"),
         "pi_approval": get("pi_approval"), "kiro_autopilot": get("kiro_autopilot"), "antigravity_mode": get("antigravity_mode"),
         "cursor_auto_review": setting(models, &[], "cursor_auto_review"),
@@ -267,7 +268,8 @@ fn configuration_with_review_default(models: &[AssistantModelConfig], providers:
         // Part of the session signature, so changing the review mode restarts the native session.
         "aipp_review": review });
     let review = if review { PermissionReview::Model } else { PermissionReview::Manual };
-    Ok(NativeConfig { node, cwd, env, wire, review })
+    let directory_scope = crate::api::local_agent_dirs::session_scope(providers, &env, crate::api::local_agent_dirs::NATIVE);
+    Ok(NativeConfig { directory_scope, node, cwd, env, wire, review })
 }
 
 struct Prepared {
@@ -327,6 +329,12 @@ impl PreparedAgentSession for Prepared {
         let key = (self.driver.0, cid);
         // Include assistant/model/MCP selections as well as provider configuration.
         let mut signature_wire = self.config.wire.clone();
+        // The provider gate serializes refresh with acquisition. A successful
+        // refresh invalidates reuse without interrupting an in-flight prompt.
+        if self.driver.0 == "antigravity" {
+            let ticket = catalog::Catalog::open(&app, self.instance.provider_id, &self.config).map_err(error)?;
+            signature_wire["catalog_generation"] = json!(ticket.generation);
+        }
         let live_permission = self.config.live_permission(self.driver.0, &mut signature_wire);
         if let Some(env) = signature_wire["mcp"]["env"].as_object_mut() {
             env.remove(crate::acp_mcp_bridge::ACP_MCP_PROXY_TOKEN_ENV);
@@ -355,7 +363,7 @@ impl PreparedAgentSession for Prepared {
             }
         }
         sessions().lock().await.remove(&key);
-        let session = db.get_agent_session_id_for_instance(cid, self.driver.0, Some(self.instance.provider_id))?;
+        let session = db.get_agent_session_id_for_instance(cid, self.driver.0, Some(self.instance.provider_id), &self.config.directory_scope)?;
         let run_id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::unbounded_channel();
         let busy = Arc::new(AtomicBool::new(false));
@@ -533,7 +541,7 @@ impl ActiveTurn {
         snapshot: &Mutex<Value>, native_session: &str) -> Result<(), String> {
         identity.response_message_id = Some(self.id);
         identity.turn_id = Some(self.wire_turn.clone());
-        super::persistence::persist_session_id(app, identity, identity.run_id.as_deref(), native_session)?;
+        super::persistence::persist_session_id(app, identity, identity.run_id.as_deref(), native_session, &prepared.config.directory_scope)?;
         self._mcp_prompt = prepared.mcp_scope.as_ref().map(|scope| scope.begin_prompt(self.id)).transpose()?;
         {
             let mut state = snapshot.lock().unwrap();

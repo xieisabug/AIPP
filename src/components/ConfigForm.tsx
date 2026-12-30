@@ -1,11 +1,11 @@
 import { ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
 import OptionalConfigSection from "./config/OptionalConfigSection";
 import React, { useState, useEffect, useRef, useMemo } from "react";
-import { Control, Controller, SubmitHandler, UseFormReturn } from "react-hook-form";
+import { Control, SubmitHandler, UseFormReturn } from "react-hook-form";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
 import { Copy, Trash2, CircleHelp, ChevronDown, ChevronRight, Edit3, MoreHorizontal } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card";
-import { Form, FormControl, FormItem, FormLabel, FormMessage } from "./ui/form";
+import { Form, FormField, FormControl, FormItem, FormLabel, FormMessage } from "./ui/form";
 import { Button } from "./ui/button";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 import { Input } from "./ui/input";
@@ -420,7 +420,7 @@ export const ConfigFormField = ({ field, name, control, data, assistantConfigApi
     };
 
     return (
-        <Controller
+        <FormField
             control={control}
             name={name}
             render={({ field: fieldRenderData }: { field: any }) => (

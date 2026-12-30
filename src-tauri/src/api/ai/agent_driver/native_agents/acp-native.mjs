@@ -3,67 +3,38 @@
 import { PassThrough } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { isDeepStrictEqual } from 'node:util';
-import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { RequestRejected, deadline, jsonLines, launch, permissionOption, stopChild, thinkingStream, readableResult } from './common.mjs';
 
 const AUTH_PREFIX = 'Open the following link to authenticate the ACP server: ';
 const AUTH_MARKER = '__AIPP_ANTIGRAVITY_AUTH_URL__';
 class AuthenticationRequired extends Error {}
-const AUTH_KEYS = new Set(['AIPP_ANTIGRAVITY_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS',
-  'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_CLOUD_QUOTA_PROJECT',
-  'GOOGLE_GENAI_USE_VERTEXAI', 'GCLOUD_PROJECT', 'CLOUDSDK_CORE_PROJECT', 'AGY_ACP_CCPA_PROJECT',
-  'AGY_ACP_ENABLE_OAUTH', 'GEMINI_HOME', 'AGY_ACP_FORCE_FILE_STORAGE', 'ANTIGRAVITY_HARNESS_PATH',
-  'BROWSER', 'PYTHONUNBUFFERED', 'CHROME_CRASHPAD_PIPE_NAME']);
-
-export function authorizationUrl(value) {
-  if (typeof value !== 'string' || value.length > 16384 || /\s/.test(value)) throw new Error('Invalid Antigravity authorization URL');
-  const url = new URL(value);
-  const redirect = url.searchParams.get('redirect_uri');
-  const state = url.searchParams.get('state');
-  if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth'
-    || url.username || url.password || url.hash || !state || state.length > 512
-    || ['state', 'redirect_uri', 'response_type'].some(key => url.searchParams.getAll(key).length !== 1)
-    || url.searchParams.get('response_type') !== 'code'
-    || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/.test(redirect ?? '')
-    || Number(new URL(redirect).port) < 1024) throw new Error('Invalid Antigravity authorization URL');
-  return value;
-}
-
 // The CLI implements full auto-approval at process startup. Standalone ACP uses
-// the session modes it advertises. Account operations never need this flag.
+// the session modes it advertises. Probes never need this flag.
 function cliAutoApproval(config) {
   return (config.runtime || 'cli') === 'cli' && config.antigravity_mode === 'yolo'
-    && !config.probe && !config.login && !config.logout;
+    && !config.probe;
 }
 
-export async function antigravityLaunch(config, environment = process.env, fs = { mkdir, mkdtemp, writeFile, rm }) {
-  if (!config.profile || !isAbsolute(config.profile)) throw new Error('Antigravity requires an absolute per-provider account directory');
-  const method = config.auth_method || 'oauth-personal';
-  if (!['oauth-personal', 'gemini-api-key'].includes(method)) throw new Error(`Unsupported Antigravity authentication method: ${method}`);
-  if (method === 'gemini-api-key' && !config.auth_key) throw new Error('Antigravity Gemini API key is missing');
+export async function antigravityLaunch(config, environment = process.env) {
   const runtime = config.runtime || 'cli';
   if (!['cli', 'standalone'].includes(runtime)) throw new Error(`Unsupported Antigravity runtime: ${runtime}`);
   if (runtime === 'standalone' && (!config.harness || !isAbsolute(config.harness))) throw new Error('Standalone Antigravity requires the matching localharness_external absolute path');
-  const directory = join(config.profile, 'antigravity-acp');
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  await fs.writeFile(join(directory, 'settings.json'), JSON.stringify({ auth: { type: method } }), { mode: 0o600 });
-  const env = Object.fromEntries(Object.entries(environment).filter(([key]) => !AUTH_KEYS.has(key.toUpperCase())));
+  const env = { ...environment };
+  // Only suppress interactive login. The runtime owns settings and credentials.
   const browser = [process.execPath, fileURLToPath(new URL('./auth-browser.mjs', import.meta.url))].map(path => {
     if (/["\r\n%]/.test(path) || path.includes(process.platform === 'win32' ? ';' : ':')) throw new Error('Antigravity browser helper path cannot be quoted safely');
     return `"${path.replaceAll('\\', '/')}"`;
   }).join(' ');
-  const temporary = await fs.mkdtemp(join(config.temp_root || directory, 'antigravity-run-'));
-  Object.assign(env, { GEMINI_HOME: config.profile, AGY_ACP_FORCE_FILE_STORAGE: '1',
-    PYTHONUNBUFFERED: '1', BROWSER: `${browser} "%s"`, TEMP: temporary, TMP: temporary, TMPDIR: temporary });
-  if (method === 'gemini-api-key') env.GEMINI_API_KEY = config.auth_key;
+  env.BROWSER = browser + ' "%s"';
   if (runtime === 'standalone') env.ANTIGRAVITY_HARNESS_PATH = config.harness;
   const args = runtime === 'cli' ? ['acp'] : process.platform === 'linux' ? ['--uid='] : [];
+  if (runtime === 'cli' && env.GEMINI_HOME) args.push('--gemini-dir', env.GEMINI_HOME);
   if (cliAutoApproval(config)) args.push('--dangerously-skip-permissions');
-  if (!config.probe && !config.login && !config.logout) args.push(...(config.additionalArgs ?? []));
+  if (!config.probe) args.push(...(config.additionalArgs ?? []));
   return { command: config.command || (runtime === 'cli' ? 'agy' : 'antigravity-acp'), args, env,
-    cleanup: () => fs.rm(temporary, { recursive: true, force: true }) };
+    cleanup: async () => {} };
 }
 
 const choices = option => (option?.options ?? []).flatMap(entry => 'value' in entry ? [entry] : entry.options ?? []);
@@ -228,19 +199,13 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
     }
     approvals.clear();
   };
-  const onAuth = raw => {
-    const url = authorizationUrl(raw);
-    if (!config.login) throw new AuthenticationRequired('Antigravity 尚未登录或登录已过期，请在提供商设置中点击“登录 Antigravity”');
-    emit({ type: 'auth_url', url });
-  };
-  // Antigravity emits a non-JSON sign-in line on stdout and a browser helper
-  // marker on stderr. Neither authorization URLs nor tokens enter diagnostics.
+  // Keep login URLs out of protocol messages and diagnostics.
+  const authRequired = () => new AuthenticationRequired('Antigravity 需要认证。请在所选配置目录下运行 agy 完成登录或配置凭据，再刷新模型。');
   const filter = (stream, protocol) => {
     const decoder = new StringDecoder('utf8'); let buffer = '';
     const line = value => {
       try {
-        if (driver === 'antigravity' && value.startsWith(AUTH_PREFIX)) onAuth(value.slice(AUTH_PREFIX.length));
-        else if (driver === 'antigravity' && value.startsWith(AUTH_MARKER)) onAuth(JSON.parse(value.slice(AUTH_MARKER.length)));
+        if (driver === 'antigravity' && (value.startsWith(AUTH_PREFIX) || value.startsWith(AUTH_MARKER))) throw authRequired();
         else if (protocol) protocol.write(`${value}\n`);
         else process.stderr.write(`${value}\n`);
       } catch (error) { fail(error); }
@@ -344,7 +309,7 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
     if (!waiter) return;
     pending.delete(String(frame.id));
     if (driver === 'antigravity' && waiter.method === 'authenticate' && frame.error?.code === -32000) {
-      waiter.reject(new AuthenticationRequired(`Antigravity 需要登录：${frame.error.message} (code=-32000)`));
+      waiter.reject(authRequired());
     } else if (typeof frame.error?.message === 'string') waiter.reject(new RequestRejected(`${driver} ${waiter.method}: ${frame.error.message} (code=${frame.error.code}, data=${JSON.stringify(frame.error.data ?? null)})`));
     else if ('result' in frame) waiter.resolve(frame.result);
     else waiter.reject(new Error(`${driver} ${waiter.method} response omitted result/error`));
@@ -420,17 +385,14 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
     const init = await request('initialize', { protocolVersion: 1, clientInfo: { name: 'aipp', title: 'AIPP', version: '0.4.3' },
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
     if (init.protocolVersion !== 1) throw new Error(`${driver} incompatible ACP protocol version: ${init.protocolVersion}`);
-    if (config.logout && driver === 'antigravity') {
-      if (!init.agentCapabilities?.auth?.logout) throw new Error('当前 Antigravity 版本不支持原生退出登录');
-      await request('logout', {});
-      return { close };
+    if (driver === 'antigravity' && init.authMethods?.length) {
+      // ACP still negotiates the method. Only the runtime loads its saved credentials.
+      const method = plan.env.GOOGLE_GENAI_USE_VERTEXAI === 'true' ? 'agent-platform'
+        : plan.env.GEMINI_API_KEY || plan.env.GOOGLE_API_KEY ? 'gemini-api-key' : 'oauth-personal';
+      if (!init.authMethods.some(item => item.id === method)) throw new Error('Antigravity does not advertise authentication method ' + method);
+      await request('authenticate', { methodId: method }, 30000);
     }
-    if (driver === 'antigravity') {
-      const method = config.auth_method || 'oauth-personal';
-      if (!init.authMethods?.some(item => item.id === method)) throw new Error(`Antigravity does not advertise authentication method ${method}`);
-      await request('authenticate', { methodId: method }, config.login ? 300000 : 30000);
-    }
-    if (config.login || (driver === 'antigravity' && config.probe)) {
+    if (driver === 'antigravity' && config.probe) {
       return { close, async models() {
         const result = await request('session/new', { cwd: config.cwd, mcpServers: [] });
         return sessionModels(result.configOptions, result.models);
@@ -608,16 +570,4 @@ export async function openAcpNative(driver, config, emit, dependencies = {}) {
       }, close,
     };
   } catch (error) { await close(); throw error; }
-}
-
-// Check the configured runtime's existing sign-in without opening a session.
-export async function antigravitySignedIn(config, dependencies) {
-  try {
-    const agent = await openAcpNative('antigravity', { ...config, probe: true, login: false }, () => {}, dependencies);
-    await agent.close();
-    return true;
-  } catch (error) {
-    if (error instanceof AuthenticationRequired) return false;
-    throw error;
-  }
 }

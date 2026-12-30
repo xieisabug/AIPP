@@ -245,6 +245,10 @@ pub async fn get_llm_provider_config(
     let configs = db.get_llm_provider_config(id).map_err(|e| e.to_string())?;
     let mut result = Vec::new();
     for config in configs {
+        // Retired agy settings stay on disk. Never send a legacy credential back to the form.
+        if matches!(config.name.as_str(), "antigravity_api_key" | "antigravity_auth_method") {
+            continue;
+        }
         result.push(LlmProviderConfig {
             id: config.id,
             name: config.name,
@@ -258,6 +262,16 @@ pub async fn get_llm_provider_config(
 }
 
 #[tauri::command]
+pub async fn save_opencode_directories(
+    app_handle: tauri::AppHandle, llm_provider_id: i64, directories: HashMap<String, String>,
+) -> Result<(), String> {
+    let db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    super::local_agent_dirs::save_opencode(&db, llm_provider_id, &directories)?;
+    emit_llm_provider_changed(&app_handle);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn update_llm_provider_config(
     app_handle: tauri::AppHandle,
     llm_provider_id: i64,
@@ -265,6 +279,15 @@ pub async fn update_llm_provider_config(
     value: String,
 ) -> Result<(), String> {
     let db = LLMDatabase::new(&app_handle).map_err(|e| e.to_string())?;
+    if name == super::local_agent_dirs::AGY_PENDING {
+        return Err("请通过提供商设置验证 agy 外部配置".into());
+    }
+    if let Some(key) = name.strip_prefix("agent_dir_") {
+        if super::local_agent_dirs::XDG.contains(&key) {
+            return Err("请一起保存 OpenCode 的四个目录".into());
+        }
+        if !value.trim().is_empty() { super::local_agent_dirs::directory(key, &value)?; }
+    }
     if name == "vertex_connection" {
         let connection: vertex::Connection = serde_json::from_str(&value)
             .map_err(|_| "Vertex AI 连接配置格式有误")?;

@@ -29,7 +29,7 @@ pub struct DefaultInfo {
 
 struct Locations {
     home: PathBuf,
-    claude_config_dir: Option<PathBuf>,
+    config_dir: Option<PathBuf>,
 }
 
 impl Locations {
@@ -42,33 +42,29 @@ impl Locations {
 }
 
 #[tauri::command]
-pub async fn read_local_agent_defaults(api_type: String) -> Result<LocalAgentDefaults, String> {
+pub async fn read_local_agent_defaults(api_type: String, config_dir: Option<String>) -> Result<LocalAgentDefaults, String> {
     let home = dirs::home_dir().ok_or("无法确定用户主目录，不能读取智能体的默认配置")?;
-    let locations = Locations {
-        home,
-        claude_config_dir: std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()).map(PathBuf::from),
-    };
-    let label = api_type.clone();
-    tokio::task::spawn_blocking(move || read_defaults(&api_type, &locations))
-        .await
-        .map_err(|e| format!("读取本地智能体 {label} 默认配置的任务失败: {e}"))
+    tokio::task::spawn_blocking(move || {
+        let Some(key) = super::local_agent_dirs::variable(&api_type) else { return Ok(LocalAgentDefaults::default()) };
+        let config_dir = match config_dir.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            Some(value) => Some(super::local_agent_dirs::directory(key, value)?),
+            None if key == "CODEX_HOME" && home.join(".codex").exists() => None,
+            None => std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from),
+        };
+        Ok(read_defaults(&api_type, &Locations { home, config_dir }))
+    }).await.map_err(|e| format!("读取本地智能体默认配置的任务失败: {e}"))?
 }
 
 fn read_defaults(api_type: &str, locations: &Locations) -> LocalAgentDefaults {
-    let home = &locations.home;
-    let candidates: Vec<PathBuf> = match api_type {
-        // AIPP 启动 Codex 时把 CODEX_HOME 指向 ~/.codex（codex_app_server.rs）
-        "codex_app_server" => vec![home.join(".codex").join("config.toml")],
-        "claude_sdk" => vec![locations
-            .claude_config_dir
-            .clone()
-            .unwrap_or_else(|| home.join(".claude"))
-            .join("settings.json")],
-        "kiro" => vec![home.join(".kiro").join("settings").join("cli.json")],
-        "pi" => vec![home.join(".pi").join("agent").join("settings.json")],
+    let dir = |default: &str| locations.config_dir.clone().unwrap_or_else(|| locations.home.join(default));
+    let candidates = match api_type {
+        "codex_app_server" => vec![dir(".codex").join("config.toml")],
+        "claude_sdk" => vec![dir(".claude").join("settings.json")],
+        "kiro" => vec![dir(".kiro").join("settings").join("cli.json")],
+        "pi" => vec![dir(".pi/agent").join("settings.json")],
         "opencode" => {
-            let dir = home.join(".config").join("opencode");
-            vec![dir.join("opencode.json"), dir.join("opencode.jsonc")]
+            let config = dir(".config").join("opencode");
+            vec![config.join("opencode.json"), config.join("opencode.jsonc")]
         }
         _ => return LocalAgentDefaults::default(),
     };

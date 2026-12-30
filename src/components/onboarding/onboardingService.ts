@@ -186,12 +186,6 @@ export async function createAgentDraft(type: string, name: string, cli?: string)
 export async function checkAgent(provider: Provider, code?: string) {
     const providerId = provider.id;
     const settings = await providerSettings(providerId);
-    if (
-        provider.api_type === "antigravity" &&
-        !(await invoke("get_antigravity_login_status", { providerId, settings }))
-    ) {
-        throw { kind: "login", providerId, message: "请先登录 Antigravity" };
-    }
     if (provider.api_type === "cursor") {
         const env = await invoke<NativeAgentEnvironment>("detect_native_agent_environment", {
             driver: "cursor",
@@ -204,11 +198,12 @@ export async function checkAgent(provider: Provider, code?: string) {
     return invoke<string[]>("check_onboarding_agent", { providerId, model });
 }
 export async function loginAgent(provider: Provider) {
+    if (provider.api_type !== "cursor") throw new Error("请在智能体中完成登录后重新检测");
     const onUrl = new Channel<string>();
     onUrl.onmessage = (url) => {
         void openUrl(url);
     };
-    await invoke(provider.api_type === "cursor" ? "login_cursor" : "login_antigravity", {
+    await invoke("login_cursor", {
         providerId: provider.id,
         settings: await providerSettings(provider.id),
         onUrl,

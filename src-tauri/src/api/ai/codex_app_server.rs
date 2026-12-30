@@ -60,6 +60,7 @@ mod mcp_startup;
 pub struct CodexAppServerConfig {
     /// Provider-row identity captured when this native runtime is prepared.
     pub instance_id: Option<i64>,
+    pub directory_scope: String,
     pub cli_command: String,
     pub working_directory: PathBuf,
     pub additional_directories: Vec<PathBuf>,
@@ -415,6 +416,7 @@ pub fn extract_codex_app_server_config(
     for raw in [provider_value("acp_env_vars"), model_value("acp_env_vars")].into_iter().flatten() {
         super::acp::merge_acp_env_blob(&mut env_vars, &raw);
     }
+    crate::api::local_agent_dirs::apply(&mut env_vars, provider_configs, &["CODEX_HOME"])?;
     // 审批策略/沙箱模式的默认值与 provider 表单默认值保持一致，
     // 保证存量 provider（从未保存过这两项配置）也能在界面上反显生效值
     let approval_policy = model_value("codex_approval_policy")
@@ -443,6 +445,7 @@ pub fn extract_codex_app_server_config(
     }
     let mut config = CodexAppServerConfig {
         instance_id: None,
+        directory_scope: crate::api::local_agent_dirs::session_scope(provider_configs, &env_vars, &["CODEX_HOME"]),
         cli_command,
         working_directory,
         additional_directories: Vec::new(),
@@ -483,7 +486,7 @@ impl CodexAppServerConfig {
 
 fn codex_signature_with_modes(config: &CodexAppServerConfig, approval: &Option<String>, sandbox: &Option<String>, mode: &Option<String>) -> String {
     serde_json::to_string(&json!({
-        "instance_id": config.instance_id,
+        "directory_scope": config.directory_scope, "instance_id": config.instance_id,
         "cli": config.cli_command,
         "cwd": config.working_directory,
         "additional_dirs": config.additional_directories,
@@ -2624,7 +2627,7 @@ async fn run_session(
     *failure_stage = AgentFailureStage::Persistence;
     let stored_thread = ConversationDatabase::new(&app_handle)
         .map_err(|error| format!("Codex restore database unavailable: {error}"))?
-        .get_agent_session_id_for_instance(conversation_id, CODEX_APP_SERVER_API_TYPE, config.instance_id)
+        .get_agent_session_id_for_instance(conversation_id, CODEX_APP_SERVER_API_TYPE, config.instance_id, &config.directory_scope)
         .map_err(|error| format!("Codex persisted session lookup failed: {error}"))?;
     let mut request_id = 2_u64;
     *failure_stage = AgentFailureStage::Mcp;
@@ -2862,7 +2865,7 @@ async fn run_session(
                     let state = app_handle.state::<crate::CodexSessionState>();
                     let sessions = state.sessions.lock().await;
                     super::agent_driver::persistence::persist_session_id(&app_handle, event_identity,
-                        sessions.get(&conversation_id).map(|entry| entry.run_id.as_str()), &thread_id)?;
+                        sessions.get(&conversation_id).map(|entry| entry.run_id.as_str()), &thread_id, &config.directory_scope)?;
                 }
                 *failure_stage = AgentFailureStage::SendPrompt;
                 request_cancellation.session.turn = native_turn.clone();
@@ -3940,6 +3943,7 @@ mod tests {
     fn codex_test_config() -> CodexAppServerConfig {
         CodexAppServerConfig {
             instance_id: None,
+            directory_scope: String::new(),
             cli_command: "codex".to_string(),
             working_directory: PathBuf::from("/tmp/work"),
             additional_directories: Vec::new(),
