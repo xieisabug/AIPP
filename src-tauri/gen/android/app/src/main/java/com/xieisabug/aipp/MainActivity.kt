@@ -44,7 +44,7 @@ class MainActivity : TauriActivity() {
   private val ipcExecutor = Executors.newSingleThreadExecutor { task ->
     Thread(task, "AippIpc").apply { isDaemon = true }
   }
-  private external fun initCertificateVerifier()
+  private external fun initCertificateVerifier(context: android.content.Context)
 
   fun markWebViewReady() {
     runOnUiThread {
@@ -105,7 +105,7 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     appWebView = webView
     webView.setBackgroundColor(getColor(R.color.splash_background))
-    initCertificateVerifier()
+    initCertificateVerifier(applicationContext)
     super.onWebViewCreate(webView)
     MobileIntentRouter.setOnPendingAdded { notifyWebViewIncomingIntent() }
   }

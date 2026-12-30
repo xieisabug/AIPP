@@ -79,7 +79,7 @@ pub async fn bridge_environments(app: AppHandle) -> Result<Value,String> {
 
 #[cfg(target_os = "android")]
 async fn credential(app: &AppHandle, id: String) -> Result<Value> {
-    use jni::objects::{JString, JValue};
+    use jni_wry::objects::{JString, JValue};
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.get_webview_window("chat_ui").context("手机主窗口不存在")?.with_webview(move |platform| {
         platform.jni_handle().exec(move |env, activity, _| {

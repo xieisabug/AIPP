@@ -704,16 +704,14 @@ fn copy_selection_via_clipboard_fallback() -> Option<String> {
 // before the WebView can dispatch HTTPS commands, including after Activity recreation.
 #[cfg(target_os = "android")]
 #[no_mangle]
-pub extern "system" fn Java_com_xieisabug_aipp_MainActivity_initCertificateVerifier(
-    mut env: jni::JNIEnv,
-    activity: jni::objects::JObject,
+pub extern "system" fn Java_com_xieisabug_aipp_MainActivity_initCertificateVerifier<'local>(
+    mut env: jni::EnvUnowned<'local>,
+    _activity: jni::objects::JObject<'local>,
+    context: jni::objects::JObject<'local>,
 ) {
-    if let Err(error) = rustls_platform_verifier::android::init_with_env(&mut env, activity) {
-        let _ = env.throw_new(
-            "java/lang/IllegalStateException",
-            format!("Android TLS certificate verifier initialization failed: {error}"),
-        );
-    }
+    // The verifier keeps a global reference. Pass the application context across recreations.
+    env.with_env(|env| rustls_platform_verifier::android::init_with_env(env, context))
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>();
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
