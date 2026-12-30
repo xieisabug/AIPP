@@ -86,6 +86,24 @@ describe('AppConnectForm', () => {
         });
         expect(url).toHaveValue(instance);
     });
+    it('should authorize only the specified Metabase instance without requesting a token', async () => {
+        vi.mocked(invoke).mockResolvedValueOnce({ server_id: 44, authorization_url: 'https://team.example.org/authorize' });
+        vi.mocked(openUrl).mockResolvedValueOnce();
+        const instance = 'https://team.example.org/api/metabase-mcp';
+        render(<AppConnectForm app={{ ...app, id: 'metabase',
+            fields: [{ key: 'instance', label: '实例地址', kind: 'metabase_url', required: true }],
+            connection: { transport: 'http', auth: 'oauth', url: 'https://instance.invalid/api/metabase-mcp' },
+        }} onConnected={vi.fn()} />);
+        const input = screen.getByLabelText('实例地址 *');
+        expect(input).toHaveAttribute('type', 'url');
+        expect(input).toHaveValue('');
+        fireEvent.change(input, { target: { value: instance } });
+        fireEvent.click(screen.getByRole('button', { name: '登录并连接' }));
+        await waitFor(() => expect(openUrl).toHaveBeenCalledWith('https://team.example.org/authorize'));
+        expect(invoke).toHaveBeenCalledWith('connect_catalog_app', {
+            request: expect.objectContaining({ app_id: 'metabase', values: { instance } }),
+        });
+    });
     it('should keep failure visible when connection fails', async () => {
         vi.mocked(invoke).mockRejectedValue('安全存储不可用');
         const completed = vi.fn();

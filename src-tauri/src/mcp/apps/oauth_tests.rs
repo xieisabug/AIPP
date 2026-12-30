@@ -68,10 +68,15 @@ async fn provider_with_resource(origin_resource: bool) -> Provider {
                     },
                     "/register" => {
                         let body: serde_json::Value = serde_json::from_slice(&bytes[header_end..header_end+size]).unwrap();
+                        if body["token_endpoint_auth_method"] == "client_secret_post" {
+                            assert!(shared.lock().unwrap().omit_none);
+                            serde_json::json!({"client_id":"dcr-id","client_secret":"issued-secret","token_endpoint_auth_method":"client_secret_post"})
+                        } else {
                         assert_eq!(body["token_endpoint_auth_method"], "none");
                         assert!(body["redirect_uris"][0].as_str().unwrap().starts_with("http://127.0.0.1:"));
                         let mut state = shared.lock().unwrap(); state.registrations += 1;
                         serde_json::json!({"client_id":format!("client-{}",state.registrations),"token_endpoint_auth_method":"none"})
+                        }
                     },
                     "/token" => {
                         if form["grant_type"] == "authorization_code" {
@@ -356,4 +361,29 @@ async fn test_apps_oauth_refresh_uses_the_connection_network_settings() {
     let error = credentials::resolve_with(store, &proxied, "p", &credential.endpoint, 41).await.err().unwrap();
     assert!(error.contains("OAuth 令牌请求失败"), "{error}");
     assert!(!provider.state.lock().unwrap().refreshes.contains_key("refresh-account-p"));
+}
+
+#[tokio::test]
+async fn test_apps_dynamic_secret_stays_out_of_browser_and_is_used_for_refresh() {
+    let provider = provider().await;
+    provider.state.lock().unwrap().omit_none = true;
+    let http = OAuthHttp::loopback();
+    let endpoint = format!("{}/mcp", provider.base);
+    let pending = begin_options(&http, &endpoint, None, &[], None, "dcr_client_secret_post", None, None).await.unwrap();
+    assert!(!pending.url.contains("issued-secret"));
+    let mut callback = reqwest::Url::parse(&pending.redirect).unwrap();
+    callback.query_pairs_mut().append_pair("state", &pending.state).append_pair("code", "sample");
+    let (credential, response) = tokio::join!(finish_with(&http, pending), http.client.get(callback).send());
+    assert!(response.unwrap().status().is_success());
+    let mut credential = credential.unwrap();
+    credential.server_id = 72;
+    let store = Arc::new(MemoryStore::default());
+    store.save("issued", &credential).unwrap();
+    credentials::resolve_with(store.clone(), &http, "issued", &endpoint, 72).await.unwrap();
+    revoke_with(&http, &store.load("issued").unwrap()).await.unwrap();
+    let captured = provider.state.lock().unwrap();
+    assert_eq!(captured.client_auth.len(), 4);
+    for (fields, _) in &captured.client_auth {
+        assert_eq!(fields["client_secret"], "issued-secret");
+    }
 }

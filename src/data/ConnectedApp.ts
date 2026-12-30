@@ -1,7 +1,7 @@
 export interface AppField {
     key: string;
     label: string;
-    kind: 'text' | 'n8n_url' | 'password' | 'select' | 'boolean' | 'number';
+    kind: 'text' | 'n8n_url' | 'metabase_url' | 'password' | 'select' | 'boolean' | 'number';
     required?: boolean;
     secret?: boolean;
     help?: string;

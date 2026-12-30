@@ -156,8 +156,13 @@ pub fn redirect_target(uri: &str) -> Result<reqwest::Url,String> {
 }
 
 pub(super) async fn begin_options(http: &OAuthHttp, endpoint: &str, client_id: Option<&str>, scopes: &[String], expected_resource: Option<&str>, method: &str, secret: Option<&str>, redirect_uri: Option<&str>) -> Result<PendingLogin,String> {
-    if !["none","client_secret_post","client_secret_basic"].contains(&method) {return Err("不支持的 OAuth 客户端认证方式".into());}
-    if method!="none" && (secret.is_none_or(|s|s.is_empty()) || client_id.is_none_or(|s|s.is_empty())) {return Err("机密 OAuth 客户端必须填写自己的 client ID 与 client secret".into());}
+    if !["none","client_secret_post","client_secret_basic","dcr_client_secret_post"].contains(&method) {return Err("不支持的 OAuth 客户端认证方式".into());}
+    let register_secret = method == "dcr_client_secret_post";
+    if register_secret && (client_id.is_some() || secret.is_some()) {
+        return Err("动态注册不能同时使用已配置的客户端凭据".into());
+    }
+    let method = if register_secret { "client_secret_post" } else { method };
+    if !register_secret && method!="none" && (secret.is_none_or(|s|s.is_empty()) || client_id.is_none_or(|s|s.is_empty())) {return Err("机密 OAuth 客户端必须填写自己的 client ID 与 client secret".into());}
     let explicit_resource = expected_resource.is_some();
     let expected_resource = expected_resource.unwrap_or(endpoint);
     if http.endpoint(expected_resource)?.origin() != http.endpoint(endpoint)?.origin() { return Err("OAuth resource 必须与 MCP 服务同源".into()); }
@@ -202,14 +207,22 @@ pub(super) async fn begin_options(http: &OAuthHttp, endpoint: &str, client_id: O
     let redirect_url=redirect_uri.map(redirect_target).transpose()?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1",redirect_url.as_ref().and_then(|u|u.port()).unwrap_or(0))).await.map_err(|e| format!("OAuth 回调监听失败：{e}"))?;
     let redirect = redirect_uri.map(str::to_string).unwrap_or(format!("http://127.0.0.1:{}/oauth/callback", listener.local_addr().map_err(|e| e.to_string())?.port()));
+    let mut client_secret = secret.map(str::to_owned);
     let client_id = if let Some(id) = client_id.filter(|v| !v.trim().is_empty()) { id.to_owned() } else {
         let registration = metadata["registration_endpoint"].as_str().ok_or("服务不支持动态注册，请在应用目录配置已注册的 OAuth client_id")?;
         http.endpoint(registration)?;
         let registered = json(client.post(registration).json(&serde_json::json!({
-            "client_name":"AIPP", "redirect_uris":[redirect], "token_endpoint_auth_method":"none",
+            "client_name":"AIPP", "redirect_uris":[redirect], "token_endpoint_auth_method":method,
             "grant_types":["authorization_code","refresh_token"], "response_types":["code"]
         })).send().await.map_err(|_| "OAuth 客户端注册请求失败")?, "OAuth 客户端注册").await?;
-        if registered["token_endpoint_auth_method"].as_str().is_some_and(|m| m != "none") { return Err("当前连接器仅支持 PKCE 公共客户端，服务要求私密客户端认证".into()); }
+        if registered["token_endpoint_auth_method"].as_str().is_some_and(|m| m != method) {
+            return Err("服务返回的 OAuth 客户端认证方式与请求不符".into());
+        }
+        if register_secret {
+            let issued = registered["client_secret"].as_str().filter(|s| !s.is_empty())
+                .ok_or("OAuth 注册响应缺少 client secret")?;
+            client_secret = Some(issued.to_owned());
+        }
         registered["client_id"].as_str().ok_or("OAuth 注册响应缺少 client_id")?.to_owned()
     };
     let state = random();
@@ -220,7 +233,7 @@ pub(super) async fn begin_options(http: &OAuthHttp, endpoint: &str, client_id: O
         ("state", &state), ("code_challenge", &challenge), ("code_challenge_method", "S256"),
         ("resource", expected_resource), ("scope", &requested_scopes),
     ]);
-    Ok(PendingLogin { client_secret:secret.map(str::to_string),client_auth_method:method.into(), url: auth_url.to_string(), listener, state, verifier, redirect, client_id, token_endpoint, endpoint: endpoint.to_owned(), resource: expected_resource.into(), revocation_endpoint })
+    Ok(PendingLogin { client_secret,client_auth_method:method.into(), url: auth_url.to_string(), listener, state, verifier, redirect, client_id, token_endpoint, endpoint: endpoint.to_owned(), resource: expected_resource.into(), revocation_endpoint })
 }
 
 /// Read one request head from the loopback socket. `None` for an empty/oversized/non-UTF-8 request.

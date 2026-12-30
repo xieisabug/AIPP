@@ -494,7 +494,7 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
             Ok(http) => http,
             Err(e) => return Err(if created_new { fail_new(e).await } else { e }),
         };
-        let pending = match oauth::begin_options(&http,&app.connection.url, app.connection.client_id.as_deref(), &app.connection.scopes, app.connection.oauth_resource.as_deref(),app.connection.oauth_client_auth.as_deref().unwrap_or("none"),request.values.get("oauth_client_secret").map(String::as_str),app.connection.oauth_redirect_uri.as_deref()).await {
+        let pending = match oauth::begin_options(&http,&app.connection.url, app.connection.client_id.as_deref().or_else(|| config.get("oauth_client_id").map(String::as_str)), &app.connection.scopes, app.connection.oauth_resource.as_deref(),app.connection.oauth_client_auth.as_deref().unwrap_or("none"),request.values.get("oauth_client_secret").map(String::as_str),app.connection.oauth_redirect_uri.as_deref()).await {
             Ok(pending) => pending,
             Err(e) => {
                 if created_new { return Err(fail_new(e).await); }

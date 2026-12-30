@@ -178,23 +178,42 @@ pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
         _ => return Err("应用接口声明与连接方式不匹配".into()),
     }
     if let Some(method)=&app.connection.oauth_client_auth {
-        if !["none","client_secret_post","client_secret_basic"].contains(&method.as_str()) {return Err("不支持的 OAuth 客户端认证方式".into());}
+        if !["none","client_secret_post","client_secret_basic","dcr_client_secret_post"].contains(&method.as_str()) {return Err("不支持的 OAuth 客户端认证方式".into());}
     }
     if let Some(uri)=&app.connection.oauth_redirect_uri { super::oauth::redirect_target(uri)?; }
     if let Some(resource) = &app.connection.oauth_resource {
         let resource = public_https(resource)?;
         if resource.origin() != public_https(&app.connection.url)?.origin() { return Err("OAuth resource 必须与 MCP 服务同源".into()); }
     }
-    let confidential = app.connection.auth == "oauth" && app.connection.oauth_client_auth.as_deref().is_some_and(|m| m != "none");
+    let confidential = app.connection.auth == "oauth" && matches!(
+        app.connection.oauth_client_auth.as_deref(), Some("client_secret_post" | "client_secret_basic")
+    );
+    if app.connection.oauth_client_auth.as_deref() == Some("dcr_client_secret_post")
+        && (app.connection.auth != "oauth" || app.connection.client_id.is_some() || !app.fields.is_empty())
+    {
+        return Err("动态注册不能预设客户端凭据".into());
+    }
     let mut keys = HashSet::new();
     let mut query_names = HashSet::new();
     let mut instance_field = false;
     for f in &app.fields {
-        if !keys.insert(&f.key) || f.key.is_empty() || !["text", "password", "select", "boolean", "number", "n8n_url"].contains(&f.kind.as_str()) {
+        if !keys.insert(&f.key) || f.key.is_empty() || !["text", "password", "select", "boolean", "number", "n8n_url", "metabase_url"].contains(&f.kind.as_str()) {
             return Err(format!("{} 的配置字段无效", app.name));
         }
-        if f.kind == "n8n_url" {
-            if instance_field || app.connection.transport != "http" || app.connection.auth != "fields"
+        if f.key == "oauth_client_id" && (!confidential || f.kind != "text" || !f.required
+            || f.secret || f.header.is_some() || f.visible_when.is_some() || app.connection.client_id.is_some())
+        {
+            return Err("自备 OAuth 客户端 ID 必须单独填写".into());
+        }
+        if f.kind == "n8n_url" || f.kind == "metabase_url" {
+            let valid_auth = if f.kind == "metabase_url" {
+                app.connection.auth == "oauth" && app.fields.len() == 1
+                    && app.connection.client_id.is_none() && app.connection.oauth_resource.is_none()
+                    && app.connection.oauth_client_auth.is_none()
+            } else {
+                app.connection.auth == "fields"
+            };
+            if instance_field || app.connection.transport != "http" || !valid_auth
                 || !f.required || f.secret || f.header.is_some() || f.query_param.is_some()
                 || !f.default.is_empty() || f.visible_when.is_some() || !f.prefix.is_empty()
             {
@@ -236,7 +255,7 @@ pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
 impl AppDefinition {
     /// Bind the exact user-supplied endpoint before creating the credential and installation snapshot.
     pub fn bind_instance(&mut self, values: &HashMap<String, String>) -> Result<(), String> {
-        let Some(field) = self.fields.iter().find(|field| field.kind == "n8n_url") else {
+        let Some(field) = self.fields.iter().find(|field| matches!(field.kind.as_str(), "n8n_url" | "metabase_url")) else {
             return Ok(());
         };
         validate_app(self)?;
@@ -246,9 +265,15 @@ impl AppDefinition {
         }
         let url = public_https(raw)?;
         let host = url.domain().ok_or("请使用实例的公共域名")?.trim_end_matches('.');
-        if host.ends_with(".invalid") || host.ends_with(".internal")
-            || !url.path().trim_end_matches('/').ends_with("/mcp-server/http")
-        {
+        if host.ends_with(".invalid") || host.ends_with(".internal") {
+            return Err("请使用实例的公共域名".into());
+        }
+        let path = url.path().trim_end_matches('/');
+        if field.kind == "metabase_url" {
+            if !path.ends_with("/api/metabase-mcp") {
+                return Err("请从 Metabase 复制以 /api/metabase-mcp 结尾的完整 MCP 地址".into());
+            }
+        } else if !path.ends_with("/mcp-server/http") {
             return Err("请从 n8n 复制以 /mcp-server/http 结尾的完整 MCP 地址".into());
         }
         self.connection.url = url.to_string();
