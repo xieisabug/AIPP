@@ -11,7 +11,6 @@ import { RadioGroup, RadioGroupItem } from "./ui/radio-group";
 import { Input } from "./ui/input";
 import { Checkbox } from "./ui/checkbox";
 import { Switch } from "./ui/switch";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import { useModels } from "../hooks/useModels";
 import { useFilteredModels } from "../hooks/useFilteredModels";
 import { useFilteredProviders } from "../hooks/useFilteredProviders";
@@ -360,14 +359,10 @@ export const ConfigFormField = ({ field, name, control, data, assistantConfigApi
                                     <p className="basis-full pl-6 text-xs leading-5 text-muted-foreground">{option.tooltip}</p>
                                 )}
                                 {option.tooltip && !isMobilePlatform && (
-                                    <TooltipProvider>
-                                        <Tooltip>
-                                            <TooltipTrigger className="aipp-icon-button" aria-label={`${option.label}说明`}>
-                                                <CircleHelp size={16} />
-                                            </TooltipTrigger>
-                                            <TooltipContent>{option.tooltip}</TooltipContent>
-                                        </Tooltip>
-                                    </TooltipProvider>
+                                    <button type="button" className="aipp-icon-button" aria-label={`${option.label}说明`}
+                                        title={option.tooltip}>
+                                        <CircleHelp size={16} />
+                                    </button>
                                 )}
                             </FormItem>
                         ))}
@@ -433,16 +428,10 @@ export const ConfigFormField = ({ field, name, control, data, assistantConfigApi
                     <FormLabel className="flex items-center font-semibold text-sm text-foreground">
                         {field.label}
                         {field.tooltip && !isMobilePlatform && (
-                            <TooltipProvider>
-                                <Tooltip>
-                                    <TooltipTrigger className="aipp-icon-button ml-2" aria-label={`${field.label}说明`}>
-                                        <CircleHelp size={16} />
-                                    </TooltipTrigger>
-                                    <TooltipContent className="max-w-sm text-left leading-relaxed">
-                                        {field.tooltip}
-                                    </TooltipContent>
-                                </Tooltip>
-                            </TooltipProvider>
+                            <button type="button" className="aipp-icon-button ml-2" aria-label={`${field.label}说明`}
+                                title={field.tooltip}>
+                                <CircleHelp size={16} />
+                            </button>
                         )}
                     </FormLabel>
                     {field.tooltip && isMobilePlatform ? (

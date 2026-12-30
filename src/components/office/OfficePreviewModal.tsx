@@ -394,7 +394,7 @@ export const OfficePreviewModal: React.FC = () => {
                                                         const rect = event.currentTarget.getBoundingClientRect();
                                                         editSuggestion(item, { x: rect.left, y: rect.top });
                                                     }}>建议 {item.id}</button>
-                                                    <button type="button" className="aipp-icon-button" title={`删除建议 ${item.id}`}
+                                                    <button type="button" className="aipp-icon-button" aria-label={`删除建议 ${item.id}`} title={`删除建议 ${item.id}`}
                                                         disabled={!!draft || sending} onClick={() => setSuggestions(items => items.filter(s => s.id !== item.id))}>
                                                         <X className="size-3" />
                                                     </button>

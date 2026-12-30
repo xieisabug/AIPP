@@ -669,6 +669,7 @@ const NewChatComponent: React.FC<NewChatComponentProps> = ({
                                                     <button
                                                         type="button"
                                                         className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-destructive"
+                                                        aria-label="移除工作区"
                                                         title="移除工作区"
                                                         onClick={() => emitDraftWorkspaces(draftWorkspaces.filter((_, i) => i !== idx))}
                                                     >

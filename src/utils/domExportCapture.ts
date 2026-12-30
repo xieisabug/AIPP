@@ -127,7 +127,7 @@ export function prepareClonedBubbleForExport(
 
     // Remove floating code-block copy/run toolbars (keep code content & filename/meta headers)
     clone.querySelectorAll(".aipp-sticky-code-toolbar").forEach((el) => el.remove());
-    clone.querySelectorAll<HTMLButtonElement>('button[title="复制代码"]').forEach((btn) => {
+    clone.querySelectorAll<HTMLButtonElement>('button[aria-label="复制代码"], button[title="复制代码"]').forEach((btn) => {
         const toolbar = btn.parentElement;
         if (toolbar && toolbar !== clone) {
             toolbar.remove();

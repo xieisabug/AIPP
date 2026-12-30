@@ -10,7 +10,6 @@ import { Badge } from "../ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { Trash2, Edit, RefreshCw, Zap } from "lucide-react";
 import MCP from "@/assets/mcp.svg?react";
-import { Tooltip, TooltipTrigger, TooltipContent } from "../ui/tooltip";
 import { toast } from 'sonner';
 import ConfirmDialog from "../ConfirmDialog";
 import MCPServerDialog from "./MCPServerDialog";
@@ -627,51 +626,37 @@ const MCPConfig: React.FC<MCPConfigProps> = ({
                             checked={selectedServer.is_enabled}
                             onCheckedChange={(checked) => handleToggleServer(selectedServer.id, checked)}
                         />
-                        <Tooltip delayDuration={500}>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => handleRefreshServerCapabilities(selectedServer.id)}
-                                    disabled={isRefreshing}
-                                    iconLabel="测试连接并刷新能力"
-                                >
-                                    <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-                                    {isMobilePlatform && <span>测试连接</span>}
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>重新获取能力</TooltipContent>
-                        </Tooltip>
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleRefreshServerCapabilities(selectedServer.id)}
+                            disabled={isRefreshing}
+                            title="重新获取能力"
+                            iconLabel="测试连接并刷新能力"
+                        >
+                            <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+                            {isMobilePlatform && <span>测试连接</span>}
+                        </Button>
 
-                        <Tooltip delayDuration={500}>
-                            <TooltipTrigger asChild>
-                                <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => openEditServerDialog(selectedServer)}
-                                    iconLabel="编辑MCP"
-                                >
-                                    <Edit className="h-4 w-4" />
-                                </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>编辑MCP</TooltipContent>
-                        </Tooltip>
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openEditServerDialog(selectedServer)}
+                            iconLabel="编辑MCP"
+                        >
+                            <Edit className="h-4 w-4" />
+                        </Button>
 
                         {/* 系统内置工具集不显示删除按钮（is_deletable = false） */}
                         {selectedServer.is_deletable && (
-                            <Tooltip delayDuration={500}>
-                                <TooltipTrigger asChild>
-                                    <Button
-                                        variant="ghost"
-                                        size="sm"
-                                        onClick={() => handleDeleteServer(selectedServer.id)}
-                                        iconLabel="删除MCP"
-                                    >
-                                        <Trash2 className="h-4 w-4 text-destructive" />
-                                    </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>删除MCP</TooltipContent>
-                            </Tooltip>
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleDeleteServer(selectedServer.id)}
+                                iconLabel="删除MCP"
+                            >
+                                <Trash2 className="h-4 w-4 text-destructive" />
+                            </Button>
                         )}
                     </div>
                 </div>

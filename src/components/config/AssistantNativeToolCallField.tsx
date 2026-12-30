@@ -3,12 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { Switch } from "../ui/switch";
 import { Info } from "lucide-react";
 import { toast } from 'sonner';
-import {
-    Tooltip,
-    TooltipContent,
-    TooltipProvider,
-    TooltipTrigger,
-} from "../ui/tooltip";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 
 const NATIVE_TOOLCALL_HINT = "如果模型支持且能力足够，推荐使用原生工具调用以提高准确性";
@@ -80,16 +74,10 @@ const AssistantNativeToolCallField: React.FC<AssistantNativeToolCallFieldProps> 
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                     <span className="text-sm font-medium text-foreground break-words">使用原生工具调用</span>
                     {!isMobilePlatform && (
-                        <TooltipProvider>
-                            <Tooltip>
-                                <TooltipTrigger className="aipp-icon-button cursor-help" aria-label="原生工具调用说明">
-                                    <Info className="h-4 w-4" />
-                                </TooltipTrigger>
-                                <TooltipContent>
-                                    <p className="max-w-xs text-xs">{NATIVE_TOOLCALL_HINT}</p>
-                                </TooltipContent>
-                            </Tooltip>
-                        </TooltipProvider>
+                        <button type="button" className="aipp-icon-button cursor-help" aria-label="原生工具调用说明"
+                            title={NATIVE_TOOLCALL_HINT}>
+                            <Info className="h-4 w-4" />
+                        </button>
                     )}
                 </div>
                 <Switch

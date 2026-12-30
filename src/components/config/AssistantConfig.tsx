@@ -15,7 +15,6 @@ import { useFeatureConfig } from "@/hooks/feature/useFeatureConfig";
 import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 import { SettingsListLoading } from "./SettingsLoading";
-import { Tooltip, TooltipTrigger, TooltipContent } from "../ui/tooltip";
 import { useForm } from "react-hook-form";
 import { validateConfig } from "../../utils/validate";
 import { PinyinFilter, usePinyinReady } from "../../utils/pinyinFilter";
@@ -891,19 +890,14 @@ const AssistantConfig: React.FC<AssistantConfigProps> = ({ pluginList, navigateT
                     className="gap-2 bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm hover:shadow-md transition-all">
                     <Plus className="h-4 w-4" />
                 </Button>
-                <Tooltip delayDuration={500}>
-                    <TooltipTrigger asChild>
-                        <Button
-                            variant="outline"
-                            onClick={openImportDialog}
-                            iconLabel="导入助手"
-                            className="shadow-sm hover:shadow-md transition-all"
-                        >
-                            <ClipboardPaste className="h-4 w-4" />
-                        </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>导入助手</TooltipContent>
-                </Tooltip>
+                <Button
+                    variant="outline"
+                    onClick={openImportDialog}
+                    iconLabel="导入助手"
+                    className="shadow-sm hover:shadow-md transition-all"
+                >
+                    <ClipboardPaste className="h-4 w-4" />
+                </Button>
             </div>
         ),
         [openAddAssistant, openImportDialog]

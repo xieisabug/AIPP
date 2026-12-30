@@ -737,6 +737,7 @@ const AgentWorkspacePanel: React.FC<AgentWorkspacePanelProps> = ({
                                                         <button
                                                             type="button"
                                                             className="rounded p-1 text-muted-foreground hover:bg-background hover:text-destructive"
+                                                            aria-label="移除附加工作区"
                                                             title="移除附加工作区"
                                                             onClick={() => void handleRemoveExtraWorkspace(ws.slot_key)}
                                                             disabled={savingWorkspace}

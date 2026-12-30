@@ -49,7 +49,7 @@ const CircleButton = forwardRef<HTMLButtonElement, CircleButtonProps>(({
         data-aipp-slot={dataAippSlot}
         {...(dataState !== undefined ? { "data-state": dataState } : {})}
         data-custom-visual={customVisual ? "true" : undefined}
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? title}
     >
         {icon}
     </button>;

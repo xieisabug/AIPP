@@ -165,6 +165,7 @@ export default function EmojiPicker({ value, onChange, className }: EmojiPickerP
                                         {customImages.map((imageBase64, index) => (
                                             <button
                                                 key={index}
+                                                title={`自定义图标 ${index + 1}`}
                                                 type="button"
                                                 onClick={(e) => {
                                                     e.preventDefault();

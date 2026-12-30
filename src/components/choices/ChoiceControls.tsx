@@ -2,7 +2,6 @@ import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "@/components/ui/toggle";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsMobilePlatform } from "@/hooks/use-platform";
 import { cn } from "@/utils/utils";
 
@@ -17,21 +16,8 @@ function useSegmentItemSize() {
         : "size-5 min-w-5 px-0 rounded-[4px] first:rounded-[4px] last:rounded-[4px] [&_svg]:size-3.5";
 }
 
-/**
- * TooltipTrigger 以 asChild 合并属性时会把自身的 data-state 盖到 Toggle 上，
- * 所以开关的选中态改用 aria-checked / aria-pressed 着色。
- */
 const TOGGLE_ACTIVE = "aria-pressed:bg-muted aria-pressed:text-foreground";
 const SEGMENT_ACTIVE = "aria-checked:bg-background aria-checked:text-foreground aria-checked:shadow-2xs";
-
-function Hint({ label, children }: { label: string; children: ReactNode }) {
-    return (
-        <Tooltip>
-            <TooltipTrigger asChild>{children}</TooltipTrigger>
-            <TooltipContent>{label}</TooltipContent>
-        </Tooltip>
-    );
-}
 
 /** 单个动作：仅图标，名称放在 aria-label 与悬浮提示里。 */
 export function ChoiceIconButton({
@@ -49,19 +35,17 @@ export function ChoiceIconButton({
 }) {
     const size = useControlSize();
     return (
-        <Hint label={label}>
-            <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className={cn(size, "text-muted-foreground hover:bg-muted/70 hover:text-foreground", className)}
-                aria-label={label}
-                disabled={disabled}
-                onClick={onClick}
-            >
-                {children}
-            </Button>
-        </Hint>
+        <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className={cn(size, "text-muted-foreground hover:bg-muted/70 hover:text-foreground", className)}
+            aria-label={label}
+            disabled={disabled}
+            onClick={onClick}
+        >
+            {children}
+        </Button>
     );
 }
 
@@ -79,22 +63,20 @@ export function ChoiceToggle({
 }) {
     const size = useControlSize();
     return (
-        <Hint label={label}>
-            <Toggle
-                variant="default"
-                size="sm"
-                className={cn(
-                    "aipp-icon-button min-w-0 rounded-md px-0 text-muted-foreground hover:bg-muted/70 hover:text-foreground",
-                    size,
-                    TOGGLE_ACTIVE,
-                )}
-                aria-label={label}
-                pressed={pressed}
-                onPressedChange={onPressedChange}
-            >
-                {children}
-            </Toggle>
-        </Hint>
+        <Toggle
+            variant="default"
+            size="sm"
+            className={cn(
+                "aipp-icon-button min-w-0 rounded-md px-0 text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+                size,
+                TOGGLE_ACTIVE,
+            )}
+            aria-label={label}
+            pressed={pressed}
+            onPressedChange={onPressedChange}
+        >
+            {children}
+        </Toggle>
     );
 }
 
@@ -124,19 +106,18 @@ export function ChoiceSegmented<T extends string>({
             className="gap-0.5 rounded-md bg-muted/55 p-0.5"
         >
             {options.map((option) => (
-                <Hint key={option.value} label={option.label}>
-                    <ToggleGroupItem
-                        value={option.value}
-                        aria-label={option.label}
-                        className={cn(
-                            "aipp-icon-button flex-none text-muted-foreground hover:bg-transparent hover:text-foreground",
-                            itemSize,
-                            SEGMENT_ACTIVE,
-                        )}
-                    >
-                        {option.icon}
-                    </ToggleGroupItem>
-                </Hint>
+                <ToggleGroupItem
+                    key={option.value}
+                    value={option.value}
+                    aria-label={option.label}
+                    className={cn(
+                        "aipp-icon-button flex-none text-muted-foreground hover:bg-transparent hover:text-foreground",
+                        itemSize,
+                        SEGMENT_ACTIVE,
+                    )}
+                >
+                    {option.icon}
+                </ToggleGroupItem>
             ))}
         </ToggleGroup>
     );

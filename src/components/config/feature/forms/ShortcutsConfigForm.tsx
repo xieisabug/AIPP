@@ -160,6 +160,7 @@ export const ShortcutsConfigForm: React.FC<ShortcutsConfigFormProps> = ({
                                 type="button"
                                 onClick={() => handleResetAppShortcut(actionId)}
                                 className="aipp-icon-button text-muted-foreground hover:text-foreground"
+                                aria-label="恢复默认"
                                 title="恢复默认"
                             >
                                 <RotateCcw className="h-3.5 w-3.5" />

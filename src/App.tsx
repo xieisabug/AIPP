@@ -9,6 +9,7 @@ import MobileShell from "./mobile/MobileShell";
 import LoadingScreen from "./components/LoadingScreen";
 import { Toaster } from "./components/ui/sonner.tsx";
 import { ConfirmHost } from "./components/common/ConfirmHost";
+import { installIconTooltips } from "./components/ui/iconTooltips";
 import { startOfficeEditRunner } from "./services/officeEditRunner";
 
 // Office 预览窗口只在打开时才需要，懒加载避免增加首屏体积
@@ -51,6 +52,7 @@ function resolveInitialWindowLabel(): string {
 
 function App() {
     const isMobilePlatform = useIsMobilePlatform();
+    useEffect(installIconTooltips, []);
     useVisualViewportInsets(isMobilePlatform);
     const [winLabel] = useState<string>(resolveInitialWindowLabel);
 

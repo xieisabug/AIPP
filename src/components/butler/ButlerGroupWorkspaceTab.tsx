@@ -654,6 +654,7 @@ export const ButlerGroupWorkspaceTab: React.FC<ButlerGroupWorkspaceTabProps> = (
                                                                     <button
                                                                         type="button"
                                                                         className="rounded-full p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
+                                                                        aria-label="操作"
                                                                         title="操作"
                                                                         onClick={(e) => e.stopPropagation()}
                                                                     >

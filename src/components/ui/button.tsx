@@ -55,7 +55,7 @@ function Button({
     return <Comp
         data-slot="button"
         className={cn(buttonVariants({ variant, size }), iconOnly && "aipp-icon-button", className)}
-        aria-label={label}
+        aria-label={label ?? (iconOnly ? title : undefined)}
         title={title ?? (iconOnly && !hasTooltip ? label : undefined)}
         {...props}
     />;

@@ -5,7 +5,6 @@ import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { Badge } from "../ui/badge";
 import { Folder, Sparkles, RefreshCw, FolderOpen, FileText, Trash2 } from "lucide-react";
-import { Tooltip, TooltipTrigger, TooltipContent } from "../ui/tooltip";
 import { toast } from 'sonner';
 import ConfirmDialog from "../ConfirmDialog";
 import { PinyinFilter, usePinyinReady } from "../../utils/pinyinFilter";
@@ -419,20 +418,15 @@ const SkillsManager: React.FC<SkillsManagerProps> = ({ assistantId }) => {
                 <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
                     <span className="font-medium">路径:</span>
                     <span className="flex-1 truncate">{selectedSkill.file_path}</span>
-                    <Tooltip delayDuration={300}>
-                        <TooltipTrigger asChild>
-                            <Button
-                                iconLabel="打开所在文件夹"
-                                variant="ghost"
-                                size="icon"
-                                className="text-muted-foreground"
-                                onClick={() => handleOpenSkillFolder(selectedSkill.file_path)}
-                            >
-                                <FolderOpen className="h-4 w-4" />
-                            </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>打开所在文件夹</TooltipContent>
-                    </Tooltip>
+                    <Button
+                        iconLabel="打开所在文件夹"
+                        variant="ghost"
+                        size="icon"
+                        className="text-muted-foreground"
+                        onClick={() => handleOpenSkillFolder(selectedSkill.file_path)}
+                    >
+                        <FolderOpen className="h-4 w-4" />
+                    </Button>
                 </div>
             </div>
 

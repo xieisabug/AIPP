@@ -28,7 +28,6 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SettingsLoading } from "../SettingsLoading";
 import { ConfigFooterLayout, ConfigSaveFooter } from "@/components/common/ConfigSaveFooter";
 import { SettingsGroup, SettingRowText, settingRowClassName, stackedRowClassName } from "@/components/config/SettingsGroup";
@@ -593,14 +592,10 @@ export const ButlerConfigCenter: React.FC<ButlerConfigCenterProps> = ({
                                                 label={
                                                     <span className="inline-flex items-center gap-1">
                                                         小型辅助模型
-                                                        <Tooltip>
-                                                            <TooltipTrigger className="aipp-icon-button cursor-help" aria-label="小型辅助模型说明">
-                                                                <CircleHelp className="size-3.5" />
-                                                            </TooltipTrigger>
-                                                            <TooltipContent className="max-w-xs text-xs">
-                                                                用于实时进度状态总结、主动整理初筛等轻量后台任务；留空自动沿用默认轻量模型。
-                                                            </TooltipContent>
-                                                        </Tooltip>
+                                                        <button type="button" className="aipp-icon-button cursor-help" aria-label="小型辅助模型说明"
+                                                            title="用于实时进度状态总结、主动整理初筛等轻量后台任务；留空自动沿用默认轻量模型。">
+                                                            <CircleHelp className="size-3.5" />
+                                                        </button>
                                                     </span>
                                                 }
                                                 description="留空时自动沿用默认轻量模型。"

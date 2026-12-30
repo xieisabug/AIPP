@@ -37,6 +37,7 @@ const VersionPagination: React.FC<VersionPaginationProps> = ({
                     className="aipp-icon-button flex items-center justify-center w-11 h-11 hover:bg-muted-foreground/20 rounded-md disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150"
                     disabled={currentVersion <= 1}
                     onClick={handlePrevious}
+                    aria-label="上一个版本"
                     title="上一个版本"
                 >
                     <ChevronLeft size={16} className="text-muted-foreground" />
@@ -52,6 +53,7 @@ const VersionPagination: React.FC<VersionPaginationProps> = ({
                     className="aipp-icon-button flex items-center justify-center w-11 h-11 hover:bg-muted-foreground/20 rounded-md disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150"
                     disabled={currentVersion >= totalVersions}
                     onClick={handleNext}
+                    aria-label="下一个版本"
                     title="下一个版本"
                 >
                     <ChevronRight size={16} className="text-muted-foreground" />

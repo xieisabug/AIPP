@@ -14,7 +14,6 @@ import ShareDialog from "../ShareDialog";
 import ImportDialog from "../ImportDialog";
 import PasswordDialog from "../PasswordDialog";
 import { Button } from "../ui/button";
-import { Tooltip, TooltipTrigger, TooltipContent } from "../ui/tooltip";
 import { Settings, Cloud, ClipboardPaste, Plus } from "lucide-react";
 import { toast } from 'sonner';
 import { PinyinFilter, usePinyinReady } from "../../utils/pinyinFilter";
@@ -290,31 +289,21 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
     // 新增按钮组件
     const addButton = useMemo(() => (
         <div className="flex gap-2">
-            <Tooltip delayDuration={500}>
-                <TooltipTrigger asChild>
-                    <Button
-                        onClick={openNewProviderDialog}
-                        iconLabel="添加提供商"
-                        className="gap-2 bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm hover:shadow-md transition-all"
-                    >
-                        <Plus className="h-4 w-4" />
-                    </Button>
-                </TooltipTrigger>
-                <TooltipContent>添加提供商</TooltipContent>
-            </Tooltip>
-            <Tooltip delayDuration={500}>
-                <TooltipTrigger asChild>
-                    <Button
-                        variant="outline"
-                        onClick={() => setImportDialogOpen(true)}
-                        iconLabel="导入提供商"
-                        className="shadow-sm hover:shadow-md transition-all"
-                    >
-                        <ClipboardPaste className="h-4 w-4" />
-                    </Button>
-                </TooltipTrigger>
-                <TooltipContent>导入提供商</TooltipContent>
-            </Tooltip>
+            <Button
+                onClick={openNewProviderDialog}
+                iconLabel="添加提供商"
+                className="gap-2 bg-primary hover:bg-primary/90 text-primary-foreground shadow-sm hover:shadow-md transition-all"
+            >
+                <Plus className="h-4 w-4" />
+            </Button>
+            <Button
+                variant="outline"
+                onClick={() => setImportDialogOpen(true)}
+                iconLabel="导入提供商"
+                className="shadow-sm hover:shadow-md transition-all"
+            >
+                <ClipboardPaste className="h-4 w-4" />
+            </Button>
         </div>
     ), [openNewProviderDialog]);
 
@@ -473,19 +462,14 @@ const LLMProviderConfig: React.FC<LLMProviderConfigProps> = ({ subNav, onSubNavC
                                             <Plus className="h-4 w-4" />
                                             添加第一个提供商
                                         </Button>
-                                        <Tooltip delayDuration={500}>
-                                            <TooltipTrigger asChild>
-                                                <Button
-                                                    variant="outline"
-                                                    onClick={() => setImportDialogOpen(true)}
-                                                    iconLabel="导入提供商"
-                                                    className="shadow-lg hover:shadow-xl transition-all"
-                                                >
-                                                    <ClipboardPaste className="h-4 w-4" />
-                                                </Button>
-                                            </TooltipTrigger>
-                                            <TooltipContent>导入提供商</TooltipContent>
-                                        </Tooltip>
+                                        <Button
+                                            variant="outline"
+                                            onClick={() => setImportDialogOpen(true)}
+                                            iconLabel="导入提供商"
+                                            className="shadow-lg hover:shadow-xl transition-all"
+                                        >
+                                            <ClipboardPaste className="h-4 w-4" />
+                                        </Button>
                                     </div>
                                 </div>
                             }
