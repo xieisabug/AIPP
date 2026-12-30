@@ -8,7 +8,7 @@
 
 **你的 AI，你的平台，你的规则**
 
-集多模型对话、本地 Agent、AI 管家团队与凭据保险箱于一体的本地优先跨平台 AI 工作台
+AIPP 是一个本地优先的 AI 工作台。你可以在这里使用多种模型和本机 Agent，让助手在群聊里分工，或按计划在电脑上执行任务。
 
 <br/>
 
@@ -22,119 +22,106 @@
 
 <br/>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/readme/hero-light.png" />
-  <img alt="AIPP 主工作台" src="docs/readme/hero-light.png" width="100%" />
-</picture>
-
 </div>
 
-<br/>
-
-## 一个工作台，驾驭多模型与本地 Agent
-
-不再在网页端、终端和多个客户端之间反复切换。把常用的云端模型与本机智能体收拢进同一套顺手的交互界面。
-
-- **主流模型自由切换**：支持 OpenAI、Anthropic、DeepSeek、Gemini、Ollama、GitHub Copilot、OpenCode Go、Magpie 等来源；支持消息分支、重新生成、思考过程展示与对话上下文压缩（`/compact`）。
-- **原生统一驱动本地 Agent**：内置 **Codex、Claude Code、Cursor、OpenCode、Pi、Kiro、Antigravity** 原生通道与 **ACP** 协议，在统一的时间线里查看检索、代码 Diff 与终端输出。
-- **为真实研发工作流打磨**：内置 **Plan 模式**、原生权限档位控制、会话级 **Git 工作区**（分支切换、改动统计与一键起草提交），以及精确的 Token、缓存与订阅额度统计。
-
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/agent-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/readme/agent-light.png" />
-  <img alt="AIPP 本地 Agent 与 Git 工作区" src="docs/readme/agent-light.png" width="100%" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.png" />
+  <img alt="旧书市集筹备群里，三个助手分别答复场地、海报和分场预约问题" src="docs/readme/hero-light.png" width="100%" />
 </picture>
 
-<br/>
-
-## 会协作、有记忆、会主动干活的 AI 管家团队
-
-每个助手都可以是你的长期联系人——既能一对一私聊交付，也能拉进同一个群聊分工讨论、互相接力。
-
-- **私聊、群聊与跨助手接力**：在群里 `@成员` 或 `@所有人` 发起协作，不点名时由辅助模型自动路由发言人；支持多轮讨论、进度实时上报与跨助手委托。
-- **分层长期记忆**：按「助手私有 / 群共享 / 全局」作用域自动沉淀偏好与共识，并在后续对话中按需增量回放，越用越懂你的上下文。
-- **主动整理与定时任务**：自主 Agent 定时巡检未尽事项并生成可一键采纳的建议卡片；定时任务在后台无人值守运行，高风险操作经模型审核与总管家裁决，只在值得汇报时通知你。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/butler-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/readme/butler-light.png" />
-  <img alt="AIPP AI 管家群聊与协作" src="docs/readme/butler-light.png" width="100%" />
-</picture>
-
-<br/>
-
-## 让 AI 使用凭据，却永远看不见明文
-
-安全不该靠口头约束。AIPP 在本机存储与工具执行之间建立硬隔离，让敏感凭据真正可控、可审计。
-
-- **个人凭据保险箱**：密钥由系统钥匙串加密保存；助手在工具参数中只填写 `<vault:键>` 占位符，由 Rust 执行层在发出请求前替换并自动遮盖响应中的真值——模型上下文、日志与历史库均不落明文。
-- **逐次审批与去向白名单**：网页请求可按站点域名授权白名单，本机命令与文件调用每次必须人工确认；MCP 服务与模型提供商配置同样支持安全引用保险箱条目。
-- **本地优先与可选同步**：全部数据默认保存在本机 SQLite、零遥测；支持界面防泄露脱敏模式，以及可选自建数据同步（[`sync-server/`](sync-server)）。设置同步口令后，开启同步的保险箱凭据值会端到端加密。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/vault-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/readme/vault-light.png" />
-  <img alt="AIPP 凭据保险箱与安全策略" src="docs/readme/vault-light.png" width="100%" />
-</picture>
-
-<br/>
-
-## 所见即交付：方案比选、Artifacts 与 Office 协同
-
-从想法到可运行产物，直接在对话内完成预览、对比、微调与安全交付。
-
-- **会话内方案比选**：一次生成多个可交互页面或完整工程快照，标签切换对比、留反馈迭代，支持 Bun 临时沙箱构建与独立窗口预览。
-- **Artifacts 与脚本执行**：即时渲染 HTML、React、Vue、Mermaid 与 Draw.io，并支持一键收藏与在可控环境中直接运行 Python / Shell 等脚本。
-- **Office 文档无损协作**：内置预览支持框选多处段落汇总交给 AI 修改，输出结果始终另存为新副本，保护原文件不被意外改写。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/delivery-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/readme/delivery-light.png" />
-  <img alt="AIPP 会话内方案比选与 Artifacts 交付" src="docs/readme/delivery-light.png" width="100%" />
-</picture>
-
-<br/>
-
-## 全端联通，随处调动本机能力
-
-覆盖桌面三端与移动端，并把电脑上的本机算力与工具链安全延伸到口袋里。
-
-- **三端一致的现代桌面体验**：Windows、macOS、Linux 统一无边框融合顶栏，支持 `Ctrl+Shift+I` 全局快速提问与系统托盘常驻。
-- **Android 离线可用 + 配对直连电脑**：手机端既能独立运行，也可扫码配对局域网内的桌面设备，一键切换运行环境，在手机上直接调用电脑端的本地 Agent、工作区与管家会话。
-- **飞书双向接入（实验）**：将总管家消息、主动整理简报与交互卡片延伸至飞书会话。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/everywhere-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/readme/everywhere-light.png" />
-  <img alt="AIPP 移动端运行环境切换与跨端联动" src="docs/readme/everywhere-light.png" width="100%" />
-</picture>
-
-<br/>
-
-## 生态与更多能力
-
-- **应用目录与动态 MCP**：内置网页搜索抓取、文件读写、Shell 等常用工具，统一管理应用目录与 OAuth/本地 MCP 连接；工具按需动态加载，高风险操作先经模型审核。
-- **GitHub 能力包**：一键安装来自 GitHub 的 Agent 能力包，自动配套其中的 Skills 与 MCP 连接，支持固定版本更新与一键回退。
-- **插件市场与自定义形象**：支持主题、自定义渲染、Bang 快捷命令、生命周期 Hook、后台扩展与声明式助手形象/配饰包。
-- **Skills 技能体系**：支持本地与官方技能库一键安装并按助手精细绑定，在输入框用 `/` 随时呼出。
-- **顺手的日常细节**：`!` Bang 快捷指令、Markdown / PNG / PDF / DOCX 一键导出、跨会话搜索与细粒度 Token 用量面板。
-
-<br/>
+<sub>截图使用当前桌面界面和示例数据。</sub>
 
 ## 快速开始
 
-前往 [GitHub Releases](https://github.com/xieisabug/AIPP/releases/latest) 下载对应平台的安装包：
+1. 从 [GitHub Releases](https://github.com/xieisabug/AIPP/releases/latest) 下载对应平台的安装包。
+2. 桌面首次引导中，选择检测到的本机 Agent，或填写模型服务商的 API Key。选「躺平」可以让 AIPP 推荐模型，选「专家」可以配置多个来源并选择首页。
+3. 按 `Ctrl+Shift+O` 打开聊天。想试试图里的例子，可以打开管家，创建群聊、邀请几位助手，再用 `@所有人` 发出第一条消息。
 
 | Windows | macOS | Linux | Android |
 | :---: | :---: | :---: | :---: |
 | `.msi` | `.dmg`（Apple Silicon / Intel） | `.AppImage` | `.apk`（arm64） |
 
-1. **安装并打开 AIPP**：桌面端首次启动会自动进入**首次使用引导**。
-2. **完成一键配置**：自动检测已安装的本机 Agent，或填写 API Key 后按评测与价格自动分配主力、轻量与审核模型。
-3. **开始使用**：`Ctrl+Shift+O` 打开主工作台，`Ctrl+Shift+I` 随时呼出快速提问，侧栏随时开启 AI 管家与定时任务。
+## 让管家里的助手分工协作
 
-<br/>
+周六的旧书市集临时改到室内。在管家群里用 `@所有人` 问「每场限 60 人，大家怎么调整？」，策划可以重新安排摊位，设计可以更新路线图，开发助手则在项目里修改报名页。
+
+- **分工与接力**　可以单独找一位助手私聊，也可以在群里点名、引用回复或让成员讨论几轮。助手能相互委托，接手的助手可以直接向你提问、交付结果。
+- **保留共识**　把个人偏好留给一个助手，把活动规则记在群里，也可以让所有助手共享。重置上下文后仍能向上翻看旧消息，引用需要的那一条继续聊。
+- **跟进未完成的事**　开启主动整理后，管家会回看近期对话，提醒你尚未确认的事项。你可以采纳建议，让助手接着处理。
+
+## 把模型和本机 Agent 用在同一个项目里
+
+接入 OpenAI、Anthropic、DeepSeek、Gemini、Ollama 等模型来源，也能调用本机的 Codex、Claude Code、Cursor、OpenCode、Pi、Kiro、Antigravity，或通过 [ACP](docs/product/11-ACP集成.md) 连接其他智能体。
+
+在支持规划模式的通道上，可以先看方案、补充要求，再开始执行。对话里能展开文件差异和终端输出，右侧工作区可以查看分支、核对改动、起草提交说明。模型、审批选项和可用命令随通道而异。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/agent-dark.png" />
+  <img alt="开发助手修改报名逻辑，对话显示文件变更和测试命令，右侧显示 Git 工作区" src="docs/readme/agent-light.png" width="100%" />
+</picture>
+
+### 提问、预览和导出
+
+- **快捷提问**　按 `Ctrl+Shift+I` 呼出 Ask，粘贴文字或拖入附件。窗口直接显示本轮回答，点「本轮过程」查看工具调用。
+- **长对话**　从任意一轮分叉，保留原来的讨论。用 `/compact` 压缩上下文，或在对话信息里查看 Token 和缓存用量。聊天记录可导出为 Markdown、Word、PDF 或 PNG。
+- **表格与文档**　聊天表格可以全屏查看、复制选区、导出 Excel 或 CSV。在 Office 预览里选中 Word 段落、Excel 单元格或当前幻灯片，逐处写下修改意见，助手会把修改结果保存为新副本。
+- **页面与图表**　用 [Artifact](docs/product/06-制品预览与执行.md) 预览 HTML、React、Vue 或 Mermaid。让助手准备多个方案后，在对话里切换预览，选定一个并附上修改意见。
+
+## 为助手添加应用和技能
+
+在桌面端打开 **设置 → 能力 → 发现**，可以一起搜索应用和技能，也能按专题浏览。应用负责连接外部服务，技能提供具体做法和参考资料。比如连接飞书后可以让助手查文档，装好 Papercraft 后可以试着做一本立体纸书。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/capabilities-dark.png" />
+  <img alt="桌面能力市场展示 Papercraft、办公协作和开发工具等专题，以及应用和技能排行榜" src="docs/readme/capabilities-light.png" width="100%" />
+</picture>
+
+- 在「已安装」检查连接状态和待处理的更新。输入框里键入 `/` 可查找技能。也可以添加自己的 MCP 服务，或安装包含工具和技能的 [GitHub 能力包](docs/product/21-GitHub插件包.md)。
+- 普通助手可以按连接和技能单独授权。管家模式下，各助手可使用全局启用的能力，工具调用仍按相应规则审核。
+- 在「设置 → 插件」更换主题和助手形象，或扩展消息渲染、快捷命令和后台功能。
+
+## 按时间或事件触发工作
+
+| 需要做什么 | 选择哪种方式 |
+| --- | --- |
+| 每天查看报名表，任一场余位少于 15 个才提醒我 | 用 **AI 任务** 指定助手、时间和接收会话，把判断条件写进任务指令。 |
+| 每小时运行脚本，把结果交给已连接的 MCP 工具 | 用 **自动化任务** 编排并授权固定步骤，可设置等待和成功条件，执行时不调用模型。 |
+| GitLab 流水线失败时，发来项目、分支和失败作业 | 用 **Webhook** 接收事件。需要连接会员服务，由创建接收地址的那台设备处理，结果发回私聊。 |
+
+[定时任务](docs/product/09-定时任务.md)在设备上运行。在任务详情里可以逐次查看运行结果、通知状态和失败原因。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/schedule-dark.png" />
+  <img alt="每日检查市集余位的任务详情，包含通知条件、运行记录和本次提醒" src="docs/readme/schedule-light.png" width="100%" />
+</picture>
+
+## 数据、凭据与跨设备使用
+
+聊天记录和设置默认保存在本机。使用云端模型或外部工具时，相应请求会发往你配置的服务。
+
+- **凭据保险箱**　助手在工具参数中填写 `<vault:github_token>` 这类占位符。AIPP 核对授权后在执行时替换，返回结果时遮盖凭据。网络请求可按站点授权，本机命令可按会话和凭据授权，本机文件与外部 stdio 程序仍需逐次确认。
+- **加密同步**　可以使用 AIPP 会员空间（邀请内测）或[自建同步服务](sync-server)。加密空间在本机加密聊天、配置和选中同步的凭据。请单独保存空间密钥，重置账号密码无法恢复它。旧自建空间需迁移后才能全量加密，独立附件原件不会自动上传。
+- **手机与飞书**　[Android 端](docs/product/20-移动导航与预览.md)可独立聊天，也可扫码配对局域网内的电脑。电脑允许对话后，手机能继续电脑上的聊天和管家私聊，审批留在电脑端。[飞书接入](docs/product/19-飞书集成.md)支持私聊、群聊绑定和交互卡片，仍属实验功能。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/vault-dark.png" />
+  <img alt="凭据保险箱展示 GitHub Token 的占位符、同步选项和已授权站点" src="docs/readme/vault-light.png" width="100%" />
+</picture>
+
+## 让助手看屏、标注和操作
+
+> **开发版预览**　本节功能来自 `main`，不包含在 v1.11.2 安装包中。
+
+在「设置 → 总管家 → 基础与模型」选好视觉模型，从管家私聊左下方的星光指针开启[实时协助](docs/product/18-Butler任务系统.md#实时协助)。在 Windows 上，选择要共享的窗口或显示器，输入「圈出余位最少的场次」。配置语音模型后，也可以直接说出指令。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/assist-dark.png" />
+  <img alt="实时协助在预约统计表上圈出上午场的 12 个余位，底部显示回答和共享控制条" src="docs/readme/assist-light.png" width="100%" />
+</picture>
+
+共享时，视觉模型会按需收到当前画面和可见控件信息。支持操作的平台默认允许助手在共享范围内使用键鼠。你可以在悬浮条暂停任务或结束共享。macOS 处于实验阶段，Linux 尚未完成验证，Wayland 仅支持看屏。
+
+开发版还支持为同一种 Agent 指定不同的本机配置目录。连接带配套技能的应用时，AIPP 会自动安装这些技能，已有连接也能单独补装。
 
 <details>
 <summary><strong>从源码构建、自建同步与技术栈</strong></summary>
@@ -143,23 +130,23 @@
 
 ### 环境要求
 
-Node.js 20.19+ / 22.12+、pnpm 10、Rust stable、`protoc`，以及 [Tauri 2 平台依赖](https://tauri.app/start/prerequisites/)。
+Node.js 20.19+ / 22.12+（CI 使用 24）、pnpm 10、Rust stable、`protoc`，以及 [Tauri 2 平台依赖](https://tauri.app/start/prerequisites/)。
 
 ```bash
 git clone https://github.com/xieisabug/AIPP.git
 cd AIPP
 pnpm install
 
-pnpm tauri dev                                   # 桌面开发模式
-pnpm package                                     # 打包桌面安装包
+pnpm run tauri dev                               # 桌面开发模式
+pnpm run package                                 # 打包桌面安装包
 pnpm test                                        # 运行前端测试
 cargo test --manifest-path src-tauri/Cargo.toml  # 运行后端测试
 ```
 
-- **依赖说明**：Cargo 会自动拉取固定提交的 `rust-genai` 依赖，无需手动克隆同级目录。
-- **Android 开发**：需要 Android SDK / NDK 与 JDK 17，参见 [`scripts/android-dev.ps1`](scripts/android-dev.ps1)。
-- **自建同步服务**：可选部署 [`sync-server/`](sync-server)（FastAPI + SQLite）。服务端会保存已同步的聊天等普通记录，这些记录不使用端到端加密。设置同步口令后，服务端收到的保险箱凭据值是密文。
-- **贡献指引**：参与开发前请先阅读 [AGENTS.md](AGENTS.md) 与 [架构总览](docs/architecture.md)。
+- Cargo 会拉取固定提交的 `rust-genai`，无需手动克隆同级目录。
+- 开发 Android 版还需要 Android SDK、NDK 和 JDK 17，参见 [移动端开发指南](AGENTS-mobile.md)。
+- 自建服务的部署、空间迁移和换钥见 [同步服务](sync-server)和[会员与加密空间](sync-server/MEMBERS.md)。
+- 贡献代码前请阅读 [AGENTS.md](AGENTS.md) 和[架构总览](docs/architecture.md)。
 
 | 层级 | 技术栈 |
 | :--- | :--- |
@@ -174,7 +161,7 @@ cargo test --manifest-path src-tauri/Cargo.toml  # 运行后端测试
 
 ## 文档
 
-[产品功能总览](docs/product/README.md) · [首次使用引导](docs/product/23-首次使用引导.md) · [Agent 与 ACP 集成](docs/product/11-ACP集成.md) · [AI 管家系统](docs/product/18-Butler任务系统.md) · [凭据保险箱](docs/product/22-凭据保险箱.md) · [定时任务](docs/product/09-定时任务.md) · [应用与 MCP](docs/product/04-MCP工具系统.md) · [GitHub 能力包](docs/product/21-GitHub插件包.md) · [插件系统](docs/product/10-插件系统.md) · [制品预览与执行](docs/product/06-制品预览与执行.md) · [数据与同步](docs/product/15-数据存储.md)
+[产品功能总览](docs/product/README.md) · [首次使用引导](docs/product/23-首次使用引导.md) · [Agent 与 ACP 集成](docs/product/11-ACP集成.md) · [AI 管家系统](docs/product/18-Butler任务系统.md) · [凭据保险箱](docs/product/22-凭据保险箱.md) · [定时任务](docs/product/09-定时任务.md) · [能力市场](docs/product/24-能力页.md) · [应用与 MCP](docs/product/04-MCP工具系统.md) · [GitHub 能力包](docs/product/21-GitHub插件包.md) · [插件系统](docs/product/10-插件系统.md) · [制品预览与执行](docs/product/06-制品预览与执行.md) · [数据与同步](docs/product/15-数据存储.md)
 
 ## 致谢
 
