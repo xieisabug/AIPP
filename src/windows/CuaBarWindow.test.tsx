@@ -63,6 +63,39 @@ it("should cancel while connecting without offering microphone access", async ()
     await waitFor(() => expect(end).toHaveBeenCalledExactlyOnceWith({expected: version}));
 });
 
+it("should keep keyboard input available while the microphone starts and after it opens", async () => {
+    const opening = {...active, sourceName: "主屏", voiceStarting: true};
+    const listening = {...opening, seq: 4, voiceStarting: false, voice: true};
+    mockInvokeHandler("cua_snapshot", () => opening);
+    const submit = vi.fn(() => ({...listening, seq: 5, turnRev: 1}));
+    mockInvokeHandler("cua_submit_text", submit);
+    render(<CuaBarWindow />);
+    expect(await screen.findByLabelText("正在开启麦克风")).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("展开文字输入"));
+    const input = screen.getByRole("textbox", {name: "文字指令"});
+    expect(input).toHaveFocus();
+    fireEvent.change(input, {target: {value: "打开帮助"}});
+    await act(async () => { await emit("cua:state", listening); });
+    expect(screen.getByLabelText("结束语音")).toBeEnabled();
+    expect(input).toHaveValue("打开帮助");
+    fireEvent.click(screen.getByLabelText("发送指令"));
+    await waitFor(() => expect(submit).toHaveBeenCalledExactlyOnceWith({expected: version, text: "打开帮助"}));
+    expect(screen.getByLabelText("结束语音")).toBeEnabled();
+});
+
+it("should keep text and manual retry available when automatic microphone startup fails", async () => {
+    mockInvokeHandler("cua_snapshot", () => ({...active, voiceStarting: true}));
+    const voice = vi.fn(() => ({...active, seq: 5, voice: true}));
+    mockInvokeHandler("cua_set_voice", voice);
+    render(<CuaBarWindow />);
+    await screen.findByLabelText("正在开启麦克风");
+    await act(async () => { await emit("cua:state", {...active, seq: 4, notice: "找不到默认麦克风"}); });
+    expect(screen.getByLabelText("展开文字输入")).toBeEnabled();
+    fireEvent.click(screen.getByLabelText("开始语音"));
+    expect(await screen.findByLabelText("结束语音")).toBeEnabled();
+    expect(voice).toHaveBeenCalledExactlyOnceWith({expected: version, enabled: true});
+});
+
 it("should start voice on a single click without expanding the toolbar or text input", async () => {
     const voice = vi.fn(({enabled}) => ({...active, voice: enabled, seq: enabled ? 4 : 5}));
     const widthCalls = vi.fn();

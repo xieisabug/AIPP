@@ -111,6 +111,7 @@ export interface CuaState {
     turnRev: number;
     seq: number;
     voice: boolean;
+    voiceStarting?: boolean;
     voiceAvailable?: boolean;
     transcript?: string;
     sourceId: string | null;

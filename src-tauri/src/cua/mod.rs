@@ -130,6 +130,8 @@ impl Desktop {
         let notice = self.live.as_ref().map(|l| {
             if let Some(paused) = &l.paused_notice {
                 paused.as_str()
+            } else if l.notice.is_empty() && !l.task.running && l.queries.is_empty() && l.observe.queries == 0 {
+                l.voice_error.as_deref().unwrap_or_default()
             } else {
                 l.notice.as_str()
             }
@@ -162,6 +164,7 @@ impl Desktop {
             }),
             "providerId": self.live.as_ref().and_then(|l| l.model.as_ref().map(|m| m.llm_provider_id)),
             "voiceAvailable": self.live.as_ref().is_none_or(|l| l.model.is_some() || speech::local_available()),
+            "voiceStarting": self.live.as_ref().is_some_and(|l| l.voice_starting),
             "transcript": self.live.as_ref().map(|l| &l.transcript),
             "visionModel": self.live.as_ref().map(|l| &l.vision.name),
             "confirmPrompt": self.live.as_ref().and_then(|l| l.task.confirm.as_ref().map(|c| c.prompt.as_str())),

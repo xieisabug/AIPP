@@ -111,6 +111,7 @@ impl Live {
         self.barge_in_playback();
         self.queries.clear();
         self.notice.clear();
+        self.voice_error = None;
         self.ink = None;
         if !keep {
             self.task.goal = None;

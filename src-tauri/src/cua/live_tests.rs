@@ -278,6 +278,60 @@ fn active_desktop() -> Desktop {
     d
 }
 
+fn start_share(with_model: bool) -> (Desktop, Version) {
+    let mut d = Desktop::default();
+    let mut live = active_desktop().live.unwrap();
+    if with_model {
+        live.model = Some(VoiceModel {
+            name: "语音".into(), code: "whisper-1".into(), llm_provider_id: 7, transcription: true,
+        });
+    }
+    let version = d.start(1, Some(live)).unwrap();
+    d.session.ready(version).unwrap();
+    (d, version)
+}
+
+#[test]
+fn test_cua_auto_voice_only_for_new_share_with_selected_model() {
+    let (mut d, v) = start_share(false);
+    assert_eq!(d.state()["voiceStarting"], false);
+    assert!(!d.session.voice);
+    d.submit(v, "打开帮助").unwrap();
+
+    let (mut d, v) = start_share(true);
+    assert_eq!(d.state()["voiceStarting"], true);
+    assert!(!d.session.voice);
+    d.submit(v, "打开帮助").unwrap();
+    let (audio, _, _) = Audio::fixture();
+    assert!(d.finish_auto_start(v, Ok(audio)).is_some());
+    assert!(d.session.voice);
+    assert_eq!(d.state()["voiceStarting"], false);
+    let current = d.session.version;
+    d.session.set_voice(current, false).unwrap();
+    assert!(d.finish_auto_start(v, Ok(Audio::fixture().0)).is_none());
+    assert!(!d.session.voice);
+    assert!(!d.live.as_ref().unwrap().fresh().voice_starting);
+}
+
+#[test]
+fn test_cua_auto_voice_failure_keeps_text_and_ignores_replaced_session() {
+    let (mut d, v) = start_share(true);
+    assert!(d.finish_auto_start(v, Err("找不到默认麦克风".into())).is_none());
+    assert!(!d.session.voice);
+    assert_eq!(d.state()["voiceStarting"], false);
+    assert!(d.state()["notice"].as_str().unwrap().contains("找不到默认麦克风"));
+    d.submit(v, "打开帮助").unwrap();
+    assert_eq!(d.state()["notice"], "");
+
+    let (mut d, v) = start_share(true);
+    let next = d.session.change_source(v).unwrap();
+    d.live = Some(d.live.as_ref().unwrap().fresh());
+    d.session.ready(next).unwrap();
+    assert!(d.finish_auto_start(v, Ok(Audio::fixture().0)).is_none());
+    assert!(!d.session.voice);
+    assert_eq!(d.state()["voiceStarting"], false);
+}
+
 #[test]
 fn test_cua_pause_correction_and_resume_preserve_pending_without_replay() {
     use crate::cua::commands::Control;

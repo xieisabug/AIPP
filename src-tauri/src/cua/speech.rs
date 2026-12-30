@@ -46,14 +46,58 @@ pub fn local_available() -> bool {
             .is_some_and(|p| p.is_absolute() && p.is_dir())
 }
 
-pub fn launch(
-    app: &AppHandle,
-    version: Version,
-    audio: &Arc<Audio>,
-    model: Option<super::voice::VoiceModel>,
-) {
+pub(super) fn auto_start(app: &AppHandle, initial: Version, cancel: tokio_util::sync::CancellationToken) {
     let app = app.clone();
-    let weak = Arc::downgrade(audio);
+    tauri::async_runtime::spawn(async move {
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return,
+            result = Audio::open() => result,
+        };
+        let runtime = app.state::<Runtime>();
+        let mut desktop = runtime.0.lock().await;
+        if let Some(audio) = desktop.finish_auto_start(initial, result) {
+            let current = desktop.session.version;
+            launch(&app, current, desktop.live.as_mut().unwrap(), audio);
+            diag::record(current, "voice", &[("enabled", 1)]);
+        }
+        if desktop.session.version.session_id == initial.session_id {
+            desktop.publish(&app);
+        }
+    });
+}
+
+impl super::Desktop {
+    // Typing or moving between selected screens can advance the turn while the device opens.
+    pub(super) fn finish_auto_start(&mut self, initial: Version, result: Result<Audio, String>) -> Option<Arc<Audio>> {
+        let current = self.session.version;
+        if current.session_id != initial.session_id || self.session.phase != Phase::Active {
+            return None;
+        }
+        let live = self.live.as_mut()?;
+        if !std::mem::take(&mut live.voice_starting) {
+            return None;
+        }
+        match result {
+            Ok(audio) => {
+                self.session.set_voice(current, true).ok()?;
+                Some(Arc::new(audio))
+            }
+            Err(reason) => {
+                live.voice_error = Some(format!("未能自动开麦：{reason}。可点击麦克风重试或用键盘输入"));
+                self.session.seq += 1;
+                None
+            }
+        }
+    }
+}
+
+pub fn launch(app: &AppHandle, version: Version, live: &mut super::live::Live, audio: Arc<Audio>) {
+    let app = app.clone();
+    let weak = Arc::downgrade(&audio);
+    let model = live.model.clone();
+    live.audio = Some(audio);
+    live.voice_error = None;
     tauri::async_runtime::spawn(async move {
         if let Some(model) = model {
             remote(&app, version, &weak, model).await;

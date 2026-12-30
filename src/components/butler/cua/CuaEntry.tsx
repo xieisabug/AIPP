@@ -205,7 +205,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                 <DialogTitle>{choosing ? "共享什么？" : "实时协助"}</DialogTitle>
                 <DialogDescription>
                     {choosing
-                        ? "开始共享后，画面上会显示助手的独立蓝色指针，仅在收到指令后向视觉服务发送悬浮条所在屏幕或所选窗口的画面。你可随时操作自己的鼠标与助手同屏互动互不干扰；连按两次 Esc 可随时急停。整屏可能包含通知，麦克风默认关闭。"
+                        ? "开始共享后，画面上会显示助手的独立蓝色指针，仅在收到指令后向视觉服务发送悬浮条所在屏幕或所选窗口的画面。你可随时操作自己的鼠标与助手同屏互动互不干扰；连按两次 Esc 可随时急停。整屏可能包含通知。"
                         : state?.sourceId === "local-test" ? "本机模拟，不录音、不上传画面。" : state?.sourceName}
                 </DialogDescription>
                 {state?.phase === "disconnected" && state.notice && <p role="alert" className="text-sm text-destructive">{state.notice}</p>}
@@ -224,7 +224,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                             <div className="min-w-0 text-xs text-muted-foreground space-y-0.5">
                                 <div className="truncate text-sm font-medium text-foreground">语音：{model?.name ?? (list?.localSpeech ? "本机转写" : "仅文字输入")}</div>
                                 {list?.voiceError && <div>{list.voiceError}</div>}
-                                {model && <div>开麦后仅转写语音，不播报回复</div>}
+                                <div>{model && !switching ? "开始共享时自动开麦，仅转写语音，不播报回复。" : ""}点击悬浮条上的键盘可输入文字。</div>
                                 <div className="truncate">视觉：{visionModel!.name}</div>
                                 <div className="text-[11px] text-status-positive">
                                     仅在提问或执行任务时按需调用视觉服务，空闲不产生费用

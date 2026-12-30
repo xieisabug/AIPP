@@ -37,7 +37,7 @@ export default function VoiceModelRow({ value, onChange, disabled, navigateTo }:
     return (
         <FormItem className={settingRowClassName} id="butler-duplex">
             <div className="min-w-0">
-                <SettingRowText label="语音模型" description="只把语音转成文字，不播报。支持专用转写模型和能接收音频的对话模型。留空仍可打字。" />
+                <SettingRowText label="语音模型" description="选择并保存后，开始实时协助时会自动开麦，只转写语音，不播报回复。支持专用转写模型和能接收音频的对话模型。留空时不会自动开麦，仍可点悬浮条上的键盘打字。" />
                 {status === "ready" && (!models.length || missing) && (
                     <SettingsLink menu="llm-provider-config" variant="link" navigateTo={navigateTo}>
                         {missing ? "原模型不可用于转写，请重新选择" : "在模型提供商中添加语音模型"}

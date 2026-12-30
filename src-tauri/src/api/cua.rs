@@ -130,8 +130,7 @@ pub async fn cua_start(
         .as_ref()
         .map(|s| s.source.tiles().count().max(1))
         .unwrap_or(1);
-    let version = desktop.session.start(conversation_id)?;
-    desktop.live = selection;
+    let version = desktop.start(conversation_id, selection)?;
     desktop.candidates.clear();
     desktop.window_generation = version.session_id;
     desktop.ready_overlays.clear();
@@ -189,8 +188,11 @@ pub async fn cua_set_voice(
     if desktop.live.is_some() {
         allow(&window, &[BAR])?;
         if enabled && !desktop.session.voice {
-            let selected = desktop.live.as_ref().and_then(|live| live.model.clone());
-            if selected.is_none() && !crate::cua::speech::local_available() {
+            let live = desktop.live.as_ref().unwrap();
+            if live.voice_starting {
+                return Ok(desktop.state());
+            }
+            if live.model.is_none() && !crate::cua::speech::local_available() {
                 return Err("请先在总管家设置中选择语音模型".into());
             }
             drop(desktop);
@@ -198,10 +200,10 @@ pub async fn cua_set_voice(
             desktop = runtime.0.lock().await;
             desktop.session.check(version, Phase::Active)?;
             let connection = desktop.live.as_mut().ok_or("协助已结束")?;
-            crate::cua::speech::launch(window.app_handle(), version, &audio, selected);
-            connection.audio = Some(audio);
-        } else if !enabled && desktop.session.voice {
+            crate::cua::speech::launch(window.app_handle(), version, connection, audio);
+        } else if !enabled {
             if let Some(connection) = desktop.live.as_mut() {
+                connection.voice_starting = false;
                 connection.audio = None;
                 connection.transcribing = false;
                 connection.transcript.clear();

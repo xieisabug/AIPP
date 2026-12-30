@@ -5,6 +5,7 @@ import {
     Check,
     Eraser,
     Keyboard,
+    Loader2,
     Mic,
     Monitor,
     MonitorOff,
@@ -337,7 +338,7 @@ export default function CuaBarWindow() {
             type="button"
             className="cua-hang"
             aria-label="结束语音"
-            title="关闭麦克风，任务继续"
+            title="正在听取语音，点击关闭麦克风，任务继续"
             disabled={busy}
             {...noFocusProps()}
             onClick={() => void send("cua_set_voice")}
@@ -393,7 +394,11 @@ export default function CuaBarWindow() {
                         duration={2.6}
                     />}
                     <div ref={contentRef} className="cua-bar-inner">
-                        {!live && (
+                        {state.voiceStarting ? (
+                            <button type="button" className="cua-mic" disabled aria-label="正在开启麦克风" title="正在开启麦克风">
+                                <Loader2 size={20} className="animate-spin" />
+                            </button>
+                        ) : !live && (
                             <button
                                 type="button"
                                 aria-label="开始语音"

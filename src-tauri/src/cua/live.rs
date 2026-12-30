@@ -48,6 +48,8 @@ pub struct Live {
     pub cancel: CancellationToken,
     pub epoch: Arc<AtomicU64>,
     pub audio: Option<Arc<Audio>>,
+    pub voice_starting: bool,
+    pub voice_error: Option<String>,
     pub current: Option<Arc<Frame>>,
     pub scale: f64,
     pub drawing: super::drawing::Drawing,
@@ -90,6 +92,8 @@ impl Live {
             cancel: CancellationToken::new(),
             epoch: Arc::default(),
             audio: None,
+            voice_starting: false,
+            voice_error: None,
             current: None,
             scale: 1.,
             drawing: Default::default(),
@@ -136,6 +140,18 @@ impl Live {
             audio.stop_playing();
         }
         self.message.clear();
+    }
+}
+
+impl Desktop {
+    pub fn start(&mut self, owner: i64, mut selection: Option<Live>) -> Result<Version, String> {
+        let version = self.session.start(owner)?;
+        // Only a new share opts in. Reconnect and source replacement keep the mic off.
+        if let Some(live) = &mut selection {
+            live.voice_starting = live.model.is_some();
+        }
+        self.live = selection;
+        Ok(version)
     }
 }
 
@@ -546,6 +562,9 @@ async fn run(
                                 last_regions = Some(regions);
                                 if d.session.phase == Phase::Connecting {
                                     d.session.ready(initial)?;
+                                    if d.live.as_ref().is_some_and(|live| live.voice_starting) {
+                                        super::speech::auto_start(app, initial, cancel.clone());
+                                    }
                                 }
                                 d.session.seq += 1;
                                 d.publish(app);
