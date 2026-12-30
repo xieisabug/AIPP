@@ -2,7 +2,8 @@ import { checkAgent, loginAgent, type Provider } from "@/components/onboarding/o
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { toast } from "sonner";
-import { AlertTriangle, Check, ChevronDown, ChevronLeft, Eye, Loader2, Mic, Plus, RefreshCw, Search, Video, X } from "lucide-react";
+import { ModelIndicators } from "./ModelIndicators";
+import { AlertTriangle, Check, ChevronDown, ChevronLeft, Loader2, Plus, RefreshCw, Search, X } from "lucide-react";
 import { CompactDialogBody, Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -17,7 +18,7 @@ import { useVaultItems } from "@/hooks/useVaultItems";
 import { getProviderEndpointStatus } from "@/utils/providerEndpoint";
 import { PinyinFilter, usePinyinReady } from "@/utils/pinyinFilter";
 import { cn } from "@/utils/utils";
-import type { ModelForSelection, ModelSelectionResponse } from "./llmModelTypes";
+import { visibleProviderModels, type ModelForSelection, type ModelSelectionResponse } from "./llmModelTypes";
 import {
     LOCAL_AGENT_DEFAULTS_READABLE,
     newProviderNameError,
@@ -206,14 +207,16 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
         }
         const switchingVertex = isVertex !== (type.value === "vertex");
         const switchingModelBest = (apiType?.value === "modelbest") !== (type.value === "modelbest");
-        if (switchingVertex || switchingModelBest) {
+        const switchingMoss = (apiType?.value === "moss") !== (type.value === "moss");
+        const resetConnection = switchingVertex || switchingModelBest || switchingMoss;
+        if (resetConnection) {
             vertexDrafts.current = {};
             setVertex(emptyVertex);
             setVertexError("");
             setApiKey("");
             setShowVertexErrors(false);
         }
-        if (switchingVertex || switchingModelBest || !endpoint.trim() || endpoint === auto.endpoint) {
+        if (resetConnection || !endpoint.trim() || endpoint === auto.endpoint) {
             const suggested = type.defaultEndpoint ?? "";
             setEndpoint(suggested);
             auto.endpoint = suggested;
@@ -259,13 +262,14 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
         try {
             const data = await invoke<ModelSelectionResponse>("preview_model_list", { llmProviderId: providerId });
             if (seq !== fetchSeqRef.current) return;
-            setModels(normalizeModels(data.available_models, keepSelected));
+            const visible = visibleProviderModels(data.available_models, apiType?.value);
+            setModels(normalizeModels(visible, keepSelected));
             setFetchState({ status: "done" });
         } catch (error) {
             if (seq !== fetchSeqRef.current) return;
             setFetchState({ status: "error", message: typeof error === "object" && error && "message" in error ? String(error.message) : String(error) });
         }
-    }, []);
+    }, [apiType?.value]);
 
     /** 创建或更新草稿并写入连接信息，返回提供商 ID。 */
     const saveConnection = useCallback(async (type: ProviderApiTypeOption, trimmedName: string): Promise<number> => {
@@ -339,6 +343,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
             setShowVertexErrors(true);
             return;
         }
+        if (apiType.value === "moss" && !apiKey.trim()) return;
         if (isHttp && !isVertex && !apiType.noEndpoint && endpointStatus.kind === "invalid") return;
         const trimmedName = name.trim();
         setBusy(true);
@@ -618,6 +623,10 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                                 )}
                                 {apiType.value === "magpie" ? (
                                     <p className="text-xs text-muted-foreground">留空时使用 magpie-aipp。访问另一台电脑上的网关时，填写那里的网关密钥。</p>
+                                ) : apiType.value === "moss" ? (
+                                    <a className="text-xs text-muted-foreground underline underline-offset-2" href="https://platform.moss.cn/app/api-keys" target="_blank" rel="noreferrer">
+                                        从 MOSS 控制台获取 API Key
+                                    </a>
                                 ) : apiType.value === "opencode_go" ? (
                                     <a className="text-xs text-muted-foreground underline underline-offset-2" href="https://opencode.ai/auth" target="_blank" rel="noreferrer">
                                         从 OpenCode Console 获取订阅 API Key
@@ -790,6 +799,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                                                 className={cn(
                                                     "flex min-w-0 cursor-pointer items-center gap-2.5 rounded-md border border-border px-2.5 py-2 transition-colors hover:bg-muted/60",
                                                     model.is_selected && "border-foreground/40 bg-muted/60",
+                                                    model.request_mode === "unsupported" && !model.is_selected && "cursor-not-allowed text-muted-foreground hover:bg-transparent",
                                                 )}
                                             >
                                                 <Checkbox
@@ -801,12 +811,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                                                 <span className="min-w-0 flex-1 truncate text-sm" title={model.name === model.code ? model.code : `${model.name}\n${model.code}`}>
                                                     {model.name}
                                                 </span>
-                                                <span className="flex shrink-0 gap-1 text-muted-foreground">
-                                                    {model.request_mode === "fc_duplex" && <span className="text-xs text-primary">全双工</span>}
-                                                    {model.vision_support && <Eye className="h-3 w-3" />}
-                                                    {model.audio_support && <Mic className="h-3 w-3" />}
-                                                    {model.video_support && <Video className="h-3 w-3" />}
-                                                </span>
+                                                <ModelIndicators model={model} />
                                             </label>
                                         ))}
                                     </div>
@@ -846,7 +851,7 @@ const WizardContent: React.FC<Omit<NewProviderWizardProps, "open">> = ({ onClose
                             </span>
                         )}
                         {step === 2 ? (
-                            <Button type="button" className="min-h-11 px-5 sm:min-h-9" disabled={busy} onClick={() => void submitConnection()}>
+                            <Button type="button" className="min-h-11 px-5 sm:min-h-9" disabled={busy || (apiType?.value === "moss" && !apiKey.trim())} onClick={() => void submitConnection()}>
                                 {busy && <Loader2 className="h-4 w-4 animate-spin" />}
                                 {busy && embedded && apiType?.kind === "local" ? "正在验证智能体…" : isHttp && embedded !== "lie_flat" ? "下一步" : "完成"}
                             </Button>

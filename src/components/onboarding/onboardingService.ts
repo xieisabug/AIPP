@@ -226,7 +226,7 @@ export async function preview(provider: Provider, preset: OnboardingPreset, fetc
     const codes = models
         .filter((model) => {
             const mode = model.request_mode;
-            return mode !== "fc_duplex" && mode !== "unsupported"
+            return mode !== "fc_duplex" && mode !== "audio_transcriptions" && mode !== "unsupported"
                 && mode !== "provider_mode_mismatch" && !isDecisionRequestMode(mode);
         })
         .map((model) => model.code);

@@ -56,7 +56,7 @@ pub fn infer_adapter_kind(
         "infer_adapter_kind called"
     );
     match api_type.to_lowercase().as_str() {
-        "modelbest" => AdapterKind::OpenAI,
+        "modelbest" | "moss" => AdapterKind::OpenAI,
         "openai" | "openai_api" => match request_mode {
             "responses" => AdapterKind::OpenAIResp,
             "anthropic_messages" => AdapterKind::Anthropic,
@@ -99,7 +99,7 @@ pub fn infer_adapter_kind(
 pub fn infer_adapter_kind_simple(api_type: &str) -> AdapterKind {
     match api_type.to_lowercase().as_str() {
         "openai" => AdapterKind::OpenAI,
-        "openai_api" => AdapterKind::OpenAI,
+        "openai_api" | "moss" => AdapterKind::OpenAI,
         "anthropic" => AdapterKind::Anthropic,
         "cohere" => AdapterKind::Cohere,
         "gemini" => AdapterKind::Gemini,
@@ -135,6 +135,9 @@ pub fn provider_destination(api_type: &str, endpoint_raw: Option<&str>) -> Resul
 // Vertex uses either the fixed Express base or a project-scoped URL. Use the same validation for
 // vault binding and transport, before any adapter default (or process environment) can apply.
 fn resolve_api_endpoint(api_type: &str, raw: Option<&str>) -> Result<ProviderEndpointResolution, AppError> {
+    if api_type.eq_ignore_ascii_case("moss") && raw.unwrap_or_default().trim().is_empty() {
+        return Ok(ProviderEndpointResolution::Custom(super::moss::ENDPOINT.into()));
+    }
     if api_type.eq_ignore_ascii_case("modelbest") && raw.unwrap_or_default().trim().is_empty() {
         return Ok(ProviderEndpointResolution::Custom(crate::modelbest::ENDPOINT.into()));
     }
@@ -305,6 +308,11 @@ pub(crate) fn create_client_with_transport(
         std::collections::HashMap<String, crate::db::system_db::FeatureConfig>,
     >,
 ) -> Result<Client, AppError> {
+    if !model_name.is_empty() && super::moss::non_chat(api_type, model_name) {
+        return Err(AppError::ProviderError(format!(
+            "MOSS 模型 {model_name}（{}）不能用于对话，请选择对话模型", super::moss::purpose(model_name)
+        )));
+    }
     if crate::modelbest::is_duplex(api_type, model_name) {
         return Err(AppError::ProviderError("全双工模型仅用于管家实时协助，请选择普通对话模型".into()));
     }
@@ -367,6 +375,9 @@ fn create_raw_client_with_config(
         }
     }
 
+    if api_type.eq_ignore_ascii_case("moss") && api_key.trim().is_empty() {
+        return Err(AppError::ProviderError("请填写 MOSS API Key".into()));
+    }
     // 在发起任何网络请求前 fail-closed：非空但非法的 Endpoint 不得静默回退到默认外网地址
     let resolved_endpoint = resolve_api_endpoint(api_type, endpoint_raw.as_deref())?;
     let mut skip_proxy = false;

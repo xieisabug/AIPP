@@ -23,6 +23,10 @@ export interface ModelTagItem {
     available_modes?: string[];
 }
 
+export function visibleProviderModels<T extends ModelTagItem>(models: T[], apiType?: string): T[] {
+    return apiType === "moss" ? models.filter(model => model.request_mode !== "unsupported") : models;
+}
+
 export interface LLMModel extends ModelTagItem {
     id: number;
     llm_provider_id: number;

@@ -90,6 +90,9 @@ pub(crate) fn validate_binding(llm: &LLMDatabase, assistant_type: i64, provider:
     if (assistant_type == 4) != agent {
         return Err(format!("助手类型 {assistant_type} 与提供商通道 {} 不兼容", p.api_type));
     }
+    if crate::api::moss::non_chat(&p.api_type, code) {
+        return Err(format!("MOSS 模型 {code} 不能用于助手对话"));
+    }
     if !agent && !llm.get_llm_models(provider.to_string()).map_err(|e| e.to_string())?
         .iter().any(|model| model.3 == code) {
         return Err(format!("提供商 #{provider} 中不存在模型 {code}，未修改助手"));

@@ -235,6 +235,54 @@ async fn test_endpoint_models_request_uses_local_mock() {
 }
 
 #[tokio::test]
+async fn test_moss_catalog_chat_and_media_boundaries() {
+    use crate::api::moss;
+    use crate::db::llm_db::LLMDatabase;
+    assert_eq!(super::provider_destination("moss", None).unwrap(), moss::ENDPOINT);
+    let db = LLMDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    let id = db.add_llm_provider("MOSS", "moss", "", false, true).unwrap();
+    let mut configs = endpoint_config(&format!("{}/v1/", mockito::server_url()));
+    assert!(create_client_with_config(None, &configs, "", "moss", None, None, false, Some(3), false, &HashMap::new()).is_err());
+    configs.push(LLMProviderConfig { name: "api_key".into(), value: "fixture".into(), ..configs[0].clone() });
+    let build = |code: &str| create_client_with_config(None, &configs, code, "moss",
+        None, None, false, Some(3), false, &HashMap::new());
+    let list = mockito::mock("GET", "/v1/models").match_header("authorization", "Bearer fixture")
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"object":"list","data":[{"id":"nex-n2.6","object":"model","owned_by":"MOSS","created":0},{"id":"moss-tts-1.5-flash","object":"model","owned_by":"MOSS","created":0}]}"#)
+        .create();
+    let rows = build("").unwrap().all_models(infer_adapter_kind_simple("moss"), ()).await.unwrap();
+    list.assert();
+    assert_eq!(rows.len(), 2);
+    let rules = crate::db::model_inputs::ProviderInputs::load(&db, id, "moss").unwrap();
+    for code in ["nex-n2.6", "nex-n2.6-2026-11-05", "kimi-k3", "kimi-k3.1-pro"] {
+        db.add_llm_model(code, id, code, "", false, false, false).unwrap();
+        assert_eq!(rules.resolve(code, [false; 3]), [true, false, true]);
+        assert!(moss::validate_selection(code).is_ok());
+    }
+    for code in ["moss-tts-1.5-flash", "moss-ttsd-1.0", "moss-image-sft-1.0", "moss-mova-1.1",
+        "moss-live-1.1", "moss-voice-design-2.0", "moss-vl-1.0", "moss-vl-realtime-1.0", "future-model",
+        "moss-transcribe-diarize-pro", "moss-transcribe-diarize-pro-2026-07-03"] {
+        db.add_llm_model(code, id, code, "", true, true, true).unwrap();
+        assert!(build(code).is_err());
+        let asr = code.starts_with("moss-transcribe-");
+        assert_eq!(moss::validate_selection(code).is_ok(), asr);
+        assert_eq!(rules.resolve(code, [true; 3]), [false, asr, false]);
+    }
+    assert_eq!(db.get_models_for_select_with_mode(true).unwrap().len(), 4);
+    assert_eq!(db.get_filtered_models_for_select(0).unwrap().len(), 4);
+    let chat = mockito::mock("POST", "/v1/chat/completions")
+        .match_header("authorization", "Bearer fixture")
+        .match_body(mockito::Matcher::PartialJson(serde_json::json!({"model":"nex-n2.6"})))
+        .with_header("content-type", "application/json")
+        .with_body(r#"{"model":"nex-n2.6","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop","index":0}]}"#)
+        .create();
+    let result = build("nex-n2.6").unwrap().exec_chat("nex-n2.6", genai::chat::ChatRequest::from_user("hi"), None).await.unwrap();
+    assert_eq!(result.first_text(), Some("ok"));
+    chat.assert();
+}
+
+#[tokio::test]
 async fn test_modelbest_http_catalog_keeps_chat_and_duplex_separate() {
     check_model_catalog("modelbest").await;
     let configs = endpoint_config("http://127.0.0.1:1/v1");

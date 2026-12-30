@@ -118,6 +118,45 @@ const configWrites = () => invoke.mock.calls
     .map(([, args]) => [(args as { name: string }).name, (args as { value: string }).value]);
 
 describe("NewProviderWizard", () => {
+    it("should select only MOSS chat and transcription models on select all", async () => {
+        const { onCreated } = setup();
+        mockInvokeHandler("preview_model_list", () => ({
+            available_models: [
+                model("nex-n2.6", { vision_support: true, video_support: true }),
+                model("moss-transcribe-diarize-pro", { request_mode: "audio_transcriptions" }),
+                model("moss-mova-1.1", { request_mode: "unsupported", description: "视频生成" }),
+                model("moss-live-1.1", { request_mode: "unsupported", description: "实时音视频" }),
+            ],
+            missing_models: [],
+        }));
+        fireEvent.click(screen.getByRole("button", { name: /MOSS/ }));
+        expect(screen.getByLabelText("接口地址")).toHaveValue("https://api.moss.cn/v1/");
+        expect(screen.getByRole("button", { name: "下一步" })).toBeDisabled();
+        fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture" } });
+        fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+        await screen.findByRole("checkbox", { name: "nex-n2.6" });
+        expect(screen.queryByText("moss-mova-1.1")).toBeNull();
+        expect(screen.queryByText("moss-live-1.1")).toBeNull();
+        expect(screen.queryByRole("button", { name: "MOSS 模型用途" })).toBeNull();
+        fireEvent.click(screen.getByRole("button", { name: "全选" }));
+        expect(screen.getByRole("checkbox", { name: "nex-n2.6" })).toBeChecked();
+        const asr = screen.getByRole("checkbox", { name: "moss-transcribe-diarize-pro" });
+        expect(asr.closest("label")).toHaveTextContent(/^moss-transcribe-diarize-pro$/);
+        expect(within(asr.closest("label")!).getByRole("img", { name: "语音识别" })).toBeVisible();
+        expect(asr).toBeChecked();
+        fireEvent.click(screen.getByRole("button", { name: "完成" }));
+        await waitFor(() => expect(onCreated).toHaveBeenCalledWith(DRAFT_ID));
+        const selection = invoke.mock.calls.find(([command]) => command === "update_selected_models")?.[1] as {
+            selectedModels: { code: string; is_selected: boolean }[];
+        };
+        expect(selection.selectedModels).toHaveLength(2);
+        expect(selection.selectedModels.filter(m => m.is_selected).map(m => m.code)).toEqual([
+            "nex-n2.6", "moss-transcribe-diarize-pro",
+        ]);
+        expect(invoke.mock.calls.map(([command]) => command)).not.toContain("add_or_update_aipp_builtin_server");
+        expect(invoke.mock.calls.map(([command]) => command)).not.toContain("add_mcp_server");
+    });
+
     it("should use normal model discovery and identify duplex rows for ModelBest", async () => {
         const { onCreated } = setup({ vaultAvailable: true });
         mockInvokeHandler("preview_model_list", () => ({
@@ -130,7 +169,8 @@ describe("NewProviderWizard", () => {
         fireEvent.change(screen.getByLabelText("API Key"), { target: { value: "fixture" } });
         fireEvent.click(screen.getByRole("button", { name: "下一步" }));
         const duplex = await screen.findByRole("checkbox", { name: "MiniCPM-o-5.5" });
-        expect(duplex.closest("label")).toHaveTextContent("全双工");
+        expect(duplex.closest("label")).not.toHaveTextContent("全双工");
+        expect(within(duplex.closest("label")!).getByRole("img", { name: "全双工" })).toBeVisible();
         expect(screen.getByRole("checkbox", { name: "MiniCPM5-2B" }).closest("label")).not.toHaveTextContent("全双工");
         expect(configWrites()).toContainEqual(["api_key", "fixture"]);
         expect(configWrites()).toContainEqual(["endpoint", "https://api.modelbest.cn/v1/"]);

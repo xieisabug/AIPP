@@ -1,5 +1,36 @@
 use super::*;
 
+#[tokio::test]
+async fn test_moss_transcription_uses_selected_account_and_wav_only_for_asr() {
+    let db = LLMDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };
+    db.create_tables().unwrap();
+    let id = db.add_llm_provider("MOSS", "moss", "", false, true).unwrap();
+    let code = "moss-transcribe-diarize-pro";
+    for model in [code, "kimi-k3", "moss-image-sft-1.0", "moss-tts-1.5-flash"] {
+        db.add_llm_model(model, id, model, "", false, false, false).unwrap();
+    }
+    let models = available(&db).unwrap();
+    assert_eq!(models.len(), 1);
+    assert!(models[0].transcription);
+    assert_eq!(models[0].code, code);
+    assert_eq!(vision_models(&db).unwrap()[0].code, "kimi-k3");
+    assert!(transcription_target(&db, &models[0]).is_err());
+    db.update_llm_provider_config(id, "api_key", "test-key").unwrap();
+    assert_eq!(transcription_target(&db, &models[0]).unwrap().0, "https://api.moss.cn/v1/audio/transcriptions");
+    db.update_llm_provider_config(id, "endpoint", &format!("{}/moss/v1", mockito::server_url())).unwrap();
+    let (url, _, api_type) = transcription_target(&db, &models[0]).unwrap();
+    assert_eq!(api_type, "moss");
+    let mock = mockito::mock("POST", "/moss/v1/audio/transcriptions")
+        .match_header("authorization", "Bearer test-key")
+        .match_body(mockito::Matcher::Regex(r#"(?is)name="model".*moss-transcribe-diarize-pro.*name="file".*RIFF.*WAVE"#.into()))
+        .with_body(r#"{"text":"查看图片"}"#)
+        .create();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let text = request_transcript(&client, &url, "test-key", code, wave(&[0; 640]), Default::default()).await.unwrap();
+    assert_eq!(text, "查看图片");
+    mock.assert();
+}
+
 #[test]
 fn test_deepseek_asr_follows_official_account_without_a_chat_model() {
     let db = LLMDatabase { conn: rusqlite::Connection::open_in_memory().unwrap() };

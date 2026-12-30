@@ -521,6 +521,9 @@ impl ActionHandler for LlmAddModelHandler {
 
         let db = LLMDatabase::new(app_handle).map_err(|e| e.to_string())?;
         let provider = db.get_llm_provider(provider_id).map_err(|e| e.to_string())?;
+        if provider.api_type == "moss" {
+            crate::api::moss::validate_selection(&code)?;
+        }
         if let Some(mode) = request_mode.as_deref() {
             crate::api::llm_api::validate_request_mode(&db, &provider, &code, mode)?;
         }

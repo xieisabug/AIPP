@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { deadline, role, type Config } from "./onboardingService";
+import { deadline, preview, role, type Config } from "./onboardingService";
 import { checkSelected, prepareSource } from "./verifySources";
 import packedPreset from "../../../src-tauri/src/onboarding/preset.json?raw";
 import packedCatalog from "../../../src-tauri/src/onboarding/recommendation-catalog.json?raw";
@@ -11,6 +11,21 @@ const makeCandidates = (codes: string[]) =>
 const ranked = makeCandidates(["a", "b", "c", "d", "e"]);
 const missing = { kind: "model_not_found", message: "404" };
 describe("onboarding role recommendation probes", () => {
+    it("should exclude MOSS media and transcription models from onboarding chat candidates", async () => {
+        const provider = { id: 10, name: "MOSS", api_type: "moss", endpoint: "https://api.moss.cn/v1/", is_enabled: true };
+        const models = [
+            ["nex-n2.6", "chat_completions"],
+            ["moss-transcribe-diarize-pro", "audio_transcriptions"],
+            ["moss-image-sft-1.0", "unsupported"],
+            ["moss-tts-1.5-flash", "unsupported"],
+            ["moss-live-1.1", "unsupported"],
+        ].map(([code, request_mode]) => ({
+            code, name: code, request_mode, description: "", vision_support: false,
+            audio_support: false, video_support: false, is_selected: false,
+        }));
+        const result = await preview(provider, JSON.parse(packedPreset), models);
+        expect(result.codes).toEqual(["nex-n2.6"]);
+    });
     it("uses the same published data for both onboarding paths on two Sol models", async () => {
         const codes = ["gpt-5.6-sol","gpt-6.2-sol"];
         const provider = {id:11,name:"OpenAI",api_type:"openai_api",endpoint:"https://api.openai.com/v1",is_enabled:true};

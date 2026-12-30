@@ -1,6 +1,6 @@
 use crate::api::ai::config::get_network_proxy_from_config;
 use crate::api::genai_client;
-use crate::api::vertex;
+use crate::api::{moss, vertex};
 use crate::db::llm_db::{http_provider_modes, is_openai_http, resolve_request_mode_or_default, LLMDatabase};
 use crate::utils::share_utils::{decrypt_provider_data, encrypt_provider_data, ProviderShareData};
 use crate::utils::consent::{self, Consent};
@@ -98,6 +98,14 @@ fn provider_setting<'a>(configs: &'a [crate::db::llm_db::LLMProviderConfig], nam
 }
 
 pub(crate) fn validate_request_mode(db: &LLMDatabase, provider: &crate::db::llm_db::LLMProvider, code: &str, request_mode: &str) -> Result<(), String> {
+    if provider.api_type == "moss" {
+        moss::validate_selection(code)?;
+        let expected = moss::mode(code);
+        if request_mode != expected {
+            return Err(format!("MOSS 模型 {code} 仅支持协议 {expected}"));
+        }
+        return Ok(());
+    }
     if provider.api_type == "vertex" {
         let expected = crate::db::llm_db::default_request_mode_for_model("vertex", code);
         if request_mode != expected {
@@ -524,6 +532,9 @@ pub async fn fetch_model_list(
                 let (available_modes, request_mode) = protocol_choice(
                     &db, &llm_provider.api_type, llm_provider_id, &code, request_mode_map.get(&code),
                 )?;
+                if llm_provider.api_type == "moss" && request_mode == "unsupported" {
+                    continue;
+                }
                 let model = LlmModel {
                     available_modes,
                     id: 0,
@@ -570,6 +581,9 @@ pub async fn add_llm_model(
     if llm_provider.api_type == "vertex" {
         let configs = db.get_llm_provider_config(llm_provider_id).map_err(|e| e.to_string())?;
         check_vertex_model(&configs, &code)?;
+    }
+    if llm_provider.api_type == "moss" {
+        moss::validate_selection(&code)?;
     }
     let code_str = code.clone();
     let saved = db.get_model_request_mode(llm_provider_id, &code).map_err(|e| e.to_string())?;
@@ -933,8 +947,12 @@ pub async fn preview_model_list(
                     discovered_inputs: Some(discovered),
                     available_modes,
                     name: model.name.to_string(),
+                    description: if llm_provider.api_type == "moss" {
+                        moss::purpose(&model_code).into()
+                    } else {
+                        format!("Model: {}", model.name)
+                    },
                     code: model_code,
-                    description: format!("Model: {}", model.name),
                     vision_support,
                     audio_support,
                     video_support,
@@ -1062,6 +1080,11 @@ pub async fn update_selected_models(
         }
     }
 
+    if llm_provider.api_type == "moss" {
+        for model in selected_models.iter().filter(|m| m.is_selected) {
+            moss::validate_selection(&model.code)?;
+        }
+    }
     if supports_request_mode {
         for model in selected_models.iter().filter(|m| m.is_selected) {
             validate_request_mode(&db, &llm_provider, &model.code, &model.request_mode)?;

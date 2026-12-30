@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { X } from "lucide-react";
 import { cn } from "@/utils/utils";
+import { ModelIndicators } from "./ModelIndicators";
 import ModelRequestModeToggle from "./ModelRequestModeToggle";
 import { ModelTagItem } from "./llmModelTypes";
 
@@ -32,7 +33,7 @@ const ModelTagBadge: React.FC<ModelTagBadgeProps> = ({
             <span className={cn(withMode && "min-w-0 flex-1 truncate")} title={model.name}>
                 {model.name}
             </span>
-            {model.request_mode === "fc_duplex" && <span className="ml-1 text-xs text-primary">全双工</span>}
+            <ModelIndicators model={model} />
             {withMode && (
                 <ModelRequestModeToggle
                     requestMode={model.request_mode}

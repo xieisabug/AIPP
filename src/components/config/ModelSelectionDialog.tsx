@@ -11,15 +11,18 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
-import { AlertTriangle, Eye, Loader2, Mic, Video, Search } from 'lucide-react';
+import { ModelIndicators } from "./ModelIndicators";
+import { AlertTriangle, Loader2, Search } from 'lucide-react';
 import { cn } from '@/utils/utils';
 import { PinyinFilter, usePinyinReady } from '../../utils/pinyinFilter';
 import {
     ModelForSelection,
     ModelSelectionResponse,
+    visibleProviderModels,
 } from './llmModelTypes';
 
 interface ModelSelectionDialogProps {
+    apiType?: string;
     open: boolean;
     onOpenChange: (open: boolean) => void;
     modelData: ModelSelectionResponse | null;
@@ -28,6 +31,7 @@ interface ModelSelectionDialogProps {
 }
 
 const ModelSelectionDialog: React.FC<ModelSelectionDialogProps> = ({
+    apiType,
     open,
     onOpenChange,
     modelData,
@@ -41,13 +45,13 @@ const ModelSelectionDialog: React.FC<ModelSelectionDialogProps> = ({
 
     React.useEffect(() => {
         if (modelData) {
-            setSelectedModels(modelData.available_models.map(model =>
+            setSelectedModels(visibleProviderModels(modelData.available_models, apiType).map(model =>
                 !model.is_selected && model.available_modes?.length
                     ? { ...model, request_mode: model.available_modes[0] }
                     : model
             ));
         }
-    }, [modelData]);
+    }, [modelData, apiType]);
 
     React.useEffect(() => {
         if (!open) {
@@ -94,7 +98,7 @@ const ModelSelectionDialog: React.FC<ModelSelectionDialogProps> = ({
             <CompactDialogContent className="sm:max-w-2xl">
                 <CompactDialogHeader
                     title="选择模型"
-                    subtitle={`已选 ${selectedCount} / ${modelData.available_models.length}`}
+                    subtitle={`已选 ${selectedCount} / ${selectedModels.length}`}
                     description="勾选要启用的模型"
                     closeDisabled={loading}
                 />
@@ -157,6 +161,7 @@ const ModelSelectionDialog: React.FC<ModelSelectionDialogProps> = ({
                                     className={cn(
                                         "flex min-w-0 cursor-pointer items-center gap-2.5 rounded-md border border-border px-2.5 py-2 transition-colors hover:bg-muted/60",
                                         model.is_selected && "border-foreground/40 bg-muted/60",
+                                        model.request_mode === "unsupported" && !model.is_selected && "cursor-not-allowed text-muted-foreground hover:bg-transparent",
                                     )}
                                 >
                                     <Checkbox
@@ -177,12 +182,7 @@ const ModelSelectionDialog: React.FC<ModelSelectionDialogProps> = ({
                                             <p>{model.name}</p>
                                         </TooltipContent>
                                     </Tooltip>
-                                    <span className="flex shrink-0 gap-1 text-muted-foreground">
-                                        {model.request_mode === "fc_duplex" && <span className="text-xs text-primary">全双工</span>}
-                                        {model.vision_support && <Eye className="h-3 w-3" />}
-                                        {model.audio_support && <Mic className="h-3 w-3" />}
-                                        {model.video_support && <Video className="h-3 w-3" />}
-                                    </span>
+                                    <ModelIndicators model={model} />
                                 </label>
                             ))}
                         </div>
@@ -191,7 +191,7 @@ const ModelSelectionDialog: React.FC<ModelSelectionDialogProps> = ({
 
                 <CompactDialogFooter>
                     <span className="mr-auto text-xs text-muted-foreground">
-                        已选择 {selectedCount} / {modelData.available_models.length} 个模型
+                        已选择 {selectedCount} / {selectedModels.length} 个模型
                     </span>
                     <Button type="button" variant="outline" className="min-h-11 px-4 sm:min-h-9" disabled={loading} onClick={() => onOpenChange(false)}>
                         取消

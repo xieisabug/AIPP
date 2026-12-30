@@ -27,6 +27,9 @@ impl VoiceModel {
 }
 
 pub fn transcription_api(api: &str, code: &str) -> bool {
+    if api == "moss" {
+        return crate::api::moss::mode(code) == crate::api::moss::TRANSCRIPTION;
+    }
     let lower = code.to_ascii_lowercase();
     let name = lower.rsplit('/').next().unwrap_or_default();
     matches!(api, "openai" | "openai_api" | "groq")
@@ -155,7 +158,7 @@ pub(super) fn prepare_http(app: &AppHandle) -> Option<SpeechHttp> {
 fn transcription_target(
     db: &LLMDatabase,
     model: &VoiceModel,
-) -> Result<(String, Vec<LLMProviderConfig>), String> {
+) -> Result<(String, Vec<LLMProviderConfig>, String), String> {
     let id = model.llm_provider_id;
     if model.code == DEEPSEEK_ASR {
         let provider = db.get_provider_for_request(id).map_err(|_| "DeepSeek 提供商不可用")?;
@@ -166,14 +169,17 @@ fn transcription_target(
         {
             return Err("请检查 DeepSeek 官方服务地址和 API Key".into());
         }
-        return Ok((DEEPSEEK_ASR_URL.into(), configs));
+        return Ok((DEEPSEEK_ASR_URL.into(), configs, provider.api_type));
     }
     let detail = db.get_model_for_request(&id, &model.code).map_err(|_| "语音模型不可用")?;
+    if detail.provider.api_type == "moss" && setting(&detail.configs, "api_key").unwrap_or_default().is_empty() {
+        return Err("请检查 MOSS API Key".into());
+    }
     let endpoint = crate::api::genai_client::provider_destination(
         &detail.provider.api_type,
         setting(&detail.configs, "endpoint"),
     )?;
-    Ok((format!("{}/audio/transcriptions", endpoint.trim_end_matches('/')), detail.configs))
+    Ok((format!("{}/audio/transcriptions", endpoint.trim_end_matches('/')), detail.configs, detail.provider.api_type))
 }
 
 pub(super) async fn transcribe(
@@ -195,7 +201,7 @@ pub(super) async fn transcribe(
     let audio = wave(pcm);
     if model.transcription {
         use crate::vault::config_ref;
-        let (url, configs) =
+        let (url, configs, api_type) =
             transcription_target(&LLMDatabase::new(app).map_err(|_| "无法读取提供商")?, model)?;
         let configs = config_ref::prepare_provider_configs(app, configs).await?;
         let key = setting(&configs, "api_key").unwrap_or_default();
@@ -203,7 +209,7 @@ pub(super) async fn transcribe(
             return Err("请检查 DeepSeek API Key".into());
         }
         config_ref::check_provider_destination(&configs, key, &url)?;
-        let proxy = if model.code == DEEPSEEK_ASR {
+        let proxy = if model.code == DEEPSEEK_ASR || api_type == "moss" {
             crate::api::ai::config::agent_network_proxy(&configs, &features)
         } else {
             crate::api::ai::config::get_network_proxy_from_config(&features)
@@ -377,6 +383,9 @@ fn inputs(db: &LLMDatabase) -> Result<Vec<ModelInputs>, String> {
     let mut current = None;
     for row in rows {
         let (api, mut m) = row.map_err(|e| e.to_string())?;
+        if crate::api::moss::non_chat(&api, &m.code) && !m.transcription {
+            continue;
+        }
         if !is_local_agent_api_type(&api) && !crate::modelbest::is_duplex(&api, &m.code) {
             // Rows are sorted by provider, so all its models share one lookup.
             let rules = match &current {

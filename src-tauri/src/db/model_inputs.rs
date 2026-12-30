@@ -86,6 +86,7 @@ pub(crate) fn install(app: &tauri::AppHandle, preset: &Value) {
 }
 
 pub(crate) struct ProviderInputs {
+    moss: bool,
     catalog: Arc<Catalog>,
     endpoint: Option<String>,
     overrides: HashMap<String, [Option<bool>; 2]>,
@@ -115,6 +116,7 @@ impl ProviderInputs {
             .query_map([id], |r| Ok((r.get(0)?, [r.get(1)?, r.get(2)?])))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(Self {
+            moss: api.eq_ignore_ascii_case("moss"),
             catalog: CATALOG.read().unwrap_or_else(|e| e.into_inner()).clone(),
             endpoint,
             overrides,
@@ -122,6 +124,17 @@ impl ProviderInputs {
     }
 
     pub(crate) fn resolve(&self, code: &str, raw: Inputs) -> Inputs {
+        if self.moss {
+            use crate::api::moss;
+            return match moss::mode(code) {
+                super::llm_db::DEFAULT_MODEL_REQUEST_MODE => {
+                    let [vision, audio] = self.overrides.get(code).copied().unwrap_or_default();
+                    [vision.unwrap_or(true), audio.unwrap_or(false), true]
+                }
+                moss::TRANSCRIPTION => [false, true, false],
+                _ => [false; 3],
+            };
+        }
         let suggested = self
             .endpoint
             .as_ref()

@@ -32,7 +32,7 @@ import { useCopilot, type CopilotTokenScanResult } from "@/hooks/useCopilot";
 import { useAcpEnvironment } from "@/hooks/feature/useAcpEnvironment";
 import CliEnvironmentStatus from "./CliEnvironmentStatus";
 import { getProviderEndpointStatus } from "@/utils/providerEndpoint";
-import { ACP_CLI_OPTIONS, CODEX_APPROVAL_OPTIONS, CODEX_SANDBOX_OPTIONS } from "./providerApiTypes";
+import { findProviderApiType, ACP_CLI_OPTIONS, CODEX_APPROVAL_OPTIONS, CODEX_SANDBOX_OPTIONS } from "./providerApiTypes";
 import { useVaultItems } from "@/hooks/useVaultItems";
 import VaultRefField from "./vault/VaultRefField";
 import { VertexFields, type VertexConnection, vertexConnectionError, vertexCatalogHint, useVertexDrafts } from "./VertexFields";
@@ -47,6 +47,7 @@ import {
     ModelSelectionResponse,
     ModelTagItem,
     toModelTagItem,
+    visibleProviderModels,
 } from "./llmModelTypes";
 
 interface LLMProviderConfig {
@@ -121,6 +122,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
         'cohere': 'Cohere API',
         'deepseek': 'DeepSeek API',
         'opencode_go': 'OpenCode Go',
+        'moss': 'MOSS',
         'modelbest': '面壁智能 ModelBest',
         'magpie': 'Magpie',
         'github_copilot': 'GitHub Copilot',
@@ -343,8 +345,8 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             ]);
             if (!isCurrent()) return;
             const config = Object.fromEntries(configArray.map((item) => [item.name, item.value]));
-            if (apiType === "modelbest" && config.endpoint == null) {
-                config.endpoint = "https://api.modelbest.cn/v1/";
+            if ((apiType === "modelbest" || apiType === "moss") && config.endpoint == null) {
+                config.endpoint = findProviderApiType(apiType)?.defaultEndpoint ?? "";
             }
             if (supportsQuota) {
                 const identity = apiType === "antigravity" ? JSON.stringify([id, config.proxy_enabled])
@@ -358,7 +360,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             const merged = saves.merge(config, snapshot);
             form.reset(merged);
             setHasApiKey(!!merged.api_key);
-            setTags(modelList.map(toModelTagItem));
+            setTags(visibleProviderModels(modelList, apiType).map(toModelTagItem));
             setLoadedId(id);
         },
         onError: (error) => {
@@ -999,6 +1001,8 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
                     label: credentialLabel,
                     hint: apiKeyIsVaultRef
                         ? <span>值保存在凭据保险箱中，只会发往已确认的网站{apiType === "anthropic" ? "；Claude Code 助手不能使用保险箱中的 Key" : ""}。</span>
+                        : apiType === "moss"
+                            ? <a href="https://platform.moss.cn/app/api-keys" target="_blank" rel="noreferrer">从 MOSS 控制台获取 API Key</a>
                         : apiType === "opencode_go"
                             ? <a href="https://opencode.ai/auth" target="_blank" rel="noreferrer">从 OpenCode Console 获取订阅 API Key</a>
                             : undefined,
@@ -1193,6 +1197,7 @@ const LLMProviderConfigForm: React.FC<LLMProviderConfigFormProps> = ({
             <ModelSelectionDialog
                 open={modelSelectionDialogOpen}
                 onOpenChange={setModelSelectionDialogOpen}
+                apiType={apiType}
                 modelData={modelSelectionData}
                 onConfirm={handleModelSelectionConfirm}
                 loading={isUpdatingModels}
