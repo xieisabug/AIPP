@@ -20,7 +20,7 @@ jobs:
             release_body: "${{ steps.changelog.outputs.changelog }}"
 
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7.0.1
               with:
                   fetch-depth: 0
 
@@ -45,7 +45,7 @@ jobs:
                       --output "$RUNNER_TEMP/release.json"
                   node scripts/release-content.mjs "$RUNNER_TEMP/release.json" "$TAG"
 
-            - uses: actions/upload-artifact@v4
+            - uses: actions/upload-artifact@v7.0.2
               with:
                   name: release-content
                   path: ${{ runner.temp }}/release.json
@@ -90,15 +90,15 @@ jobs:
 
         runs-on: ${{ matrix.os }}
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7.0.1
 
             - name: Setup pnpm
               uses: pnpm/action-setup@v6
 
             - name: Setup Node.js
-              uses: actions/setup-node@v5
+              uses: actions/setup-node@v7.2.0
               with:
-                  node-version: 22
+                  node-version: 24
                   cache: 'pnpm'
 
             - name: Install Rust
@@ -107,13 +107,10 @@ jobs:
                   targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
             - name: Setup protoc
-              uses: arduino/setup-protoc@v3
-              with:
-                  repo-token: ${{ secrets.GITHUB_TOKEN }}
-                  version: "26.1"
+              run: node scripts/setup-protoc.mjs
 
             - name: Install dependencies
-              run: pnpm install
+              run: pnpm install --frozen-lockfile
 
             - name: Install system dependencies (Ubuntu)
               if: matrix.os == 'ubuntu-latest'
@@ -123,14 +120,14 @@ jobs:
                       libayatana-appindicator3-dev libasound2-dev librsvg2-dev patchelf \
                       libxdo-dev
 
-            - uses: actions/download-artifact@v4
+            - uses: actions/download-artifact@v8.0.2
               with:
                   name: release-content
                   path: ${{ runner.temp }}
 
             - name: Build Tauri App
               id: build
-              uses: tauri-apps/tauri-action@action-v0.6.1
+              uses: tauri-apps/tauri-action@action-v1.0.1
               env:
                   AIPP_RELEASE_FILE: ${{ runner.temp }}/release.json
                   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -141,6 +138,9 @@ jobs:
               with:
                   releaseId: ${{ needs.create-release.outputs.release_id }}
                   releaseBody: ${{ needs.create-release.outputs.release_body }}
+                  # generate-latest-json collects all matrix targets after the uploads.
+                  uploadUpdaterJson: false
+                  uploadUpdaterSignatures: true
                   tauriScript: pnpm run tauri
                   args: --target ${{ matrix.target }}
 
@@ -150,11 +150,11 @@ jobs:
         permissions:
             contents: write
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7.0.1
             - uses: pnpm/action-setup@v6
-            - uses: actions/setup-node@v5
+            - uses: actions/setup-node@v7.2.0
               with:
-                  node-version: 22
+                  node-version: 24
                   cache: pnpm
             - uses: actions/setup-java@v5
               with:
@@ -163,16 +163,13 @@ jobs:
             - uses: dtolnay/rust-toolchain@stable
               with:
                   targets: aarch64-linux-android
-            - uses: arduino/setup-protoc@v3
-              with:
-                  repo-token: ${{ secrets.GITHUB_TOKEN }}
-                  version: "26.1"
+            - name: Setup protoc
+              run: node scripts/setup-protoc.mjs
 
             - name: Prepare Android tools and dependencies
               run: |
                   "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
                   echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
-                  echo "PROTOC=$(command -v protoc)" >> "$GITHUB_ENV"
                   chmod +x src-tauri/gen/android/gradlew
                   pnpm install --frozen-lockfile
                   cargo fetch --locked --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android
@@ -219,7 +216,7 @@ jobs:
             version: ${{ needs.create-release.outputs.version }}
 
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7.0.1
 
             - name: Get release assets and signatures
               id: get_assets
