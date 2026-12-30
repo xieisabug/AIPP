@@ -173,7 +173,7 @@ pub struct Backend {
 }
 
 impl Backend {
-    pub async fn open(bounds: Bounds) -> Result<Self, String> {
+    pub async fn open(bounds: Bounds, excluded: [u32; 2]) -> Result<Self, String> {
         let prompt = unsafe { CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt) };
         let options = CFDictionary::from_CFType_pairs(&[(prompt, CFBoolean::true_value())]);
         let root = unsafe {
@@ -195,7 +195,7 @@ impl Backend {
         };
         Ok(Self {
             root,
-            display: screen::Display::open(bounds)?,
+            display: screen::Display::open(bounds, excluded)?,
             elements: Vec::new(),
             last_window: None,
         })

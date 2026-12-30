@@ -22,6 +22,7 @@ fn emit(version: Version, stage: &'static str, row: Value) {
     if !matches!(stage, "context_error" | "speech_detected") {
         super::replay::save(version, stage, || row.clone());
     }
+    #[cfg(windows)]
     crate::memory_diagnostics::record(row);
 }
 
@@ -112,12 +113,14 @@ impl ModelFailure {
     }
 }
 
+#[cfg(all(windows, debug_assertions))]
 pub(super) fn received(version: Version, packet: &Value) {
     if let Some(row) = packet_event(version, packet) {
         crate::memory_diagnostics::record(row);
     }
 }
 
+#[cfg(any(test, all(windows, debug_assertions)))]
 fn packet_event(version: Version, packet: &Value) -> Option<Value> {
     let stage = match packet["type"].as_str() {
         Some("response.tool_call.begin") => "tool_begin",

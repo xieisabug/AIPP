@@ -181,6 +181,7 @@ pub mod source {
         pub fn bounds(&self) -> Result<Bounds, String> {
             Ok(self.shared.size.read().map_err(|_| "屏幕不可用")?.unwrap_or(self.bounds))
         }
+        #[cfg(not(target_os = "macos"))]
         pub fn work_area(&self) -> Result<Bounds, String> {
             Ok(self.bounds)
         }
@@ -263,6 +264,7 @@ pub mod capture {
     pub fn start(
         source: source::Source,
         cancel: CancellationToken,
+        #[cfg(target_os = "macos")] excluded: [u32; 2],
     ) -> Result<watch::Receiver<Result<CaptureUpdate, String>>, String> {
         let (updates, rx) = watch::channel(Ok(CaptureUpdate::Waiting));
         let (send, commands) = mpsc::channel(1);
@@ -276,7 +278,7 @@ pub mod capture {
                         biased;
                         _ = cancel.cancelled() => Ok(()),
                         _ = updates.closed() => Ok(()),
-                        result = run(&source, commands, &updates) => result,
+                        result = run(&source, commands, &updates, #[cfg(target_os = "macos")] excluded) => result,
                     };
                     source.shared.commands.write().unwrap().take();
                     source.shared.nodes.write().unwrap().clear();
@@ -294,9 +296,11 @@ pub mod capture {
         source: &source::Source,
         mut commands: mpsc::Receiver<Command>,
         updates: &Updates,
+        #[cfg(target_os = "macos")] excluded: [u32; 2],
     ) -> Result<(), String> {
         use tokio::time::{sleep_until, timeout, Instant as Clock};
-        let mut backend = timeout(Duration::from_secs(90), platform::Backend::open(source.bounds))
+        let open = platform::Backend::open(source.bounds, #[cfg(target_os = "macos")] excluded);
+        let mut backend = timeout(Duration::from_secs(90), open)
             .await
             .map_err(|_| "共享授权超时，请重新连接")??;
         let mut next = Clock::now();

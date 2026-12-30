@@ -3,6 +3,9 @@ use super::{
     BAR, OVERLAY, TEST,
 };
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+#[cfg(target_os = "macos")]
+#[path = "windows_macos.rs"]
+pub(crate) mod macos;
 #[cfg(windows)]
 use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_COLOR, ICoreWebView2Controller2};
 #[cfg(windows)]
@@ -81,10 +84,10 @@ fn place(window: &WebviewWindow, x: i32, y: i32, width: i32, height: i32) -> Res
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn place(window: &WebviewWindow, x: i32, y: i32, width: i32, height: i32) -> Result<(), String> {
     let overlay = is_overlay_label(window.label());
-    if overlay && (cfg!(target_os = "macos") || super::portable::wayland()) {
+    if overlay && super::portable::wayland() {
         // Never cover the desktop with an opaque window or guess compositor coordinates.
         return Ok(());
     }
@@ -95,22 +98,29 @@ fn place(window: &WebviewWindow, x: i32, y: i32, width: i32, height: i32) -> Res
     window.show().map_err(|e| e.to_string())
 }
 
+fn work_viewport(monitor: &tauri::Monitor) -> Viewport {
+    let work = monitor.work_area();
+    Viewport {
+        origin: [work.position.x, work.position.y],
+        size: [work.size.width, work.size.height],
+        scale: monitor.scale_factor(),
+    }
+}
+
 pub fn bar_width(app: &AppHandle, width: f64, source: Option<&super::source::Source>) -> Result<(), String> {
-    #[cfg(not(windows))]
-    if source.is_some() && (cfg!(target_os = "macos") || super::portable::wayland()) {
-        // AX uses points on Retina displays. Portal frames do not provide global positions.
+    #[cfg(target_os = "macos")]
+    if source.is_some() {
+        return macos::bar(app, width).map(|_| ());
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    if source.is_some() && super::portable::wayland() {
         let bar = get(app, BAR)?;
         let monitor = bar.primary_monitor().map_err(|e| e.to_string())?
             .or_else(|| bar.current_monitor().ok().flatten()).ok_or("显示器已断开")?;
-        let work = monitor.work_area();
-        let viewport = Viewport {
-            origin: [work.position.x, work.position.y],
-            size: [work.size.width, work.size.height],
-            scale: monitor.scale_factor(),
-        };
-        let [x, y, w, h] = viewport.bar(width)?;
+        let [x, y, w, h] = work_viewport(&monitor).bar(width)?;
         return place(&bar, x, y, w, h);
     }
+    #[cfg(not(target_os = "macos"))]
     if let Some(source) = source {
         let area = source.work_area()?;
         let scale = app
@@ -130,14 +140,14 @@ pub fn bar_width(app: &AppHandle, width: f64, source: Option<&super::source::Sou
         .current_monitor()
         .map_err(|e| e.to_string())?
         .ok_or("找不到测试窗口所在的显示器")?;
-    let work = monitor.work_area();
-    let viewport = Viewport {
-        origin: [work.position.x, work.position.y],
-        size: [work.size.width, work.size.height],
-        scale: monitor.scale_factor(),
-    };
-    let [x, y, w, h] = viewport.bar(width)?;
-    place(&get(app, BAR)?, x, y, w, h)
+    let viewport = work_viewport(&monitor);
+    #[cfg(target_os = "macos")]
+    return macos::place(&get(app, BAR)?, viewport.bar(width)?, viewport.scale).map(|_| ());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let [x, y, w, h] = viewport.bar(width)?;
+        place(&get(app, BAR)?, x, y, w, h)
+    }
 }
 
 pub fn align(app: &AppHandle) -> Result<bool, String> {
@@ -150,6 +160,13 @@ pub fn align(app: &AppHandle) -> Result<bool, String> {
     }
     let p = target.inner_position().map_err(|e| e.to_string())?;
     let size = target.inner_size().map_err(|e| e.to_string())?;
+    #[cfg(target_os = "macos")]
+    macos::place(
+        &overlay,
+        [p.x, p.y, size.width as i32, size.height as i32],
+        target.scale_factor().map_err(|error| error.to_string())?,
+    )?;
+    #[cfg(not(target_os = "macos"))]
     place(&overlay, p.x, p.y, size.width as i32, size.height as i32)?;
     Ok(true)
 }
@@ -228,8 +245,8 @@ fn create_overlay(app: &AppHandle, label: &str, generation: u64) -> Result<Webvi
         .map_err(|e| format!("创建 {label} 失败：{e}"))?;
     #[cfg(windows)]
     window.set_ignore_cursor_events(true).map_err(|e| format!("设置标注层穿透失败：{e}"))?;
-    #[cfg(not(windows))]
-    if !super::portable::wayland() && !cfg!(target_os = "macos") {
+    #[cfg(not(any(windows, target_os = "macos")))]
+    if !super::portable::wayland() {
         window.set_ignore_cursor_events(true).map_err(|e| e.to_string())?;
     }
     watch(&window, generation);
@@ -249,7 +266,14 @@ pub fn align_live_regions(
             Some(existing) => existing,
             None => create_overlay(app, &label, generation)?,
         };
+        #[cfg(target_os = "macos")]
+        let scale = {
+            macos::overlay(&window, bounds)?;
+            macos::LIVE_SCALE
+        };
+        #[cfg(not(target_os = "macos"))]
         place(&window, bounds.x, bounds.y, bounds.width, bounds.height)?;
+        #[cfg(not(target_os = "macos"))]
         let scale = window
             .scale_factor()
             .ok()

@@ -444,11 +444,22 @@ async fn run(
     };
     let controls = monitor_controls(app, initial);
     let stream = async {
+        #[cfg(target_os = "macos")]
+        let excluded = {
+            let desktop = runtime.0.lock().await;
+            desktop.session.check(initial, Phase::Connecting)?;
+            windows::macos::show_live(app, source.bounds()?, desktop.bar_width)?
+        };
+        let start_capture = |source, token| capture::start(
+            source, token,
+            #[cfg(target_os = "macos")]
+            excluded,
+        );
         let mut source = source;
         let mut scope = initial.scope_epoch;
         let mut capture_token = cancel.child_token();
         let mut worker = Arc::new(input::Worker::new(source.clone())?);
-        let mut frames = capture::start(source.clone(), capture_token.clone())?;
+        let mut frames = start_capture(source.clone(), capture_token.clone())?;
         let mut last_regions: Option<Vec<Bounds>> = None;
         let mut monitor = interval(Duration::from_millis(500));
         monitor.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -468,7 +479,7 @@ async fn run(
                         capture_token.cancel();
                         capture_token = cancel.child_token();
                         worker = Arc::new(input::Worker::new(source.clone())?);
-                        frames = capture::start(source.clone(), capture_token.clone())?;
+                        frames = start_capture(source.clone(), capture_token.clone())?;
                         last_regions = None;
                         waiting_since = Some(Instant::now());
                         capture_paused = false;

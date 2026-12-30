@@ -9,6 +9,7 @@ use core_graphics::{
     display::CGDisplay,
     geometry::{CGPoint, CGRect, CGSize},
     image::{CGImage, CGImageRef},
+    window,
 };
 use foreign_types::ForeignTypeRef;
 use image::RgbImage;
@@ -66,10 +67,14 @@ pub struct Display {
     pub id: u32,
     pub bounds: Bounds,
     screenshot: Option<Screenshot>,
+    excluded: [u32; 2],
 }
 
 impl Display {
-    pub fn open(bounds: Bounds) -> Result<Self, String> {
+    pub fn open(bounds: Bounds, excluded: [u32; 2]) -> Result<Self, String> {
+        if excluded.contains(&0) || excluded[0] == excluded[1] {
+            return Err("无法确定要从共享画面排除的实时协助窗口".into());
+        }
         static KIT: OnceLock<Option<libloading::Library>> = OnceLock::new();
         // Loading dynamically keeps the application launchable before macOS 12.3.
         KIT.get_or_init(|| unsafe {
@@ -80,9 +85,9 @@ impl Display {
         });
         let id = CGDisplay::main().id;
         let screenshot = AnyClass::get(c"SCScreenshotManager")
-            .map(|manager| autoreleasepool(|_| Screenshot::new(manager, id, bounds)))
+            .map(|manager| autoreleasepool(|_| Screenshot::new(manager, id, bounds, excluded)))
             .transpose()?;
-        Ok(Self { id, bounds, screenshot })
+        Ok(Self { id, bounds, screenshot, excluded })
     }
 
     pub fn capture(&self) -> Result<RgbImage, String> {
@@ -92,13 +97,31 @@ impl Display {
         if let Some(sc) = &self.screenshot {
             return autoreleasepool(|_| sc.capture(self.bounds));
         }
-        let image = CGDisplay::main().image().ok_or("无法获取主屏画面，请检查屏幕录制权限")?;
+        let windows = window::create_window_list(window::kCGWindowListOptionOnScreenOnly, 0)
+            .ok_or("无法读取主屏窗口列表")?;
+        let mut visible = windows.get_all_values();
+        visible.retain(|id| !self.excluded.contains(&(*id as usize as u32)));
+        let image = window::create_image_from_array(
+            CGDisplay::main().bounds(),
+            core_foundation::array::CFArray::from_copyable(&visible),
+            window::kCGWindowImageDefault,
+        ).ok_or("无法获取主屏画面，请检查屏幕录制权限")?;
         Ok(rgb(&image, self.bounds))
     }
 }
 
+fn excluded_indices(ids: impl Iterator<Item = u32>, excluded: [u32; 2]) -> Option<[usize; 2]> {
+    let mut found = [None; 2];
+    for (index, number) in ids.enumerate() {
+        if let Some(slot) = excluded.iter().position(|&id| id == number) {
+            found[slot] = Some(index);
+        }
+    }
+    Some([found[0]?, found[1]?])
+}
+
 impl Screenshot {
-    fn new(manager: &'static AnyClass, display_id: u32, bounds: Bounds) -> Result<Self, String> {
+    fn new(manager: &'static AnyClass, display_id: u32, bounds: Bounds, excluded: [u32; 2]) -> Result<Self, String> {
         let content = AnyClass::get(c"SCShareableContent").ok_or("无法读取屏幕列表")?;
         let filter = AnyClass::get(c"SCContentFilter").ok_or("无法创建共享范围")?;
         let config = AnyClass::get(c"SCStreamConfiguration").ok_or("无法创建共享配置")?;
@@ -106,7 +129,7 @@ impl Screenshot {
         // The block is copied by ScreenCaptureKit. No borrowed pointers escape it.
         let block = RcBlock::new(move |list: *mut AnyObject, _: *mut AnyObject| unsafe {
             if list.is_null() {
-                let _ = send.send(None);
+                let _ = send.send(Err("无法读取屏幕列表，请检查屏幕录制权限并重启 AIPP"));
                 return;
             }
             let displays: Retained<AnyObject> = msg_send![list, displays];
@@ -117,22 +140,35 @@ impl Screenshot {
                 if id != display_id {
                     continue;
                 }
-                let empty: Retained<AnyObject> = msg_send![objc2::class!(NSArray), array];
+                let windows: Retained<AnyObject> = msg_send![list, windows];
+                let count: usize = msg_send![&*windows, count];
+                let ids = (0..count).map(|index| {
+                    let window: Retained<AnyObject> = msg_send![&*windows, objectAtIndex: index];
+                    msg_send![&*window, windowID]
+                });
+                let Some(indices) = excluded_indices(ids, excluded) else {
+                    let _ = send.send(Err("未能从共享画面排除悬浮条与标注层，请重新连接"));
+                    return;
+                };
+                let hidden: Retained<AnyObject> = msg_send![objc2::class!(NSMutableArray), array];
+                for index in indices {
+                    let window: Retained<AnyObject> = msg_send![&*windows, objectAtIndex: index];
+                    let _: () = msg_send![&*hidden, addObject: &*window];
+                }
                 let alloc: objc2::rc::Allocated<AnyObject> = msg_send![filter, alloc];
                 let value: Option<Retained<AnyObject>> =
-                    msg_send![alloc, initWithDisplay: &*display, excludingWindows: &*empty];
-                let _ = send.send(value.map(Filter));
+                    msg_send![alloc, initWithDisplay: &*display, excludingWindows: &*hidden];
+                let _ = send.send(value.map(Filter).ok_or("创建主屏共享窗口过滤器失败"));
                 return;
             }
-            let _ = send.send(None);
+            let _ = send.send(Err("主显示器已断开，请重新共享"));
         });
         unsafe {
-            let _: () = msg_send![content, getShareableContentWithCompletionHandler: &*block];
+            let _: () = msg_send![content, getShareableContentExcludingDesktopWindows: Bool::NO,
+                onScreenWindowsOnly: Bool::NO, completionHandler: &*block];
             let filter = receive
                 .recv_timeout(Duration::from_secs(8))
-                .ok()
-                .flatten()
-                .ok_or("无法读取主显示器，请检查屏幕录制权限并重启 AIPP")?;
+                .map_err(|error| format!("读取共享窗口列表失败：{error}"))??;
             let config: Retained<AnyObject> = msg_send![config, new];
             let _: () = msg_send![&*config, setWidth: bounds.width as usize];
             let _: () = msg_send![&*config, setHeight: bounds.height as usize];
@@ -164,3 +200,7 @@ impl Screenshot {
             .ok_or_else(|| "屏幕采集失败，请检查屏幕录制权限或重新共享".into())
     }
 }
+
+#[cfg(test)]
+#[path = "mac_capture_tests.rs"]
+mod tests;

@@ -383,6 +383,8 @@ pub async fn cua_return(window: WebviewWindow, expected: Expected) -> Result<(),
     }
     desktop.session.check(version, desktop.session.phase)?;
     if let Some(live) = &desktop.live {
+        #[cfg(target_os = "macos")]
+        windows::macos::show_live(window.app_handle(), live.source.bounds()?, desktop.bar_width)?;
         return live.source.focus();
     }
     windows::show_target(window.app_handle())
