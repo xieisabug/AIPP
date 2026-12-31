@@ -118,6 +118,7 @@ export interface CuaState {
     sourceName?: string;
     screenCount?: number;
     notice?: string;
+    capturePauseReason?: string | null;
     message?: string;
     hasAnnotations?: boolean;
     taskPaused?: boolean;
@@ -169,19 +170,13 @@ export function expected({sessionId, scopeEpoch, turnRev}: CuaState) {
 }
 
 const UNAVAILABLE: CuaCapabilities = { available: false, reason: "" };
-const WINDOWS_AVAILABLE: CuaCapabilities = { available: true, reason: "" };
+const AVAILABLE: CuaCapabilities = { available: true, reason: "" };
 
-/**
- * Desktop CUA availability gate:
- * - Windows is immediately available without an extra round trip.
- * - macOS and Linux query `cua_capabilities` and only expose UI when `available` is true.
- * - Mobile (`android` / `ios`) and non-desktop environments never invoke `cua_capabilities`.
- */
 export function useCuaCapabilities(platform: AppPlatform | null, enabled: boolean): CuaCapabilities {
     const [detected, setDetected] = useState<{ platform: AppPlatform; result: CuaCapabilities } | null>(null);
 
     useEffect(() => {
-        if (!enabled || (platform !== "macos" && platform !== "linux")) return;
+        if (!enabled || platform !== "linux") return;
         let cancelled = false;
         void invoke<CuaCapabilities>("cua_capabilities")
             .then(result => {
@@ -201,8 +196,8 @@ export function useCuaCapabilities(platform: AppPlatform | null, enabled: boolea
     }, [enabled, platform]);
 
     if (!enabled) return UNAVAILABLE;
-    if (platform === "windows") return WINDOWS_AVAILABLE;
-    if (platform === "macos" || platform === "linux") {
+    if (platform === "windows" || platform === "macos") return AVAILABLE;
+    if (platform === "linux") {
         return detected?.platform === platform ? detected.result : UNAVAILABLE;
     }
     return UNAVAILABLE;

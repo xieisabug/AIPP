@@ -21,7 +21,7 @@ pub struct Task {
     pub progress: String,
     pub ledger: Ledger,
     pub last_point: Option<(Instant, [i32; 2])>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub hover_point: Option<[i32; 2]>,
     pub hover_frame: Option<Arc<super::capture::Frame>>,
     pub preview: Option<(String, oneshot::Sender<String>)>,
@@ -87,6 +87,7 @@ impl Ledger {
 
 impl Live {
     pub fn replace_turn(&mut self, version: Version, keep: bool) {
+        self.trail = Default::default();
         self.observe.preempt();
         self.transcribing = false;
         self.observe.queries = 0;
@@ -100,7 +101,7 @@ impl Live {
         self.task.hold_until = None;
         self.task.hover_frame = None;
         self.task.preview = None;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         { self.task.hover_point = None; }
         self.task.paused = false;
         if let Some(confirm) = self.task.confirm.take() {
@@ -182,7 +183,7 @@ impl Desktop {
         }
         self.session.check(expected, Phase::Active)?;
         let live = self.live.as_mut().ok_or("协助已结束")?;
-        if live.paused_notice.is_some() { return Err("共享画面已暂停".into()); }
+        if let Some(reason) = &live.paused_notice { return Err(reason.clone()); }
         // A direct veto must stop pending input immediately, even while the model is offline.
         let pure_negation = ["不要点", "别点", "不许点", "不要执行", "不执行", "不要发送", "别发送"]
             .iter().any(|p| text.starts_with(p))
@@ -203,7 +204,6 @@ impl Desktop {
         let version = self.session.interrupt(expected)?;
         let live = self.live.as_mut().ok_or("协助已结束")?;
         live.replace_turn(version, keep);
-        live.visited.clear();
         super::replay::save(version, "route", || serde_json::json!({
             "mode": "model", "inherited": keep, "goal": goal,
         }));

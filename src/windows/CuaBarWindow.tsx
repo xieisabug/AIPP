@@ -56,7 +56,7 @@ function visualUnits(text: string): number {
 
 export function formatProgress(state?: CuaState): { label: string; title: string } {
     if (!state) return { label: "", title: "" };
-    const progress = state.progress?.trim() ?? "";
+    const progress = state.capturePauseReason || state.progress?.trim() || "";
     const steps = state.stepCount ?? 0;
     const vision = state.visionCalls ?? 0;
     let label = "";
@@ -278,7 +278,9 @@ export default function CuaBarWindow() {
     ]);
 
     const hasContent = connecting || active || disconnected || Boolean(error);
-    const targetWidth = connecting ? fallbackWidth : measuredWidth ?? fallbackWidth;
+    const preparingWidth = state?.capturePauseReason
+        ? clampBarWidth(112 + Math.ceil(visualUnits(state.capturePauseReason) * 13)) : fallbackWidth;
+    const targetWidth = connecting ? preparingWidth : measuredWidth ?? fallbackWidth;
     useBarWidth(hasContent ? targetWidth : null, connecting, setError);
 
     async function runCommand(invokeFn: () => Promise<CuaState>) {
@@ -357,9 +359,8 @@ export default function CuaBarWindow() {
         <div className="cua-surface">
             {connecting ? (
                 <div className="cua-recover">
-                    {/* Fixed copy uses a stable width even before the window and fonts are ready. */}
                     <div className="cua-recover-inner">
-                        <span role="status">正在准备共享…</span>
+                        <span role="status" title={state?.capturePauseReason || undefined}>{state?.capturePauseReason || "正在准备共享…"}</span>
                         <button type="button" disabled={busy} onClick={() => void send("cua_end")}>取消</button>
                     </div>
                 </div>
@@ -550,8 +551,8 @@ export default function CuaBarWindow() {
                                         type="button"
                                         className="cua-tool cua-resume"
                                         aria-label="继续任务"
-                                        title="继续执行当前任务"
-                                        disabled={busy}
+                                        title={state?.capturePauseReason || "继续执行当前任务"}
+                                        disabled={busy || !!state?.capturePauseReason}
                                         {...noFocusProps()}
                                         onClick={() => void control("resume")}
                                     >

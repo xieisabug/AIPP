@@ -592,7 +592,9 @@ fn test_cua_switch_screen_invalidates_old_commands_and_waits_for_new_capture() {
     assert_eq!(live.source.tiles().count(), 1);
     assert!(live.current.is_none());
     assert!(live.task.queued.as_deref().unwrap().contains("网易云音乐"));
-    assert!(d.switch_screen(d.session.version, 0, true, true).is_err());
+    d.switch_screen(d.session.version, 0, true, true).unwrap();
+    assert!(d.live.as_ref().unwrap().current.is_none());
+    d.switch_screen(d.session.version, 1, true, true).unwrap();
     d.switch_screen(d.session.version, 0, false, false).unwrap();
     assert!(d.live.as_ref().unwrap().task.queued.is_none());
 }
@@ -617,11 +619,12 @@ fn test_cua_model_can_search_three_screens_without_a_screen_in_the_request() {
     d.switch_screen(d.session.version, 2, true, true).unwrap();
     let live = d.live.as_ref().unwrap();
     assert_eq!(live.source.id, "display-2");
-    assert!(live.screen_context().contains("没有其他可切换"));
+    assert!(live.screen_context().contains("可按需返回"));
     assert_eq!(live.task.queued.as_deref(), Some(goal));
-    for i in 0..=3 {
-        assert!(d.switch_screen(d.session.version, i, true, true).is_err());
-    }
+    assert!(d.switch_screen(d.session.version, 2, true, true).is_err());
+    assert!(d.switch_screen(d.session.version, 3, true, true).is_err());
+    d.switch_screen(d.session.version, 1, true, true).unwrap();
+    assert_eq!(d.live.as_ref().unwrap().task.queued.as_deref(), Some(goal));
 }
 
 #[test]
@@ -707,7 +710,7 @@ fn test_cua_follow_up_remembers_viewed_screens_without_carrying_over_input() {
     d.live.as_mut().unwrap().remember_exchange("中间呢", "终端窗口");
     d.submit(d.session.version, "还有一个屏幕呢？").unwrap();
     let live = d.live.as_ref().unwrap();
-    assert!(live.visited.is_empty());
+    assert!(live.trail.visited.is_empty());
     assert!(live.screen_context().contains("其余尚未查看的屏幕 [3]"));
     d.switch_screen(d.session.version, 2, true, true).unwrap();
     let live = d.live.as_mut().unwrap();

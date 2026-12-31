@@ -96,7 +96,7 @@ pub async fn begin_sync_server_switch(app_handle: AppHandle) -> Result<SwitchSta
     let state = app_handle.state::<SyncState>();
     let mut slot = state.switch_session.lock().await;
     if slot.is_some() { return Err("已有同步服务器切换正在进行，请先完成或取消。".into()); }
-    let old_url = load_settings(&app_handle)?.server_url;
+    let old_url = load_settings_metadata(&app_handle)?.server_url;
     ensure_sync_db(&app_handle)?;
     let resume = state.status.lock().await.running;
     state.switching.store(true, Ordering::SeqCst);

@@ -64,6 +64,7 @@ pub fn start(app: &AppHandle, d: &mut Desktop, worker: Arc<Worker>, tool: VoiceT
             let Some(live) = d.live.as_mut() else { return };
             let text = outcome.unwrap_or_else(|reason| reason);
             if action {
+                live.trail = Default::default();
                 live.task.running = false;
                 live.task.paused = failed;
                 live.task.progress = text.clone();

@@ -49,13 +49,14 @@ interface Props {
     url: string;
     token: string;
     email?: string;
+    memberError?: string;
     lastSync?: string | null;
     onChanged: () => Promise<void>;
 }
 const memberService = (import.meta.env.VITE_AIPP_MEMBER_URL || "https://aipp.xiejingyang.com")
     .trim().replace(/\/+$/, "");
 
-export function EncryptedSyncPanel({official, connected, url, token, email, lastSync, onChanged}: Props) {
+export function EncryptedSyncPanel({official, connected, url, token, email, memberError, lastSync, onChanged}: Props) {
     const [profile, setProfile] = useState<SpaceInfo>();
     const [setup, setSetup] = useState<Setup>();
     const [key, setKey] = useState("");
@@ -74,13 +75,13 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
     const accessToken = connected ? reconnectToken.trim() : token.trim();
 
     useEffect(() => {
-        if (!connected) return;
+        if (!connected || official) return;
         let live = true;
         void invoke<SpaceInfo>("encrypted_space_info").then(value => {
             if (live) setProfile(value);
         }).catch(reason => { if (live) setError(getErrorMessage(reason)); });
         return () => { live = false; };
-    }, [connected, lastSync, email]);
+    }, [connected, official, lastSync, email]);
 
     useEffect(() => () => {
         generation.current++;
@@ -147,7 +148,7 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
     const shortfall = estimate != null && info?.capacity != null
         ? Math.max(0, estimate + info.used - info.capacity) : 0;
     // Connected members are represented by the compact account popover in the sync status row.
-    if (official && connected && !setup && !leaving && !progress && !error) return null;
+    if (official && connected && !setup && !leaving && !progress && !error && !memberError) return null;
     return <div className="space-y-3 px-4 py-3 text-sm">
         <div className="font-medium">{official ? info?.email || email || "登录AIPP账号" : "全量加密同步"}</div>
         {info?.capacity ? <div className="space-y-1.5">
@@ -214,7 +215,7 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
                 <PasswordInput autoComplete="off" value={reconnectToken} onChange={e=>setReconnectToken(e.target.value)}
                     placeholder="重新输入自建服务器访问令牌"/>
             </div>}
-            {(!connected || error) && <Button type="button" variant={official ? "default" : "outline"}
+            {(!connected || error || memberError) && <Button type="button" variant={official ? "default" : "outline"}
                 disabled={!!busy || !service || (!official && !accessToken)} onClick={inspect}>
                 {official ? "登录或注册" : "检查并启用加密空间"}</Button>}
             {connected && <>
@@ -251,6 +252,6 @@ export function EncryptedSyncPanel({official, connected, url, token, email, last
                     .catch(reason=>setError(getErrorMessage(reason)));
             }}>取消登录</Button>
         </div>}
-        {error && <p className="break-words text-destructive" role="alert">{error}</p>}
+        {(error || (memberError && !setup && !progress)) && <p className="break-words text-destructive" role="alert">{error || memberError}</p>}
     </div>;
 }

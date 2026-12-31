@@ -81,6 +81,7 @@ struct StoredKey {
 
 #[derive(Clone, Debug)]
 pub(super) enum SecretState {
+    PendingUnlock,
     Unavailable(String),
     /// No local passphrase and no synced record: secrets are not synced.
     NotConfigured,
@@ -98,6 +99,7 @@ impl SecretState {
     }
     pub fn code(&self) -> &'static str {
         match self {
+            SecretState::PendingUnlock => "pending_unlock",
             SecretState::Unavailable(_) => "unavailable",
             SecretState::NotConfigured => "not_configured",
             SecretState::NeedsPassphrase => "needs_passphrase",
@@ -107,6 +109,7 @@ impl SecretState {
     }
     pub fn message(&self, pending: i64) -> String {
         match self {
+            SecretState::PendingUnlock => "尚未读取本机密钥，将在同步或使用凭据时解锁".into(),
             SecretState::Unavailable(error) => format!("凭据库不可用：{error}"),
             SecretState::NotConfigured => "未设置同步口令，API Key 不同步；连接凭据仅在本机加密保存".into(),
             SecretState::NeedsPassphrase => "需要输入同步口令才能同步 API Key 与连接凭据".into(),

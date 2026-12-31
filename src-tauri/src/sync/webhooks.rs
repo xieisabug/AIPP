@@ -86,7 +86,9 @@ impl Client {
         if settings.mode != SyncMode::SelfHosted || settings.server_url != profile.url {
             return Err(LOGIN.into());
         }
-        member::refresh(app, &mut settings).await?;
+        if member::refresh_session(app, &mut settings).await?.as_ref() != Some(&profile) {
+            return Err(LOGIN.into());
+        }
         let device = ensure_device_id(&open_sync_db(app)?)?;
         let scope = json!([profile.url, profile.account, device]).to_string();
         Ok(Self {

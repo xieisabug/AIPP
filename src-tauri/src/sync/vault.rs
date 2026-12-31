@@ -32,7 +32,9 @@ static KEY_CACHE: LazyLock<StdMutex<KeyCache>> = LazyLock::new(|| StdMutex::new(
 
 /// Clear a cached OS key-store denial/lock error so the next user-initiated action may retry.
 pub(crate) fn clear_blocked() {
-    KEY_CACHE.lock().unwrap_or_else(|e| e.into_inner()).blocked_error = None;
+    if let Ok(mut cache) = KEY_CACHE.try_lock() {
+        cache.blocked_error = None;
+    }
 }
 
 struct CachedKeyStore<'a, S: KeyStore> {
@@ -41,30 +43,20 @@ struct CachedKeyStore<'a, S: KeyStore> {
 }
 impl<S: KeyStore> KeyStore for CachedKeyStore<'_, S> {
     fn read(&self, slot: &str) -> Result<Option<String>, String> {
-        {
-            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(value) = cache.entries.get(slot) {
-                return Ok(Some(value.clone()));
-            }
-            if let Some(error) = &cache.blocked_error {
-                return Err(error.clone());
-            }
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(value) = cache.entries.get(slot) {
+            return Ok(Some(value.clone()));
+        }
+        if let Some(error) = &cache.blocked_error {
+            return Err(error.clone());
         }
         match self.inner.read(slot) {
             Ok(Some(value)) => {
-                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                 cache.entries.insert(slot.to_owned(), value.clone());
-                cache.blocked_error = None;
                 Ok(Some(value))
             }
-            Ok(None) => {
-                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                cache.entries.remove(slot);
-                cache.blocked_error = None;
-                Ok(None)
-            }
+            Ok(None) => Ok(None),
             Err(error) => {
-                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                 cache.blocked_error = Some(error.clone());
                 Err(error)
             }
@@ -216,17 +208,24 @@ pub(super) fn switch_server(
     })
 }
 
-/// Load or migrate an existing key without provisioning a new Vault on a status read.
+fn has_legacy_key(db: &Connection) -> Result<bool, String> {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM secure_config WHERE scope='data_sync' AND key='secret_key')", [], |row| row.get(0)).map_err(|e| e.to_string())
+}
+
+fn ensure_empty_vault(db: &Connection) -> Result<(), String> {
+    let has_credentials: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM credential_vault)", [], |row| row.get(0)).map_err(|e| e.to_string())?;
+    if has_credentials || personal_vault::has_items(db)? { return Err("已有凭据缺少原加密密钥，不会生成新密钥覆盖已有凭据".into()); }
+    Ok(())
+}
+
 fn existing_key(
     db: &Connection,
     store: &impl KeyStore,
     load_legacy: impl FnOnce() -> Result<Option<secrets::SecretKey>, String>,
 ) -> Result<Option<secrets::SecretKey>, String> {
     if let Some(key) = active(db, store)? { return Ok(Some(key)); }
-    let legacy: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM secure_config WHERE scope='data_sync' AND key='secret_key')", [], |r| r.get(0)).map_err(|e| e.to_string())?;
-    if !legacy {
-        let has_credentials: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM credential_vault)", [], |r| r.get(0)).map_err(|e| e.to_string())?;
-        if has_credentials || personal_vault::has_items(db)? { return Err("已有凭据缺少原加密密钥，不会生成新密钥覆盖已有凭据".into()); }
+    if !has_legacy_key(db)? {
+        ensure_empty_vault(db)?;
         return Ok(None);
     }
     let key = load_legacy()?.ok_or("无法解密旧同步密钥，保留旧数据，请恢复原密钥后重试")?;
@@ -256,6 +255,50 @@ pub(super) fn state(app: &AppHandle) -> Result<secrets::SecretState, String> {
     let _lock = LOCK.lock().map_err(|_| "凭据库锁已损坏")?;
     let db = SystemDatabase::new(app).map_err(|e| e.to_string())?;
     state_with(&db.conn, &system_keys(), || legacy_key(app, &db.conn))
+}
+
+pub(super) fn display_state(app: &AppHandle) -> Result<secrets::SecretState, String> {
+    let db = SystemDatabase::new(app).map_err(|e| e.to_string())?;
+    display_state_with(&db.conn, &KEY_CACHE)
+}
+
+fn retained_slots(db: &Connection) -> Result<Vec<String>, String> {
+    let mut stmt = db.prepare("SELECT slot FROM credential_vault_retired_key WHERE retain=1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())
+}
+
+fn display_state_with(db: &Connection, cache: &StdMutex<KeyCache>) -> Result<secrets::SecretState, String> {
+    use secrets::SecretState;
+    init(db)?;
+    let record = secrets::read_record(db)?;
+    let unconfigured = if record.is_some() { SecretState::NeedsPassphrase } else { SecretState::NotConfigured };
+    let local: Option<(String, String)> = db.query_row(
+        "SELECT slot,record FROM credential_vault_key WHERE id=1", [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(|e| e.to_string())?;
+    let Some((slot, raw)) = local else {
+        if has_legacy_key(db)? { return Ok(SecretState::PendingUnlock); }
+        ensure_empty_vault(db)?;
+        return Ok(unconfigured);
+    };
+    let local: secrets::KeyCheckRecord = serde_json::from_str(&raw).map_err(|_| "凭据库密钥记录损坏")?;
+    let retained = retained_slots(db)?;
+    if local.kdf == "local-random" && retained.is_empty() { return Ok(unconfigured); }
+    if local.kdf != "local-random" && record.is_some_and(|remote| remote != local) { return Ok(SecretState::Mismatch); }
+    let Ok(cache) = cache.try_lock() else { return Ok(SecretState::PendingUnlock) };
+    if let Some(error) = &cache.blocked_error { return Err(error.clone()); }
+    let Some(value) = cache.entries.get(&slot) else { return Ok(SecretState::PendingUnlock) };
+    let mut key = secrets::decode_key(value)?;
+    if serde_json::to_string(&key.record).map_err(|e| e.to_string())? != raw {
+        return Err("凭据库密钥与数据库版本不匹配".into());
+    }
+    for slot in retained {
+        let Some(value) = cache.entries.get(&slot) else { return Ok(SecretState::PendingUnlock) };
+        key.previous.push(secrets::decode_key(value)?);
+    }
+    if local.kdf == "local-random" { return Ok(unconfigured); }
+    Ok(SecretState::Ready(key))
 }
 
 fn state_with(
@@ -291,9 +334,7 @@ fn state_with(
     let Some(mut key) = key else {
         return Ok(if record.is_some() { secrets::SecretState::NeedsPassphrase } else { secrets::SecretState::NotConfigured });
     };
-    let slots = db.prepare("SELECT slot FROM credential_vault_retired_key WHERE retain=1").map_err(|e|e.to_string())?
-        .query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?.collect::<rusqlite::Result<Vec<_>>>().map_err(|e|e.to_string())?;
-    for slot in slots {
+    for slot in retained_slots(db)? {
         let raw = store.read(&slot)?.ok_or("换钥期间的旧密钥缺失，暂不能处理旧版本远端凭据")?;
         key.previous.push(secrets::decode_key(&raw)?);
     }

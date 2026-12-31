@@ -19,8 +19,10 @@ fn node() -> Node {
     Node::new("id".into(), "会议主题".into(), [10, 10, 50, 20], false).unwrap()
 }
 
-fn sample(width: u32) -> Option<Sample> {
-    Some(Sample { pixels: image::RgbImage::new(width, 80), nodes: vec![node()] })
+fn sample(width: u32) -> Snapshot {
+    let mut tree = Tree::default();
+    tree.nodes.push(node());
+    Ok(Sample { pixels: image::RgbImage::new(width, 80), tree })
 }
 
 fn action(id: &str) -> Action {
@@ -51,13 +53,47 @@ async fn test_cua_capture_skips_protected_screen_and_discards_mid_capture_lock()
 }
 
 #[test]
+#[cfg(target_os = "macos")]
+fn test_cua_macos_single_window_cannot_expand_to_a_screen() {
+    let mut list = source::display_sources(vec![(2, AREA)], 2).unwrap();
+    let mut window = source::Source::new(AREA, false).unwrap();
+    window.native_id = 10;
+    window.window = Some((32, 88));
+    list.push(window);
+    for (first, other) in [(0, 1), (1, 0), (1, 1)] {
+        assert!(source::Source::choose(&list, &list[first].id, std::slice::from_ref(&list[other].id)).is_err());
+    }
+    let chosen = source::Source::choose(&list, &list[1].id, &[]).unwrap();
+    assert_eq!(chosen.window, Some((32, 88)));
+    assert_eq!(chosen.native_id, 10);
+    assert!(chosen.additional.is_empty());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn test_cua_macos_center_for_keyboard_only_and_evidence_cleared_on_pause() {
+    let source = source::Source::new(AREA, false).unwrap();
+    let mut frame = sample(100).unwrap();
+    frame.tree.identity = Some((123, "测试窗口".into()));
+    frame.tree.center = Some([50, 40]);
+    capture::update_for(&source, Ok(frame), Instant::now()).unwrap();
+    assert_eq!(ui_tree::focused_point(&source, Kind::Key), Some([50, 40]));
+    assert_eq!(ui_tree::focused_point(&source, Kind::Type), None);
+    assert_eq!(ui_tree::focused_point(&source, Kind::Click), None);
+    assert_eq!(ui_tree::planning_summary(&source, AREA, "主题").1.unwrap().window, 123);
+    capture::update_for(&source, Err("暂停"), Instant::now()).unwrap();
+    assert_eq!(ui_tree::focused_point(&source, Kind::Key), None);
+    assert!(ui_tree::planning_summary(&source, AREA, "主题").1.is_none());
+}
+
+#[test]
 fn test_cua_protected_frame_clears_targets_and_changed_geometry_requires_reselection() {
     let source = source::Source::new(AREA, false).unwrap();
     capture::update_for(&source, sample(100), Instant::now()).unwrap();
     assert!(ui_tree::summarize(&source, AREA).contains("会议主题"));
     assert!(matches!(
-        capture::update_for(&source, None, Instant::now()),
-        Ok(capture::CaptureUpdate::Paused(_))
+        capture::update_for(&source, Err("无法核实前台焦点"), Instant::now()),
+        Ok(capture::CaptureUpdate::Paused("无法核实前台焦点"))
     ));
     assert!(ui_tree::summarize(&source, AREA).is_empty());
     assert!(capture::update_for(&source, sample(90), Instant::now()).is_err());
@@ -69,7 +105,7 @@ async fn test_cua_portal_uses_selected_stream_size_and_refuses_all_input() {
     let source = source::Source::new(AREA, true).unwrap();
     capture::update_for(&source, sample(95), Instant::now()).unwrap();
     assert_eq!(source.bounds().unwrap().width, 95);
-    assert!(source.shared.nodes.read().unwrap().is_empty());
+    assert!(source.shared.tree.read().unwrap().nodes.is_empty());
     let worker = input::Worker::new(source).unwrap();
     for request in [locate("会议主题"), Request::Act(action("id"))] {
         assert!(matches!(worker.request(request, ticket()).await, Reply::Rejected(_)));
@@ -113,16 +149,16 @@ async fn test_cua_only_the_last_successful_location_can_be_used_once() {
     let (sender, mut commands) = mpsc::channel(1);
     *source.shared.commands.write().unwrap() = Some(sender);
     let worker = input::Worker::new(source).unwrap();
-    let Reply::Located { id, .. } = worker.request(locate("会议主题"), ticket()).await else {
+    let Reply::Located { id, .. } = worker.request_node(locate("会议主题"), ticket()).await else {
         panic!()
     };
-    assert!(matches!(worker.request(locate("提交"), ticket()).await, Reply::Rejected(_)));
-    assert!(matches!(worker.request(Request::Act(action(&id)), ticket()).await, Reply::Status(_)));
+    assert!(matches!(worker.request_node(locate("提交"), ticket()).await, Reply::Rejected(_)));
+    assert!(matches!(worker.request_node(Request::Act(action(&id)), ticket()).await, Reply::Status(_)));
     assert!(commands.try_recv().is_err());
-    let Reply::Located { id, .. } = worker.request(locate("会议主题"), ticket()).await else {
+    let Reply::Located { id, .. } = worker.request_node(locate("会议主题"), ticket()).await else {
         panic!()
     };
-    let (result, _) = tokio::join!(worker.request(Request::Act(action(&id)), ticket()), async {
+    let (result, _) = tokio::join!(worker.request_node(Request::Act(action(&id)), ticket()), async {
         let command = match commands.recv().await.unwrap() {
             Command::Act(cmd) => cmd,
             #[cfg(target_os = "macos")]
@@ -132,6 +168,23 @@ async fn test_cua_only_the_last_successful_location_can_be_used_once() {
         command.reply.send(Reply::Applied("已提交")).unwrap();
     });
     assert!(matches!(result, Reply::Applied(_)));
-    assert!(matches!(worker.request(Request::Act(action(&id)), ticket()).await, Reply::Status(_)));
+    assert!(matches!(worker.request_node(Request::Act(action(&id)), ticket()).await, Reply::Status(_)));
     assert!(commands.try_recv().is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn test_cua_macos_empty_tree_still_dispatches_visual_point() {
+    let source = source::Source::new(AREA, false).unwrap();
+    let (sender, mut commands) = mpsc::channel(1);
+    *source.shared.commands.write().unwrap() = Some(sender);
+    let worker = input::Worker::new(source).unwrap();
+    let (result, _) = tokio::join!(worker.request(locate("播放"), ticket()), async {
+        let Command::Input { job: Request::Locate { point, expected_click }, reply, .. } =
+            commands.recv().await.unwrap() else { panic!("missing native locate") };
+        assert_eq!(point, node().center);
+        assert_eq!(expected_click.as_deref(), Some("播放"));
+        reply.send(Reply::Located { id: "visual".into(), name: String::new(), aipp: false, surface: None }).unwrap();
+    });
+    assert!(matches!(result, Reply::Located { name, .. } if name.is_empty()));
 }

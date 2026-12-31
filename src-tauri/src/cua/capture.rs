@@ -307,7 +307,7 @@ fn run(
             CaptureState::Ready(bounds) => bounds,
         };
         if uia.as_ref().is_some_and(is_password_focused) {
-            let reason = "检测到密码输入框，已暂停共享画面";
+            let reason = super::protection::PASSWORD_FOCUS;
             if paused_reason != Some(reason) {
                 paused_reason = Some(reason);
                 let _ = tx.send_replace(Ok(CaptureUpdate::Paused(reason)));

@@ -11,6 +11,9 @@ fn main() {
         let source = "src/conversation_notification/macos.m";
         println!("cargo:rerun-if-changed={source}");
         cc::Build::new().file(source).flag("-fobjc-arc").compile("conversation_notification");
+        let windows = "src/cua/windows_macos.m";
+        println!("cargo:rerun-if-changed={windows}");
+        cc::Build::new().file(windows).flag("-fobjc-arc").compile("cua_windows");
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,UserNotifications");
     }
     if target_os == "windows" {

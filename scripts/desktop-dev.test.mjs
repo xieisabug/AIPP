@@ -4,17 +4,34 @@ import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { isWindowsDesktopDev, prepareDesktopDev, useDesktopDev } from "./desktop-dev.mjs";
+import { configureDesktopDev, prepareDesktopDev } from "./desktop-dev.mjs";
 
-test("only Windows desktop dev uses the rlib manifest", () => {
-    assert.ok(isWindowsDesktopDev("win32", ["dev"]));
-    assert.ok(isWindowsDesktopDev("win32", ["-vv", "dev", "--", "--bin", "Aipp", "--", "--release"]));
-    for (const args of [["android", "dev"], ["build"], ["dev", "--release"], ["dev", "--help"],
-        ["dev", "-t", "custom"], ["dev", "--runner=cargo"], ["dev", "--", "--profile", "release"],
-        ["dev", "--", "--manifest-path=Cargo.toml"]]) {
-        assert.equal(isWindowsDesktopDev("win32", args), false);
+test("only default desktop development uses platform-specific Cargo options", () => {
+    for (const platform of ["win32", "darwin", "linux"]) {
+        for (const args of [["android", "dev"], ["ios", "dev"], ["build"], ["dev", "--release"], ["dev", "--help"],
+            ["dev", "-t", "custom"], ["dev", "--runner=cargo"], ["dev", "--", "--profile", "release"],
+            ["dev", "--", "-r"], ["dev", "--", "--release"], ["dev", "--", "--manifest-path=Cargo.toml"]]) {
+            const actual = [...args];
+            configureDesktopDev("repo", platform, actual);
+            assert.deepEqual(actual, args);
+        }
     }
-    assert.equal(isWindowsDesktopDev("linux", ["dev"]), false);
+    const args = ["dev"];
+    configureDesktopDev("repo", "linux", args);
+    assert.deepEqual(args, ["dev"]);
+});
+
+test("macOS dev assigns a per-run Cargo runner without changing application arguments", () => {
+    const repo = "AIPP workspace";
+    const runner = JSON.stringify(["/bin/sh", join(repo, "scripts", "macos-dev-runner.sh")]);
+    const options = ["--", "--config", `target.'cfg(target_os = "macos")'.runner = ${runner}`];
+    const args = ["dev"];
+    configureDesktopDev(repo, "darwin", args);
+    assert.deepEqual(args, ["dev", ...options]);
+    const extra = ["--bin", "Aipp", "--", "--release"];
+    const verbose = ["-vv", "dev", "--", ...extra];
+    configureDesktopDev(repo, "darwin", verbose);
+    assert.deepEqual(verbose, ["-vv", "dev", ...options, ...extra]);
 });
 
 test("Rust edits are live and Cargo receives the desktop manifest before application arguments", async t => {
@@ -35,7 +52,7 @@ test("Rust edits are live and Cargo receives the desktop manifest before applica
     writeFileSync(join(source, "src", "lib.rs"), "pub fn edited() {}");
     assert.equal(readFileSync(join(dest, "src", "lib.rs"), "utf8"), "pub fn edited() {}");
     const args = ["dev", "--", "--bin", "Aipp", "--", "--flag"];
-    const watcher = useDesktopDev(repo, args);
+    const watcher = configureDesktopDev(repo, "win32", args);
     t.after(() => watcher.close());
     assert.deepEqual(args, ["dev", "--", "--manifest-path", derived, "--bin", "Aipp", "--", "--flag"]);
     watcher.ref();

@@ -13,6 +13,16 @@ describe("EncryptedSyncPanel", () => {
         clearAllMockHandlers();
         copy.mockResolvedValue(undefined);
     });
+    it("should leave account loading to the menu when signed in and retain the reconnect action", () => {
+        const load = vi.fn();
+        mockInvokeHandler("encrypted_space_info", load);
+        const props = { official: true, connected: true, url: "", token: "", onChanged: vi.fn() };
+        const { rerender } = render(<EncryptedSyncPanel {...props} />);
+        rerender(<EncryptedSyncPanel {...props} lastSync="2026-12-31" />);
+        expect(load).not.toHaveBeenCalled();
+        rerender(<EncryptedSyncPanel {...props} memberError="请重新登录" />);
+        expect(screen.getByRole("button", { name: "登录或注册" })).toBeEnabled();
+    });
     it("only shows the account title and login action before member sign-in", () => {
         render(<EncryptedSyncPanel official connected={false} url="https://old.invalid" token="" onChanged={vi.fn()} />);
         expect(screen.getByText("登录AIPP账号")).toBeInTheDocument();

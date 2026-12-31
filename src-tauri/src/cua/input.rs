@@ -71,7 +71,7 @@ pub(super) fn hit_window(source: &Source, [x, y]: [i32; 2]) -> Result<isize, &'s
         return Err("目标窗口已关闭，请重新定位");
     }
     if !source::allowed_window(hwnd, pid, &source.aipp_windows) {
-        return Err("目标点位于实时协助控件或受保护的 AIPP 窗口，请移开遮挡后重试");
+        return Err(super::protection::BLOCKED_WINDOW);
     }
     if source.window.is_some() && hwnd != source.hwnd() {
         return Err("目标点被其他窗口遮挡，请将共享窗口切到前台");
@@ -102,6 +102,12 @@ impl Worker {
                                     id: found.id.clone(),
                                     name: found.name.clone(),
                                     aipp: source.aipp_windows.kind(found.root) == Some(source::WindowKind::Workspace),
+                                    surface: source::frame(HWND(found.root as _))
+                                        .filter(|_| hit(&source, point) == Some(found.root))
+                                        .map(|bounds| Surface {
+                                            window: found.root, pid: found.pid, bounds,
+                                            control: found.element.is_some(),
+                                        }),
                                 };
                                 target = Some(found);
                                 reply
@@ -213,12 +219,10 @@ impl Target {
         // Never save a control from the covering window, even if both belong to AIPP.
         if let Some(uia) = uia.filter(|_| visible_target) {
             if let Ok(el) = uia.ElementFromPoint(POINT { x: point[0], y: point[1] }) {
-                if el.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
-                    return Err("密码框需要手动操作");
-                }
-                if el.CurrentIsEnabled().is_ok_and(|b| !b.as_bool()) {
-                    return Err("目标控件已禁用");
-                }
+                super::protection::check_control(
+                    el.CurrentIsPassword().is_ok_and(|value| value.as_bool()),
+                    el.CurrentIsEnabled().is_ok_and(|value| !value.as_bool()),
+                )?;
                 diag::record(
                     ticket.version,
                     "uia_element",
@@ -331,12 +335,10 @@ impl Target {
         self.check_window(source, check_occlusion)?;
         if let Some(uia) = uia {
             if let Ok(fresh) = uia.ElementFromPoint(POINT { x: self.point[0], y: self.point[1] }) {
-                if fresh.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
-                    return Err("密码框需要手动操作");
-                }
-                if fresh.CurrentIsEnabled().is_ok_and(|b| !b.as_bool()) {
-                    return Err("目标控件已禁用");
-                }
+                super::protection::check_control(
+                    fresh.CurrentIsPassword().is_ok_and(|value| value.as_bool()),
+                    fresh.CurrentIsEnabled().is_ok_and(|value| !value.as_bool()),
+                )?;
                 if check_occlusion && !self.name.is_empty()
                     && fresh.CurrentName().is_ok_and(|name| name.to_string() != self.name) {
                     return Err("目标控件名称已变化，未发送输入");

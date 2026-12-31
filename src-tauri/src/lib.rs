@@ -28,6 +28,8 @@ mod template_engine;
 mod utils;
 mod vault;
 mod webview_autofill;
+#[cfg(any(windows, target_os = "macos"))]
+mod diagnostic_files;
 #[cfg(windows)]
 mod memory_diagnostics;
 mod window;

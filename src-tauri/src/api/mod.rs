@@ -73,9 +73,9 @@ pub async fn cua_capabilities(window: tauri::WebviewWindow) -> Result<serde_json
     if !matches!(window.label(), "butler_experiment" | "config") {
         return Err("只能在管家私聊或设置中检测实时协助".into());
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let available = true;
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let available = tokio::task::spawn_blocking(crate::cua::portable::available).await.unwrap_or(false);
     Ok(serde_json::json!({"available": available, "reason": if available { "" } else { "当前系统的共享服务不可用" }}))
 }

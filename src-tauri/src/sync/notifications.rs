@@ -71,8 +71,7 @@ pub(super) async fn run(app: AppHandle) {
 // False means a local setting changed, so reconnect immediately with fresh credentials.
 async fn connect(app: &AppHandle) -> Result<bool, String> {
     let state = app.state::<SyncState>();
-    let mut settings = load_settings(app)?;
-    if settings.mode != SyncMode::SelfHosted
+    if load_settings_metadata(app)?.mode != SyncMode::SelfHosted
         || state.switching.load(std::sync::atomic::Ordering::SeqCst)
     {
         CHANGED.notified().await;
@@ -88,7 +87,9 @@ async fn connect(app: &AppHandle) -> Result<bool, String> {
         return Ok(false);
     }
     // Never interrupt token rotation halfway through saving a new refresh credential.
-    member::refresh(app, &mut settings).await?;
+    let mut settings = load_settings(app)?;
+    if settings.mode != SyncMode::SelfHosted { return Ok(false); }
+    member::refresh_session(app, &mut settings).await?;
     let cursor = if topics.sync { get_cursor(app)? } else { 0 };
     let token = settings.token.as_deref().filter(|t| !t.is_empty()).ok_or("missing sync token")?;
     let url = format!(

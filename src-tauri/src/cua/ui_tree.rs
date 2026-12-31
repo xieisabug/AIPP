@@ -4,44 +4,15 @@
 use super::{
     capture::{automation, Apartment, Transform},
     input::{self, Kind},
-    source::{self, Bounds, Source},
+    source::{Bounds, Source},
 };
 use ::windows::Win32::{
     Foundation::HWND,
     UI::{Accessibility::*, WindowsAndMessaging::*},
 };
 
-#[derive(Clone, Debug)]
-pub struct UiNode {
-    pub name: String,
-    pub role: &'static str,
-    pub control_type: i32,
-    pub rect: [i32; 4],   // [x, y, w, h] physical pixels
-    pub center: [i32; 2], // [cx, cy] physical pixels
-    pub norm: [i32; 2],   // [0..1000, 0..1000] relative to shared bounds
-}
-
-fn role_label(ctrl: i32) -> Option<&'static str> {
-    match ctrl {
-        50000 => Some("按钮"),     // Button
-        50002 => Some("复选框"),   // CheckBox
-        50003 => Some("下拉框"),   // ComboBox
-        50004 => Some("输入框"),   // Edit
-        50005 => Some("链接"),     // Hyperlink
-        50007 => Some("列表项"),   // ListItem
-        50011 => Some("菜单项"),   // MenuItem
-        50013 => Some("单选框"),   // RadioButton
-        50015 => Some("滑块"),     // Slider
-        50019 => Some("标签页"),   // TabItem
-        50020 => Some("文本"),     // Text
-        50026 => Some("区域"),     // Group
-        _ => None,
-    }
-}
-
-fn is_interactive(ctrl: i32) -> bool {
-    matches!(ctrl, 50000 | 50002 | 50003 | 50004 | 50005 | 50007 | 50011 | 50013 | 50015 | 50019)
-}
+pub(super) use super::controls::{UiNode, control_list};
+use super::controls::{is_interactive, role_label, resolve};
 
 pub(super) fn window_title(hwnd: HWND) -> String {
     let len = unsafe { GetWindowTextLengthW(hwnd) }.max(0) as usize;
@@ -189,32 +160,6 @@ fn summary(source: &Source, bounds: Bounds, goal: Option<&str>) -> (String, Opti
     (format!("当前窗口「{title}」可见内容（0~1000坐标）：{list}"), evidence)
 }
 
-pub(super) fn control_list(nodes: &[UiNode], goal: Option<&str>) -> String {
-    let render = |n: &UiNode| format!("{}「{}」[{},{}]", n.role, n.name, n.norm[0], n.norm[1]);
-    let Some(goal) = goal else { return nodes.iter().map(render).collect::<Vec<_>>().join("；") };
-    let mut ranked: Vec<_> = nodes.iter().collect();
-    let start = goal.char_indices().rev().nth(511).map_or(0, |(index, _)| index);
-    let query = &goal[start..];
-    ranked.sort_by_cached_key(|n| {
-        if !n.name.is_empty() && query.contains(&n.name) { 0 }
-        else if is_interactive(n.control_type) { 1 }
-        else { 2 }
-    });
-    let mut left = 2200usize;
-    let mut lines = Vec::new();
-    for node in ranked {
-        if left < 12 { break; }
-        if node.name.len() > 300 { continue; }
-        let line = render(node);
-        if let Some(rest) = left.checked_sub(line.chars().count() + 1) {
-            left = rest;
-            lines.push(line);
-        }
-    }
-    if lines.len() < nodes.len() { lines.push("其余控件已省略".into()); }
-    lines.join("；")
-}
-
 /// Resolve a semantic target name (e.g. "设置", "主题", "蓝块", "绿色区域") to the best
 /// matching UIA node on the active window, preferring inputs for `Kind::Type` and
 /// interactive buttons/links for clicks/drags. Uses `hint_point` proximity to disambiguate.
@@ -225,96 +170,9 @@ pub fn resolve_target(
     prefer_kind: Option<Kind>,
     hint_point: Option<[i32; 2]>,
 ) -> Option<UiNode> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return None;
-    }
     let hwnd = active_target_hwnd(source, bounds)?;
     let (_, nodes) = scan_window(hwnd, bounds);
-    if nodes.is_empty() {
-        return None;
-    }
-    let mut best: Option<(i32, i32, UiNode)> = None;
-    let mut tied = false;
-    for node in nodes {
-        if !source.covers(node.rect) { continue; }
-        let lower = node.name.to_lowercase();
-        let text_score = if lower == q {
-            100
-        } else if lower.starts_with(&q) {
-            82
-        } else if lower.contains(&q) {
-            68
-        } else if q.contains(&lower) && lower.chars().count() >= 2 {
-            48
-        } else {
-            continue;
-        };
-        let role_bonus = match prefer_kind {
-            Some(Kind::Type) => {
-                if node.control_type == 50004 || node.control_type == 50003 {
-                    35
-                } else if is_interactive(node.control_type) {
-                    10
-                } else {
-                    0
-                }
-            }
-            Some(Kind::Click | Kind::DoubleClick | Kind::RightClick | Kind::Drag | Kind::Focus) => {
-                if is_interactive(node.control_type) {
-                    25
-                } else {
-                    0
-                }
-            }
-            _ => {
-                if is_interactive(node.control_type) {
-                    10
-                } else {
-                    0
-                }
-            }
-        };
-        let dist = hint_point.map_or(i32::MAX, |h| {
-            ((node.center[0] - h[0]).abs() + (node.center[1] - h[1]).abs()) as i32
-        });
-        // Strong proximity bonus when the model also gave a visual coordinate near one of several duplicates.
-        let prox_bonus = if hint_point.is_some() {
-            if dist < 80 {
-                32
-            } else if dist < 180 {
-                20
-            } else if dist < 350 {
-                10
-            } else {
-                0
-            }
-        } else {
-            0
-        };
-        // If a visual hint is provided and the UIA node is way off (>450px) without an exact match,
-        // skip it so we prefer the model's visual coordinate instead of snapping to the wrong widget.
-        if hint_point.is_some() && dist > 450 && text_score < 100 {
-            continue;
-        }
-        let total = text_score + role_bonus + prox_bonus;
-        match &best {
-            None => {
-                tied = false;
-                best = Some((total, dist, node));
-            }
-            Some((best_score, best_dist, _)) => {
-                if total > *best_score || (total == *best_score && hint_point.is_some() && dist < *best_dist) {
-                    tied = false;
-                    best = Some((total, dist, node));
-                } else if total == *best_score && (hint_point.is_none() || dist == *best_dist) {
-                    tied = true;
-                }
-            }
-        }
-    }
-    let _ = source::pid(hwnd);
-    if tied && hint_point.is_none() { None } else { best.map(|(_, _, node)| node) }
+    resolve(nodes.into_iter().filter(|node| source.covers(node.rect)), query, prefer_kind, hint_point)
 }
 
 /// Prefer focused UIA element inside the shared scope; fall back to the active

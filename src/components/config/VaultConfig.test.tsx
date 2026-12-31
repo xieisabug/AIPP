@@ -336,6 +336,14 @@ describe("VaultConfig", () => {
         expect(screen.getByRole("button", { name: /前往数据与同步/ })).toBeInTheDocument();
     });
 
+    it("should refresh sync status when listing entries unlocks the vault", async () => {
+        mockBackend({ vault_capability: { ...capability, syncState: "ready" } });
+        vi.mocked(invoke).mockResolvedValueOnce({ ...capability, syncState: "pending_unlock" });
+        render(<VaultConfig />);
+        expect(await screen.findByText("同步到我的其他设备（端到端加密）")).toBeInTheDocument();
+        expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "vault_list")).toHaveLength(1);
+    });
+
     it("should say where each entry is kept", async () => {
         mockBackend({
             vault_capability: { ...capability, syncState: "ready", syncMessage: "端到端加密同步已开启" },

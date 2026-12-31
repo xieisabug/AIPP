@@ -695,9 +695,10 @@ pub(crate) fn capability(app: &AppHandle) -> Capability {
             sync_state: "unavailable".into(), sync_message: "此设备不支持凭据保险箱".into(), pending_from_other_devices: 0,
         };
     };
-    let (sync_state, sync_message) = match vault::state(app) {
+    let (sync_state, sync_message) = match vault::display_state(app) {
         Ok(state) => {
             let message = match &state {
+                secrets::SecretState::PendingUnlock => state.message(0),
                 secrets::SecretState::Ready(_) => "端到端加密同步已开启".to_string(),
                 secrets::SecretState::NotConfigured => "未设置同步口令，条目只保存在本机".to_string(),
                 secrets::SecretState::NeedsPassphrase => "其他设备已开启加密同步，输入同步口令后才能同步条目".to_string(),

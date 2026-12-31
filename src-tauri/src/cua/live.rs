@@ -40,7 +40,7 @@ pub struct Live {
     pub transcribing: bool,
     pub source: Source,
     pub screens: Vec<Source>,
-    pub visited: Vec<usize>,
+    pub(super) trail: super::screens::ScreenTrail,
     pub exchanges: std::collections::VecDeque<(usize, String, String)>,
     pub model: Option<VoiceModel>,
     pub vision: VisionModel,
@@ -84,7 +84,7 @@ impl Live {
             transcribing: false,
             source,
             screens: Vec::new(),
-            visited: Vec::new(),
+            trail: Default::default(),
             exchanges: Default::default(),
             model,
             vision,
@@ -174,7 +174,7 @@ pub fn select(
         return Err("实时协助视觉模型已变化，请刷新后重新选择共享范围".into());
     }
     let mut live = Live::new(source, model, vision);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if !others.is_empty() {
         live.select_monitors(Source::choose(&desktop.candidates, id, &[])?);
     }
@@ -185,6 +185,8 @@ pub fn select(
 }
 
 pub fn launch(app: &AppHandle, desktop: &mut Desktop, version: Version) {
+    #[cfg(target_os = "macos")]
+    diag::init(app);
     let live = desktop.live.as_mut().unwrap();
     live.task.token = live.cancel.child_token();
     super::replay::begin(version);
@@ -240,6 +242,7 @@ pub fn launch(app: &AppHandle, desktop: &mut Desktop, version: Version) {
             live.audio = None;
             live.transcribing = false;
             live.current = None;
+            live.trail = Default::default();
             live.task.token.cancel();
             live.barge_in_playback();
             live.task.running = false;
@@ -284,6 +287,10 @@ impl SpeechDetector {
 #[cfg(all(test, windows))]
 #[path = "live_tests.rs"]
 mod tests;
+
+#[cfg(all(test, target_os = "macos"))]
+#[path = "live_macos_tests.rs"]
+mod macos_tests;
 
 #[cfg(all(windows, debug_assertions))]
 #[path = "probe.rs"]
@@ -338,7 +345,10 @@ async fn monitor_controls(app: &AppHandle, initial: Version) -> Result<(), Strin
 
         #[cfg(windows)]
         source.aipp_windows.replace(windows::workspace_handles(app));
+        #[cfg(windows)]
         let fg = input::foreground();
+        #[cfg(not(windows))]
+        let fg = 0;
         // focus_target applies the same window allowlist as the hit test.
         let new_focus = if prev_fg != Some(fg) {
             source.focus_target(fg)
@@ -444,16 +454,27 @@ async fn run(
     };
     let controls = monitor_controls(app, initial);
     let stream = async {
+        #[cfg(target_os = "macos")]
+        let excluded = {
+            let desktop = runtime.0.lock().await;
+            desktop.session.check(initial, Phase::Connecting)?;
+            windows::macos::show_live(app, source.bounds()?, desktop.bar_width)?
+        };
+        let start_capture = |source, token| capture::start(
+            source, token,
+            #[cfg(target_os = "macos")]
+            (app.clone(), excluded),
+        );
         let mut source = source;
         let mut scope = initial.scope_epoch;
         let mut capture_token = cancel.child_token();
         let mut worker = Arc::new(input::Worker::new(source.clone())?);
-        let mut frames = capture::start(source.clone(), capture_token.clone())?;
+        let mut frames = start_capture(source.clone(), capture_token.clone())?;
         let mut last_regions: Option<Vec<Bounds>> = None;
         let mut monitor = interval(Duration::from_millis(500));
         monitor.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut waiting_since = Some(Instant::now());
-        let mut capture_paused = false;
+        let mut capture_paused = None;
         loop {
             tokio::select! {
                 biased;
@@ -466,12 +487,16 @@ async fn run(
                         scope = version.scope_epoch;
                         source = live.source.clone();
                         capture_token.cancel();
+                        #[cfg(target_os = "macos")]
+                        if windows::macos::show_live(app, source.bounds()?, d.bar_width)? != excluded {
+                            return Err("切屏时实时协助窗口已改变，请重新连接".into());
+                        }
                         capture_token = cancel.child_token();
                         worker = Arc::new(input::Worker::new(source.clone())?);
-                        frames = capture::start(source.clone(), capture_token.clone())?;
+                        frames = start_capture(source.clone(), capture_token.clone())?;
                         last_regions = None;
                         waiting_since = Some(Instant::now());
-                        capture_paused = false;
+                        capture_paused = None;
                         continue;
                     }
                     if live.current.is_none() { continue; }
@@ -498,19 +523,20 @@ async fn run(
                     match update {
                         CaptureUpdate::Waiting => continue,
                         CaptureUpdate::Paused(reason) => {
-                            if capture_paused { continue; }
-                            capture_paused = true;
+                            if capture_paused == Some(reason) { continue; }
+                            let first_pause = capture_paused.replace(reason).is_none();
                             waiting_since = None;
                             let mut d = runtime.0.lock().await;
                             if d.session.version.session_id != initial.session_id { return Ok(()); }
                             if d.session.version.scope_epoch != scope { continue; }
+                            diag::status(d.session.version, "capture_paused", reason);
                             if let Some(live) = d.live.as_mut() {
                                 let resume_after_pause = !live.task.paused;
                                 live.current = None;
                                 live.observe.reset();
                                 live.paused_notice = Some(reason.to_owned());
                                 let current = d.session.version;
-                                if d.session.phase == Phase::Active {
+                                if first_pause && d.session.phase == Phase::Active {
                                     let _ = d.control_task(current, super::commands::Control::Pause);
                                     d.live.as_mut().unwrap().resume_on_frame = resume_after_pause;
                                 }
@@ -520,7 +546,7 @@ async fn run(
                             continue;
                         }
                         CaptureUpdate::Frame(frame) => {
-                            capture_paused = false;
+                            capture_paused = None;
                             waiting_since = None;
                             let mut d = runtime.0.lock().await;
                             if d.session.version.session_id != initial.session_id { return Ok(()); }
@@ -541,7 +567,7 @@ async fn run(
                             live.observe.accept(live.current.as_deref(), &frame);
                             // Save only a frame sampled while parked. The current live
                             // frame remains authoritative for every subsequent input.
-                            #[cfg(windows)]
+                            #[cfg(any(windows, target_os = "macos"))]
                             if let (Some(point), Some((sent, _))) = (live.task.hover_point, live.task.last_point) {
                                 if frame.after_at(point, sent) && super::native::cursor_pos() == Some(point) {
                                     live.task.hover_frame = Some(frame.clone());
@@ -586,7 +612,7 @@ async fn run(
                             }
                         }
                     }
-                    if !capture_paused && waiting_since.is_some_and(|at| at.elapsed() > Duration::from_secs(if cfg!(windows) { 12 } else { 90 })) {
+                    if capture_paused.is_none() && waiting_since.is_some_and(|at| at.elapsed() > Duration::from_secs(if cfg!(windows) { 12 } else { 90 })) {
                         return Err("未取得有效画面，请重新连接".into());
                     }
                 }

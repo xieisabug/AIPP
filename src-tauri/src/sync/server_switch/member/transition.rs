@@ -48,6 +48,7 @@ pub async fn prepare_space_transition(
     app_handle: AppHandle,
 ) -> Result<Preview, String> {
     config(&window)?;
+    retry_blocked();
     let (s, info) = current(&app_handle).await?;
     let stats: JsonValue = response(
         sync_http_client()?
@@ -339,8 +340,7 @@ async fn execute(
             app.emit("sync-transition-progress", json!({"phase":"正在切换密钥，请勿关闭 AIPP"}));
         if let Some(old) = binding(app)? {
             if old.email.is_some() {
-                let session = old.entry("session")?.get_password().map_err(|_| "请重新登录")?;
-                next.store("session", &session)?;
+                next.store("session", old.session_raw()?.as_ref())?;
             }
         }
         send(app, &mut settings, &job, "commit", json!({})).await?;

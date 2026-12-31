@@ -48,6 +48,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
     const [busy, setBusy] = useState(false);
     const [selected, setSelected] = useState<string[] | null>(null);
     const monitors = list?.sources.filter(item => item.screen) ?? [];
+    const hasWindows = list?.sources.some(item => !item.screen && item.id !== "local-test");
     const pending = useRef(false);
     const cancelStart = useRef(false);
     const skipNextFetch = useRef(false);
@@ -205,10 +206,11 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                 <DialogTitle>{choosing ? "共享什么？" : "实时协助"}</DialogTitle>
                 <DialogDescription>
                     {choosing
-                        ? "开始共享后，画面上会显示助手的独立蓝色指针，仅在收到指令后向视觉服务发送悬浮条所在屏幕或所选窗口的画面。你可随时操作自己的鼠标与助手同屏互动互不干扰；连按两次 Esc 可随时急停。整屏可能包含通知。"
+                        ? `仅在收到指令后向视觉服务发送悬浮条所在屏幕${hasWindows ? "或所选窗口" : ""}的画面。整屏可能包含通知。蓝色指针标示助手的目标，前台操作可能切换窗口并短暂移动鼠标。连按两次 Esc 可停止任务。`
                         : state?.sourceId === "local-test" ? "本机模拟，不录音、不上传画面。" : state?.sourceName}
                 </DialogDescription>
                 {state?.phase === "disconnected" && state.notice && <p role="alert" className="text-sm text-destructive">{state.notice}</p>}
+                {state?.capturePauseReason && <p role="alert" className="text-sm text-destructive">{state.capturePauseReason}。画面恢复后才能继续操作。</p>}
                 {error && <div role="alert" className="text-sm text-destructive break-words">{error}</div>}
                 {!state && error ? <Button onClick={retry}>重试</Button>
                 : !state || busy || state.phase === "connecting" || state.phase === "ending" ?
@@ -242,7 +244,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                     </div>
                     {!list && !error && <span role="status">正在读取共享范围…</span>}
                     {monitors.length > 1 && <div className="flex items-center justify-between text-sm">
-                        <span className="text-muted-foreground">{selected ? "从首选屏开始，只共享悬浮条所在屏" : "窗口或显示器"}</span>
+                        <span className="text-muted-foreground">{selected ? "从首选屏开始，只共享悬浮条所在屏" : hasWindows ? "窗口或显示器" : "显示器"}</span>
                         <Button type="button" variant="ghost" size="sm" onClick={() => setSelected(selected ? null : [])}>
                             {selected ? "返回单选" : "多选显示器"}
                         </Button>
@@ -292,7 +294,7 @@ function PrivateEntry({conversationId}: {conversationId: number}) {
                         {(state.progress || state.taskPaused || state.taskRunning || (state.stepCount ?? 0) > 0 || (state.visionCalls ?? 0) > 0 || state.foregroundAllowed) && (
                             <p className="text-xs text-muted-foreground">
                                 {[
-                                    state.progress?.trim() || (state.taskPaused ? "任务已暂停" : state.taskRunning ? "任务执行中" : ""),
+                                    state.capturePauseReason ? "" : state.progress?.trim() || (state.taskPaused ? "任务已暂停" : state.taskRunning ? "任务执行中" : ""),
                                     (state.stepCount ?? 0) > 0 ? `已执行 ${state.stepCount} 步` : "",
                                     (state.visionCalls ?? 0) > 0 ? `视觉调用 ${state.visionCalls} 次` : "",
                                     state.foregroundAllowed ? "已允许前台输入" : "",

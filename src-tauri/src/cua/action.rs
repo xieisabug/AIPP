@@ -170,9 +170,17 @@ pub enum Request {
     Act(Action),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Surface {
+    pub window: isize,
+    pub pid: u32,
+    pub bounds: Bounds,
+    pub control: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reply {
-    Located { id: String, name: String, aipp: bool },
+    Located { id: String, name: String, aipp: bool, surface: Option<Surface> },
     Status(&'static str),
     Applied(&'static str),
     /// Action was not performed and nothing was sent; the code is one of

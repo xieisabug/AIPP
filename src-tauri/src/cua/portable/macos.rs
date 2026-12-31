@@ -1,5 +1,6 @@
 //! AX objects are owned and used exclusively by the serial capture thread.
-use super::{Bounds, Dispatch, Kind, Node, Reply, Sample};
+use super::{Bounds, Node, Sample, Snapshot, Tree};
+use crate::cua::protection;
 use core_foundation::{
     array::CFArray,
     base::{CFType, CFTypeID, CFTypeRef, TCFType},
@@ -8,8 +9,7 @@ use core_foundation::{
     string::{CFString, CFStringRef},
 };
 use core_graphics::{
-    display::CGDisplay,
-    event::{CGEvent, CGEventFlags, ScrollEventUnit},
+    event::CGEvent,
     event_source::{CGEventSource, CGEventSourceStateID},
     geometry::{CGPoint, CGSize},
 };
@@ -20,10 +20,16 @@ use std::{
 };
 
 #[path = "mac_capture.rs"]
-mod screen;
+pub(super) mod screen;
+#[path = "mac_input.rs"]
+mod input;
+#[path = "mac_keyboard.rs"]
+mod keyboard;
+pub(super) use keyboard::chord;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
+    fn aipp_cua_front_window() -> u64;
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGSessionCopyCurrentDictionary() -> CFDictionaryRef;
@@ -31,6 +37,7 @@ extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
     fn AXUIElementCreateSystemWide() -> CFTypeRef;
+    fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
     fn AXUIElementGetTypeID() -> CFTypeID;
     fn AXUIElementGetPid(element: CFTypeRef, pid: *mut i32) -> i32;
     fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> i32;
@@ -46,28 +53,77 @@ extern "C" {
     fn AXValueGetValue(value: CFTypeRef, kind: u32, output: *mut c_void) -> bool;
 }
 
-pub fn probe() -> Result<Bounds, String> {
-    Ok(screen::geometry())
+pub fn front_window() -> isize {
+    unsafe { aipp_cua_front_window() as isize }
+}
+
+pub fn cursor_point() -> Result<[i32; 2], String> {
+    let point = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+        .and_then(CGEvent::new)
+        .map_err(|_| "无法读取 macOS 鼠标位置")?
+        .location();
+    Ok([point.x.floor() as i32, point.y.floor() as i32])
 }
 
 pub fn escape_pressed() -> bool {
     unsafe { CGEventSourceKeyState(0, 53) }
 }
 
-fn unlocked() -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusIssue {
+    Session,
+    Recording,
+    Locked,
+    Accessibility,
+    Application,
+    Changed,
+    Secure,
+}
+
+impl FocusIssue {
+    fn transient(self) -> bool {
+        matches!(self, Self::Application | Self::Changed)
+    }
+
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Session => "无法读取 macOS 登录会话",
+            Self::Recording => "AIPP 没有屏幕录制权限，请在系统设置中允许",
+            Self::Locked => "屏幕已锁定",
+            Self::Accessibility => "AIPP 没有辅助功能权限，请在系统设置中允许",
+            Self::Application => "macOS 辅助功能未能确认前台应用，请重新聚焦目标窗口",
+            Self::Changed => "前台应用正在切换，请等待窗口稳定",
+            Self::Secure => protection::PASSWORD_FOCUS,
+        }
+    }
+}
+
+fn desktop_access() -> Result<(), FocusIssue> {
     unsafe {
         let session = CGSessionCopyCurrentDictionary();
         if session.is_null() {
-            return false;
+            return Err(FocusIssue::Session);
         }
         let values = CFDictionary::<CFString, CFType>::wrap_under_create_rule(session);
+        if ["kCGSSessionOnConsoleKey", "kCGSessionLoginDoneKey"].iter().any(|key| {
+            values.find(&CFString::new(key)).and_then(|value| value.downcast::<CFBoolean>())
+                == Some(CFBoolean::false_value())
+        }) {
+            return Err(FocusIssue::Session);
+        }
         if !CGPreflightScreenCaptureAccess() {
-            return false;
+            return Err(FocusIssue::Recording);
         }
         let locked = values
             .find(&CFString::new("CGSSessionScreenIsLocked"))
             .and_then(|v| v.downcast::<CFBoolean>());
-        locked.is_none_or(|v| v == CFBoolean::false_value())
+        if locked.is_some_and(|value| value == CFBoolean::true_value()) {
+            return Err(FocusIssue::Locked);
+        }
+        if AXIsProcessTrustedWithOptions(ptr::null()) == 0 {
+            return Err(FocusIssue::Accessibility);
+        }
+        Ok(())
     }
 }
 
@@ -124,56 +180,97 @@ fn secure(e: &CFType) -> bool {
     text(e, "AXSubrole").as_deref() == Some("AXSecureTextField")
 }
 
-fn focus(root: &CFType) -> Option<Focus> {
-    if !unlocked() || unsafe { AXIsProcessTrustedWithOptions(ptr::null()) } == 0 {
-        return None;
-    }
-    let app = element(root, "AXFocusedApplication")?;
-    let mut pid = 0;
-    if unsafe { AXUIElementGetPid(app.as_CFTypeRef(), &mut pid) } != 0 || pid <= 0 {
-        return None;
-    }
-    let field = element(&app, "AXFocusedUIElement");
-    if field.as_ref().is_some_and(secure) {
-        return None;
-    }
-    Some(Focus { app, pid, field })
+fn check_control(control: &CFType) -> Result<(), &'static str> {
+    let disabled = attr(control, "AXEnabled")
+        .and_then(|value| value.downcast::<CFBoolean>())
+        .is_some_and(|enabled| enabled == CFBoolean::false_value());
+    protection::check_control(secure(control), disabled)
 }
 
-fn describe(e: &CFType, focus: &Focus, key: String) -> Option<Node> {
-    if secure(e)
-        || attr(e, "AXEnabled")
-            .and_then(|v| v.downcast::<CFBoolean>())
-            .is_some_and(|v| v == CFBoolean::false_value())
-    {
+fn label(control: &CFType) -> String {
+    ["AXTitle", "AXDescription", "AXPlaceholderValue"]
+        .iter()
+        .find_map(|key| text(control, key).filter(|name| !name.is_empty()))
+        .unwrap_or_default()
+}
+
+fn owner_pid(object: &CFType) -> Result<i32, FocusIssue> {
+    let mut pid = 0;
+    if unsafe { AXUIElementGetPid(object.as_CFTypeRef(), &mut pid) } != 0 || pid <= 0 {
+        return Err(FocusIssue::Application);
+    }
+    Ok(pid)
+}
+
+fn focus(root: &CFType) -> Result<Focus, FocusIssue> {
+    desktop_access()?;
+    let Some(app) = element(root, "AXFocusedApplication") else {
+        let field = element(root, "AXFocusedUIElement").ok_or(FocusIssue::Application)?;
+        if secure(&field) {
+            return Err(FocusIssue::Secure);
+        }
+        let pid = owner_pid(&field)?;
+        let raw = unsafe { AXUIElementCreateApplication(pid) };
+        if raw.is_null() {
+            return Err(FocusIssue::Application);
+        }
+        let app = unsafe { CFType::wrap_under_create_rule(raw) };
+        if attr(&app, "AXFrontmost").and_then(|value| value.downcast::<CFBoolean>()) != Some(CFBoolean::true_value())
+            || element(&app, "AXFocusedUIElement").as_ref() != Some(&field)
+        {
+            return Err(FocusIssue::Application);
+        }
+        return Ok(Focus { app, pid, field: Some(field) });
+    };
+    let app_field = element(&app, "AXFocusedUIElement");
+    let from_system = app_field.is_none();
+    let field = app_field.or_else(|| element(root, "AXFocusedUIElement"));
+    if field.as_ref().is_some_and(secure) {
+        return Err(FocusIssue::Secure);
+    }
+    let pid = owner_pid(&app)?;
+    if from_system && field.as_ref().is_some_and(|object| owner_pid(object).is_ok_and(|owner| owner != pid)) {
+        return Err(FocusIssue::Changed);
+    }
+    Ok(Focus { app, pid, field })
+}
+
+fn optional_focus(result: Result<Focus, FocusIssue>) -> Result<Option<Focus>, FocusIssue> {
+    match result {
+        Err(FocusIssue::Application) => Ok(None),
+        other => other.map(Some),
+    }
+}
+
+fn describe(e: &CFType, focus: &Focus) -> Option<Node> {
+    if check_control(e).is_err() {
         return None;
     }
     let focused = focus.field.as_ref() == Some(e);
-    let name = ["AXTitle", "AXDescription", "AXPlaceholderValue"]
-        .iter()
-        .find_map(|k| text(e, k).filter(|s| !s.is_empty()))
-        .unwrap_or_default();
+    let name = label(e);
+    let role = text(e, "AXRole")?;
     if name.is_empty()
         && !focused
         && !matches!(
-            text(e, "AXRole").as_deref(),
-            Some("AXTextField" | "AXTextArea" | "AXButton" | "AXCheckBox")
+            role.as_str(),
+            "AXTextField" | "AXTextArea" | "AXButton" | "AXCheckBox"
         )
     {
         return None;
     }
-    Node::new(key, name, rect(e)?, focused)
+    Node::new(role, name, rect(e)?, focused)
 }
 
 pub struct Backend {
+    app: tauri::AppHandle,
     root: CFType,
     display: screen::Display,
-    elements: Vec<(String, CFType)>,
-    last_window: Option<(CFType, CFType)>,
+    target: Option<input::Target>,
+    last_window: Option<(CFType, CFType, input::Window, [i32; 2])>,
 }
 
 impl Backend {
-    pub async fn open(bounds: Bounds) -> Result<Self, String> {
+    pub async fn open(source: &crate::cua::source::Source, app: tauri::AppHandle, excluded: [u32; 2]) -> Result<Self, String> {
         let prompt = unsafe { CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt) };
         let options = CFDictionary::from_CFType_pairs(&[(prompt, CFBoolean::true_value())]);
         let root = unsafe {
@@ -194,18 +291,20 @@ impl Backend {
             root
         };
         Ok(Self {
+            app,
             root,
-            display: screen::Display::open(bounds)?,
-            elements: Vec::new(),
+            display: screen::Display::open(source, excluded)?,
+            target: None,
             last_window: None,
         })
     }
 
     // Keep the exact AX application and window, never reactivate a reused PID.
     pub fn restore(&self, allowed: impl FnOnce() -> bool) -> bool {
-        let Some((app, window)) = &self.last_window else { return false };
-        if element(app, "AXFocusedWindow").as_ref() != Some(window)
-            || focus(&self.root).is_none_or(|f| f.pid != std::process::id() as i32)
+        let Some((app, window, previous, center)) = &self.last_window else { return false };
+        if input::Window::at(&self.app, &self.display, *center).ok().as_ref() != Some(previous)
+            || element(app, "AXFocusedWindow").as_ref() != Some(window)
+            || !focus(&self.root).is_ok_and(|current| current.pid == std::process::id() as i32)
             || !allowed()
         {
             return false;
@@ -219,19 +318,35 @@ impl Backend {
         }
     }
 
-    fn controls(&mut self, current: &Focus) -> Vec<Node> {
-        let previous = std::mem::take(&mut self.elements);
-        if current.pid == std::process::id() as i32 {
-            return vec![];
-        }
-        self.last_window = None;
-        let Some(window) = element(&current.app, "AXFocusedWindow") else { return vec![] };
+    fn controls(handle: &tauri::AppHandle, display: &screen::Display, current: &Focus,
+        last_window: &mut Option<(CFType, CFType, input::Window, [i32; 2])>) -> Option<Tree> {
+        let bounds = display.bounds;
+        let focused = element(&current.app, "AXFocusedWindow");
+        let selected = focused.as_ref().and_then(rect).and_then(|[left, top, width, height]| {
+            let center = [left.checked_add(width / 2)?, top.checked_add(height / 2)?];
+            let hit = input::Window::at(handle, display, center).ok()?;
+            (hit.pid == current.pid).then_some((hit, center))
+        });
+        let (hit, center) = selected.or_else(|| {
+            let center = [bounds.x + bounds.width / 2, bounds.y + bounds.height / 2];
+            Some((input::Window::at(handle, display, center).ok()?, center))
+        })?;
+        let app = if hit.pid == current.pid { current.app.clone() } else {
+            let raw = unsafe { AXUIElementCreateApplication(hit.pid) };
+            if raw.is_null() { return None; }
+            unsafe { CFType::wrap_under_create_rule(raw) }
+        };
+        let window = hit.unique_window(&app).ok()?;
+        let active = hit.pid == current.pid && focused.as_ref() == Some(&window);
+        let title = text(&window, "AXTitle");
+        let mut complete = true;
         let mut nodes = Vec::new();
         let mut stack = vec![window.clone()];
         let start = Instant::now();
         let mut budget = 2048usize;
         while let Some(e) = stack.pop() {
             if budget == 0 || start.elapsed() > Duration::from_millis(650) {
+                complete = false;
                 break;
             }
             budget -= 1;
@@ -239,6 +354,7 @@ impl Backend {
                 continue;
             }
             if let Some(array) = attr(&e, "AXChildren").and_then(|v| v.downcast::<CFArray>()) {
+                if array.len() as usize > budget.saturating_sub(stack.len()) { complete = false; }
                 for child in array.iter().take(budget.saturating_sub(stack.len())) {
                     let object = unsafe { CFType::wrap_under_get_rule(*child) };
                     if object.type_of() == unsafe { AXUIElementGetTypeID() } {
@@ -247,157 +363,82 @@ impl Backend {
                 }
             }
             if let Some(mut node) =
-                describe(&e, current, String::new()).filter(|n| n.inside(self.display.bounds))
+                describe(&e, current).filter(|n| n.inside(bounds))
             {
-                // Only preserve IDs for the same AX object in the same place in the tree.
-                // A newly created field with an identical label and rectangle must not inherit the ticket.
-                node.key = match previous.get(nodes.len()) {
-                    Some((key, old)) if old == &e => key.clone(),
-                    _ => uuid::Uuid::new_v4().to_string(),
-                };
-                self.elements.push((node.key.clone(), e));
+                node.focused &= active;
                 nodes.push(node);
             }
         }
-        if !nodes.is_empty() {
-            self.last_window = Some((current.app.clone(), window));
+        if input::Window::at(handle, display, center).ok()? != hit { return None; }
+        let identity = title.filter(|title| complete && !title.is_empty() && title.len() <= 512
+            && text(&window, "AXTitle").as_ref() == Some(title))
+            .map(|title| (((hit.pid as isize) << 32) | hit.id as isize, title));
+        if active && current.pid != std::process::id() as i32 {
+            *last_window = Some((app, window, hit, center));
         }
-        nodes
+        Some(Tree { nodes, center: active.then_some(center), identity })
     }
 
-    pub async fn frame(&mut self) -> Result<Option<Sample>, String> {
-        let Some(current) = focus(&self.root) else {
-            self.elements.clear();
+    pub async fn frame(&mut self) -> Result<Snapshot, String> {
+        let hidden = "共享窗口已隐藏或最小化，请恢复窗口";
+        if !self.display.visible()? {
+            self.target = None;
             self.last_window = None;
-            return Ok(None);
-        };
-        let nodes = self.controls(&current);
-        let frame = super::guarded_capture(
-            || std::future::ready(focus(&self.root).filter(|f| f.pid == current.pid)),
+            return Ok(Err(hidden));
+        }
+        let result = stable_frame(
+            || focus(&self.root),
+            |current| {
+                if current.is_none_or(|app| app.pid != std::process::id() as i32) {
+                    self.last_window = None;
+                }
+                current.and_then(|focus| Self::controls(&self.app, &self.display, focus, &mut self.last_window))
+                    .unwrap_or_default()
+            },
             || self.display.capture(),
         )
-        .await?;
-        Ok(frame.map(|(pixels, _)| Sample { pixels, nodes }))
-    }
-
-    pub async fn act(&self, cmd: &Dispatch) -> Reply {
-        match self.try_act(cmd) {
-            Ok(()) => Reply::Applied("已提交"),
-            Err(reason) => reason,
+        .await;
+        let frame = if self.display.visible()? { result? } else { Err(hidden) };
+        if frame.is_err() {
+            self.target = None;
+            self.last_window = None;
         }
+        Ok(frame)
     }
+}
 
-    fn try_act(&self, cmd: &Dispatch) -> Result<(), Reply> {
-        const CHANGED: Reply = Reply::Rejected("目标或焦点已变化");
-        let (key, e) = self.elements.iter().find(|(key, _)| key == &cmd.node.key).ok_or(CHANGED)?;
-        let current = focus(&self.root).ok_or(CHANGED)?;
-        let Some((app, window)) = &self.last_window else { return Err(CHANGED) };
-        if app != &current.app || element(&current.app, "AXFocusedWindow").as_ref() != Some(window)
-        {
-            return Err(CHANGED);
-        }
-        let node = describe(e, &current, key.clone()).ok_or(CHANGED)?;
-        let value = cmd.action.value.as_deref().unwrap_or_default();
-        let set = |name: &str, value: CFType| unsafe {
-            AXUIElementSetAttributeValue(
-                e.as_CFTypeRef(),
-                CFString::new(name).as_concrete_TypeRef(),
-                value.as_CFTypeRef(),
-            )
-        };
-        let key = match cmd.action.kind {
-            Kind::Type => {
-                if !matches!(text(e, "AXRole").as_deref(), Some("AXTextField" | "AXTextArea"))
-                    || text(e, "AXValue").as_deref() != Some("")
-                {
-                    return Err(Reply::Rejected("仅支持写入空文本框"));
-                }
-                Some(CFString::new(value).as_CFType())
+async fn stable_frame(
+    mut inspect: impl FnMut() -> Result<Focus, FocusIssue>,
+    mut controls: impl FnMut(Option<&Focus>) -> Tree,
+    mut capture: impl FnMut() -> Result<image::RgbImage, String>,
+) -> Result<Snapshot, String> {
+    let started = Instant::now();
+    let mut retries = 0;
+    loop {
+        let attempt = (|| {
+            let current = optional_focus(inspect())?;
+            let pid = current.as_ref().map(|app| app.pid);
+            let tree = controls(if retries == 0 { current.as_ref() } else { None });
+            if optional_focus(inspect())?.map(|app| app.pid) != pid {
+                return Err(FocusIssue::Changed);
             }
-            _ => None,
-        };
-        if CGDisplay::main().id != self.display.id
-            || screen::geometry() != self.display.bounds
-            || focus(&self.root).is_none_or(|f| f.pid != current.pid || f.field != current.field)
-        {
-            return Err(CHANGED);
-        }
-        cmd.check(&node, !matches!(cmd.action.kind, Kind::Click | Kind::Type))?;
-        let code = match cmd.action.kind {
-            Kind::Click => unsafe {
-                AXUIElementPerformAction(
-                    e.as_CFTypeRef(),
-                    CFString::new("AXPress").as_concrete_TypeRef(),
-                )
-            },
-            Kind::Type => set("AXValue", key.unwrap()),
-            Kind::Focus => set("AXFocused", CFBoolean::true_value().as_CFType()),
-            _ if node.focused => return post(cmd, current.pid),
-            _ => return Err(CHANGED),
-        };
-        if code == 0 {
-            Ok(())
-        } else {
-            Err(Reply::Rejected("控件不支持此操作"))
+            let pixels = capture();
+            if pixels.is_ok() && optional_focus(inspect())?.map(|app| app.pid) != pid {
+                return Err(FocusIssue::Changed);
+            }
+            Ok(pixels.map(|pixels| Sample { pixels, tree }))
+        })();
+        match attempt {
+            Ok(result) => return result.map(Ok),
+            Err(issue) if issue.transient() && retries < 2 && started.elapsed() < Duration::from_secs(1) => {
+                retries += 1;
+                tokio::time::sleep(Duration::from_millis(40)).await;
+            }
+            Err(issue) => return Ok(Err(issue.reason())),
         }
     }
 }
 
-fn post(cmd: &Dispatch, pid: i32) -> Result<(), Reply> {
-    const FAILED: Reply = Reply::Rejected("不支持此键鼠操作");
-    let source =
-        CGEventSource::new(CGEventSourceStateID::CombinedSessionState).map_err(|_| FAILED)?;
-    if cmd.action.kind == Kind::Key {
-        let key = cmd.action.value.as_deref().unwrap_or_default().to_ascii_lowercase();
-        let code = match key.rsplit('+').next().unwrap_or_default() {
-            "a" => 0,
-            "c" => 8,
-            "f" => 3,
-            "z" => 6,
-            "r" => 15,
-            "tab" => 48,
-            "enter" => 36,
-            "escape" => 53,
-            "space" => 49,
-            "left" => 123,
-            "right" => 124,
-            "up" => 126,
-            "down" => 125,
-            "pageup" => 116,
-            "pagedown" => 121,
-            "home" => 115,
-            "end" => 119,
-            "=" => 24,
-            "-" => 27,
-            _ => return Err(FAILED),
-        };
-        let mut flags = CGEventFlags::empty();
-        if key.starts_with("ctrl+") || key.starts_with("alt+") {
-            flags |= CGEventFlags::CGEventFlagCommand;
-        }
-        if key.contains("shift+") {
-            flags |= CGEventFlags::CGEventFlagShift;
-        }
-        let down = CGEvent::new_keyboard_event(source.clone(), code, true).map_err(|_| FAILED)?;
-        let up = CGEvent::new_keyboard_event(source, code, false).map_err(|_| FAILED)?;
-        cmd.check(&cmd.node, true)?;
-        for event in [down, up] {
-            event.set_flags(flags);
-            event.post_to_pid(pid);
-        }
-    } else {
-        let (x, y) = match cmd.action.kind {
-            Kind::ScrollUp => (0, 6),
-            Kind::ScrollDown => (0, -6),
-            Kind::ScrollLeft => (6, 0),
-            Kind::ScrollRight => (-6, 0),
-            _ => return Err(FAILED),
-        };
-        let event = CGEvent::new_scroll_event(source, ScrollEventUnit::LINE, 2, y, x, 0)
-            .map_err(|_| FAILED)?;
-        event.set_location(CGPoint::new(cmd.node.center[0] as f64, cmd.node.center[1] as f64));
-        cmd.check(&cmd.node, true)?;
-        event.post_to_pid(pid);
-    }
-    Ok(())
-}
+#[cfg(test)]
+#[path = "macos_tests.rs"]
+mod tests;
