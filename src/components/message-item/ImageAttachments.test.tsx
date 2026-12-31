@@ -148,26 +148,35 @@ describe('ImageAttachments', () => {
         expect(screen.queryByRole('button')).not.toBeInTheDocument();
     });
 
-    it('uses a compact grid layout when there are multiple image attachments', () => {
-        render(
-            <ImageAttachments
-                attachments={[
-                    {
-                        attachment_type: 'Image',
-                        attachment_url: 'generated-image-1.png',
-                        attachment_content: 'data:image/png;base64,Zm9v',
-                    },
-                    {
-                        attachment_type: 'Image',
-                        attachment_url: 'generated-image-2.png',
-                        attachment_content: 'data:image/png;base64,Zm9v',
-                    },
-                ]}
-            />
-        );
+    it('should keep three images in fixed desktop rows without sizing the rows from image contents', () => {
+        const attachments = [1, 2, 3].map(id => ({
+            id, attachment_type: 'Image', attachment_url: `shot-${id}.png`,
+        }));
+        render(<ImageAttachments attachments={attachments} />);
 
-        expect(screen.getAllByRole('button', { name: '点击使用系统默认程序打开图片' })[0]).toHaveClass('aspect-square');
-        expect(screen.getAllByRole('img')[0]).toHaveClass('object-contain');
+        const buttons = screen.getAllByRole('button', { name: '点击使用系统默认程序打开图片' });
+        const grid = buttons[0].parentElement!;
+        expect(grid).toHaveClass('grid-cols-2', 'auto-rows-[146px]', 'gap-[8px]');
+        expect([...grid.children]).toEqual(buttons);
+        expect(buttons).toHaveLength(3);
+        buttons.forEach((button, index) => {
+            expect(button).toHaveClass('relative', 'aspect-square');
+            const image = screen.getByAltText(attachments[index].attachment_url);
+            expect(button).toContainElement(image);
+            expect(image).toHaveClass('absolute', 'inset-0', 'object-contain');
+        });
+    });
+
+    it('should let grid rows shrink when a mobile bubble is narrower than 300px', () => {
+        platformState.mobile = true;
+        const attachments = [1, 2, 3].map(id => ({
+            id, attachment_type: 'Image', attachment_url: `shot-${id}.png`,
+        }));
+        render(<ImageAttachments attachments={attachments} />);
+        const grid = screen.getAllByRole('button')[0].parentElement!;
+        expect(grid).toHaveClass('w-full', 'max-w-[300px]', 'grid-cols-2');
+        expect(grid).not.toHaveClass('auto-rows-[146px]');
+        expect(screen.getAllByRole('img')[0]).not.toHaveClass('absolute');
     });
 });
 

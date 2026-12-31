@@ -106,7 +106,9 @@ async fn test_query_mcp_https_reject_replace_list_call_redact_and_block_redirect
         }
     });
 
-    let definition = app(&url);
+    let mut raw = serde_json::to_value(app(&url)).unwrap();
+    raw["form"]=json!({"version":2,"endpoint":{"kind":"fixed"}});
+    let definition: AppDefinition = serde_json::from_value(raw).unwrap();
     validate_app(&definition).unwrap();
     for key in ["rejected-secret", PLAIN, SPECIAL, "redirect-secret"] {
         let (config, bindings) = definition.configuration(&HashMap::from([
@@ -117,9 +119,13 @@ async fn test_query_mcp_https_reject_replace_list_call_redact_and_block_redirect
         let builder = reqwest::Client::builder().no_proxy().resolve(HOST, addr)
             .tls_certs_only([reqwest::Certificate::from_der(identity.cert.der()).unwrap()])
             .timeout(std::time::Duration::from_secs(4));
-        let (client, endpoint, redactor, query) = build_managed_client(builder, url.clone(), HashMap::new(), bindings, None).unwrap();
-        assert_eq!(endpoint, url);
-        let (transport, _, signal) = transport(client, endpoint, redactor, query);
+        let (transport, _, signal) = if matches!(key, "rejected-secret" | SPECIAL) {
+            candidate_transport(builder, url.clone(), bindings, &definition.secret_headers()).unwrap()
+        } else {
+            let (client, endpoint, redactor, query) = build_managed_client(builder, url.clone(), HashMap::new(), bindings, None).unwrap();
+            assert_eq!(endpoint, url);
+            transport(client, endpoint, redactor, query)
+        };
         let connection = crate::mcp::util::client_config(None).serve(transport).await;
         if matches!(key, "rejected-secret" | "redirect-secret") {
             let error = connection.expect_err("rejection expected");

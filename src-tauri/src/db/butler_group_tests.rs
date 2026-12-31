@@ -1097,12 +1097,16 @@ fn test_group_attachment_member_delivery_and_isolation() {
     let mut conn = setup();
     let (group, roster) = group_with(&mut conn, &["甲","乙","丙"]);
     let (other, different) = group_with(&mut conn, &["甲"]);
-    conn.execute_batch("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url,attachment_content,group_file_order) VALUES(1,-1,1,'shot.png','data:image/png;base64,AA==',NULL)").unwrap();
-    let post = post_user_files(&mut conn,group.id,"picture","@甲 @乙",None,&[1]).unwrap();
+    conn.execute_batch("INSERT INTO message_attachment(id,message_id,attachment_type,attachment_url,attachment_content) VALUES
+        (1,-1,1,'shot.png','data:image/png;base64,AA=='),
+        (2,-1,1,'next.png','data:image/png;base64,AQ=='),
+        (3,-1,1,'last.png','data:image/png;base64,Ag==')").unwrap();
+    let images = [3, 1, 2];
+    let post = post_user_files(&mut conn,group.id,"picture","@甲 @乙",None,&images).unwrap();
     let turns = route(&mut conn,group.id,post.seq,&[roster[0].id,roster[1].id],1).unwrap();
     for id in turns {
         let Start::Run { member, attachment_ids, input, .. } = start_turn(&mut conn,id).unwrap() else { panic!() };
-        assert_eq!(attachment_ids,[1]);
+        assert_eq!(attachment_ids, images);
         assert!(input.contains("shot.png"));
         let mut material = attachment_ids.iter().map(|id| conn.query_row(
             "SELECT id,message_id,attachment_type,attachment_url,attachment_content FROM message_attachment WHERE id=?1",
@@ -1111,17 +1115,21 @@ fn test_group_attachment_member_delivery_and_isolation() {
                 attachment_url: r.get(3)?, attachment_content: r.get(4)?, attachment_hash: None, use_vector: false, token_count: None,
             })).unwrap()).collect::<Vec<_>>();
         let written = write_turn_input(&mut conn,id,member.conversation_id,&input,None,None, &mut material).unwrap();
-        assert_ne!(material[0].id, 1);
-        assert_eq!(conn.query_row("SELECT attachment_content FROM message_attachment WHERE message_id=?1",[written],|r|r.get::<_,String>(0)).unwrap(),"data:image/png;base64,AA==");
+        assert!(material.iter().all(|file| !images.contains(&file.id)));
+        let saved = conn.prepare("SELECT attachment_content FROM message_attachment WHERE message_id=?1 ORDER BY id")
+            .unwrap().query_map([written], |r| r.get::<_, String>(0)).unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        assert_eq!(saved, ["data:image/png;base64,Ag==", "data:image/png;base64,AA==", "data:image/png;base64,AQ=="]);
         let request = crate::api::ai::conversation::build_chat_messages(&[("user".into(), input, material)]);
-        assert!(request[0].content.parts().iter().any(|part| matches!(part,
-            genai::chat::ContentPart::Binary(binary) if binary.content_type == "image/png")));
+        let image_count = request[0].content.parts().iter().filter(|part| matches!(part,
+            genai::chat::ContentPart::Binary(binary) if binary.content_type == "image/png")).count();
+        assert_eq!(image_count, images.len());
         finish_turn(&mut conn,id,Outcome::Silent).unwrap();
     }
     let later = post_user(&mut conn,group.id,"later","继续讨论",None).unwrap();
     for id in route(&mut conn,group.id,later.seq,&[roster[0].id,roster[2].id],1).unwrap() {
         let Start::Run { member, attachment_ids, input, .. } = start_turn(&mut conn,id).unwrap() else { panic!() };
-        if member.id == roster[2].id { assert_eq!(attachment_ids,[1]); } else { assert!(attachment_ids.is_empty()); }
+        if member.id == roster[2].id { assert_eq!(attachment_ids, images); } else { assert!(attachment_ids.is_empty()); }
         write_turn_input(&mut conn,id,member.conversation_id,&input,None,None, &mut []).unwrap();
         finish_turn(&mut conn,id,Outcome::Silent).unwrap();
     }
@@ -1132,7 +1140,7 @@ fn test_group_attachment_member_delivery_and_isolation() {
         let Start::Run { member, attachment_ids, input, .. } = start_turn(&mut conn,id).unwrap() else { panic!() };
         if member.id == new_member.id {
             assert!(attachment_ids.is_empty() && !input.contains("shot.png"));
-        } else { assert_eq!(attachment_ids,[1]); }
+        } else { assert_eq!(attachment_ids, images); }
     }
     let foreign = post_user(&mut conn,other.id,"other","继续",None).unwrap();
     let id = route(&mut conn,other.id,foreign.seq,&[different[0].id],1).unwrap()[0];

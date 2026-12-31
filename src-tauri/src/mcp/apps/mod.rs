@@ -1,4 +1,6 @@
 pub mod catalog;
+pub mod form;
+mod replacement;
 pub mod declarative;
 pub mod directory;
 pub mod managed_cli;
@@ -83,6 +85,13 @@ pub fn init(conn: &Connection) -> Result<(), String> {
         request_id TEXT NOT NULL);")
         .map_err(|e| format!("应用连接数据库初始化失败：{e}"))?;
     migrate_connection_sync_id(conn).map_err(|e| format!("应用连接同步标识迁移失败：{e}"))?;
+    // Grants are local, including on devices receiving a replacement via sync.
+    if conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tool_grant')",[],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())? {
+        conn.execute_batch("CREATE TRIGGER IF NOT EXISTS expire_replaced_app_grants
+            AFTER UPDATE ON app_connection WHEN OLD.request_id IS NOT NEW.request_id AND
+            (OLD.credential_ref IS NOT NEW.credential_ref OR OLD.config IS NOT NEW.config OR OLD.definition IS NOT NEW.definition)
+            BEGIN DELETE FROM tool_grant WHERE server=NEW.server_id; END;").map_err(|e|e.to_string())?;
+    }
     // Sync can initialize connection metadata before all transport columns have migrated.
     let full_server:bool=conn.query_row("SELECT COUNT(*)=8 FROM pragma_table_info('mcp_server')
         WHERE name IN ('is_enabled','url','headers','command','environment_variables','timeout','transport_type','proxy_enabled')",[],|r|r.get(0)).map_err(|e|e.to_string())?;
@@ -172,6 +181,8 @@ pub struct AppConnection {
     pub server_id: i64,
     pub app_id: String,
     pub definition: AppDefinition,
+    pub request_id: String,
+    pub replacement: Option<String>,
     pub label: String,
     pub config: HashMap<String, String>,
     pub status: String,
@@ -189,6 +200,7 @@ pub async fn list_app_connections(app_handle: tauri::AppHandle) -> Result<Vec<Ap
     let ((credential_status, credential_sync), stored) = tokio::task::spawn_blocking(move || {
         Ok::<_, String>((crate::sync::credential_sync_state(&vault_app), crate::sync::vault::stored_references(&vault_app)?))
     }).await.map_err(|e| format!("读取凭据状态失败: {e}"))??;
+    let pending = replacement::pending().await;
     let db = db(&app_handle)?;
     let mut statement = db.conn.prepare("SELECT c.server_id,c.app_id,c.definition,c.label,c.config,c.status,c.error,c.verified_session,c.credential_ref,c.request_id FROM app_connection c JOIN mcp_server s ON s.id=c.server_id").map_err(|e| e.to_string())?;
     let rows = statement.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?, r.get::<_, Option<String>>(8)?, r.get::<_, String>(9)?))).map_err(|e| e.to_string())?;
@@ -200,10 +212,28 @@ pub async fn list_app_connections(app_handle: tauri::AppHandle) -> Result<Vec<Ap
             error = Some("上次连接未完成，请重新连接".into());
         }
         if status == "available" && session.as_deref() != Some(SESSION.as_str()) { status = "unchecked".into(); }
-        let mut definition:AppDefinition=serde_json::from_str(&raw).map_err(|e| format!("连接 {server_id} 的应用描述损坏：{e}"))?;
+        // A newer recipe on another device must not make the whole local list unreadable.
+        let mut definition=match serde_json::from_str::<AppDefinition>(&raw) {
+            Ok(app)=>app,
+            Err(_) => {
+                let mut value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"连接描述损坏")?;
+                if !value.is_object() { return Err(format!("连接 {server_id} 的应用描述损坏")); }
+                value["form"]=serde_json::Value::Null;
+                value["fields"]=serde_json::json!([]);
+                value["connection"]=serde_json::json!({"transport":"http","auth":"none","url":""});
+                status="error".into();
+                error=Some("无法读取此连接表单，请升级 AIPP".into());
+                serde_json::from_value(value).map_err(|_|format!("连接 {server_id} 的应用描述损坏"))?
+            }
+        };
         definition.tool_summaries.clear();
+        if definition.form.is_some() && catalog::validate_app(&definition).is_err() {
+            status="error".into();
+            error=Some("此连接需要新版 AIPP，请升级后使用".into());
+        }
+        let replacement = pending.get(&server_id).cloned();
         let label = connection_label(&app_id, &definition.name, &request_id, label);
-        result.push(AppConnection { server_id, app_id, definition, label,
+        result.push(AppConnection { server_id, app_id, definition, label, request_id, replacement,
             config: serde_json::from_str(&config).map_err(|e| format!("连接 {server_id} 的配置损坏：{e}"))?, status, error, credential_status: Some(credential_status.clone()),
             credential_on_device: reference.map(|r| stored.contains(&r)), credential_sync: credential_sync.to_string() });
     }
@@ -262,6 +292,7 @@ fn set_current_status(app: &tauri::AppHandle, id: i64, reference: &str, status: 
 
 #[tauri::command]
 pub async fn get_app_authorization_url(server_id: i64) -> Result<Option<String>, String> {
+    if let Some(url) = replacement::url(server_id).await { return Ok(Some(url)); }
     Ok(LOGIN_JOBS.lock().await.get(&server_id).map(|job| job.url.clone()))
 }
 
@@ -309,6 +340,9 @@ pub struct ConnectRequest {
     #[serde(default)]
     pub values: HashMap<String, String>,
     pub server_id: Option<i64>,
+    pub previous_request_id: Option<String>,
+    pub expected: Option<serde_json::Value>,
+    pub method: Option<String>,
     pub http_definition_version: Option<String>,
     pub http_destination: Option<String>,
     #[serde(default)]
@@ -323,7 +357,16 @@ fn definition(conn: &Connection, request: &ConnectRequest) -> Result<AppDefiniti
         let raw: String = conn.query_row("SELECT definition FROM app_connection WHERE server_id=?1 AND app_id=?2", params![id, request.app_id], |r| r.get(0)).map_err(|_| "找不到对应的应用连接")?;
         let saved: AppDefinition = serde_json::from_str(&raw).map_err(|_| "已保存的应用描述损坏")?;
         if !request.update_http_definition { return Ok(saved); }
-        if saved.connection.transport != "http_api" { return Err("仅声明式 HTTP 连接支持更新接口定义".into()); }
+        if saved.connection.transport=="http" && !saved.id.starts_with("agent-plugin:") {
+            let raw:String=conn.query_row("SELECT payload FROM app_directory_detail WHERE id=?1",[&request.app_id],|r|r.get(0))
+                .map_err(|_|"请先读取最新连接表单")?;
+            let latest:AppDefinition=serde_json::from_str(&raw).map_err(|_|"连接表单无效")?;
+            if latest.connection.transport!="http" || latest.form.is_none() || request.expected.is_none() || latest.id!=saved.id {
+                return Err("连接方式已变化，无法套用新表单".into());
+            }
+            return Ok(latest);
+        }
+        if saved.connection.transport != "http_api" { return Err("此连接不支持更新接口定义".into()); }
     }
     if request.app_id.starts_with("agent-plugin:") {
         let raw: String = conn.query_row("SELECT payload FROM agent_plugin_connection_definition WHERE app_id=?1", [&request.app_id], |r| r.get(0)).map_err(|e| format!("读取插件连接定义失败：{e}"))?;
@@ -359,13 +402,17 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
         } else if app.connection.transport != "managed_cli" && ["available", "unchecked"].contains(&status.as_str()) { return Ok(ConnectResult { server_id: id, authorization_url: None }); }
         request.server_id = Some(id);
     }
+    if let (Some(id),Some(previous)) = (request.server_id,&request.previous_request_id) {
+        let current: String = db(&app_handle)?.conn.query_row("SELECT request_id FROM app_connection WHERE server_id=?1",[id],|r|r.get(0)).map_err(|e|e.to_string())?;
+        if &current != previous { return Err("此连接已重新配置，请重新打开详情".into()); }
+    }
     let created_new = request.server_id.is_none();
     let old_reference: Option<String> = if let Some(id) = request.server_id {
         db(&app_handle)?.conn.query_row("SELECT credential_ref FROM app_connection WHERE server_id=?1", [id], |r| r.get(0)).optional().map_err(|e| e.to_string())?.flatten()
     } else { None };
     let platform = if cfg!(target_os="windows") { "windows" } else if cfg!(target_os="macos") { "macos" } else if cfg!(target_os="android") { "android" } else { "linux" };
     if !app.platforms.iter().any(|p| p == platform) { return Err("应用尚不支持当前平台".into()); }
-    if app.connection.transport == "http_api" || request.update_http_definition {
+    if app.connection.transport == "http_api" || (request.update_http_definition && app.connection.transport!="http") {
         catalog::validate_app(&app)?;
         if app.connection.transport != "http_api" || request.http_definition_version.as_ref() != Some(&app.version)
             || request.http_destination.as_ref() != Some(&app.connection.url) {
@@ -379,7 +426,7 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
         }
         app = latest;
     }
-    let (_change, local_binding) = if app.connection.transport == "local_mcp" {
+    let (_change, local_binding,local_tools) = if app.connection.transport == "local_mcp" {
         // Download and probe without blocking unrelated connections. A disconnect or
         // reconfiguration during setup must win over this pending installation.
         let snapshot = || -> Result<_, String> {
@@ -395,15 +442,18 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
         drop(_change);
         app = directory::detail(&app_handle, &request.app_id, None).await?;
         if app.id != request.app_id { return Err("本机应用身份已变化，请重新检测".into()); }
-        let binding = local_mcp::install(&app_handle, &app, request.values.get("confirmation")).await?;
+        // An older install of the same fieldless package has no v2 form. Its receipt still pins the manifest.
+        if request.expected.is_some() || !app.fields.is_empty() { form::confirm(&mut app, &request)?; }
+        let (binding,tools) = local_mcp::install(&app_handle, &app, &request.values).await?;
         let guard = CHANGE_LOCK.lock().await;
         if snapshot()? != before { return Err("连接状态已变化，请重新检测".into()); }
-        (guard, Some(binding))
-    } else { (_change, None) };
+        (guard, Some(binding),Some(tools))
+    } else { (_change, None,None) };
     if app.fields.iter().any(|field| field.query_param.is_some()) {
         catalog::validate_app(&app)?;
     }
-    app.bind_instance(&request.values)?;
+    if app.connection.transport != "local_mcp" { form::confirm(&mut app, &request)?; }
+    if app.form.is_none() { app.bind_instance(&request.values)?; }
     let (mut config, credentials::HttpBindings { headers, query }) = app.configuration(&request.values)?;
     if app.connection.transport == "managed_cli" {
         let expected = if request.values.get("mode").is_some_and(|mode| mode == "local") {
@@ -419,7 +469,15 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
         }
     }
     let reference = uuid::Uuid::new_v4().to_string();
-    let needs_credentials = app.connection.auth != "none" || !headers.is_empty();
+    let needs_credentials = app.connection.auth != "none" || !headers.is_empty() || !query.is_empty();
+    if let (Some(id),Some(command),Some(tools))=(request.server_id,local_binding.as_ref(),local_tools) {
+        let credential=credentials::Credential { server_id:id,endpoint:app.connection.url.clone(),headers,query,oauth:None };
+        return replacement::local(app_handle,request,app,config,credential,needs_credentials,command.clone(),tools).await;
+    }
+    if let Some(id) = request.server_id.filter(|_| app.connection.transport=="http") {
+        let credential = credentials::Credential { server_id:id,endpoint:app.connection.url.clone(),headers,query,oauth:None };
+        return replacement::start(app_handle,request,app,config,credential,needs_credentials,_change).await;
+    }
     if needs_credentials {
         let key = reference.clone();
         let initial = credentials::Credential { server_id: 0, endpoint: app.connection.url.clone(), headers: headers.clone(), query: query.clone(), oauth: None };
@@ -494,7 +552,7 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
             Ok(http) => http,
             Err(e) => return Err(if created_new { fail_new(e).await } else { e }),
         };
-        let pending = match oauth::begin_options(&http,&app.connection.url, app.connection.client_id.as_deref().or_else(|| config.get("oauth_client_id").map(String::as_str)), &app.connection.scopes, app.connection.oauth_resource.as_deref(),app.connection.oauth_client_auth.as_deref().unwrap_or("none"),request.values.get("oauth_client_secret").map(String::as_str),app.connection.oauth_redirect_uri.as_deref()).await {
+        let pending = match oauth::begin_options(&http,&app.connection.url, app.connection.client_id.as_deref().or_else(|| config.get("oauth_client_id").map(String::as_str)), &app.connection.scopes, app.connection.oauth_resource.as_deref(),app.connection.oauth_client_auth.as_deref().unwrap_or("none"),request.values.get("oauth_client_secret").filter(|_| app.fields.iter().any(|f| f.key==catalog::OAUTH_CLIENT_SECRET_FIELD && f.secret && f.visible_when.is_none())).map(String::as_str),app.connection.oauth_redirect_uri.as_deref()).await {
             Ok(pending) => pending,
             Err(e) => {
                 if created_new { return Err(fail_new(e).await); }
@@ -552,6 +610,7 @@ pub async fn connect_catalog_app(app_handle: tauri::AppHandle, mut request: Conn
 
 #[tauri::command]
 pub async fn verify_app_connection(app_handle: tauri::AppHandle, server_id: i64) -> Result<(), String> {
+    guard_form(&db(&app_handle)?.conn,server_id)?;
     let server = db(&app_handle)?.get_mcp_server(server_id).map_err(|e| e.to_string())?;
     let status_of = |app: &tauri::AppHandle| -> Result<Option<String>, String> {
         db(app)?.conn.query_row("SELECT status FROM app_connection WHERE server_id=?1", [server_id], |r| r.get(0)).optional().map_err(|e| e.to_string())
@@ -588,12 +647,20 @@ pub async fn verify_app_connection(app_handle: tauri::AppHandle, server_id: i64)
 }
 
 #[tauri::command]
+pub async fn cancel_app_replacement(app_handle:tauri::AppHandle, server_id:i64) {
+    let _change = CHANGE_LOCK.lock().await;
+    replacement::cancel(server_id).await;
+    let _ = app_handle.emit("mcp_state_changed", ());
+}
+
+#[tauri::command]
 pub async fn disconnect_app_connection(app_handle: tauri::AppHandle, server_id: i64, revoke_remote: Option<bool>) -> Result<String, String> {
     let _change = CHANGE_LOCK.lock().await;
     disconnect_locked(app_handle,server_id,revoke_remote).await
 }
 
 pub(super) async fn disconnect_locked(app_handle:tauri::AppHandle,server_id:i64,revoke_remote:Option<bool>) -> Result<String,String> {
+    replacement::cancel(server_id).await;
     if let Some(job) = LOGIN_JOBS.lock().await.remove(&server_id) { job.abort.abort(); }
     let reference: Option<String> = {
         let db = db(&app_handle)?;
@@ -605,6 +672,7 @@ pub(super) async fn disconnect_locked(app_handle:tauri::AppHandle,server_id:i64,
     set_status(&app_handle, server_id, "disconnected", None)?;
     let server = db(&app_handle)?.get_mcp_server(server_id).map_err(|e|e.to_string())?;
     if server.command.as_deref().is_some_and(|cmd| cmd.starts_with(local_mcp::PREFIX)) {
+        if reference.is_some() { clear_disconnected(&app_handle,server_id,reference,false).await?; }
         return Ok("已断开本机工具连接，保留已安装的技能和本地文件".into());
     }
     if server.transport_type == "managed_cli" {
@@ -674,7 +742,20 @@ pub fn guard_update(app: &tauri::AppHandle, id: i64, request: &super::registry_a
     Ok(())
 }
 
+pub(super) fn guard_form(conn:&Connection, id:i64) -> Result<(),String> {
+    let raw:Option<String>=conn.query_row("SELECT definition FROM app_connection WHERE server_id=?1",[id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+    if let Some(raw)=raw {
+        let value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"应用连接描述损坏")?;
+        if !value["form"].is_null() {
+            let app:AppDefinition=serde_json::from_str(&raw).map_err(|_|"连接表单不受支持，请升级 AIPP")?;
+            catalog::validate_app(&app)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn guard_enable(app: &tauri::AppHandle, id: i64) -> Result<(), String> {
+    guard_form(&db(app)?.conn,id)?;
     let status: Option<String> = db(app)?.conn.query_row("SELECT status FROM app_connection WHERE server_id=?1", [id], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
     if status.as_deref().is_some_and(|s| ["disconnected", "auth_required", "connecting"].contains(&s)) {
         return Err("连接尚未完成授权或已断开，请从应用详情重新连接".into());

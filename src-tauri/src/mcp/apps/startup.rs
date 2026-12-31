@@ -27,6 +27,7 @@ impl PreviousCheck {
             params![id, SESSION.as_str()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .optional().map_err(|e| e.to_string())?;
         let Some((request_id, session, credential, status)) = row else { return Ok(None); };
+        super::guard_form(&database.conn,id)?;
         let server = database.get_mcp_server(id).map_err(|e| e.to_string())?;
         Ok(server.is_enabled.then_some(Self { server, request_id, session, credential, status }))
     }

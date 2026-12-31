@@ -1,7 +1,7 @@
 export interface AppField {
     key: string;
     label: string;
-    kind: 'text' | 'n8n_url' | 'metabase_url' | 'password' | 'select' | 'boolean' | 'number';
+    kind: 'text' | 'url' | 'multiselect' | 'textarea' | 'n8n_url' | 'metabase_url' | 'ragflow_url' | 'password' | 'select' | 'boolean' | 'number';
     required?: boolean;
     secret?: boolean;
     help?: string;
@@ -13,7 +13,43 @@ export interface AppField {
     prefix?: string;
 }
 
+export function isInstanceUrlField(field: AppField) {
+    return field.kind === 'n8n_url' || field.kind === 'metabase_url' || field.kind === 'ragflow_url';
+}
+
+export interface FieldRule {
+    min?: number;
+    max?: number;
+    min_length?: number;
+    max_length?: number;
+    pattern?: string;
+    placeholder?: string;
+    help_url?: string;
+    env?: string;
+    argument?: string;
+}
+
+export interface AuthMethod {
+    method: string;
+    label: string;
+    connection: AppDefinition['connection'];
+    fields: AppField[];
+    rules?: Record<string, FieldRule>;
+}
+
+export interface AppForm {
+    version: number;
+    endpoint: { kind: 'fixed' } | { kind: 'full' | 'base'; field: string; suffix?: string }
+        | { kind: 'region'; field: string; choices: Record<string, string> }
+        | { kind: 'template'; field: string; template: string };
+    rules?: Record<string, FieldRule>;
+    method?: string;
+    label?: string;
+    alternatives?: AuthMethod[];
+}
+
 export interface AppDefinition {
+    form?: AppForm;
     id: string;
     version: string;
     name: string;
@@ -45,6 +81,8 @@ export interface CatalogResponse {
 }
 
 export interface AppConnection {
+    request_id?: string;
+    replacement?: string | null;
     server_id: number;
     app_id: string;
     definition: AppDefinition;
@@ -73,9 +111,51 @@ export function missingCredentialHint(sync?: CredentialSync): { title: string; b
 
 export function visibleAppFields(fields: AppField[], values: Record<string, string>): AppField[] {
     return fields.filter(field => !field.visible_when ||
-        (values[field.visible_when.field] ?? fields.find(f => f.key === field.visible_when?.field)?.default ?? '') === field.visible_when.equals);
+        (values[field.visible_when.field] ?? fields.find(f => f.key === field.visible_when?.field)?.default ?? '').trim() === field.visible_when.equals);
 }
 
 export function connectionStatus(status?: AppConnection['status']): string {
     return ({ connecting: '等待授权', available: '可用', unchecked: '待验证', auth_required: '需要重新登录', disconnected: '已断开', error: '连接失败' } as const)[status ?? 'unchecked'];
+}
+
+export function initialValues(fields: AppField[], config?: Record<string, string>) {
+    // A new definition can reuse an old ordinary key for a secret input.
+    return activeValues(fields, Object.fromEntries(fields.filter(f => !f.secret && config?.[f.key] !== undefined)
+        .map(f => [f.key, config![f.key]])));
+}
+
+export function activeValues(fields: AppField[], input: Record<string, string>) {
+    const values = Object.fromEntries(fields.map(f => [f.key, input[f.key] ?? (f.default || (f.kind === 'boolean' ? 'false' : ''))]));
+    return Object.fromEntries(visibleAppFields(fields, values).map(f => [f.key, values[f.key]]));
+}
+
+// Preview only. Rust resolves the published recipe again and requires an exact match.
+export function mcpDestination(app: AppDefinition, values: Record<string, string>) {
+    const endpoint = app.form?.endpoint;
+    if (!endpoint || endpoint.kind === 'fixed') return app.connection.url;
+    const input = values[endpoint.field]?.trim();
+    if (!input || /[\s\\@%?#]/.test(input) || input.split('/').some(part => part === '.' || part === '..')) return '';
+    try {
+        if (endpoint.kind === 'region') return new URL(endpoint.choices[input]).href;
+        if (endpoint.kind === 'template') {
+            if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(input)) return '';
+            return new URL(endpoint.template.replace('{value}', input)).href;
+        }
+        const url = new URL(input);
+        if (!input.startsWith('https://') || !url.hostname.includes('.') || /^[\d.]+$/.test(url.hostname)
+            || /\.(local|localhost|invalid|internal)\.?$/i.test(url.hostname)) return '';
+        const path = url.pathname.replace(/\/+$/, '');
+        const suffix = endpoint.suffix ?? '';
+        if (!path.endsWith(suffix)) {
+            if (endpoint.kind === 'full') return '';
+            url.pathname = path + suffix;
+        }
+        return url.href;
+    } catch { return ''; }
+}
+
+export function formConfirmation(source: AppDefinition, active: AppDefinition, values: Record<string, string>) {
+    if (!source.form) return {};
+    const {version, fields, connection, form} = source;
+    return {expected: {version, fields, connection, form}, method: active.form?.method ?? '', http_destination: mcpDestination(active, values)};
 }

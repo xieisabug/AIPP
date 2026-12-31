@@ -126,7 +126,7 @@ pub(crate) const AUTH_REJECTED_MESSAGE: &str = "服务返回 HTTP 401，拒绝�
 pub(crate) fn explain_failure(app: &tauri::AppHandle, server: &MCPServer, signal: &AuthSignal, error: String) -> String {
     if !signal.rejected() { return error; }
     let reason = if signal.query { query::REJECTED } else { AUTH_REJECTED_MESSAGE };
-    super::apps::record_auth_failure(app, server, reason);
+    if server.id > 0 { super::apps::record_auth_failure(app, server, reason); }
     format!("{reason}：{error}")
 }
 
@@ -258,6 +258,14 @@ async fn resolve_client(
         return Err("查询凭据只能用于远程 MCP".into());
     }
     build_managed_client(builder, url, headers, secrets, secret_names.as_ref())
+}
+
+pub(super) fn candidate_transport(
+    builder: reqwest::ClientBuilder, url: String, bindings: super::apps::credentials::HttpBindings,
+    names: &HashSet<String>,
+) -> Result<(AppHttpTransport, ResponseRedactor, AuthSignal), String> {
+    let (client,url,redactor,query) = build_managed_client(builder,url,HashMap::new(),bindings,Some(names))?;
+    Ok(transport(client,url,redactor,query))
 }
 
 fn build_managed_client(

@@ -90,7 +90,7 @@ fn usage_counts_explicit_enabled_rows_of_existing_assistants() {
 
 #[test]
 fn store_urls_validate_tab_and_sort() {
-    let base_query = if cfg!(desktop) { "lang=zh-CN&local_mcp=1&mcp_query=1&mcp_instance=1&mcp_oauth_ext=1" } else { "lang=zh-CN" };
+    let base_query = if cfg!(desktop) { "lang=zh-CN&local_mcp=1&mcp_query=1&mcp_instance=1&mcp_oauth_ext=1&mcp_ragflow=1&mcp_form=2" } else { "lang=zh-CN" };
     let home = home_url().unwrap();
     assert_eq!(home.as_str(), format!("{STORE_URL}/home?{base_query}"));
     let url = page_url("skills", Some("creative"), Some("newest"), Some("  视频 剪辑 "), Some(24), Some("v9")).unwrap();

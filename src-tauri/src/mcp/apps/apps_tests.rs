@@ -282,6 +282,36 @@ fn instance_mcp_binds_only_an_explicit_https_endpoint_and_keeps_token_separate()
 }
 
 #[test]
+fn test_ragflow_binds_only_the_requested_instance_and_keeps_api_key_private() {
+    let mut app = catalog().apps[1].clone();
+    app.connection.url = "https://instance.invalid/api/v1/mcp".into();
+    app.fields = serde_json::from_value(serde_json::json!([
+        {"key":"instance", "kind":"ragflow_url", "required":true, "label":"实例"},
+        {"key":"token","label":"API Key","kind":"password","secret":true,
+         "required":true,"header":"Authorization","prefix":"Bearer "}
+    ])).unwrap();
+    let mut values = HashMap::from([("token".to_owned(), "test-key".to_owned())]);
+    for bad in [
+        "https://example.org/mcp-server/http", "https://example.org/api/metabase-mcp",
+        "http://localhost:9380/api/v1/mcp", "https://instance.invalid/api/v1/mcp",
+        "https://example.org/api/v1/mcp?token=x", "https://user@example.org/api/v1/mcp",
+    ] {
+        values.insert("instance".into(), bad.into());
+        assert!(app.bind_instance(&values).is_err(), "{bad}");
+        assert_eq!(app.connection.url, "https://instance.invalid/api/v1/mcp");
+    }
+    let target = "https://team.example.org/ragflow/api/v1/mcp";
+    values.insert("instance".into(), target.into());
+    app.bind_instance(&values).unwrap();
+    assert_eq!(app.connection.url, target);
+    let (config, bindings) = app.configuration(&values).unwrap();
+    assert_eq!(config, HashMap::from([("instance".into(), target.into())]));
+    assert_eq!(bindings.headers["authorization"], "Bearer test-key");
+    app.connection.auth = "oauth".into();
+    assert!(catalog::validate_app(&app).is_err());
+}
+
+#[test]
 fn test_apps_metabase_instance_requires_oauth_and_its_own_endpoint() {
     let mut app = catalog().apps[1].clone();
     app.connection.url = "https://instance.invalid/api/metabase-mcp".into();

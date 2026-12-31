@@ -68,7 +68,10 @@ fn recipe(app: &AppDefinition) -> Result<&Manifest, String> {
 
 fn fingerprint(app: &AppDefinition) -> Result<String, String> {
     let manifest = recipe(app)?;
-    let data = serde_json::to_vec(&(&app.id, &app.publisher, &app.version, manifest)).map_err(|e| e.to_string())?;
+    let mut data = serde_json::to_vec(&(&app.id, &app.publisher, &app.version, manifest)).map_err(|e| e.to_string())?;
+    if !app.fields.is_empty() {
+        data.extend(serde_json::to_vec(&(&app.fields,&app.form)).map_err(|e| e.to_string())?);
+    }
     Ok(hex::encode(Sha256::digest(data)))
 }
 
@@ -171,17 +174,22 @@ fn launch(node: PathBuf, entry: PathBuf) -> Command {
     cmd
 }
 
-async fn probe(command: Command) -> Result<usize, String> {
+async fn probe(command: Command) -> Result<Vec<rmcp::model::Tool>, String> {
     use rmcp::ServiceExt;
     let transport = rmcp::transport::TokioChildProcess::new(command).map_err(|e| e.to_string())?;
     let client = crate::mcp::util::client_config(None).serve(transport).await.map_err(|e| format!("MCP 初始化失败：{e}"))?;
     let tools = client.list_all_tools().await.map_err(|e| format!("获取工具列表失败：{e}"))?;
     let _ = client.cancel().await;
     if tools.is_empty() { return Err("本机 MCP 未返回工具".into()); }
-    Ok(tools.len())
+    Ok(tools)
 }
 
-pub async fn install(handle: &tauri::AppHandle, app: &AppDefinition, confirmation: Option<&String>) -> Result<String, String> {
+pub(super) async fn install(handle: &tauri::AppHandle, app: &AppDefinition, values: &std::collections::HashMap<String,String>)
+    -> Result<(String,crate::mcp::registry_api::Discovery), String> {
+    let confirmation = values.get("confirmation");
+    let (mut config, secrets) = app.configuration(values)?;
+    let redactor=crate::mcp::http_transport::ResponseRedactor::new(secrets.headers.values().cloned());
+    config.extend(secrets.headers);
     let digest = fingerprint(app)?;
     if confirmation != Some(&digest) { return Err("安装内容已变化，请重新检测并确认".into()); }
     let manifest = recipe(app)?;
@@ -206,22 +214,27 @@ pub async fn install(handle: &tauri::AppHandle, app: &AppDefinition, confirmatio
         fs::write(temp.path().join("receipt"), digest).map_err(|e| e.to_string())?;
         Ok::<_, String>((temp, staging, entry))
     }).await.map_err(|e| e.to_string())??;
-    tokio::time::timeout(Duration::from_secs(30), probe(launch(program, entry))).await.map_err(|_| "本机 MCP 连接超时")??;
+    let mut command = launch(program,entry);
+    if let Some(form) = &app.form { form.apply_local(&mut command,&config); }
+    let tools=tokio::time::timeout(Duration::from_secs(30), probe(command)).await.map_err(|_| "本机 MCP 连接超时")?
+        .map_err(|e| if app.fields.iter().any(|f|f.secret) { "本机 MCP 验证失败，请检查凭据".to_owned() } else { e })?;
     drop(staging);
     fs::rename(temp.path(), dest).map_err(|e| e.to_string())?;
-    Ok(format!("{PREFIX}{token}"))
+    let tools=tools.into_iter().map(|tool| crate::mcp::registry_api::SimpleTool::from_mcp(tool,&redactor)).collect();
+    Ok((format!("{PREFIX}{token}"),(Some(tools),None,None)))
 }
 
 pub async fn prepare(handle: &tauri::AppHandle, server: &crate::db::mcp_db::MCPServer)
-    -> Result<(Command, tempfile::TempDir), String> {
+    -> Result<(Command, tempfile::TempDir, Vec<String>), String> {
     let binding = server.command.as_deref().ok_or("本机 MCP 缺少绑定")?;
     let root = location(handle, binding.strip_prefix(PREFIX).ok_or("本机 MCP 绑定无效")?)?;
-    let app: AppDefinition = {
+    let (app,mut values,reference): (AppDefinition,std::collections::HashMap<String,String>,Option<String>) = {
         let db = db(handle)?;
-        let raw: String = db.conn.query_row("SELECT definition FROM app_connection WHERE server_id=?1", [server.id], |r| r.get(0))
+        let (raw,config,reference): (String,String,Option<String>) = db.conn.query_row("SELECT definition,config,credential_ref FROM app_connection WHERE server_id=?1", [server.id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
             .map_err(|_| "本机 MCP 连接不存在")?;
-        serde_json::from_str(&raw).map_err(|e| e.to_string())?
+        (serde_json::from_str(&raw).map_err(|e| e.to_string())?,serde_json::from_str(&config).map_err(|e|e.to_string())?,reference)
     };
+    super::catalog::validate_app(&app)?;
     if fs::read_to_string(root.join("receipt")).ok() != Some(fingerprint(&app)?) {
         return Err("请在此设备重新确认并安装本机 MCP".into());
     }
@@ -236,7 +249,16 @@ pub async fn prepare(handle: &tauri::AppHandle, server: &crate::db::mcp_db::MCPS
     let current = db(handle)?.get_mcp_server(server.id).map_err(|e| e.to_string())?;
     if !current.is_enabled || current.command != server.command || current.transport_type != "stdio" { return Err("本机 MCP 已停用或重新配置".into()); }
     super::guard_enable(handle, server.id)?;
-    Ok((launch(program, entry), temp))
+    if let Some(reference) = reference {
+        let secrets = super::credentials::resolve(handle,&reference,&app.connection.url,server.id).await?;
+        values.extend(secrets.headers);
+    }
+    let (mut config,secrets)=app.configuration(&values)?;
+    let sensitive = secrets.headers.values().cloned().collect();
+    config.extend(secrets.headers);
+    let mut command=launch(program,entry);
+    if let Some(form)=&app.form { form.apply_local(&mut command,&config); }
+    Ok((command, temp, sensitive))
 }
 
 // Settings-only read check. No caller-selected command, tool or arguments.
@@ -257,7 +279,8 @@ pub async fn check_jianying_drafts(app_handle: tauri::AppHandle, server_id: i64)
         database.get_mcp_server(server_id).map_err(|e| e.to_string())?
     };
     tokio::time::timeout(Duration::from_secs(45), async {
-        let (command, _files) = prepare(&app_handle, &server).await?;
+        let (command, _files, sensitive) = prepare(&app_handle, &server).await?;
+        if !sensitive.is_empty() { return Err("此快捷检查不支持带凭据的本机程序".into()); }
         let transport = rmcp::transport::TokioChildProcess::new(command).map_err(|e| e.to_string())?;
         let client = crate::mcp::util::client_config(None).serve(transport).await.map_err(|e| e.to_string())?;
         let result = client.call_tool(rmcp::model::CallToolRequestParams::new("list_projects").with_arguments(Default::default())).await.map_err(|e| e.to_string())?;
@@ -302,7 +325,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let entry = unpack(&bytes, temp.path(), &spec).unwrap();
         let (program, _) = node(&spec).await.unwrap();
-        let count = tokio::time::timeout(Duration::from_secs(40), probe(launch(program, entry))).await.unwrap().unwrap();
+        let count = tokio::time::timeout(Duration::from_secs(40), probe(launch(program, entry))).await.unwrap().unwrap().len();
         println!("Jianying tools: {count}");
         assert!(count > 0);
     }

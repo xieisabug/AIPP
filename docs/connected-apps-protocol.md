@@ -2,9 +2,27 @@
 
 本期覆盖 #290–293 的连接核心。用户明确暂不做账号级权限矩阵，复用助手服务器授权、工具开关及已有执行审核。Skill Server 为独立仓库 `AIPP-helper`，客户端不维护第二份外部应用列表。
 
+## MCP 连接表单 v2
+
+桌面端在首页、分页和详情请求中携带 `mcp_form=2`，继续发送旧能力参数以兼容旧 Helper。目录外层协议版本不变。Helper 以版本和 ETag 隔离新旧结果。未声明 v2 的客户端只收到有旧版映射的条目。新客户端仍可读取无 form 的旧目录和安装快照。旧地址类型只供兼容。
+
+`form.version=2` 的字段沿用 `fields`，输入值按字段键以字符串提交。表单只描述数据，无脚本、任意命令和通用字符串插值。AIPP 从本地已验证的定义重新选择认证方式、过滤隐藏字段、检查限制并计算目标。提交附带的版本、表单、连接声明、字段和预览地址只用于比对。配置值与凭据不发送给 Helper。
+
+| endpoint.kind | 地址规则 |
+| --- | --- |
+| fixed | 使用 connection.url |
+| full | 使用 field 指向的 url 必填项，可指定路径 suffix |
+| base | 为 url 追加 suffix，保留部署子路径，已有完整后缀时不再追加 |
+| template | 文本仅填入一个完整的子域标签或路径段，占位符为 {value} |
+| region | 用 select 值从 choices 选择固定 URL |
+
+字段支持 text、password、url、number、boolean、select、multiselect、textarea。多选值用逗号分隔，布尔值用 true 或 false。visible_when 只可引用始终可见的非秘密字段。form.rules 按键设置 placeholder、help_url、min_length、max_length、min、max、pattern。正则由 Rust 限制长度和编译大小并做全值匹配。只允许声明的 HTTP 请求头、查询参数、OAuth 客户端字段、本机 MCP_ 环境变量和非秘密命名参数。密钥不允许默认值、回显或进入启动参数。form.alternatives 可列出其他认证方式，每项有自己的 method、label、connection、fields、rules，共用 endpoint。切换时清空旧输入。
+
+已有 HTTP 连接可在管理中选择「使用最新连接表单」。正常重配使用原快照，已有凭据不会自动送往新地址。先完成授权和工具发现，再以同一连接 ID 在事务中替换定义、配置、凭据引用和能力列表。取消、验证失败或旧状态已变化时放弃候选。新凭据使用独立的加密记录，事务失败时清理，旧记录在提交后清理。变更目标、认证身份或配置时关闭已授予的助手访问与自动执行、清除工具许可。OAuth 重新登录无法证明是同一账号，按换账号处理。单独重命名及普通工具刷新保留授权。用户手动停用的连接重配成功后仍停用。
+
 ## 本机 MCP
 
-桌面端通过 `local_mcp=1` 请求支持本机安装的首页、分页和详情。旧客户端保留原能力包入口。目录按 `plugin_source` 合并同源条目，旧连接仍沿用原身份和授权。应用声明使用 `connection.transport=local_mcp`、`auth=none`、空字段和 `connection.local_mcp`，包含 package、version、integrity、node_min、targets。仅支持 npm 官方源、精确版本、SHA-512 SRI 和不依赖额外安装步骤的单入口 Node 包。
+桌面端通过 `local_mcp=1` 请求支持本机安装的首页、分页和详情。旧客户端保留原能力包入口。目录按 `plugin_source` 合并同源条目，旧连接仍沿用原身份和授权。应用声明使用 `connection.transport=local_mcp`、`auth=none`、可选的 v2 字段和 `connection.local_mcp`，包含 package、version、integrity、node_min、targets。仅支持 npm 官方源、精确版本、SHA-512 SRI 和不依赖额外安装步骤的单入口 Node 包。
 
 用户选择「连接」后检测本机平台、Node.js 版本和已有连接。确认安装前显示包名、版本、来源和本机执行提示。确认绑定应用、发布方和安装声明。下载、完整性校验、解包和 MCP 工具发现通过后保存为 stdio 连接。归档与安装凭据仅存本设备；其他设备须重新配置。每次启动从已校验归档生成独立临时工作目录，调用沿用现有助手授权、工具开关与审批。断开后禁止新调用，保留已安装的技能和本地文件。
 
@@ -25,7 +43,7 @@
 }
 ```
 
-每个查询字段必须是秘密文本或密码字段，不允许默认值、请求头或前缀。参数名在条目内唯一，仅支持英文字母、数字和 `-._~`。端点必须是无用户信息、查询串和片段的公共 HTTPS 地址。普通配置只保存公共地址、字段定义、非秘密配置和凭据引用。参数名和值一起保存在加密连接凭据中，按连接身份及精确端点解析。
+旧协议的查询字段必须是秘密文本或密码字段。v2 也可绑定非秘密选项。查询字段不能同时绑定请求头或前缀，秘密字段不能有默认值。参数名在条目内唯一，仅支持英文字母、数字和 `-._~`。端点必须是无用户信息、查询串和片段的公共 HTTPS 地址。普通配置只保存公共地址、字段定义、非秘密配置和凭据引用。参数名和值一起保存在加密连接凭据中，按连接身份及精确端点解析。
 
 验证连接、发现工具、调用和会话维护均由 Rust 在发送前编码参数。工具参数只进入 MCP 消息体。客户端不跟随重定向，在交给 MCP 库前清理响应中的原值及 URL 编码值。服务返回 HTTP 401 或 403 时提示重新填写凭据。服务商能读取请求地址，上架前需确认其日志处理方式。
 
@@ -147,6 +165,7 @@ Windows Credential Manager / macOS Keychain / Linux Secret Service 使用 keyrin
 
 - Make 与 Adobe for Developers 使用 `dcr_client_secret_post`。动态注册请求使用 `client_secret_post`，注册结果必须包含客户端密钥。授权码交换、刷新和撤销复用机密客户端流程。其他动态注册默认使用公共客户端。
 - HubSpot 使用用户提供的 `oauth_client_id` 和 `oauth_client_secret`，回调为 `http://127.0.0.1:42761/oauth/callback`。公开 ID 和凭据分开处理。用户需先在服务商侧登记该回调。
+- 桌面端同时声明 `mcp_instance=1&mcp_ragflow=1` 时可连接 RAGFlow。必填的 `ragflow_url` 使用公共 HTTPS 域名，地址路径须以 `/api/v1/mcp` 结尾。客户端先绑定用户填写的完整地址，再保存独立的 Bearer API Key。地址和凭据均不提交给 Helper。
 - Metabase 使用 `metabase_url`，由客户端把目录占位地址换为用户实例的 HTTPS 地址。只接受 `/api/metabase-mcp` 服务路径，发起授权前绑定实际目标。实例地址无需提交给 Helper。
 
 应用与技能的关联提供操作指南。安装指南不会下载第三方程序，也不会替用户连接账号或授予工具权限。

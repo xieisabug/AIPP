@@ -17,13 +17,13 @@ pub async fn fetch_app_directory(category: Option<String>, query: Option<String>
         let mut args = url.query_pairs_mut();
         args.append_pair("lang","zh-CN");
         args.append_pair("managed_cli","1");
-        if cfg!(desktop) { args.append_pair("local_mcp", "1").append_pair("mcp_query", "1").append_pair("mcp_instance", "1").append_pair("mcp_oauth_ext", "1"); }
         if native_only { args.append_pair("scope","native"); }
         if let Some(category) = category { args.append_pair("category",&category); }
         if let Some(query) = query { args.append_pair("q",&query); }
         if let Some(cursor) = cursor { args.append_pair("cursor",&cursor.to_string()); }
         if let Some(version) = version { args.append_pair("version",&version); }
     }
+    if cfg!(desktop) { catalog::desktop_flags(&mut url); }
     let mut request = client()?.get(url);
     if let Some(tag) = etag { request = request.header(reqwest::header::IF_NONE_MATCH,tag); }
     let response = request.send().await.map_err(|e| format!("获取应用目录失败：{}",e.without_url()))?;
@@ -44,13 +44,16 @@ pub async fn detail(app: &tauri::AppHandle, id: &str, version: Option<&str>) -> 
     if let Some((raw,saved,etag,checked))=&cached {
         if version.map_or(true,|v|v==saved) && (0..300).contains(&(now-checked)) {
             let entry: AppDefinition = serde_json::from_str(raw).map_err(|e|format!("应用详情缓存无效：{e}"))?;
-            if entry.connection.transport != "managed_cli" || etag.ends_with(":text\"") {
+            let stale_form = cfg!(desktop) && matches!(entry.connection.transport.as_str(), "http" | "local_mcp") && entry.form.is_none();
+            if !stale_form && (entry.connection.transport != "managed_cli" || etag.ends_with(":text\"")) {
+                catalog::validate_app(&entry)?;
                 return Ok(entry);
             }
         }
     }
-    let mut url = reqwest::Url::parse(&format!("{}/{id}?lang=zh-CN&cli_local=1&cli_args=1&cli_text=1&local_mcp=1",catalog::CATALOG_URL)).map_err(|_| "应用详情地址无效")?;
-    if cfg!(desktop) { url.query_pairs_mut().append_pair("mcp_query", "1").append_pair("mcp_instance", "1").append_pair("mcp_oauth_ext", "1"); }
+    let mut url = reqwest::Url::parse(&format!("{}/{id}?lang=zh-CN&cli_local=1&cli_args=1&cli_text=1",catalog::CATALOG_URL)).map_err(|_| "应用详情地址无效")?;
+    if cfg!(desktop) { catalog::desktop_flags(&mut url); }
+    else { url.query_pairs_mut().append_pair("local_mcp","1"); }
     let mut request=client()?.get(url).timeout(Duration::from_secs(10));
     if let Some((_,_,tag,_))=&cached { if !tag.is_empty() { request=request.header(reqwest::header::IF_NONE_MATCH,tag); } }
     let response=match request.send().await {
