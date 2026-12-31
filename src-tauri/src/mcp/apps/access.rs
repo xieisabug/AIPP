@@ -17,6 +17,7 @@ fn validate(
     snapshot: &MCPServer, tool_name: &str,
 ) -> Result<(), String> {
     let server = db.get_mcp_server(snapshot.id).map_err(|e| format!("应用连接已不存在：{e}"))?;
+    super::guard_form(&db.conn,server.id)?;
     let status: String = db.conn.query_row("SELECT status FROM app_connection WHERE server_id=?1", [server.id], |r| r.get(0)).map_err(|e| e.to_string())?;
     if !server.is_enabled || ["connecting", "auth_required", "disconnected"].contains(&status.as_str()) {
         return Err(format!("应用连接 {} 已停用、断开或需要重新授权", server.id));

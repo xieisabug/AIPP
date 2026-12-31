@@ -144,3 +144,79 @@ describe('AppConnectForm', () => {
         expect(invoke).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('MCP form v2', () => {
+    beforeEach(() => vi.resetAllMocks());
+    const source: AppDefinition = {
+        ...app,
+        fields: [
+            {key:'base', label:'地址', kind:'url', required:true},
+            {key:'auth', label:'使用密钥', kind:'boolean'},
+            {...app.fields[0], visible_when:{field:'auth', equals:'true'}},
+            {key:'topics', label:'范围', kind:'multiselect', options:[{value:'a',label:'A'},{value:'b',label:'B'}]},
+            {key:'note', label:'备注', kind:'textarea'},
+        ],
+        form: {version:2, endpoint:{kind:'base',field:'base',suffix:'/api/v1/mcp'}, rules:{note:{placeholder:'选填'}}},
+    };
+    it('should preview the exact target and omit secrets hidden after a change', async () => {
+        vi.mocked(invoke).mockResolvedValue({server_id:5});
+        render(<AppConnectForm app={source} onConnected={vi.fn()} />);
+        const submit = screen.getByRole('button', {name:'保存并验证'});
+        expect(submit).toBeDisabled();
+        const base = screen.getByLabelText('地址 *');
+        fireEvent.change(base, {target:{value:'https://team.example.org/path?token=bad'}});
+        expect(submit).toBeDisabled();
+        fireEvent.change(base,{target:{value:'https://team.example.org/path/'}});
+        const destination = 'https://team.example.org/path/api/v1/mcp';
+        expect(screen.getByText(destination)).toBeInTheDocument();
+        fireEvent.change(base,{target:{value:destination}});
+        expect(screen.getByText(destination)).toBeInTheDocument();
+        const toggle=screen.getByRole('switch');
+        fireEvent.click(toggle);
+        fireEvent.change(screen.getByLabelText('API Key *'), {target:{value:'hidden'}});
+        fireEvent.click(toggle);
+        fireEvent.click(toggle);
+        expect(screen.getByLabelText('API Key *')).toHaveValue('');
+        fireEvent.click(toggle);
+        fireEvent.click(screen.getByLabelText('B'));
+        fireEvent.change(screen.getByPlaceholderText('选填'),{target:{value:'abc'}});
+        fireEvent.click(submit);
+        await waitFor(()=>expect(invoke).toHaveBeenCalledWith('connect_catalog_app',{
+            request:expect.objectContaining({http_destination:destination,
+                values:{base:destination,auth:'false',topics:'b',note:'abc'},
+                expected:{version:source.version,connection:source.connection,fields:source.fields,form:source.form}}),
+        }));
+    });
+
+    it('should discard credentials when switching to browser login', async () => {
+        vi.mocked(invoke).mockResolvedValue({server_id:8});
+        const multi:AppDefinition = {...app, form:{version:2,endpoint:{kind:'fixed'},method:'key',label:'密钥',
+            alternatives:[{method:'oauth',label:'浏览器',connection:{...app.connection,auth:'oauth'},fields:[]}]}};
+        render(<AppConnectForm app={multi} onConnected={vi.fn()} />);
+        fireEvent.change(screen.getByLabelText('API Key *'),{target:{value:'previous'}});
+        fireEvent.keyDown(screen.getByRole('combobox'),{key:'Enter'});
+        fireEvent.click(await screen.findByRole('option',{name:'浏览器'}));
+        expect(screen.queryByLabelText('API Key *')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button',{name:'登录并连接'}));
+        await waitFor(()=>expect(invoke).toHaveBeenCalledWith('connect_catalog_app',{
+            request:expect.objectContaining({method:'oauth',values:{}}),
+        }));
+    });
+});
+
+it('should never prefill a secret when an upgraded form reuses an old plain field', async () => {
+    vi.resetAllMocks();
+    vi.mocked(invoke).mockRejectedValueOnce('模拟验证失败');
+    const updated: AppDefinition = {...app, form:{version:2,endpoint:{kind:'fixed'}}};
+    const old = {...app, fields:[{key:'token',kind:'text' as const,label:'旧字段'}]};
+    render(<AppConnectForm app={updated} updateDefinition connection={{definition:old,server_id:4,request_id:'previous',
+        app_id:old.id,label:'label',status:'available',config:{token:'plain'},error:null}} onConnected={vi.fn()} />);
+    const input = screen.getByLabelText('API Key *');
+    expect(input).toHaveValue('');
+    fireEvent.change(input,{target:{value:'new'}});
+    fireEvent.click(screen.getByRole('button',{name:'保存并验证'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent('模拟验证失败');
+    expect(invoke).toHaveBeenCalledWith('connect_catalog_app',{request:expect.objectContaining({
+        previous_request_id:'previous',update_http_definition:true,server_id:4,values:{token:'new'},
+    })});
+});

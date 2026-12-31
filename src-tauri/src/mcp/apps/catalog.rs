@@ -2,6 +2,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 pub const CATALOG_URL: &str = "https://aipp-helper.xiejingyang.com/api/apps";
+/// Older helpers ignore mcp_form. Keep the legacy switches together solely for that fallback.
+pub(super) fn desktop_flags(url:&mut reqwest::Url) {
+    url.query_pairs_mut().append_pair("local_mcp","1").append_pair("mcp_query","1")
+        .append_pair("mcp_instance","1").append_pair("mcp_oauth_ext","1")
+        .append_pair("mcp_ragflow","1").append_pair("mcp_form","2");
+}
+
 /// A confidential OAuth client's secret is used for the
 /// token exchange/refresh/revoke and stored inside the encrypted OAuth credential.
 pub const OAUTH_CLIENT_SECRET_FIELD: &str = "oauth_client_secret";
@@ -30,6 +37,8 @@ pub struct AppDefinition {
     #[serde(default)]
     pub notice: String,
     pub platforms: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<super::form::Form>,
     pub connection: ConnectionRecipe,
     #[serde(default)]
     pub fields: Vec<ConfigField>,
@@ -148,10 +157,15 @@ impl AppCatalog {
 
 /// Everything about one entry except its identity, which is checked across the whole catalog.
 pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
+    if let Some(form) = &app.form { form.validate(app)?; }
+    validate_recipe(app)
+}
+
+pub(super) fn validate_recipe(app: &AppDefinition) -> Result<(), String> {
     if app.version.is_empty() || app.name.is_empty() { return Err("应用缺少名称或版本".into()); }
     if app.connection.transport == "local_mcp" {
         let spec = app.connection.local_mcp.as_ref().ok_or("缺少本机 MCP 安装声明")?;
-        if app.connection.auth != "none" || !app.fields.is_empty() || app.connection.http_api.is_some()
+        if app.connection.auth != "none" || (app.form.is_none() && !app.fields.is_empty()) || app.connection.http_api.is_some()
             || app.connection.managed_cli.is_some() || app.version != spec.version {
             return Err("本机 MCP 声明不一致".into());
         }
@@ -188,6 +202,10 @@ pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
     let confidential = app.connection.auth == "oauth" && matches!(
         app.connection.oauth_client_auth.as_deref(), Some("client_secret_post" | "client_secret_basic")
     );
+    if app.form.is_some() && confidential && (!app.fields.iter().any(|f|f.key==OAUTH_CLIENT_SECRET_FIELD)
+        || (app.connection.client_id.is_none() && !app.fields.iter().any(|f|f.key=="oauth_client_id"))) {
+        return Err("OAuth 客户端缺少 ID 或密钥字段".into());
+    }
     if app.connection.oauth_client_auth.as_deref() == Some("dcr_client_secret_post")
         && (app.connection.auth != "oauth" || app.connection.client_id.is_some() || !app.fields.is_empty())
     {
@@ -197,7 +215,7 @@ pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
     let mut query_names = HashSet::new();
     let mut instance_field = false;
     for f in &app.fields {
-        if !keys.insert(&f.key) || f.key.is_empty() || !["text", "password", "select", "boolean", "number", "n8n_url", "metabase_url", "ragflow_url"].contains(&f.kind.as_str()) {
+        if !keys.insert(&f.key) || f.key.is_empty() || (app.form.is_none() && !["text", "password", "select", "boolean", "number", "n8n_url", "metabase_url", "ragflow_url"].contains(&f.kind.as_str())) {
             return Err(format!("{} 的配置字段无效", app.name));
         }
         if f.key == "oauth_client_id" && (!confidential || f.kind != "text" || !f.required
@@ -225,9 +243,9 @@ pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
         if f.kind == "password" && !f.secret { return Err("密码字段必须声明为秘密".into()); }
         if let Some(name) = &f.query_param {
             if app.connection.transport != "http" || app.connection.auth != "fields"
-                || !f.secret || f.header.is_some() || !f.prefix.is_empty()
-                || !matches!(f.kind.as_str(), "password" | "text") {
-                return Err("查询参数仅支持远程 MCP 的秘密字段，不能同时设置请求头或前缀".into());
+                || f.header.is_some() || !f.prefix.is_empty()
+                || (app.form.is_none() && (!f.secret || !matches!(f.kind.as_str(), "password" | "text"))) {
+                return Err("查询参数需要远程 MCP 字段认证，不能同时设置请求头或前缀".into());
             }
             if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'~'))
                 || !query_names.insert(name) {
@@ -261,6 +279,11 @@ impl ConfigField {
 impl AppDefinition {
     /// Bind the exact user-supplied endpoint before creating the credential and installation snapshot.
     pub fn bind_instance(&mut self, values: &HashMap<String, String>) -> Result<(), String> {
+        if let Some(form) = &self.form {
+            let destination = form.destination(self, values)?;
+            self.connection.url = destination;
+            return validate_app(self);
+        }
         let Some(field) = self.fields.iter().find(|field| field.is_instance_url()) else {
             return Ok(());
         };
@@ -295,14 +318,21 @@ impl AppDefinition {
     }
 
     pub fn configuration(&self, values: &HashMap<String, String>) -> Result<(HashMap<String, String>, super::credentials::HttpBindings), String> {
+        if self.form.is_some() { validate_app(self)?; }
         let mut config = HashMap::new();
         let mut bindings = super::credentials::HttpBindings::default();
         for f in &self.fields {
             if let Some(c) = &f.visible_when {
-                let parent = values.get(&c.field).cloned().or_else(|| self.fields.iter().find(|v| v.key == c.field).map(|v| v.default.clone())).unwrap_or_default();
-                if parent != c.equals { continue; }
+                let parent = self.fields.iter().find(|v| v.key == c.field).map(|f| super::form::value(f, values)).unwrap_or_default();
+                if parent.trim() != c.equals { continue; }
             }
-            let value = values.get(&f.key).unwrap_or(&f.default).trim();
+            let value = super::form::value(f, values);
+            if let Some(form) = &self.form {
+                form.check_value(f, value)?;
+                if self.connection.transport == "local_mcp" && f.secret && !value.is_empty() {
+                    bindings.headers.insert(f.key.clone(), value.to_owned());
+                }
+            }
             if value.len() > 8192 || (f.required && value.is_empty()) { return Err(format!("请检查 {}", f.label)); }
             if !value.is_empty() && ((f.kind == "select" && !f.options.iter().any(|o| o.value == value))
                 || (f.kind == "number" && value.parse::<f64>().map_or(true, |v| !v.is_finite()))

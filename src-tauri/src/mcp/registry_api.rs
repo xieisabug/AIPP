@@ -101,21 +101,32 @@ fn open_db(app_handle: &tauri::AppHandle) -> Result<MCPDatabase, String> {
 }
 
 // 简化后的能力实体，用于统一持久化逻辑
-struct SimpleTool {
+pub(super) struct SimpleTool {
     signature: String,
     name: String,
     description: Option<String>,
     params_json: String,
 }
 
-struct SimpleResource {
+impl SimpleTool {
+    pub(super) fn from_mcp(tool:rmcp::model::Tool,redactor:&super::http_transport::ResponseRedactor) -> Self {
+        Self {
+            signature:redactor.clean(&serde_json::json!(tool.annotations).to_string()),
+            name:redactor.clean(tool.name.as_ref()),
+            description:tool.description.as_ref().map(|s|redactor.clean(s)),
+            params_json:redactor.clean(&serde_json::json!(tool.input_schema).to_string()),
+        }
+    }
+}
+
+pub(super) struct SimpleResource {
     uri: String,
     name: String,
     mime_type: String,
     description: Option<String>,
 }
 
-struct SimplePrompt {
+pub(super) struct SimplePrompt {
     name: String,
     description: Option<String>,
     args_json: String,
@@ -135,6 +146,15 @@ fn persist_capability_sets(
 
 fn persist_reviewed(db:&MCPDatabase, server:&MCPServer, label:&str, tools_opt:Option<Vec<SimpleTool>>,
     resources_opt:Option<Vec<SimpleResource>>, prompts_opt:Option<Vec<SimplePrompt>>, expected:Option<(&[MCPServerTool], &std::collections::HashMap<i64,String>)>) -> Result<(),String> {
+    persist_candidate(db, server, label, (tools_opt,resources_opt,prompts_opt), expected, |_|Ok(()))
+}
+
+/// Commit a reviewed replacement and its discovered capabilities together, or leave both untouched.
+pub(super) fn persist_candidate(
+    db: &MCPDatabase, server: &MCPServer, label: &str, (tools_opt,resources_opt,prompts_opt): Discovery,
+    expected: Option<(&[MCPServerTool], &std::collections::HashMap<i64,String>)>,
+    replace: impl FnOnce(&rusqlite::Connection) -> Result<(),String>,
+) -> Result<(),String> {
     let server_id = server.id;
     // Tool cleanup also writes assistant.db. Keep its journal guard alive until
     // the outer transaction has committed or rolled back.
@@ -149,6 +169,7 @@ fn persist_reviewed(db:&MCPDatabase, server:&MCPServer, label:&str, tools_opt:Op
     if db.get_mcp_server(server_id).map_err(|e| e.to_string())? != *server {
         return Err(format!("连接 {server_id} 在检测期间已变更，已丢弃过期结果"));
     }
+    replace(&tx)?;
     if let Some(tools) = tools_opt {
         let remote_names: Vec<String> = tools.iter().map(|t| t.name.clone()).collect();
         info!(server_id, tool_count = remote_names.len(), label, "Persisting tools");
@@ -585,12 +606,12 @@ pub async fn refresh_mcp_server_capabilities(
     }
 }
 
-type Discovery = (Option<Vec<SimpleTool>>, Option<Vec<SimpleResource>>, Option<Vec<SimplePrompt>>);
+pub(super) type Discovery = (Option<Vec<SimpleTool>>, Option<Vec<SimpleResource>>, Option<Vec<SimplePrompt>>);
 
 async fn discover_capabilities(app: &tauri::AppHandle, server: &MCPServer) -> Result<Discovery, String> {
     match server.transport_type.as_str() {
         "stdio" => get_stdio_capabilities(app.clone(), server.clone()).await,
-        "http" => get_http_capabilities(app.clone(), server.clone()).await,
+        "http" => get_http_capabilities(app.clone(), server.clone(), None).await,
         "managed_cli" => {
             let tools = super::apps::managed_cli::probe(app, server).await?.into_iter().map(|tool| SimpleTool {
                 signature: if tool.parameters.is_empty() { serde_json::json!(tool.argv) }
@@ -759,10 +780,11 @@ async fn get_stdio_capabilities(
     Ok((tools_simple, resources_simple, prompts_simple))
 }
 
-#[instrument(level = "debug", skip(app_handle, server), fields(server_id = server.id))]
-async fn get_http_capabilities(
+#[instrument(level = "debug", skip_all, fields(server_id = server.id))]
+pub(super) async fn get_http_capabilities(
     app_handle: tauri::AppHandle,
     server: MCPServer,
+    candidate: Option<(super::apps::credentials::HttpBindings, std::collections::HashSet<String>)>,
 ) -> Result<Discovery, String> {
     use rmcp::ServiceExt;
 
@@ -773,8 +795,11 @@ async fn get_http_capabilities(
         std::time::Duration::from_millis(server.timeout.unwrap_or(CONNECT_TIMEOUT_DEFAULT_MS as i32) as u64),
         async {
             let builder = crate::mcp::http_transport::configured_http_builder(&app_handle, &server).await.map_err(anyhow::Error::msg)?;
-            let (transport, redactor, auth) = crate::mcp::http_transport::create_authenticated_http_transport(&app_handle, &server, builder).await
-                .map_err(anyhow::Error::msg)?;
+            let (transport,redactor,auth) = match candidate {
+                Some((bindings,names)) => super::http_transport::candidate_transport(
+                    builder, server.url.clone().unwrap_or_default(), bindings, &names),
+                None => super::http_transport::create_authenticated_http_transport(&app_handle,&server,builder).await,
+            }.map_err(anyhow::Error::msg)?;
 
             let client_info = crate::mcp::util::client_config(Some("AIPP MCP HTTP Client"));
             let client = client_info.serve(transport).await
@@ -822,12 +847,7 @@ async fn get_http_capabilities(
     let tools_simple = Some(tools_result.map_err(|e| explain(redactor.clean(&format!("HTTP tools/list failed: {e}"))))?).map(|tools| {
         tools
             .into_iter()
-            .map(|tool| SimpleTool {
-                signature: redactor.clean(&serde_json::json!(tool.annotations).to_string()),
-                name: redactor.clean(tool.name.as_ref()),
-                description: tool.description.as_ref().map(|d| redactor.clean(d)),
-                params_json: redactor.clean(&serde_json::to_string(&tool.input_schema).unwrap_or_else(|_| "{}".to_string())),
-            })
+            .map(|tool| SimpleTool::from_mcp(tool,&redactor))
             .collect::<Vec<_>>()
     });
     let resources_simple = Some(resources_result.map_err(|e| explain(redactor.clean(&format!("HTTP resources/list failed: {e}"))))?).map(|resources| {

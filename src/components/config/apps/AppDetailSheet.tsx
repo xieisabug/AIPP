@@ -149,7 +149,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
         const definition = target.definition;
         if (definition.connection.transport === 'managed_cli') { startConnect(target); return; }
         if (definition.connection.transport === 'stdio') { void openPluginConnection(definition); return; }
-        const needsInput = definition.connection.auth !== 'oauth'
+        const needsInput = !!definition.form || definition.connection.auth !== 'oauth'
             || visibleAppFields(definition.fields, target.config).some(f => f.secret || (f.required && !target.config[f.key]));
         if (needsInput) { startConnect(target); return; }
         void run('正在打开授权页面…', async () => {
@@ -162,7 +162,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
     };
     const continueAuthorization = (target: AppConnection) => void run('正在打开授权页面…', async () => {
         const url = await invoke<string | null>('get_app_authorization_url', { serverId: target.server_id });
-        if (!url) { reconnect(target); return; }
+        if (!url) { if (!target.replacement) reconnect(target); return; }
         await openUrl(url);
     });
     const verify = (id: number) => run('正在测试连接…', async () => { if (await refreshConnection(id)) return '连接可用，工具列表已更新'; });
@@ -190,7 +190,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
     const notice = (() => {
         if (!server || connectView) return null;
         if (!deviceSupported) return <Notice icon={<CircleSlash />} title="此设备不能执行">此连接依赖本机进程。可以查看配置和授权，但只能在桌面端运行。</Notice>;
-        if (status?.tone === 'update') return <div role="note" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-muted/50 px-4 py-2 text-sm">
+        if (!connection?.replacement && status?.tone === 'update') return <div role="note" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-muted/50 px-4 py-2 text-sm">
             <RefreshCw className="size-4 shrink-0 text-muted-foreground" />
             <span className="font-medium">{status.label}</span>
             <span className="text-muted-foreground">{status.updateSummary}</span>
@@ -200,6 +200,18 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
         </div>;
         if (connection) {
             const error = connection.error && <p className="font-mono text-xs leading-5">{connection.error}</p>;
+            if (connection.replacement) {
+                const pending = connection.replacement === 'pending';
+                return <Notice icon={pending ? <Loader2 className="animate-spin" /> : <AlertTriangle />}
+                    title={pending ? '等待新连接授权' : '重新配置失败'}
+                    actions={<>
+                        {pending && <Button size="sm" disabled={!!busy} onClick={() => continueAuthorization(connection)}>继续授权</Button>}
+                        <Button size="sm" variant="outline" disabled={!!busy} onClick={() => void run('', () =>
+                            invoke('cancel_app_replacement', { serverId: connection.server_id }))}>{pending ? '取消重配' : '关闭'}</Button>
+                    </>}>
+                    {pending ? '完成授权和验证前，原连接保持原状。' : '已保留原连接。' + connection.replacement}
+                </Notice>;
+            }
             // No re-login here on purpose: a new credential would replace the one the other device uses.
             if (connection.credential_on_device === false && connection.status !== 'disconnected') {
                 const hint = missingCredentialHint(connection.credential_sync);
@@ -227,7 +239,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
                         <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void disconnect(connection.server_id, false)}>删除凭据，不撤销授权</Button>
                     </>}>{error}</Notice>
                     : <Notice icon={<Unplug />} title="连接已断开" actions={<Button size="sm" disabled={!!busy} onClick={() => reconnect(connection)}><Plug className="h-4 w-4" />重新连接</Button>}>
-                        {localMcp ? '助手无法使用此连接。重新连接会沿用已有的助手授权。' : '本机凭据已删除，助手无法使用此连接。重新连接会沿用这个连接实例和已有的助手授权。'}</Notice>;
+                        {localMcp ? '助手无法使用此连接。重新连接会沿用已有的助手授权。' : '本机凭据已删除，助手无法使用此连接。重新连接后请检查助手授权。'}</Notice>;
             }
             if (!server.is_enabled) return <Notice icon={<Power />} title="连接已停用" actions={<Button size="sm" variant="outline" disabled={!!busy} onClick={() => void enable(server.id)}>{busyIcon('正在启用…')}启用</Button>}>
                 停用期间助手不会调用它的工具。</Notice>;
@@ -258,6 +270,13 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
             return config.app ? '已复制应用配置，对方可从 JSON 导入后连接自己的账号' : '已复制配置模板，对方导入时填写服务地址或本地命令';
         }) });
         if (connection && connection.definition.connection.transport !== 'stdio') menuActions.push({ key: 'reconfigure', label: '重新配置', onSelect: () => startConnect(connection) });
+        if (connection?.definition.connection.transport === 'http' && !connection.app_id.startsWith('agent-plugin:') && !mobile) {
+            menuActions.push({ key: 'update-form', label: '使用最新连接表单', disabled: !!busy, onSelect: () => void run('正在读取连接表单…', async () => {
+                const latest = await invoke<AppDefinition>('get_app_directory_detail', { id: connection.app_id });
+                if (!latest.form || latest.connection.transport !== 'http') return '目录暂未提供新版连接表单';
+                setConnectView(old => ({ connection, update: latest, generation: (old?.generation ?? 0) + 1 }));
+            }) });
+        }
         if (connection?.definition.connection.transport === 'http_api') {
             menuActions.push({ key: 'update-definition', label: '更新接口定义', onSelect: () => void run('正在读取接口定义…', async () => {
                 const latest = await invoke<AppDefinition>('get_app_directory_detail', { id: connection.app_id });
@@ -327,7 +346,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
                 </button>;
             })}</div>
         </section>;
-    const endpoints = app && <CatalogEndpoints entries={[{ name: app.name, description: ['stdio','managed_cli','local_mcp'].includes(app.connection.transport) ? '本地程序' : app.fields.some(isInstanceUrlField) ? '连接时填写实例地址' : app.connection.url }]} />;
+    const endpoints = app && <CatalogEndpoints entries={[{ name: app.name, description: ['stdio','managed_cli','local_mcp'].includes(app.connection.transport) ? '本地程序' : (app.fields.some(isInstanceUrlField) || (app.form && app.form.endpoint.kind !== 'fixed')) ? '连接时填写实例地址' : app.connection.url }]} />;
     const localActions = localMcp && app && server && !mobile && <div className="flex flex-wrap gap-2">
             {app.id === 'jianying' && server.is_enabled && !status?.attention && <Button size="sm" variant="outline" disabled={!!busy}
                 onClick={() => void run('正在查询草稿…', () => invoke<string>('check_jianying_drafts', { serverId: server.id }))}>

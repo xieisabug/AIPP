@@ -3,7 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import type { AppConnection, AppDefinition } from '@/data/ConnectedApp';
+import { ConnectionFields } from './ConnectionFields';
+import { activeValues, formConfirmation, initialValues, type AppConnection, type AppDefinition } from '@/data/ConnectedApp';
 import { hasCompanion, installCompanion } from './appCompanion';
 
 interface Inspection {
@@ -22,6 +23,7 @@ export default function LocalMcpConnect({ app, connection, names, onConnected, o
     onConnected: (id: number) => void;
     onSelect: (id: number) => void;
 }) {
+    const [values, setValues] = useState(() => initialValues(app.fields, connection?.config));
     const [attempt, setAttempt] = useState(0);
     const [info, setInfo] = useState<Inspection>();
     const [error, setError] = useState('');
@@ -49,9 +51,11 @@ export default function LocalMcpConnect({ app, connection, names, onConnected, o
                 setBusy('正在下载、校验并检测工具…');
                 const result = await invoke<{ server_id: number }>('connect_catalog_app', { request: {
                     app_id: app.id, label: connection?.label ?? app.name, server_id: connection?.server_id,
-                    request_id: requestId, values: { confirmation: info.confirmation },
+                    request_id: requestId, values: { ...values, confirmation: info.confirmation },
+                    previous_request_id: connection?.request_id, ...formConfirmation(app, app, values),
                 } });
                 id = result.server_id;
+                setValues({});
                 setConnected(id);
             }
             if (hasCompanion(app)) {
@@ -82,6 +86,8 @@ export default function LocalMcpConnect({ app, connection, names, onConnected, o
                     {names?.get(item.id) ?? item.name}（{item.enabled ? '已启用' : '已停用'}）
                 </Button>)}
             </div>}
+            <ConnectionFields app={app} values={values} locked={!!busy}
+                update={(key, value) => setValues(old => activeValues(app.fields, { ...old, [key]: value }))} />
             <p>确认后将从 npm 官方源下载并在本机运行此程序。程序可访问当前用户有权读取的本机文件。</p>
             {hasCompanion(app) && <p>连接时会自动安装配套技能，保留已安装的版本。</p>}
         </>}

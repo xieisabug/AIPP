@@ -235,9 +235,9 @@ pub async fn spawn(app: &tauri::AppHandle, server: &MCPServer, fallback: Command
     let _guard = if key.is_some() { Some(super::api::INSTALL_LOCK.lock().await) } else { None };
     let mut local = None;
     let (mut command,mut secrets) = if server.command.as_deref().is_some_and(|cmd| cmd.starts_with(super::super::local_mcp::PREFIX)) {
-        let (command, directory) = super::super::local_mcp::prepare(app, server).await?;
+        let (command, directory, sensitive) = super::super::local_mcp::prepare(app, server).await?;
         local = Some(directory);
-        (command, vec![])
+        (command, sensitive)
     } else {
         prepare(app,server).await?.unwrap_or((fallback,vec![]))
     };
