@@ -58,6 +58,44 @@ fn target(app: &AppHandle, owner: Option<i64>) -> Result<(i64, i64, String)> {
     Ok((id, owner, "总管家".into()))
 }
 
+fn dispatch_candidates(app: &AppHandle, current_assistant: i64, current_name: &str) -> Vec<serde_json::Value> {
+    let mut list = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    if let Ok(Some(main_id)) = butler_api::active_butler_main_conversation_id(app) {
+        if let Ok(conn) = connection(app) {
+            if let Ok(chief_id) = conn.query_row(
+                "SELECT assistant_id FROM conversation WHERE id=?1",
+                [main_id],
+                |r| r.get::<_, i64>(0),
+            ) {
+                if seen.insert(chief_id) {
+                    list.push(serde_json::json!({ "id": chief_id, "name": "总管家" }));
+                }
+            }
+        }
+    }
+    if let (Ok(assistant_db), Ok(llm_db)) = (
+        crate::db::assistant_db::AssistantDatabase::new(app),
+        crate::db::llm_db::LLMDatabase::new(app),
+    ) {
+        if let Ok(assistants) = assistant_db.get_assistants() {
+            for a in assistants {
+                if seen.contains(&a.id) || crate::api::butler_api::is_butler_system_assistant(&a) {
+                    continue;
+                }
+                if delivery::validate_contact_assistant(&assistant_db, &llm_db, a.id).is_ok() {
+                    seen.insert(a.id);
+                    list.push(serde_json::json!({ "id": a.id, "name": a.name }));
+                }
+            }
+        }
+    }
+    if seen.insert(current_assistant) {
+        list.push(serde_json::json!({ "id": current_assistant, "name": current_name }));
+    }
+    list
+}
+
 async fn dispatch(app: &AppHandle, key: &str) -> Result<()> {
     let conn = connection(app)?;
     let (conversation,owner,prompt,source):(i64,i64,String,Option<i64>)=conn.query_row("SELECT a.conversation_id,a.assistant_id,a.prompt,i.owner_assistant_id
@@ -219,8 +257,9 @@ async fn accept(
     }
     ensure!(status == "active", "此建议已关闭");
     let (conversation, assistant, name) = target(app, owner)?;
+    let candidates = dispatch_candidates(app, assistant, &name);
     let preview = serde_json::json!({"status":"confirm","assistant":assistant,"name":name,"instruction":instruction,
-        "revision":rev,"redirected":owner.is_some_and(|o|o!=assistant)});
+        "revision":rev,"redirected":owner.is_some_and(|o|o!=assistant),"candidates":candidates});
     if !confirmation_matches((confirmed,revision,displayed),(assistant,rev,&instruction)) {
         return Ok(preview);
     }

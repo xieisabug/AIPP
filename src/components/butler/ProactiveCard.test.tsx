@@ -148,3 +148,80 @@ it.each([true, false])("should show the reason once and require review before di
     expect(invoke).toHaveBeenCalledWith("accept_butler_proactive_proposal",
         { id: 5, revision: 2, confirmedAssistant: 8, confirmedInstruction: instruction });
 });
+
+it("should support multiple evidence jumps, switching target assistant, and marking proposal resolved", async () => {
+    let assistantId = 8;
+    let assistantName = "开发助手";
+    let instruction = "把发版检查沉淀成 Skill";
+    invoke.mockImplementation(async (cmd, args) => {
+        if (cmd === "get_butler_proactive_card") {
+            return {
+                item: 5,
+                delivery: 4,
+                revision: 2,
+                state: "active",
+                status: "delivered",
+                sources: [
+                    { conversation: 10, position: 11, title: "开发助手", quote: "每次发版先跑构建检查" },
+                    { conversation: 12, position: 21, title: "发布助手", quote: "再生成更新日志和封面" },
+                    { conversation: 15, position: 31, title: "测试助手", quote: "最后核对移动端编译条件" },
+                ],
+            };
+        }
+        if (cmd === "update_butler_proactive_item") {
+            if (args.action === "edit_proposal") {
+                instruction = args.title;
+                if (args.ownerAssistantId === 9) {
+                    assistantId = 9;
+                    assistantName = "技能助手";
+                }
+            }
+            return;
+        }
+        return {
+            status: "confirm",
+            assistant: assistantId,
+            revision: 2,
+            name: assistantName,
+            instruction,
+            candidates: [
+                { id: 1, name: "总管家" },
+                { id: 8, name: "开发助手" },
+                { id: 9, name: "技能助手" },
+            ],
+        };
+    });
+    const open = vi.fn();
+    window.addEventListener("butler-proactive-open", open);
+    try {
+        render(<ProactiveCard data={data} conversation={10} message={12} />);
+        expect(await screen.findByText("把发版检查沉淀成 Skill")).toBeInTheDocument();
+
+        // 展开多条依据并跳转第 2 条
+        fireEvent.click(screen.getByRole("button", { name: "查看依据（3）" }));
+        const jumps = screen.getAllByRole("button", { name: "跳转" });
+        expect(jumps).toHaveLength(3);
+        fireEvent.click(jumps[1]);
+        expect((open.mock.calls[0][0] as CustomEvent).detail).toEqual({ conversation: 12, position: 21 });
+
+        // 改选目标助手并保存核对
+        fireEvent.click(screen.getByRole("button", { name: "改一下再发" }));
+        fireEvent.change(screen.getByLabelText("目标助手"), { target: { value: "9" } });
+        fireEvent.click(screen.getByRole("button", { name: "保存并核对" }));
+        await waitFor(() => expect(screen.getByText(/交给 技能助手 执行/)).toBeInTheDocument());
+        expect(invoke).toHaveBeenCalledWith(
+            "update_butler_proactive_item",
+            expect.objectContaining({ id: 5, action: "edit_proposal", ownerAssistantId: 9 }),
+        );
+
+        // 标记已解决（区别于暂不需要）
+        fireEvent.click(screen.getByRole("button", { name: "已解决" }));
+        expect(await screen.findByText("已标记为已解决")).toBeInTheDocument();
+        expect(invoke).toHaveBeenCalledWith(
+            "update_butler_proactive_item",
+            expect.objectContaining({ id: 5, action: "resolve", deliveryId: 4 }),
+        );
+    } finally {
+        window.removeEventListener("butler-proactive-open", open);
+    }
+});

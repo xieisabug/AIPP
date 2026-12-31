@@ -3,7 +3,7 @@
 //! 取代旧版写死的 5 种 JSON `findings` 协议与硬编码只读工具表：
 //! AI 在主动整理会话中可自由组合这些工具与全局 MCP / Skills / 文件工具，
 //! 同时保留防幻觉原话校验、作用域隔离、记忆一键撤销与跨设备同步表结构兼容性。
-use super::{config, connection, delivery, delta, memory, runner, topics, watch, Config};
+use super::{config, connection, delivery, delta, memory, runner, topics, usage, watch, Config};
 use crate::db::butler_memory::Viewer;
 use crate::mcp::builtin_mcp::templates::BuiltinToolInfo;
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -19,6 +19,7 @@ pub const TOOL_LIST_CONVERSATIONS: &str = "proactive_list_conversations";
 pub const TOOL_READ_THREAD: &str = "proactive_read_thread";
 pub const TOOL_LIST_ASSISTANTS: &str = "proactive_list_assistants";
 pub const TOOL_SEARCH_HISTORY: &str = "proactive_search_history";
+pub const TOOL_USAGE_STATS: &str = "proactive_usage_stats";
 pub const TOOL_SCHEDULED_TASKS: &str = "proactive_scheduled_tasks";
 pub const TOOL_WATCH: &str = "proactive_watch";
 pub const TOOL_MEMORY: &str = "proactive_memory";
@@ -39,6 +40,7 @@ pub fn is_proactive_tool(name: &str) -> bool {
             | TOOL_READ_THREAD
             | TOOL_LIST_ASSISTANTS
             | TOOL_SEARCH_HISTORY
+            | TOOL_USAGE_STATS
             | TOOL_SCHEDULED_TASKS
             | TOOL_WATCH
             | TOOL_MEMORY
@@ -144,6 +146,31 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "minimum": 1,
                         "maximum": 24,
                         "description": "返回条数，默认 12"
+                    }
+                }
+            }),
+        },
+        BuiltinToolInfo {
+            name: TOOL_USAGE_STATS.into(),
+            description: "只读查询授权范围内的 Token 用量统计、覆盖率（含未知项数量）、高消耗会话、工具高频报错热点与定时任务低效空转情况。未纳入整理范围的会话不会被读取或统计；Token 为 0 的原生 Agent 或未上报记录明确归入 unknown_messages，绝不编造。".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 30,
+                        "description": "统计窗口天数，默认 7 天"
+                    },
+                    "assistant_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：仅统计指定助手相关会话与定时任务"
+                    },
+                    "conversation_id": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "可选：仅统计指定会话"
                     }
                 }
             }),
@@ -552,6 +579,30 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "type": "string",
                         "maxLength": 1000,
                         "description": "未传 item_id 且未传 watch_id 时必填：来源消息逐字片段"
+                    },
+                    "related_sources": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "description": "可选：跨多条会话/消息汇总时的补充原始证据列表（每条均需真实存在于授权范围内），方便用户在卡片中分别跳回原对话核对",
+                        "items": {
+                            "type": "object",
+                            "required": ["conversation_id", "position", "quote"],
+                            "properties": {
+                                "conversation_id": { "type": "integer", "minimum": 1 },
+                                "position": { "type": "integer", "minimum": 1 },
+                                "quote": { "type": "string", "maxLength": 1000 }
+                            }
+                        }
+                    },
+                    "pattern_key": {
+                        "type": "string",
+                        "maxLength": 160,
+                        "description": "可选：跨会话汇总型提醒的模式去重键（如 usage:task:12、usage:tool:playwright:browser_click），避免同类模式被忽略或解决后无变化反复提醒"
+                    },
+                    "state_fingerprint": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "description": "配合 pattern_key 使用：本次核查到的状态指纹（如最新消耗量/失败次数/证据计数），仅当指纹发生实质变化时才允许再次提醒"
                     }
                 }
             }),
@@ -613,6 +664,30 @@ pub fn definitions() -> Vec<BuiltinToolInfo> {
                         "type": "string",
                         "maxLength": 1000,
                         "description": "未传 watch_id 时必填：支持该建议的消息逐字片段"
+                    },
+                    "related_sources": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "description": "可选：跨多次实践或多次异常时的补充原始证据列表。当 pattern_key 以 skill: 开头时，主来源加上 related_sources 至少须包含 3 条不同消息证据（硬门槛）。",
+                        "items": {
+                            "type": "object",
+                            "required": ["conversation_id", "position", "quote"],
+                            "properties": {
+                                "conversation_id": { "type": "integer", "minimum": 1 },
+                                "position": { "type": "integer", "minimum": 1 },
+                                "quote": { "type": "string", "maxLength": 1000 }
+                            }
+                        }
+                    },
+                    "pattern_key": {
+                        "type": "string",
+                        "maxLength": 160,
+                        "description": "可选：跨会话汇总型建议的归一化模式去重键（用量优化建议用 usage:<目标>，Skill 沉淀建议必须用 skill:<规范化主题名>）。单次复盘最多允许生成 1 条 skill: 建议。"
+                    },
+                    "state_fingerprint": {
+                        "type": "string",
+                        "maxLength": 200,
+                        "description": "配合 pattern_key 使用：当前核查状态指纹（如失败次数、Token 消耗区间或复现次数），忽略/解决后指纹不变时不重复提议"
                     }
                 }
             }),
@@ -879,7 +954,7 @@ pub async fn dispatch(app: &AppHandle, conversation_id: i64, tool_name: &str, ar
     match tool_name {
         TOOL_LIST_CONVERSATIONS => handle_list_conversations(app, &conn, &cfg, args),
         TOOL_READ_THREAD => handle_read_thread(app, &mut conn, &cfg, conversation_id, args),
-        TOOL_LIST_ASSISTANTS => handle_list_assistants(app).await,
+        TOOL_LIST_ASSISTANTS => handle_list_assistants(app, chief).await,
         TOOL_SEARCH_HISTORY => {
             let query = args["query"].as_str().context("缺少 query")?.trim();
             let assistant_filter = args["assistant_id"].as_i64().filter(|&v| v > 0);
@@ -889,6 +964,7 @@ pub async fn dispatch(app: &AppHandle, conversation_id: i64, tool_name: &str, ar
             let hits = delta::search_all(&conn, &cfg, &names, query, assistant_filter, conv_filter, limit)?;
             Ok(json!({ "hits": hits, "count": hits.len() }))
         }
+        TOOL_USAGE_STATS => handle_usage_stats(app, &conn, &cfg, args),
         TOOL_SCHEDULED_TASKS => handle_scheduled_tasks(app, &mut conn, &cfg, conversation_id, args),
         TOOL_WATCH => {
             let result = handle_watch(&mut conn, conversation_id, Local::now().timestamp(), args)?;
@@ -900,7 +976,7 @@ pub async fn dispatch(app: &AppHandle, conversation_id: i64, tool_name: &str, ar
         TOOL_MEMORY => handle_memory(app, &mut conn, &cfg, chief, conversation_id, args),
         TOOL_TRACK => handle_track(app, &mut conn, &cfg, conversation_id, args),
         TOOL_NOTIFY => handle_notify(app, &mut conn, &cfg, conversation_id, args),
-        TOOL_PROPOSE => handle_propose(app, &mut conn, &cfg, chief, args),
+        TOOL_PROPOSE => handle_propose(app, &mut conn, &cfg, chief, conversation_id, args),
         TOOL_NOTE => handle_note(&mut conn, conversation_id, args),
         TOOL_ESCALATE => handle_escalate(&mut conn, conversation_id, args),
         _ => bail!("未知的主动整理工具：{tool_name}"),
@@ -1447,7 +1523,7 @@ fn handle_read_thread(
     Ok(serde_json::to_value(page)?)
 }
 
-async fn handle_list_assistants(app: &AppHandle) -> Result<Value> {
+async fn handle_list_assistants(app: &AppHandle, chief: i64) -> Result<Value> {
     let assistant_db = crate::db::assistant_db::AssistantDatabase::new(app)?;
     let llm_db = crate::db::llm_db::LLMDatabase::new(app).ok();
     let assistants = assistant_db.get_assistants()?;
@@ -1491,10 +1567,51 @@ async fn handle_list_assistants(app: &AppHandle) -> Result<Value> {
         .into_iter()
         .map(|w| json!({ "path": w.path, "description": w.description }))
         .collect();
+    let installed_skills: Vec<Value> = crate::skills::collect_all_skills_for_assistant(app, chief, &[])
+        .await
+        .map(|info| {
+            info.enabled_skills
+                .into_iter()
+                .take(80)
+                .map(|s| {
+                    let desc = s.metadata.description.as_deref().unwrap_or_default();
+                    let safe = if delta::sensitive(desc) {
+                        String::new()
+                    } else {
+                        desc.chars().take(120).collect()
+                    };
+                    json!({
+                        "identifier": s.identifier,
+                        "name": s.display_name,
+                        "description": safe,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(json!({
         "assistants": items,
         "butler_trusted_workspaces": butler_workspaces,
+        "installed_skills": installed_skills,
     }))
+}
+
+fn handle_usage_stats(app: &AppHandle, conn: &Connection, cfg: &Config, args: &Value) -> Result<Value> {
+    let days = args["days"].as_u64().unwrap_or(7).clamp(1, 30) as u32;
+    let assistant_filter = args["assistant_id"].as_i64().filter(|&v| v > 0);
+    let conv_filter = args["conversation_id"].as_i64().filter(|&v| v > 0);
+    let mcp = crate::db::mcp_db::MCPDatabase::new(app)?;
+    let names = load_assistant_names(app);
+    usage::detailed_stats(
+        conn,
+        &mcp.conn,
+        cfg,
+        &names,
+        days,
+        Local::now().timestamp(),
+        assistant_filter,
+        conv_filter,
+    )
 }
 
 fn record_checked_watch(tx: &rusqlite::Transaction<'_>, session: i64, w: &watch::Watch, args: &Value) -> Result<()> {
@@ -2102,6 +2219,166 @@ fn handle_track(
     }
 }
 
+const PATTERN_COOLDOWN_SECS: i64 = 30 * 86_400;
+const SKILL_PATTERN_PREFIX: &str = "skill:";
+const SKILL_MIN_DISTINCT_SOURCES: usize = 3;
+
+fn normalize_pattern_key(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let normalized = text.to_lowercase();
+    ensure!(normalized.chars().count() <= 160, "pattern_key 过长");
+    ensure!(!delta::sensitive(&normalized), "pattern_key 含疑似敏感信息");
+    Ok(Some(normalized))
+}
+
+fn normalize_fingerprint(raw: Option<&str>) -> Result<String> {
+    let fp = raw.map(str::trim).unwrap_or("");
+    ensure!(fp.chars().count() <= 200, "state_fingerprint 过长");
+    ensure!(!delta::sensitive(fp), "state_fingerprint 含疑似敏感信息");
+    Ok(fp.to_string())
+}
+
+fn parse_related_sources(conn: &Connection, cfg: &Config, args: &Value) -> Result<Vec<delta::Source>> {
+    let Some(arr) = args.get("related_sources").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    ensure!(arr.len() <= 8, "related_sources 最多提供 8 条补充证据");
+    let mut out = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let cid = entry["conversation_id"].as_i64().context("related_sources 项缺少 conversation_id")?;
+        let pos = entry["position"].as_i64().context("related_sources 项缺少 position")?;
+        let quote = entry["quote"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .context("related_sources 项缺少 quote")?;
+        let source = delta::quote(conn, cfg, cid, pos, quote)?
+            .or(delta::quote_any(conn, cfg, cid, pos, quote)?)
+            .with_context(|| format!("补充证据（会话 #{cid} 位置 #{pos}）不在授权扫描范围内或与原文不符"))?;
+        out.push(source);
+    }
+    Ok(out)
+}
+
+fn distinct_source_count(primary: Option<&delta::Source>, related: &[delta::Source]) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    if let Some(s) = primary {
+        seen.insert((s.conversation, s.position));
+    }
+    for s in related {
+        seen.insert((s.conversation, s.position));
+    }
+    seen.len()
+}
+
+/// 跨会话模式型建议防重与 Skill 高门槛校验。
+/// - 返回 `Ok(Some(reason))` 表示命中防重或单次上限，应当跳过创建；
+/// - 返回 `Err(...)` 表示未达到硬门槛（如 skill: 来源不足 3 条），应报错驳回。
+pub(super) fn check_pattern_notice(
+    conn: &Connection,
+    session: i64,
+    pattern_key: &str,
+    state_fingerprint: &str,
+    distinct_sources: usize,
+    now_ts: i64,
+) -> Result<Option<String>> {
+    if pattern_key.starts_with(SKILL_PATTERN_PREFIX) {
+        ensure!(
+            distinct_sources >= SKILL_MIN_DISTINCT_SOURCES,
+            "Skill 沉淀建议未达到高门槛：主来源与 related_sources 至少需提供 {SKILL_MIN_DISTINCT_SOURCES} 条不同的真实对话证据（当前仅 {distinct_sources} 条）"
+        );
+        let run_trace: Option<String> = conn
+            .query_row(
+                "SELECT trace_json FROM butler_proactive_run WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let created_in_run = run_trace
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|doc| doc["skill_proposals_created"].as_u64())
+            .unwrap_or(0);
+        if created_in_run >= 1 {
+            return Ok(Some("本轮复盘已生成 1 条 Skill 沉淀建议（单次上限 1 条），跳过其余候选".into()));
+        }
+    }
+
+    let has_active: bool = conn.query_row(
+        "SELECT EXISTS(
+            SELECT 1 FROM butler_proactive_pattern_notice p
+            JOIN butler_proactive_item i ON i.id = p.item_id
+            WHERE p.pattern_key = ?1 AND i.status = 'active'
+        )",
+        [pattern_key],
+        |r| r.get(0),
+    )?;
+    if has_active {
+        return Ok(Some("同类模式建议仍在跟进中，跳过重复提醒".into()));
+    }
+
+    let last_closed: Option<(String, String, i64)> = conn
+        .query_row(
+            "SELECT i.status, p.state_fingerprint, p.created_at
+             FROM butler_proactive_pattern_notice p
+             JOIN butler_proactive_item i ON i.id = p.item_id
+             WHERE p.pattern_key = ?1 AND i.status IN ('dismissed','done')
+             ORDER BY p.created_at DESC, p.id DESC LIMIT 1",
+            [pattern_key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((status, prev_fp, created_at)) = last_closed {
+        let same_state = !prev_fp.is_empty() && prev_fp == state_fingerprint;
+        let within_cooldown = state_fingerprint.is_empty() && (now_ts - created_at) < PATTERN_COOLDOWN_SECS;
+        if same_state || within_cooldown {
+            let label = if status == "done" { "已解决" } else { "已忽略" };
+            return Ok(Some(format!("该模式{label}且状态未发生实质变化，跳过重复提醒")));
+        }
+    }
+    Ok(None)
+}
+
+pub(super) fn bind_pattern_notice(
+    tx: &rusqlite::Transaction<'_>,
+    session: i64,
+    item_id: i64,
+    pattern_key: &str,
+    state_fingerprint: &str,
+    now_ts: i64,
+) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO butler_proactive_pattern_notice(item_id, pattern_key, state_fingerprint, created_at)
+         VALUES(?1, ?2, ?3, ?4)",
+        params![item_id, pattern_key, state_fingerprint, now_ts],
+    )?;
+    if pattern_key.starts_with(SKILL_PATTERN_PREFIX) {
+        let raw: Option<String> = tx
+            .query_row(
+                "SELECT trace_json FROM butler_proactive_run WHERE conversation_id=?1 ORDER BY started_at DESC LIMIT 1",
+                [session],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(raw) = raw {
+            let mut doc = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = doc.as_object_mut() {
+                let count = obj
+                    .get("skill_proposals_created")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                obj.insert("skill_proposals_created".to_string(), json!(count + 1));
+                let _ = tx.execute(
+                    "UPDATE butler_proactive_run SET trace_json=?2 WHERE conversation_id=?1",
+                    params![session, serde_json::to_string(&doc)?],
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 // 与通知入队共用写事务，避免核查后恰好出现新一轮，或夜间排队后仍按旧结果提醒。
 fn bind_task_notice(conn: &Connection, session: i64, item: i64, task: i64, run: &str) -> Result<()> {
     let raw: String = conn.query_row(
@@ -2213,6 +2490,16 @@ fn handle_notify(
         let title = args["title"].as_str().map(str::trim).filter(|s| !s.is_empty()).context("未传 item_id 时缺少 title")?;
         ensure!(title.chars().count() <= 300 && !delta::sensitive(title), "标题无效或含敏感信息");
         let evidence = resolve_evidence(app, conn, cfg, args)?;
+        let related_sources = parse_related_sources(conn, cfg, args)?;
+        let pattern_key = normalize_pattern_key(args["pattern_key"].as_str())?;
+        let state_fingerprint = normalize_fingerprint(args["state_fingerprint"].as_str())?;
+        let now_ts = now.timestamp();
+        if let Some(ref pk) = pattern_key {
+            let count = distinct_source_count(evidence.conversation_source(), &related_sources);
+            if let Some(skip_reason) = check_pattern_notice(conn, session, pk, &state_fingerprint, count, now_ts)? {
+                return Ok(json!({ "queued": false, "reason": skip_reason }));
+            }
+        }
         let owner = if force_butler { None } else { evidence.owner() };
         let src_conv = evidence.conversation_id();
         let src_pos = evidence.position();
@@ -2244,6 +2531,12 @@ fn handle_notify(
         }
         if let Some(conv_source) = evidence.conversation_source() {
             topics::link(&tx, new_id, conv_source, &conv_source.text)?;
+        }
+        for rel in &related_sources {
+            topics::link(&tx, new_id, rel, &rel.text)?;
+        }
+        if let Some(ref pk) = pattern_key {
+            bind_pattern_notice(&tx, session, new_id, pk, &state_fingerprint, now_ts)?;
         }
         if !brief.is_empty() {
             tx.execute(
@@ -2281,6 +2574,7 @@ fn handle_propose(
     conn: &mut Connection,
     cfg: &Config,
     chief: i64,
+    session: i64,
     args: &Value,
 ) -> Result<Value> {
     ensure!(cfg.allow_notifications, "用户已关闭主动提醒与推送（静默模式），本次不能发送建议");
@@ -2294,6 +2588,16 @@ fn handle_propose(
     ensure!(![title, instruction, reason].iter().any(|s| delta::sensitive(s)), "建议内容含疑似敏感信息");
 
     let evidence = resolve_evidence(app, conn, cfg, args)?;
+    let related_sources = parse_related_sources(conn, cfg, args)?;
+    let pattern_key = normalize_pattern_key(args["pattern_key"].as_str())?;
+    let state_fingerprint = normalize_fingerprint(args["state_fingerprint"].as_str())?;
+    let now_ts = Local::now().timestamp();
+    if let Some(ref pk) = pattern_key {
+        let count = distinct_source_count(evidence.conversation_source(), &related_sources);
+        if let Some(skip_reason) = check_pattern_notice(conn, session, pk, &state_fingerprint, count, now_ts)? {
+            return Ok(json!({ "created": false, "reason": skip_reason }));
+        }
+    }
     let owner = args["owner_assistant_id"]
         .as_i64()
         .filter(|id| *id > 0)
@@ -2338,6 +2642,12 @@ fn handle_propose(
     let item_id = tx.last_insert_rowid();
     if let Some(conv_source) = evidence.conversation_source() {
         topics::link(&tx, item_id, conv_source, &conv_source.text)?;
+    }
+    for rel in &related_sources {
+        topics::link(&tx, item_id, rel, &rel.text)?;
+    }
+    if let Some(ref pk) = pattern_key {
+        bind_pattern_notice(&tx, session, item_id, pk, &state_fingerprint, now_ts)?;
     }
     delivery::schedule(&tx, Local::now(), cfg)?;
     if args["watch_id"].is_i64() {

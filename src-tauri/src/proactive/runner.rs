@@ -4,7 +4,7 @@
 //! 3. 深度运行与持续关注巡检统一交给 `agent::execute`（支持普通模型无头循环与原生 Agent），
 //!    由 AI 自主翻看对话/任务、核查外部真实状态并维护关注清单（Watchlist）；
 //! 4. 推进双水位线与巡检周期、收尾唤醒事项、按节律投递桌面卡片与管家飞书提醒。
-use super::{agent, config, connection, delivery, delta, lunar, memory, prompt, proposal, tools, topics, watch, Config, RunTier};
+use super::{agent, config, connection, delivery, delta, lunar, memory, prompt, proposal, tools, topics, usage, watch, Config, RunTier};
 use crate::db::butler_memory::Scope;
 use anyhow::{ensure, Context, Result};
 use chrono::{Duration, Local, NaiveDate};
@@ -421,8 +421,28 @@ async fn run_batch(
     } else {
         base_kind
     };
-    // 聊后、定期巡检和自动 Watch 巡检优先交由小型辅助模型多轮全工具侦察；每日复盘、手动整理与事项唤醒直达主力深度执行。
-    let prefer_light_scout = matches!(kind, "idle_after_chat" | "pulse") || (kind == "patrol" && target_watch_id.is_none());
+    let main_conv_id = crate::api::butler_api::active_butler_main_conversation_id(app)
+        .map_err(anyhow::Error::msg)?;
+    let chief_opt: Option<i64> = match main_conv_id {
+        Some(main) => conn
+            .query_row("SELECT assistant_id FROM conversation WHERE id=?1", [main], |r| r.get(0))
+            .ok(),
+        None => None,
+    };
+    let assistant_names = tools::load_assistant_names(app);
+    let dirty_memory_scopes = if matches!(kind, "digest" | "manual") {
+        match chief_opt {
+            Some(chief_id) => memory::dirty_scopes(conn, &cfg, chief_id, &assistant_names)?,
+            None => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    // 聊后、定期巡检、自动 Watch 巡检，以及无到期唤醒/脏记忆时的每日复盘，优先交由小型辅助模型多轮侦察；
+    // 有到期唤醒、待整理脏记忆、手动整理或未配轻模型时直达主力深度执行。
+    let prefer_light_scout = matches!(kind, "idle_after_chat" | "pulse")
+        || (kind == "patrol" && target_watch_id.is_none())
+        || (kind == "digest" && !waking && dirty_memory_scopes.is_empty());
     let light_selection = if prefer_light_scout {
         light_model(app).await?
     } else {
@@ -432,7 +452,7 @@ async fn run_batch(
     if matches!(kind, "idle_after_chat" | "pulse") && light_selection.is_none() {
         return Ok(String::new());
     }
-    let deep_cursor = light_selection.is_none();
+    let deep_cursor = matches!(kind, "digest" | "manual") || light_selection.is_none();
     if let Some((min_messages, min_idle)) = chat_idle_requirements(kind, waking || has_due_watches) {
         if !app
             .state::<crate::ConversationActivityManager>()
@@ -448,7 +468,6 @@ async fn run_batch(
         }
     }
     let rows = delta::read(conn, &cfg, deep_cursor)?;
-    let assistant_names = tools::load_assistant_names(app);
     let recent_conversations = delta::list_conversations(conn, &cfg, &assistant_names, None, 12)?;
     let due_watches = if let Some(wid) = target_watch_id {
         match watch::get(conn, wid)? {
@@ -463,21 +482,15 @@ async fn run_batch(
         }
         due
     };
-    let main_conv_id = crate::api::butler_api::active_butler_main_conversation_id(app)
-        .map_err(anyhow::Error::msg)?;
-    let chief_opt: Option<i64> = match main_conv_id {
-        Some(main) => conn
-            .query_row("SELECT assistant_id FROM conversation WHERE id=?1", [main], |r| r.get(0))
-            .ok(),
-        None => None,
-    };
-    let dirty_memory_scopes = if matches!(kind, "digest" | "manual") {
-        match chief_opt {
-            Some(chief_id) => memory::dirty_scopes(conn, &cfg, chief_id, &assistant_names)?,
-            None => Vec::new(),
-        }
+    // 零 AI 成本程序预筛用量异常（仅在 pulse / digest / manual 跑；无异常不带入上下文也不额外触发 AI）。
+    let usage_prescreen = if matches!(kind, "pulse" | "digest" | "manual") && target_watch_id.is_none() {
+        let window_days = if kind == "pulse" { 3 } else { 7 };
+        crate::db::mcp_db::MCPDatabase::new(app)
+            .ok()
+            .and_then(|mcp| usage::prescreen(conn, &mcp.conn, &cfg, &assistant_names, window_days, now_ts).ok())
+            .filter(|report| report.has_anomalies)
     } else {
-        Vec::new()
+        None
     };
     let has_scheduled_activity =
         has_scheduled_task_activity(conn, &cfg, kind, manual)?;
@@ -486,6 +499,7 @@ async fn run_batch(
         || !due_watches.is_empty()
         || !dirty_memory_scopes.is_empty()
         || has_scheduled_activity
+        || usage_prescreen.is_some()
         || (manual && !recent_conversations.is_empty());
     if !has_work {
         if kind == "digest" {
@@ -564,6 +578,7 @@ async fn run_batch(
             &recent_notes,
             &waking_items,
             None,
+            usage_prescreen.as_ref(),
         );
         let scout_out = agent::execute_light_scout(
             app,
@@ -609,6 +624,7 @@ async fn run_batch(
                 &n2,
                 &waking_items,
                 Some(&handoff),
+                usage_prescreen.as_ref(),
             );
             let deep_out = agent::execute(app, deep_session, &cfg, chief, &deep_system, &deep_input)
                 .await
@@ -638,6 +654,7 @@ async fn run_batch(
             &recent_notes,
             &waking_items,
             None,
+            usage_prescreen.as_ref(),
         );
         let deep_out = agent::execute(app, session, &cfg, chief, &system_prompt, &user_prompt)
             .await
@@ -648,7 +665,7 @@ async fn run_batch(
     let summary = (|| -> Result<String> {
         ensure!(config(app)? == stored, "整理期间设置已改变，本批次保留待重新扫描");
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        delta::advance(&tx, &rows, tier)?;
+        delta::advance_with_mode(&tx, &rows, tier, deep_cursor)?;
         topics::finalize_woken(&tx, waking_stages)?;
         let mut unreviewed = 0;
         if !dirty_memory_scopes.is_empty() {

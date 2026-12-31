@@ -8,10 +8,17 @@ export interface ProactiveConfig {
     quiet_start: string; quiet_end: string; release: string; digest: string; deep_model: string;
     adaptive_window: boolean;
 }
+export interface ProactiveSource {
+    conversation: number;
+    position: number;
+    title?: string;
+    quote?: string;
+}
 export interface ProactiveItem {
     id: number; kind: string; title: string; detail: string; tracking?: string; status: string; date?: string;
     next?: string; revision: number; owner?: number; instruction: string; source: number; position: number;
     yearly: boolean; calendar: string; lead: number;
+    sources?: ProactiveSource[];
 }
 export interface ProactiveWatch {
     id: number;
@@ -70,8 +77,8 @@ export function deliveryMetadata(raw?: string | null): Delivery | null {
 }
 export const center = () => invoke<Center>("get_butler_proactive_center");
 export const changeItem = (id: number, revision: number, action: string, deliveryId?: number, title?: string,
-    timing?: {date:string;yearly:boolean;calendar:string;lead:number}) =>
-    invoke<void>("update_butler_proactive_item", { id, revision, action, deliveryId, title, timing });
+    timing?: {date:string;yearly:boolean;calendar:string;lead:number}, ownerAssistantId?: number) =>
+    invoke<void>("update_butler_proactive_item", { id, revision, action, deliveryId, title, timing, ownerAssistantId });
 export const upsertWatch = (payload: {
     watchKind: string;
     title: string;
@@ -91,6 +98,7 @@ export const undoMemoryTidyLog = (id: number) =>
 export interface Confirmation {
     status: "confirm" | "sent" | "pending"; assistant?: number; name?: string; instruction?: string;
     revision?: number; redirected?: boolean; conversation?: number; message?: number;
+    candidates?: { id: number; name: string }[];
 }
 export const accept = (id: number, revision: number, confirmedAssistant?: number, confirmedInstruction?: string) =>
     invoke<Confirmation>("accept_butler_proactive_proposal", { id, revision, confirmedAssistant, confirmedInstruction });

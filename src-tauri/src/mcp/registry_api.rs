@@ -355,7 +355,18 @@ pub async fn get_mcp_server_tools(
     server_id: i64,
 ) -> Result<Vec<MCPServerTool>, String> {
     let db = open_db(&app_handle)?;
-    let mut tools = db.get_mcp_server_tools(server_id).map_err(|e| e.to_string())?;
+    let command = db.get_mcp_server(server_id).ok().and_then(|s| s.command);
+    let mut tools: Vec<MCPServerTool> = db
+        .get_mcp_server_tools(server_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|tool| {
+            !super::builtin_mcp::templates::is_hidden_internal_mcp_tool(
+                command.as_deref(),
+                &tool.tool_name,
+            )
+        })
+        .collect();
     if db.app_connection_status(server_id).map_err(|e| e.to_string())?.is_some() {
         let mut summaries: std::collections::HashMap<_, _> = db.list_tool_catalog(Some(server_id))
             .map_err(|e| e.to_string())?.into_iter().filter(|row| row.summary_generated_at.is_some())
@@ -593,7 +604,17 @@ pub async fn refresh_mcp_server_capabilities(
             );
             crate::sync::schedule_sync_after_local_change(&app_handle);
             let _ = app_handle.emit("mcp_state_changed", ());
-            let tools = db.get_mcp_server_tools(server_id).map_err(|e| e.to_string())?;
+            let tools: Vec<MCPServerTool> = db
+                .get_mcp_server_tools(server_id)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter(|tool| {
+                    !super::builtin_mcp::templates::is_hidden_internal_mcp_tool(
+                        server.command.as_deref(),
+                        &tool.tool_name,
+                    )
+                })
+                .collect();
             let resources = db.get_mcp_server_resources(server_id).map_err(|e| e.to_string())?;
             let prompts = db.get_mcp_server_prompts(server_id).map_err(|e| e.to_string())?;
             Ok((tools, resources, prompts))
@@ -906,9 +927,15 @@ pub async fn get_mcp_provider(
     // Get server tools
     let server_tools = db.get_mcp_server_tools(server_id).map_err(|e| e.to_string())?;
 
-    // Convert to McpProviderInfo format
+    // Convert to McpProviderInfo format (excluding hidden internal proactive tools)
     let tools: Vec<McpToolInfo> = server_tools
         .into_iter()
+        .filter(|tool| {
+            !super::builtin_mcp::templates::is_hidden_internal_mcp_tool(
+                server.command.as_deref(),
+                &tool.tool_name,
+            )
+        })
         .map(|tool| McpToolInfo {
             name: tool.tool_name,
             description: tool.tool_description.unwrap_or_default(),
@@ -965,10 +992,16 @@ pub async fn build_mcp_prompt(
             Err(_) => continue,
         };
 
-        // Only include enabled tools and convert to the expected format
+        // Only include enabled user-visible tools and convert to the expected format
         let enabled_tools: Vec<MCPToolInfo> = server_tools
             .into_iter()
-            .filter(|tool| tool.is_enabled)
+            .filter(|tool| {
+                tool.is_enabled
+                    && !super::builtin_mcp::templates::is_hidden_internal_mcp_tool(
+                        server.command.as_deref(),
+                        &tool.tool_name,
+                    )
+            })
             .map(|tool| MCPToolInfo {
                 id: tool.id,
                 name: tool.tool_name,

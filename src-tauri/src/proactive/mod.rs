@@ -9,6 +9,7 @@ pub(crate) mod proposal;
 mod runner;
 pub(crate) mod tools;
 mod topics;
+mod usage;
 mod watch;
 #[cfg(test)]
 #[path = "proactive_tests.rs"]
@@ -156,6 +157,42 @@ fn effective_config(conn: &Connection, mut cfg: Config) -> Result<Config> {
 fn error(e: anyhow::Error) -> String {
     format!("{e:#}")
 }
+fn load_item_sources(conn: &Connection, item_id: i64) -> Result<Vec<Value>> {
+    let mut stmt = conn.prepare(
+        "SELECT s.conversation_id, COALESCE(s.message_id, g.seq, 0), COALESCE(c.name,''), s.quote
+         FROM butler_proactive_source s
+         LEFT JOIN butler_chat_group_message g ON g.id = s.group_post_id
+         LEFT JOIN conversation c ON c.id = s.conversation_id
+         WHERE s.item_id = ?1
+         ORDER BY s.id ASC
+         LIMIT 12",
+    )?;
+    let rows = stmt
+        .query_map([item_id], |r| {
+            let cid: i64 = r.get(0)?;
+            let pos: i64 = r.get(1)?;
+            let title: String = r.get(2)?;
+            let raw_quote: String = r.get(3)?;
+            let safe_quote: String = if delta::sensitive(&raw_quote) {
+                String::new()
+            } else {
+                let mut clipped: String = raw_quote.trim().chars().take(80).collect();
+                if raw_quote.trim().chars().count() > 80 {
+                    clipped.push('…');
+                }
+                clipped
+            };
+            Ok(json!({
+                "conversation": cid,
+                "position": pos,
+                "title": title,
+                "quote": safe_quote,
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 #[tauri::command]
 pub async fn get_butler_proactive_card(
     app: AppHandle,
@@ -166,12 +203,35 @@ pub async fn get_butler_proactive_card(
     (||->Result<Value>{use rusqlite::OptionalExtension;
         let conn=connection(&app)?;
         let row=conn.query_row("SELECT i.id,i.revision,i.status,q.id,q.status,i.title,
-            CASE WHEN i.kind='proposal' AND q.fallback_reason IS NULL THEN i.detail END FROM butler_proactive_item i
+            CASE WHEN i.kind='proposal' AND q.fallback_reason IS NULL THEN i.detail END,
+            EXISTS(SELECT 1 FROM butler_proactive_acceptance a WHERE a.uuid=i.uuid AND a.message_id IS NOT NULL)
+            FROM butler_proactive_item i
             JOIN butler_proactive_delivery_queue q ON q.item_id=i.id AND q.message_id=?2 AND q.conversation_id=?3
-            WHERE i.uuid=?1",params![uuid,message,conversation],|r|Ok(json!({"item":r.get::<_,i64>(0)?,"revision":r.get::<_,i64>(1)?,
-                "state":r.get::<_,String>(2)?,"delivery":r.get::<_,Option<i64>>(3)?,"status":r.get::<_,Option<String>>(4)?,
-                "title":r.get::<_,String>(5)?,"reason":r.get::<_,Option<String>>(6)?}))).optional()?;
-        Ok(row.unwrap_or(Value::Null))
+            WHERE i.uuid=?1",params![uuid,message,conversation],|r|Ok((
+                r.get::<_,i64>(0)?,
+                r.get::<_,i64>(1)?,
+                r.get::<_,String>(2)?,
+                r.get::<_,Option<i64>>(3)?,
+                r.get::<_,Option<String>>(4)?,
+                r.get::<_,String>(5)?,
+                r.get::<_,Option<String>>(6)?,
+                r.get::<_,bool>(7)?,
+            ))).optional()?;
+        let Some((item_id, revision, state, delivery, status, title, reason, sent)) = row else {
+            return Ok(Value::Null);
+        };
+        let sources = load_item_sources(&conn, item_id)?;
+        Ok(json!({
+            "item": item_id,
+            "revision": revision,
+            "state": state,
+            "delivery": delivery,
+            "status": status,
+            "title": title,
+            "reason": reason,
+            "sent": sent,
+            "sources": sources,
+        }))
     })().map_err(error)
 }
 pub fn tick(app: AppHandle) {
@@ -259,11 +319,27 @@ pub async fn get_butler_proactive_center(app: AppHandle) -> Result<Value, String
             source_conversation_id,coalesce(source_message_id,(SELECT seq FROM butler_chat_group_message WHERE id=source_group_post_id),source_position),
             yearly,calendar_type,lead_days,tracking_summary
             FROM butler_proactive_item ORDER BY updated_at DESC,id DESC")?;
-        let items=items.query_map([],|r|Ok(json!({"id":r.get::<_,i64>(0)?,"kind":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,
+        let items=items.query_map([],|r|{
+            let item_id = r.get::<_,i64>(0)?;
+            Ok(json!({"id":item_id,"kind":r.get::<_,String>(1)?,"title":r.get::<_,String>(2)?,
             "detail":r.get::<_,String>(3)?,"status":r.get::<_,String>(4)?,"date":r.get::<_,Option<String>>(5)?,"next":r.get::<_,Option<String>>(6)?,
             "uuid":r.get::<_,String>(7)?,"revision":r.get::<_,i64>(8)?,"owner":r.get::<_,Option<i64>>(9)?,"instruction":r.get::<_,String>(10)?,
             "source":r.get::<_,i64>(11)?,"position":r.get::<_,i64>(12)?,"yearly":r.get::<_,bool>(13)?,
-            "calendar":r.get::<_,String>(14)?,"lead":r.get::<_,u32>(15)?,"tracking":r.get::<_,String>(16)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            "calendar":r.get::<_,String>(14)?,"lead":r.get::<_,u32>(15)?,"tracking":r.get::<_,String>(16)?}))
+        })?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let items: Vec<Value> = items
+            .into_iter()
+            .map(|mut item| {
+                if let Some(id) = item["id"].as_i64() {
+                    if let Ok(sources) = load_item_sources(&conn, id) {
+                        if !sources.is_empty() {
+                            item["sources"] = json!(sources);
+                        }
+                    }
+                }
+                item
+            })
+            .collect();
         let mut runs=conn.prepare("SELECT id,trigger_kind,status,summary,scanned,started_at,conversation_id,trace_json FROM butler_proactive_run ORDER BY started_at DESC LIMIT 30")?;
         let runs=runs.query_map([],|r|{
             let trace_raw: String = r.get::<_, Option<String>>(7)?.unwrap_or_else(|| "{}".into());
@@ -348,6 +424,7 @@ pub async fn update_butler_proactive_item(
     title: Option<String>,
     delivery_id: Option<i64>,
     timing: Option<ItemTiming>,
+    owner_assistant_id: Option<i64>,
 ) -> Result<(), String> {
     (||->Result<()>{let mut conn=connection(&app)?; let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (current,yearly):(i64,bool)=tx.query_row("SELECT revision,yearly FROM butler_proactive_item WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
@@ -356,14 +433,43 @@ pub async fn update_butler_proactive_item(
             "edit_proposal"=>{
                 let prompt=title.context("缺少执行指令")?;
                 ensure!(!prompt.trim().is_empty() && prompt.chars().count()<=4000 && !delta::sensitive(&prompt),"执行指令无效或含敏感信息");
-                let changed=tx.execute("UPDATE butler_proactive_item SET action_prompt=?2,revision=revision+1 WHERE id=?1
-                    AND kind='proposal' AND status='active' AND NOT EXISTS(SELECT 1 FROM butler_proactive_acceptance a
-                    WHERE a.uuid=butler_proactive_item.uuid AND a.status IN ('pending','sent'))",params![id,prompt.trim()])?;
+                if let Some(target_owner) = owner_assistant_id {
+                    ensure!(target_owner > 0, "目标助手无效");
+                    let assistant_db = crate::db::assistant_db::AssistantDatabase::new(&app)?;
+                    let llm_db = crate::db::llm_db::LLMDatabase::new(&app)?;
+                    let assistant = assistant_db.get_assistant(target_owner).context("目标助手不存在")?;
+                    if !crate::api::butler_api::is_butler_system_assistant(&assistant) {
+                        delivery::validate_contact_assistant(&assistant_db, &llm_db, target_owner)?;
+                    }
+                }
+                let changed = if let Some(target_owner) = owner_assistant_id {
+                    let assistant_db = crate::db::assistant_db::AssistantDatabase::new(&app)?;
+                    let is_chief = assistant_db
+                        .get_assistant(target_owner)
+                        .map(|a| crate::api::butler_api::is_butler_system_assistant(&a))
+                        .unwrap_or(false);
+                    let stored_owner: Option<i64> = if is_chief { None } else { Some(target_owner) };
+                    tx.execute("UPDATE butler_proactive_item SET action_prompt=?2,owner_assistant_id=?3,revision=revision+1,updated_at=unixepoch() WHERE id=?1
+                        AND kind='proposal' AND status='active' AND NOT EXISTS(SELECT 1 FROM butler_proactive_acceptance a
+                        WHERE a.uuid=butler_proactive_item.uuid AND a.status IN ('pending','sent'))",params![id,prompt.trim(),stored_owner])?
+                } else {
+                    tx.execute("UPDATE butler_proactive_item SET action_prompt=?2,revision=revision+1,updated_at=unixepoch() WHERE id=?1
+                        AND kind='proposal' AND status='active' AND NOT EXISTS(SELECT 1 FROM butler_proactive_acceptance a
+                        WHERE a.uuid=butler_proactive_item.uuid AND a.status IN ('pending','sent'))",params![id,prompt.trim()])?
+                };
                 ensure!(changed==1,"已派发或等待派发的建议无法编辑");
+            },
+            "resolve" => {
+                tx.execute("DELETE FROM butler_proactive_acceptance WHERE uuid=(SELECT uuid FROM butler_proactive_item WHERE id=?1) AND message_id IS NULL",[id])?;
+                tx.execute("UPDATE butler_proactive_item SET status='done',next_check_at=NULL,revision=revision+1,updated_at=unixepoch() WHERE id=?1 AND status='active'",[id])?;
+                tx.execute("UPDATE butler_proactive_delivery_queue SET status='cancelled' WHERE item_id=?1 AND status='queued'",[id])?;
+                if let Some(delivery) = delivery_id {
+                    tx.execute("UPDATE butler_proactive_delivery_queue SET status='acknowledged' WHERE id=?1 AND item_id=?2 AND status='delivered'", params![delivery, id])?;
+                }
             },
             "dismiss" => {
                 tx.execute("DELETE FROM butler_proactive_acceptance WHERE uuid=(SELECT uuid FROM butler_proactive_item WHERE id=?1) AND message_id IS NULL",[id])?;
-                tx.execute("UPDATE butler_proactive_item SET status='dismissed',revision=revision+1 WHERE id=?1",[id])?;
+                tx.execute("UPDATE butler_proactive_item SET status='dismissed',revision=revision+1,updated_at=unixepoch() WHERE id=?1",[id])?;
                 tx.execute("UPDATE butler_proactive_delivery_queue SET status='cancelled' WHERE item_id=?1 AND status='queued'",[id])?;
             },
             "rename"=>{let title=title.context("缺少事项标题")?;

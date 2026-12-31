@@ -86,6 +86,13 @@ pub fn is_proactive_only_agent_tool(tool_name: &str) -> bool {
     crate::proactive::tools::is_proactive_tool(tool_name)
 }
 
+/// Returns true if a tool is an internal background-only tool that should never be
+/// exposed in user-facing MCP lists, capability detail pages, or assistant MCP settings.
+pub fn is_hidden_internal_mcp_tool(command: Option<&str>, tool_name: &str) -> bool {
+    command.and_then(super::builtin_command_id).as_deref() == Some("agent")
+        && is_proactive_only_agent_tool(tool_name)
+}
+
 /// Tools whose dispatcher requires a Butler chat (main, contact, task or group member).
 pub(crate) fn requires_butler_chat(tool_name: &str) -> bool {
     BUTLER_ONLY_AGENT_TOOLS.contains(&tool_name)

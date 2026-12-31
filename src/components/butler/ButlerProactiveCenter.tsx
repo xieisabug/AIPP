@@ -242,15 +242,33 @@ export default function ButlerProactiveCenter({ open, onOpenChange, enabled }: {
                     {itemTiming(i) && <p className="text-xs text-muted-foreground">{itemTiming(i)}</p>}
                 </div>
                 <div className="flex shrink-0 items-center">
-                    {i.position > 0 && <Button size="sm" variant="ghost" onClick={() => showConversation(i.source, i.position)}>查看原话</Button>}
+                    {i.position > 0 && !(i.sources && i.sources.length > 1) && <Button size="sm" variant="ghost" onClick={() => showConversation(i.source, i.position)}>查看原话</Button>}
                     {i.status === "active" && <>
                         <Button size="sm" variant="ghost" onClick={() => setEditing(i)}>编辑</Button>
+                        <Button size="sm" variant="ghost" disabled={busy}
+                            onClick={() => void work(() => changeItem(i.id, i.revision, "resolve"), "已标记为已解决")}>已解决</Button>
                         <Button size="sm" variant="ghost" disabled={busy}
                             onClick={() => void work(() => changeItem(i.id, i.revision, "dismiss"), "已不再跟进")}>不再跟进</Button>
                     </>}
                 </div>
             </div>}
         {i.tracking && <p className="whitespace-pre-wrap text-muted-foreground">{i.tracking}</p>}
+        {i.sources && i.sources.length > 1 && <details className="group text-xs">
+            <summary className="cursor-pointer text-muted-foreground hover:text-foreground">相关依据（{i.sources.length}）</summary>
+            <ul className="mt-1.5 space-y-1 rounded-md bg-muted/40 p-2">
+                {i.sources.map((s, idx) => (
+                    <li key={`${s.conversation}-${s.position}-${idx}`} className="flex items-start justify-between gap-2">
+                        <span className="min-w-0 flex-1 text-muted-foreground">
+                            {s.title ? `${s.title}：` : `会话 #${s.conversation}：`}{s.quote || "查看原始记录"}
+                        </span>
+                        <Button size="sm" variant="ghost" className="h-5 shrink-0 px-1.5 text-xs"
+                            onClick={() => showConversation(s.conversation, s.position)}>
+                            跳转
+                        </Button>
+                    </li>
+                ))}
+            </ul>
+        </details>}
         {i.detail && <details className="group">
             <summary className="cursor-pointer text-muted-foreground hover:text-foreground">{i.kind === "prep_topic" ? "查看预研简报" : "事项详情"}</summary>
             <p className="mt-1.5 whitespace-pre-wrap rounded-md bg-muted/40 p-3">{i.detail}</p>

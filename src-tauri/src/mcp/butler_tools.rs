@@ -329,6 +329,7 @@ pub fn prepare_proactive_run_tools(
             crate::proactive::tools::TOOL_READ_THREAD,
             crate::proactive::tools::TOOL_LIST_ASSISTANTS,
             crate::proactive::tools::TOOL_SEARCH_HISTORY,
+            crate::proactive::tools::TOOL_USAGE_STATS,
             crate::proactive::tools::TOOL_WATCH,
             crate::proactive::tools::TOOL_MEMORY,
             crate::proactive::tools::TOOL_TRACK,

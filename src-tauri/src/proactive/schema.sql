@@ -160,3 +160,13 @@ CREATE TABLE IF NOT EXISTS butler_proactive_watch_notice (
     snapshot_hash BLOB NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_proactive_watch_notice ON butler_proactive_watch_notice(watch_uuid);
+
+-- 跨会话汇总型建议（用量异常、可沉淀 Skill 等）的模式去重与状态指纹。
+CREATE TABLE IF NOT EXISTS butler_proactive_pattern_notice (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id INTEGER NOT NULL UNIQUE REFERENCES butler_proactive_item(id) ON DELETE CASCADE,
+    pattern_key TEXT NOT NULL,
+    state_fingerprint TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_pattern_key ON butler_proactive_pattern_notice(pattern_key, created_at DESC);

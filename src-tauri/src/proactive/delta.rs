@@ -188,19 +188,32 @@ pub fn pending(conn: &Connection, config: &Config, deep: bool) -> Result<(usize,
 }
 
 pub(super) fn advance(conn: &Connection, rows: &[Source], tier: RunTier) -> Result<()> {
+    advance_with_mode(conn, rows, tier, false)
+}
+
+pub(super) fn advance_with_mode(
+    conn: &Connection,
+    rows: &[Source],
+    tier: RunTier,
+    read_from_digest_cursor: bool,
+) -> Result<()> {
     // read 按会话、位置排序，每个会话的最后一个片段就是本批读到的边界。
     for thread in rows.chunk_by(|a, b| a.conversation == b.conversation) {
         let row = &thread[thread.len() - 1];
-        let deep = match tier {
-            RunTier::LightOnly => false,
-            RunTier::DeepOnly => true,
-            // 升级沿用轻巡检的输入。两个起点相同时，这批内容才与此前的深度复盘连续。
-            RunTier::Escalated => conn.query_row(
-                "SELECT NOT EXISTS(SELECT 1 FROM butler_proactive_cursor WHERE conversation_id=?1
-                 AND (pulse_position!=digest_position OR pulse_offset!=digest_offset))",
-                [row.conversation],
-                |r| r.get::<_, bool>(0),
-            )?,
+        let deep = if read_from_digest_cursor {
+            true
+        } else {
+            match tier {
+                RunTier::LightOnly => false,
+                RunTier::DeepOnly => true,
+                // 升级沿用轻巡检的输入。两个起点相同时，这批内容才与此前的深度复盘连续。
+                RunTier::Escalated => conn.query_row(
+                    "SELECT NOT EXISTS(SELECT 1 FROM butler_proactive_cursor WHERE conversation_id=?1
+                     AND (pulse_position!=digest_position OR pulse_offset!=digest_offset))",
+                    [row.conversation],
+                    |r| r.get::<_, bool>(0),
+                )?,
+            }
         };
         for prefix in if deep { &["pulse", "digest"][..] } else { &["pulse"][..] } {
             let pos = format!("{prefix}_position");
@@ -263,7 +276,7 @@ fn sanitize_text(raw: &str, max_chars: usize) -> String {
 
 /// 授权扫描范围内的会话过滤条件（含 butler_task 独立任务；开启定时任务范围时含 scheduled_run 运行会话）。
 /// 参数占位符：?1=private_chats, ?2=normal_chats, ?3=groups, ?4=scheduled_tasks
-const BROWSE_SCOPE_SQL: &str = "((?1 AND (c.conversation_kind IN ('butler_contact','butler_task')
+pub(super) const BROWSE_SCOPE_SQL: &str = "((?1 AND (c.conversation_kind IN ('butler_contact','butler_task')
     OR (c.conversation_kind='butler_main' AND c.id IN (SELECT butler_conversation_id FROM butler_main_state))))
     OR (?2 AND c.conversation_kind='normal' AND c.is_hidden_from_normal_chat_list=0)
     OR (?3 AND c.conversation_kind='butler_group')

@@ -1351,6 +1351,12 @@ pub async fn get_assistant_mcp_servers_with_tools(
         .map(|(server_id, server_name, server_command, server_is_enabled, tools_data)| {
             let tools = tools_data
                 .into_iter()
+                .filter(|(_, tool_name, _, _, _, _)| {
+                    !crate::mcp::builtin_mcp::templates::is_hidden_internal_mcp_tool(
+                        server_command.as_deref(),
+                        tool_name,
+                    )
+                })
                 .map(
                     |(
                         tool_id,

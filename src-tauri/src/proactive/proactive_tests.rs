@@ -673,7 +673,7 @@ fn test_proactive_scheduled_tasks_scope_and_pull_inspection() {
     assert!(prompt::system_prompt(&cfg_on, "digest", true).contains("dirty_memory_scopes"));
     assert!(!prompt::system_prompt(&cfg_on, "digest", false).contains("dirty_memory_scopes"));
 
-    // user_input 不再推送 existing_schedules
+    // user_input 不再推送 existing_schedules，无异常时也不注入 usage_anomalies
     let input = prompt::user_input(
         chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap(),
         "digest",
@@ -687,8 +687,10 @@ fn test_proactive_scheduled_tasks_scope_and_pull_inspection() {
         &[],
         &[],
         None,
+        None,
     );
     assert!(!input.contains("existing_schedules"));
+    assert!(!input.contains("usage_anomalies"));
 }
 
 #[test]
@@ -812,4 +814,207 @@ fn native_escalation_is_only_offered_to_the_active_scout() {
     runner::attach_deep_session(&db, "scout", 11).unwrap();
     assert!(!super::running_scout(&db, 10).unwrap());
     assert!(!super::running_scout(&db, 11).unwrap());
+}
+
+#[test]
+fn test_hidden_internal_mcp_tool_filters_all_proactive_tools() {
+    use crate::mcp::builtin_mcp::templates::is_hidden_internal_mcp_tool;
+    for def in tools::definitions() {
+        assert!(
+            is_hidden_internal_mcp_tool(Some("aipp:agent"), &def.name),
+            "proactive tool {} must be hidden from user MCP lists",
+            def.name
+        );
+        assert!(
+            !is_hidden_internal_mcp_tool(Some("custom:server"), &def.name),
+            "non-agent server tool should not be filtered"
+        );
+    }
+    assert!(is_hidden_internal_mcp_tool(Some("aipp:agent"), tools::TOOL_USAGE_STATS));
+    assert!(!is_hidden_internal_mcp_tool(Some("aipp:agent"), "schedule_task"));
+    assert!(!is_hidden_internal_mcp_tool(Some("aipp:agent"), "load_skill"));
+}
+
+#[test]
+fn test_usage_prescreen_detects_anomalies_respects_scope_and_marks_unknown() {
+    let db = db();
+    let mcp = Connection::open_in_memory().unwrap();
+    mcp.execute_batch(
+        "CREATE TABLE mcp_tool_call(
+            id INTEGER PRIMARY KEY,
+            conversation_id INTEGER NOT NULL,
+            server_name TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            status TEXT NOT NULL,
+            error TEXT,
+            created_time TEXT DEFAULT CURRENT_TIMESTAMP
+        );",
+    )
+    .unwrap();
+    db.execute_batch(
+        "DELETE FROM message;
+        DROP TABLE scheduled_task;
+        CREATE TABLE scheduled_task(
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            assistant_id INTEGER NOT NULL,
+            consecutive_failures INTEGER NOT NULL DEFAULT 0,
+            is_enabled INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE scheduled_task_run(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id INTEGER NOT NULL,
+            run_id TEXT NOT NULL,
+            status TEXT NOT NULL,
+            notify INTEGER NOT NULL DEFAULT 0,
+            conversation_id INTEGER,
+            started_time TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE scheduled_task_run_outcome(
+            run_id TEXT PRIMARY KEY,
+            outcome_json TEXT NOT NULL
+        );",
+    )
+    .unwrap();
+
+    // 授权私聊（高消耗 + 未知 Token 消息）与未授权普通聊天（超大消耗，绝不能被统计）
+    db.execute_batch(
+        "INSERT INTO conversation(id,name,assistant_id,conversation_kind,is_hidden_from_normal_chat_list) VALUES
+            (100,'开发助手',7,'butler_contact',0),
+            (200,'私密普通聊',8,'normal',0),
+            (300,'定时任务运行',7,'scheduled_run',1);
+         INSERT INTO message(id,conversation_id,message_type,content,llm_model_name,token_count,input_token_count,output_token_count,created_time) VALUES
+            (101,100,'response','r1','gpt-5',45000,40000,5000,datetime('now','-1 hour')),
+            (102,100,'response','r2','gpt-5',20000,18000,2000,datetime('now','-30 minutes')),
+            (103,100,'response','r3','gpt-5',22000,20000,2000,datetime('now','-10 minutes')),
+            (104,100,'response','native-agent-reply','claude-code',0,0,0,datetime('now','-5 minutes')),
+            (201,200,'response','secret-huge','gpt-5',999000,900000,99000,datetime('now','-10 minutes'));
+         INSERT INTO scheduled_task(id,name,assistant_id,consecutive_failures,is_enabled) VALUES(1,'高频巡检',7,0,1);
+         INSERT INTO scheduled_task_run(task_id,run_id,status,notify,conversation_id,started_time) VALUES
+            (1,'r1','completed',0,300,datetime('now','-4 hours')),
+            (1,'r2','completed',0,300,datetime('now','-3 hours')),
+            (1,'r3','completed',0,300,datetime('now','-2 hours')),
+            (1,'r4','completed',0,300,datetime('now','-1 hours'));",
+    )
+    .unwrap();
+    mcp.execute_batch(
+        "INSERT INTO mcp_tool_call(id,conversation_id,server_name,tool_name,status,error,created_time) VALUES
+            (1,100,'playwright','browser_click','failed','timeout waiting selector',datetime('now','-20 minutes')),
+            (2,100,'playwright','browser_click','failed','timeout waiting selector',datetime('now','-18 minutes')),
+            (3,100,'playwright','browser_click','failed','timeout waiting selector',datetime('now','-15 minutes')),
+            (4,200,'secret_srv','secret_tool','failed','should never leak',datetime('now','-10 minutes')),
+            (5,200,'secret_srv','secret_tool','failed','should never leak',datetime('now','-9 minutes')),
+            (6,200,'secret_srv','secret_tool','failed','should never leak',datetime('now','-8 minutes'));",
+    )
+    .unwrap();
+
+    let cfg = Config {
+        private_chats: true,
+        normal_chats: false,
+        groups: true,
+        scheduled_tasks: true,
+        ..Config::default()
+    };
+    let names = std::collections::HashMap::from([(7, "开发助手".to_string())]);
+    let now_ts = chrono::Utc::now().timestamp();
+    let report = super::usage::prescreen(&db, &mcp, &cfg, &names, 7, now_ts).unwrap();
+
+    assert!(report.has_anomalies);
+    // 未授权的普通聊(200) 999000 tokens 绝不计入统计，也不出现于异常
+    assert_eq!(report.coverage.total_messages, 4);
+    assert_eq!(report.coverage.measured_messages, 3);
+    assert_eq!(report.coverage.unknown_messages, 1);
+    assert_eq!(report.coverage.total_tokens, 87_000);
+    assert_eq!(report.high_token_conversations.len(), 1);
+    assert_eq!(report.high_token_conversations[0].conversation_id, 100);
+    assert_eq!(report.high_token_conversations[0].unknown_turns, 1);
+    assert_eq!(report.high_token_conversations[0].repeated_heavy_turns, 3);
+
+    // 工具报错仅包含授权会话 100，不包含未授权会话 200
+    assert_eq!(report.tool_failure_hotspots.len(), 1);
+    assert_eq!(report.tool_failure_hotspots[0].conversation_id, 100);
+    assert_eq!(report.tool_failure_hotspots[0].failed_calls, 3);
+
+    // 定时任务高频无产出空转命中，且缺失 Token 计为 unknown_token_runs
+    assert_eq!(report.scheduled_task_inefficiencies.len(), 1);
+    assert_eq!(report.scheduled_task_inefficiencies[0].task_id, 1);
+    assert_eq!(report.scheduled_task_inefficiencies[0].unknown_token_runs, 4);
+
+    // 干净环境下无异常 -> has_anomalies 为 false（零 AI 消耗）
+    let clean_db = super::tests::db();
+    let empty_mcp = Connection::open_in_memory().unwrap();
+    let clean = super::usage::prescreen(&clean_db, &empty_mcp, &cfg, &names, 7, now_ts).unwrap();
+    assert!(!clean.has_anomalies);
+}
+
+#[test]
+fn test_pattern_notice_dedup_and_skill_high_threshold() {
+    let mut db = db();
+    db.execute(
+        "INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at,trace_json)
+         VALUES('run-skill','digest','running',50,1000,'{}')",
+        [],
+    )
+    .unwrap();
+
+    // Skill 模式少于 3 条不同来源：硬门槛直接报错拒绝
+    let err = tools::check_pattern_notice(&db, 50, "skill:release-check", "v1", 2, 1000).unwrap_err();
+    assert!(err.to_string().contains("至少需提供 3 条"));
+
+    // 达到 3 条不同来源：通过
+    assert!(tools::check_pattern_notice(&db, 50, "skill:release-check", "v1", 3, 1000)
+        .unwrap()
+        .is_none());
+
+    // 绑定第 1 条 Skill 建议
+    db.execute(
+        "INSERT INTO butler_proactive_item(id,uuid,kind,title,source_conversation_id,updated_at)
+         VALUES(1,'u-skill-1','proposal','沉淀发版检查 Skill',10,1000)",
+        [],
+    )
+    .unwrap();
+    {
+        let tx = db.transaction().unwrap();
+        tools::bind_pattern_notice(&tx, 50, 1, "skill:release-check", "v1", 1000).unwrap();
+        tx.commit().unwrap();
+    }
+
+    // 同一轮次内尝试提第 2 条不同 Skill 建议：单次上限 1 条直接拦截
+    let capped = tools::check_pattern_notice(&db, 50, "skill:another-workflow", "v1", 3, 1000)
+        .unwrap();
+    assert!(capped.as_deref().is_some_and(|r| r.contains("单次上限 1 条")));
+
+    // 新一轮次：原建议仍 active -> 防重拦截
+    db.execute(
+        "INSERT INTO butler_proactive_run(id,trigger_kind,status,conversation_id,started_at,trace_json)
+         VALUES('run-next','digest','running',51,2000,'{}')",
+        [],
+    )
+    .unwrap();
+    assert!(tools::check_pattern_notice(&db, 51, "skill:release-check", "v1", 3, 2000)
+        .unwrap()
+        .is_some());
+
+    // 标记已解决（done）后，状态指纹未变 -> 仍跳过不重复提醒
+    db.execute("UPDATE butler_proactive_item SET status='done' WHERE id=1", []).unwrap();
+    assert!(tools::check_pattern_notice(&db, 51, "skill:release-check", "v1", 3, 2000)
+        .unwrap()
+        .is_some());
+
+    // 状态指纹发生实质变化 -> 允许再次提议
+    assert!(tools::check_pattern_notice(&db, 51, "skill:release-check", "v2-more-cases", 4, 2000)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn test_digest_light_cursor_advances_both_watermarks() {
+    let db = db();
+    let cfg = Config::default();
+    let rows = delta::read(&db, &cfg, true).unwrap();
+    assert!(!rows.is_empty());
+    delta::advance_with_mode(&db, &rows, RunTier::LightOnly, true).unwrap();
+    // 每日复盘轻模型收工后，digest 水位线也已推进，避免重复扫描
+    assert!(delta::read(&db, &cfg, true).unwrap().is_empty());
+    assert!(delta::read(&db, &cfg, false).unwrap().is_empty());
 }
