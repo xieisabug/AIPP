@@ -166,7 +166,12 @@ impl Ticket {
 }
 
 pub enum Request {
-    Locate { point: [i32; 2], expected_click: Option<String> },
+    Locate {
+        point: [i32; 2],
+        expected_click: Option<String>,
+        #[cfg(target_os = "macos")]
+        focus_window: Option<isize>,
+    },
     Act(Action),
 }
 

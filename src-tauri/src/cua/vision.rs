@@ -39,6 +39,11 @@ use tokio_util::sync::CancellationToken;
 const RESPONSE_BYTES: usize = super::TEXT_BYTES;
 const VISION_TIMEOUT: Duration = Duration::from_secs(35);
 const PINNED_FEEDBACK: &str = "动态画面已按本轮截图执行一次，其余步骤未执行。先核对新画面，不要重复提交。";
+const RECHECK_FEEDBACK: &str = "上次点击效果待确认，本批后续点击及其余步骤未执行。请按新截图重新判断。";
+
+fn needs_click_review(recheck: bool, kind: Kind) -> bool {
+    recheck && matches!(kind, Kind::Click | Kind::DoubleClick)
+}
 
 #[derive(Clone, Debug, serde::Serialize, PartialEq)]
 pub struct VisionModel {
@@ -429,7 +434,7 @@ pub(crate) fn extract_json(raw: &str) -> Option<serde_json::Value> {
 }
 
 async fn screen_context(source: &Source, frame: &Arc<Frame>) -> Result<(String, String), String> {
-    prepare_screen(source, frame, None).await.map(|(jpeg, ui, _)| (jpeg, ui))
+    prepare_screen(source, frame, None, true).await.map(|(jpeg, ui, _)| (jpeg, ui))
 }
 
 // The native capture intentionally excludes our transparent overlay. Ask only
@@ -458,14 +463,13 @@ async fn drawing_preview(app: &AppHandle, version: Version, frame: &Arc<Frame>, 
 
 // Full detail for reading, drawing and final verification. Planning may request
 // the same native resolution at any time without changing the input transform.
-async fn prepare_screen(source: &Source, frame: &Arc<Frame>, goal: Option<&str>) -> Result<(String, String, Option<ControlSnapshot>), String> {
+async fn prepare_screen(source: &Source, frame: &Arc<Frame>, goal: Option<&str>, original: bool) -> Result<(String, String, Option<ControlSnapshot>), String> {
     let bounds = frame.transform.bounds;
     let source = source.clone();
     let frame = frame.clone();
-    let compact = goal.is_some();
     let goal = goal.map(str::to_owned);
     let (jpeg, ui) = tokio::join!(
-        tokio::task::spawn_blocking(move || if compact { frame.planning_jpeg() } else { frame.jpeg().map(str::to_owned) }),
+        tokio::task::spawn_blocking(move || if original { frame.jpeg().map(str::to_owned) } else { frame.planning_jpeg() }),
         tokio::task::spawn_blocking(move || match goal {
             Some(goal) => ui_tree::planning_summary(&source, bounds, &goal),
             None => (ui_tree::summarize(&source, bounds), None),
@@ -1079,7 +1083,7 @@ fn operate_prompt() -> String {
     let platform = if cfg!(target_os = "linux") {
         "\n当前为 X11。只共享主屏，不可切屏。只能操作前台应用可识别的辅助功能控件，支持点击、聚焦、空文本框写入。"
     } else if cfg!(target_os = "macos") {
-        "\n当前为 macOS。即使没有列出控件，也可根据当前截图在可见应用窗口内按坐标点击、悬停、滚动和拖动。不要猜测控件名。支持向可编辑文本框输入文字，常用 Ctrl 快捷键会映射为 Command，按键需核实焦点。"
+        "\n当前为 macOS。即使没有列出控件，也可根据当前截图在可见应用窗口内按坐标点击、悬停、滚动、拖动和输入。不要猜测控件名。已点击输入框或已选中文字时直接 type \"文字\"，不要重复点击；尚未聚焦时可用 type X Y \"文字\"。常用 Ctrl 快捷键会映射为 Command，按键需核实焦点。"
     } else { "" };
     format!("{OPERATE_PROMPT}\n仅绘图时以 annotate 开头，后续行遵守以下格式。重画时保留原主题，除非用户要求换主题。\n{grammar}{platform}")
 }
@@ -1120,7 +1124,8 @@ done "简短结果"           # 已看到整个目标完成才结束。若本轮
 1. 可以一次连续输出多条确定动作，如点输入框→输入→按回车，无需每步停顿。
 2. 需要看到新页面后再决定的步骤，先到此为止，下轮会给你新截图。
 3. 若上一步返回失败，立即根据原因调整策略（换坐标、先点击聚焦、先滚动等），不要原地死循环。
-4. 浏览器视频没有可读控件时，优先按截图中明确可见的播放按钮坐标点击一次，再核对播放状态。不能只凭缺少控件或输入失败断言内容受保护；操作结果不确定时先看新画面，不重复点击。"#;
+4. 浏览器视频没有可读控件时，优先按截图中明确可见的播放按钮坐标点击一次，再核对播放状态。不能只凭缺少控件或输入失败断言内容受保护；操作结果不确定时先看新画面，不重复点击。
+5. 勾选或取消勾选前先看当前状态。复选框等小目标只单击一次，尽量附上准确控件名；看不清先用 detail。若未命中，核对新截图，可改点同一行紧邻方框且明确关联的标签文字中心。已提交不代表已勾选，确认状态前不要再次点击或提交表单。"#;
 
 /// 3. Fast, self-healing, Freefall-style streaming multi-step desktop execution loop.
 pub async fn operate_screen(
@@ -1163,6 +1168,7 @@ pub async fn operate_screen(
     let mut compare = None;
     let mut number = 0;
     let mut full_detail = false;
+    let mut recheck_click = false;
     let mut progress = Progress::default();
     let mut observations: VecDeque<ControlSnapshot> = VecDeque::new();
     let mut empty_turns: usize = 0;
@@ -1183,19 +1189,22 @@ pub async fn operate_screen(
         };
         let hovering = hover.is_some();
         let frame = hover.unwrap_or(current);
+        let click_detail = std::mem::take(&mut recheck_click);
+        let original = full_detail || click_detail;
         let goal = (!full_detail).then_some(instruction.as_str());
         let started = std::time::Instant::now();
         let composited = drawing_preview(&app, version, &frame, shapes.len()).await;
         let model_frame = composited.as_ref().unwrap_or(&frame);
-        let (context, mut focus) = tokio::join!(prepare_screen(&source, model_frame, goal), tools::Focus::read(&source));
+        let (context, mut focus) = tokio::join!(prepare_screen(&source, model_frame, goal, original), tools::Focus::read(&source));
         if pending.is_cancelled() { return Err("标注已清除，请重新查看画面".into()); }
         let (jpeg_b64, ui, controls) = context?;
         diag::record(version, "screen_prepared", &[
             ("elapsed_ms", started.elapsed().as_millis() as u64),
             ("overlay_preview", composited.is_some() as u64),
-            ("full_detail", full_detail as u64), ("ui_chars", ui.chars().count() as u64),
+            ("full_detail", original as u64), ("click_detail", click_detail as u64),
+            ("ui_chars", ui.chars().count() as u64),
         ]);
-        let detail = if full_detail { "原图" } else { "精简图" };
+        let detail = if original { "原图" } else { "精简图" };
         let changes = control_changes(&observations, controls.as_ref());
         let overlay = if shapes.is_empty() { String::new() } else {
             let visibility = if composited.is_some() { "已合入截图，仅看标注，不可点击标注" } else { "截图不含标注，以下为图形数据" };
@@ -1226,6 +1235,7 @@ pub async fn operate_screen(
         let mut motion = tools::Motion { previous: last_change.take(), ..Default::default() };
         let mut attempt = (cfg!(any(windows, target_os = "macos")) && !hovering).then_some(&mut motion);
         let stream_attempt = &mut attempt;
+        let stream_recheck = &mut recheck_click;
 
         // Run LLM streaming and line-by-line action execution concurrently!
         // Replan from a fresh frame once a batch becomes stale. Keep per-action
@@ -1359,6 +1369,10 @@ pub async fn operate_screen(
                             }
                         }
                         DslCommand::Act { kind, point, to, target, to_target, value } => {
+                            if needs_click_review(*stream_recheck, kind) {
+                                logs.push(RECHECK_FEEDBACK.into());
+                                break;
+                            }
                             let map = cur_frame.transform;
                             let px = match point {
                                 Some(p) => match map.norm_point(p) {
@@ -1384,18 +1398,14 @@ pub async fn operate_screen(
                                     to: to_px,
                                 },
                             };
-                            // Short settle between batched steps; slightly longer after clicks/enter so UI updates.
-                            let settle_ms = match kind {
-                                Kind::Type | Kind::Move | Kind::Focus => 120,
-                                _ => 380,
-                            };
-                            match execution::apply_step(&app_for_exec, &worker_for_exec, version, plan_frame.clone(), spec,
-                                settle_ms, stream_attempt.take()).await {
-                                Ok((desc, next, pinned)) => {
-                                    cur_frame = next;
+                            match execution::apply_step(&app_for_exec, &worker_for_exec, version, plan_frame.clone(), &cur_frame, spec,
+                                stream_attempt.take()).await {
+                                Ok(step) => {
+                                    cur_frame = step.next;
+                                    *stream_recheck = step.recheck_click;
                                     executed_cmds.push(line.clone());
-                                    logs.push(format!("成功：{desc}"));
-                                    if pinned {
+                                    logs.push(step.feedback);
+                                    if step.pinned {
                                         logs.push(PINNED_FEEDBACK.into());
                                         break;
                                     }
@@ -1518,9 +1528,18 @@ pub async fn operate_screen(
                             logs.push(format!("等待 {ms}ms 完成"));
                         }
                         DslCommand::Act { kind, point, to, target, to_target, value } => {
+                            if needs_click_review(recheck_click, kind) {
+                                logs.push(RECHECK_FEEDBACK.into());
+                                break;
+                            }
                             let map = cur_frame.transform;
                             let px = point.and_then(|p| map.norm_point(p));
+                            if point.is_some() && px.is_none() {
+                                logs.push("失败：坐标超出共享画面范围，尚未操作".into());
+                                break;
+                            }
                             let to_px = to.and_then(|p| map.norm_point(p));
+                            let signature = format!("{kind:?}:{point:?}:{to:?}:{target:?}:{to_target:?}:{value:?}");
                             let spec = ActSpec {
                                 focus,
                                 target,
@@ -1528,12 +1547,13 @@ pub async fn operate_screen(
                                 point: px,
                                 action: Action { target_id: String::new(), kind, value, to: to_px },
                             };
-                            match execution::apply_step(&app, &worker, version, frame.clone(), spec, 380, attempt.take()).await {
-                                Ok((desc, next, pinned)) => {
-                                    cur_frame = next;
-                                    executed_cmds.push(desc.clone());
-                                    logs.push(format!("成功：{desc}"));
-                                    if pinned {
+                            match execution::apply_step(&app, &worker, version, frame.clone(), &cur_frame, spec, attempt.take()).await {
+                                Ok(step) => {
+                                    cur_frame = step.next;
+                                    recheck_click = step.recheck_click;
+                                    executed_cmds.push(signature);
+                                    logs.push(step.feedback);
+                                    if step.pinned {
                                         logs.push(PINNED_FEEDBACK.into());
                                         break;
                                     }

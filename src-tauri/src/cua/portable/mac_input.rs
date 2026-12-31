@@ -3,12 +3,13 @@ use crate::cua::{
     action::{target_matches, valid_args, Action, Kind, Reply, Request, Surface, Ticket},
     diagnostics, session::Version,
 };
-use core_graphics::geometry::CGRect;
 use core_foundation::array::CFArrayRef;
 use tokio::{sync::oneshot, time::sleep};
 
 #[path = "mac_pointer.rs"]
 mod pointer;
+#[path = "mac_typing.rs"]
+mod typing;
 
 unsafe extern "C" {
     fn aipp_cua_hit(x: i32, y: i32, overlay: u32, pid: *mut i32, id: *mut u32, bounds: *mut CGRect) -> bool;
@@ -34,6 +35,10 @@ pub(super) struct Window {
 }
 
 impl Window {
+    fn identity(&self) -> isize {
+        ((self.pid as isize) << 32) | self.id as isize
+    }
+
     fn hit(backend: &Backend, point: Point) -> Result<Self, Reply> {
         Self::at(&backend.app, &backend.display, point)
     }
@@ -167,6 +172,7 @@ pub(super) struct Target {
     app: CFType,
     ax_window: Option<CFType>,
     control: Option<Control>,
+    implicit: bool,
 }
 
 impl Target {
@@ -179,26 +185,36 @@ impl Target {
         {
             return Err(CHANGED);
         }
+        if self.implicit && !matches!(action.kind, Kind::Type | Kind::Key) { return Err(CHANGED); }
         if let Some(control) = &self.control {
+            if self.implicit && container(&control.role) && self.window.kind.is_none() {
+                return typing::window_in_scope(self.window, bounds);
+            }
             if !control.rect.is_some_and(|[left, top, width, height]| {
                 width > 0 && height > 0 && bounds.contains(left, top)
                     && bounds.contains(left.saturating_add(width - 1), top.saturating_add(height - 1))
             }) {
                 return Err(Reply::Rejected("控件不在共享范围内"));
             }
-        } else if action.kind == Kind::Type || (action.kind == Kind::Key && self.ax_window.is_none()) {
-            return Err(Reply::Rejected("无法核对键盘目标，请先点击输入控件"));
+        } else if matches!(action.kind, Kind::Type | Kind::Key) {
+            if self.window.kind.is_some() { return Err(UNVERIFIED); }
+            typing::window_in_scope(self.window, bounds)?;
         }
         Ok(())
     }
 
-    async fn locate(backend: &Backend, point: Point, expected: Option<&str>, gate: &Gate<'_>) -> Result<Self, Reply> {
-        optional_focus(focus(&backend.root)).map_err(|issue| Reply::Rejected(issue.reason()))?;
+    async fn locate(backend: &Backend, point: Point, expected: Option<&str>, focus_window: Option<isize>, gate: &Gate<'_>) -> Result<Self, Reply> {
+        let current = optional_focus(focus(&backend.root)).map_err(|issue| Reply::Rejected(issue.reason()))?;
         let window = Window::hit(backend, point)?;
         let raw = unsafe { AXUIElementCreateApplication(window.pid) };
         if raw.is_null() { return Err(CHANGED); }
         let app = unsafe { CFType::wrap_under_create_rule(raw) };
-        let Hit { owner, mut control } = hit_control(&app, window, point)?;
+        let Hit { owner, mut control } = if let Some(planned) = focus_window {
+            if planned == 0 || planned != window.identity() || expected.is_some() { return Err(UNVERIFIED); }
+            typing::focused_hit(current.as_ref(), window)?
+        } else {
+            hit_control(&app, window, point)?
+        };
         let ax_window = owner.or_else(|| window.unique_window(&app).ok());
         if let Some(expected) = expected {
             for delay in [35, 65, 100] {
@@ -219,7 +235,7 @@ impl Target {
         diagnostics::record(version, "mac_target", &[("ax_control", control.is_some() as u64)]);
         Ok(Self {
             id: uuid::Uuid::new_v4().to_string(), version, created: Instant::now(),
-            point, window, app, ax_window, control,
+            point, window, app, ax_window, control, implicit: focus_window.is_some(),
         })
     }
 
@@ -227,7 +243,11 @@ impl Target {
         gate.check(foreground)?;
         let current = optional_focus(focus(&backend.root)).map_err(|issue| Reply::Rejected(issue.reason()))?;
         if foreground && !self.frontmost(current.as_ref()) { return Err(UNVERIFIED); }
-        let hit = hit_control(&self.app, self.window, self.point)?;
+        let hit = if self.implicit {
+            typing::focused_hit(current.as_ref(), self.window)?
+        } else {
+            hit_control(&self.app, self.window, self.point)?
+        };
         if (self.control.is_none() && self.created.elapsed() > Duration::from_secs(18))
             || hit.control != self.control || (hit.owner.is_some() && hit.owner != self.ax_window)
             || Window::hit(backend, self.point)? != self.window
@@ -248,8 +268,8 @@ impl Target {
                 if !self.window.matches(&window) { return false; }
             }
         }
-        self.window.kind.is_none() && self.control.is_none()
-            && front_window() == ((self.window.pid as isize) << 32 | self.window.id as isize)
+        self.window.kind.is_none() && (self.control.is_none() || self.implicit)
+            && front_window() == self.window.identity()
     }
 
     async fn activate(&self, backend: &Backend, gate: &Gate<'_>, current: Option<&Focus>) -> Result<(), Reply> {
@@ -288,12 +308,15 @@ impl Target {
     async fn act(&self, backend: &mut Backend, action: Action, gate: &Gate<'_>,
         publish: impl FnOnce(Snapshot, Instant)) -> Result<Reply, Reply> {
         self.validate(&action, gate.ticket)?;
+        if matches!(action.kind, Kind::Type | Kind::Key) { typing::check_secure(&backend.app)?; }
         let current = self.verify(backend, gate, false)?;
         if let Some(control) = &self.control {
             let object = &control.object;
-            if action.kind == Kind::Type && editable(&control.role) && text(object, "AXValue").as_deref() == Some("") {
+            if action.kind == Kind::Type && typing::native_edit(control, self.ax_window.as_ref())
+                && text(object, "AXValue").as_deref() == Some("") {
                 let value = CFString::new(action.value.as_deref().unwrap_or_default());
                 gate.check(false)?;
+                diagnostics::record(self.version, "mac_ax_type", &[]);
                 match set(object, "AXValue", value.as_CFType()) {
                     0 => return Ok(APPLIED),
                     ATTRIBUTE_UNSUPPORTED | NOT_IMPLEMENTED => {}
@@ -309,36 +332,10 @@ impl Target {
         if pointer::scroll(action.kind).is_some() && self.window.kind.is_none() {
             return pointer::send(self, backend, &action, gate, publish).await;
         }
-        self.activate(backend, gate, current.as_ref()).await?;
-        let focused = self.verify(backend, gate, true)?;
+        if !self.implicit { self.activate(backend, gate, current.as_ref()).await?; }
+        self.verify(backend, gate, true)?;
         if matches!(action.kind, Kind::Key | Kind::Type) {
-            let mut focused = focused.ok_or(UNVERIFIED)?;
-            if action.kind == Kind::Type {
-                let control = self.control.as_ref().filter(|control| editable(&control.role))
-                    .ok_or(Reply::Rejected("请先定位可编辑的文本框"))?;
-                if focused.field.as_ref() != Some(&control.object) {
-                    gate.check(true)?;
-                    if set(&control.object, "AXFocused", CFBoolean::true_value().as_CFType()) != 0 {
-                        return Err(UNVERIFIED);
-                    }
-                    focused = self.verify(backend, gate, true)?.ok_or(UNVERIFIED)?;
-                }
-            }
-            let field = focused.field.as_ref().ok_or(UNVERIFIED)?;
-            let same = self.control.as_ref().is_some_and(|control| &control.object == field);
-            if !same && (self.window.kind.is_some() || self.control.as_ref().is_some_and(|control| editable(&control.role))
-                || !text(field, "AXRole").is_some_and(|role| container(&role))) {
-                return Err(UNVERIFIED);
-            }
-            keyboard::send(focused.pid, action.value.as_deref().unwrap_or_default(), action.kind == Kind::Key, || {
-                gate.check(true)?;
-                let current = focus(&backend.root).map_err(|issue| Reply::Rejected(issue.reason()))?;
-                if !self.frontmost(Some(&current)) || current.field.as_ref() != Some(field)
-                    || Window::hit(backend, self.point)? != self.window { return Err(UNVERIFIED); }
-                check_control(field).map_err(Reply::Rejected)?;
-                gate.check(true)
-            }).await?;
-            return Ok(APPLIED);
+            return typing::send(self, backend, &action, gate, publish).await;
         }
         if let Some(control) = &self.control {
             if action.kind == Kind::Focus {
@@ -380,8 +377,8 @@ impl Backend {
         let gate = Gate { ticket, reply };
         if ticket.bounds != self.display.bounds || gate.check(false).is_err() { return CHANGED; }
         match job {
-            Request::Locate { point, expected_click } => {
-                match Target::locate(self, point, expected_click.as_deref(), &gate).await {
+            Request::Locate { point, expected_click, focus_window } => {
+                match Target::locate(self, point, expected_click.as_deref(), focus_window, &gate).await {
                     Ok(target) => {
                         let name = name_at(target.control.as_ref()).to_owned();
                         let id = target.id.clone();

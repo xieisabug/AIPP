@@ -63,7 +63,7 @@ int32_t aipp_cua_window_state(uint32_t number, int32_t pid, uint64_t launched, C
     }
 }
 
-uint64_t aipp_cua_front_window(void) {
+uint64_t aipp_cua_front_window(CGRect *bounds) {
     @autoreleasepool {
         int32_t pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
         if (pid <= 0) return 0;
@@ -72,6 +72,7 @@ uint64_t aipp_cua_front_window(void) {
         for (NSDictionary *info in windows) {
             if ([info[(id)kCGWindowOwnerPID] intValue] != pid ||
                 [info[(id)kCGWindowLayer] intValue] != 0 || ![info[(id)kCGWindowAlpha] doubleValue]) continue;
+            if (bounds && !aipp_cua_regular(info, bounds)) return 0;
             return ((uint64_t)pid << 32) | [info[(id)kCGWindowNumber] unsignedIntValue];
         }
         return 0;

@@ -475,6 +475,7 @@ async fn execute_checked(
             version,
             "frame_check",
             &[
+                ("action", spec.action.kind as u64),
                 ("age_ms", frame.sampled.elapsed().as_millis() as u64),
                 ("width", bounds.width as u64),
                 ("height", bounds.height as u64),
@@ -511,13 +512,14 @@ async fn execute_checked(
     let hint_pt = spec.point;
     let hint_to = spec.action.to;
     let implicit = matches!(kind, Kind::Key | Kind::Type) && hint_pt.is_none() && target_query.is_none();
-    let (resolved_point, resolved_to, resolved_name, exact, exact_to) = tokio::task::spawn_blocking(move || {
+    let (resolved_point, resolved_to, resolved_name, snapped, exact, exact_to) = tokio::task::spawn_blocking(move || {
         let matched = target_query
             .as_deref()
             .and_then(|q| ui_tree::resolve_target(&src_for_resolve, bounds, q, Some(kind), hint_pt));
         let matched_to = to_query
             .as_deref()
             .and_then(|q| ui_tree::resolve_target(&src_for_resolve, bounds, q, None, hint_to));
+        let snapped = matched.is_some();
         let exact = matched.as_ref().is_some_and(|node| target_query.as_ref() == Some(&node.name));
         let exact_to = matched_to.as_ref().is_some_and(|node| to_query.as_ref() == Some(&node.name));
         let pt = matched
@@ -525,7 +527,8 @@ async fn execute_checked(
             .map(|n| n.center)
             .or(hint_pt)
             .or_else(|| {
-                (target_query.is_none() || matches!(kind, Kind::Key | Kind::Type | Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight))
+                (target_query.is_none() || (!cfg!(target_os = "macos") && matches!(kind, Kind::Key | Kind::Type))
+                    || matches!(kind, Kind::ScrollUp | Kind::ScrollDown | Kind::ScrollLeft | Kind::ScrollRight))
                     .then(|| ui_tree::focused_point(&src_for_resolve, kind))
                     .flatten()
             });
@@ -534,7 +537,7 @@ async fn execute_checked(
             .map(|n| n.name)
             .or(target_query)
             .unwrap_or_default();
-        (pt, to, name, exact, exact_to)
+        (pt, to, name, snapped, exact, exact_to)
     })
     .await
     .unwrap_or_default();
@@ -548,6 +551,12 @@ async fn execute_checked(
     let point = match resolved_point {
         Some(p) => p,
         None => {
+            diag::record(version, "target_unresolved", &[("action", kind as u64), ("implicit", implicit as u64)]);
+            if implicit {
+                let reason = "无法在共享范围内定位键盘焦点，请先按截图坐标点击输入位置";
+                finish_step(&app, ticket.version, false, Some(reason)).await;
+                return Err(reason);
+            }
             finish_step(&app, ticket.version, false, Some("未在屏幕上找到该目标")).await;
             return Err("未在屏幕上找到该目标，请改用明确屏幕坐标重试");
         }
@@ -591,20 +600,27 @@ async fn execute_checked(
             ("py", point[1].max(0) as u64),
             ("to_x", spec.action.to.map_or(0, |p| p[0].max(0) as u64)),
             ("to_y", spec.action.to.map_or(0, |p| p[1].max(0) as u64)),
-            ("uia_snapped", (!resolved_name.is_empty()) as u64),
+            ("uia_snapped", snapped as u64),
         ],
     );
     // Preserve the original name even when the resolver chose a fuzzy match.
     let expected_click = spec.target.clone().filter(|name| !name.trim().is_empty() &&
         matches!(kind, Kind::Click | Kind::DoubleClick | Kind::RightClick | Kind::MiddleClick
             | Kind::Drag | Kind::Focus | Kind::Type));
-    let locate = Request::Locate { point, expected_click };
+    let locate = Request::Locate {
+        point, expected_click,
+        #[cfg(target_os = "macos")]
+        focus_window: implicit.then(|| spec.focus.map_or(0, |focus| focus.window)),
+    };
     let (id, uia_name, aipp, surface) = match worker.request(locate, ticket.clone()).await {
         Reply::Located { id, name, aipp, surface } => (id, name, aipp, surface),
         Reply::Status(status) | Reply::Rejected(status) => {
-            finish_step(&app, ticket.version, false, Some(status)).await;
             diag::status(ticket.version, "locate_failed", status);
-            return Err(status);
+            let reason = if status == "foreground_unverified" {
+                "定位时无法核实目标窗口焦点，尚未输入，请重新点击输入位置"
+            } else { status };
+            finish_step(&app, ticket.version, false, Some(reason)).await;
+            return Err(reason);
         }
         _ => {
             finish_step(&app, ticket.version, false, Some("未能定位目标")).await;
@@ -766,7 +782,8 @@ async fn execute_checked(
             live.task.progress = format!("第 {step} 步 · {action_desc}");
             desktop.session.seq += 1;
             desktop.publish(&app);
-            Ok(format!("第 {step} 步：{action_desc}"))
+            let feedback = action_feedback(kind, &display_name, &action_desc, frame.transform, drag_end.unwrap_or(point));
+            Ok(format!("第 {step} 步：{feedback}"))
         }
         Reply::Rejected(status) | Reply::Status(status) => {
             live.sequence.finish(false);
@@ -783,6 +800,13 @@ async fn execute_checked(
             Err(if status == "foreground_unverified" { "未发送，无法核实目标窗口焦点" } else { status })
         }
     }
+}
+
+pub(super) fn action_feedback(kind: Kind, name: &str, description: &str, map: Transform, point: [i32; 2]) -> String {
+    if matches!(kind, Kind::Type | Kind::Key) { return description.to_owned(); }
+    let [horizontal, vertical] = map.normalized(point);
+    let label = if name.trim().is_empty() { kind.label() } else { description };
+    format!("{label}（截图归一化坐标 {horizontal} {vertical}）")
 }
 
 fn format_action_desc(kind: Kind, name: &str, value: Option<&str>, point: [i32; 2]) -> String {

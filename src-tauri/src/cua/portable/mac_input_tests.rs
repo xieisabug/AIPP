@@ -2,7 +2,7 @@ use super::*;
 use core_graphics::event::{CGEventType, CGMouseButton};
 use std::sync::atomic::Ordering;
 
-fn ticket() -> Ticket {
+pub(super) fn ticket() -> Ticket {
     Ticket {
         cancel: Default::default(),
         epoch: Default::default(),
@@ -13,7 +13,7 @@ fn ticket() -> Ticket {
     }
 }
 
-fn visual() -> (Target, Action) {
+pub(super) fn visual() -> (Target, Action) {
     let target = Target {
         id: "point".into(),
         version: Version::default(),
@@ -23,6 +23,7 @@ fn visual() -> (Target, Action) {
         app: CFString::new("fixture").as_CFType(),
         ax_window: None,
         control: None,
+        implicit: false,
     };
     let click = Action { target_id: target.id.clone(), kind: Kind::Click, value: None, to: None };
     (target, click)
@@ -40,12 +41,12 @@ fn test_macos_document_hit_allows_coordinates_but_not_a_conflicting_control() {
     assert!(target.validate(&action, &ticket()).is_ok());
     action.kind = Kind::Key;
     action.value = Some("space".into());
-    assert!(target.validate(&action, &ticket()).is_err());
+    assert!(target.validate(&action, &ticket()).is_ok());
     let mut target = target;
     target.ax_window = Some(CFString::new("window").as_CFType());
     assert!(target.validate(&action, &ticket()).is_ok());
     action.kind = Kind::Type;
-    assert!(target.validate(&action, &ticket()).is_err());
+    assert!(target.validate(&action, &ticket()).is_ok());
 }
 
 #[test]

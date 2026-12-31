@@ -30,7 +30,11 @@ fn action(id: &str) -> Action {
 }
 
 fn locate(name: &str) -> Request {
-    Request::Locate { point: node().center, expected_click: Some(name.into()) }
+    Request::Locate {
+        point: node().center, expected_click: Some(name.into()),
+        #[cfg(target_os = "macos")]
+        focus_window: None,
+    }
 }
 
 #[tokio::test]
@@ -71,6 +75,21 @@ fn test_cua_macos_single_window_cannot_expand_to_a_screen() {
 
 #[test]
 #[cfg(target_os = "macos")]
+fn test_cua_macos_empty_tree_uses_only_a_shared_keyboard_anchor() {
+    let source = source::Source::new(AREA, false).unwrap();
+    for center in [None, Some([100, 40]), Some([50, 40])] {
+        let tree = Tree { center, ..Tree::default() };
+        let frame = Sample { pixels: image::RgbImage::new(100, 80), tree };
+        capture::update_for(&source, Ok(frame), Instant::now()).unwrap();
+        for kind in [Kind::Type, Kind::Key] {
+            assert_eq!(ui_tree::focused_point(&source, kind), center.filter(|point| *point == [50, 40]));
+        }
+        assert_eq!(ui_tree::focused_point(&source, Kind::Click), None);
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn test_cua_macos_center_for_keyboard_only_and_evidence_cleared_on_pause() {
     let source = source::Source::new(AREA, false).unwrap();
     let mut frame = sample(100).unwrap();
@@ -78,7 +97,7 @@ fn test_cua_macos_center_for_keyboard_only_and_evidence_cleared_on_pause() {
     frame.tree.center = Some([50, 40]);
     capture::update_for(&source, Ok(frame), Instant::now()).unwrap();
     assert_eq!(ui_tree::focused_point(&source, Kind::Key), Some([50, 40]));
-    assert_eq!(ui_tree::focused_point(&source, Kind::Type), None);
+    assert_eq!(ui_tree::focused_point(&source, Kind::Type), Some([50, 40]));
     assert_eq!(ui_tree::focused_point(&source, Kind::Click), None);
     assert_eq!(ui_tree::planning_summary(&source, AREA, "主题").1.unwrap().window, 123);
     capture::update_for(&source, Err("暂停"), Instant::now()).unwrap();
@@ -180,7 +199,7 @@ async fn test_cua_macos_empty_tree_still_dispatches_visual_point() {
     *source.shared.commands.write().unwrap() = Some(sender);
     let worker = input::Worker::new(source).unwrap();
     let (result, _) = tokio::join!(worker.request(locate("播放"), ticket()), async {
-        let Command::Input { job: Request::Locate { point, expected_click }, reply, .. } =
+        let Command::Input { job: Request::Locate { point, expected_click, .. }, reply, .. } =
             commands.recv().await.unwrap() else { panic!("missing native locate") };
         assert_eq!(point, node().center);
         assert_eq!(expected_click.as_deref(), Some("播放"));
