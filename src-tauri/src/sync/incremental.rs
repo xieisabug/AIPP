@@ -94,6 +94,7 @@ pub(super) fn scan(
     let epoch = capture(data,spec).map_err(sql_error)?;
     let checkpoint = format!("scan_v1:{}", spec.object_type);
     let mut generation = format!("{epoch}/{}",key.map(|key| key.kid()).unwrap_or_default());
+    if spec.object_type == "mcp.server" { generation.push_str("/builtin-identity-v1"); }
     let previous = get_sync_meta(sync, &checkpoint)?;
     // 旧版已经确认过 Webhook 记录的变更，但没有上传。仅补扫这些会话和消息，
     // 成功入队后再推进各自的检查点，避免升级时重读全部聊天正文。

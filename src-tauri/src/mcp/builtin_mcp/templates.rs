@@ -160,7 +160,7 @@ pub fn is_butler_conversation_kind(kind: &str) -> bool {
     matches!(kind, "butler_main" | "butler_contact" | "butler_task" | GROUP_MEMBER_KIND)
 }
 
-fn builtin_templates() -> Vec<BuiltinTemplateInfo> {
+pub(crate) fn builtin_templates() -> Vec<BuiltinTemplateInfo> {
     vec![
         // 凭据保险箱：对所有助手可用，关闭此工具集即停用。
         BuiltinTemplateInfo {

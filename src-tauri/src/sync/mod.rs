@@ -33,6 +33,7 @@ mod incremental_tests;
 mod persistence;
 mod progress;
 mod quick_assistant;
+mod builtin_identity;
 mod seed;
 mod secrets;
 mod space;
@@ -2667,6 +2668,17 @@ fn read_snapshot_rows(
             };
             remap_sync_object_map(sync_conn, spec.object_type, spec.table, local_id, identity)?;
             identity.to_owned()
+        } else if is_official_row && spec.object_type == "mcp.server" {
+            match builtin_identity::server_id(sync_conn, conn, local_id) {
+                Ok(identity) => identity,
+                Err(reason) if builtin_identity::is_identity_error(&reason) => {
+                    if let Some(identity) = find_object_id(sync_conn, spec.object_type, local_id)? {
+                        present_ids.insert(identity);
+                    }
+                    continue;
+                }
+                Err(reason) => return Err(reason),
+            }
         } else if is_official_row {
             // 官方/内置种子行：确定性 object_id，各设备对同一内置行生成相同标识
             if !spec.seed_official_ids.contains(&local_id) {
@@ -3565,6 +3577,7 @@ fn apply_change_to_db_inner(
 
     if change.operation == "delete" {
         if quick_assistant::apply_delete(sync_conn, conn, change)? { return Ok(()); }
+        builtin_identity::check_delete(sync_conn, conn, change)?;
         if vault_sync::encrypted_type(spec.object_type) { secrets::forget_server_copy(sync_conn, &change.object_id)?; }
         apply_delete(sync_conn, &conn, &spec, change)?;
         upsert_shadow_from_remote(sync_conn, change)?;
@@ -3600,6 +3613,7 @@ fn apply_change_to_db_inner(
     } else { spec };
     let mut field_values = fields.clone();
     resolve_remote_foreign_keys(&spec, &mut field_values, &refs, |object_type, ref_object_id| {
+        builtin_identity::check_reference(sync_conn, object_type, ref_object_id)?;
         find_local_id_by_object_id(sync_conn, object_type, ref_object_id)
     })?;
 
@@ -3651,6 +3665,9 @@ fn apply_change_to_db_inner(
         provider_merge::find_link_target(sync_conn, conn, change, &field_values)?
     } else { None };
     let unique_target = find_row_by_unique_key(conn, spec, &field_values)?;
+    if builtin_identity::reconcile(sync_conn, conn, change, mapped_id, unique_target, &field_values)? {
+        return Ok(());
+    }
     let merge_target = mapped_id.or(unique_target).or(provider_link);
     // Never turn a user's same-named connection into a built-in server.
     if let ("mcp.server", Some(id)) = (spec.object_type, merge_target) {
@@ -4913,7 +4930,13 @@ fn load_outbox_from_db_with_secret_readiness(
     // can bind to parent instead. CROSS JOIN keeps the reference list outermost.
     let mut ready = conn.prepare(
         "SELECT id, event_id, object_type, object_id, operation, payload_json, base_version, local_version, created_at
-         FROM sync_outbox child WHERE child.id=?1 AND (?2 OR NOT EXISTS (
+         FROM sync_outbox child WHERE child.id=?1
+         AND (child.sent_once=1 OR child.object_type NOT IN ('mcp.server','mcp.server_tool','assistant.mcp_config','assistant.mcp_tool_config')
+             OR NOT EXISTS (SELECT 1 FROM sync_dead_letter blocked
+                WHERE blocked.object_type IN ('mcp.server','mcp.server_tool') AND blocked.object_id LIKE 'official:mcp.server%'
+                    AND (blocked.object_id=child.object_id
+                    OR blocked.object_id IN (SELECT value FROM json_each(CASE WHEN json_valid(child.payload_json) THEN child.payload_json END,'$.refs')))))
+         AND (?2 OR NOT EXISTS (
              SELECT 1 FROM json_each(CASE WHEN json_valid(child.payload_json) THEN child.payload_json END, '$.refs') ref
              CROSS JOIN sync_outbox parent INDEXED BY idx_sync_outbox_dependency ON parent.object_id=ref.value
              WHERE parent.operation='upsert' AND parent.status IN ('pending','pushing','failed')
@@ -4984,14 +5007,14 @@ fn load_outbox_from_db_with_secret_readiness(
     Ok(events)
 }
 
-fn mark_events_pushing(app_handle: &AppHandle, events: &[(i64, PushEvent)]) -> Result<(), String> {
-    let conn = open_sync_db(app_handle)?;
-    mark_events_pushing_in_db(&conn, events)
-}
-
 fn prepare_push_batch(app: &AppHandle, events: &[(i64, PushEvent)]) -> Result<Vec<(i64, PushEvent)>, String> {
     if !events.iter().any(|(_, event)| event.object_type == personal_vault::OBJECT_TYPE) {
-        mark_events_pushing(app, events)?;
+        let sync = open_sync_db(app)?;
+        if events.iter().any(|(_, event)| matches!(event.object_type.as_str(),
+            "mcp.server" | "mcp.server_tool" | "assistant.mcp_config" | "assistant.mcp_tool_config")) {
+            return prepare_existing_events(&sync, events);
+        }
+        mark_events_pushing_in_db(&sync, events)?;
         return Ok(events.to_vec());
     }
     // Serialize the last metadata check and dispatch marker with the user's opt-out. Do not hold
@@ -5004,6 +5027,10 @@ fn prepare_push_batch(app: &AppHandle, events: &[(i64, PushEvent)]) -> Result<Ve
 
 fn prepare_vault_push_batch_in_db(sync: &Connection, data: &Connection, events: &[(i64, PushEvent)]) -> Result<Vec<(i64, PushEvent)>, String> {
     personal_vault::reconcile_withdrawals(sync, data)?;
+    prepare_existing_events(sync, events)
+}
+
+fn prepare_existing_events(sync: &Connection, events: &[(i64, PushEvent)]) -> Result<Vec<(i64, PushEvent)>, String> {
     let mut prepared = Vec::new();
     for (id, event) in events {
         let exists: bool = sync.query_row("SELECT EXISTS(SELECT 1 FROM sync_outbox WHERE id=?1 AND event_id=?2)",
@@ -5318,6 +5345,8 @@ async fn handle_push_response(
                 },
                 created_at: now_string(),
             };
+            let builtin_conflict = builtin_identity::is_builtin_event(event);
+            if builtin_conflict { builtin_identity::mark_conflict(&conn, &pseudo_change)?; }
             let apply_result = match try_fork_message_conflict_instead_of_overwrite(
                 app_handle,
                 &conn,
@@ -5332,9 +5361,14 @@ async fn handle_push_response(
                     resolved_object_types.insert(conflict.object_type.clone());
                     conn.execute("DELETE FROM sync_outbox WHERE id = ?1", params![id])
                         .map_err(|e| e.to_string())?;
+                    if builtin_conflict && !already_applied { schedule_sync_after_local_change(app_handle); }
                     if !equivalent && !already_applied { conflict_resolved += 1; }
                 }
                 Err(err) => {
+                    if (builtin_conflict || matches!(event.object_type.as_str(), "mcp.server_tool" | "assistant.mcp_config" | "assistant.mcp_tool_config"))
+                        && builtin_identity::park_conflict(&conn, &pseudo_change, &err)? {
+                        continue;
+                    }
                     // 落地失败（如依赖未就绪）：标 failed 等待重试，保留已发送事件的基线。
                     // 服务器变更后续也会经 pull 正常下发。
                     if let Some(message) = park_legacy_provider_conflict(&conn, *id, event, &pseudo_change, &err)? {
@@ -5426,6 +5460,8 @@ fn remote_change_already_applied(conn: &Connection, change: &PullChange) -> Resu
         params![change.object_type, change.object_id], |row| row.get(0),
     ).optional().map_err(|e| e.to_string())?;
     if version.is_some_and(|version| version >= change.version) { return Ok(true); }
+    if change.object_type == "mcp.server" && change.operation == "upsert" && version.is_none()
+        && parse_official_object_id(&change.object_id, "mcp.server").is_some() { return Ok(false); }
     if let Some(local_id) = find_local_id_by_object_id(conn, &change.object_type, &change.object_id)? {
         return remote_row_change_is_stale(conn, change, local_id);
     }
