@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { emit, listen } from "@tauri-apps/api/event";
+import { toast } from "sonner";
 import { beforeEach, expect, it, vi } from "vitest";
 import { invoke, mockInvokeHandler } from "@/__tests__/mocks/tauri";
 import ConversationUI from "./ConversationUI";
@@ -19,7 +20,7 @@ beforeEach(() => {
     for (const command of ["get_all_feature_config", "get_conversation_loaded_mcp_tools", "get_mcp_tool_calls_by_conversation",
         "get_todos", "list_butler_interactions", "list_butler_peer_posts", "list_conversation_artifacts",
         "get_artifacts_for_completion", "get_bang_list", "get_skills_for_slash_completion",
-        "list_queued_conversation_messages"]) mockInvokeHandler(command, () => []);
+        "list_queued_conversation_messages", "list_native_choices"]) mockInvokeHandler(command, () => []);
     mockInvokeHandler("get_assistants", () => [{ id: 2, name: "Codex", assistant_type: 4 }, { id: 3, name: "普通", assistant_type: 0 }]);
     mockInvokeHandler("get_default_new_chat_assistant", () => 2);
     mockInvokeHandler("get_assistant", args => ({ assistant: { id: args?.assistantId, assistant_type: args?.assistantId === 3 ? 0 : 4 }, model: [] }));
@@ -36,6 +37,38 @@ beforeEach(() => {
         conversation: { id: args?.conversationId, assistant_id: args?.conversationId === 30 ? 3 : 2, name: "会话" }, messages: [],
     }));
     mockInvokeHandler("ask_ai", () => ({ conversation_id: 20 }));
+});
+
+it.each(["chat_ui", "butler_experiment"])("%s 恢复会话和重新连接时保持静默，仍提醒无法恢复的会话", async windowLabel => {
+    const success = vi.spyOn(toast, "success");
+    const info = vi.spyOn(toast, "info");
+    try {
+        render(<ConversationUI {...props} windowLabel={windowLabel} />);
+        await screen.findByRole("button", { name: /权限模式/ });
+        const snapshot = (state: Record<string, unknown>) => act(() => emit("conversation_event_20", {
+            type: "acp_session_state_snapshot",
+            data: { state: { conversation_id: 20, session_id: "original", config_options: [], ...state } },
+        }));
+        for (const agent_kind of ["codex_app_server", "claude_sdk"]) {
+            for (const run of [1, 2]) {
+                await snapshot({
+                    agent_kind,
+                    restored_session_method: "resume",
+                    connection_event_id: `${windowLabel}:${agent_kind}:${run}`,
+                });
+            }
+        }
+        await snapshot({ agent_kind: "acp", restored_session_method: "resume" });
+        await snapshot({ agent_kind: "acp", restored_session_method: "load" });
+        expect(success).not.toHaveBeenCalled();
+        expect(info).not.toHaveBeenCalled();
+
+        await snapshot({ agent_kind: "acp", load_session_supported: false, session_resume_supported: false });
+        expect(info).toHaveBeenCalledWith("该 Agent 不支持恢复原会话");
+    } finally {
+        success.mockRestore();
+        info.mockRestore();
+    }
 });
 
 it("Agent 工作目录只显示在工作区，未读取目录时上下文为空", async () => {

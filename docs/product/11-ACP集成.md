@@ -234,7 +234,7 @@ Claude Code 的流式思考和完整思考消息合并为同一段，工具完�
 - 如果不支持 `session/resume`，但支持 `loadSession`，调用 `session/load`
 - 实际 `session/resume` 或 `session/load` 请求失败时立即报错并保留原因，不尝试替代恢复或新会话。只有未声明两种恢复能力的既有兼容路径，才创建 `session/new` 并用 AIPP 本地 conversation 历史构建一次 history fallback prompt
 - `claude-code-acp` 不支持旧的 `loadSession`，但可通过 `session/resume` 恢复已有 session
-- 恢复成功后，前端会提示本次使用的是 `session/resume` 还是 `session/load`
+- `session/resume` 和 `session/load` 成功后静默恢复，不弹出提示
 
 ### 会话重放抑制
 - 在 `session/load` / `session/resume` 期间，抑制 ACP `session/update` 通知
@@ -320,7 +320,7 @@ Claude Code 的流式思考和完整思考消息合并为同一段，工具完�
 - 普通聊天、当前管家私聊和总管家主会话会保留仍在执行后台任务的 Claude Code 进程。后台命令或子代理结束、Claude 主动继续作答时，AIPP 会在原聊天中追加一条助手回复。期间的工具授权沿用该会话的审批规则。
 - Codex、Pi 和 OpenCode 的原生会话仍连接时，如果运行时在原线程或会话主动开始下一轮，AIPP 会在上述聊天中另起一条助手回复，沿用该会话的工具审批。终端输出或子会话完成本身不会触发模型请求。通用 ACP 的正文与工具更新只写入当前 `session/prompt` 的回复。
 - Codex 空闲释放只关闭本地 app-server 进程，不调用 `thread/archive` 或 `thread/delete`；Claude Code 空闲释放只关闭本地 stream-json 进程
-- 恢复成功提示按连接代次去重：Codex 在 `thread/resume` 成功响应后确认，Claude Code 在 CLI 返回并核对原 session ID 后确认
+- Codex 在 `thread/resume` 成功响应后确认恢复，Claude Code 在 CLI 返回并核对原 session ID 后确认恢复。两者恢复成功时都不弹出提示。
 - 删除 AIPP 对话时会停止三类本地运行实例并清理本地 session 映射；Codex / Claude Code 的 CLI 侧历史不会被隐式归档或删除
 
 ### session/close

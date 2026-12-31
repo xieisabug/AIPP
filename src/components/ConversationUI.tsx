@@ -62,7 +62,6 @@ import useFileManagement from "@/hooks/useFileManagement";
 import { useConversationEvents } from "@/hooks/useConversationEvents";
 import { useAssistantListListener } from "@/hooks/useAssistantListListener";
 import { AssistantListItem } from "@/data/Assistant";
-import { claimAgentConnectionEvent } from "./conversation/agentSessionNotice";
 import { shouldShowPlanToggle } from "@/utils/agentPlanMode";
 import {
     MANUAL_COMPACT_PROMPT,
@@ -1153,7 +1152,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
         );
 
         const acpLoadUnsupportedNoticeRef = useRef<string | null>(null);
-        const acpRestoreNoticeRef = useRef<string | null>(null);
         const acpConnectionErrorNoticeRef = useRef<string | null>(null);
 
         useEffect(() => {
@@ -1241,56 +1239,6 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
             acpLoadUnsupportedNoticeRef.current = noticeKey;
             toast.info("该 Agent 不支持恢复原会话");
         }, [conversationId, unsupportedRestoreSession]);
-
-        useEffect(() => {
-            const method = acpSessionState?.restored_session_method;
-            if (!acpSessionState?.session_id || !method) {
-                return;
-            }
-
-            const noticeKey = `${conversationId}:${acpSessionState.session_id}:${method}`;
-            const connectionEventId = acpSessionState.connection_event_id;
-            if (connectionEventId) {
-                if (!claimAgentConnectionEvent(connectionEventId)) {
-                    return;
-                }
-            } else {
-                if (acpRestoreNoticeRef.current === noticeKey) {
-                    return;
-                }
-                acpRestoreNoticeRef.current = noticeKey;
-            }
-
-            const isCodexSession = acpSessionState.agent_kind === "codex_app_server";
-            const isClaudeSession = acpSessionState.agent_kind === "claude_sdk";
-            const sessionLabel = isCodexSession ? "Codex" : isClaudeSession ? "Claude Code" : "ACP";
-            const methodLabel = method === "resume"
-                ? isCodexSession
-                    ? "thread/resume"
-                    : isClaudeSession
-                        ? "--resume"
-                        : "session/resume"
-                : "session/load";
-            const description =
-                method === "resume"
-                    ? isCodexSession
-                        ? "Codex 已恢复线程内部上下文，AIPP 保留本地对话展示。"
-                        : isClaudeSession
-                            ? "Claude Code 已确认恢复原 session，AIPP 保留本地对话展示。"
-                            : "AIPP 保留本地对话展示，Agent 仅恢复内部上下文。"
-                    : isCodexSession
-                        ? "Codex 已恢复线程，AIPP 已抑制历史回放，避免重复写入当前对话。"
-                        : "AIPP 已抑制历史回放，避免重复写入当前对话。";
-            toast.success(`已通过 ${methodLabel} 恢复 ${sessionLabel} 会话`, {
-                description,
-            });
-        }, [
-            acpSessionState?.agent_kind,
-            acpSessionState?.connection_event_id,
-            acpSessionState?.restored_session_method,
-            acpSessionState?.session_id,
-            conversationId,
-        ]);
 
         const effectiveAiIsResponsing = runtimeState?.conversation_id === Number(conversationId || 0)
             ? runtimeState.is_running
@@ -2733,9 +2681,7 @@ const ConversationUI = forwardRef<ConversationUIRef, ConversationUIProps>(
                                     </div>
                                 ) : configOptionCount === 0 ? (
                                     <div className="text-xs text-muted-foreground">
-                                        {acpSessionState?.restored_session_method
-                                            ? `该 Agent 本次通过 session/${acpSessionState.restored_session_method} 恢复，但没有返回可配置的 configOptions。`
-                                            : "该 Agent 当前没有返回可配置的 configOptions。"}
+                                        该 Agent 当前没有可配置项。
                                     </div>
                                 ) : (
                                     <div className="space-y-3">
