@@ -313,7 +313,7 @@ export function formatRecentSyncError(input: {
 }
 
 /** Backend `secret_sync_state` codes for end-to-end encrypted API Key sync. */
-export type SecretSyncState = "not_configured" | "needs_passphrase" | "mismatch" | "ready";
+export type SecretSyncState = "not_configured" | "needs_passphrase" | "mismatch" | "ready" | "unavailable" | "pending_unlock";
 
 export const SYNC_PASSPHRASE_MIN_CHARS = 8;
 

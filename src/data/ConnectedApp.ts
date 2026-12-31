@@ -58,11 +58,12 @@ export interface AppConnection {
     credential_sync?: CredentialSync;
 }
 
-export type CredentialSync = 'not_configured' | 'needs_passphrase' | 'mismatch' | 'ready' | 'unavailable';
+export type CredentialSync = 'not_configured' | 'needs_passphrase' | 'mismatch' | 'ready' | 'unavailable' | 'pending_unlock';
 
 /** Why this device has no copy of a synced connection's credential, and what the user can do about it. */
 export function missingCredentialHint(sync?: CredentialSync): { title: string; body: string; actionable: boolean } {
     switch (sync) {
+        case 'pending_unlock': return { title: '本机密钥尚未解锁', body: '在「数据与同步」中点击「立即同步一次」，按系统提示解锁后再检查连接。', actionable: true };
         case 'needs_passphrase': return { title: '凭据需要同步口令解锁', body: '其他设备已开启凭据加密同步。在「数据与同步」中输入同步口令后即可使用此连接。', actionable: true };
         case 'mismatch': return { title: '同步口令已在其他设备更换', body: '在「数据与同步」中输入新的同步口令后即可使用此连接。', actionable: true };
         case 'not_configured': return { title: '这台设备没有此连接的凭据', body: '未设置同步口令时，连接凭据只保存在创建连接的设备上。要在多台设备使用，请在每台设备的「数据与同步」中设置相同的同步口令。', actionable: false };

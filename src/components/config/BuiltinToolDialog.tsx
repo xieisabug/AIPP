@@ -104,7 +104,6 @@ const BuiltinToolDialog: React.FC<BuiltinToolDialogProps> = ({
 
     // 浏览器模式搜索依赖仅桌面编译的 chromiumoxide，移动端隐藏其专属环境变量字段
     const browserSearchAvailable = useFeatureAvailableOnPlatform("browser_search");
-    const vault = useVaultItems();
 
     const selected = useMemo(() => templates.find((t) => t.id === selectedId), [templates, selectedId]);
 
@@ -415,6 +414,7 @@ const BuiltinToolDialog: React.FC<BuiltinToolDialogProps> = ({
 
     // 搜索工具：设置项随「搜索服务」联动（searchToolFields.ts）
     const isSearchTemplate = templateForFields?.id === "search";
+    const vault = useVaultItems(isOpen && isSearchTemplate);
     const browserFields = isSearchTemplate
         ? (templateForFields?.required_envs ?? []).filter((env) => searchFieldPlacement(env.key, envValues, browserSearchAvailable) === "browser")
         : [];

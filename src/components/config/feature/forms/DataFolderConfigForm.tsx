@@ -175,6 +175,7 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
     const watchedMode = useWatch({ control: form.control, name: "mode" });
     const mode = watchedMode || "local";
     const [choice, setChoice] = useState<string | null>(null);
+    const [memberError, setMemberError] = useState("");
     const selected = choice ?? (status?.member_email && mode === "self_hosted" ? "member" : mode);
     const memberMode = selected === "member";
     const activeEncrypted = Boolean(status?.encrypted && status.mode === "self_hosted"
@@ -792,18 +793,22 @@ export const DataFolderConfigForm: React.FC<DataFolderConfigFormProps> = ({
                         <EncryptedSyncPanel key={selected + String(activeEncrypted)} official={memberMode}
                             connected={activeEncrypted} url={activeEncrypted ? savedServerUrl : watchedServerUrl}
                             email={activeEncrypted ? status?.member_email : undefined}
+                            memberError={memberMode && activeEncrypted ? memberError : ""}
                             token={watchedToken} lastSync={status?.last_sync_at}
-                            onChanged={async () => { setChoice(null); await loadStatus(true); }} />
+                            onChanged={async () => { setMemberError(""); setChoice(null); await loadStatus(true); }} />
                     )}
                     {showSelfHosted ? (
                         <div className="py-3">
                             <div className="flex items-center gap-3 px-4">
                                 {memberMode && activeEncrypted ? (
                                     <MemberAccountMenu
+                                        key={status?.member_email}
+                                        onProfileError={setMemberError}
                                         email={status?.member_email}
                                         url={savedServerUrl}
                                         lastSync={status?.last_sync_at}
                                         onChanged={async () => {
+                                            setMemberError("");
                                             setChoice(null);
                                             await loadStatus(true);
                                         }}

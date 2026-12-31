@@ -21,6 +21,7 @@ interface Props {
     email?: string;
     url: string;
     lastSync?: string | null;
+    onProfileError?: (message: string) => void;
     onChanged: () => Promise<void>;
 }
 
@@ -33,7 +34,8 @@ function planLabel(expires?: number): string {
 }
 
 /** Connected AIPP member: avatar trigger with account, usage and exit actions in a popover. */
-export function MemberAccountMenu({ email, url, lastSync, onChanged }: Props) {
+export function MemberAccountMenu({ email, url, lastSync, onChanged, onProfileError }: Props) {
+    const [open, setOpen] = useState(false);
     const [profile, setProfile] = useState<SpaceInfo>();
     const [error, setError] = useState("");
     const [leaving, setLeaving] = useState(false);
@@ -41,14 +43,21 @@ export function MemberAccountMenu({ email, url, lastSync, onChanged }: Props) {
     const [busy, setBusy] = useState(false);
 
     useEffect(() => {
+        if (!open) return;
         let live = true;
+        setError("");
         void invoke<SpaceInfo>("encrypted_space_info").then(value => {
-            if (live) setProfile(value);
+            if (!live) return;
+            setProfile(value);
+            onProfileError?.("");
         }).catch(reason => {
-            if (live) setError(getErrorMessage(reason));
+            if (!live) return;
+            const message = getErrorMessage(reason);
+            setError(message);
+            onProfileError?.(message);
         });
         return () => { live = false; };
-    }, [lastSync, email]);
+    }, [open, lastSync, email, onProfileError]);
 
     const mail = profile?.email || email || "AIPP 会员";
     const initial = (profile?.email || email || "A").trim().charAt(0).toUpperCase() || "A";
@@ -81,7 +90,7 @@ export function MemberAccountMenu({ email, url, lastSync, onChanged }: Props) {
     const itemClass = "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted";
 
     return (
-        <Popover>
+        <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
                 <button
                     type="button"

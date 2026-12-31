@@ -414,6 +414,54 @@ impl KeyStore for CountingKeys {
 }
 
 #[test]
+fn test_vault_display_never_unlocks_or_migrates() {
+    let db = db();
+    let cache = StdMutex::new(KeyCache::default());
+    assert_eq!(display_state_with(&db, &cache).unwrap().code(), "not_configured");
+    let key = secrets::prepare_passphrase(&db, "shared-password", false).unwrap();
+    secrets::write_record(&db, &key.record).unwrap();
+    assert_eq!(display_state_with(&db, &cache).unwrap().code(), "needs_passphrase");
+    db.execute("INSERT INTO secure_config(scope,key) VALUES('data_sync','secret_key')", []).unwrap();
+    assert_eq!(display_state_with(&db, &cache).unwrap().code(), "pending_unlock");
+    assert!(has_legacy_key(&db).unwrap());
+    let raw = CountingKeys::default();
+    switch(&db, &raw, None, &key).unwrap();
+    let store = CachedKeyStore { inner: &raw, cache: &cache };
+    assert_eq!(display_state_with(&db, &cache).unwrap().code(), "pending_unlock");
+    assert_eq!(*raw.read_calls.borrow(), 0);
+    cache.lock().unwrap().blocked_error = Some("denied".into());
+    assert!(display_state_with(&db, &cache).is_err());
+    cache.lock().unwrap().blocked_error = None;
+    state_with(&db, &store, || panic!("existing key")).unwrap();
+    assert_eq!(display_state_with(&db, &cache).unwrap().code(), "ready");
+    let other = secrets::prepare_passphrase(&db, "another-password", true).unwrap();
+    secrets::write_record(&db, &other.record).unwrap();
+    assert_eq!(display_state_with(&db, &cache).unwrap().code(), "mismatch");
+    assert_eq!(*raw.read_calls.borrow(), 1);
+}
+
+#[test]
+fn test_vault_display_waits_for_retained_key_without_reading_it() {
+    let db = db();
+    let raw = CountingKeys::default();
+    let cache = StdMutex::new(KeyCache::default());
+    let old = secrets::prepare_passphrase(&db, "old-password", false).unwrap();
+    switch(&db, &raw, None, &old).unwrap();
+    let new = secrets::prepare_passphrase(&db, "new-password", true).unwrap();
+    switch(&db, &raw, Some(&old), &new).unwrap();
+    *raw.read_calls.borrow_mut() = 0;
+    let store = CachedKeyStore { inner: &raw, cache: &cache };
+    active(&db, &store).unwrap();
+    assert_eq!(display_state_with(&db, &cache).unwrap().code(), "pending_unlock");
+    assert_eq!(*raw.read_calls.borrow(), 1);
+    state_with(&db, &store, || panic!("existing key")).unwrap();
+    assert_eq!(display_state_with(&db, &cache).unwrap().code(), "ready");
+    let _reading = cache.lock().unwrap();
+    assert_eq!(display_state_with(&db, &cache).unwrap().code(), "pending_unlock");
+    assert_eq!(*raw.read_calls.borrow(), 2);
+}
+
+#[test]
 fn test_vault_cached_store_reads_os_once_and_updates_on_switch() {
     let db = db();
     let raw = CountingKeys::default();

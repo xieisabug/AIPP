@@ -11,8 +11,7 @@ fn expired(value: &credentials::Credential) -> bool {
 }
 pub(crate) async fn resolve(app: &AppHandle, reference: &str, endpoint: &str, server_id: i64) -> Result<credentials::HttpBindings,String> {
     let credential = load(app,reference).await?;
-    let settings = load_settings(app)?;
-    if !expired(&credential) || settings.mode != SyncMode::SelfHosted {
+    if !expired(&credential) || load_settings_metadata(app)?.mode != SyncMode::SelfHosted {
         return credentials::resolve_local(app,reference,endpoint,server_id).await;
     }
     match load_secret_state(app)? {
@@ -26,8 +25,7 @@ pub(crate) async fn resolve(app: &AppHandle, reference: &str, endpoint: &str, se
         return Err("同步服务器正在切换，请完成或取消切换后重试凭据刷新".into());
     }
     // A switch may have finished while we waited for the sync lock.
-    let settings = load_settings(app)?;
-    if settings.mode != SyncMode::SelfHosted {
+    if load_settings_metadata(app)?.mode != SyncMode::SelfHosted {
         return credentials::resolve_local(app,reference,endpoint,server_id).await;
     }
     match load_secret_state(app)? {

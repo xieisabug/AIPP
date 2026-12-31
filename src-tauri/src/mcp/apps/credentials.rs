@@ -78,7 +78,7 @@ pub fn load_optional(app: &tauri::AppHandle, reference: &str) -> Result<Option<C
             let value: Credential = serde_json::from_str(&raw).map_err(|_| "旧连接凭据格式无效")?;
             let db = crate::db::system_db::SystemDatabase::new(app).map_err(|e|e.to_string())?;
             db.conn.execute("INSERT OR IGNORE INTO credential_vault_legacy_cleanup(reference) VALUES(?1)",[reference]).map_err(|e|e.to_string())?;
-            save(app, reference, &value)?;
+            crate::sync::vault::compare_write(app, reference, None, &value)?;
             cleanup_legacy(app, reference)?;
             Ok(Some(value))
         }

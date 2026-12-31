@@ -16,6 +16,8 @@ describe("MemberAccountMenu", () => {
 
     it("shows the member avatar and reveals account details in a popover", async () => {
         const user = userEvent.setup();
+        const load = vi.fn(() => info);
+        mockInvokeHandler("encrypted_space_info", load);
         render(
             <MemberAccountMenu
                 email="owner@aipp.local"
@@ -25,8 +27,10 @@ describe("MemberAccountMenu", () => {
         );
         const trigger = screen.getByRole("button", { name: "账号与空间" });
         expect(trigger).toHaveTextContent("O");
+        expect(load).not.toHaveBeenCalled();
         await user.click(trigger);
         expect(await screen.findByText("永久会员")).toBeInTheDocument();
+        expect(load).toHaveBeenCalledOnce();
         expect(screen.getByText("AIPP 会员")).toBeInTheDocument();
         expect(screen.getByText("951.48 MB / 20 GB")).toBeInTheDocument();
         expect(screen.getByRole("button", { name: "账号与设备" })).toBeInTheDocument();

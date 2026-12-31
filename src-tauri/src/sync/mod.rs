@@ -731,7 +731,7 @@ pub fn start_worker_from_config(app_handle: AppHandle) {
             warn!(error = %err, "Failed to initialize sync metadata database");
             return;
         }
-        if matches!(load_settings(&app_handle).map(|s| s.mode), Ok(SyncMode::SelfHosted)) {
+        if matches!(load_settings_metadata(&app_handle).map(|s| s.mode), Ok(SyncMode::SelfHosted)) {
             apply_persisted_auto_sync_to_runtime(&app_handle).await;
             start_worker(app_handle.clone()).await;
         }
@@ -755,7 +755,7 @@ pub fn flush_before_exit(app_handle: &AppHandle) -> tauri::async_runtime::JoinHa
                 return;
             }
         }
-        if matches!(load_settings(&app).map(|s| s.mode), Ok(SyncMode::SelfHosted)) {
+        if matches!(load_settings_metadata(&app).map(|s| s.mode), Ok(SyncMode::SelfHosted)) {
             run_sync_once(&app).await;
         }
     })
@@ -800,6 +800,7 @@ pub async fn save_sync_settings(
             save_feature_config_value(&app_handle, &feature_state, "server_url", &server_url).await?;
             clear_paused(&app_handle).await;
             stop_worker(&app_handle).await;
+            member::forget_credentials().await;
         }
         SyncMode::SelfHosted => {
             if member::binding(&app_handle)?.is_some() {
@@ -858,6 +859,7 @@ pub async fn save_sync_settings(
 pub async fn trigger_sync_now(app_handle: AppHandle) -> Result<SyncStatusDto, String> {
     // User explicitly requested a sync: allow retrying a previously denied/locked OS keychain once.
     vault::clear_blocked();
+    member::retry_blocked();
     let settings = load_settings(&app_handle)?;
     if settings.mode != SyncMode::SelfHosted {
         return Err("当前是本地模式，未启用自建同步".to_string());
@@ -884,7 +886,7 @@ pub async fn trigger_sync_now(app_handle: AppHandle) -> Result<SyncStatusDto, St
 /// UI shows Stop only while a manual Sync Now is running with auto-sync off.
 #[tauri::command]
 pub async fn stop_sync(app_handle: AppHandle) -> Result<SyncStatusDto, String> {
-    let settings = load_settings(&app_handle)?;
+    let settings = load_settings_metadata(&app_handle)?;
     if settings.mode != SyncMode::SelfHosted {
         return Err("当前是本地模式，没有可停止的同步".to_string());
     }
@@ -931,12 +933,14 @@ pub async fn set_auto_sync(
     feature_state: State<'_, crate::FeatureConfigState>,
     enabled: bool,
 ) -> Result<SyncStatusDto, String> {
-    let settings = load_settings(&app_handle)?;
+    let settings = load_settings_metadata(&app_handle)?;
     if settings.mode != SyncMode::SelfHosted {
         return Err("当前是本地模式，无法切换自动同步".to_string());
     }
     persist_auto_sync_enabled(&app_handle, &feature_state, enabled).await?;
     if enabled {
+        vault::clear_blocked();
+        member::retry_blocked();
         clear_paused(&app_handle).await;
         start_worker(app_handle.clone()).await;
         run_sync_once(&app_handle).await;
@@ -964,6 +968,8 @@ pub async fn set_auto_sync(
 
 #[tauri::command]
 pub async fn retry_failed_sync_outbox(app_handle: AppHandle) -> Result<SyncStatusDto, String> {
+    vault::clear_blocked();
+    member::retry_blocked();
     let settings = load_settings(&app_handle)?;
     if settings.mode != SyncMode::SelfHosted {
         return Err("当前是本地模式，未启用自建同步".to_string());
@@ -988,7 +994,7 @@ pub async fn retry_failed_sync_outbox(app_handle: AppHandle) -> Result<SyncStatu
 
 #[tauri::command]
 pub async fn retry_sync_dead_letters(app_handle: AppHandle) -> Result<SyncStatusDto, String> {
-    let settings = load_settings(&app_handle)?;
+    let settings = load_settings_metadata(&app_handle)?;
     if settings.mode != SyncMode::SelfHosted {
         return Err("当前是本地模式，未启用自建同步".to_string());
     }
@@ -1007,7 +1013,7 @@ pub async fn reset_sync_state(app_handle: AppHandle) -> Result<SyncStatusDto, St
     if app_handle.state::<SyncState>().switching.load(std::sync::atomic::Ordering::SeqCst) {
         return Err("请先完成或取消正在进行的同步服务器切换".into());
     }
-    let settings = load_settings(&app_handle)?;
+    let settings = load_settings_metadata(&app_handle)?;
     if settings.mode != SyncMode::SelfHosted {
         return Err("当前是本地模式，未启用自建同步".to_string());
     }
@@ -1078,7 +1084,7 @@ async fn start_worker(app_handle: AppHandle) {
     let wake = state.wake.clone();
     *task = Some(tauri::async_runtime::spawn(async move {
         loop {
-            if !matches!(load_settings(&app).map(|s| s.mode), Ok(SyncMode::SelfHosted)) {
+            if !matches!(load_settings_metadata(&app).map(|s| s.mode), Ok(SyncMode::SelfHosted)) {
                 break;
             }
             if let Some(state) = app.try_state::<SyncState>() {
@@ -1284,7 +1290,7 @@ async fn run_sync_once_with_options(app_handle: &AppHandle, allow_when_paused: b
     }
     {
         let mut runtime = state.status.lock().await;
-        runtime.running = matches!(load_settings(app_handle).map(|s| s.mode), Ok(SyncMode::SelfHosted));
+        runtime.running = matches!(load_settings_metadata(app_handle).map(|s| s.mode), Ok(SyncMode::SelfHosted));
         runtime.syncing = true;
         runtime.last_error = None;
     }
@@ -1315,7 +1321,7 @@ async fn run_sync_once_with_options(app_handle: &AppHandle, allow_when_paused: b
             warn!(error = %err, "AIPP self-hosted sync failed");
         }
     }
-    runtime.running = matches!(load_settings(app_handle).map(|s| s.mode), Ok(SyncMode::SelfHosted))
+    runtime.running = matches!(load_settings_metadata(app_handle).map(|s| s.mode), Ok(SyncMode::SelfHosted))
         && !runtime.paused;
     runtime.syncing = false;
     drop(runtime);
@@ -1333,7 +1339,7 @@ async fn run_sync_once_inner(
         return Ok(());
     }
     recover_pending_business_applies(app_handle)?;
-    member::refresh(app_handle, &mut settings).await?;
+    let profile = member::refresh_session(app_handle, &mut settings).await?;
     let token = settings
         .token
         .as_deref()
@@ -1351,15 +1357,19 @@ async fn run_sync_once_inner(
     };
     let device_name = device_name();
     ensure_not_cancelled(cancel)?;
-    reset_pushing_events(app_handle)?;
     let remote_status =
         fetch_remote_status(&settings.server_url, token, &device_id, cancel).await?;
-    if let Some(cipher) = settings.cipher.as_mut() {
-        cipher.transfers = remote_status.transfer_version >= 1;
-    }
-    if remote_status.encrypted_generation.as_deref() != settings.cipher.as_ref().map(space::Cipher::generation) {
+    if remote_status.encrypted_generation.as_ref() != profile.as_ref().map(|binding| &binding.generation) {
         return Err("加密空间发生变化，请重新登录并核对密钥。已暂停上传。".into());
     }
+    ensure_not_cancelled(cancel)?;
+    if let Some(profile) = profile {
+        let mut cipher = profile.cipher()?;
+        cipher.transfers = remote_status.transfer_version >= 1;
+        settings.cipher = Some(cipher);
+    }
+    ensure_not_cancelled(cancel)?;
+    reset_pushing_events(app_handle)?;
     let migration_app = app_handle.clone();
     let migration = tokio::task::spawn_blocking(move || crate::mcp::apps::credentials::migrate_all(&migration_app))
         .await.map_err(|e| format!("迁移旧连接凭据任务失败: {e}")).and_then(|result| result);
@@ -6293,7 +6303,7 @@ fn compose_status_last_error(
 }
 
 async fn sync_status(app_handle: &AppHandle) -> Result<SyncStatusDto, String> {
-    let settings = load_settings(app_handle)?;
+    let settings = load_settings_metadata(app_handle)?;
     ensure_sync_db(app_handle)?;
     let conn = open_sync_db(app_handle)?;
     let pending_outbox_count: i64 = conn
@@ -6319,10 +6329,7 @@ async fn sync_status(app_handle: &AppHandle) -> Result<SyncStatusDto, String> {
     let dead_letter_summary = summarize_dead_letters(&conn)?;
     let needs_reset = needs_reset(&conn).unwrap_or(false);
     let secret_pending_count = secrets::pending_count(&conn);
-    let secret_state = load_secret_state(app_handle).unwrap_or_else(|err| {
-        warn!(error = %err, "Failed to read sync passphrase state");
-        secrets::SecretState::Unavailable(err)
-    });
+    let secret_state = vault::display_state(app_handle).unwrap_or_else(secrets::SecretState::Unavailable);
     let duplicate_provider_conflicts = get_db_path(app_handle, "llm.db")
         .and_then(|path| open_data_db(&path))
         .and_then(|llm| provider_merge::find_key_conflicts(&llm))
@@ -6356,7 +6363,7 @@ async fn sync_status(app_handle: &AppHandle) -> Result<SyncStatusDto, String> {
         member_email: profile.and_then(|p|p.email),
         mode: settings.mode,
         server_url: settings.server_url,
-        token_configured: settings.token.is_some(),
+        token_configured: settings.token_configured,
         connected: runtime.connected,
         running: runtime.running,
         syncing: runtime.syncing,
@@ -6432,22 +6439,9 @@ async fn apply_persisted_auto_sync_to_runtime(app_handle: &AppHandle) {
 }
 
 
-/// Status text plus a stable code (not_configured / needs_passphrase / mismatch / ready / unavailable) so
-/// the UI can say why a credential is absent on this device without parsing the text.
 pub(crate) fn credential_sync_state(app: &AppHandle) -> (String, &'static str) {
-    match vault::state(app) {
-        Ok(state) => {
-            let code = match &state {
-                secrets::SecretState::NotConfigured => "not_configured",
-                secrets::SecretState::NeedsPassphrase => "needs_passphrase",
-                secrets::SecretState::Mismatch => "mismatch",
-                secrets::SecretState::Ready(_) => "ready",
-                secrets::SecretState::Unavailable(_) => "unavailable",
-            };
-            (state.message(0), code)
-        }
-        Err(error) => (format!("凭据库不可用：{error}"), "unavailable"),
-    }
+    let state = vault::display_state(app).unwrap_or_else(secrets::SecretState::Unavailable);
+    (state.message(0), state.code())
 }
 
 fn load_secret_state(app_handle: &AppHandle) -> Result<secrets::SecretState, String> {
@@ -6596,7 +6590,13 @@ pub async fn set_sync_passphrase(
     sync_status(&app_handle).await
 }
 
-fn load_settings(app_handle: &AppHandle) -> Result<SyncSettings, String> {
+struct SyncSettingsMetadata {
+    mode: SyncMode,
+    server_url: String,
+    token_configured: bool,
+}
+
+fn load_settings_metadata(app_handle: &AppHandle) -> Result<SyncSettingsMetadata, String> {
     let db = SystemDatabase::new(app_handle).map_err(|e| e.to_string())?;
     let mode_value = db
         .get_feature_config(FEATURE_CODE, "mode")
@@ -6609,6 +6609,15 @@ fn load_settings(app_handle: &AppHandle) -> Result<SyncSettings, String> {
         .map(|config| config.value)
         .unwrap_or_default();
     let mode = SyncMode::from_config(&mode_value);
+    let token_configured = db.conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM secure_config WHERE scope=?1 AND key=?2)",
+        params![TOKEN_SCOPE, TOKEN_KEY], |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    Ok(SyncSettingsMetadata { mode, server_url, token_configured })
+}
+
+fn load_settings(app_handle: &AppHandle) -> Result<SyncSettings, String> {
+    let SyncSettingsMetadata { mode, server_url, .. } = load_settings_metadata(app_handle)?;
     let token = load_sync_token(app_handle)?;
     Ok(SyncSettings { mode, server_url, token, cipher: None })
 }

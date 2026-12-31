@@ -8,6 +8,7 @@ use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 const BINDING: &str = "encrypted_binding_v1";
+mod credentials;
 pub mod transition;
 
 pub(super) fn backup(app: &AppHandle) -> Result<(), String> {
@@ -76,7 +77,7 @@ pub async fn control_member_login(
 }
 static REFRESH: Mutex<()> = Mutex::const_new(());
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub(crate) struct Binding {
     pub url: String,
     pub account: String,
@@ -247,20 +248,13 @@ impl Binding {
         keyring::Entry::new(KEYRING_SERVICE, &format!("aipp-{kind}-{}", self.slot))
             .map_err(|_| "系统钥匙串不可用".into())
     }
+}
 
-    fn cipher(&self) -> Result<Cipher, String> {
-        let raw = self.entry("space")?.get_password().map_err(|_| "请重新导入空间密钥")?;
-        Cipher::import(&self.generation, &raw)
-    }
+pub(in crate::sync) use credentials::retry_blocked;
 
-    fn store(&self, kind: &str, value: &str) -> Result<(), String> {
-        let entry = self.entry(kind)?;
-        entry.set_password(value).map_err(|_| "无法保存到系统钥匙串")?;
-        if entry.get_password().ok().as_deref() != Some(value) {
-            return Err("无法验证系统钥匙串中的密钥".into());
-        }
-        Ok(())
-    }
+pub(in crate::sync) async fn forget_credentials() {
+    let _guard = REFRESH.lock().await;
+    credentials::forget();
 }
 
 async fn response<T: serde::de::DeserializeOwned>(
@@ -382,22 +376,27 @@ pub(in crate::sync) async fn refresh(
     app: &AppHandle,
     settings: &mut SyncSettings,
 ) -> Result<(), String> {
+    if let Some(profile) = refresh_session(app, settings).await? {
+        settings.cipher = Some(profile.cipher()?);
+    }
+    Ok(())
+}
+
+pub(in crate::sync) async fn refresh_session(
+    app: &AppHandle,
+    settings: &mut SyncSettings,
+) -> Result<Option<Binding>, String> {
     let _guard = REFRESH.lock().await;
-    let Some(profile) = binding(app)? else { return Ok(()) };
-    if settings.server_url != profile.url {
+    let Some(profile) = binding(app)? else { return Ok(None) };
+    if settings.server_url != profile.url || load_settings_metadata(app)?.mode != SyncMode::SelfHosted {
         return Err("同步地址与本机加密空间不符，请重新连接".into());
     }
-    settings.cipher = Some(profile.cipher()?);
     if profile.email.is_none() {
-        return Ok(());
+        return Ok(Some(profile));
     }
-    let raw = profile.entry("session")?.get_password().map_err(|_| "请重新登录 AIPP 会员")?;
-    let mut session: Session = serde_json::from_str(&raw).map_err(|_| "请重新登录 AIPP 会员")?;
-    if session.account_id != profile.account {
-        return Err("账号不匹配，已停止同步".into());
-    }
+    let session = profile.session()?;
     if session.expires <= Utc::now().timestamp() + 180 {
-        session = response(
+        let session: Session = response(
             sync_http_client()?
                 .post(format!("{}/member/refresh", profile.url))
                 .json(&json!({"refresh":session.refresh})),
@@ -409,9 +408,11 @@ pub(in crate::sync) async fn refresh(
         profile
             .store("session", &serde_json::to_string(&session).map_err(|_| "无法保存登录状态")?)?;
         save_sync_token(app, &session.access)?;
+        settings.token = Some(session.access);
+    } else {
+        settings.token = Some(session.access);
     }
-    settings.token = Some(session.access);
-    Ok(())
+    Ok(Some(profile))
 }
 
 // A second legacy device has a sync baseline but no encrypted binding yet.
@@ -488,6 +489,7 @@ async fn inspect_space(
         );
     }
     let generated = info.proof.is_none().then(|| Cipher::generate(&generation));
+    credentials::retry_space();
     let known = old.and_then(|p| p.cipher().ok()).is_some_and(|k| Some(k.proof()) == info.proof);
     let id = Uuid::new_v4().to_string();
     let conversation_path = get_db_path(app_handle, "conversation.db")?;
@@ -647,7 +649,9 @@ pub async fn encrypted_space_info(app_handle: AppHandle) -> Result<Option<Info>,
     if settings.mode == SyncMode::Local {
         return Ok(None);
     }
-    refresh(&app_handle, &mut settings).await?;
+    if refresh_session(&app_handle, &mut settings).await?.as_ref() != Some(&profile) {
+        return Err("同步账号已切换，请重新打开账号信息".into());
+    }
     let info = describe(&profile.url, settings.token.as_deref().ok_or("请重新登录")?).await?;
     if info.generation.as_ref() != Some(&profile.generation) {
         return Err("空间已重置，旧队列已暂停".into());
@@ -664,7 +668,10 @@ pub async fn disconnect_encrypted_space(
     let profile = binding(&app_handle)?.ok_or("未绑定空间")?;
     let mut settings = load_settings(&app_handle)?;
     if profile.email.is_some() {
-        refresh(&app_handle, &mut settings).await?;
+        credentials::retry_session();
+        if refresh_session(&app_handle, &mut settings).await?.as_ref() != Some(&profile) {
+            return Err("同步账号已切换，请重新确认退出".into());
+        }
         let _: JsonValue = response(
             sync_http_client()?
                 .post(format!("{}/member/disconnect", profile.url))
@@ -714,6 +721,7 @@ pub async fn copy_space_key(
     if !approved(&prompt, confirmed_prompt.as_deref()) {
         return Ok(Consent::Confirm { prompt });
     }
+    credentials::retry_space();
     app_handle.clipboard().write_text(profile.cipher()?.export()).map_err(|_| "复制失败")?;
     Ok(Consent::Done { value: () })
 }

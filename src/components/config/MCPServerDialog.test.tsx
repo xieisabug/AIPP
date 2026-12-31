@@ -110,6 +110,12 @@ describe("MCPServerDialog vault references", () => {
         mockInvokeHandler("refresh_mcp_server_capabilities", () => [[], [], []]);
     });
 
+    it("should leave the vault untouched when the dialog is closed", () => {
+        render(<MCPServerDialog isOpen={false} onClose={vi.fn()} onSubmit={vi.fn()} />);
+        expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain("vault_capability");
+        expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain("vault_list");
+    });
+
     it("inserts an environment variable line that references the credential", async () => {
         render(<MCPServerDialog isOpen onClose={() => undefined} onSubmit={() => undefined} initialConfig={{ ...stdioConfig, environment_variables: "# 注释\nDEBUG=1" }} />);
         fireEvent.click(await screen.findByRole("button", { name: "插入保险箱凭据" }));

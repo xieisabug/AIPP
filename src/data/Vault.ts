@@ -34,7 +34,7 @@ export interface VaultCapability {
     available: boolean;
     backend: string | null;
     reason: string | null;
-    syncState: "unavailable" | "not_configured" | "needs_passphrase" | "mismatch" | "ready" | string;
+    syncState: "unavailable" | "pending_unlock" | "not_configured" | "needs_passphrase" | "mismatch" | "ready" | string;
     syncMessage: string;
     pendingFromOtherDevices: number;
 }

@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { VaultCapability, VaultItem } from "@/data/Vault";
 
 /** 保险箱条目（仅元数据）与本机能力，保险箱变化时自动刷新。供配置里的「从保险箱选择」使用。 */
-export function useVaultItems() {
+export function useVaultItems(enabled = true) {
     const [capability, setCapability] = useState<VaultCapability | null>(null);
     const [items, setItems] = useState<VaultItem[]>([]);
     const [loaded, setLoaded] = useState(false);
@@ -23,6 +23,7 @@ export function useVaultItems() {
     }, []);
 
     useEffect(() => {
+        if (!enabled) return;
         void reload();
         let disposed = false;
         let unlisten: (() => void) | undefined;
@@ -34,7 +35,7 @@ export function useVaultItems() {
             disposed = true;
             unlisten?.();
         };
-    }, [reload]);
+    }, [enabled, reload]);
 
     return useMemo(
         () => ({ capability, items, loaded, available: !!capability?.available, reload }),

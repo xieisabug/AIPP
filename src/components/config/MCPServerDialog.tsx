@@ -59,7 +59,7 @@ const MCPServerDialog: React.FC<MCPServerDialogProps> = ({
     });
 
     // 保险箱引用：只给用户自己配置的 HTTP / stdio 连接使用
-    const vault = useVaultItems();
+    const vault = useVaultItems(isOpen);
     const [envPickerOpen, setEnvPickerOpen] = useState(false);
 
     // UI state

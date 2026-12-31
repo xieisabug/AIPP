@@ -100,8 +100,12 @@ export default function VaultConfig({ navigateTo }: VaultConfigProps) {
 
     const refresh = useCallback(async (isCurrent: () => boolean) => {
         setReadFailed(false);
-        const nextCapability = await invoke<VaultCapability>("vault_capability");
+        let nextCapability = await invoke<VaultCapability>("vault_capability");
+        if (!isCurrent()) return;
         const nextItems = nextCapability.available ? await invoke<VaultItem[]>("vault_list") : [];
+        if (nextCapability.syncState === "pending_unlock" && nextItems.length > 0) {
+            nextCapability = await invoke<VaultCapability>("vault_capability");
+        }
         if (!isCurrent()) return;
         setCapability(nextCapability);
         setItems(nextItems);
