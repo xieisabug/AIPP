@@ -87,6 +87,7 @@ impl Ledger {
 
 impl Live {
     pub fn replace_turn(&mut self, version: Version, keep: bool) {
+        self.trail = Default::default();
         self.observe.preempt();
         self.transcribing = false;
         self.observe.queries = 0;
@@ -203,7 +204,6 @@ impl Desktop {
         let version = self.session.interrupt(expected)?;
         let live = self.live.as_mut().ok_or("协助已结束")?;
         live.replace_turn(version, keep);
-        live.visited.clear();
         super::replay::save(version, "route", || serde_json::json!({
             "mode": "model", "inherited": keep, "goal": goal,
         }));

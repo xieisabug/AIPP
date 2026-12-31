@@ -54,6 +54,51 @@ fn test_cua_macos_only_switches_between_authorized_displays_and_resets_capture()
 }
 
 #[test]
+fn test_cua_macos_return_requires_fresh_frame_and_preserves_only_active_task_history() {
+    let list = source::display_sources(vec![(1, MAIN), (2, RIGHT)], 1).unwrap();
+    let selection = Source::choose(&list, &list[0].id, std::slice::from_ref(&list[1].id)).unwrap();
+    let mut live = Live::new(selection, None, vision());
+    live.select_monitors(Source::choose(&list, &list[0].id, &[]).unwrap());
+    let mut desktop = Desktop::default();
+    let version = desktop.start(1, Some(live)).unwrap();
+    desktop.session.ready(version).unwrap();
+    let goal = "对比两个窗口，然后回到主屏";
+    desktop.submit(version, goal).unwrap();
+    for index in [1, 0, 1, 0] {
+        let live = desktop.live.as_mut().unwrap();
+        let old_token = live.task.token.clone();
+        let bounds = live.source.bounds().unwrap();
+        live.current = Some(Arc::new(Frame::from_jpeg(
+            "old".into(), capture::Transform::new(bounds).unwrap(), Instant::now(), vec![],
+        )));
+        live.task.last_point = Some((Instant::now(), [bounds.x, bounds.y]));
+        desktop.switch_screen(desktop.session.version, index, true, true).unwrap();
+        let live = desktop.live.as_mut().unwrap();
+        assert!(old_token.is_cancelled());
+        assert!(live.current.is_none() && live.task.last_point.is_none());
+        assert_eq!(live.screen_index(), Some(index));
+        assert_eq!(live.task.queued.as_deref(), Some(goal));
+        assert!(live.trail.previews.is_empty());
+        live.trail.remember(2 - index, "reference".into());
+        assert!(live.screen_context().contains("本次从 N=1 开始"));
+    }
+    let version = desktop.session.version;
+    assert!(desktop.switch_screen(version, 1, true, true).unwrap_err().contains("已暂停"));
+    assert_eq!(desktop.live.as_ref().unwrap().trail.previews.len(), 1);
+    desktop.switch_screen(version, 1, false, false).unwrap();
+    let live = desktop.live.as_mut().unwrap();
+    assert!(live.trail.visited.is_empty() && live.trail.previews.is_empty());
+    live.trail.remember(1, "previous".into());
+    desktop.submit(desktop.session.version, "查看浏览器").unwrap();
+    assert!(desktop.live.as_ref().unwrap().trail.previews.is_empty());
+    desktop.switch_screen(desktop.session.version, 0, true, true).unwrap();
+    desktop.live.as_mut().unwrap().trail.remember(2, "previous".into());
+    desktop.submit(desktop.session.version, "暂停").unwrap();
+    let live = desktop.live.as_ref().unwrap();
+    assert!(live.task.paused && live.trail.visited.is_empty() && live.trail.previews.is_empty());
+}
+
+#[test]
 #[ignore = "需要至少两块处于扩展模式的显示器"]
 fn test_cua_macos_connected_displays_are_selectable_without_capturing_pixels() {
     let list = source::enumerate(&[]).unwrap();

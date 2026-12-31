@@ -102,6 +102,12 @@ impl Worker {
                                     id: found.id.clone(),
                                     name: found.name.clone(),
                                     aipp: source.aipp_windows.kind(found.root) == Some(source::WindowKind::Workspace),
+                                    surface: source::frame(HWND(found.root as _))
+                                        .filter(|_| hit(&source, point) == Some(found.root))
+                                        .map(|bounds| Surface {
+                                            window: found.root, pid: found.pid, bounds,
+                                            control: found.element.is_some(),
+                                        }),
                                 };
                                 target = Some(found);
                                 reply

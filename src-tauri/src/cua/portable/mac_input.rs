@@ -1,6 +1,6 @@
 use super::*;
 use crate::cua::{
-    action::{target_matches, valid_args, Action, Kind, Reply, Request, Ticket},
+    action::{target_matches, valid_args, Action, Kind, Reply, Request, Surface, Ticket},
     diagnostics, session::Version,
 };
 use core_graphics::geometry::CGRect;
@@ -386,8 +386,14 @@ impl Backend {
                         let name = name_at(target.control.as_ref()).to_owned();
                         let id = target.id.clone();
                         let aipp = target.window.kind == Some(protection::WindowKind::Workspace);
+                        let [left, top, width, height] = target.window.bounds.map(|value| value.round() as i32);
+                        let surface = Surface {
+                            window: target.window.id as isize, pid: target.window.pid as u32,
+                            bounds: crate::cua::bounds::Bounds { x: left, y: top, width, height },
+                            control: target.control.is_some(),
+                        };
                         self.target = Some(target);
-                        Reply::Located { id, name, aipp }
+                        Reply::Located { id, name, aipp, surface: Some(surface) }
                     }
                     Err(reason) => reason,
                 }

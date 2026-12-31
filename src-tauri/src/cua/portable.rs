@@ -667,7 +667,7 @@ pub mod input {
                     }
                     let id = uuid::Uuid::new_v4().to_string();
                     *target = Some((id.clone(), node.clone()));
-                    Reply::Located { id, name: node.name.clone(), aipp: false }
+                    Reply::Located { id, name: node.name.clone(), aipp: false, surface: None }
                 }
 
                 Request::Act(action) => {

@@ -184,7 +184,7 @@ async fn test_cua_macos_empty_tree_still_dispatches_visual_point() {
             commands.recv().await.unwrap() else { panic!("missing native locate") };
         assert_eq!(point, node().center);
         assert_eq!(expected_click.as_deref(), Some("播放"));
-        reply.send(Reply::Located { id: "visual".into(), name: String::new(), aipp: false }).unwrap();
+        reply.send(Reply::Located { id: "visual".into(), name: String::new(), aipp: false, surface: None }).unwrap();
     });
     assert!(matches!(result, Reply::Located { name, .. } if name.is_empty()));
 }

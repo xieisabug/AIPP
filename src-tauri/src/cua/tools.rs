@@ -8,6 +8,9 @@ use super::{
     ui_tree, Runtime,
 };
 pub use super::drawing::{AnnotateSpec, Mark};
+#[path = "motion.rs"]
+mod motion;
+pub(crate) use motion::Motion;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -423,6 +426,7 @@ pub async fn execute_act(
     version: Version,
     frame: Arc<Frame>,
     spec: ActSpec,
+    motion: Option<&mut Motion>,
 ) -> Result<String, &'static str> {
     super::replay::save(version, "action_request", || {
         let b = frame.transform.bounds;
@@ -434,7 +438,7 @@ pub async fn execute_act(
         })
     });
     // Capture every exit, including checks before the native worker sees a request.
-    let result = execute_checked(app, worker, version, frame, spec).await;
+    let result = execute_checked(app, worker, version, frame, spec, motion).await;
     super::replay::save(version, "action_result", || json!({"result": result}));
     result
 }
@@ -454,6 +458,7 @@ async fn execute_checked(
     version: Version,
     frame: Arc<Frame>,
     mut spec: ActSpec,
+    mut motion: Option<&mut Motion>,
 ) -> Result<String, &'static str> {
     let runtime = app.state::<Runtime>();
     let (ticket, source, scale) = {
@@ -568,7 +573,8 @@ async fn execute_checked(
     let check_point = hint_pt.is_some() || spec.target.is_some();
     let changed = check_point && !point_frame.stable_at(&located_frame, point);
     let end_changed = spec.action.to.is_some_and(|to| !end_frame.stable_at(&located_frame, to));
-    if changed || end_changed {
+    if end_changed || (changed && (motion.is_none() || !motion::Target::eligible(&spec))) {
+        diag::record(version, "target_changed_before_locate", &[]);
         super::replay::save(version, "target_changed", || json!({
             "check": "before_locate", "point_changed": changed, "end_changed": end_changed,
         }));
@@ -593,8 +599,8 @@ async fn execute_checked(
         matches!(kind, Kind::Click | Kind::DoubleClick | Kind::RightClick | Kind::MiddleClick
             | Kind::Drag | Kind::Focus | Kind::Type));
     let locate = Request::Locate { point, expected_click };
-    let (id, uia_name, aipp) = match worker.request(locate, ticket.clone()).await {
-        Reply::Located { id, name, aipp } => (id, name, aipp),
+    let (id, uia_name, aipp, surface) = match worker.request(locate, ticket.clone()).await {
+        Reply::Located { id, name, aipp, surface } => (id, name, aipp, surface),
         Reply::Status(status) | Reply::Rejected(status) => {
             finish_step(&app, ticket.version, false, Some(status)).await;
             diag::status(ticket.version, "locate_failed", status);
@@ -615,6 +621,13 @@ async fn execute_checked(
         return Err(reason);
     }
     let sensitive = input::is_sensitive(&spec.action, &display_name);
+    let candidate = motion.as_ref().and_then(|_| motion::Target::new(&spec, point, surface, &display_name, aipp));
+    if changed && !motion.as_deref_mut().zip(candidate.as_ref())
+        .is_some_and(|(retry, target)| retry.pin(target, point_frame, &located_frame)) {
+        diag::record(version, "target_changed_at_locate", &[("retryable", candidate.is_some() as u64)]);
+        finish_step(&app, ticket.version, false, Some(TARGET_CHANGED)).await;
+        return Err(TARGET_CHANGED);
+    }
     super::replay::save(version, "native_target", || json!({
         "name": display_name, "sensitive": sensitive, "aipp": aipp, "confirm_aipp": confirm_aipp,
     }));
@@ -672,7 +685,9 @@ async fn execute_checked(
         let Some(duration) = wait else { break };
         tokio::time::sleep(duration.min(Duration::from_millis(40))).await;
     }
-    if implicit && spec.focus.is_some() && Focus::read(&source).await != spec.focus {
+    let retrying = motion.as_ref().zip(candidate.as_ref()).is_some_and(|(retry, target)| retry.repeats(target, point_frame));
+    if (implicit || retrying) && spec.focus.is_some() && Focus::read(&source).await != spec.focus {
+        diag::record(version, "target_focus_changed", &[]);
         super::replay::save(version, "target_changed", || json!({"check": "keyboard_focus"}));
         finish_step(&app, ticket.version, false, Some(TARGET_CHANGED)).await;
         return Err(TARGET_CHANGED);
@@ -689,11 +704,17 @@ async fn execute_checked(
     diag::record(act_ticket.version, "execute", &[]);
     {
         let mut desktop = runtime.0.lock().await;
-        if desktop.session.version != version { return Err("指令已更新"); }
+        desktop.session.check(version, Phase::Active).map_err(|_| "指令已更新")?;
         let live = desktop.live.as_mut().ok_or("共享已结束")?;
+        if live.paused_notice.is_some() || live.task.paused {
+            live.sequence.finish(false);
+            return Err("协助已暂停，操作未提交");
+        }
         if live.current.as_ref().is_none_or(|now| now.transform != frame.transform
-            || ((sensitive || check_point) && !point_frame.stable_at(now, point))
-            || drag_end.is_some_and(|to| !end_frame.stable_at(now, to))) {
+            || drag_end.is_some_and(|to| !end_frame.stable_at(now, to))
+            || ((sensitive || check_point) && !motion::accepts_point(point_frame, now, point,
+                motion.as_deref_mut(), candidate.as_ref()))) {
+            diag::record(version, "target_changed_before_input", &[]);
             super::replay::save(version, "target_changed", || json!({"check": "before_input"}));
             live.sequence.finish(false);
             return Err(TARGET_CHANGED);
@@ -701,6 +722,9 @@ async fn execute_checked(
         if live.task.hold_until.is_some_and(|t| Instant::now() < t) {
             live.sequence.finish(false);
             return Err("指令已变化，操作未提交");
+        }
+        if motion.as_ref().is_some_and(|retry| retry.pinned) {
+            diag::record(version, "motion_frame_pinned", &[("action", kind as u64)]);
         }
         live.task.last_point = Some((Instant::now(), drag_end.unwrap_or(point)));
         live.task.hover_frame = None;
@@ -732,6 +756,7 @@ async fn execute_checked(
         }
         Reply::Applied(_) => {
             live.sequence.finish(true);
+            if !matches!(kind, Kind::Move | Kind::Focus) { live.trail.progress(); }
             let step = live.sequence.steps;
             let pulse = matches!(kind, Kind::Click | Kind::DoubleClick | Kind::RightClick | Kind::MiddleClick | Kind::Drag);
             let mut ink = action_ink(drag_end.unwrap_or(point), kind, &display_name, frame.transform.bounds, scale, pulse);
@@ -827,7 +852,7 @@ pub async fn execute(
     match tool {
         Tool::Inspect => inspect_screen(&app, version, frame.transform.bounds).await,
         Tool::Point(_) | Tool::Clear => apply_overlay(&app, version, tool).await,
-        Tool::Act(spec) => execute_act(app, worker, version, frame, spec).await,
+        Tool::Act(spec) => execute_act(app, worker, version, frame, spec, None).await,
     }
 }
 

@@ -98,7 +98,7 @@ fn visible(hwnd: HWND) -> bool {
     }
 }
 
-fn frame(hwnd: HWND) -> Option<Bounds> {
+pub(super) fn frame(hwnd: HWND) -> Option<Bounds> {
     let mut rect = RECT::default();
     unsafe {
         if DwmGetWindowAttribute(

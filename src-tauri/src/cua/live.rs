@@ -40,7 +40,7 @@ pub struct Live {
     pub transcribing: bool,
     pub source: Source,
     pub screens: Vec<Source>,
-    pub visited: Vec<usize>,
+    pub(super) trail: super::screens::ScreenTrail,
     pub exchanges: std::collections::VecDeque<(usize, String, String)>,
     pub model: Option<VoiceModel>,
     pub vision: VisionModel,
@@ -84,7 +84,7 @@ impl Live {
             transcribing: false,
             source,
             screens: Vec::new(),
-            visited: Vec::new(),
+            trail: Default::default(),
             exchanges: Default::default(),
             model,
             vision,
@@ -242,6 +242,7 @@ pub fn launch(app: &AppHandle, desktop: &mut Desktop, version: Version) {
             live.audio = None;
             live.transcribing = false;
             live.current = None;
+            live.trail = Default::default();
             live.task.token.cancel();
             live.barge_in_playback();
             live.task.running = false;

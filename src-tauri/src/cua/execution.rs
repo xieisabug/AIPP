@@ -121,9 +121,11 @@ pub async fn apply_step(
     frame: Arc<Frame>,
     spec: ActSpec,
     settle_ms: u64,
-) -> Result<(String, Arc<Frame>), String> {
+    mut motion: Option<&mut tools::Motion>,
+) -> Result<(String, Arc<Frame>, bool), String> {
     let runtime = app.state::<Runtime>();
-    let outcome = tools::execute_act(app.clone(), worker.clone(), version, frame.clone(), spec).await;
+    let outcome = tools::execute_act(app.clone(), worker.clone(), version, frame.clone(), spec, motion.as_deref_mut()).await;
+    let pinned = motion.as_ref().is_some_and(|retry| retry.pinned);
     let (summary, submitted, point) = {
         let mut d = runtime.0.lock().await;
         d.session.check(version, Phase::Active)?;
@@ -140,15 +142,25 @@ pub async fn apply_step(
                 live.task.needs_foreground = true;
                 return Err("需要使用前台键鼠，请在悬浮条确认".into());
             }
+            Err(tools::TARGET_CHANGED) if motion.is_some_and(|retry| retry.next.is_some()) => {
+                return Err("目标附近画面变化，本次未执行。请核对新截图；如果只是视频或轮播且目标仍在原位，可再次给出同一动作和坐标。".into());
+            }
+            Err(reason) if pinned && reason != tools::TARGET_CHANGED => {
+                return Err(format!("动态画面操作未能确认，已暂停，请核对结果：{reason}"));
+            }
             Err(reason) => return Err(reason.into()),
         }
     };
+    let settle_ms = if pinned { settle_ms.max(1500) } else { settle_ms };
     let next_frame = if settle_ms == 0 {
         current(app, version).await?
     } else {
         settle_after_action(app, version, &frame, submitted, point, Duration::from_millis(settle_ms)).await?
     };
-    Ok((summary, next_frame))
+    if pinned && !next_frame.after_at(point, submitted) {
+        return Err("动态画面操作已提交，未收到操作后的新画面，已暂停，请核对结果".into());
+    }
+    Ok((summary, next_frame, pinned))
 }
 
 pub fn foreground_granted(live: &super::live::Live) -> bool {

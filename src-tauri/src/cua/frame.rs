@@ -160,6 +160,22 @@ impl Frame {
             t.width / 2, t.height / 2, 5, 20)
     }
 
+    pub(super) fn motion_map(&self, newer: &Self) -> Option<u128> {
+        let map = self.transform;
+        if map != newer.transform || self.pixels.as_ref()?.dimensions() != newer.pixels.as_ref()?.dimensions() {
+            return None;
+        }
+        let mut mask = 0u128;
+        for index in 0..128 {
+            let center_x = map.left + (2 * (index % 16) + 1) * map.width / 32;
+            let center_y = map.top + (2 * (index / 16) + 1) * map.height / 16;
+            if !self.stable_patch(newer, center_x, center_y, 16, 16, 8, 20) {
+                mask |= 1u128 << index;
+            }
+        }
+        Some(mask)
+    }
+
     fn stable_patch(&self, newer: &Self, x: i32, y: i32, rx: i32, ry: i32, stride: usize, percent: usize) -> bool {
         let t = self.transform;
         if t != newer.transform { return false; }
