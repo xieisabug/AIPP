@@ -518,15 +518,39 @@ struct DrawingStream {
     applied: usize,
     skipped: usize,
     summary: Option<String>,
+    last_draw_line: String,
+    repeat_streak: usize,
+    saturated: bool,
 }
 
 impl DrawingStream {
+    fn is_duplicate_loop(&mut self, line: &str) -> bool {
+        if self.saturated {
+            return true;
+        }
+        let norm = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !norm.is_empty() && norm == self.last_draw_line {
+            self.repeat_streak += 1;
+            if self.repeat_streak >= 2 {
+                self.saturated = true;
+                return true;
+            }
+        } else {
+            self.last_draw_line = norm;
+            self.repeat_streak = 0;
+        }
+        false
+    }
+
     async fn push(&mut self, app: &AppHandle, version: Version, map: super::capture::Transform,
         pending: &CancellationToken, line: &str, publish: bool) -> Result<(), String> {
         if pending.is_cancelled() { return Err("已清除标注".into()); }
         if self.summary.is_some() { return Ok(()); }
         match draw::parse(&line, map) {
             Some(draw::Command::Draw(spec)) => {
+                if self.is_duplicate_loop(line) {
+                    return Ok(());
+                }
                 match tools::stream_overlay(app, version, spec, pending, publish).await {
                     Ok(_) => self.applied += 1,
                     Err("未找到共享范围内的标注目标") => self.skipped += 1,
@@ -534,6 +558,9 @@ impl DrawingStream {
                 }
             }
             Some(draw::Command::Edit(edit)) => {
+                if self.saturated {
+                    return Ok(());
+                }
                 let runtime = app.state::<Runtime>();
                 let mut desktop = runtime.0.lock().await;
                 desktop.session.check(version, Phase::Active)?;
@@ -559,6 +586,31 @@ impl DrawingStream {
         }
         Ok(())
     }
+}
+
+fn starts_drawing_batch(line: &str) -> bool {
+    let head = line.trim().split_whitespace().next().unwrap_or("");
+    matches!(head, "annotate" | "style" | "erase" | "clear")
+}
+
+fn is_hard_blocker(reason: &str) -> bool {
+    reason.contains("前台键鼠")
+        || reason.contains("已暂停")
+        || reason.contains("已更新")
+        || reason.contains("已结束")
+        || reason.contains("已取消")
+        || reason.contains("密码框需要手动操作")
+}
+
+fn recorded_reply(raw: &str, executed_cmds: &[String]) -> String {
+    if executed_cmds.is_empty() {
+        return strip_think(raw);
+    }
+    executed_cmds
+        .iter()
+        .map(|cmd| cmd.strip_prefix("ERR:").unwrap_or(cmd))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// 2. High-definition visual pointing & shapes for `point_screen(instruction)`.
@@ -783,8 +835,10 @@ fn build_rolling_messages(
                 ContentPart::from_text(format!("{label}（历史截图，仅供对比）")),
                 ContentPart::from_binary_base64("image/jpeg", turn.jpeg_b64.clone(), None),
             ])
+        } else if !turn.jpeg_b64.is_empty() {
+            MessageContent::from_text(format!("{label}（历史截图已折叠，需要对比时可输出 compare {} 调出）", turn.number))
         } else {
-            MessageContent::from_text(label)
+            MessageContent::from_text(format!("{label}（历史截图已释放）"))
         };
         messages.push(ChatMessage::user(content));
         messages.push(ChatMessage::assistant(clean_commands(&turn.assistant_reply)));
@@ -856,7 +910,7 @@ fn operate_prompt() -> String {
         "linux" => X11_PROMPT,
         _ => "",
     };
-    format!("{OPERATE_PROMPT}\n仅绘图时以 annotate 开头，后续行遵守以下格式。重画时保留原主题，除非用户要求换主题。\n{grammar}\n{platform}")
+    format!("{OPERATE_PROMPT}\n绘制或修改标注均以 annotate 开头，后续行遵守以下格式。重画时保留原主题，除非用户要求换主题。\n{grammar}\n{platform}")
 }
 
 const OPERATE_PROMPT: &str = r#"你是实时桌面助手。根据用户原话、当前画面和对话上下文，决定直接回答、标注、切屏还是操作桌面。
@@ -872,7 +926,7 @@ const OPERATE_PROMPT: &str = r#"你是实时桌面助手。根据用户原话、
 
 可用指令（每行一条）：
 answer "直接回答"           # 仅问答，不能用来宣称操作完成
-annotate                   # 绘图首行；同一次回复继续输出绘图指令和 done，不可混入键鼠操作
+annotate                   # 绘制或修改标注（含 style/erase/clear）首行；同一次回复继续输出绘图指令和 done，不可混入键鼠操作
 screen N                   # 只移动悬浮条并切到第 N 屏
 screen N continue          # 切到第 N 屏并继续看、画或操作
 click X Y ["控件名"]        # 点击（坐标优先，控件名可选）
@@ -887,7 +941,7 @@ move X Y                   # 悬停并抓取提示浮窗，下一轮看结果，
 point X Y "说明"           # 只指出位置，不点击
 wait 毫秒                  # 等待加载
 say "简短进度"             # 悬浮条展示当前意图
-ask "问题"                 # 缺少信息或需用户介入时提问并暂停
+ask "问题或原因"            # 缺少信息、需用户介入，或已开始操作后失败/受阻需停止说明时使用（失败不可用 done）
 detail                     # 精简图看不清时单独输出，下一轮取原图和完整控件（仅一次）
 compare N                  # 仅需对比时单独输出，下一轮附第 N 轮历史截图
 done "简短结果" [visible "新增控件原名" | gone "同一窗口消失的控件原名"]   # 确认整个目标完成才结束；本轮无操作时需给出可见依据
@@ -1041,15 +1095,22 @@ pub async fn operate_screen(
                     }
                     // A drawing batch can never inject desktop actions, even if a
                     // shape label or a later line looks like an input command.
-                    if drawing.is_some() || (line.trim() == "annotate" && executed_cmds.is_empty()) {
+                    if drawing.is_some() || (executed_cmds.is_empty() && starts_drawing_batch(&line)) {
                         if let Some(ref mut stream) = drawing {
                             if let Err(reason) = stream.push(&app_for_exec, version, cur_frame.transform,
                                 &pending, &line, line_rx.is_empty()).await {
                                 terminal = Some(Err(reason));
                             }
                         } else {
-                            drawing = Some(DrawingStream::default());
+                            let mut stream = DrawingStream::default();
                             parsed_any = true;
+                            if line.trim() != "annotate" {
+                                if let Err(reason) = stream.push(&app_for_exec, version, cur_frame.transform,
+                                    &pending, &line, line_rx.is_empty()).await {
+                                    terminal = Some(Err(reason));
+                                }
+                            }
+                            drawing = Some(stream);
                         }
                         continue;
                     }
@@ -1183,8 +1244,8 @@ pub async fn operate_screen(
                                     focus = tools::Focus::read(&exec_source).await;
                                 }
                                 Err(reason) => {
-                                    // Fatal session/foreground errors stop immediately; action-level errors feed back for self-healing!
-                                    if reason.contains("前台键鼠") || reason.contains("已暂停") || reason.contains("已更新") || reason.contains("已结束") || reason.contains("已取消") {
+                                    // Fatal session/foreground/policy blocks stop immediately; action-level errors feed back for self-healing!
+                                    if is_hard_blocker(&reason) {
                                         terminal = Some(Err(reason));
                                     } else {
                                         executed_cmds.push(format!("ERR:{line}"));
@@ -1204,7 +1265,7 @@ pub async fn operate_screen(
         let (mut cur_frame, mut logs, mut executed_cmds, parsed_any, mut terminal, request, decision, drawing) = exec_res;
         if let Some(drawing) = drawing {
             if let Some(Err(err)) = terminal { return Err(err); }
-            let DrawingStream { applied, skipped, summary } = drawing;
+            let DrawingStream { applied, skipped, summary, .. } = drawing;
             if applied == 0 && skipped == 0 && summary.is_none() {
                 // Older providers may still emit only the legacy header.
                 let latest = execution::current(&app, version).await?;
@@ -1326,7 +1387,7 @@ pub async fn operate_screen(
                                     focus = tools::Focus::read(&source).await;
                                 }
                                 Err(reason) => {
-                                    if reason.contains("前台键鼠") || reason.contains("已暂停") || reason.contains("已更新") || reason.contains("已结束") {
+                                    if is_hard_blocker(&reason) {
                                         return Err(reason);
                                     }
                                     executed_cmds.push(format!("ERR:{reason}"));
@@ -1396,7 +1457,7 @@ pub async fn operate_screen(
         remember(&mut turns, TurnRecord {
             number,
             jpeg_b64,
-            assistant_reply: strip_think(&raw),
+            assistant_reply: recorded_reply(&raw, &executed_cmds),
             execution_log: last_feedback,
         });
     }
@@ -1591,6 +1652,52 @@ mod tests {
         let json_val = extract_json(r#"{"actions":[{"kind":"click","point":[100,200]},{"kind":"key","value":"Enter"}]}"#).unwrap();
         let cmds = json_to_dsl(json_val);
         assert_eq!(cmds.len(), 2);
+    }
+
+    #[test]
+    fn test_cua_phase1_and_phase2_runtime_guards() {
+        // 1. Folded history advertises compare N only while frame is retained.
+        let mut history = VecDeque::new();
+        remember(&mut history, TurnRecord {
+            number: 1, jpeg_b64: "frame1".into(),
+            assistant_reply: "click 10 20".into(), execution_log: "成功".into(),
+        });
+        remember(&mut history, TurnRecord {
+            number: 2, jpeg_b64: String::new(),
+            assistant_reply: "click 30 40".into(), execution_log: "成功".into(),
+        });
+        let msgs = build_rolling_messages(&history, "now", "cur", None, &[]);
+        assert!(msgs[0].content.joined_texts().unwrap().contains("compare 1"));
+        assert!(msgs[2].content.joined_texts().unwrap().contains("历史截图已释放"));
+
+        // 2. recorded_reply drops unexecuted drained tail after an error.
+        let raw = "click 530 272\ntype \"131\"\nclick 530 300\ntype \"pwd\"\ndrag 1 2 3 4";
+        let executed = vec![
+            "click 530 272".into(),
+            "type \"131\"".into(),
+            "ERR:click 530 300".into(),
+        ];
+        assert_eq!(recorded_reply(raw, &executed), "click 530 272\ntype \"131\"\nclick 530 300");
+        assert_eq!(recorded_reply("detail", &[]), "detail");
+
+        // 3. Hard blocker stops password-field loops immediately, while recoverable errors stay retryable.
+        assert!(is_hard_blocker("密码框需要手动操作"));
+        assert!(is_hard_blocker("前台键鼠被占用"));
+        assert!(!is_hard_blocker("目标控件已禁用"));
+
+        // 4. DrawingStream accepts edit verbs as batch entry and breaks consecutive duplicate loops.
+        assert!(starts_drawing_batch("annotate"));
+        assert!(starts_drawing_batch("style @btnBox color=blue"));
+        assert!(starts_drawing_batch("erase @hintArrow"));
+        assert!(starts_drawing_batch("clear"));
+        assert!(!starts_drawing_batch("click 10 20"));
+
+        let mut ds = DrawingStream::default();
+        assert!(!ds.is_duplicate_loop("ellipse 500 500 300 300"));
+        assert!(!ds.is_duplicate_loop("ellipse 500  500 300 300"));
+        assert!(ds.is_duplicate_loop("ellipse 500 500 300 300"));
+        assert!(ds.saturated);
+        assert!(ds.is_duplicate_loop("box 10 10 20 20"));
     }
 }
 

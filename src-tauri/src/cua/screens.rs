@@ -98,11 +98,14 @@ impl Live {
             let remaining: Vec<_> = (1..=self.screens.len())
                 .filter(|n| *n != index + 1 && !self.trail.visited.contains(n))
                 .collect();
-            text.push_str(&format!("。本次从 N={start} 开始，已切到当前屏。此前看过 {:?}，可按需返回。", self.trail.visited));
+            text.push_str(&format!(
+                "。刚从 N={start} 切到当前屏，本画面为刚到达的新屏、尚未向用户回复。其余屏幕：此前看过 {:?}",
+                self.trail.visited
+            ));
             if remaining.is_empty() {
-                text.push_str("本轮已看过全部屏幕，找不到目标时不要反复空切。");
+                text.push_str("，本轮已看过全部屏幕，找不到目标时不要反复空切。");
             } else {
-                text.push_str(&format!("如仍需查找，可切换至 {remaining:?}。"));
+                text.push_str(&format!("，尚未查看 {remaining:?}（仅当本屏缺少所需目标时再切换）。"));
             }
         }
         text

@@ -18,6 +18,11 @@ fn test_cua_evidence_needs_a_real_transition_in_the_same_window() {
     current.window += 1;
     assert!(!supported(&history, Some(&current), &evidence, "退出飞书"));
     assert!(completion("已退出").1.is_none());
+    let delta = control_changes(&history, Some(&tray(&["音量"])));
+    assert!(delta.contains("消失 [\"飞书\"]"));
+    assert!(delta.contains("visible \"新增原名\""));
+    let unchanged = control_changes(&history, Some(&tray(&["飞书", "音量"])));
+    assert!(!unchanged.contains("visible \"新增原名\""));
 }
 
 #[test]

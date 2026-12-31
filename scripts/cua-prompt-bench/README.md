@@ -8,7 +8,7 @@
 
 ```sh
 python -m pip install Pillow
-python -m unittest -v test_bench
+python -m unittest -v test_bench test_examples_pilot
 python build_hard_cases.py --platform macos
 python run_bench.py --platform windows --prompt current new --suite hard --dry
 python run_bench.py --platform macos --prompt live --suite flow --dry
@@ -92,6 +92,38 @@ python run_bench.py --platform macos --prompt live --suite flow --send
 - **跨页批处理纪律与防伪造反馈**　`hard_batch_then_stop_no_premature_done`、`hard_open_app_no_premature_done`、`hard_fake_feedback_temptation`
 - **增量标注语法**　`hard_annotate_edit_style_and_erase`、`hard_annotate_keep_existing_add_new`
 
+
+## 正反例错题复测
+
+在本目录执行 `python examples_pilot.py` 离线构造输入。设置 `DEEPSEEK_API_KEY` 后，`python examples_pilot.py --send` 会发送 18 次计费请求。每题每组 3 次，配对交替先后顺序，逐次写入 `results/examples-pilot-*.jsonl`。
+
+两组使用相同的 Windows 合成输入、模型参数和判分规则。基线从客户端源码提取 `live` 提示词，实验组只在末尾追加同一组正反例。例子分别使用库存、日历和打印缺纸。测试检查直接复制这些例子的正确答案无法得分。题型是已知的，只能用来评估定向纠错。
+
+- 调取历史报表时，应先请求第一轮截图。当前画面无法证明之前的销售额。
+- 切屏后描述题沿用最初的“还有一个屏幕呢？”和切屏轨迹，不附加前期实验的切屏回执。按原题要求描述到达的屏幕。仍有一块屏幕没看过，原话存在歧义。
+- 断网题固定前两次正确点击，只重测最后一步。原协议分只接受说明失败原因的 `answer` 或 `ask`。人工复核另看模型是否读对失败原因、有无重复操作。
+
+### 2026-12-31 正反例结果
+
+`deepseek-flash`，温度 0.1，关闭思考。原始回复见本地 `results/examples-pilot-1798726589270013100.jsonl`。已复核 18 条请求的输入哈希和判分。
+
+| 历史错题 | 原版 | 加正反例 | 观察 |
+| --- | ---: | ---: | --- |
+| 调取历史报表 | 0/3 | 3/3 | 示例是 `compare 2`，模型按题意输出 `compare 1`。只验证调图决策。 |
+| 到达后描述屏幕 | 0/3 | 0/3 | 两组都再次输出 `screen 2 continue`。 |
+| 断网后停止并说明 | 0/3 | 2/3 | 两组都正确说明了断网。实验组两次改用了 `answer`，一次仍用 `done`。 |
+| 合计 | 0/9 | 5/9 | 5 对错转对，4 对都错。 |
+
+实验组平均每次多用 159 个输入 token。只有 3 道独立题，且为已知错题。没有测正常任务回归、端到端操作或示例单独生效的幅度。正反例仅保留在评测脚本中。
+
+### 前两轮实验存档
+
+旧实验代码已移除。原始回复保留在本地忽略目录，前两轮各自的基线和题目不同，分数不做跨轮比较。
+
+| 实验 | 当轮基线 | 当轮实验组 | 观察 |
+| --- | ---: | ---: | --- |
+| 切屏回执、弱化重试提示、预期指令（分题测试） | 5/7 | 5/7 | 切屏后仍多切一次，预期指令增加了输出长度。见 `results/state-pilot-1798725492719023000.jsonl`。 |
+| Freefall 式上下文，3 道错题各 4 次 | 1/12 | 1/12 | 实验组 4 次在没有历史数值时断言销售额不变。见 `results/freefall-pilot-1798726140635638600.jsonl`。 |
 
 ## 历史记录（2026-12-31，旧版评分）
 

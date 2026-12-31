@@ -17,7 +17,12 @@ pub(super) fn control_changes(history: &VecDeque<ControlSnapshot>, current: Opti
     let Some(old) = previous(history, current) else { return String::new() };
     let added: Vec<_> = current.names.difference(&old.names).take(12).collect();
     let removed: Vec<_> = old.names.difference(&current.names).take(12).collect();
-    format!("同一窗口控件变动（仅作证据）：新增 {added:?}，消失 {removed:?}。\n")
+    let hint = if !added.is_empty() || !removed.is_empty() {
+        "（若目标已达成且本轮无需操作，结束时按格式附 visible \"新增原名\" 或 gone \"消失原名\"）"
+    } else {
+        ""
+    };
+    format!("同一窗口控件变动（仅作证据）：新增 {added:?}，消失 {removed:?}{hint}。\n")
 }
 
 pub(super) struct Evidence {

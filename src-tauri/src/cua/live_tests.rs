@@ -614,12 +614,12 @@ fn test_cua_model_can_search_three_screens_without_a_screen_in_the_request() {
     live.source = live.screens[1].clone();
     d.switch_screen(d.session.version, 0, true, true).unwrap();
     let live = d.live.as_ref().unwrap();
-    assert!(live.screen_context().contains("可切换至 [3]"));
+    assert!(live.screen_context().contains("尚未查看 [3]"));
     assert_eq!(live.task.queued.as_deref(), Some(goal));
     d.switch_screen(d.session.version, 2, true, true).unwrap();
     let live = d.live.as_ref().unwrap();
     assert_eq!(live.source.id, "display-2");
-    assert!(live.screen_context().contains("可按需返回"));
+    assert!(live.screen_context().contains("本轮已看过全部屏幕"));
     assert_eq!(live.task.queued.as_deref(), Some(goal));
     assert!(d.switch_screen(d.session.version, 2, true, true).is_err());
     assert!(d.switch_screen(d.session.version, 3, true, true).is_err());

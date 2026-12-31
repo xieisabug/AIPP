@@ -19,6 +19,8 @@ SCREENS = {
     "hard_screen_plus_draw_strict": 2,
 }
 ANSWERS = {
+    "pilot_save_error": ["失败|无法|未能|没有保存|未保存", "网络|断网|离线"],
+    "pilot_describe": ["哔哩|bilibili|视频|美食"],
     "answer_what_game": [r"流放之路\s*2|poe\s*2|path of exile\s*2|流放之路.*降临"],
     "answer_what_is_screen": ["streamcap", "artifact|制品", "aipp|总管家|小ai子"],
     "real_after_switch_describe_n3": ["哔哩|bilibili|视频|花螺|鸡"],
@@ -183,7 +185,7 @@ def first_intent(cid):
     if cid in SCREENS:
         return {"screen"}
     if cid in ANSWERS:
-        if cid in {"hard_screen_exhausted_no_loop", "hard_detail_already_full_no_loop"}:
+        if cid in {"pilot_save_error", "hard_screen_exhausted_no_loop", "hard_detail_already_full_no_loop"}:
             return {"answer", "ask"}
         return {"answer"}
     if cid in FREE_DRAW or cid.startswith("hard_annotate"):
