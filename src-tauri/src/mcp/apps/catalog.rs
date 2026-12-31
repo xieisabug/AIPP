@@ -197,7 +197,7 @@ pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
     let mut query_names = HashSet::new();
     let mut instance_field = false;
     for f in &app.fields {
-        if !keys.insert(&f.key) || f.key.is_empty() || !["text", "password", "select", "boolean", "number", "n8n_url", "metabase_url"].contains(&f.kind.as_str()) {
+        if !keys.insert(&f.key) || f.key.is_empty() || !["text", "password", "select", "boolean", "number", "n8n_url", "metabase_url", "ragflow_url"].contains(&f.kind.as_str()) {
             return Err(format!("{} 的配置字段无效", app.name));
         }
         if f.key == "oauth_client_id" && (!confidential || f.kind != "text" || !f.required
@@ -205,7 +205,7 @@ pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
         {
             return Err("自备 OAuth 客户端 ID 必须单独填写".into());
         }
-        if f.kind == "n8n_url" || f.kind == "metabase_url" {
+        if f.is_instance_url() {
             let valid_auth = if f.kind == "metabase_url" {
                 app.connection.auth == "oauth" && app.fields.len() == 1
                     && app.connection.client_id.is_none() && app.connection.oauth_resource.is_none()
@@ -252,10 +252,16 @@ pub fn validate_app(app: &AppDefinition) -> Result<(), String> {
     Ok(())
 }
 
+impl ConfigField {
+    fn is_instance_url(&self) -> bool {
+        matches!(self.kind.as_str(), "n8n_url" | "metabase_url" | "ragflow_url")
+    }
+}
+
 impl AppDefinition {
     /// Bind the exact user-supplied endpoint before creating the credential and installation snapshot.
     pub fn bind_instance(&mut self, values: &HashMap<String, String>) -> Result<(), String> {
-        let Some(field) = self.fields.iter().find(|field| matches!(field.kind.as_str(), "n8n_url" | "metabase_url")) else {
+        let Some(field) = self.fields.iter().find(|field| field.is_instance_url()) else {
             return Ok(());
         };
         validate_app(self)?;
@@ -269,12 +275,14 @@ impl AppDefinition {
             return Err("请使用实例的公共域名".into());
         }
         let path = url.path().trim_end_matches('/');
-        if field.kind == "metabase_url" {
-            if !path.ends_with("/api/metabase-mcp") {
-                return Err("请从 Metabase 复制以 /api/metabase-mcp 结尾的完整 MCP 地址".into());
-            }
-        } else if !path.ends_with("/mcp-server/http") {
-            return Err("请从 n8n 复制以 /mcp-server/http 结尾的完整 MCP 地址".into());
+        let (service, suffix) = match field.kind.as_str() {
+            "metabase_url" => ("Metabase", "/api/metabase-mcp"),
+            "ragflow_url" => ("RAGFlow", "/api/v1/mcp"),
+            "n8n_url" => ("n8n", "/mcp-server/http"),
+            _ => return Err("不支持的实例地址类型".into()),
+        };
+        if !path.ends_with(suffix) {
+            return Err(format!("请填写以 {suffix} 结尾的完整 {service} MCP 地址"));
         }
         self.connection.url = url.to_string();
         Ok(())

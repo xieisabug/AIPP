@@ -1,7 +1,7 @@
 export interface AppField {
     key: string;
     label: string;
-    kind: 'text' | 'n8n_url' | 'metabase_url' | 'password' | 'select' | 'boolean' | 'number';
+    kind: 'text' | 'n8n_url' | 'metabase_url' | 'ragflow_url' | 'password' | 'select' | 'boolean' | 'number';
     required?: boolean;
     secret?: boolean;
     help?: string;
@@ -11,6 +11,10 @@ export interface AppField {
     header?: string | null;
     query_param?: string | null;
     prefix?: string;
+}
+
+export function isInstanceUrlField(field: AppField) {
+    return field.kind === 'n8n_url' || field.kind === 'metabase_url' || field.kind === 'ragflow_url';
 }
 
 export interface AppDefinition {

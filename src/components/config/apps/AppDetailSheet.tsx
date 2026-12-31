@@ -11,7 +11,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { toast } from 'sonner';
 import { AlertTriangle, ArrowLeft, CircleSlash, Info, KeyRound, Loader2, LogIn, MoreHorizontal, Plug, Power, RefreshCw, Unplug, Users } from 'lucide-react';
-import { AppConnection, AppDefinition, missingCredentialHint, visibleAppFields } from '@/data/ConnectedApp';
+import { AppConnection, AppDefinition, isInstanceUrlField, missingCredentialHint, visibleAppFields } from '@/data/ConnectedApp';
 import { MCPServer, MCPServerTool } from '@/data/MCP';
 import { isMobileExecutableMcpServer } from '@/lib/mobileUnsupported';
 import { cn } from '@/utils/utils';
@@ -327,7 +327,7 @@ export function useAppDetail({ directoryCards, checks, selection, onSelect, apps
                 </button>;
             })}</div>
         </section>;
-    const endpoints = app && <CatalogEndpoints entries={[{ name: app.name, description: ['stdio','managed_cli','local_mcp'].includes(app.connection.transport) ? '本地程序' : app.fields.some(field => (field.kind === 'n8n_url' || field.kind === 'metabase_url')) ? '连接时填写实例地址' : app.connection.url }]} />;
+    const endpoints = app && <CatalogEndpoints entries={[{ name: app.name, description: ['stdio','managed_cli','local_mcp'].includes(app.connection.transport) ? '本地程序' : app.fields.some(isInstanceUrlField) ? '连接时填写实例地址' : app.connection.url }]} />;
     const localActions = localMcp && app && server && !mobile && <div className="flex flex-wrap gap-2">
             {app.id === 'jianying' && server.is_enabled && !status?.attention && <Button size="sm" variant="outline" disabled={!!busy}
                 onClick={() => void run('正在查询草稿…', () => invoke<string>('check_jianying_drafts', { serverId: server.id }))}>

@@ -66,17 +66,19 @@ describe('AppConnectForm', () => {
         await waitFor(() => expect(completed).toHaveBeenCalledWith(8));
         expect(invoke).toHaveBeenCalledWith('install_agent_plugin', {source,revision:'pinned',digest:'verified'});
     });
-    it('sends the user-entered instance address and a separate token to the connection command', async () => {
+    it.each([
+        ['n8n_url', 'https://team.example.org/mcp-server/http'],
+        ['ragflow_url', 'https://team.example.org/api/v1/mcp'],
+    ] as const)('should send the %s address separately from the API key', async (kind, instance) => {
         vi.mocked(invoke).mockResolvedValueOnce({ server_id: 43, authorization_url: null });
         const fields: AppDefinition['fields'] = [
-            { key: 'instance', label: '实例 MCP 地址', kind: 'n8n_url', required: true },
+            { key: 'instance', label: '实例 MCP 地址', kind, required: true },
             ...app.fields,
         ];
         render(<AppConnectForm app={{ ...app, fields }} onConnected={vi.fn()} />);
         const url = screen.getByLabelText('实例 MCP 地址 *');
         expect(url).toHaveAttribute('type', 'url');
         expect(url).toHaveValue('');
-        const instance = 'https://team.example.org/mcp-server/http';
         fireEvent.change(url, { target: { value: instance } });
         fireEvent.change(screen.getByLabelText('API Key *'), { target: { value: 'test-token' } });
         fireEvent.click(screen.getByRole('button', { name: '保存并验证' }));

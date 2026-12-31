@@ -147,6 +147,7 @@ Windows Credential Manager / macOS Keychain / Linux Secret Service 使用 keyrin
 
 - Make 与 Adobe for Developers 使用 `dcr_client_secret_post`。动态注册请求使用 `client_secret_post`，注册结果必须包含客户端密钥。授权码交换、刷新和撤销复用机密客户端流程。其他动态注册默认使用公共客户端。
 - HubSpot 使用用户提供的 `oauth_client_id` 和 `oauth_client_secret`，回调为 `http://127.0.0.1:42761/oauth/callback`。公开 ID 和凭据分开处理。用户需先在服务商侧登记该回调。
+- 桌面端同时声明 `mcp_instance=1&mcp_ragflow=1` 时可连接 RAGFlow。必填的 `ragflow_url` 使用公共 HTTPS 域名，地址路径须以 `/api/v1/mcp` 结尾。客户端先绑定用户填写的完整地址，再保存独立的 Bearer API Key。地址和凭据均不提交给 Helper。
 - Metabase 使用 `metabase_url`，由客户端把目录占位地址换为用户实例的 HTTPS 地址。只接受 `/api/metabase-mcp` 服务路径，发起授权前绑定实际目标。实例地址无需提交给 Helper。
 
 应用与技能的关联提供操作指南。安装指南不会下载第三方程序，也不会替用户连接账号或授予工具权限。

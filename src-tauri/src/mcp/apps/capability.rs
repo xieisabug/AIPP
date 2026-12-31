@@ -24,7 +24,7 @@ fn base(segment: &str) -> Result<reqwest::Url, String> {
     url.query_pairs_mut().append_pair("lang", "zh-CN");
     // 与应用目录一致，首页和分页必须请求同一版本的本机应用目录。
     if cfg!(desktop) {
-        url.query_pairs_mut().append_pair("local_mcp", "1").append_pair("mcp_query", "1").append_pair("mcp_instance", "1").append_pair("mcp_oauth_ext", "1");
+        url.query_pairs_mut().append_pair("local_mcp", "1").append_pair("mcp_query", "1").append_pair("mcp_instance", "1").append_pair("mcp_oauth_ext", "1").append_pair("mcp_ragflow", "1");
     }
     Ok(url)
 }
