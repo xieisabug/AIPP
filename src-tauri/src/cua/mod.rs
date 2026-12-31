@@ -1,5 +1,9 @@
 //! Desktop sharing is started only from a local Butler private conversation.
 mod action;
+#[cfg(any(windows, target_os = "macos"))]
+mod controls;
+#[cfg(any(windows, target_os = "macos"))]
+mod protection;
 mod frame;
 mod bounds;
 #[cfg(windows)]
@@ -150,6 +154,7 @@ impl Desktop {
             }),
             "transcribing": s.voice && self.live.as_ref().is_some_and(|l| l.transcribing),
             "queryRunning": self.live.as_ref().is_some_and(|l| l.observe.queries > 0 || !l.queries.is_empty()),
+            "capturePauseReason": self.live.as_ref().and_then(|live| live.paused_notice.as_deref()),
             "taskPaused": self.live.as_ref().is_some_and(|l| l.task.paused),
             "taskRunning": self.live.as_ref().is_some_and(|l| l.task.running || l.task.queued.is_some()),
             "viewOnly": view_only,

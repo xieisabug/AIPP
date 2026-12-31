@@ -198,7 +198,7 @@ impl Stream {
             for (pixel, rgba) in pixels.pixels_mut().zip(bytes.chunks_exact(4)) {
                 pixel.0.copy_from_slice(&rgba[..3]);
             }
-            Ok(Sample { pixels, nodes: Vec::new() })
+            Ok(Sample { pixels, tree: Default::default() })
         }
     }
 }

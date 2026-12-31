@@ -3,6 +3,26 @@
 use super::session::Version;
 use serde_json::{json, Value};
 
+#[cfg(target_os = "macos")]
+static LOG: std::sync::OnceLock<std::sync::mpsc::SyncSender<Value>> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+pub(super) fn init(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if LOG.get().is_some() { return; }
+    let Ok(dir) = app.path().app_local_data_dir() else { return };
+    let (sender, receiver) = std::sync::mpsc::sync_channel(256);
+    let started = std::thread::Builder::new().name("cua-diagnostics".into()).spawn(move || {
+        let mut log = crate::diagnostic_files::LogFiles::with_prefix(dir.join("diagnostics"), "cua-");
+        for entry in receiver {
+            if let Err(error) = log.write(&entry) {
+                tracing::warn!(kind = ?error.kind(), "CUA diagnostics unavailable");
+            }
+        }
+    });
+    if started.is_ok() { let _ = LOG.set(sender); }
+}
+
 fn event(version: Version, stage: &'static str, reason: Option<&'static str>, metrics: &[(&'static str, u64)]) -> Value {
     let mut row = json!({
         "event":"cua", "session":version.session_id, "scope":version.scope_epoch,
@@ -24,6 +44,26 @@ fn emit(version: Version, stage: &'static str, row: Value) {
     }
     #[cfg(windows)]
     crate::memory_diagnostics::record(row);
+    #[cfg(target_os = "macos")]
+    {
+        let mut row = row;
+        row["time"] = json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        if let Some(fields) = row.as_object_mut() {
+            for key in ["px", "py", "to_x", "to_y"] { fields.remove(key); }
+        }
+        if let Some(sender) = LOG.get() { let _ = sender.try_send(row.clone()); }
+        tracing::debug!(target: "cua", %row, "实时协助");
+        if matches!(stage, "capture_paused" | "locate_failed" | "action_failed" | "applied"
+            | "mac_target" | "mac_ax_press" | "mac_activated" | "mac_pointer" | "mac_mouse_down")
+        {
+            unsafe extern "C" {
+                fn aipp_cua_diagnostic(event: *const std::ffi::c_char);
+            }
+            if let Ok(event) = std::ffi::CString::new(row.to_string()) {
+                unsafe { aipp_cua_diagnostic(event.as_ptr()) };
+            }
+        }
+    }
 }
 
 pub(crate) fn record(version: Version, stage: &'static str, metrics: &[(&'static str, u64)]) {

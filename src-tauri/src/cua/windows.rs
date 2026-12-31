@@ -109,8 +109,8 @@ fn work_viewport(monitor: &tauri::Monitor) -> Viewport {
 
 pub fn bar_width(app: &AppHandle, width: f64, source: Option<&super::source::Source>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    if source.is_some() {
-        return macos::bar(app, width).map(|_| ());
+    if let Some(source) = source {
+        return macos::bar(app, source.bounds()?, width).map(|_| ());
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     if source.is_some() && super::portable::wayland() {

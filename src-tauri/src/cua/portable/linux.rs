@@ -47,7 +47,7 @@ impl Backend {
         };
         let desktop = &*desktop;
         let frame = super::guarded_capture(|| desktop.controls(), || display.capture()).await?;
-        Ok(frame.map(|(pixels, nodes)| Sample { pixels, nodes }))
+        Ok(frame.map(|(pixels, nodes)| Sample { pixels, tree: super::Tree { nodes } }))
     }
 
     pub async fn act(&self, cmd: &Dispatch) -> Reply {

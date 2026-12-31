@@ -5,11 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{mpsc::{self, SyncSender}, OnceLock},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 use tauri::{Emitter, Manager, Runtime};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
@@ -19,10 +17,13 @@ use windows_sys::Win32::{
     System::{ProcessStatus::*, Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION}},
 };
 
+use crate::diagnostic_files::LogFiles;
+#[cfg(test)]
+use crate::diagnostic_files::{KEEP, SEGMENT};
+#[cfg(test)]
+use std::{fs::{self, File}, time::SystemTime};
+
 const SAMPLE: Duration = Duration::from_secs(30);
-const SEGMENT: u64 = 2 * 1024 * 1024;
-const LIMIT: u64 = 50 * 1024 * 1024;
-const KEEP: Duration = Duration::from_secs(7 * 86400);
 const HIGH_WATERMARK_BYTES: u64 = 1536 * 1024 * 1024;
 const SPIKE_DELTA_BYTES: u64 = 150 * 1024 * 1024;
 const WATERMARK_PROBE_COOLDOWN: Duration = Duration::from_secs(60);
@@ -432,72 +433,6 @@ fn run<R: Runtime>(app: tauri::AppHandle<R>, dir: PathBuf, rx: mpsc::Receiver<Va
             next = last + SAMPLE;
         }
     }
-}
-
-struct LogFiles {
-    prefix: &'static str,
-    dir: PathBuf,
-    current: Option<File>,
-    bytes: u64,
-    day: chrono::NaiveDate,
-}
-
-impl LogFiles {
-    fn new(dir: PathBuf) -> Self {
-        Self::with_prefix(dir, "memory-")
-    }
-
-    fn with_prefix(dir: PathBuf, prefix: &'static str) -> Self {
-        Self { dir, prefix, current: None, bytes: 0, day: chrono::Utc::now().date_naive() }
-    }
-
-    fn write(&mut self, event: &Value) -> io::Result<()> {
-        let mut line = serde_json::to_vec(event)?;
-        line.push(b'\n');
-        let now = chrono::Utc::now();
-        if self.current.is_none() || self.day != now.date_naive() || self.bytes + line.len() as u64 > SEGMENT {
-            self.current = None;
-            fs::create_dir_all(&self.dir)?;
-            prune(&self.dir, self.prefix)?;
-            let path = self.dir.join(format!("{}{}-{}.jsonl", self.prefix, now.timestamp_millis(), std::process::id()));
-            self.current = Some(OpenOptions::new().create_new(true).write(true).open(path)?);
-            self.bytes = 0;
-            self.day = now.date_naive();
-        }
-        if let Some(file) = &mut self.current {
-            file.write_all(&line)?;
-            self.bytes += line.len() as u64;
-        }
-        Ok(())
-    }
-}
-
-// Reserve a full segment on rotation, so no directory scan is needed on the hot path.
-fn prune(dir: &Path, prefix: &str) -> io::Result<()> {
-    let mut files = Vec::new();
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        let name = item.file_name();
-        let name = name.to_string_lossy();
-        let Some(stem) = name.strip_prefix(prefix).and_then(|s| s.strip_suffix(".jsonl")) else { continue };
-        let Some((ts, pid)) = stem.split_once('-') else { continue };
-        if ts.parse::<u64>().is_err() || pid.parse::<u32>().is_err() || !item.file_type()?.is_file() {
-            continue;
-        }
-        let meta = item.metadata()?;
-        files.push((meta.modified()?, meta.len(), item.path()));
-    }
-    files.sort_by_key(|(modified, _, _)| std::cmp::Reverse(*modified));
-    let mut bytes = SEGMENT;
-    let now = SystemTime::now();
-    for (modified, len, path) in files {
-        if now.duration_since(modified).unwrap_or_default() >= KEEP || bytes.saturating_add(len) > LIMIT {
-            fs::remove_file(path)?;
-        } else {
-            bytes += len;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

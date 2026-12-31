@@ -203,7 +203,7 @@ it("should link to providers when there are no voice or vision models", async ()
     expect(screen.getByRole("combobox", { name: "实时协助视觉模型" })).toBeDisabled();
 });
 
-it("should expose voice and vision model rows on macOS only when cua_capabilities is available and keep mobile unaffected", async () => {
+it("should expose voice and vision model rows on macOS without a probe and keep mobile unaffected", async () => {
     mockInvokeHandler("get_all_feature_config", () => [
         { feature_code: "experimental", key: "butler_experiment_enabled", value: "true" },
     ]);
@@ -213,7 +213,7 @@ it("should expose voice and vision model rows on macOS only when cua_capabilitie
     const { unmount } = render(<ButlerConfigCenter />);
     expect(await screen.findByRole("combobox", { name: "语音模型" })).toBeVisible();
     expect(await screen.findByRole("combobox", { name: "实时协助视觉模型" })).toBeVisible();
-    expect(cap).toHaveBeenCalledTimes(1);
+    expect(cap).not.toHaveBeenCalled();
     unmount();
 
     __resetPlatformCacheForTests();

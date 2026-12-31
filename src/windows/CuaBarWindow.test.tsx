@@ -29,6 +29,25 @@ beforeEach(() => {
     mockInvokeHandler("cua_bar_width", () => undefined);
 });
 
+it("should prevent manual resume when capture is paused for a protected field", async () => {
+    const capturePauseReason = "检测到密码输入框，已暂停共享画面";
+    mockInvokeHandler("cua_snapshot", () => ({...active, taskPaused: true, capturePauseReason}));
+    render(<CuaBarWindow />);
+    const resume = await screen.findByLabelText("继续任务");
+    expect(resume).toBeDisabled();
+    expect(resume).toHaveAttribute("title", capturePauseReason);
+    await act(async () => { await emit("cua:state", {...active, seq: 4, taskPaused: true}); });
+    expect(screen.getByLabelText("继续任务")).toBeEnabled();
+});
+
+it("should show the pause reason when the first frame is blocked", async () => {
+    const capturePauseReason = "屏幕已锁定";
+    mockInvokeHandler("cua_snapshot", () => ({...active, phase: "connecting", capturePauseReason}));
+    render(<CuaBarWindow />);
+    expect(await screen.findByText(capturePauseReason)).toBeVisible();
+    expect(screen.getByText("取消")).toBeEnabled();
+});
+
 it("should show only the final toolbar width when the first frame arrives quickly", async () => {
     const widths = vi.fn();
     mockInvokeHandler("cua_snapshot", () => ({...active, seq: 2, phase: "connecting"}));

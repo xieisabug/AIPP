@@ -576,7 +576,7 @@ pub async fn point_screen(
     let (jpeg, ui) = context;
     let mut effort = minimal_thinking_effort(client.adapter(), client.model());
     #[cfg(not(windows))]
-    if cfg!(target_os = "macos") || super::portable::wayland() {
+    if super::portable::wayland() {
         return ask_vision(app, version, "point_screen", &client, &mut effort,
             "请直接用中文说明目标位置，当前系统不支持悬浮标注。", instruction, &jpeg).await;
     }
@@ -1069,12 +1069,11 @@ pub(crate) use progress::ControlSnapshot;
 use progress::{clean_commands, completion, control_changes, supported, Progress};
 
 fn operate_prompt() -> String {
-    if cfg!(target_os = "macos") {
-        return format!("{OPERATE_PROMPT}\n当前为 macOS 实验版。只共享主屏，不可切屏。请用 answer 描述位置，不要使用 annotate。只可操作前台应用可识别的辅助功能控件，支持点击、聚焦、空文本框写入及焦点控件的按键与滚动。");
-    }
     let (_, grammar) = draw::PROMPT.split_once('\n').expect("drawing commands");
     let platform = if cfg!(target_os = "linux") {
         "\n当前为 X11。只共享主屏，不可切屏。只能操作前台应用可识别的辅助功能控件，支持点击、聚焦、空文本框写入。"
+    } else if cfg!(target_os = "macos") {
+        "\n当前为 macOS。即使没有列出控件，也可根据当前截图在可见应用窗口内按坐标点击、悬停、滚动和拖动。不要猜测控件名。支持向可编辑文本框输入文字，常用 Ctrl 快捷键会映射为 Command，按键需核实焦点。"
     } else { "" };
     format!("{OPERATE_PROMPT}\n仅绘图时以 annotate 开头，后续行遵守以下格式。重画时保留原主题，除非用户要求换主题。\n{grammar}{platform}")
 }
@@ -1114,7 +1113,8 @@ done "简短结果"           # 已看到整个目标完成才结束。若本轮
 高效原则：
 1. 可以一次连续输出多条确定动作，如点输入框→输入→按回车，无需每步停顿。
 2. 需要看到新页面后再决定的步骤，先到此为止，下轮会给你新截图。
-3. 若上一步返回失败，立即根据原因调整策略（换坐标、先点击聚焦、先滚动等），不要原地死循环。"#;
+3. 若上一步返回失败，立即根据原因调整策略（换坐标、先点击聚焦、先滚动等），不要原地死循环。
+4. 浏览器视频没有可读控件时，优先按截图中明确可见的播放按钮坐标点击一次，再核对播放状态。不能只凭缺少控件或输入失败断言内容受保护；操作结果不确定时先看新画面，不重复点击。"#;
 
 /// 3. Fast, self-healing, Freefall-style streaming multi-step desktop execution loop.
 pub async fn operate_screen(

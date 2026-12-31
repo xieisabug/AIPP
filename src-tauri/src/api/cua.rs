@@ -76,11 +76,18 @@ pub async fn cua_list_sources(window: WebviewWindow) -> Result<Value, String> {
         Err(reason) => (None, Some(reason)),
     };
     let model_error = vision_err;
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let aipp_windows: Vec<isize> = vec![];
     #[cfg(windows)]
     let aipp_windows = windows::workspace_handles(app);
-    let list = tokio::task::spawn_blocking(move || source::enumerate(&aipp_windows)).await.map_err(|_| "读取共享范围失败")??;
+    #[cfg(not(target_os = "macos"))]
+    let fetch = move || source::enumerate(&aipp_windows);
+    #[cfg(target_os = "macos")]
+    let fetch = {
+        let handle = app.clone();
+        move || source::enumerate_desktop(&handle)
+    };
+    let list = tokio::task::spawn_blocking(fetch).await.map_err(|_| "读取共享范围失败")??;
     let mut choices: Vec<_> = list
         .iter()
         .map(|item| {
@@ -287,8 +294,14 @@ pub async fn cua_control(window: WebviewWindow, expected: Expected, action: Stri
             let live = desktop.live.as_ref().ok_or("共享已结束")?;
             let index = live.screen_index().ok_or("当前共享范围只有一屏")?;
             let to = if action == "move_screen" {
-                let cursor = window.cursor_position().map_err(|e| e.to_string())?;
-                live.screen_at([cursor.x as i32, cursor.y as i32]).ok_or("目标显示器未在本次共享范围内")?
+                #[cfg(target_os = "macos")]
+                let point = crate::cua::portable::cursor_point()?;
+                #[cfg(not(target_os = "macos"))]
+                let point = {
+                    let cursor = window.cursor_position().map_err(|e| e.to_string())?;
+                    [cursor.x as i32, cursor.y as i32]
+                };
+                live.screen_at(point).ok_or("目标显示器未在本次共享范围内")?
             } else {
                 (index + 1) % live.screens.len()
             };

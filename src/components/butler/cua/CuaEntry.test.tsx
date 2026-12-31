@@ -103,18 +103,21 @@ it("should disable real sources when vision model is missing", async () => {
     expect(screen.getByRole("button",{name:/显示器 2/})).toBeDisabled();
 });
 
-it("should start on the primary monitor with the other monitors available for switching", async () => {
+it.each(["windows", "macos"] as const)("should start on the primary monitor with all other monitors available without a picker on %s", async platform => {
+    currentPlatform = platform;
+    mockInvokeHandler("cua_capabilities", () => ({available:true}));
     const allMonitors = [
         {id:"m1", name:"显示器 1（主屏）", screen:true},
         {id:"m2", name:"显示器 2", screen:true},
+        {id:"m3", name:"显示器 3", screen:true},
     ];
     mockInvokeHandler("cua_list_sources", () => ({sources: [...allMonitors, sources[1]], model, visionModel}));
-    const start = vi.fn(() => ({...active, sourceName:"显示器 1（主屏）", screenCount:2, sourceId:"m1"}));
+    const start = vi.fn(() => ({...active, sourceName:"显示器 1（主屏）", screenCount:3, sourceId:"m1"}));
     mockInvokeHandler("cua_start", start);
     render(<CuaEntry conversationId={10} />);
-    fireEvent.click(screen.getByRole("button", {name:"实时协助"}));
+    fireEvent.click(await screen.findByRole("button", {name:"实时协助"}));
     await waitFor(() => expect(start).toHaveBeenCalledExactlyOnceWith({
-        sourceId:"m1", additionalSourceIds:["m2"], conversationId:10, duplexModel:"whisper-1%%4", visionModel:"deepseek-vl%%7",
+        sourceId:"m1", additionalSourceIds:["m2", "m3"], conversationId:10, duplexModel:"whisper-1%%4", visionModel:"deepseek-vl%%7",
     }));
     expect(screen.queryByText("共享什么？")).toBeNull();
 });
@@ -181,16 +184,22 @@ it("should close the same session if startup completes after cancellation", asyn
     await waitFor(()=>expect(end).toHaveBeenCalledExactlyOnceWith({expected:version}));
 });
 
-it("should allow switching monitors via multi-select from an active session", async () => {
+it.each(["windows", "macos"] as const)("should allow switching monitors via multi-select from an active session on %s", async platform => {
+    currentPlatform = platform;
+    mockInvokeHandler("cua_capabilities", () => ({available:true}));
     const monitors = [1, 2, 3].map(i => ({id: "m" + i, name: "屏幕" + i, screen: true}));
     mockInvokeHandler("cua_snapshot", () => ({...active, sourceId:"m1", sourceName:"屏幕1"}));
-    mockInvokeHandler("cua_list_sources", () => ({sources: [...monitors, sources[1]], model, visionModel}));
+    const choices = [...monitors, sources[1]];
+    mockInvokeHandler("cua_list_sources", () => ({sources: choices, model, visionModel}));
     const change = vi.fn(() => ({...active, seq:5, sourceId:"m3", sourceName:"屏幕3、屏幕1"}));
     mockInvokeHandler("cua_change_source", change);
     render(<CuaEntry conversationId={10} />);
     fireEvent.click(await screen.findByRole("button",{name:"返回正在进行的协助"}));
     fireEvent.click(await screen.findByText("切换共享范围"));
-    fireEvent.click(await screen.findByText("多选显示器"));
+    expect(await screen.findByText("窗口或显示器")).toBeVisible();
+    expect(screen.getByText("测试记事本")).toBeVisible();
+    expect(screen.getByText(/前台操作可能切换窗口并短暂移动鼠标/)).toBeVisible();
+    fireEvent.click(screen.getByText("多选显示器"));
     expect(screen.getByText("请选择显示器")).toBeDisabled();
     expect(screen.queryByText("测试记事本")).toBeNull();
     fireEvent.click(screen.getByLabelText("屏幕3"));
@@ -203,8 +212,22 @@ it("should allow switching monitors via multi-select from an active session", as
     }));
 });
 
-it.each(["macos", "linux"] as const)("should show entry on %s only after cua_capabilities returns available=true", async platform => {
+it.each(["windows", "macos"] as const)("should show a single pause reason without probing capabilities on %s", async platform => {
     currentPlatform = platform;
+    const cap = vi.fn();
+    const capturePauseReason = "检测到密码输入框，已暂停共享画面";
+    mockInvokeHandler("cua_capabilities", cap);
+    mockInvokeHandler("cua_snapshot", () => ({...active, sourceId:"m1", sourceName:"屏幕1", taskPaused:true,
+        capturePauseReason, progress:capturePauseReason}));
+    render(<CuaEntry conversationId={10} />);
+    fireEvent.click(await screen.findByRole("button", {name:"返回正在进行的协助"}));
+    expect(await screen.findByRole("alert")).toHaveTextContent(capturePauseReason);
+    expect(screen.getAllByText(/检测到密码输入框/)).toHaveLength(1);
+    expect(cap).not.toHaveBeenCalled();
+});
+
+it("should show entry on Linux only after cua_capabilities returns available=true", async () => {
+    currentPlatform = "linux";
     const cap = vi.fn(() => ({available: true, reason: ""}));
     mockInvokeHandler("cua_capabilities", cap);
     const {unmount} = render(<CuaEntry conversationId={10} />);
@@ -244,7 +267,9 @@ it("should start sharing with only a vision model when the previous voice model 
     }));
 });
 
-it("should let the owner disable front keyboard and mouse control from the sharing dialog", async () => {
+it.each(["windows", "macos"] as const)("should let the owner disable front keyboard and mouse control from the sharing dialog on %s", async platform => {
+    currentPlatform = platform;
+    mockInvokeHandler("cua_capabilities", () => ({available:true}));
     const current = {...active, sourceId:"window", sourceName:"示例窗口", foregroundAllowed:true};
     mockInvokeHandler("cua_snapshot", () => current);
     const control = vi.fn(() => ({...current, seq:4, foregroundAllowed:false}));

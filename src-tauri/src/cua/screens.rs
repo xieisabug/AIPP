@@ -4,11 +4,14 @@ use super::{live::Live, session::{Phase, Version}, Desktop};
 use serde_json::json;
 
 impl Live {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn select_monitors(&mut self, first: super::source::Source) {
         self.screens = std::mem::take(&mut self.source.additional);
         self.screens.push(first.clone());
+        #[cfg(windows)]
         self.screens.sort_by_key(|s| s.monitor.map(|b| (b.x, b.y)));
+        #[cfg(target_os = "macos")]
+        self.screens.sort_by_key(|screen| screen.regions().next().map(|bounds| (bounds.x, bounds.y)));
         self.source = first;
     }
 
@@ -83,7 +86,10 @@ impl Desktop {
         if by_model && live.visited.contains(&(index + 1)) {
             return Err("已看过该屏幕，请指定目标显示器".into());
         }
+        #[cfg(windows)]
         let next = next.clone();
+        #[cfg(not(windows))]
+        let next = next.fresh();
         let paused = live.task.paused;
         let keep = paused || resume;
         self.session.interrupt(expected)?;

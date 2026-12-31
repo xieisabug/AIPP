@@ -365,7 +365,7 @@ pub async fn stream_overlay(
     pending: &tokio_util::sync::CancellationToken, publish: bool,
 ) -> Result<String, &'static str> {
     #[cfg(not(windows))]
-    if cfg!(target_os = "macos") || super::portable::wayland() {
+    if super::portable::wayland() {
         return Err("当前系统不支持悬浮标注，请口述位置");
     }
     let runtime = app.state::<Runtime>();
@@ -595,7 +595,7 @@ async fn execute_checked(
     let locate = Request::Locate { point, expected_click };
     let (id, uia_name, aipp) = match worker.request(locate, ticket.clone()).await {
         Reply::Located { id, name, aipp } => (id, name, aipp),
-        Reply::Status(status) => {
+        Reply::Status(status) | Reply::Rejected(status) => {
             finish_step(&app, ticket.version, false, Some(status)).await;
             diag::status(ticket.version, "locate_failed", status);
             return Err(status);
@@ -704,7 +704,7 @@ async fn execute_checked(
         }
         live.task.last_point = Some((Instant::now(), drag_end.unwrap_or(point)));
         live.task.hover_frame = None;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         { live.task.hover_point = (kind == Kind::Move).then_some(point); }
         live.task.ledger.sent_input |= kind != Kind::Move;
         if sensitive || confirm_aipp || review_required(kind, &display_name) {
@@ -714,7 +714,7 @@ async fn execute_checked(
     let reply = worker.request(Request::Act(spec.action), act_ticket.clone()).await;
     match &reply {
         Reply::Applied(status) => diag::status(act_ticket.version, "applied", status),
-        Reply::Status(status) => diag::status(act_ticket.version, "action_failed", status),
+        Reply::Status(status) | Reply::Rejected(status) => diag::status(act_ticket.version, "action_failed", status),
         _ => {}
     }
 
@@ -723,7 +723,7 @@ async fn execute_checked(
         return Err("协助已结束");
     }
     let Some(live) = desktop.live.as_mut() else { return Err("协助已结束") };
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     { live.task.hover_point = None; }
     match reply {
         Reply::Located { .. } => {

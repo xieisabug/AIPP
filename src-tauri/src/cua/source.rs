@@ -32,21 +32,7 @@ pub struct Source {
     pub(super) aipp_windows: AippWindows,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WindowKind {
-    Workspace,
-    Artifact,
-}
-
-pub(crate) fn window_kind(label: &str) -> Option<WindowKind> {
-    match label {
-        super::HOST | "chat_ui" | "ask" | "config" | "schedule" | "artifact_collections" => {
-            Some(WindowKind::Workspace)
-        }
-        "artifact" | "artifact_preview" => Some(WindowKind::Artifact),
-        _ => None,
-    }
-}
+pub(crate) use super::protection::{window_kind, WindowKind};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct AippWindows(Arc<RwLock<Vec<(isize, WindowKind)>>>);
