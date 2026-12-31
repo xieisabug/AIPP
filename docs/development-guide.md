@@ -6,6 +6,12 @@
 
 桌面和 Android 构建均需要 Rust 1.95 或更高版本，最低版本由 Wasmtime 48 决定。用 `rustc -V` 检查当前版本。若已并行安装 1.95.0，可在 PowerShell 当前会话中执行 `$env:RUSTUP_TOOLCHAIN = "1.95.0"` 后运行 Cargo 或 Tauri 命令。构建 Android ARM64 时，需在同一工具链下安装 `aarch64-linux-android` 目标。
 
+## macOS 桌面开发签名
+
+在「钥匙串访问」中创建名为 `AIPP Development` 的自签名代码签名证书（保留同一份证书和私钥），然后运行 `pnpm run tauri dev`。每次启动及 Rust 重编译后，Cargo runner 在运行 `debug/Aipp` 前检查签名，仅在需要时用该证书和固定标识 `com.xieisabug.aipp.dev` 重签。首次使用时 macOS 可能分别询问是否允许 `codesign` 使用私钥、是否允许 Aipp 访问保险箱。核对请求后可选「始终允许」。
+
+找不到证书或有多个同名身份时会提示并跳过签名。签名失败时停止启动，临时跳过可用 `AIPP_DEV_SIGN=0 pnpm run tauri dev`。此流程仅用于 macOS 默认桌面开发，不影响发布、移动端、其他平台、指定 `--target` / `--runner` 的启动、直接 `cargo run` 或 `pnpm exec tauri dev`。
+
 ## Windows 桌面开发
 
 运行 `pnpm run tauri dev` 时，桌面开发清单只生成 `rlib`，并为本次进程设置 `MBX_INCREMENTAL=1`，由 Cargo 维护开发增量状态。首次切换需要建立增量状态，之后继续使用 `src-tauri/target`。修改代码、依赖和 Tauri 配置时，编辑 `src-tauri` 中的原文件；同级的 `.aipp-desktop-dev` 是启动时生成的目录。Android、发布构建和直接调用 `pnpm exec tauri` 使用原清单。

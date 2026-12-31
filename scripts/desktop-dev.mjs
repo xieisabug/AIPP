@@ -2,12 +2,26 @@ import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, 
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-export function isWindowsDesktopDev(platform, args) {
+function isDefaultDesktopDev(args) {
     const [cli, cargo = []] = splitArguments(args);
     const command = cli.find(arg => !/^-v+$|^--verbose$/.test(arg));
-    return platform === "win32" && command === "dev"
+    return command === "dev"
         && !cli.some(arg => /^(?:--release$|--help$|-h$|--(?:runner|target)(?:=|$)|-[rt])/.test(arg))
-        && !cargo.some(arg => /^(?:--(?:profile|manifest-path|target)(?:=|$)|--release$)/.test(arg));
+        && !cargo.some(arg => /^(?:--(?:profile|manifest-path|target)(?:=|$)|--release$|-r$)/.test(arg));
+}
+
+export function configureDesktopDev(repo, platform, args) {
+    if (!isDefaultDesktopDev(args)) return;
+    if (platform === "win32") return useDesktopDev(repo, args);
+    if (platform !== "darwin") return;
+    const runner = join(repo, "scripts", "macos-dev-runner.sh");
+    addCargoArgs(args, "--config", `target.'cfg(target_os = "macos")'.runner = ${JSON.stringify(["/bin/sh", runner])}`);
+}
+
+function addCargoArgs(args, ...options) {
+    let separator = args.indexOf("--");
+    if (separator < 0) separator = args.push("--") - 1;
+    args.splice(separator + 1, 0, ...options);
 }
 
 function splitArguments(args) {
@@ -84,16 +98,13 @@ export function prepareDesktopDev(repo) {
     return { source, dest };
 }
 
-export function useDesktopDev(repo, args) {
+function useDesktopDev(repo, args) {
     const { source, dest } = prepareDesktopDev(repo);
     process.env.MBX_INCREMENTAL ??= "1";
     process.env.CARGO_TARGET_DIR ??= join(source, "target");
     // Keep Tauri and the running application in the canonical backend. Only
     // Cargo reads the desktop manifest. Its flags precede application arguments.
-    const separator = args.indexOf("--");
-    if (separator < 0) args.push("--");
-    const cargoStart = separator < 0 ? args.length : separator + 1;
-    args.splice(cargoStart, 0, "--manifest-path", join(dest, "Cargo.toml"));
+    addCargoArgs(args, "--manifest-path", join(dest, "Cargo.toml"));
     const watcher = watch(source, { persistent: false }, (_, name) => {
         if (name && rootInput.test(name)) syncInput(source, dest, name);
     });
