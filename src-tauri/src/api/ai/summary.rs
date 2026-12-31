@@ -69,6 +69,12 @@ pub(crate) fn get_latest_branch_messages(
         // 处理分支：当遇到带有 parent_group_id 的消息时，通过替换链解析真正的目标 group
         if let Some(parent_group_id) = &msg.parent_group_id {
             let resolved_parent = resolve_group(&group_replacement, parent_group_id);
+            // A regenerated thought, tool call and answer all carry the same parent.
+            // Only the first row of this generation replaces the earlier branch.
+            if msg.generation_group_id.as_deref() == Some(resolved_parent.as_str()) {
+                result.push(msg.clone());
+                continue;
+            }
 
             if let Some(first_index) = result
                 .iter()

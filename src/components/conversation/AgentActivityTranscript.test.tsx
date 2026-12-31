@@ -30,6 +30,28 @@ const command = item({ item_id: "command", kind: "command", order: 1, sequence: 
 describe("AgentActivityTranscript", () => {
   beforeEach(() => { displayConfig.isShowThinking = true; });
 
+  it("should keep ACP thoughts expandable after the response and its tool result arrive", async () => {
+    const user = userEvent.setup();
+    const thought = item({
+      agent_kind: "acp", item_id: "2:thought:0", content_offset: 0,
+      status: "executing", finished_at: undefined,
+    });
+    const { rerender } = render(
+      <AgentActivityTranscript activities={[thought]} message={message} responseComplete={false} />,
+    );
+    expect(screen.getByText("actual reasoning")).toBeInTheDocument();
+    const saved = JSON.parse(JSON.stringify([{
+      ...thought, status: "success", sequence: 51, finished_at: "2026-11-12T10:00:01Z",
+    }]));
+    const answer = { ...message, content: '<!-- MCP_TOOL_CALL:{"call_id":7} -->完成' };
+    rerender(<AgentActivityTranscript activities={saved} message={answer} responseComplete />);
+    await user.click(screen.getByText(/^思考完成/));
+    expect(screen.getByText("actual reasoning")).toBeInTheDocument();
+    displayConfig.isShowThinking = false;
+    rerender(<AgentActivityTranscript activities={saved} message={answer} responseComplete />);
+    expect(screen.queryByText("actual reasoning")).not.toBeInTheDocument();
+  });
+
   it.each([
     ["claude_sdk", "Claude Code"], ["cursor", "Cursor"], ["opencode", "OpenCode"],
     ["kiro", "Kiro"], ["antigravity", "Antigravity"],

@@ -64,6 +64,8 @@ pub(crate) fn agent_final_text(body: &str, raw: Option<&str>) -> Option<String> 
         // first-seen character offset, even when completion events arrive much later.
         metadata["agent_activities"].as_array()?.iter()
             .filter(|a| !matches!(a["kind"].as_str(), Some("status" | "agentMessage" | "userMessage")))
+            // ACP thought offsets position the UI only. A late thought must not cut off an answer.
+            .filter(|a| !(a["agent_kind"] == "acp" && a["kind"] == "reasoning"))
             .filter_map(|a| a["content_offset"].as_u64()).max()
     })?;
     if start == 0 { return None; }

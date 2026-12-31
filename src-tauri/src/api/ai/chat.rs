@@ -793,6 +793,66 @@ async fn ensure_stream_message(
     Ok(new_message.id)
 }
 
+// Some Responses endpoints deliver a summary only in output_item.done / completed.
+// The accumulated field can also be a copy of the deltas already displayed.
+fn terminal_reasoning(captured: Option<&str>, streamed_id: Option<i64>, filtered: bool) -> Option<&str> {
+    if filtered || streamed_id.is_some() {
+        return None;
+    }
+    captured.filter(|text| !text.trim().is_empty())
+}
+
+fn completed_reasoning_message(
+    conversation_id: i64,
+    model_id: i64,
+    model_name: &str,
+    group: &str,
+    parent_group: Option<&str>,
+    response_time: chrono::DateTime<chrono::Utc>,
+    captured: Option<&str>,
+) -> Option<Message> {
+    let content = captured.filter(|text| !text.trim().is_empty())?;
+    Some(Message {
+        id: 0,
+        parent_id: None,
+        conversation_id,
+        message_type: "reasoning".into(),
+        content: content.to_owned(),
+        llm_model_id: Some(model_id),
+        llm_model_name: Some(model_name.to_owned()),
+        // History is replayed by (created_time, id). A tool response may already
+        // have a lower ID, but the summary belongs to that response, not the next.
+        created_time: response_time - chrono::Duration::microseconds(1),
+        start_time: None, // No independent timing or usage is available.
+        finish_time: Some(chrono::Utc::now()),
+        token_count: 0,
+        input_token_count: 0,
+        output_token_count: 0,
+        generation_group_id: Some(group.to_owned()),
+        parent_group_id: parent_group.map(str::to_owned),
+        tool_calls_json: None,
+        metadata_json: None,
+        first_token_time: None,
+        ttft_ms: None,
+    })
+}
+
+async fn publish_completed_reasoning(
+    db: &ConversationDatabase,
+    window: &tauri::Window,
+    message: Message,
+) -> anyhow::Result<i64> {
+    let conversation_id = message.conversation_id;
+    let id = db.message_repo().context(StreamMessageWrite(conversation_id))?
+        .create(&message).context(StreamMessageWrite(conversation_id))?.id;
+    let content = run_before_response_persist_hook(
+        window.app_handle(), conversation_id, id, "reasoning", message.content,
+    ).await.context(StreamMessageWrite(conversation_id))?;
+    emit_message_add_event(window, conversation_id, id, "reasoning")?;
+    persist_and_emit_update(db, window, conversation_id, id, "reasoning", &content, true)?;
+    Ok(id)
+}
+
 /// 更新消息内容并发出 message_update
 fn persist_and_emit_update(
     conversation_db: &ConversationDatabase,
@@ -3224,6 +3284,16 @@ async fn attempt_stream_chat(
                         let captured_response_id = end_event.captured_response_id.clone();
 
                         let received_end = chrono::Utc::now();
+                        let summary = terminal_reasoning(
+                            end_event.captured_reasoning_content.as_deref(), reasoning_message_id, filtered,
+                        );
+                        if let Some(message) = completed_reasoning_message(
+                            conversation_id, llm_model_id, &llm_model_name, &generation_group_id,
+                            parent_group_id_override.as_deref(), response_start_time.unwrap_or(received_end), summary,
+                        ) {
+                            reasoning_content.clone_from(&message.content);
+                            reasoning_message_id = Some(publish_completed_reasoning(conversation_db, window, message).await?);
+                        }
                         let billing = billing_capture.lock().expect("billing capture lock").clone();
                         let normalized = end_event.captured_usage.take().map(|usage| crate::api::opencode_go::normalize_usage(usage, &billing));
                         let usage = normalized.as_ref();
@@ -4018,6 +4088,15 @@ async fn handle_non_stream_chat(execution: ChatExecution<'_>) -> anyhow::Result<
             } else {
                 None
             };
+
+            if !filtered {
+                if let Some(message) = completed_reasoning_message(
+                    conversation_id, llm_model_id, &llm_model_name, &generation_group_id,
+                    parent_group_id_override.as_deref(), now, chat_response.reasoning_content.as_deref(),
+                ) {
+                    publish_completed_reasoning(conversation_db, window, message).await?;
+                }
+            }
 
             let response_message = conversation_db
                 .message_repo()

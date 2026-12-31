@@ -2,6 +2,8 @@
 
 ACP (Agent Client Protocol) 集成模块允许 AIPP 与 ACP 代理进行交互，每个对话运行一个独立的 ACP 进程。
 
+通用 ACP 返回的思考文本按出现位置保存在该轮回复的活动记录中。工具调用和后续正文不会覆盖思考内容，重新打开会话后仍可展开查看。显示方式沿用「展示思考过程」设置。
+
 ## 统一 Agent 调用
 
 Codex app-server、Claude Code、Pi、Cursor、OpenCode、Kiro、Antigravity 与 ACP 共用 AIPP 的 Agent 驱动入口。模型、权限、MCP 与可用配置由对应 Agent 决定，各通道的能力并不完全相同。点击智能体历史消息的「重新生成」，会在原会话追加「重新检查并完成：」及该条正文，由同一助手继续执行。回复只有工具活动时，改用该轮用户原话。

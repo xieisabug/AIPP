@@ -7,6 +7,7 @@ use crate::acp_mcp_bridge::{
     ACP_MCP_SELECTED_TOOLS_ENV, ACP_MCP_SELECTED_TOOLS_FILE_ENV,
 };
 use crate::api::ai::config::build_proxy_env_vars;
+use super::acp_thoughts::AcpThoughts;
 use crate::api::ai::agent_completion::{handle_agent_success, AgentKind};
 use crate::api::ai::agent_driver::events::{AgentEventIdentity, ChatWindowsEventSink, emit_to_window, emit_to_chat_windows};
 use crate::api::ai::agent_driver::failure::{AgentDiagnosticBuffer, AgentFailure, AgentFailureStage, emit_normalized_failure_to_sink, emit_failure_to_window};
@@ -2915,8 +2916,7 @@ pub struct AcpTauriClient {
     permission_manager: Arc<PermissionManager>,
     /// Accumulated response content buffer for database persistence
     response_content_buffer: Arc<TokioMutex<String>>,
-    /// Accumulated reasoning content buffer for database persistence
-    reasoning_content_buffer: Arc<TokioMutex<String>>,
+    thoughts: Arc<TokioMutex<AcpThoughts>>,
     suppress_updates: Arc<TokioMutex<bool>>,
     output_session: Arc<tokio::sync::RwLock<Option<String>>>,
     tool_call_id_map: Arc<TokioMutex<HashMap<String, i64>>>,
@@ -2950,7 +2950,7 @@ impl AcpTauriClient {
             operation_state,
             permission_manager,
             response_content_buffer: Arc::new(TokioMutex::new(String::new())),
-            reasoning_content_buffer: Arc::new(TokioMutex::new(String::new())),
+            thoughts: Default::default(),
             suppress_updates: Arc::new(TokioMutex::new(false)),
             output_session: Default::default(),
             tool_call_id_map: Arc::new(TokioMutex::new(HashMap::new())),
@@ -3028,12 +3028,30 @@ impl AcpTauriClient {
 
     /// Get the accumulated reasoning content
     pub async fn get_reasoning_content(&self) -> String {
-        self.reasoning_content_buffer.lock().await.clone()
+        self.thoughts.lock().await.text()
     }
 
     pub async fn reset_buffers(&self) {
         *self.response_content_buffer.lock().await = String::new();
-        *self.reasoning_content_buffer.lock().await = String::new();
+        *self.thoughts.lock().await = AcpThoughts::default();
+    }
+
+    async fn update_thoughts(&self, update: impl FnOnce(&mut AcpThoughts) -> Option<JsonValue>) {
+        let activity = {
+            let mut thoughts = self.thoughts.lock().await;
+            let Some(activity) = update(&mut thoughts) else { return };
+            let Some(response_id) = activity["response_message_id"].as_i64() else { return };
+            let result = ConversationDatabase::new(&self.app_handle)
+                .map_err(AppError::from)
+                .and_then(|db| db.message_repo())
+                .map_err(|error| error.to_string())
+                .and_then(|repo| super::agent_activity::persist_activities(&repo, response_id, &thoughts.items));
+            if let Err(error) = result {
+                error!(%error, "ACP: failed to persist thought activity");
+            }
+            activity
+        };
+        self.emit_event(ConversationEvent { r#type: "agent_activity".into(), data: activity }).await;
     }
 
     pub async fn set_current_message(&self, message_id: i64) {
@@ -3568,6 +3586,7 @@ impl AcpTauriClient {
         &self,
         message_type: &str,
         content: &str,
+        reasoning_length: usize,
         usage_summary: Option<&AcpPromptUsageSummary>,
     ) {
         let message_id = *self.message_id.lock().await;
@@ -3601,9 +3620,9 @@ impl AcpTauriClient {
                 "response_message_id": message_id,
                 "reasoning_message_id": null,
                 "has_response": message_type == "response",
-                "has_reasoning": message_type == "reasoning",
+                "has_reasoning": reasoning_length > 0,
                 "response_length": content.len(),
-                "reasoning_length": 0,
+                "reasoning_length": reasoning_length,
             }),
         };
         self.emit_event(stream_complete_event).await;
@@ -3624,6 +3643,7 @@ impl AcpTauriClient {
     async fn send_error_event_at_stage(&self, error_message: &str, stage: AgentFailureStage) {
         let identity = self.event_identity().await;
         if identity.response_message_id.is_none() { return; }
+        self.update_thoughts(|thoughts| thoughts.finish(false, Some(error_message))).await;
         let failure = AgentFailure::new(identity, stage, error_message)
             .with_process_diagnostics(self.diagnostics.diagnostics(None, None));
         if let Err(error) = emit_normalized_failure_to_sink(&self.app_handle,
@@ -3666,6 +3686,10 @@ impl AcpTauriClient {
             std::format!("{:?}", args.update).split('(').next().unwrap_or("Unknown").to_string();
         let message_id = *self.message_id.lock().await;
         debug!("ACP session_notification: type={}, message_id={}", update_type, message_id);
+
+        if matches!(&args.update, acp::SessionUpdate::AgentMessageChunk(_) | acp::SessionUpdate::ToolCall(_)) {
+            self.update_thoughts(|thoughts| thoughts.finish(false, None)).await;
+        }
 
         match args.update {
             // User message streaming - just log, don't emit to UI (user message is already shown)
@@ -3717,37 +3741,13 @@ impl AcpTauriClient {
                 }
             }
 
-            // Agent internal reasoning (thoughts) - accumulate and emit as reasoning message type
+            // A message_update with the response ID would replace the answer or its tool cards.
             acp::SessionUpdate::AgentThoughtChunk(acp::ContentChunk { content, .. }) => {
                 let text = extract_content_text(&content);
-                info!("ACP AgentThoughtChunk: {} chars", text.len());
-
-                // Accumulate reasoning content
-                let full_reasoning = {
-                    let mut buffer = self.reasoning_content_buffer.lock().await;
-                    append_buffered_content(&mut buffer, &content)
-                };
-
-                // Emit full reasoning content to frontend
-                let message_id = *self.message_id.lock().await;
+                let identity = self.event_identity().await;
+                let offset = self.response_content_buffer.lock().await.chars().count();
                 self.mark_assistant_streaming(message_id).await;
-                let event = ConversationEvent {
-                    r#type: "message_update".to_string(),
-                    data: serde_json::to_value(MessageUpdateEvent {
-                        message_id,
-                        message_type: "reasoning".to_string(),
-                        content: full_reasoning,
-                        is_done: false,
-                        token_count: None,
-                        input_token_count: None,
-                        output_token_count: None,
-                        ttft_ms: None,
-                        tps: None,
-                    })
-                    .unwrap(),
-                };
-
-                self.emit_event(event).await;
+                self.update_thoughts(|thoughts| thoughts.append(&identity, offset, &text)).await;
             }
 
             // New tool call initiated - emit as MCP tool call update with pending status
@@ -4950,6 +4950,8 @@ async fn process_acp_prompt(
     info!("ACP: Prompt completed successfully");
 
     let prompt_response = prompt_response.expect("checked above");
+    let cancelled = matches!(prompt_response.stop_reason, acp::StopReason::Cancelled);
+    client_handle.update_thoughts(|thoughts| thoughts.finish(cancelled, None)).await;
     let final_content = client_handle.get_response_content().await;
     let reasoning_content = client_handle.get_reasoning_content().await;
     let usage_summary = summarize_acp_prompt_usage(
@@ -4987,7 +4989,7 @@ async fn process_acp_prompt(
         }
     }
     client_handle
-        .send_done_event("response", &final_content, Some(&usage_summary))
+        .send_done_event("response", &final_content, reasoning_content.len(), Some(&usage_summary))
         .await;
     if prompt_succeeded {
         let completion_window = client_handle.window.lock().await.clone();

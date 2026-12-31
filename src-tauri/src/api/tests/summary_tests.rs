@@ -55,6 +55,23 @@ fn test_latest_branch_without_regenerate_keeps_all_messages() {
     assert_eq!(ids, vec![1, 2, 3, 4, 5]);
 }
 
+#[test]
+fn test_latest_branch_keeps_regenerated_reasoning_and_tools_until_next_regeneration() {
+    let t = Utc::now();
+    let mut messages = vec![
+        (build_message(1, "user", t, None, None), None),
+        (build_message(2, "response", t, Some("old"), None), None),
+        (build_message(3, "reasoning", t, Some("new"), Some("old")), None),
+        (build_message(4, "response", t, Some("new"), Some("old")), None),
+        (build_message(5, "tool_result", t, Some("new"), None), None),
+        (build_message(6, "response", t, Some("new"), Some("old")), None),
+    ];
+    let ids = |rows: Vec<Message>| rows.into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(ids(get_latest_branch_messages(&messages)), [1, 3, 4, 5, 6]);
+    messages.push((build_message(7, "response", t, Some("last"), Some("old")), None));
+    assert_eq!(ids(get_latest_branch_messages(&messages)), [1, 7]);
+}
+
 /// Test that a regenerated response replaces the original branch tail.
 #[test]
 fn test_latest_branch_truncates_on_regenerate_response() {
